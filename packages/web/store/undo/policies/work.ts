@@ -818,6 +818,15 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
       },
     },
   },
+  setTeamMemberWorkingDays: {
+    spec: {
+      label: (ctx) => `Changed ${personName(ctx.before, ctx.args[1] as string)}'s working days`,
+      inverse: (ctx) => {
+        const before = (ctx.before?.teamMembers ?? []).find((m: any) => String(m?._id) === ctx.args[1]);
+        return before ? [call("setTeamMemberWorkingDays", ctx.args[0], ctx.args[1], before.working_days ?? null)] : null;
+      },
+    },
+  },
   removeTeamMember: { never: "sharing: removing a member ends their membership; they come back through an invite" },
 
   // ── Org record (display-only history items) ────────────────────────────────

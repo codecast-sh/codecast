@@ -44,9 +44,10 @@ import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/deci
 import { clearReexplains, viewerReexplain } from "./decisionReexplain";
 import { withParks } from "./lib/decisionParkView";
 import { cliRowShape } from "./lib/decisionCliRow";
+import { answerBubbleShape } from "./lib/decisionAnswerBubble";
 import { settleDecisionWaiting } from "./lib/decisionRing";
 import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
-import { areaHandoff, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
+import { areaHandoff, coverPeople, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
@@ -426,15 +427,16 @@ export async function rerouteRow(ctx: Ctx, conversation: any, row: DecisionRow, 
   const { role, people: chain, hears, ladder, trial } = await routeFor(ctx, conversation, now, task, asStation);
   // Shared out by area (decisionRouting.ts): its owner keeps it while they still cover its project.
   const kept = row.holder?.kind === "user" ? (row.holder.id as Id<"users">) : row.asked_user_ids?.[0];
-  const areaOwner = await routeByArea(ctx, { conversation, task, category: row.category ?? "unknown", team_id: row.team_id, addressed: !!row.addressed, trial: trial ?? (row.trial ? "owner" : null), charted: !!role || ladder.hops.length > 0 || !!row.hops?.length, workflow_run_id: row.workflow_run_id, keep: kept, now });
-  const people = areaOwner ? [areaOwner] : chain;
+  const routeArgs = { conversation, task, category: row.category ?? "unknown", team_id: row.team_id, addressed: !!row.addressed, trial: trial ?? (row.trial ? "owner" as const : null), workflow_run_id: row.workflow_run_id, now };
+  const areaOwner = await routeByArea(ctx, { ...routeArgs, charted: !!role || ladder.hops.length > 0 || !!row.hops?.length, keep: kept });
+  const { people, covering_for } = areaOwner ? { people: [areaOwner], covering_for: undefined } : await coverPeople(ctx, chain, routeArgs);
   // A row asked with no ladder takes the one it now climbs, and its first
   // role hears; a row that has one keeps it and the recommendations on it.
   const climbs = !row.hops?.length && ladder.hops.length > 0;
   // A card some person's queue already held was handed up (or never heard):
   // it stays in the queue of whoever it moves to, never in nobody's.
   const area = await areaHandoff(ctx, row._id, areaOwner, conversation.user_id);
-  await ctx.db.patch(row._id, { asked_user_ids: people, ...(climbs ? { hops: ladder.hops } : {}) });
+  await ctx.db.patch(row._id, { asked_user_ids: people, covering_for, ...(climbs ? { hops: ladder.hops } : {}) });
   const woken = climbs ? await tellHearingRole(ctx, hears, row, now) : [];
   const queue = trial !== "owner" && (area.queued || !hears || (climbs && woken.length === 0));
   await syncDecisionInbox(ctx, row._id, people, now, queue, { announce: !area.byArea });
@@ -644,10 +646,27 @@ export async function tellHearingRole(
 
 // The role that heard a decision is done with it: the same card enters its
 // people's queue, carrying whatever the role wrote on its ladder line.
+// Availability is read again first, so a card heard across midnight lands
+// with cover on its person's day off and back with them on a working day.
 // Idempotent, so a recommendation and the lapse after it hand up once.
 async function handUp(ctx: Ctx, row: DecisionRow, now: number): Promise<void> {
   if (row.status !== "pending") return;
-  await syncDecisionInbox(ctx, row._id, row.asked_user_ids ?? [row.user_id], now);
+  await syncDecisionInbox(ctx, row._id, await coveredNow(ctx, row, now), now);
+}
+
+async function coveredNow(ctx: Ctx, row: DecisionRow, now: number): Promise<Id<"users">[]> {
+  const asked: Id<"users">[] = row.asked_user_ids ?? [row.user_id];
+  if (row.passed_to || isPriorityCard(row)) return asked;
+  const conversation = await ctx.db.get(row.conversation_id);
+  if (!conversation) return asked;
+  const task = row.task_id ? await ctx.db.get(row.task_id) : null;
+  const base = row.covering_for ? [row.covering_for, ...asked.filter((id) => String(id) !== String(row.covering_for))] : asked;
+  const { people, covering_for } = await coverPeople(ctx, base, { conversation, task, category: row.category ?? "unknown", team_id: row.team_id, addressed: !!row.addressed, trial: row.trial ? "owner" : null, workflow_run_id: row.workflow_run_id, now });
+  if (people.map(String).join() === asked.map(String).join() && String(covering_for ?? "") === String(row.covering_for ?? "")) return asked;
+  await ctx.db.patch(row._id, { asked_user_ids: people, covering_for });
+  const updated = await ctx.db.get(row._id);
+  if (updated) await refreshHolder(ctx, updated, now);
+  return people;
 }
 
 // The hearing role's window closed. A role holding a live grant still owns
@@ -667,7 +686,10 @@ const wroteOnHop = (h: Hop) => h.recommendation !== undefined || !!h.note || !!h
 
 // The told lead's hour passed and its ladder line is still blank: the next
 // lead hears the same card and may recommend on it. That is the next active
-// role up the ladder that can be told, else the workspace's head of people.
+// role up the ladder that can be told, else the workspace's head of people
+// when it leads the card's area by name (routingLeadRole, never as the
+// whole-workspace fallback). With neither, the card is its people's: the
+// person the line ends at, covered when they are unavailable, else the admins.
 // Nothing moves once any lead has written on the card.
 export async function rehearSilentCore(ctx: Ctx, decisionId: Id<"session_decisions">, roleId: Id<"org_roles">, now: number): Promise<Id<"org_roles"> | null> {
   const row: DecisionRow | null = await ctx.db.get(decisionId);
@@ -680,8 +702,8 @@ export async function rehearSilentCore(ctx: Ctx, decisionId: Id<"session_decisio
     const r = await ctx.db.get(h.role_id);
     if (r?.status === "active") candidates.push(r);
   }
-  const people = await headOfPeopleIn(ctx, { team_id: row.team_id });
-  if (people) candidates.push(people);
+  const head = await headOfPeopleIn(ctx, { team_id: row.team_id });
+  if (head && (await leadsAreaOf(ctx, head, row))) candidates.push(head);
   // The first rung is the lead the session reports to; the role told next
   // reads that, so it never takes the card for one filed under nobody.
   const lead: Doc<"org_roles"> | null = await ctx.db.get(hops[0].role_id);
@@ -693,7 +715,13 @@ export async function rehearSilentCore(ctx: Ctx, decisionId: Id<"session_decisio
     }
     return next._id;
   }
+  await handUpLapsedCore(ctx, row._id, now);
   return null;
+}
+
+async function leadsAreaOf(ctx: Ctx, role: Doc<"org_roles">, row: DecisionRow): Promise<boolean> {
+  const task = row.task_id ? await ctx.db.get(row.task_id) : null;
+  return String((await routingLeadRole(ctx, task))?._id ?? "") === String(role._id);
 }
 
 export const rehearSilent = internalMutation({
@@ -1301,7 +1329,9 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const team_id = decisionTeamOf(conversation, teamTask);
   // Shared out by area (decisionRouting.ts): the member covering its project owns it; no match keeps the chain's people.
   const areaOwner = await routeByArea(ctx, { conversation, task, category, team_id, addressed: !!addressed, trial: routed.trial, charted: !!routed.role || routed.ladder.hops.length > 0, workflow_run_id: args.workflow_run_id, keep: existing?.asked_user_ids?.[0], now });
-  const people = areaOwner ? [areaOwner] : routedPeople;
+  const { people, covering_for } = areaOwner
+    ? { people: [areaOwner], covering_for: undefined }
+    : await coverPeople(ctx, routedPeople, { conversation, task, category, team_id, addressed: !!addressed, trial: routed.trial, workflow_run_id: args.workflow_run_id, now });
   // Held for its readers: a card asked with them, or a re-ask of a card already in their hands or read before.
   const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, kind, trial: !!trialProject }) || existing?.status === "checking";
   if (existing) {
@@ -1334,6 +1364,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       category_proposed: args.category,
       form: args.form,
       asked_user_ids: given ?? people,
+      covering_for: given ? existing.covering_for : covering_for,
       ...(docId ? { doc_id: docId } : {}),
       ...(task ? { task_id: task._id, station: args.station ?? task.status_id ?? task.status } : {}),
       ...(args.workflow_run_id ? { workflow_run_id: args.workflow_run_id, gate_node_id: args.gate_node_id, ...(await approvalStampFor(ctx, args.workflow_run_id)) } : {}),
@@ -1403,6 +1434,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     holder,
     holder_key,
     asked_user_ids: people,
+    ...(covering_for ? { covering_for } : {}),
     hops,
     scope_keys: scopeKeys,
     team_id,
@@ -2360,43 +2392,6 @@ async function readableDecision(ctx: any, decisionId: any): Promise<DecisionRow 
   const row = await ctx.db.get(decisionId);
   if (!row) return null;
   return (await userMayRead(ctx, userId, row)) ? row : null;
-}
-
-// The fields the answer bubble renders: the question, the options with the
-// chosen one, and the agent's reasoning. Shared by the by-id and by-answer
-// lookups so both return the identical shape. The Doc parameter type is what
-// keeps the query return types (and so the web bubble) fully typed.
-function answerBubbleShape(row: Doc<"session_decisions">) {
-  return {
-    _id: row._id,
-    short_id: row.short_id,
-    conversation_id: row.conversation_id,
-    question: row.question,
-    context_md: row.context_md,
-    kind: row.kind,
-    category: row.category,
-    options: row.options,
-    form: row.form,
-    report_slug: row.report_slug,
-    card: row.card,
-    // Every caller has checked the viewer may receive the row: a card's row reaches its person only (lib/priorityCardAccess).
-    priority_card: row.priority_card,
-    run: row.run,
-    touch_id: row.touch_id,
-    doc_id: row.doc_id,
-    blocking: row.blocking,
-    default_option: row.default_option,
-    status: row.status,
-    answer_index: row.answer_index,
-    answer_text: row.answer_text,
-    answer_json: row.answer_json,
-    answered_by: row.answered_by,
-    task_id: row.task_id,
-    station: row.station,
-    stack_id: row.stack_id,
-    created_at: row.created_at,
-    resolved_at: row.resolved_at,
-  };
 }
 
 // One decision by `sd-N` or Convex id, for the answer bubble in the

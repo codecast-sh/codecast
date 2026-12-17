@@ -683,6 +683,14 @@ export function QueuePageClient() {
       touchMru(currentSession._id);
     }
   }, [currentSession?._id, currentSession?.project_path, currentSession?.git_root, currentSession?.agent_type, setCurrentConversation, touchMru, isActiveTab]);
+  // The inbox claims a /conversation/ path (`source: "inbox"`, lib/inboxRouting) only while active: left behind, a split's session pane lit the inbox's old session.
+  useWatchEffect(() => {
+    if (!isActiveTab) return;
+    return () => {
+      const ctx = useInboxStore.getState().currentConversation;
+      if (ctx.source === "inbox") setCurrentConversation({ ...ctx, source: undefined });
+    };
+  }, [isActiveTab, setCurrentConversation]);
 
   // Machine adoption of a view when none exists. "adopt" is boot-only: the
   // store rejects it before hydration completes (a live sync racing IDB must

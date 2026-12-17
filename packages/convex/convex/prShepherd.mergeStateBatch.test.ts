@@ -4,6 +4,7 @@
 // to main and delayed every other scheduled write in prod. The fan-out now
 // goes out as batches, and a batch re-asks only the PRs GitHub had no answer for.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { getPullRequest } from "./lib/prParts";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
@@ -158,7 +159,7 @@ describe("merge state refresh after a push to a base branch", () => {
     const calls = stubGitHub("newer");
     await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0, base: { branch: "main", sha: "older" } });
     expect(calls.filter((u) => !u.endsWith("/branches/main"))).toHaveLength(0);
-    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => ctx.db.get(id))));
+    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => getPullRequest(ctx, id))));
     expect(rows.every((pr) => pr!.behind_by === undefined && pr!.updated_at === 0)).toBe(true);
   });
 
@@ -167,7 +168,7 @@ describe("merge state refresh after a push to a base branch", () => {
     const calls = stubGitHub("abc");
     await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0, base: { branch: "main", sha: "abc" } });
     expect(calls.filter((u) => u.endsWith("/branches/main"))).toHaveLength(1);
-    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => ctx.db.get(id))));
+    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => getPullRequest(ctx, id))));
     expect(rows.every((pr) => pr!.behind_by === 2)).toBe(true);
   });
 
@@ -190,7 +191,7 @@ describe("merge state refresh after a push to a base branch", () => {
 
     await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0 });
 
-    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => ctx.db.get(id))));
+    const rows = await t.run(async (ctx) => Promise.all(ids.onMain.map((id) => getPullRequest(ctx, id))));
     for (const pr of rows) {
       expect(pr!.behind_by).toBe(2);
       expect(pr!.mergeable).toBe(pr!.number % 2 === 0 ? true : undefined);

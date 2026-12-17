@@ -44,7 +44,7 @@ packages/cli/src/index.ts 23500
 packages/cli/src/jsonlGenerator.test.ts 900
 packages/cli/src/jsonlGenerator.ts 1050
 packages/cli/src/judgeFixCommand.ts 850
-packages/cli/src/orgTemplate.test.ts 1200
+packages/cli/src/orgTemplate.test.ts 1050
 packages/cli/src/orgTemplateRun.ts 1100
 packages/cli/src/parser.test.ts 1350
 packages/cli/src/parser.ts 2100

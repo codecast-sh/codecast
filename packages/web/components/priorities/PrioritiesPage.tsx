@@ -32,7 +32,7 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
-import { effectiveHidden, emptyIsWin, evaluatingRows, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
+import { effectiveHidden, emptyIsWin, evaluatingRows, facetCounts, filterRows, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline, startsOpen } from "../../lib/priorityTimeline";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
@@ -266,10 +266,15 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: faces }), [sections, controls.showSectionHeadings, faces]);
   // The Evaluating section, between the sections and the timeline: every facet but status applies, as to the timeline.
   const evaluating = useMemo(() => evaluatingRows(rows, filters, hidden, sectionKinds), [rows, filters, hidden, sectionKinds]);
-  // Its rows are focus stops after the sections' (usePriorityFocus), as rows under no heading.
+  // The Evaluating section and the History timeline unfolded under their headers, as a Stashed fold opens.
+  const [evaluatingOpen, setEvaluatingOpen] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const toggleEvaluating = useCallback(() => setEvaluatingOpen((o) => !o), []);
+  const toggleHistory = useCallback(() => setHistoryOpen((o) => !o), []);
+  // Its rows, while unfolded, are focus stops after the sections' (usePriorityFocus), as rows under no heading.
   const focusItems = useMemo<SectionItem[]>(
-    () => (evaluating.length ? [...items, ...evaluating.map((row): SectionItem => ({ kind: "row", key: row.short_id, row, under: [] }))] : items),
-    [items, evaluating],
+    () => (evaluatingOpen && evaluating.length ? [...items, ...evaluating.map((row): SectionItem => ({ kind: "row", key: row.short_id, row, under: [] }))] : items),
+    [items, evaluating, evaluatingOpen],
   );
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
   const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
@@ -305,7 +310,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     compact: view.compact,
     models: byId,
     openPast,
-    timeline: showCompleted ? timelineRows : NO_ROWS,
+    timeline: showCompleted && historyOpen ? timelineRows : NO_ROWS,
     openCompleted,
     active: useTabActive(),
     root,
@@ -314,6 +319,12 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   });
   const countLabel = narrowed ? `${counts.listed} of ${counts.total}` : null;
   const hiddenNow = useMemo(() => (narrowed ? hiddenByFilters(rows, filters, hidden, kindsOf) : null), [narrowed, rows, filters, hidden, kindsOf]);
+  // The call banner lists only the changed priorities the filters keep (a priority the page does not hold is not kept).
+  const callKeeps = useMemo(() => {
+    if (!narrowed) return undefined;
+    const kept = new Set(filterRows(rows, filters, hidden, sectionKinds).map((r) => r.short_id));
+    return (id: string) => kept.has(id);
+  }, [narrowed, rows, filters, hidden, sectionKinds]);
   const clearAll = () => filtering.set(CLEAR_ALL_FILTERS);
   // What "n need you" opens: the viewer's own that need them, in every workspace.
   const showNeedsYou = () => filtering.set({ ...CLEAR_ALL_FILTERS, items: ["needs_you"], people: viewer ? [viewer] : [] });
@@ -401,7 +412,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           people={people}
           folds={items.some((i) => i.kind === "heading") ? { allFolded: folds.allFolded, onToggle: folds.toggleAll } : undefined}
         />
-        <CallLiveLine />
+        <CallLiveLine keeps={callKeeps} />
         {/* Above the sections, whatever the filters leave of them: it reads only the hidden workspaces. */}
         <HelpingOnStrip items={helping} layout={layout} />
         {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
@@ -441,7 +452,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
                   onTogglePast={togglePast}
                   focused={focused}
                 />}
-                <EvaluatingSection rows={evaluating} block={block} layout={layout} face={faces} workspaces={controls.showSectionHeadings} />
+                <EvaluatingSection rows={evaluating} block={block} layout={layout} face={faces} workspaces={controls.showSectionHeadings} open={evaluatingOpen} onToggle={toggleEvaluating} />
               </DayCardHost>
             )}
             {showCompleted && (
@@ -456,6 +467,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
                 compact={view.compact}
                 open={openCompleted}
                 onToggle={toggleCompleted}
+                shown={historyOpen}
+                onFold={toggleHistory}
               />
             )}
           </>

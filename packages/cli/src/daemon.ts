@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
@@ -29,7 +30,7 @@ import { TranscriptRetryOwner, transcriptFailureLog, type TranscriptRetrySource 
 import { ingestRetainedWeight } from "./workers/ingestTransport.js";
 import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
 import { checkTranscriptDeadline, outsideTranscriptDeadline } from "./workers/ingestDeadline.js";
-import { selfExecInfo } from "./selfExec.js";
+import { commandOf, selfArgv, selfExecArgv, selfExecInfo } from "./selfExec.js";
 import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readCompleteLinesSync, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
 export { sessionMetaHeadCut, readCodexSessionMetaHeadAsync } from "./transcriptWindow.js";
 export { readCompleteLines, readCompleteLinesSync, cursorPassBoundary, type PassBoundary, type ReadWindowOpts } from "./transcriptWindow.js";
@@ -259,6 +260,7 @@ import {
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { claudeMissingError } from "./stableClaudeBinary.js";
+import { deadStartedPaneShell, EXITED_AGENT_SHELLS, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
 import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
@@ -392,7 +394,6 @@ import {
   typedNewlineKey,
   pasteAndSubmitText,
   prepareInjectedContent,
-  tmuxLiteralArg,
   stripComposerChrome,
 } from "./tmuxPaste.js";
 import { LaunchPromptCarriedError, launchPromptFragment, pickLaunchPrompt, transcriptHasUserPrompt } from "./launchPrompt.js";
@@ -495,6 +496,9 @@ import { planGatedSnippets } from "./gatedSnippets";
 import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { jsonlMessageText, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
+// The launchd job helpers live in launchdDaemonJob.ts; the parser stays importable from here for its tests.
+import { DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
+export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
 import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
@@ -581,17 +585,13 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
   return runTmuxSync(args, { ...TMUX_ENV, ...opts?.env }, exec, joinText);
 }
 
-/**
- * Type a launch command into a fresh pane's shell and press Enter. A shell
- * still starting keeps typed input in the terminal's line buffer, which holds
- * 1024 bytes on macOS: a longer launch line lost its tail and its Enter, and
- * the agent never started (a zsh login on the Mac host, 2026-10-05). So a long
- * command goes into a private script the shell sources, and only that short
- * line is typed. The script removes itself first; the shell keeps it open.
- */
+/** Type a launch line (typedLaunchLine) once the shell shows it whole, then Enter (typeLineIntoShell); a pane that never takes it closes. */
 async function typeIntoPane(target: string, command: string): Promise<void> {
-  await tmuxExec(["send-keys", "-t", target, "-l", tmuxLiteralArg(typedLaunchLine(command))]);
-  await tmuxExec(["send-keys", "-t", target, "Enter"]);
+  await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
+    log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
+    await killTmuxSessionAndTree(target.split(":")[0], "launch-not-taken").catch(() => {});
+    throw err;
+  });
 }
 /** The line to type into a starting shell for `command`: the command itself when short, else a `. script` line (see typeIntoPane). Any terminal's line buffer is as small as a tmux pane's. */
 export function typedLaunchLine(command: string): string {
@@ -23234,8 +23234,6 @@ function parseReapPaneFacts(f: string[]): ReapPaneFacts | null {
   return { attached, activityMs: activity * 1000, windows, panes, pid, dead: dead === 1, command };
 }
 
-// Login shells tmux reports as the foreground command once an agent exits.
-const EXITED_AGENT_SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);
 // A dead pane must print nothing for this long before it goes: long enough to
 // outlast any resume the daemon starts in it, short enough that a night of
 // finished agents does not pile up (250 of them held a load average of 245 on
@@ -23264,8 +23262,8 @@ export function paneAgentExited(p: ReapPaneFacts): boolean {
  * read, which blocks: a failed read answers nothing.
  */
 export function deadPaneReapBlock(p: ReapPaneFacts, facts: { now: number; children: number | null; deliveryActive: boolean }): string | null {
-  if (p.windows !== 1 || p.panes !== 1) return "multi-pane";
-  if (p.attached > 0) return "attached";
+  const kept = wholeSessionKillBlock(p);
+  if (kept) return kept;
   if (facts.children === null) return "children-unknown";
   if (facts.children > 0) return "shell-busy";
   if (facts.deliveryActive) return "delivery-active";
@@ -23688,16 +23686,14 @@ async function reapOneTerminal(
 // off this loop; the verb throttles itself, so a slow tick costs nothing extra.
 // `ended` names a session this daemon just killed: its tabs close at once.
 async function reapOrphanEngines(ended?: string): Promise<void> {
-  const { executablePath, args } = selfExecInfo("browser", "reap", ...(ended ? ["--ended", ended] : []));
-  const { stdout } = await _execFileAsync(executablePath, args, { timeout: 60_000, env: scrubAgentEnv({ ...process.env }) });
+  const { stdout } = await _execFileAsync(...commandOf(selfExecArgv("browser", "reap", ...(ended ? ["--ended", ended] : []))), { timeout: 60_000, env: scrubAgentEnv({ ...process.env }) });
   const line = String(stdout ?? "").trim();
   if (line) reaperLog(`engines: ${line}`);
 }
 
 async function reapIdleSimulators(): Promise<void> {
   if (process.platform !== "darwin" || (!process.env.SIM_POOL && !fs.existsSync(poolFile()))) return;
-  const { executablePath, args } = selfExecInfo("sim", "reap");
-  const { stdout } = await _execFileAsync(executablePath, args, { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
+  const { stdout } = await _execFileAsync(...commandOf(selfExecArgv("sim", "reap")), { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
   for (const line of String(stdout ?? "").split("\n")) if (line.trim() && !/nothing to reap/.test(line)) reaperLog(`simulators: ${line.trim()}`);
 }
 
@@ -23705,8 +23701,7 @@ async function reapIdleSimulators(): Promise<void> {
 // stops one. Runs as a child like the reaps above, so its lsof reads stay off
 // this loop.
 async function reapDevServers(): Promise<void> {
-  const { executablePath, args } = selfExecInfo("dev", "reap");
-  const { stdout } = await _execFileAsync(executablePath, args, { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
+  const { stdout } = await _execFileAsync(...commandOf(selfExecArgv("dev", "reap")), { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
   for (const line of String(stdout ?? "").split("\n")) if (line.trim() && !/nothing to reap/.test(line)) reaperLog(`dev servers: ${line.trim()}`);
 }
 
@@ -25044,6 +25039,22 @@ function deleteStartedSession(conversationId: string): void {
     stopManagedSessionHeartbeat(entry.sessionId);
   }
   startedSessionTmux.delete(conversationId);
+}
+
+/** After an inject into a started pane failed: retry into the same pane later, or fall through (a resume or a fresh start). */
+export async function settleStartedPaneFailure(conversationId: string, entry: StartedSessionInfo, err: unknown): Promise<"retry_same_pane" | "fall_through"> {
+  if (err instanceof PendingDeliveryHeldError) return "retry_same_pane";
+  const dead = await deadStartedPaneShell(err, entry.tmuxSession, async (args) => (await tmuxExec(args, { timeout: 3000 })).stdout);
+  if (dead) {
+    logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} has no agent and is back at its ${dead.shell}: ${dead.keep ? `left open (${dead.keep}); a fresh session replaces it` : "closing it so a fresh session replaces it"}`);
+    if (startedSessionTmux.get(conversationId)?.tmuxSession === entry.tmuxSession) deleteStartedSession(conversationId);
+    if (!dead.keep) await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-dead").catch(() => {});
+    return "fall_through";
+  }
+  if (isDeliveryVerdict(err)) return "retry_same_pane"; // a booting pane's condition: falling through would start a second agent
+  log(`Started session tmux ${entry.tmuxSession} not reachable, falling through: ${err instanceof Error ? err.message : String(err)}`);
+  if (Date.now() - entry.startedAt > 60_000) deleteStartedSession(conversationId); // a fresh one may still be starting
+  return "fall_through";
 }
 
 export function getInitialManagedSessionId(
@@ -28503,19 +28514,7 @@ async function deliverMessageIntoSession(
       watchForPrompt(startedTmuxTarget, conversationId);
       return true;
     } catch (err) {
-      if (err instanceof PendingDeliveryHeldError) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      // A deaf-but-painted composer (payload never rendered) or a paste that
-      // provably never reached the agent are conditions of THIS healthy,
-      // still-booting pane. Falling through would start a SECOND instance
-      // beside it (the incident's duplicated-backend shape) — rethrow so the
-      // delivery layer retries into the same pane after backoff instead.
-      if (isDeliveryVerdict(err)) throw err;
-      log(`Started session tmux ${entry.tmuxSession} not reachable, falling through: ${msg}`);
-      // Only clear if session is old (>60s). Fresh sessions may just need more startup time.
-      if (Date.now() - entry.startedAt > 60_000) {
-        deleteStartedSession(conversationId);
-      }
+      if (await settleStartedPaneFailure(conversationId, entry, err) === "retry_same_pane") throw err;
       return false;
     }
   };
@@ -29251,62 +29250,11 @@ async function isAgentProcess(pid: number): Promise<boolean> {
 
 let skipRespawn = false;
 
-const DAEMON_LAUNCHD_LABEL = "sh.codecast.daemon";
 // History import pacing: no age cap, and 250 ms between files (about 4 a
 // second, 14k an hour), sequential.
 const HISTORY_IMPORT_MAX_AGE_MS = Number.POSITIVE_INFINITY;
 const HISTORY_IMPORT_PACE_MS = 250;
 
-// Parse the running instance pid out of `launchctl print gui/<uid>/<label>` output.
-// Pure so ownership detection is testable without a live launchd.
-export function parseLaunchdPrintPid(printOutput: string): number | null {
-  const m = printOutput.match(/^\s*pid = (\d+)\b/m);
-  if (!m) return null;
-  const pid = parseInt(m[1], 10);
-  return Number.isFinite(pid) && pid > 0 ? pid : null;
-}
-
-function readLaunchdDaemonJob(): { loaded: boolean; pid: number | null } {
-  if (platform !== "darwin" || !process.getuid) return { loaded: false, pid: null };
-  try {
-    const res = spawnSync("launchctl", ["print", `gui/${process.getuid()}/${DAEMON_LAUNCHD_LABEL}`], {
-      encoding: "utf-8",
-      timeout: 5000,
-    });
-    if (res.status !== 0) return { loaded: false, pid: null };
-    return { loaded: true, pid: parseLaunchdPrintPid(res.stdout || "") };
-  } catch {
-    return { loaded: false, pid: null };
-  }
-}
-
-// The same question for the timers. The sync read above stays for the
-// restart and lock paths, which cannot await.
-async function readLaunchdDaemonJobAsync(): Promise<{ loaded: boolean; pid: number | null }> {
-  if (platform !== "darwin" || !process.getuid) return { loaded: false, pid: null };
-  try {
-    const { stdout } = await _execFileAsync("launchctl", ["print", `gui/${process.getuid()}/${DAEMON_LAUNCHD_LABEL}`], {
-      encoding: "utf-8",
-      timeout: 5000,
-    });
-    return { loaded: true, pid: parseLaunchdPrintPid(stdout || "") };
-  } catch {
-    return { loaded: false, pid: null };
-  }
-}
-
-// "Managed by launchd" must mean "launchd's supervised instance IS this process".
-// The old env probe (XPC_SERVICE_NAME) survives into every {...process.env} child,
-// so a self-spawned replacement believed launchd owned it: its restarts went
-// through `kickstart -k`, which cannot kill a process that isn't the job instance
-// and instead spawned duplicates that lost the pid-file race — while the shell
-// watchdog kickstarted the "dead" job every cycle. Ask launchd, not the env.
-function isManagedByLaunchd(): boolean {
-  return readLaunchdDaemonJob().pid === process.pid;
-}
-async function isManagedByLaunchdAsync(): Promise<boolean> {
-  return (await readLaunchdDaemonJobAsync()).pid === process.pid;
-}
 
 // Mutual supervision: the launchd watchdog revives the daemon, and the daemon
 // (here) revives the watchdog. As long as either is alive it restores the other,
@@ -29465,7 +29413,7 @@ function replacementEnv(): NodeJS.ProcessEnv {
 
 function spawnReplacement(): boolean {
   try {
-    const child = spawn(process.execPath, process.argv.slice(1), {
+    const child = spawn(...commandOf(selfArgv()), {
       detached: true,
       stdio: "ignore",
       env: replacementEnv(),
@@ -30284,7 +30232,7 @@ let sourceRestartState: SourceRestartState | null = null;
 let sourceCheckInFlight = false;
 
 async function sourceBuildIdOnDisk(): Promise<string | null> {
-  const { stdout } = await _execFileAsync(process.execPath, [path.join(CLI_ROOT, "scripts", "stamp-daemon-build-id.ts"), "--print"], { timeout: 120_000 });
+  const { stdout } = await _execFileAsync(process.execPath, [path.join(CLI_ROOT, "scripts", "stamp-daemon-build-id.ts"), "--print"], { cwd: CLI_ROOT, timeout: 120_000 });
   const id = String(stdout).trim();
   return BUILD_ID_VALUE_RE.test(id) ? id : null;
 }
@@ -31636,7 +31584,7 @@ async function main(): Promise<void> {
       if (backoffMinutes > 0) {
         try { fs.appendFileSync(LOG_FILE, `[${new Date().toISOString()}] CRASH LOOP: ${count} crashes, backing off ${backoffMinutes}min before respawn\n`); } catch {}
         try {
-          spawn("sh", ["-c", `sleep ${backoffMinutes * 60} && "${process.execPath}" ${process.argv.slice(1).map(a => `"${a}"`).join(" ")}`], {
+          spawn("sh", ["-c", `sleep ${backoffMinutes * 60} && exec "$@"`, "sh", ...selfArgv()], {
             detached: true,
             stdio: "ignore",
             env: replacementEnv(),
@@ -31648,7 +31596,7 @@ async function main(): Promise<void> {
       clearCrashCount();
     }
     try {
-      spawn(process.execPath, process.argv.slice(1), {
+      spawn(...commandOf(selfArgv()), {
         detached: true,
         stdio: "ignore",
         env: replacementEnv(),
@@ -35569,7 +35517,7 @@ export async function runWatchdog(): Promise<void> {
     // Spawn daemon
     clearCrashCount();
     try {
-      const child = spawn(executablePath, args, {
+      const child = spawn(...commandOf(selfExecArgv("_daemon")), {
         detached: true,
         stdio: "ignore",
         env: { ...process.env, CODECAST_RESTART: "1" },

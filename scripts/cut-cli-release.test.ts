@@ -15,9 +15,11 @@ const git = (cwd: string, ...args: string[]) => {
 
 /**
  * A main whose commits carry the given CLI versions (oldest first), and gh/curl/cast stubs that log what they were
- * asked. `green(poll)` names the commits (by index) CI passed as of that poll of ci.yml.
+ * asked. `green(poll)` names the commits (by index) CI passed as of that poll of ci.yml; `reruns` names those whose
+ * pass came on a rerun after a failed first attempt, which GitHub's `--status success` filter leaves out. Every
+ * other commit has a failed run.
  */
-function world(opts: { versions: string[]; bumps?: number[]; busyPolls?: number; green?: (poll: number) => number[]; latest?: (shas: string[]) => object }) {
+function world(opts: { versions: string[]; bumps?: number[]; busyPolls?: number; green?: (poll: number) => number[]; reruns?: number[]; unfinished?: number[]; latest?: (shas: string[]) => object }) {
   const root = mkdtempSync(join(tmpdir(), "cut-cli-"));
   dirs.push(root);
   const repo = join(root, "repo");
@@ -39,7 +41,16 @@ function world(opts: { versions: string[]; bumps?: number[]; busyPolls?: number;
   mkdirSync(bin);
   const greenDir = join(root, "green");
   mkdirSync(greenDir);
-  for (let poll = 0; poll < 20; poll++) writeFileSync(join(greenDir, String(poll)), green(poll).map((i) => shas[i]).reverse().join("\n"));
+  for (let poll = 0; poll < 20; poll++) {
+    const passed = green(poll);
+    // An unfinished run (the advisory macOS job still queued) has no conclusion; its verify job holds the verdict.
+    const runs = shas.map((headSha, i) => {
+      const open = (opts.unfinished ?? []).includes(i);
+      return { databaseId: 1000 + i, headSha, status: open ? "queued" : "completed", conclusion: open ? "" : passed.includes(i) ? "success" : "failure", rerun: (opts.reruns ?? []).includes(i) };
+    });
+    runs.forEach((r, i) => writeFileSync(join(greenDir, `jobs-${poll}-${r.databaseId}`), JSON.stringify({ jobs: [{ name: "computer-macos", conclusion: "" }, { name: "verify", conclusion: passed.includes(i) ? "success" : "" }] })));
+    writeFileSync(join(greenDir, String(poll)), JSON.stringify(runs.reverse()));
+  }
   const log = join(root, "log");
   const stub = (name: string, body: string) => {
     writeFileSync(join(bin, name), `#!/bin/bash\necho "${name} $*" >> ${log}\n${body}\n`);
@@ -52,7 +63,13 @@ if [[ "$1 $2" == "run list" && "$*" == *finalize* ]]; then
 fi
 if [[ "$1 $2" == "run list" && "$*" == *ci.yml* ]]; then
   n=$(cat ${root}/ci 2>/dev/null || echo 0); echo $((n+1)) > ${root}/ci
-  cat ${greenDir}/$(( n < 19 ? n : 19 ))
+  runs=$(cat ${greenDir}/$(( n < 19 ? n : 19 )))
+  if [[ "$*" == *"--status success"* ]]; then runs=$(jq -c '[.[] | select(.conclusion == "success" and (.rerun | not))]' <<<"$runs"); fi
+  if [[ "$*" == *"-q "* ]]; then jq -r '.[].headSha' <<<"$runs"; else jq -c 'map(del(.rerun))' <<<"$runs"; fi
+fi
+if [[ "$1 $2" == "run view" ]]; then
+  n=$(cat ${root}/ci 2>/dev/null || echo 1)
+  cat ${greenDir}/jobs-$(( n - 1 < 19 ? n - 1 : 19 ))-$3
 fi
 [[ "$1 $2" == "run list" && "$*" == *url* ]] && echo https://github.com/codecast-sh/codecast/actions/runs/1
 exit 0`);
@@ -128,6 +145,27 @@ describe("the cli send (ct-102056)", () => {
     const r = w.run({ CAST_DEPLOY_SHA: w.shas[1], CAST_DEPLOY_ID: "dp-9" });
     expect(r.code).toBe(0);
     expect(cutOf(r.calls)).toBe(w.shas[2]);
+  });
+
+  test("a commit whose CI passed only on a rerun counts as green", () => {
+    const w = world({ versions: ["1.0.1", "1.0.1", "1.0.1"], green: () => [0, 2], reruns: [2] });
+    const r = w.run({ CAST_DEPLOY_SHA: w.shas[2], CAST_DEPLOY_ID: "dp-9" });
+    expect(r.code).toBe(0);
+    expect(cutOf(r.calls)).toBe(w.shas[2]);
+  });
+
+  test("a commit whose verify passed counts as green while its run waits on the advisory macOS job", () => {
+    const w = world({ versions: ["1.0.1", "1.0.1", "1.0.1"], green: () => [0, 2], unfinished: [2] });
+    const r = w.run({ CAST_DEPLOY_SHA: w.shas[2], CAST_DEPLOY_ID: "dp-9" });
+    expect(r.code).toBe(0);
+    expect(cutOf(r.calls)).toBe(w.shas[2]);
+  });
+
+  test("an unfinished run whose verify has not passed is not green", () => {
+    const w = world({ versions: ["1.0.1", "1.0.1", "1.0.1"], green: () => [0], unfinished: [2] });
+    const r = w.run({ CAST_DEPLOY_SHA: w.shas[2], CAST_DEPLOY_ID: "dp-9", CUT_WAIT_SECONDS: "0" });
+    expect(r.code).toBe(1);
+    expect(r.calls).not.toContain("gh workflow run");
   });
 
   test("with no green commit carrying the deploy yet, the send waits until one goes green", () => {

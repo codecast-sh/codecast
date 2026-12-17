@@ -2,25 +2,19 @@ import { v } from "convex/values";
 import { action, internalMutation } from "./functions";
 import { api, internal } from "./_generated/api";
 import { patchPullRequest } from "./prShepherd";
+import { getPullRequest } from "./lib/prParts";
+import { prCheckValidator, prCommitValidator } from "./lib/prPartValidators";
 
 export const apply = internalMutation({
   args: {
     pr_id: v.id("pull_requests"),
     head_sha: v.optional(v.string()),
     started_at: v.number(),
-    commits: v.optional(v.array(v.object({
-      sha: v.string(), message: v.string(),
-      author_login: v.optional(v.string()), author_name: v.optional(v.string()),
-      author_avatar_url: v.optional(v.string()), committed_at: v.optional(v.number()), url: v.optional(v.string()),
-    }))),
-    checks: v.optional(v.array(v.object({
-      name: v.string(), status: v.string(), updated_at: v.number(),
-      conclusion: v.optional(v.string()), url: v.optional(v.string()), external_id: v.optional(v.string()),
-      suite_id: v.optional(v.string()), event: v.optional(v.string()), app: v.optional(v.string()),
-    }))),
+    commits: v.optional(v.array(prCommitValidator)),
+    checks: v.optional(v.array(prCheckValidator)),
   },
   handler: async (ctx, args): Promise<boolean> => {
-    const pr = await ctx.db.get(args.pr_id);
+    const pr = await getPullRequest(ctx, args.pr_id, ["checks"]);
     if (!pr || pr.head_sha !== args.head_sha) return false;
     const patch: Record<string, unknown> = {};
     if (args.commits) {

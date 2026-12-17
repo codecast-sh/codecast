@@ -11,7 +11,7 @@ import type { OrgInitDeps } from "./orgInit.js";
 import { acquireFileLock } from "./lockFile.js";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { answerProblem, artifactFromSnapshot, atomicJson, canonicalDirectory, checkReleaseVersion, freezeArtifact, intervalMs, noSymlink, readArtifact, releaseRoot, snapshotArtifact, templateLoaderPrompt, templateRoleFields, type OrgTemplate, type TemplateArtifact } from "./orgTemplateArtifact.js";
-import { DEFAULT_INSTANCE_FILE, instanceFileDrift, writeInstanceFile } from "./orgTemplateInstance.js";
+import { DEFAULT_INSTANCE_FILE, instanceFileOf, settleInstanceFile, writeInstanceFile } from "./orgTemplateInstance.js";
 import { fill, quoteTemplateArg, receiptPath, setupText, setupWords, toolsBlock } from "./orgTemplateText.js";
 export { quoteTemplateArg, receiptPath };
 import { markSetup, nextHumanAsk, readiness, readinessHeader, recordEvidence, recordScores, setupRows, type InstanceState } from "./orgTemplateState.js";
@@ -38,6 +38,8 @@ export type TemplateReceipt = InstanceState & {
   ledgers?: Record<string, { taskId: string; shortId: string }>;
   /** The server's instance row (org_template_instances), once the host step registered it. */
   instanceId?: string;
+  /** The plain answers the last host step wrote into the instance file, the base that tells a role-page change from a change in the file. */
+  instanceWritten?: Record<string, string>;
   role?: { id: string; handle: string; sessionId?: string };
   /** `rearm`: an upgrade paused a live routine for its new cadence, and the next arm pass turns it back on.
    *  `held`: paused when it was cut over, as its adopted trigger was; the arm pass leaves it to a person. */
@@ -420,24 +422,15 @@ export async function bindTemplate(deps: OrgInitDeps, instance: string, options:
       receipt.ledgers[ledger.id] = { taskId: row._id ?? row.id, shortId: row.short_id };
     }
     const rendered = instanceFileOf(manifest, receipt, paths);
-    const file = writeInstanceFile(dir, instance, rendered.shape, rendered.config);
+    const settled = settleInstanceFile(manifest, receipt, rendered);
+    for (const k of settled.kept) receipt.config = { ...receipt.config, [k.key]: String(k.file) };
+    const file = writeInstanceFile(dir, instance, rendered.shape, settled.config);
+    receipt.instanceWritten = Object.fromEntries(Object.entries(settled.config).filter(([key]) => settled.adoptable.has(key)));
+    save(receipt);
     await registerInstance(deps, receipt, artifact, options);
     await armReadyRoutines(deps, receipt, tree);
     return { ...receipt, instanceFile: file } as TemplateReceipt & { instanceFile: string };
   });
-}
-
-/**
- * What the host step writes into the instance file: the answers, the secret
- * paths bound in this run (paths, never contents) and the ledger ids, for the
- * release's own scripts. The upgrade preview reads the same to name drift.
- */
-function instanceFileOf(manifest: OrgTemplate, receipt: TemplateReceipt, paths: Record<string, string> = {}) {
-  const ledgerInputs = Object.fromEntries(Object.entries(receipt.ledgers ?? {}).map(([id, l]) => [`ledgers.${id}`, l.shortId]));
-  return {
-    shape: { inputs: [...(manifest.inputs ?? []), ...Object.keys(ledgerInputs).map((key) => ({ key, label: key, kind: "string" as const }))], instance_file: manifest.instance_file },
-    config: { ...(receipt.config ?? {}), ...paths, ...ledgerInputs } as Record<string, string>,
-  };
 }
 
 /**
@@ -599,6 +592,11 @@ async function pullSetupMarks(deps: OrgInitDeps, receipt: TemplateReceipt): Prom
   const status = await request(deps, "/cli/org/template/instance-status", { instance_key: receipt.key });
   receipt.setup = { ...receipt.setup, ...(status.setup_marks ?? {}) };
   // An answer a person gave on the role page after the hire lands in the receipt and so in the instance file.
+  // A receipt bound before the host step recorded what it wrote holds that
+  // write in its answers until this merge, so they become the base the
+  // instance file is settled against: a role-page change then counts as the
+  // answer moving, and only a value changed in the file itself is kept.
+  receipt.instanceWritten ??= { ...(receipt.config ?? {}) };
   const answered = Object.entries((status.config ?? {}) as Record<string, string>).filter(([, v]) => typeof v === "string" && v !== "");
   if (answered.length) receipt.config = { ...receipt.config, ...Object.fromEntries(answered) };
 }
@@ -1057,11 +1055,13 @@ export async function upgradeTemplate(deps: OrgInitDeps, instance: string, sourc
     };
     const sharedCharterChanged = before.manifest.role.charter !== next.manifest.role.charter || !before.files.get(before.manifest.role.charter)!.equals(next.files.get(next.manifest.role.charter)!);
     // Answers changed on the role page reach the receipt first, then the
-    // preview names every instance file value the host step will overwrite
-    // from them (a hand edit to the pack), before anything is applied.
+    // preview names each instance file value the host step will overwrite
+    // (the answer moved on the role page) and each it keeps as the new answer
+    // (the file moved), before anything is applied.
     await pullSetupMarks(deps, receipt);
     const rendered = instanceFileOf(next.manifest, receipt);
-    const drift = { file: rendered.shape.instance_file ?? DEFAULT_INSTANCE_FILE(instance), values: instanceFileDrift(receipt.project.dir, instance, rendered.shape, rendered.config) };
+    const settled = settleInstanceFile(next.manifest, receipt, rendered);
+    const drift = { file: rendered.shape.instance_file ?? DEFAULT_INSTANCE_FILE(instance), values: settled.overwritten, kept: settled.kept };
     const preview = { drift, changedFiles, sharedCharterChanged, cadenceOverrides, warnings: tree.templateWarnings, from: receipt.template, to: { id: next.manifest.id, version: next.manifest.version, hash: next.hash }, added: added.map((r) => r.id), removed: removed.map((r) => r.id), cadenceChanged: cadenceChanged.map((r) => r.id), roleChanges: JSON.stringify(before.manifest.role) !== JSON.stringify(next.manifest.role), applied: false };
     if (!options.apply) return preview;
     if (next.hash === receipt.template.hash) return { ...preview, applied: true, unchanged: true, receipt };

@@ -223,12 +223,19 @@ function pendingInputKey(ownerId: string, id: string): string {
   return `${PENDING_INPUT_PREFIX}${ownerId}:${id}`;
 }
 
+// Pending input's owner: the loaded user row, else (on /start right after
+// sign-up) the token's principal, the key hydration reads it back under. With
+// neither, composers refuse the send (lib/signInToSend) and nothing is saved.
+export function pendingInputOwner(currentUserId?: string | null): string | null {
+  return currentUserId ?? authPrincipal.current() ?? null;
+}
+
 export function persistPendingMessageChanges(before: PendingMessages, after: PendingMessages, ownerId?: string): void {
   if (!PERSISTENCE_AVAILABLE || before === after) return;
   const writes = pendingMessageWrites(before, after);
-  if (!writes.length) return;
-  if (!ownerId) throw new Error("Sign in before sending a message so it can be saved safely.");
-  writePendingMessageJournal(localStorage, ownerId, writes);
+  const owner = writes.length ? pendingInputOwner(ownerId) : null;
+  if (!owner) return;
+  writePendingMessageJournal(localStorage, owner, writes);
   void flushPendingMessageJournal().catch(error => captureException(error, { tags: { source: "pending-input-journal" } }));
 }
 

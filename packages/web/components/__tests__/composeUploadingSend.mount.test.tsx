@@ -234,11 +234,12 @@ test("a storage POST that fails once is retried; the message still sends with th
 }, 30_000);
 
 // The popup dismisses on the same tick as Enter. When the send's commit is
-// refused (here: no signed-in owner, so the durable pending-input save throws)
+// refused (here: the durable pending-input save throws, as a full disk does)
 // the popup must stay open with the text intact — dismissing would close over
 // the error toast and drop the message.
 test("a refused commit keeps the popup open with the text instead of dismissing", async () => {
-  useInboxStore.setState({ currentUser: null } as any);
+  const realAdd = useInboxStore.getState().addOptimisticMessage;
+  useInboxStore.setState({ addOptimisticMessage: () => { throw new Error("Your message could not be saved on this device. Keep this window open and try again."); } } as any);
   const uploadGate = deferred<void>();
   const createGate = deferred<void>();
   const { client, restore } = fakeConvex(uploadGate);
@@ -281,6 +282,7 @@ test("a refused commit keeps the popup open with the text instead of dismissing"
   expect(toasts.some((t) => t.startsWith("error:"))).toBe(true);
   expect(calls.filter((c) => c.action === "createSession")).toHaveLength(0);
   expect(useInboxStore.getState().pendingMessages[stubId] ?? []).toHaveLength(0);
+  useInboxStore.setState({ addOptimisticMessage: realAdd } as any);
   await act(() => root.unmount());
   restore();
   container.remove();

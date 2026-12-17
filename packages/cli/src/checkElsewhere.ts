@@ -132,10 +132,10 @@ export const realDeps = (root: string, note: (line: string) => void): ElsewhereD
   hosts: async () => (await import("./run/cli.js")).runHostRoom(),
   run: async (host, projects, maxWaitS) => {
     const { spawn } = await import("./proc.js");
-    const { selfExecInfo } = await import("./selfExec.js");
-    const { executablePath, args } = selfExecInfo(...remoteCheckArgv(host, projects, maxWaitS));
+    const { selfExecArgv } = await import("./selfExec.js");
+    const [command, ...args] = selfExecArgv(...remoteCheckArgv(host, projects, maxWaitS));
     return new Promise<number>((resolve) => {
-      const child = spawn(executablePath, args, { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
+      const child = spawn(command!, args, { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
       child.on("error", () => resolve(70));
       child.on("close", (code) => resolve(code ?? 70));
     });

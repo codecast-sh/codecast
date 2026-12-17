@@ -160,9 +160,11 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
-  test("as a ship command, a conflict and a wait in line go back round (exit 3); landed and refused stay as they are", () => {
+  // A wait in line keeps exit 4 so the flow asks again straight away with its kept place, before the server's minute
+  // of grace runs out; sent round the rebase and check first, it rejoined at the back of the line (ct-112910).
+  test("as a ship command, a conflict goes back round (exit 3); a wait in line, landed and refused stay as they are", () => {
     expect(landExit({ code: 1, line: "conflicts" })).toEqual({ code: 3, line: "conflicts" });
-    expect(landExit({ code: 4, line: "still in line" })).toEqual({ code: 3, line: "still in line" });
+    expect(landExit({ code: 4, line: "still in line" })).toEqual({ code: 4, line: "still in line" });
     expect(landExit({ code: 0, line: "abc" })).toEqual({ code: 0, line: "abc" });
     expect(landExit({ code: 2, line: "refused" })).toEqual({ code: 2, line: "refused" });
   });

@@ -61,7 +61,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, 
 
 let worlds = 0;
 /** sit's setup: a repository that says it ships straight to main, with a check and a ship command of its own. */
-function world(o: { check: string; verdicts: string[] }) {
+function world(o: { check: string; verdicts: string[]; ship?: string }) {
   const n = ++worlds;
   const origin = path.join(sandbox, `origin-${n}.git`);
   const root = path.join(sandbox, `repo-${n}`);
@@ -73,7 +73,8 @@ function world(o: { check: string; verdicts: string[] }) {
   git(root, "checkout", "-q", "-b", "main");
   fs.mkdirSync(path.join(root, ".codecast"));
   fs.writeFileSync(path.join(root, ".codecast", "workspace.toml"), `[ship]\nmode = "direct"\n`);
-  fs.writeFileSync(path.join(root, ".codecast", "line.toml"), `[line.commands]\ncheck = ${JSON.stringify(o.check)}\nship = "git push -q origin HEAD:main && echo \\"Landed $(git rev-parse --short HEAD) on main\\""\n`);
+  const ship = o.ship ?? `git push -q origin HEAD:main && echo "Landed $(git rev-parse --short HEAD) on main"`;
+  fs.writeFileSync(path.join(root, ".codecast", "line.toml"), `[line.commands]\ncheck = ${JSON.stringify(o.check)}\nship = ${JSON.stringify(ship)}\n`);
   fs.writeFileSync(path.join(root, ".gitignore"), ".codecast/worktrees/\n");
   fs.writeFileSync(path.join(root, "a.txt"), "base\n");
   git(root, "add", "-A");
@@ -139,6 +140,8 @@ function server(w: ReturnType<typeof world>, o: { endAt?: string } = {}) {
     sent,
     briefs: () => sent().filter((m) => m.to === CONV && isBrief(m.body)).map((m) => m.body as string),
     progressNodes: () => new Set(calls.filter((c) => c.route === "/cli/workflow-runs/progress").map((c) => c.body.node_id).filter(Boolean)),
+    /** How many times a station started. */
+    starts: (id: string) => calls.filter((c) => c.route === "/cli/workflow-runs/progress" && c.body.node_id === id && c.body.node_status === "running").length,
   };
 }
 
@@ -174,6 +177,19 @@ describe("the shipped change flow, in a repository that ships straight to main",
     expect([...nodes].some((id) => ["pr", "ci", "merge", "verdicts"].includes(id))).toBe(false);
     expect(nodes.has("land__ship")).toBe(true);
     expect(s.sent().at(-1).body).toMatch(/The Ship run on ct-9 is over: Live[.:] /);
+  }, 120_000);
+
+  // A Land that waited its turns in line for the lease (exit 4) asks again at once with the place it kept. Sent round
+  // the rebase and check first, it outlasted the server's minute of grace and rejoined at the back (ct-112910), and
+  // every wait spent one of Rebase's three visits (ct-113148).
+  test("a Land still in line asks again straight away, without another rebase, then lands", async () => {
+    const ship = `if [ ! -f "$FAKE_STATE/waited" ]; then touch "$FAKE_STATE/waited"; echo "still waiting for the lease after 40m: 3rd in line"; exit 4; fi; git push -q origin HEAD:main && echo "Landed $(git rev-parse --short HEAD) on main"`;
+    const w = world({ check: "test -f a.txt", verdicts: ["approve"], ship });
+    const s = server(w);
+    expect(await run(w)).toBe("completed");
+    expect(s.starts("land__ship")).toBe(2);
+    expect(s.starts("land__rebase")).toBe(1);
+    expect(git(w.origin, "rev-parse", "main")).toBe(git(w.root, "rev-parse", "feat"));
   }, 120_000);
 
   test("the checkout's own edits pick neither the path nor the land command: main's ship command lands the change", async () => {

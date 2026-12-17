@@ -8,6 +8,7 @@ import { Doc, Id } from "./_generated/dataModel";
 import { isTeamMember } from "./privacy";
 import { requireUser } from "./lib/auth";
 import { normalizeRepository, repositoryOwner } from "./lib/gitRefs";
+import { deletePrParts } from "./lib/prParts";
 import {
   parseOwnerRepo,
   newGithubAppInstallNonce,
@@ -593,12 +594,10 @@ export const withdrawUnroutedRepositoryRows = internalMutation({
 /** The rows that exist only beside one pull request. */
 async function deletePullRequestDependents(ctx: { db: any }, prId: Id<"pull_requests">) {
   for (const table of ["pull_request_sessions", "reviews", "review_comments"] as const) {
-    const rows = await ctx.db
-      .query(table)
-      .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", prId))
-      .collect();
+    const rows = await ctx.db.query(table).withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", prId)).collect();
     for (const row of rows) await ctx.db.delete(row._id);
   }
+  await deletePrParts(ctx, prId);
 }
 
 // ── Resolving an installation for a repository ──

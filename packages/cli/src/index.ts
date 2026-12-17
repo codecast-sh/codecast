@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
 import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
@@ -19,14 +20,15 @@ import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MAR
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
-import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unclaimedLine, underTarget } from "./taskClaim.js";
+import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
 import { AUTONOMY_LABEL, autonomyOn, autonomySentence, lineStartsOn, switchFromStageWord } from "@codecast/shared/contracts/roleAutonomy";
 import open from "open";
 import * as fs from "fs";
-import { selfExecInfo } from "./selfExec.js";
+import { selfExecArgv, selfExecInfo } from "./selfExec.js";
+import { entryArgv } from "./bunIsolation.js";
 import * as path from "path";
 import * as os from "os";
 import { spawn, spawnSync, execSync } from "./proc.js";
@@ -248,7 +250,6 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
 import { clearTaskPulse, clearTaskPulseIfBound, readTaskPulseFor, recordTaskFiled, recordTaskStart, writeTaskPulse } from "./taskPulse.js";
 import type { MachineCapKey } from "./machineCaps.js";
-import { noEnvFileArgs } from "./castInvocation.js";
 
 /**
  * How a daemon started outside launchd and systemd is spawned. It runs from the filesystem root, as a launchd daemon
@@ -504,6 +505,7 @@ async function autoBindFromEnv(): Promise<void> {
   const taskShortId = process.env.CODECAST_TASK_ID;
   const planShortId = process.env.CODECAST_PLAN_ID;
   if (!taskShortId && !planShortId) return;
+  if (process.argv.slice(2).filter((a) => !a.startsWith("-")).slice(0, 2).join(" ") === "mcp connect") return; // a stand-in an agent config runs posts only what the agent asked
 
   const sessionId = detectCurrentSessionId();
   if (!sessionId) return;
@@ -1105,10 +1107,10 @@ function startDaemonQuiet(): void {
   const daemonTsPath = path.join(__dirname, "daemon.ts");
   const daemonJsPath = path.join(__dirname, "daemon.js");
 
-  if (fs.existsSync(daemonTsPath)) {
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], daemonSpawnOptions());
-  } else if (fs.existsSync(daemonJsPath)) {
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], daemonSpawnOptions());
+  const daemonEntry = [daemonTsPath, daemonJsPath].find((p) => fs.existsSync(p));
+  if (daemonEntry) {
+    const [command, ...args] = entryArgv(process.execPath, daemonEntry);
+    child = spawn(command!, args, daemonSpawnOptions());
   } else {
     child = spawn(process.execPath, ["_daemon"], daemonSpawnOptions());
   }
@@ -1605,8 +1607,8 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   try {
     ownsInstallation = ownsDaemonInstallation();
     if (!ownsInstallation) return false;
-    const { executablePath, args } = getExecutableInfo("_build-id");
-    const r = spawnSync(executablePath, args, {
+    const [command, ...args] = selfExecArgv("_build-id");
+    const r = spawnSync(command!, args, {
       encoding: "utf-8",
       timeout: 5000,
       env: { ...process.env, CODECAST_NO_AUTO_UPDATE: "1" },
@@ -1707,12 +1709,10 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   const daemonTsPath = path.join(__dirname, "daemon.ts");
   const daemonJsPath = path.join(__dirname, "daemon.js");
 
-  if (fs.existsSync(daemonTsPath)) {
-    // Dev mode: run daemon.ts with bun
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonTsPath], daemonSpawnOptions());
-  } else if (fs.existsSync(daemonJsPath)) {
-    // Built JS mode: run daemon.js
-    child = spawn(process.execPath, [...noEnvFileArgs(), daemonJsPath], daemonSpawnOptions());
+  const daemonEntry = [daemonTsPath, daemonJsPath].find((p) => fs.existsSync(p));
+  if (daemonEntry) {
+    const [command, ...args] = entryArgv(process.execPath, daemonEntry);
+    child = spawn(command!, args, daemonSpawnOptions());
   } else {
     // Binary mode: spawn self with _daemon argument
     // Use process.execPath which is the actual executable path in compiled binaries
@@ -6726,8 +6726,7 @@ program
     "Your teams, their people, and which directories share with them\n\n" +
     "Examples:\n" +
     "  cast teams                      # List your teams\n" +
-    "  cast teams members [team]       # The team's people and their @handles (message one: cast chat dm)\n  cast team focus \"<words>\"      # Who decides for which areas: \"Sam: deals, intros; Jo: desk\" (--dry-run previews)\n" +
-    "  cast teams mappings             # Show directory-to-team mappings\n" +
+    "  cast teams members [team]       # The team's people and their @handles (message one: cast chat dm)\n  cast team focus \"<words>\"      # Who decides for which areas: \"Sam: deals, intros; Jo: desk\" (--dry-run previews)\n  cast team focus --days \"Jo=mon,tue\"  # The days someone works; off them, their decisions go to their cover\n  cast teams mappings             # Show directory-to-team mappings\n" +
     "  cast teams map <path> <team>    # Share a directory with a team (asks about past sessions)\n" +
     "  cast teams map <path> <team> --new-only   # Share sessions from today on\n" +
     "  cast teams lock <path>          # Never share: no rule can share the folder\n" +
@@ -6738,9 +6737,10 @@ program
   .argument("[team]", "Team ID or name (for map and focus)")
   .option("--include-past", "Share every session already in the directory (no prompt)")
   .option("--new-only", "Share only sessions started from now on (no prompt)").option("--dry-run", "focus: show the map the words make, change nothing")
+  .option("--days <who=days>", "focus: the weekdays a member works, e.g. \"Jason=mon,tue\" or \"Jo=every day\" (repeatable)", (v: string, all: string[] = []) => [...all, v])
   .option("--team <name|id>", "The team, as a flag the way other commands take it (members, focus, map)")
   .option("--json", "Bare: [{id, name, role, active}]. members: {team: {id, name}, people: [{handle, name, role, is_you, ...}]}. mappings: {mappings: [{path, team_name, private}]}")
-  .action(async (action, pathArg, teamArg, options: { includePast?: boolean; newOnly?: boolean; dryRun?: boolean; json?: boolean; team?: string }) => {
+  .action(async (action, pathArg, teamArg, options: { includePast?: boolean; newOnly?: boolean; dryRun?: boolean; json?: boolean; team?: string; days?: string[] }) => {
     if (options.json && action && !["members", "people", "mappings"].includes(action)) {
       console.error(`cast teams ${action} has no --json output; it prints what it changed. --json reads: cast teams, cast teams members, cast teams mappings`);
       process.exit(1);
@@ -6799,7 +6799,7 @@ program
       return;
     }
 
-    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await readWorkspace(teamArg), workspaceLabel, pathArg, !!options.dryRun);
+    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await readWorkspace(teamArg), workspaceLabel, pathArg, !!options.dryRun, options.days ?? []);
     if (action === "members" || action === "people") {
       const ws = await readWorkspace(pathArg);
       if (ws.kind !== "team") {
@@ -18107,9 +18107,9 @@ async function printTaskShow(t: any, options: any, line?: import("./taskShow.js"
  *  `cast task ready --claim`: the task pulse and the plan binding always, and
  *  the server's notes unless `quiet` (--json prints the result instead). */
 async function afterTaskStarted(shortId: string, sessionId: string | null, result: any, opts: { quiet?: boolean } = {}): Promise<void> {
-  const boundPlan = await recordTaskStart(sessionId, shortId, result.plan_id, (planId, session) =>
-    cliPost("/cli/plans/bind", { short_id: planId, session_id: session }));
+  const boundPlan = await recordTaskStart(sessionId, shortId, result.plan_id, (planId, session) => cliPost("/cli/plans/bind", { short_id: planId, session_id: session }, { throwOnError: true }));
   if (opts.quiet) return;
+  const unbound = unboundStartLine(result, shortId); if (unbound) console.log(`${c.yellow}${unbound}${c.reset}`); // the start moved the task but bound no session
   const blockers = listedBlockers({ open_blockers: result.open_blockers ?? [] }, checkoutWords(getRealCwd()));
   // A session now holds a task that cannot move yet: say how to park it.
   const park = sessionId && blockers.length ? ` ${parkingLine((result.open_blockers ?? []).filter((b: unknown) => typeof b === "object"), shortId)}` : "";
@@ -23421,6 +23421,8 @@ program.hook('preAction', (thisCommand, actionCommand) => {
   if (process.env.DEBUG_CLI) {
     console.error(`[DEBUG] preAction hook: cmd=${cmdName} args=${args}`);
   }
+  // `mcp connect` is an agent's MCP server: it posts to the backend itself and starts nothing beside it.
+  if (cmdName === 'connect' && actionCommand.parent?.name() === 'mcp') return;
   const internalCmds = ['start', 'stop', 'status', 'daemon', 'codecast', '_daemon', '_watchdog', 'auth', 'login', 'update', 'agent-context', 'config', 'register', 'unregister', 'relay'];
   if (!internalCmds.includes(cmdName)) {
     logCliCommand(cmdName, args);

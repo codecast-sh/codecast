@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
+import { entryArgv } from "./bunIsolation.js";
 import path from "node:path";
 import { castArgv, readPoolMarker, tickCiPool, type PoolMarker } from "./ciPoolHost.js";
 import { sh } from "./ciRun/executor.js";
@@ -310,6 +311,6 @@ describe("the CI pool's daemon tick", () => {
     writeFileSync(f, JSON.stringify({ role: "ci", pool: "codecast-ci", repo: "codecast-sh/codecast", host: "codecast-ci-1", slots: 1 }));
     expect(readPoolMarker(f)).toMatchObject({ repo: "codecast-sh/codecast", host: "codecast-ci-1", slots: 1 });
     expect(castArgv("/usr/local/bin/cast", "/whatever")).toEqual(["/usr/local/bin/cast"]);
-    expect(castArgv("/x/bun", path.join(import.meta.dir, "daemon.ts"))).toEqual(["/x/bun", "--no-env-file", path.join(import.meta.dir, "index.ts")]);
+    expect(castArgv("/x/bun", path.join(import.meta.dir, "daemon.ts"))).toEqual(entryArgv("/x/bun", path.join(import.meta.dir, "index.ts")));
   });
 });

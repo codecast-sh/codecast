@@ -140,6 +140,12 @@ elif [[ "$(uname)" == "Darwin" ]]; then
   bun scripts/computer-helper-release.ts boot "$OUTPUT_DIR"
 fi
 
+host_binary="$OUTPUT_DIR/codecast-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')"
+if [[ -x "$host_binary" ]]; then
+  echo ""
+  bun scripts/verify-no-autoload.ts "$host_binary"
+fi
+
 echo ""
 echo "All binaries built:"
 ls -lh "$OUTPUT_DIR"

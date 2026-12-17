@@ -51,8 +51,9 @@ export const PARKED_ON_CAP = 10;
  *  paused run waits at a gate on a person, so it parks only while that gate's
  *  card is out (gate_decision_id): with none, nobody sees it. A run counts only
  *  on the spawner's own machine (runner_device unset, or the session's
- *  owner_device_id): the classifier trusts a run only while the spawner's
- *  daemon reports, and a run placed on another machine (`cast flow run
+ *  owner_device_id): that run's end resumes the spawner through its own
+ *  daemon, held until the machine is back and bounded by PARKED_WAKE_TTL_MS
+ *  while it is off, while a run placed on another machine (`cast flow run
  *  --device`, a cloud host) can die there unseen, so the spawner falls back to
  *  the 2h claim window. */
 export function runParksSpawner(run: Doc<"workflow_runs">, conv: Conv): boolean {

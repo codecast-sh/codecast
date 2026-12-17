@@ -49,7 +49,6 @@ export type GatheredCloseFacts = {
   inFlight: CloseFacts["inFlight"];
   /** Armed triggers injecting into it (contracts/armedTrigger). */
   armedTriggers: number;
-  lastHeartbeat: number | null;
   /** The codecast flow run it started (not one it is a station of) is running or pending. */
   runLive: boolean;
   /** That run executes inside its own agent process (a Workflow-tool run). */
@@ -60,7 +59,7 @@ export type GatheredCloseFacts = {
 
 /** One session's Close facts: the shared rules over the row and what each side gathered. */
 export function closeFactsFrom(row: CloseFactsRow, g: GatheredCloseFacts, now: number): CloseFacts {
-  const parked = rowParkedWakeLive({ parked_wake_kind: row.parked_wake_kind, updated_at: row.updated_at ?? 0, last_heartbeat: g.lastHeartbeat }, now);
+  const parked = rowParkedWakeLive({ parked_wake_kind: row.parked_wake_kind, updated_at: row.updated_at ?? 0 }, now);
   return {
     inFlight: g.inFlight,
     role: !!row.persistent || !!row.standing_role_id,

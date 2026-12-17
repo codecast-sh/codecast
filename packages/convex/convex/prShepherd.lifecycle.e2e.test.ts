@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { withPrParts } from "./lib/prParts";
 import { getFunctionName } from "convex/server";
 import { hashToken } from "./apiTokens";
 import { cancelTask, cancelTasksBoundToConversation, completeTaskRun, matchTaskTriggers, reactivateTasksCanceledOnKill, renewLease } from "./agentTasks";
@@ -135,7 +136,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     expect((await f.db.get(greenWatch)).run_at).toBeGreaterThan(0);
     expect((await f.db.get(f.pr().shepherd_task_id)).run_at).toBeUndefined();
     expect(f.pr().shepherd_wake_count).toBe(0);
-    expect(f.pr().behind_by).toBe(3);
+    expect((await withPrParts(f.ctx, f.pr())).behind_by).toBe(3);
     expect(f.pr().checks_state).toBe("success");
     await call(applyMergeState, f.ctx, { pr_id: f.pr()._id, mergeable: false, mergeable_state: "dirty" });
     expect(f.pr().shepherd_wake_count).toBe(1);
@@ -156,7 +157,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     expect(pending.retry).toBe(true);
     expect(f.pr().shepherd_state).toBe("conflicts");
     expect(f.pr().mergeable_state).toBe("dirty");
-    expect(f.pr().behind_by).toBe(114);
+    expect((await withPrParts(f.ctx, f.pr())).behind_by).toBe(114);
     expect(f.pr().shepherd_wake_count).toBe(1);
 
     // The computed answer arrives and says the same thing, so it stays quiet.

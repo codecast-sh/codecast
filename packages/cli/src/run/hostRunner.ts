@@ -588,7 +588,7 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
   const startExec = (id: string) => {
     const log = fs.openSync(path.join(runDir(id), "runner.log"), "a");
     const self = process.argv[1]!;
-    const child = cp.spawn(process.execPath, [self, "exec", id], { detached: true, stdio: ["ignore", log, log], env: process.env });
+    const child = cp.spawn(process.execPath, [self, "exec", id], { cwd: path.dirname(self), detached: true, stdio: ["ignore", log, log], env: process.env });
     child.unref();
     return child.pid;
   };

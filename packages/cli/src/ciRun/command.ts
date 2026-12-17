@@ -23,7 +23,7 @@ import { LocalExecutor, setSetupTimeout, sh, SlotExecutor } from "./executor.js"
 import { admissionRefusal, ciSlotCount, ciSlotDir, describeReadings, holdCiSlot, hostNote, hostReadings, markAvoid, requeueInfra, sampleResources, setAside, thresholdsOf, withHostNote, type RunResources } from "./host.js";
 import { Masker } from "./mask.js";
 import { runCommit, type RunInput } from "./run.js";
-import { noEnvFileArgs } from "../castInvocation.js";
+import { entryArgv } from "../bunIsolation.js";
 
 export type RunOptions = {
   repo?: string;
@@ -55,7 +55,7 @@ export const RUN_EXIT = { success: 0, failure: 1, infra: 2, refused: 3 } as cons
 /** How to start this same cast: the compiled binary, or bun with the entry script when run from source. */
 export function selfArgv(): string[] {
   const script = process.argv[1];
-  return script && /\.(ts|js|mjs)$/.test(script) && existsSync(script) ? [process.execPath, ...noEnvFileArgs(), path.resolve(script)] : [process.execPath];
+  return script && /\.(ts|js|mjs)$/.test(script) && existsSync(script) ? entryArgv(process.execPath, path.resolve(script)) : [process.execPath];
 }
 
 const git = (dir: string, args: string[], timeoutMs?: number) => sh("git", ["-C", dir, ...args], { timeoutMs });
