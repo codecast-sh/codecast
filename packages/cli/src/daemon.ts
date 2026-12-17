@@ -8600,9 +8600,15 @@ async function executeRemoteCommand(
         // A mass continue paces one resume every 20s. Moving the fleet in the
         // middle of that pace is how a click onto an empty account lasted
         // thirty seconds and the continues came back on the spent one.
-        if (profile && pacedAccountRevive && pacedAccountRevive.profile !== profile) {
-          log(`[ACCOUNTS] not moving the fleet to "${profile}": paced continues are still going out on "${pacedAccountRevive.profile}"`);
-          result = JSON.stringify({ switched: null, killed: 0, continued: 0, held_for: pacedAccountRevive.profile });
+        const pacedHold = (): string | null =>
+          profile && pacedAccountRevive && pacedAccountRevive.profile !== profile ? pacedAccountRevive.profile : null;
+        const holdForPace = (heldFor: string): void => {
+          log(`[ACCOUNTS] not moving the fleet to "${profile}": paced continues are still going out on "${heldFor}"`);
+          result = JSON.stringify({ switched: null, killed: 0, continued: 0, held_for: heldFor });
+        };
+        const heldBefore = pacedHold();
+        if (heldBefore) {
+          holdForPace(heldBefore);
           break;
         }
 
@@ -8763,6 +8769,17 @@ async function executeRemoteCommand(
         const gateWaitMs = Date.now() - gateWaitStarted;
         if (gateWaitMs > 250) {
           log(`[ACCOUNTS] ${profile ? `switch to "${profile}"` : "recovery"} waited ${gateWaitMs}ms for in-flight Claude launches to spawn`);
+        }
+        // Asked again behind the gate: a switch that queued while another
+        // was mid-run saw no pace when it arrived, and would otherwise move
+        // the fleet the moment that one started its continues (2026-12-16,
+        // peter then nora 12s apart: 26 continues each, half on the wrong
+        // account).
+        const heldBehindGate = pacedHold();
+        if (heldBehindGate) {
+          releaseAccountSwitch();
+          holdForPace(heldBehindGate);
+          break;
         }
         try {
           let switched: string | null = null;

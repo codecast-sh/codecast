@@ -74,7 +74,7 @@ import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
-import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
+import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
@@ -398,6 +398,9 @@ export const requestAccountSwitch = mutation({
     // the swapping machine's switch_account row, so the row the click painted
     // settles when that daemon reports; a replayed request queues nothing.
     request_id: v.optional(v.string()),
+    // Switch even when the target's meter says it has no room (a person who
+    // knows the reading is wrong). Without it a spent target is refused.
+    force: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -441,6 +444,11 @@ export const requestAccountSwitch = mutation({
           ? "That device's daemon is offline"
           : "No online daemon on a primary (non-remote) device to execute the switch",
       );
+    }
+
+    if ((args.profile || args.email) && !args.force && !args.dry_run) {
+      const refusal = await spentTargetRefusal(ctx, userId, online, primary, { profile: args.profile, email: args.email }, now);
+      if (refusal) throw new Error(refusal);
     }
 
     // A pure swap (continue_blocked: false) selects nothing, so `skipped` is
@@ -520,6 +528,50 @@ export const requestAccountSwitch = mutation({
 // A recovery a person started: recorded as "manual" (so the loop's cooldown
 // and attempt memory see it) with the decision it amounts to, so the park card
 // can follow it the same way it follows the loop's own.
+// A manual switch moves the whole fleet, the cloud hosts that draw the pool
+// included, so a switch onto an account with no room parks every session
+// again a turn later. On 2026-12-16 agents on several machines each picked a
+// target from a view that showed pool accounts as unmeasured, and one host's
+// fleet went claude@ (week full) -> nora@ (5-hour window full) -> claude7@
+// (week full) in 25 minutes, every hop a fresh round of limit banners. The
+// server holds the one meter that counts (poolUsageOverlay: a pool copy reads
+// its holder's), so it refuses the hop and names the accounts that have room.
+async function spentTargetRefusal(
+  ctx: { db: any },
+  userId: Id<"users">,
+  online: Doc<"devices">[],
+  primary: Doc<"devices"> | undefined,
+  target: { profile?: string; email?: string },
+  now: number,
+): Promise<string | null> {
+  const inventories = [primary, ...online.filter((d) => d.device_id !== primary?.device_id)].filter(Boolean) as Doc<"devices">[];
+  let email = target.email?.toLowerCase();
+  for (const d of inventories) {
+    if (email) break;
+    email = targetAccountEmail(d.cc_accounts, target)?.toLowerCase();
+  }
+  if (!email) return null;
+  const base = inventories.find((d) => d.cc_accounts?.profiles?.some((p: any) => p.email?.toLowerCase() === email)) ?? primary;
+  if (!base) return null;
+  const profiles = await poolUsageOverlay(ctx, userId, base.cc_accounts?.profiles ?? []);
+  const hit = profiles.find((p) => p.email?.toLowerCase() === email);
+  if (!hit) return null;
+  const models = await runningClaudeModels(ctx, userId, now);
+  if (!isUsageExhausted(hit.usage, now, models)) return null;
+  const resetsAt = peggedWindow(hit.usage, now)?.resets_at;
+  const fleetEmail = fleetAccount(base.cc_accounts, now).email;
+  const room = fallbackProfiles(profiles, fleetEmail, now, models)
+    .filter((p) => p.email?.toLowerCase() !== email)
+    .slice(0, 3)
+    .map((p) => `${p.name} (${standingLabel(p.usage, now)})`);
+  return (
+    `${hit.email} has no room: ${exhaustedLabel(hit.usage, now)}` +
+    (resetsAt && resetsAt > now ? `, resets in ${formatCountdown(resetsAt - now)}` : "") +
+    `. ${room.length ? `Accounts with room: ${room.join(", ")}.` : "No saved account has room right now."}` +
+    " Switch anyway with --force."
+  );
+}
+
 async function recordManualRecovery(
   ctx: { db: any },
   device: Doc<"devices">,
