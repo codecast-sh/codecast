@@ -7109,7 +7109,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // Cleared with every epoch bump; never persisted: a reload recuts. Ephemeral.
   syncLogFloorsLanded: Record<string, true>;
   noteSyncLogFloorLanded: (floorKey: string) => void;
-  applyReplicatedFloorsLanded: (landed: Record<string, true>) => void;
+  setSyncLogFloorsLanded: (landed: Record<string, true>) => void;
   // Crawl scope (crawlWatermarkScope) → how many times a resync cleared its
   // watermarks this page session (clearCrawlMetaForScope). A crawl in flight
   // through a clear walked from before it, so it must not stamp backfilledAt
@@ -14912,7 +14912,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   noteSyncLogFloorLanded: sync(function (this: Draft, floorKey: string) {
     if (!this.syncLogFloorsLanded[floorKey]) this.syncLogFloorsLanded[floorKey] = true;
   }),
-  applyReplicatedFloorsLanded: sync(function (this: Draft, landed: Record<string, true>) {
+  setSyncLogFloorsLanded: sync(function (this: Draft, landed: Record<string, true>) {
     this.syncLogFloorsLanded = { ...landed };
   }),
   mentionIndex: { tasks: {}, docs: {}, plans: {} },
