@@ -145,9 +145,7 @@ async function flushPendingInputJournal(): Promise<void> {
   }
 }
 
-// Keyed by owner as on web (idbCache.ts pendingInputOwner): the loaded user
-// row, else the stored token's principal; with no account at all the message
-// stays in memory only.
+// The owner rule of idbCache.ts pendingInputOwner: user row, else token principal.
 export function pendingInputOwner(currentUserId?: string | null): string | null {
   return currentUserId ?? (principalSource ? readCachePrincipal().principal : null) ?? null;
 }
@@ -155,8 +153,7 @@ export function pendingInputOwner(currentUserId?: string | null): string | null 
 export function persistPendingMessageChanges(before: PendingMessages, after: PendingMessages, ownerId?: string): void {
   if (before === after) return;
   const writes = pendingMessageWrites(before, after);
-  if (!writes.length) return;
-  const owner = pendingInputOwner(ownerId);
+  const owner = writes.length ? pendingInputOwner(ownerId) : null;
   if (!owner) return;
   if (!PendingStorage?.setItemSync) throw new Error("Update Codecast before sending so your messages can be saved safely.");
   writePendingMessageJournal(pendingJournalStorage, owner, writes);
