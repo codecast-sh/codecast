@@ -1051,7 +1051,7 @@ export async function performIdleDigestFlush(
   const titles: string[] = [], named = new Set<string>();
   for (const row of waiting) {
     const conv = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
-    if (!conv || conv.inbox_killed_at || conv.inbox_stashed_at || conv.inbox_dismissed_at) continue;
+    if (!conv || conv.inbox_killed_at || conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv))) continue;
     // Rows written before hosted conversations stood down above.
     if (isHostedAgentType(conv.agent_type)) continue;
     // Held by "only my top priorities": it stays in the bell, never in an alert.
