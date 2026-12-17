@@ -12871,12 +12871,8 @@ async function processSessionFilePass(
         }
       }
 
-      if (!conversationId && !subagentTranscript) {
-        conversationId = await followAccountCopy(filePath, sessionId, {
-          conversations: conversationCache, titles: titleCache, paneOf: (id) => resumeSessionCache.get(id),
-          rebind: (from, conv, pane) => { rebindConversationSession(from, sessionId, conv, actualProjectPath, conversationCache); registerManagedStartedSession(conv, sessionId, pane); },
-        }) ?? conversationId;
-      }
+      if (!conversationId && !subagentTranscript) conversationId = await followAccountCopy(filePath, sessionId, { conversations: conversationCache, titles: titleCache, paneOf: (id) => resumeSessionCache.get(id),
+        rebind: (from, conv, pane) => { rebindConversationSession(from, sessionId, conv, actualProjectPath, conversationCache); registerManagedStartedSession(conv, sessionId, pane); } }) ?? conversationId;
       let matchedStartedConversation: string | null = null;
       if (!conversationId && !subagentTranscript && !parentConversationId) {
         matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath))?.conversationId ?? null;
@@ -27086,10 +27082,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
         await new Promise(resolve => setTimeout(resolve, 250));
         try {
           const { stdout: paneContent } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-20"]);
-          if (isCodexUpdateDialog(paneContent)) {
-            await tmuxExec(["send-keys", "-t", tmuxSession, "Escape"]);
-            continue;
-          }
+          if (isCodexUpdateDialog(paneContent)) { await tmuxExec(["send-keys", "-t", tmuxSession, "Escape"]); continue; }
           // A machine wake has nobody at the terminal: answer the idle-resume
           // dialog itself. A person's resume still gets asked.
           if (agentType === "claude" && isMachineDeliveredMessage(content) && isClaudeIdleResumeDialog(paneContent)
@@ -27098,13 +27091,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
             continue;
           }
           if (!parsePollMessage(content) && isAgentLoginScreen(paneContent)) throw signedOutError(agentType, holdScreen(paneContent));
-          if (!parsePollMessage(content) && isClaudeBypassWarning(paneContent, true)) {
-            await acceptTrustPrompt(tmuxSession);
-            continue;
-          }
-          if (isAccountCopyDialog(paneContent) && !parsePollMessage(content) && !forkFromSessionId && await answerAccountCopyDialog(paneContent,
-            { enabled: readConfig()?.claude_account_copy_auto === true, sessionId, jsonlPath, account: resumeAccount, accountPrefix: resumeAccountPrefix },
-            (isRow, dialog) => selectHighlightedOption(tmuxSession, isRow, dialog))) continue;
+          if (!parsePollMessage(content) && isClaudeBypassWarning(paneContent, true)) { await acceptTrustPrompt(tmuxSession); continue; }
+          if (isAccountCopyDialog(paneContent) && !parsePollMessage(content) && !forkFromSessionId && await answerAccountCopyDialog(paneContent, { enabled: readConfig()?.claude_account_copy_auto === true,
+            sessionId, jsonlPath, account: resumeAccount, accountPrefix: resumeAccountPrefix }, (isRow, dialog) => selectHighlightedOption(tmuxSession, isRow, dialog))) continue;
           if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) {
             throw new InputBlockedError("terminal is waiting for a human answer");
           }
