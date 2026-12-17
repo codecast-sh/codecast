@@ -281,9 +281,9 @@ export async function runDeployStep(opts: {
   const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
   if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };
   const env = deployEnv(process.env, { sha, id: opts.deploy, actor, ...(d.url ? { url: d.url } : {}), ...(version ? { version } : {}) });
-  // A checkout whose HEAD does not hold the deploy's commit on the default branch runs the step in a clean worktree at
-  // that commit (deployAtCommit.ts).
-  const at = await (opts.checkout ?? stepCheckout)(opts.root, sha, command, { log });
+  // A checkout whose HEAD does not hold the deploy's commit on the default branch runs the step in the target's kept
+  // worktree at that commit (deployAtCommit.ts).
+  const at = await (opts.checkout ?? stepCheckout)(opts.root, sha, command, { target: d.target, log });
   if ("error" in at) return { code: 1, note: at.error };
   if (at.said) log(`${at.said}\n`);
   let code: number;
@@ -360,7 +360,7 @@ export function deployWorkspaceScope(key: unknown): { workspace: "team"; team_id
 }
 
 /** The Returned station: the deploy failed at a step, and that failure comes back to the line as work. */
-export async function returnDeploy(opts: { deploy: string; runId?: string; note?: string; scope?: Record<string, unknown>; read: DeployRead; readRun: (id: string) => Promise<any>; post: Post }): Promise<{ step: LineDeployStep | null; signal: any }> {
+export async function returnDeploy(opts: { deploy: string; runId?: string; note?: string; scope?: Record<string, unknown>; read: DeployRead; readRun: (id: string) => Promise<any>; post: Post }): Promise<{ step: LineDeployStep | null; signal: any; movedTo?: string }> {
   const d = await opts.read(opts.deploy);
   if (!d) throw new Error(`No deploy ${opts.deploy} you can read`);
   const run = opts.runId ? await opts.readRun(opts.runId).catch(() => null) : null;
@@ -371,7 +371,9 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   // the cause line of what reached here. The log stays under it.
   const own = note?.split("\n").map((l) => l.trim().match(/^exited \d+: (.+)$/)?.[1]).filter(Boolean).pop();
   const cause = own ?? deployCauseLine(note);
-  await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
+  const reported = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
+  // The server gave a Send this machine could not take to another machine: nothing failed, so nothing is filed.
+  if (reported?.moved_to) return { step, signal: null, movedTo: reported.moved_to };
   const filed = deployFailureSignal(d, step, note);
   // A deploy that names its own workspace is filed there alone: the runner's default team never rides along.
   const { workspace: _w, team_id: _t, ...scope } = opts.scope ?? {};
