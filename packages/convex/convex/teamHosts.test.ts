@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEVICE_BOUND_TOKEN_PREFIX, hashToken, presentToken } from "@platform/auth/convex";
-import { claimMember, linkTeamHostBeat, list, performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, register, reportMember } from "./teamHosts";
+import { claimMember, list, performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, register, reportMember } from "./teamHosts";
+import { linkTeamHostBeat } from "./lib/teamHostBeat";
 import { makeFakeDb } from "./testDb";
 import { endMembership } from "./lib/teamMembershipEnd";
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { consumeStableContextSpool } from "./conversations";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { makeFakeDb } from "./testDb";
 
 const USER = "users_1" as any;

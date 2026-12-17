@@ -31,7 +31,7 @@ import { gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { stationStay } from "./lib/stationStay";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
-import { resolveOwnerDevice } from "./devices";
+import { resolveOwnerDevice } from "./lib/startQueue";
 import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";

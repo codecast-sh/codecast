@@ -15,7 +15,6 @@
 // moved on.
 
 import type { Doc, Id } from "../_generated/dataModel";
-import { internal } from "../_generated/api";
 import { askCore, peopleFor, withdrawCore, type AnsweredBy } from "../sessionDecisions";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { syncDecisionInbox } from "./decisionInbox";
@@ -27,9 +26,7 @@ type Ctx = { db: any; scheduler: any };
 type Conv = Doc<"conversations">;
 type DecisionRow = Doc<"session_decisions">;
 
-export const PERSON_WAIT_ESCALATE_MS = 24 * 60 * 60 * 1000;
-
-export type PersonAsk = { question: string; options: Array<{ label: string; description?: string }> };
+import { armEscalation, type PersonAsk } from "./personWaitArm";
 
 /** Ask `person` the session's question: one card, its options when given,
  *  else a line to answer in. The same question again lands on the open card
@@ -45,17 +42,6 @@ export async function askPerson(ctx: Ctx, conv: Conv, person: string, ask: Perso
   });
   if (asked?.error) throw new Error(String(asked.error).replace(/^--to /, "--on "));
   return asked.id as Id<"session_decisions">;
-}
-
-/** Start the day the card has to be answered in, from when it was raised. */
-export async function armEscalation(ctx: Ctx, conversationId: Id<"conversations">, decisionId: Id<"session_decisions">): Promise<void> {
-  const card: DecisionRow | null = await ctx.db.get(decisionId);
-  if (!card) return;
-  await ctx.scheduler.runAfter(PERSON_WAIT_ESCALATE_MS, internal.waitingOn.escalatePersonWait, {
-    conversation_id: conversationId,
-    decision_id: decisionId,
-    raised_at: card.created_at,
-  });
 }
 
 const quoted = (q: string) => `"${inlineForeignText(q).replace(/"/g, "'").slice(0, 120)}"`;

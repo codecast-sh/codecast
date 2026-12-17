@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { action, mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
 import type { MappedPull } from "./githubApi";
-import { syncPRCommits } from "./githubWebhooks";
+import { syncPRCommits } from "./lib/prCommitsSync";
 import type { QueryCtx } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";

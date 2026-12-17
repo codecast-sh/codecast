@@ -26,7 +26,8 @@ import { docLiveState, docRevision } from "../../lib/docBody";
 
 // The name a refused write gives for the assistant's own body writes.
 const ASSISTANT_WRITER = { name: "Your assistant" };
-import { applyCancel, insertTask, logVerb } from "../../agentTasks";
+import { applyCancel, logVerb } from "../../agentTasks";
+import { insertTask } from "../../lib/triggerInsert";
 import { hostedHomeStamp, hostedOwnerRefusal } from "../routines";
 import { cadenceOf, firstCadenceRun, plainCadence } from "@platform/assistant/cadence";
 import { firstRunWords } from "@platform/assistant/rules";

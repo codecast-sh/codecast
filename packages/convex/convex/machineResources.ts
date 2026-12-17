@@ -5,13 +5,14 @@ import { verifyApiToken } from "./apiTokens";
 import { resourceSnapshot } from "./machineResourcesSchema";
 import { RESOURCE_HISTORY_LIMIT, RESOURCE_PROCESS_LIMIT, WAITING_JOBS_LIMIT, deviceDisplayName, fmtBytes, fmtCpu, isUnattendedConversation, sustainedResourcePressure, type MachineResourceSnapshot, type ResourceIncident, type ResourcePoint } from "@codecast/shared/contracts";
 import { emitNotification } from "./notificationRouter";
-import { drainStartQueue } from "./workQueue";
+import { drainStartQueue } from "./lib/startQueue";
 import { priorityRank, rankPriorityId } from "./lib/startQueueRank";
 import { groupMemo } from "./lib/priorityGroup";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import type { Doc } from "./_generated/dataModel";
-import type { MutationCtx, QueryCtx } from "./_generated/server";
+import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
+import { listResourceSnapshots } from "./lib/startQueue";
 
 /** The first number in a snapshot that is negative or not finite, as `path=value`; the error names it and the device so a refused report says which collector misread, and where. */
 function invalidMeasurement(value: unknown, path: string): string | null {
@@ -340,13 +341,6 @@ export const setSessionBackground = mutation({
     return { background_sessions: next };
   },
 });
-
-export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
-  const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
-  const devices = await ctx.db.query("devices").withIndex("by_user_id", q => q.eq("user_id", userId)).collect();
-  const ids = new Set(devices.map(d => d.device_id));
-  return rows.filter(r => ids.has(r.device_id));
-}
 
 export const listMine = query({
   args: {},

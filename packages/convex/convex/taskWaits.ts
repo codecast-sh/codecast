@@ -45,7 +45,6 @@ import {
   parkingSession,
   parkOn,
   setterOwed,
-  taskName,
   tellSetters,
   tellSettersClosed,
   tellSettersFailed,
@@ -54,6 +53,7 @@ import {
   type Removed,
   type Skip,
 } from "./lib/waitSetters";
+import { taskName } from "./lib/taskName";
 import { emitNotification } from "./notificationRouter";
 import { tellTaskWaiters } from "./lib/waitingOn";
 import { insertTaskComment } from "./tasks";

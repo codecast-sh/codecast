@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { inferCommitsByOverlap, resolveCommitSessions, newResolveCaches, type CommitDescriptor } from "./blame";
+import { inferCommitsByOverlap } from "./blame";
+import { resolveCommitSessions, newResolveCaches, type CommitDescriptor } from "./lib/commitSessions";
 import { matchCommitByOverlap } from "./blameCore";
 import { makeFakeDb } from "./testDb";
 

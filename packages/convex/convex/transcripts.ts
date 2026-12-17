@@ -41,7 +41,7 @@ import {
 } from "./callRooms";
 import { assertMayDropOwnRoute, isOwnerOnlyRoom, ownRouteAdder } from "./callRoomOwnership";
 import { isTeamMember } from "./privacy";
-import { teamHasFeature } from "./teamFeatures";
+import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { performSessionSend } from "./pendingMessages";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
@@ -101,7 +101,8 @@ export { deliveryClientId, type Route };
 import { routeScreen } from "./lib/shareFrames";
 import { unsentScreenEvents } from "./lib/shareFrameRows";
 import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
-import { callFilmed, callTasks, canReadCall, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
+import { callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
+import { canReadCall } from "./lib/callReadAccess";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
 import {
   assignedSpeaker,

@@ -22,7 +22,7 @@
 // who may read the decision, never the author. A person whose thread is
 // already unread is not notified again: one notice per batch of news.
 
-import { mutation, query } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -410,6 +410,15 @@ export async function relayDecisionReply(
     }
   }
 }
+
+/** relayDecisionReply behind an internal ref, for lib/decisionReplyRelay. */
+export const relayDecisionReplyFor = internalMutation({
+  args: { conversation_id: v.id("conversations"), message: v.object({ _id: v.id("messages"), content: v.optional(v.string()), timestamp: v.number() }) },
+  handler: async (ctx, args): Promise<null> => {
+    await relayDecisionReply(ctx, args.conversation_id, args.message);
+    return null;
+  },
+});
 
 // ── Hand-offs ────────────────────────────────────────────────────────────────
 

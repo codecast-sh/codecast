@@ -3,7 +3,7 @@ import { parseScheduledTask } from "@codecast/shared/contracts";
 import { performDaemonSessionPush, performNeedsInputCheck, performPassWaitUp, performReleaseDeadParentChildren, performRerouteMemberEscalations } from "./notifications";
 import { applyMembershipVisibilityChange } from "./teams";
 import { waitAudienceOf } from "./lib/inboxOwners";
-import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
+import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { applyHideTransition, deleteConversationBySessionIdCore } from "./cleanup";
 import { performSetIdleSummary } from "./idleSummary";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";

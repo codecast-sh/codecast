@@ -416,6 +416,29 @@ export async function watchedPageFilter(ctx: { db: QueryCtx["db"] }, userId: Id<
   return { page_id: String(page.artifact._id), ...(collections?.length ? { collections } : {}) };
 }
 
+/** watcherMayRead behind an internal ref: agentTasks' trigger fan-out asks it
+ *  through ctx.runQuery so agentTasks.ts does not load the page modules. */
+export const watcherMayReadFor = internalQuery({
+  args: { artifact_id: v.id("artifacts"), user_id: v.id("users"), collection: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<boolean> => {
+    const artifact = await ctx.db.get(args.artifact_id);
+    return !!artifact && (await watcherMayRead(ctx, artifact, args.user_id, args.collection));
+  },
+});
+
+/** watchedPageFilter behind an internal ref, for agentTasks.storedEventFilter.
+ *  Its refusal comes back as `error` so the caller throws it as written. */
+export const watchedPageFilterFor = internalQuery({
+  args: { user_id: v.id("users"), target: v.string(), collections: v.optional(v.array(v.string())) },
+  handler: async (ctx, args): Promise<{ filter: { page_id: string; collections?: string[] } } | { error: string }> => {
+    try {
+      return { filter: await watchedPageFilter(ctx, args.user_id, args.target, args.collections) };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+});
+
 /** The calling session's conversation, when the CLI names one of the caller's own: by conversation id (CODECAST_CONVERSATION_ID) or session uuid. */
 async function ownSession(ctx: { db: QueryCtx["db"] }, userId: Id<"users">, ref: { conversation_id?: string; session_id?: string }): Promise<Doc<"conversations"> | null> {
   const id = ref.conversation_id ? ctx.db.normalizeId("conversations", ref.conversation_id) : null;

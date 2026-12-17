@@ -12,8 +12,8 @@ import { describe, expect, setDefaultTimeout, setSystemTime, afterEach, test } f
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { nextShortId } from "./counters";
-import { performSetThreadState } from "./conversations";
-import { inheritLink, linkSession } from "./lib/priorityLinks";
+import { performSetThreadState } from "./lib/threadStateWrite";
+import { inheritLink, linkSession } from "./lib/priorityLinkWrite";
 import { mergePriorities } from "./lib/priorityPass";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import { RERUN_DELAY_MS, RERUN_MAX, CLASSIFIER_DAILY_USD } from "./lib/priorityClassifierHook";

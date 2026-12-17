@@ -26,12 +26,10 @@ import { authorizeRoom, liveMembers } from "./callRooms";
 import { roomSeatClass, type SeatClass } from "./lib/callSeats";
 import { normalizeTeamTaskStatuses } from "@codecast/shared/tasks";
 import { DEFAULT_TEAM_FEATURES, teamFeatureEnabled } from "@codecast/shared/contracts";
-import { decommissionAnchorRow } from "./anchors";
 import { readLocalViewRevision } from "./localFirstCommands";
 import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
-import { stopTeamRecordings } from "./lib/callRecordingRuns";
 import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
   TEAM_MEMBERS_VIEW_CONTRACT_ID,
@@ -740,7 +738,7 @@ export const sweepStaleSessionOwners = internalMutation({
 // database under a key nobody holds any more; its call recordings do not
 // (callRecordings.purgeTeamRecordings).
 export async function retireTeam(
-  ctx: { db: any; scheduler: any },
+  ctx: { db: any; scheduler: any; runMutation: any },
   team: { _id: Id<"teams">; name: string },
   actorId: Id<"users"> | undefined,
 ): Promise<{ members: number; anchors: number }> {
@@ -772,19 +770,10 @@ export async function retireTeam(
     .withIndex("by_team_id", (q: any) => q.eq("team_id", team._id))
     .collect();
   for (const dm of strays) await ctx.db.delete(dm._id);
-  const anchors = await ctx.db
-    .query("anchors")
-    .withIndex("by_team", (q: any) => q.eq("team_id", team._id))
-    .collect();
-  let retired = 0;
-  for (const anchor of anchors) {
-    if (anchor.status === "decommissioned") continue;
-    await decommissionAnchorRow(ctx, anchor);
-    retired++;
-  }
+  const retired: number = await ctx.runMutation(internal.orgRoles.decommissionTeamAnchors, { team_id: team._id });
   // A recording running in one of its rooms stops now: LiveKit would film on
   // until the room empties, and the purge below skips a call still recording.
-  await stopTeamRecordings(ctx, team._id);
+  await ctx.runMutation(internal.callRecordings.stopTeamRecordingsNow, { team_id: team._id });
   // Pictures shared from its calls are public storage URLs nothing can gate,
   // so they go now, a page of calls at a time, rather than serving through
   // the restore window (the calls' public links already stop at the

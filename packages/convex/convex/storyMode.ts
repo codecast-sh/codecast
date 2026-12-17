@@ -3,7 +3,7 @@ import { query, action, internalQuery, internalMutation, internalAction } from "
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessConversation } from "./lib/access";
-import { isLowSignalPrompt } from "./titleGeneration";
+import { isLowSignalPrompt } from "./lib/titleText";
 import { CHEAP_MODEL, callModel } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
 

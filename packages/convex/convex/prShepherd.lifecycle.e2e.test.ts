@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { hashToken } from "./apiTokens";
-import { cancelTask, cancelTasksBoundToConversation, completeTaskRun, insertTask, matchTaskTriggers, reactivateTasksCanceledOnKill, renewLease } from "./agentTasks";
+import { cancelTask, cancelTasksBoundToConversation, completeTaskRun, matchTaskTriggers, reactivateTasksCanceledOnKill, renewLease } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 import { matchPRToConversation, processCheckRunEvent, processPRClosedEvent, processReviewEvent, processReviewCommentEvent } from "./githubWebhooks";
 import { shepherd, watchPRs } from "./prCli";
 import { applyMergeState, bindPRToConversation, retire, wakeShepherd } from "./prShepherd";

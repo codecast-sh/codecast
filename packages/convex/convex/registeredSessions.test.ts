@@ -8,7 +8,8 @@ import { enqueuePendingMessage, healAndNotifyStuckMessages } from "./pendingMess
 import { enqueueKillAndResume } from "./conversations";
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { enqueueStartSession, performClaimDeviceAccount, performMoveSessionToDevice, performReassignToDevice, performReparentSessionToDevice } from "./devices";
+import { performClaimDeviceAccount, performMoveSessionToDevice, performReassignToDevice, performReparentSessionToDevice } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { parkOnCloudHost } from "./cloudPlacement";
 import { performCreateBatch, performFinishSession } from "./sessionMigrations";
 
