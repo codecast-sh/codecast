@@ -1,7 +1,7 @@
-// A send holds only the machine it is on, and a deploy closed by hand ends its run (Dec 15). dp-5774's run sat in Send
-// on Ashot's Main Mac, which could not make a worktree; production and line-flows moved to intern-box-m4pro, and the
-// deploy was closed as failed by hand, yet every auto-deploy pass said "dp-5774 is still sending on production's
-// machine" until the run was cancelled 25 minutes later. Synthetic data only.
+// A send holds only its own target, on the machine it is on, and a deploy closed by hand ends its run (Dec 15).
+// dp-5774's run sat in Send on Ashot's Main Mac, which could not make a worktree; production and line-flows moved to
+// intern-box-m4pro, and the deploy was closed as failed by hand, yet every auto-deploy pass said "dp-5774 is still
+// sending on production's machine" until the run was cancelled 25 minutes later. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";

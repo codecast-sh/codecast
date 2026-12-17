@@ -4754,7 +4754,7 @@ export default defineSchema({
     // that commit back from the automatic deploys (deploySendHold.ts deployRan).
     sent_at: v.optional(v.number()),
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
-    // runner: a send holds only the machine it is on (deploySendHold.ts).
+    // runner: a send holds only its own target, on the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
     // The line_deploy command that asked device_id for it, and each move of a send its machine could not take to the
     // target's next machine (deploySenders.ts).
