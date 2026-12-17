@@ -10128,7 +10128,7 @@ async function executeRemoteCommand(
         // counts them); its line holds counts and a name, never a cookie
         // (secrets/signinCommand.ts).
         const { handleCaptureSigninCommand } = await import("./secrets/signinCommand.js");
-        const out = await handleCaptureSigninCommand(commandArgs, { isRemoteDevice, runCastCommand, log, childErrorDetail }, command === "vault_check_signin");
+        const out = await handleCaptureSigninCommand(commandArgs, { isRemoteDevice, runCastCommand, log, childErrorDetail }, command === "vault_check_signin", commandId);
         result = out.result;
         error = out.error;
         break;

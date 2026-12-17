@@ -489,6 +489,83 @@ describe("cast vault on the wire", () => {
     });
   });
 
+  describe("access: restricted, locked and exposed secrets", () => {
+    const PAYMENTS = { team: "none" as const, grants: [{ to: { group: "g1" }, role: "manage" as const, name: "Payments", people: 4 }, { to: { user: "u2" }, role: "use" as const, name: "Ana" }] };
+    const LOCKED = { _id: "y", short_id: "sec-7", name: "prod-db", kind: "key" as const, status: "locked" as const, workspace: "team:t1", team_id: "t1", created_at: 0, updated_at: 0, locked: true, role: "none" as const, access: PAYMENTS };
+    const PEOPLE = { people: [{ _id: "u1", name: "Sam", handle: "sam", is_you: true }, { _id: "u2", name: "Ana Diaz", handle: "ana" }] };
+
+    test("ls marks a restricted row with who it is for and an exposed one, and puts a locked row last with how to look it up", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : [LOCKED, meta({ access: PAYMENTS, role: "use", exposed: true })]);
+      await h.run();
+      const [first, last] = h.out().split("\n");
+      for (const part of ["stripe-test", "restricted:Payments +1", "exposed"]) expect(first).toContain(part);
+      for (const part of ["sec-7", "locked", "prod-db", "restricted to Payments +1: cast vault access prod-db"]) expect(last).toContain(part);
+    });
+
+    test("show of a locked secret prints only who has it and how to ask, and reads no activity", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : LOCKED);
+      await h.run("show", "prod-db");
+      for (const part of ["sec-7", "locked", "everyone in Acme: no access; Payments (group, 4 people): can manage; Ana: can use", 'cast vault request prod-db --why "<what for>"']) expect(h.out()).toContain(part);
+      expect(h.calls.map((c) => c.path)).not.toContain("/cli/vault/events");
+    });
+
+    test("show of a usable team secret has an access line; an exposed one says to rotate", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/events" ? [] : meta({ access: PAYMENTS, role: "manage", exposed: true }));
+      await h.run("show", "stripe-test");
+      expect(h.out()).toContain("everyone in Acme: no access; Payments");
+      expect(h.out()).toContain("rotate it on the Vault page");
+    });
+
+    test("access prints who can use it and that a person changes it on the Vault page; --json the same facts", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : LOCKED);
+      await h.run("access", "prod-db");
+      for (const part of ["sec-7  prod-db  locked", "Payments", "group, 4 people", "No access", "Only a person changes who can use it, on the Vault page"]) expect(h.out()).toContain(part);
+      expect(h.calls.map((c) => c.path)).toEqual(["/cli/vault/show", "/cli/teams"]);
+      stdout = "";
+      await h.run("access", "prod-db", "--json");
+      expect(JSON.parse(h.out().slice(h.out().indexOf("{")))).toMatchObject({ short_id: "sec-7", restricted: true, locked: true, role: "none", access: PAYMENTS });
+    });
+
+    test("add --only resolves people in the team it lands in and sends the restriction with the value", async () => {
+      process.env.VAULT_TEST_VALUE = VALUE;
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/chat/people" ? PEOPLE : { id: "x", short_id: "sec-4", name: "stripe-test" });
+      await h.run("add", "stripe-test", "--from-env", "VAULT_TEST_VALUE", "--only", "@ana");
+      delete process.env.VAULT_TEST_VALUE;
+      expect(h.calls.find((c) => c.path === "/cli/chat/people")?.body).toMatchObject({ team_id: "t1" });
+      expect(h.calls.find((c) => c.path === "/cli/vault/create")?.body).toMatchObject({ access: { team: "none", grants: [{ to: { user: "u2" }, role: "use" }] }, team_id: "t1" });
+      expect(h.out()).toContain("only Ana Diaz");
+    });
+
+    test("add --only refuses a group name or a personal secret before storing anything", async () => {
+      process.env.VAULT_TEST_VALUE = VALUE;
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/chat/people" ? PEOPLE : { id: "x", short_id: "sec-4", name: "stripe-test" });
+      await expect(h.run("add", "stripe-test", "--from-env", "VAULT_TEST_VALUE", "--only", "Payments")).rejects.toThrow("exit 1");
+      expect(h.out()).toContain("A group is given access on the Vault page");
+      await expect(h.run("add", "stripe-test", "--from-env", "VAULT_TEST_VALUE", "--only", "@ana", "--personal")).rejects.toThrow("exit 1");
+      delete process.env.VAULT_TEST_VALUE;
+      expect(h.out()).toContain("already yours alone");
+      expect(h.calls.map((c) => c.path)).not.toContain("/cli/vault/create");
+    });
+
+    test("request --only proposes the restriction for the fill", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [] : p === "/cli/chat/people" ? PEOPLE : { id: "x", short_id: "sec-9", name: "prod-db", requested: true });
+      await h.run("request", "prod-db", "--only", "ana,sam", "--why", "run the migration");
+      expect(h.calls.find((c) => c.path === "/cli/vault/request")?.body).toMatchObject({ access: { team: "none", grants: [{ to: { user: "u2" }, role: "use" }, { to: { user: "u1" }, role: "use" }] } });
+    });
+
+    test("request of a locked name asks its managers: a filed decision exits 3 like an Ask first wait", async () => {
+      const ask = { requested: true, access_ask: true, id: "y", short_id: "sec-7", name: "prod-db", decision: "sd-12", message: "prod-db: asked Ana in sd-12. End your turn dormant naming sd-12; the answer wakes you, then run the same command again." };
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [LOCKED] : ask);
+      await expect(h.run("request", "prod-db", "--why", "run the migration")).rejects.toThrow("exit 3");
+      expect(h.out()).toContain("asked Ana in sd-12. End your turn dormant naming sd-12");
+      expect(h.calls.find((c) => c.path === "/cli/vault/request")?.body).toMatchObject({ name: "prod-db", why: "run the migration" });
+      // No decision filed (no session to put it on): the message stands and nothing waits.
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? [LOCKED] : { ...ask, decision: undefined, message: "asked on the Vault page" });
+      await h.run("request", "prod-db", "--why", "run the migration");
+      expect(h.out()).toContain("asked on the Vault page");
+    });
+  });
+
   describe("health and flags in ls and show", () => {
     const DAY = 86_400_000;
     test("ls carries 2fa, ask-first, earlier values and each health as a short token", async () => {

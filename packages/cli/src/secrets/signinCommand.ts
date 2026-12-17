@@ -108,7 +108,7 @@ export function chromeReadIsAgents(env: NodeJS.ProcessEnv = process.env, underAg
 export function chromeSigninAsk(site: string, o: { name?: string; personal?: boolean; team?: string } = {}, remote: boolean = isRemoteDevice()): { question: string; command: string; on?: string } {
   const flags = [o.name ? `--name ${shellArg(o.name)}` : "", o.personal ? "--personal" : o.team ? `--team ${shellArg(o.team)}` : ""].filter(Boolean).join(" ");
   return {
-    question: `Save your ${site} sign-in from Chrome to the Vault${o.personal ? " for you" : " for the team"}, so agents start signed in? Click Always Allow if your Mac asks for Keychain access.`,
+    question: `Save your ${site} sign-in from Chrome to the Vault${o.personal ? " for you" : ""}, so agents start signed in? Click Always Allow if your Mac asks for Keychain access.`,
     command: `cast vault save-signin ${shellArg(site)} --from-chrome${flags ? ` ${flags}` : ""}`,
     ...(remote ? { on: RUN_ON_LAPTOP } : {}),
   };
@@ -140,7 +140,7 @@ export function checkChromeSignin(site: string): CheckedSignin {
 export async function saveSignin(
   deps: PublishDeps,
   site: string,
-  o: { name?: string; where: { team_id: string } | { personal: true }; fromChrome?: boolean },
+  o: { name?: string; where: { team_id: string } | { personal: true }; fromChrome?: boolean; vouch?: string; access?: unknown },
 ): Promise<SavedSignin> {
   const host = o.fromChrome ? chromeHost(site) : signinHost(site);
   const name = o.name ?? signinName(host);
@@ -161,8 +161,8 @@ export async function saveSignin(
   if (target.row && !target.row.sites?.length) await call("/cli/vault/update", { ref: target.row.short_id, sites: [host] });
   const res =
     target.action === "created"
-      ? await call("/cli/vault/create", { name, kind: "signin", payload, sites: [host], ...o.where })
-      : await call(target.action === "filled" ? "/cli/vault/fulfill" : "/cli/vault/rotate", { ref: target.row!.short_id, payload });
+      ? await call("/cli/vault/create", { name, kind: "signin", payload, sites: [host], ...o.where, ...(o.access ? { access: o.access } : {}) })
+      : await call(target.action === "filled" ? "/cli/vault/fulfill" : "/cli/vault/rotate", { ref: target.row!.short_id, payload, ...(o.vouch ? { vouch: o.vouch } : {}), ...(o.access && target.action === "filled" ? { access: o.access } : {}) });
 
   // The agent browser that captured it is signed in with exactly this jar:
   // remember it, so its next `open` writes back newer cookies instead of re-injecting.
@@ -202,11 +202,13 @@ export const CAPTURE_SIGNIN_TIMEOUT_MS = 2 * 60 * 1000;
  * child's last line is the outcome JSON (counts, the account name, or the
  * refusal sentence), never a cookie, and that is what the web reads back.
  */
-export async function handleCaptureSigninCommand(commandArgs: string | undefined, deps: CaptureSigninHandlerDeps, check = false): Promise<{ result?: string; error?: string }> {
+/** `commandId` is the command's own id: the save names it (`--vouch`) so the server counts it as the person's write, once. */
+export async function handleCaptureSigninCommand(commandArgs: string | undefined, deps: CaptureSigninHandlerDeps, check = false, commandId?: string): Promise<{ result?: string; error?: string }> {
   if (deps.isRemoteDevice()) return { error: "This is a cloud host, which has no Chrome of the person's: pick a laptop" };
   let a;
   try {
     a = parseCaptureSigninArgs(commandArgs);
+    if (commandId && !a.vouch) a = { ...a, vouch: commandId };
   } catch (err) {
     return { error: `vault_capture_signin: ${(err as Error).message}` };
   }
