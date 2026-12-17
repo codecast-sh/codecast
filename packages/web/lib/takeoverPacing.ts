@@ -69,6 +69,16 @@ function step(): void {
   setTimeout(step, 0);
 }
 
+/** The sim's seam: each browser window takes over at its own moment, so it keeps its own pace window. */
+export function __takeoverPacingSimSlots() {
+  type Slots = { pacingUntil: number };
+  return {
+    fresh: (): Slots => ({ pacingUntil: Number.NEGATIVE_INFINITY }),
+    get: (): Slots => ({ pacingUntil }),
+    set: (s: Slots): void => { pacingUntil = s.pacingUntil; },
+  };
+}
+
 /** For tests: forget the pace window and anything queued. */
 export function resetTakeoverPacingForTests(): void {
   queue.length = 0;

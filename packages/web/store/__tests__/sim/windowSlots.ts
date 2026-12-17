@@ -262,6 +262,9 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "hooks/useConversationMessages.ts:navIndexRequested": { shared: "the conversations whose prompt index a mounted view already asked for; the sim mounts no React, so it stays empty" },
 
   // lib/
+  // A takeover's pace window (ct-112518): each window takes the host role at its own moment.
+  "lib/takeoverPacing.ts:pacingUntil": "window",
+  "lib/takeoverPacing.ts:draining": { shared: "the paced-apply queue's drain flag; only mounted feeders (useConvexSync) queue applies, and the sim mounts no React, so it stays false" },
   "lib/inputQuiet.ts:lastInputAt": { shared: "the person's last keystroke, one keyboard for every window; the sim types nothing, so it never moves" },
   "lib/calls/liveCall.ts:probes": { shared: "how to tell a call is live, registered once at load by boot and the recorder; each probe reads state the sim keeps per window, and the sim reloads nothing" },
   "lib/calls/liveCall.ts:watchers": NO_REACT,
@@ -445,6 +448,8 @@ const SEAMS: Record<string, () => SlotSeam> = {
       set: (s: object) => m.__setSyncActivityForTests((s as Slots)._lastApplyMono, (s as Slots)._applySeq),
     };
   },
+  "lib/takeoverPacing.ts": () =>
+    load<typeof import("../../../lib/takeoverPacing")>("../../../lib/takeoverPacing").__takeoverPacingSimSlots() as SlotSeam,
   "hooks/useBootstrapCollection.ts": () =>
     load<typeof import("../../../hooks/useBootstrapCollection")>("../../../hooks/useBootstrapCollection").__bootstrapSimSlots() as SlotSeam,
   "hooks/useSyncChangeFeed.ts": () =>
