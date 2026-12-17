@@ -27,7 +27,7 @@ import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { nestParentIdOf } from "./ccAccountsShared";
-import { classifierPriorities, type ClassifierChoice, type ClassifierSession, type ClassifierTask } from "./lib/priorityClassifier";
+import { asksAgain, classifierPriorities, type ClassifierChoice, type ClassifierSession, type ClassifierTask } from "./lib/priorityClassifier";
 import { ASKS_PER_SESSION, classifierReads } from "./lib/priorityClassifierHook";
 import type { PassPriority } from "./lib/priorityPass";
 import { firstTyped } from "./lib/priorityPassSchedule";
@@ -207,7 +207,8 @@ export const evalClassify = internalAction({
         const asks: ClassifierEvalResult["placements"][number]["asks"] = [];
         if (!inherited) {
           for (const ask of s.asks) {
-            if (asks.length && choice !== "new") break;
+            // Asked again after "new" or a failed call, as live (asksAgain).
+            if (!asksAgain(choice)) break;
             const priorities = classifierPriorities(state.priorities.filter(isOpenPriority), tasks);
             const reply = await classifyOnce(ctx, { person: read.input.person, priorities, session: ask.session }, args.workspace, false, args.model);
             result.cost_usd += reply.cost_usd;

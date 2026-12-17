@@ -107,7 +107,9 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
         </>
       ) : null}
       {m.readOnly ? (
-        !m.teamSession && !view.mine && m.meId ? (
+        // On a role's own session read-only means not an admin of the role,
+        // whose managers the add would change: the server would refuse it.
+        !m.teamSession && !view.mine && m.meId && !m.isSeat ? (
           <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={addMe} accessibilityRole="button" testID="owners-add-me">
             <FontAwesome name="plus" size={13} color={Theme.cyan} style={styles.lead} />
             <Text style={[styles.rowLabel, { color: Theme.cyan }]}>Add me</Text>

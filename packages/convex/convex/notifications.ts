@@ -52,6 +52,7 @@ import { sessionLabel } from "./lib/sessionLabel";
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
 import { expoPushHeaders, expoWireLimit, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
 import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, serializeExpoPushMessage, utf8ByteLength } from "./lib/expoPushMessage";
+import { stashedAtWithRide } from "./lib/stashRide";
 
 export const sendPushNotification = internalAction({
   args: {
@@ -695,7 +696,7 @@ export async function performNeedsInputCheck(
   // push-etiquette guards (pinned, subagents, spawned fleets, schedule runs)
   // apply to the CHIME only and move below the stall block: a folded schedule
   // run stalled on a permission prompt is exactly the invisible-stall trap.
-  const hidden = !!(conv.inbox_dismissed_at || conv.inbox_stashed_at);
+  const hidden = !!(conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv)));
 
   const session = await ctx.db
     .query("managed_sessions")
@@ -1050,7 +1051,7 @@ export async function performIdleDigestFlush(
   const titles: string[] = [], named = new Set<string>();
   for (const row of waiting) {
     const conv = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
-    if (!conv || conv.inbox_killed_at || conv.inbox_stashed_at || conv.inbox_dismissed_at) continue;
+    if (!conv || conv.inbox_killed_at || conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv))) continue;
     // Rows written before hosted conversations stood down above.
     if (isHostedAgentType(conv.agent_type)) continue;
     // Held by "only my top priorities": it stays in the bell, never in an alert.

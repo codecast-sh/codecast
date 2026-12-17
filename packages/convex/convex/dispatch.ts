@@ -455,10 +455,9 @@ export async function applyPatches(
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;
         // A hosted assistant's question is answered by its owner only, and a
         // Vault Ask first one by the asking session's owner, whose Approve
-        // takes a passkey grant. The refusal
-        // throws, so the outbox treats it as permanent and the client takes
-        // its painted answer back instead of showing it as answered.
-        if (table === "session_decisions") {
+        // takes a passkey grant. The refusal throws, so the outbox treats it as permanent and the client takes
+        // its painted answer back. A late answer (the row settled first, guardClientResolution) is dropped below, never refused.
+        if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe)).length > 0) {
           const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence }, { status: safe.status, answer_index: safe.answer_index });
           if (refusal) throw new Error(refusal);
         }

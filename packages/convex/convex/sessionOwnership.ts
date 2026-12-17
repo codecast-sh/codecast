@@ -26,6 +26,7 @@ import {
   type OwnerRowSnapshot,
 } from "./sessionOwners";
 import { mayEditOwners, ownersOf } from "@codecast/shared/contracts/sessionOwners";
+import { changeSeatManagers, mayChangeSeatOwners } from "./lib/seatOwnersChange";
 import { assertHumanOwner, assertRoleMayOwn, ownerCandidatesFor, ownersChangeFor, resolveOwnerRef, writeOwnersChange, type OwnerCandidate } from "./lib/ownersChange";
 import { originRead } from "./lib/ownersOrigin";
 export { OWNER_CANDIDATE_CAP, type OwnerCandidate } from "./lib/ownersChange";
@@ -278,12 +279,11 @@ async function reparentSessionCore(
   if (setsRole && (conversation.standing_role_id || conversation.anchor_id)) {
     throw new Error("That session is a standing agent's own thread; it cannot be filed under a role");
   }
-  // A role's own session is owned by whom the role reports to (S28,
-  // sessionOwners.stampSeatOwners), so its owner changes only by moving the
-  // role. One writer keeps the chart line and the inbox from disagreeing.
+  // A role's own session is owned by whom the role reports to (S28): an owner
+  // added or removed there is one of the role's managers (lib/seatOwnersChange).
   if ((args.target.kind === "user" || args.target.kind === "owners") && conversation.standing_role_id) {
-    const seatRole = await ctx.db.get(conversation.standing_role_id);
-    throw new Error(`That is @${seatRole?.handle ?? "the role"}'s own session: it belongs to whoever the role reports to. Change who the role reports to instead (cast org reparent @${seatRole?.handle ?? "<role>"} --to <person or @role>, or the role page).`);
+    const { added, removed, row } = await changeSeatManagers(ctx, authUserId, conversation, args.target, note);
+    return { ok: true, short_id: conversation.short_id ?? conversation._id.toString().slice(0, 7), conversation_id: conversation._id, owners: await listOwnerInfos(ctx, conversation._id), added, removed, team: null, shared_with: [], org_role_id: row?.org_role_id ?? null, reports_to: await reportsToOf(ctx, conversation._id, row?.org_role_id, { row }), told: { sessions: 0, roles: 0 } };
   }
   // A session of another team keeps the older refusal below; this one is for a
   // session routed to the role's team that the team cannot see.
@@ -955,7 +955,7 @@ async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conver
     implicit_starter,
     starter_id: facts.starter,
     role_started: !!facts.role_started,
-    can_edit: mayEditOwners(facts, String(authUserId)) || await isSessionOwner(ctx, conversation._id, authUserId, conversation),
+    can_edit: conversation.standing_role_id ? await mayChangeSeatOwners(ctx, authUserId, conversation) : mayEditOwners(facts, String(authUserId)) || await isSessionOwner(ctx, conversation._id, authUserId, conversation),
     owners_changed_at: conversation.owners_changed_at ?? null,
   };
 }

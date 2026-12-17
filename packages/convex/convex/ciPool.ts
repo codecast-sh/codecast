@@ -38,6 +38,11 @@ const MAX_TICK_MS = 2 * 60_000;
 export const BUSY_STALE_MS = 45 * 60_000;
 /** A sha older than this with no runner row is no longer waited for. */
 export const QUEUE_WINDOW_MS = 60 * 60_000;
+/**
+ * Types that run codecast's full CI in about 4 minutes (c8id.16xlarge: 3.8-4.0 min a run; c6id.16xlarge took 4.9-5.4,
+ * ct-112575), woken before any other type of the same market.
+ */
+export const FAST_TYPES = ["c8id.16xlarge"];
 /** Hosts awake at once, whatever the queue: the budget's ceiling (sd-5197: 2 to 4 hosts). */
 export const MAX_AWAKE = 4;
 
@@ -45,6 +50,8 @@ export type PoolHost = {
   id: string;
   name: string;
   market: "spot" | "on-demand";
+  /** The EC2 instance type (c8id.16xlarge); absent in hand-built test hosts. */
+  type?: string;
   state: string;
   /** EC2 resets LaunchTime on every start. */
   startedAt: number;
@@ -102,10 +109,12 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
     .slice(0, usable.length - demand.queued)
     .map((h) => h.id))];
   const want = Math.max(0, Math.min(demand.queued - usable.length, MAX_AWAKE - up.length));
+  // Spot before on-demand (cost); within each, the fastest type first (FAST_TYPES), whatever the hosts are named.
   const rank = (h: PoolHost) => (h.market === "spot" ? 0 : 1);
+  const speed = (h: PoolHost) => (h.type && FAST_TYPES.includes(h.type) ? 0 : 1);
   const candidates = want === 0 ? [] : hosts
     .filter((h) => h.state === "stopped" && (h.market === "spot" || settings.onDemand))
-    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    .sort((a, b) => rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
     .map((h) => h.id);
   const onDemand = candidates.filter((id) => hosts.find((h) => h.id === id)?.market === "on-demand");
   return { candidates, want: Math.min(want, candidates.length), stop, ...(onDemand.length ? { onDemand } : {}) };
@@ -126,6 +135,7 @@ export function parsePoolHosts(xml: string): PoolHost[] {
       id,
       name: tags.get("Name") ?? id,
       market: /<instanceLifecycle>spot<\/instanceLifecycle>/.test(c) ? "spot" : "on-demand",
+      ...((/<instanceType>([^<]+)<\/instanceType>/.exec(c)?.[1]) ? { type: /<instanceType>([^<]+)<\/instanceType>/.exec(c)![1]! } : {}),
       state: /<instanceState>\s*<code>\d+<\/code>\s*<name>([a-z-]+)<\/name>/.exec(c)?.[1] ?? "pending",
       startedAt: Number.isFinite(launch) ? launch : 0,
     });

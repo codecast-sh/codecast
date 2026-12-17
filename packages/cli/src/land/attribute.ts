@@ -21,8 +21,16 @@
  * (writeLedger.ts), read here beside the transcripts.
  *
  * A shell command is read for what it says it writes, not what it did; the
- * latest write decides, and a person or formatter's edit leaves no call at
- * all, so such files come back unattributed for the caller to place.
+ * latest write decides. A command that names nothing it writes (a codemod, a
+ * generator, a formatter run as `bun scripts/x.ts`) still ran over a span of
+ * time from the session's directory in this checkout: a changed file no call
+ * names, last modified inside the spans of exactly one session's commands, is
+ * that session's. The span cannot tell who saved the file: a person's or a
+ * dev server's save inside one session's command (a five-minute test run in
+ * the shared checkout) counts as that session's too, and its change takes the
+ * file whole. That is the price of crediting script-made files. A save outside
+ * every span, or during two sessions' commands at once, comes back
+ * unattributed for the caller to place.
  *
  * Transcripts only grow, so each one is read once: the scan keeps the offset
  * and the writes found so far (cache/land-attribution.json) and reads only
@@ -73,13 +81,14 @@ const TAIL_BYTES = 256 * 1024;
  * Bumped whenever what a transcript line is read as changes: the cache keeps each transcript's writes as read and
  * reads only what was appended since, so a fix to the reading reaches lines already read only through a new version.
  * 4: only the paths a command writes, each from the cd in effect (shellWrites.ts).
+ * 5: the spans of time a session's shell commands in this checkout ran (the header).
  */
-export const CACHE_VERSION = 4;
+export const CACHE_VERSION = 5;
 /**
  * The hash of the code that decides what a cached line credits (attributeCacheRules.test.ts). A change that moves it
  * bumps CACHE_VERSION, or, when it cannot change a credit, only this pin.
  */
-export const CACHE_RULES_HASH = "7a75b9e76ba50a8c";
+export const CACHE_RULES_HASH = "6f880e41478d7a16";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);
@@ -243,6 +252,38 @@ interface ScanState {
   cwd: string | null;
   /** Repo-relative path -> last write time, for every path inside the root. */
   writes: Record<string, number>;
+  /** When each shell command run from inside the root started and ended, as flat [start, end, start, end, ...] (ms). */
+  spans?: number[];
+  /** Shell commands started from inside the root whose result has not been read yet: tool call id -> start (ms). */
+  open?: Record<string, number>;
+}
+
+/** How far a file's mtime may sit outside a command's span and still be its write: transcript stamps are not the process's. */
+const SPAN_SLACK_BEFORE_MS = 1_000;
+const SPAN_SLACK_AFTER_MS = 2_000;
+/** A span older than this is not kept: the cache holds every span of every transcript it reads. */
+const SPAN_KEEP_MS = 14 * 86_400_000;
+/** A command that ran longer than this (a typecheck, a test suite) says nothing: a person's save during it is not its write. */
+const SPAN_LONGEST_MS = 10 * 60_000;
+/**
+ * A git command that moves the working tree rewrites every file it touches, other sessions' uncommitted ones included
+ * (an autostash, a stash pop, a rebase): its span credits nothing.
+ */
+const MOVES_TREE = /\bgit\s+(?:-C\s+\S+\s+|-c\s+\S+\s+)*(?:pull|rebase|stash|merge|reset|switch|checkout|cherry-pick|revert|am|worktree)\b/;
+
+/** Whether `cwd` stands in this checkout itself (not in a worktree nested under it), so a command run there can write it. */
+function standsIn(root: string, cwd: string): boolean {
+  if (!nearRoot(root, cwd, cwd)) return false;
+  return checkoutOf(cwd) === realOf(path.join(root, "."));
+}
+
+/** Whether `at` falls inside one of the spans (the header). */
+export function inSpans(spans: readonly number[] | undefined, at: number): boolean {
+  if (!spans) return false;
+  for (let i = 0; i + 1 < spans.length; i += 2) {
+    if (at >= spans[i] - SPAN_SLACK_BEFORE_MS && at <= spans[i + 1] + SPAN_SLACK_AFTER_MS) return true;
+  }
+  return false;
 }
 
 /** Parse the complete lines in `chunk`, updating `state`. */
@@ -250,8 +291,25 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
   const note = (rel: string | null, at: number) => {
     if (rel && (state.writes[rel] ?? 0) <= at) state.writes[rel] = at;
   };
+  // A shell command from inside the root opens a span; its result closes it (the header).
+  const opened = (id: unknown, command: string, cwd: string, at: number) => {
+    if (typeof id === "string" && at && !MOVES_TREE.test(command) && standsIn(root, cwd)) (state.open ??= {})[id] = at;
+  };
+  const closed = (id: string, at: number) => {
+    const start = state.open?.[id];
+    if (start === undefined) return;
+    delete state.open![id];
+    if (at >= start && at - start <= SPAN_LONGEST_MS) (state.spans ??= []).push(start, at);
+  };
   for (const line of chunk.split("\n")) {
     if (!line) continue;
+    // A result closing an open command span: its id is read without parsing, and only a match is parsed.
+    if (state.open && (line.includes("\"tool_result\"") || line.includes("function_call_output"))) {
+      const id = /"(?:tool_use_id|call_id)":"([^"]+)"/.exec(line)?.[1];
+      if (id && state.open[id] !== undefined) {
+        try { closed(id, Date.parse(JSON.parse(line)?.timestamp) || 0); } catch {}
+      }
+    }
     // Cheap gates before JSON.parse: most lines are messages, reads and results.
     const hasCall = line.includes("\"tool_use\"") || line.includes("function_call") || line.includes("custom_tool_call");
     const hasPatch = line.includes("*** ");
@@ -274,6 +332,8 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
         if (typeof p === "string") note(relIn(root, path.resolve(cwd, p), cwd), at);
       } else if (SHELL_TOOLS.has(block.name) && typeof input.command === "string") {
         for (const rel of shellWrites(input.command, cwd, root)) note(rel, at);
+        // A command left running in the background ends long after its result: its span says nothing.
+        if (!input.run_in_background) opened(block.id, input.command, cwd, at);
       }
     }
 
@@ -284,7 +344,10 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
       if (typeof args === "string") { try { args = JSON.parse(args); } catch {} }
       const command = Array.isArray(args?.command) ? args.command.join(" ") : typeof args?.command === "string" ? args.command : typeof args?.cmd === "string" ? args.cmd : null;
       const workdir = typeof args?.workdir === "string" ? path.resolve(cwd, args.workdir) : cwd;
-      if (command) for (const rel of shellWrites(command, workdir, root)) note(rel, at);
+      if (command) {
+        for (const rel of shellWrites(command, workdir, root)) note(rel, at);
+        opened(payload.call_id, command, workdir, at);
+      }
       const patchText = typeof args === "string" ? args : command ?? (typeof args?.input === "string" ? args.input : null);
       if (patchText?.includes("*** ")) {
         for (const m of patchText.matchAll(PATCH_HEADER)) note(relIn(root, path.resolve(workdir, (m[1] ?? m[2]).trim()), workdir), at);
@@ -325,7 +388,7 @@ const CHUNK_BYTES = 8 * 1024 * 1024;
  */
 function scanIncremental(file: string, size: number, root: string, prior: CacheEntry | undefined, deadline = Infinity, clock: () => number = Date.now): CacheEntry {
   const state: CacheEntry = prior && prior.size <= size && prior.offset <= size
-    ? { ...prior, writes: { ...prior.writes } }
+    ? { ...prior, writes: { ...prior.writes }, ...(prior.spans ? { spans: [...prior.spans] } : {}), ...(prior.open ? { open: { ...prior.open } } : {}) }
     : { offset: 0, size: 0, cwd: null, writes: {} };
   if (state.offset >= size) return { ...state, size };
   const fd = fs.openSync(file, "r");
@@ -347,6 +410,15 @@ function scanIncremental(file: string, size: number, root: string, prior: CacheE
       state.offset += lastNewline + 1;
       if (clock() >= deadline) break;
     }
+    // Spans older than SPAN_KEEP_MS go: no dirty file still waiting on one is worth the cache's size.
+    if (state.spans?.length) {
+      const keepFrom = clock() - SPAN_KEEP_MS;
+      const kept: number[] = [];
+      for (let i = 0; i + 1 < state.spans.length; i += 2) if (state.spans[i + 1] >= keepFrom) kept.push(state.spans[i], state.spans[i + 1]);
+      state.spans = kept;
+    }
+    // A command whose result never came (an interrupted turn) is forgotten once its span could no longer be kept.
+    if (state.open) for (const [id, start] of Object.entries(state.open)) if (start < clock() - SPAN_KEEP_MS) delete state.open[id];
     // Read to the last whole line: the entry stands for the file at `size`, or, cut short, at the offset reached.
     const done = state.offset >= size || size - state.offset < CHUNK_BYTES && clock() < deadline;
     return { ...state, size: done ? size : state.offset };
@@ -452,6 +524,8 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
   }
 
   const sessions = new Map<string, SessionEdits>();
+  // Each session's command spans, with what its SessionEdits row would need if a span credits it.
+  const spansOf = new Map<string, { src: (typeof sources)[number]; spans: number[]; size: number }>();
   const seenFiles = new Set<string>();
   let scanned = 0;
   for (const src of sources) {
@@ -466,9 +540,15 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
     if (entry.size < st.size) partial = true;
     if (entry.offset !== byFile[src.file]?.offset) scanned++;
     byFile[src.file] = entry;
+    const key = src.conversationId ?? src.sessionId;
+    if (entry.spans?.length) {
+      const known = spansOf.get(key);
+      if (known) known.spans.push(...entry.spans);
+      else spansOf.set(key, { src, spans: [...entry.spans], size: st.size });
+      if (!src.file.includes(`${path.sep}subagents${path.sep}`)) Object.assign(spansOf.get(key)!, { src, size: st.size });
+    }
     const hits = Object.entries(entry.writes).filter(([p]) => wanted.has(p));
     if (!hits.length) continue;
-    const key = src.conversationId ?? src.sessionId;
     let s = sessions.get(key);
     if (!s) {
       s = { sessionId: src.sessionId, conversationId: src.conversationId, client: src.client, transcript: src.file, edits: new Map(), lastText: null, lastActivity: 0, status: readStatus(src.sessionId, now) };
@@ -500,6 +580,27 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
   }
   for (const f of Object.keys(byFile)) if (!seenFiles.has(f)) delete byFile[f];
   try { saveCache(cache); } catch {}
+
+  // A changed file no call names, last modified while exactly one session's shell command ran here, is that session's
+  // (the header): a codemod, generator or formatter it ran wrote it.
+  const named = new Set([...sessions.values()].flatMap((s) => [...s.edits.keys()]));
+  for (const p of wanted) {
+    if (named.has(p)) continue;
+    let mtime: number;
+    try { mtime = fs.lstatSync(path.join(root, p)).mtimeMs; } catch { continue; }
+    if (mtime < opts.since) continue;
+    const ran = [...spansOf].filter(([, v]) => inSpans(v.spans, mtime));
+    if (ran.length !== 1) continue;
+    const [key, { src, size }] = ran[0];
+    let s = sessions.get(key);
+    if (!s) {
+      const parent = !src.file.includes(`${path.sep}subagents${path.sep}`);
+      s = { sessionId: src.sessionId, conversationId: src.conversationId, client: src.client, transcript: src.file, edits: new Map(), lastText: parent ? lastAssistantText(src.file, size) : null, lastActivity: 0, status: readStatus(src.sessionId, now) };
+      sessions.set(key, s);
+    }
+    s.edits.set(p, mtime);
+    if (mtime > s.lastActivity) s.lastActivity = mtime;
+  }
 
   const owners = new Map<string, SessionEdits>();
   for (const s of sessions.values()) {

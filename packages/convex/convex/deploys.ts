@@ -24,7 +24,7 @@ import { requireUserOrToken } from "./lib/auth";
 import { resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
-import { stopRunOfClosed } from "./deploySendHold";
+import { deployRan, stopRunOfClosed } from "./deploySendHold";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, readableProjectFor } from "./lib/deployProjects";
@@ -352,16 +352,17 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
   // phone and turned failed deploys on (off by default; lib/textRail).
   if (d.status === "failed" && d.started_by?.user_id) {
     await stageTextAlert(ctx, d.started_by.user_id, { kind: "deploy_failed", body: `Deploy ${title}.`, deploy_id: d._id });
-    // Nobody pressed an automatic deploy, so nobody is watching it: the person it ran as hears it failed, and that its
-    // commit waits (deployTargets.autoDeployTargetsCore holds a failed commit and every older one).
+    // Nobody pressed an automatic deploy, so nobody is watching it: the person it ran as hears it failed, and what
+    // happens next (autoDeployTargetsCore holds a commit a deploy tried and failed, and sends one it never tried again).
     if (d.trigger === "schedule") {
       const why = deployNoteHeadline(d.note);
+      const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `It sent nothing, so an automatic pass sends it again within the hour`;
       await emitNotification(ctx, {
         event_type: "auto_deploy_failed",
         entity_type: "deploy",
         entity_id: d.short_id,
         link: `/deploys?deploy=${d.short_id}`,
-        message: `${d.short_id}, the automatic deploy of ${d.target}${sha}, failed${why ? `: ${why}` : ""}. ${d.target} gets nothing new until a newer commit passes CI or someone deploys it.`,
+        message: `${d.short_id}, the automatic deploy of ${d.target}${sha}, failed${why ? `: ${why}` : ""}. ${next}.`,
         recipient_ids: [d.started_by.user_id],
       });
     }
@@ -600,6 +601,8 @@ export const report = mutation({
     run_id: v.optional(v.string()),
     // The watch station's live report: the carried fixes are watched for this many days from now (DP8).
     watch_days: v.optional(v.number()),
+    // The send step's command ran to an exit: the deploy tried its commit (deploySendHold.ts deployRan).
+    sent: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
@@ -617,6 +620,7 @@ export const report = mutation({
     if (args.commits?.length && !d.commits?.length) patch.commits = args.commits.slice(0, COMMITS_MAX);
     if (args.note) patch.note = args.note.slice(-NOTE_MAX);
     if (args.dirty && !d.dirty) patch.dirty = args.dirty;
+    if (args.sent && !d.sent_at) patch.sent_at = now;
     const runId = args.run_id ? ctx.db.normalizeId("workflow_runs", args.run_id) : null;
     if (runId && !d.run_id) patch.run_id = runId;
     // A marker may have finished it already; a report never moves a deploy backwards.

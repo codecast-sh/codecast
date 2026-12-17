@@ -317,7 +317,7 @@ import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
 import { markSynced, markExamined, updateSyncRecord, getSyncRecord, findUnsyncedFilesAsync, type SyncRecord } from "./syncLedger.js";
 import { ensureGrokFolderTrusted } from "./grokFolderTrust.js";
-import { SyncService, AuthExpiredError, type ConversationLifecycle, type CreateConversationParams } from "./syncService.js";
+import { SyncService, AuthExpiredError, isAuthError, type ConversationLifecycle, type CreateConversationParams } from "./syncService.js";
 import { subagentPromptParent } from "./agentPromptOrigin.js";
 import { declaredSpawnParent } from "./spawnParents.js";
 import { redactSecrets, maskToken } from "./redact.js";
@@ -348,6 +348,7 @@ import {
 } from "./permissionHookWait.js";
 import { getVersion, performUpdate, ensureCastAlias, checkForUpdates, isDevMode, installChannel, updater } from "./update.js";
 import { forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./daemonSelfUpdate.js";
+import { restartWaitsForSends } from "./lineDeploySend.js";
 import { compareVersions } from "@platform/cli-kit/update";
 import { isManagedInstall } from "./managedInstall.js";
 import { readInventoryAsync, toInvocableList } from "./capabilities/inventory.js";
@@ -6066,12 +6067,14 @@ async function sendHeartbeat(): Promise<void> {
       // toward authExpired, which an idle machine (nothing to sync) would
       // otherwise never reach while it looked healthy and synced nothing.
       if (response.status === 401) {
-        if (!readDaemonState().authExpired) handleAuthFailure();
+        handleAuthFailure();
         return;
       }
       log(`Heartbeat failed: ${response.status} ${text}`);
       return;
     }
+    // A beat that lands proves the token works: reopen the calls a rejection closed.
+    if (readDaemonState().authExpired) { log("[AUTH] token accepted again — resuming server calls"); saveDaemonState({ authExpired: false, removedBy: undefined }); }
     resetAuthFailureCount();
     // Same endpoint as the command poll: a beat that lands is proof the
     // backend is reachable, so the outage clock the poll feeds resets here
@@ -10718,6 +10721,7 @@ let ownTokenRejected = false;
 function handleAuthFailure(): boolean {
   ownTokenRejected = true;
   const state = readDaemonState();
+  if (state.authExpired) return true;
   const currentCount = (state.authFailureCount || 0) + 1;
 
   if (currentCount >= AUTH_FAILURE_THRESHOLD) {
@@ -10740,6 +10744,9 @@ async function noteTeamRemoval(): Promise<void> {
   const team = await removedByTeam(siteUrl, deviceId()).catch(() => null);
   if (team) saveDaemonState({ removedBy: team });
 }
+
+// SyncService's transport counts each refusal (handleAuthFailure); a caller holding an AuthExpiredError only asks.
+function tokenRejected(): boolean { return !!readDaemonState().authExpired; }
 
 function resetAuthFailureCount(): void {
   const state = readDaemonState();
@@ -11593,7 +11600,7 @@ async function syncMessagesBatch(
   } catch (err) {
     if (dispatchRefused) throw err;
     if (err instanceof AuthExpiredError) {
-      if (handleAuthFailure()) {
+      if (tokenRejected()) {
         return { authExpired: true, conversationNotFound: false, accepted: false };
       }
     }
@@ -13037,7 +13044,7 @@ async function processSessionFilePass(
       if (!await flushPendingTranscript(pendingMessages, sessionId, conversationId, conversationCache, syncService, retryQueue)) return;
     } catch (err) {
       if (err instanceof AuthExpiredError) {
-        if (handleAuthFailure()) {
+        if (tokenRejected()) {
           transcriptRetryOwners.defer(path.resolve(filePath),sessionId);
           log("⚠️  Authentication expired - sync paused");
           return;
@@ -13540,7 +13547,7 @@ async function processCursorSessionPass(
       if (!await flushPendingTranscript(pendingMessages, sessionId, conversationId, conversationCache, syncService, retryQueue)) return;
     } catch (err) {
       if (err instanceof AuthExpiredError) {
-        if (handleAuthFailure()) {
+        if (tokenRejected()) {
           transcriptRetryOwners.defer(path.resolve(dbPath),sessionId);
           log("⚠️  Authentication expired - sync paused");
           return;
@@ -13713,7 +13720,7 @@ async function processCursorTranscriptFilePass(
         if (!await flushPendingTranscript(pendingMessages, sessionId, conversationId, conversationCache, syncService, retryQueue)) return;
       } catch (err) {
         if (err instanceof AuthExpiredError) {
-          if (handleAuthFailure()) {
+          if (tokenRejected()) {
           transcriptRetryOwners.defer(path.resolve(filePath),sessionId);
             log("⚠️  Authentication expired - sync paused");
             return;
@@ -14060,7 +14067,7 @@ async function processCodexSessionPass(
         }
       } catch (err) {
         if (err instanceof AuthExpiredError) {
-          if (handleAuthFailure()) {
+          if (tokenRejected()) {
           transcriptRetryOwners.defer(path.resolve(filePath),sessionId);
             log("⚠️  Authentication expired - sync paused");
             return;
@@ -14262,7 +14269,7 @@ async function processGeminiSessionPass(
         if (!await flushPendingTranscript(pendingMessages, sessionId, conversationId, conversationCache, syncService, retryQueue)) return;
       } catch (err) {
         if (err instanceof AuthExpiredError) {
-          if (handleAuthFailure()) {
+          if (tokenRejected()) {
           transcriptRetryOwners.defer(path.resolve(filePath),sessionId);
             log("⚠️  Authentication expired - sync paused");
             return;
@@ -14538,7 +14545,7 @@ async function processOpencodeSessionPass(
           });
           conversationId = finishCreate(conversationId);
         } catch (err) {
-          if (err instanceof AuthExpiredError && handleAuthFailure()) {
+          if (err instanceof AuthExpiredError && tokenRejected()) {
           transcriptRetryOwners.defer(opencodeDbPath(),sessionId);
             log("⚠️  Authentication expired - sync paused");
             return;
@@ -14949,7 +14956,7 @@ async function processTranscriptDeltaSessionPass(
         }
       } catch (err) {
         if (err instanceof AuthExpiredError) {
-          if (handleAuthFailure()) {
+          if (tokenRejected()) {
           transcriptRetryOwners.defer(path.resolve(filePath),sessionId);
             log("⚠️  Authentication expired - sync paused");
             return;
@@ -30188,6 +30195,9 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
         forcedUpdateDeclinedFor = `${minVersion}@${latest}`;
         return false;
       }
+      // A deploy's Send running here dies with the restart and is never resumed, so its deploy fails having sent
+      // nothing (dp-6075, Dec 16). Wait for it: the next check installs once no Send runs.
+      if (restartWaitsForSends(`the update to v${minVersion}`, log)) return false;
       logLifecycle("forced_update_start", `current=${currentVersion} min=${minVersion}`);
       await flushRemoteLogs();
       const result = await performUpdate();
@@ -30274,6 +30284,8 @@ async function checkSourceChanged(): Promise<void> {
     if (next.state.pendingId !== sourceRestartState.pendingId && next.state.pendingId) log(`[SOURCE] daemon code changed on disk (${sourceRestartState.bootId} -> ${next.state.pendingId}); restarting once it holds still`);
     sourceRestartState = next.state;
     if (!next.restart) return;
+    // Asked before the build and the stamp, so a restart held by a running deploy Send costs one directory read a tick.
+    if (restartWaitsForSends("the restart onto changed daemon source", log)) return;
     // A tree mid-edit can fail to load; never restart into code that does not build.
     const out = fs.mkdtempSync(path.join(CONFIG_DIR, "tmp-daemon-check-"));
     try {
@@ -30323,6 +30335,8 @@ async function checkDiskVersionMismatch(): Promise<void> {
         }
         return;
       }
+      // Every install (forced, the watchdog's, an auto-update) ends here: no restart under a running deploy Send.
+      if (restartWaitsForSends(`the restart onto v${diskVersion}`, log)) return;
       log(`Disk version mismatch: running=${daemonVersion} disk=${diskVersion}, restarting`);
       logLifecycle("version_mismatch_restart", `${daemonVersion} -> ${diskVersion}`);
       flushRemoteLogs()
@@ -31778,7 +31792,7 @@ async function main(): Promise<void> {
       endpoint: () => {
         const siteUrl = getSiteUrl();
         const apiToken = getAuthToken();
-        return siteUrl && apiToken ? { siteUrl, apiToken } : null;
+        return siteUrl && apiToken ? { siteUrl, apiToken, paused: tokenRejected() } : null;
       },
       log,
     }),
@@ -31797,6 +31811,8 @@ async function main(): Promise<void> {
   // Every echo this daemon uploads names the delivery it settles. Nothing
   // above has awaited since syncService was built, so no upload precedes it.
   syncService.setDeliveryEchoes(deliveryEchoLedger());
+  // Every refusal counts, from any loop; once rejected, no call leaves this client until a heartbeat lands or `cast auth`.
+  syncService.setTokenRejectionHooks({ rejected: handleAuthFailure, blocked: tokenRejected });
   // The last beat's answer, until this boot's first beat: a session resumed
   // at boot launches before it. Known and accepted: if the feature was turned
   // off while the daemon was down, the sessions launched before that first
@@ -31945,7 +31961,7 @@ async function main(): Promise<void> {
   });
   // Folders the person's repos declare for every machine ([host] data), synced through codecast (dataSync/).
   void import("./dataSync/loop.js").then(({ startDataSyncLoop }) => startDataSyncLoop({
-    shouldRun: () => !!readConfig()?.auth_token,
+    shouldRun: () => !!readConfig()?.auth_token && !tokenRejected(),
     log: (m) => log(`[DATA-SYNC] ${m}`),
     firstTickMs: 45_000 * bootPacing.fanoutOffsetScale,
   })).catch((err) => log(`[DATA-SYNC] did not start: ${err instanceof Error ? err.message : String(err)}`));
@@ -32076,31 +32092,7 @@ async function main(): Promise<void> {
     })
     .catch(() => {});
 
-  // Auto-dispatch: detect active plans with bound workflows that haven't started
-  const notifiedPlanWorkflows = new Set<string>();
-  async function checkPlanAutoDispatch() {
-    if (!config.auth_token) return;
-    const siteUrl = (config.convex_url || "").replace(".cloud", ".site");
-    try {
-      const resp = await fetch(`${siteUrl}/cli/plans/list`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_token: config.auth_token, status: "active" }),
-      });
-      const data = await resp.json() as any;
-      const plans = Array.isArray(data) ? data : (data?.plans || []);
-      for (const plan of plans) {
-        if (plan.workflow_id && !plan.workflow_run_id && !notifiedPlanWorkflows.has(plan.short_id)) {
-          notifiedPlanWorkflows.add(plan.short_id);
-          log(`[AUTO-DISPATCH] Plan ${plan.short_id} has workflow ready — start from web UI or: cast workflow run --plan ${plan.short_id}`);
-        }
-      }
-    } catch {}
-  }
-
-  setInterval(() => {
-    checkPlanAutoDispatch().catch(() => {});
-  }, 60_000);
+  void import("./planAutoDispatch.js").then(({ startPlanAutoDispatchLog }) => startPlanAutoDispatchLog({ config, paused: tokenRejected, log }));
 
   setInterval(() => {
     collectResourceSnapshot().catch(() => {});
@@ -34816,11 +34808,12 @@ async function main(): Promise<void> {
     return (err: unknown) => {
       if (timer) return;
       try { teardown(); } catch {}
+      if (isAuthError(err)) handleAuthFailure(); // a refused token counts toward authExpired, which holds the retry below
       const delay = getReconnectDelay();
       const msg = err instanceof Error ? err.message : String(err);
       logDelivery(`${name} subscription errored (${msg.slice(0, 200)}); resubscribing in ${Math.round(delay / 1000)}s`);
       // A refused sign-in fails every resubscribe the same way. Wait, reading
-      // only the local state file, until `cast auth` clears authExpired.
+      // only the local state file, until a heartbeat or `cast auth` clears authExpired.
       const retry = () => {
         if (readDaemonState().authExpired) {
           timer = setTimeout(retry, MAX_DELAY_MS);
@@ -35450,6 +35443,8 @@ export async function runWatchdog(): Promise<void> {
     && forcedUpdateWaits(version, (await updater.fetchManifest().catch(() => null))?.version ?? null)) {
     // The newest release already: a reinstall would restart into the same version (checkForForcedUpdate).
     logLine(`Binary outdated: current=${version} min=${minCliVersion}; it is the newest release, waiting for a newer one`);
+  } else if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0 && restartWaitsForSends("the watchdog's update", logLine)) {
+    // A deploy's Send runs here: the update and the restart it brings wait for it (lineDeploySend.ts).
   } else if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0) {
     logLine(`Binary outdated: current=${version} min=${minCliVersion}, updating...`);
     await sendWatchdogLog("info", `[LIFECYCLE] watchdog_update_start: current=${version} min=${minCliVersion}`);
@@ -35481,7 +35476,7 @@ export async function runWatchdog(): Promise<void> {
       const needsKill = daemonVersion
         ? compareVersions(daemonVersion, version) < 0
         : !!(minCliVersion && compareVersions(version, minCliVersion) >= 0);
-      if (needsKill) {
+      if (needsKill && !restartWaitsForSends("the watchdog's restart onto the new binary", logLine)) {
         logLine(`Daemon running v${daemonVersion || "unknown"} but binary is v${version}, killing to upgrade`);
         await sendWatchdogLog("info", `[LIFECYCLE] watchdog_version_mismatch: daemon=${daemonVersion || "unknown"} binary=${version}, killing`);
         try { process.kill(daemonPid, 15); } catch {}

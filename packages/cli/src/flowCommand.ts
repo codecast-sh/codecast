@@ -313,11 +313,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .option("--foreground", "Run here and wait, rather than handing the run to this machine's daemon")
     .option("--device <name>", "Run the whole flow on this machine of yours (id, label or hostname), in its checkout of this repository; \"here\" keeps it on this one. Default: cast config flow.device")
     .option("--dry-run", "Say what would run on what, and start nothing")
+    .option("--carry-unpushed", "With a session's edits: start even though the change carries the checkout's unpushed commits another session (or none) wrote")
     .option("--team <name>", "Read this team's pool (default: the workspace this directory reads)")
     .option("--library", "Run the library's flow of that name even though the repo's default branch has its own")
     .option("--json", "Print {run_id, task, branch, worktree, files} as JSON")
     .option("--no-subject", "With --task, --branch, --pr or --checkout: no session is the run's subject, so none hears its stages or is asked at its gates")
-    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; title?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
+    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; title?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; carryUnpushed?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
       // Who asked, read before anything else: this session's own agent, false when a subagent runs this or
       // --no-subject says nobody did (ct-101911).
       const asker = opts.subject ? await deps.subjectSession() : false;
@@ -405,8 +406,10 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
             : `${found.label} works on a change, and ${task} has no branch here yet: run it from inside the session that made the change (its own edits), or name the change with --branch or --pr`);
           process.exit(1);
         }
-        if ("branch" in taken) branch = taken.branch;
-        else sessionRef = taken.session;
+        if ("branch" in taken) {
+          branch = taken.branch;
+          if (taken.found) console.error(dim(`  ${task}'s change is ${taken.branch}: ${taken.found}`));
+        } else sessionRef = taken.session;
       }
       // A session's change is read first: a session with nothing here stops before anything is made.
       const { previewSessionChange, previewCheckoutChange, inboxRosterVia, NoCheckoutChange } = await import("./workflow/flowChange.js");
@@ -439,6 +442,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const changeTitle = title ?? (branch ? `Run ${branch} through ${found.label}`
         : pass ? `Ship the shared checkout: ${passFiles} file${passFiles === 1 ? "" : "s"} in ${pass.groups.length} commit${pass.groups.length === 1 ? "" : "s"}`
         : sessionTitle ?? `Change from session ${preview?.session ?? "here"}`);
+      const carried = preview && !opts.carryUnpushed ? (await import("./workflow/unpushedCommits.js")).othersCarriedRefusal(preview.unpushed, preview.session) : null;
       if (opts.dryRun) {
         console.log([bold(found.label), (await import("./flowStagePath.js")).flowStagePath(found, deps.realCwd())].filter(Boolean).join(": "));
         console.log(`on ${branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`}, bound to ${task ?? `a new task "${changeTitle}"`}`);
@@ -459,12 +463,15 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
             console.log(`  ${f}${also ? dim(`  also edited by ${[...new Set(also.map(writer))].join(", ")}`) : ""}`);
           }
           for (const h of preview.held) console.log(`  held out: ${h.path} (${h.why})`);
+          for (const l of preview.leftOut) console.log(`  left out: ${l.path} (${l.why})`);
         }
         for (const l of (await import("./workflow/unpushedCommits.js")).unpushedLines((preview ?? pass)?.unpushed)) console.log(l);
+        if (carried) console.log(`A run would be refused:\n${carried}`);
         console.log(dim("Nothing started (--dry-run)."));
         if (slug === "-") await keepSessionFlow(found, deps);
         return;
       }
+      if (carried) { console.error(`✗ ${carried}`); process.exit(1); }
       // One pass through a flow per checkout at a time: a second would freeze, brief and land the same files again.
       const checkoutGitDir = opts.checkout ? spawnSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf-8" }).stdout.trim() : "";
       if (opts.checkout) {
@@ -588,7 +595,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           process.exitCode = 1;
         }
       }
-      const result = { run_id: runId, task, flow: found.slug, branch: change?.branch ?? null, worktree: change ? worktree : null, files: change?.paths ?? [], shared: change?.shared ?? [], held: change?.held ?? [], ...(change?.unpushed?.length ? { unpushed: change.unpushed.map(({ files, ...c }) => ({ ...c, files: files.length })) } : {}), ...(freed ? { freed } : {}), ...(placed ? { device: placed.device_id } : {}) };
+      const result = { run_id: runId, task, flow: found.slug, branch: change?.branch ?? null, worktree: change ? worktree : null, files: change?.paths ?? [], shared: change?.shared ?? [], held: change?.held ?? [], ...(change?.left_out?.length ? { left_out: change.left_out } : {}), ...(change?.unpushed?.length ? { unpushed: change.unpushed.map(({ files, ...c }) => ({ ...c, files: files.length })) } : {}), ...(freed ? { freed } : {}), ...(placed ? { device: placed.device_id } : {}) };
       if (opts.json) { console.log(JSON.stringify(result)); return; }
       const stages = (await import("./flowStagePath.js")).flowStagePath(found, top);
       console.log(`${bold(found.label)} started on ${task}${placed ? ` on ${placed.name}` : ""}${stages ? `: ${stages}` : ""}`);
@@ -596,6 +603,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         console.log(`  ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} from session ${change.session} on ${change.branch}`);
         for (const s of change.shared) console.log(`  ${s.path} also holds edits from ${s.also.join(", ")}`);
         for (const h of change.held) console.log(`  held out: ${h.path} (${h.why})`);
+        for (const l of change.left_out ?? []) console.log(`  left out: ${l.path} (${l.why})`);
       } else if (change?.source === "checkout") {
         console.log(`  ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} from the shared checkout on ${change.branch}`);
         const bySession = new Map<string, number>();

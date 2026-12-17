@@ -166,6 +166,14 @@ export function classifierRequest(input: ClassifierInput, model: string = PRIORI
 }
 
 /**
+ * Whether a session is asked again after this answer: after "new" or none (a
+ * failed call or an unreadable reply), never after a filing. The live
+ * schedule's rule (lib/priorityClassifierHook asksNow), which every replay
+ * follows too.
+ */
+export const asksAgain = (choice: ClassifierChoice | null): boolean => choice === null || choice === "new";
+
+/**
  * The reply's choice, checked against the input: "new" or a priority the
  * input showed. Null for anything else.
  */

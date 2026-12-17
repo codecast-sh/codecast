@@ -85,6 +85,17 @@ describe("coalescing queued main commits", () => {
 });
 
 describe("a run lost with its host", () => {
+  test("a run that ends infra on its own host closes its runner row, and leaves another run's row alone", async () => {
+    const { t, as, host, team } = await setup();
+    const run = { ...key, host: "codecast-ci-2", run_id: "b8d2e3169ac1-mxpzrch8" };
+    await as(host).mutation(api.ciLeases.claim, run);
+    const row = (run_id: string) => ({ workspace: `team:${team}`, team_id: team, repository: REPO, sha: SHA, name: "codecast-ci", kind: "runner", host: "codecast-ci-2", run_kind: "main", run_id, status: "in_progress", started_at: 1, updated_at: 1 } as any);
+    await t.run(async (ctx) => { await ctx.db.insert("commit_ci", row(`castci-${run.run_id}`)); await ctx.db.insert("commit_ci", { ...row("castci-other"), sha: SHA2 }); });
+    await as(host).mutation(api.ciLeases.finish, { ...run, conclusion: "infra" });
+    const rows = await t.run((ctx) => ctx.db.query("commit_ci").collect());
+    expect(rows.map((r) => [r.run_id, r.status, r.conclusion ?? null]).sort()).toEqual([["castci-b8d2e3169ac1-mxpzrch8", "completed", "infra"], ["castci-other", "in_progress", null]]);
+  });
+
   test("the controller seeing the host stopped queues its run again at once and ends its runner row infra", async () => {
     const { t, as, host, team } = await setup();
     await as(host).mutation(api.ciLeases.claim, { ...key, host: "codecast-ci-2", run_id: "run-a" });

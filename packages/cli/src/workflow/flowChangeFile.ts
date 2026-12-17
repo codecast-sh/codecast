@@ -47,6 +47,8 @@ export type FrozenChange = {
   shared: Array<{ path: string; also: string[]; why?: string }>;
   /** Files the session wrote that stay out: credentials, with why. */
   held: Array<{ path: string; why: string }>;
+  /** Changed files the session touched that the change leaves out on purpose (outside --only, another run's, not cut to its own), with why, so none goes missing unsaid. */
+  left_out?: Array<{ path: string; why: string }>;
   /** A checkout's change: the session that wrote each file, which hears findings that name it. A file no session's edit names has no entry. */
   writers?: Record<string, { conversation: string; session: string }>;
   /** The run works on another machine (`cast flow run --device`): the branch is on origin, and the run fetches it again
@@ -61,6 +63,17 @@ const CHANGE_FILE = "change.json";
 export const BRIEF_TREE = "brief-tree";
 /** Where files the session left in the run's worktree that the change holds out are kept, so the next stage checks the change alone. */
 export const heldDir = (runDir: string) => path.join(runDir, "held");
+
+/**
+ * Why a changed file the session touched stays out of its change (FrozenChange.left_out): a run that listed 5 files
+ * where the session changed 6 said nothing about the sixth (jx7d9jd, Dec 16). `named`: the change's --only list (or
+ * none) takes it; `claimedBy`: the other live run of the session that froze it.
+ */
+export function leftOutWhy(named: boolean, claimedBy: string | null): string {
+  if (!named && claimedBy) return `${claimedBy} of this session froze it, so it ships there; name it with --only to move it into this change`;
+  if (!named) return "--only does not name it";
+  return "its last commit came after this session's last edit of it, and its uncommitted lines cannot be told apart as this session's (another session wrote it since, or this session's edits do not replay onto it); commit it on the branch and run with --branch to ship it";
+}
 
 /** What a refreeze held out of the change and set aside, said to the session in its next brief; empty when nothing. */
 export function heldWords(runDir: string, held: Array<{ path: string; why: string }>): string {

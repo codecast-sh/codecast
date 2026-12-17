@@ -33,6 +33,11 @@ describe("a machine-opened turn after the pin, on the web replica", () => {
   it("keeps a done pin", () => {
     expect(bucketOf(session())).toBe("done");
   });
+  // jx7csbw (ct-112915): a background task's notification 84ms after the pin,
+  // read on a machine clock that runs behind the server's.
+  it("keeps a done pin when the machine's clock puts the turn just before the pin", () => {
+    expect(bucketOf(session({ last_turn_at: PIN_AT - 300 } as any))).toBe("done");
+  });
   it("files Needs You when the turn's settle verdict asks", () => {
     expect(bucketOf(session({ settle_verdict: "needs_input" } as any))).toBe("needs_input");
   });

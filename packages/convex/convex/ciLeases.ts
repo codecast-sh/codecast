@@ -394,9 +394,24 @@ export const finish = mutation({
     await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
     await postLeaseStatus(ctx, row._id);
     await supersedeJudged(ctx, team, repository, args.lane, row, args.conclusion);
+    // A run that ended without judging the commit records no verdict of its own: its row, if it got as far as one,
+    // ends infra rather than reading as running forever.
+    if (args.conclusion === "infra" || args.conclusion === "refused") await closeRunnerRows(ctx, repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
     return { finished: true, holder: row.host };
   },
 });
+
+/** A commit's runner rows still in progress that `which` names end infra: their run is gone without a verdict. */
+async function closeRunnerRows(ctx: any, repository: string, sha: string, which: (r: Doc<"commit_ci">) => boolean, now: number): Promise<number> {
+  const ci: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha)).take(50);
+  let closed = 0;
+  for (const r of ci) {
+    if (r.kind !== "runner" || r.status === "completed" || !which(r)) continue;
+    await ctx.db.patch(r._id, { status: "completed", conclusion: "infra", updated_at: now });
+    closed++;
+  }
+  return closed;
+}
 
 /** The holder gives the sha back unrun (its host is shutting down): queued again for the next host. */
 export const release = mutation({
@@ -443,14 +458,7 @@ export const requeueHostLeases = internalMutation({
       }
     }
     let rows = 0;
-    for (const sha of shas) {
-      const ci: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", args.repository).eq("sha", sha)).take(50);
-      for (const r of ci) {
-        if (r.kind !== "runner" || r.status === "completed" || !r.host || !gone.has(r.host)) continue;
-        await ctx.db.patch(r._id, { status: "completed", conclusion: "infra", updated_at: now });
-        rows++;
-      }
-    }
+    for (const sha of shas) rows += await closeRunnerRows(ctx, args.repository, sha, (r) => !!r.host && gone.has(r.host), now);
     return { requeued, abandoned, rows };
   },
 });

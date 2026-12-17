@@ -100,11 +100,12 @@ for (const [storeKey, cfg] of Object.entries(DISPATCH_TABLE_MAP)) {
 import { makeCollectionSig } from "./wakeSig";
 import { inboxFoldsOf, legacyInboxFoldsToAdopt, toggledInboxFolds } from "./inboxFolds";
 import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessage } from "./gestureBridge";
+import { rideLeadStashInDraft } from "./stashRide";
 // Single source of truth for the agent-status contract, shared with the Convex
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
 import { adoptedByClose, cascadeTakesDownRow, closeAdoptionWindow, closeLeavesStanding } from "@codecast/shared/contracts/closeCascade";
-import { type AgentStatus, fireAndForgetBirthFields, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
+import { type AgentStatus, fireAndForgetBirthFields, type FireAndForgetRow, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
 import {
   rowLiveDeadlines,
   projectInbox,
@@ -338,7 +339,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves, followSessionPane, openInFocusedSessionPane, rekeyTabSession, returnStubPanes,
+  countLeaves, focusStageLeaf, followSessionPane, openInFocusedSessionPane, rekeyTabSession, returnStubPanes,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -834,6 +835,10 @@ export type InboxSession = ToolBlockerRow & {
   // The stash survives trigger wakes (shared isStashHidden); Dim quiets the row in place (isDimmed).
   inbox_stash_hidden?: boolean | null;
   inbox_dimmed_at?: number | null;
+  // Started with Ship it: under its birth hide it is in no list (shared isFireAndForgetHidden).
+  fire_and_forget?: boolean | null;
+  // Rides its lead's stash while the lead holds it (shared stashRideLeadOf).
+  inbox_stash_ride?: number | null;
   // The RETIRED marker — the user tore this session down. Set by every kill
   // surface (`cast kill`, the web killSession command, applyHideTransition's
   // kill branch) and outranks every other state signal: a killed row is never
@@ -1239,6 +1244,7 @@ export type ForkChild = {
   inbox_killed_at?: number | null;
   inbox_pinned_at?: number | null;
   inbox_adopted_at?: number | null;
+  inbox_stash_ride?: number | null;
 };
 
 // The loose conversation-summary shape every cache-seeding surface maps its
@@ -1284,6 +1290,7 @@ export type SessionSummary = {
   inbox_killed_at?: number | null;
   inbox_pinned_at?: number | null;
   inbox_adopted_at?: number | null;
+  inbox_stash_ride?: number | null;
 };
 
 const SUMMARY_PASSTHROUGH_KEYS = [
@@ -1310,6 +1317,7 @@ export const TRIAGE_STAMP_KEYS = [
   "inbox_killed_at",
   "inbox_pinned_at",
   "inbox_adopted_at",
+  "inbox_stash_ride",
 ] as const;
 
 // Build a session cache row from a server summary. The one rule that makes
@@ -2437,6 +2445,10 @@ export type AppTab = {
    */
   layout?: StageNode;
   focusedLeafId?: string;
+  /** Leaves focused before the current one, most recent first: where focus
+   *  goes back to when the focused pane closes. May hold closed leaves; a
+   *  reader skips those. */
+  focusTrail?: string[];
   /** The conversation this tab's Files pane was last opened from (a path
    *  link, a tool card, a diff's Edit: lib/filesPane openInEditor). The code
    *  editor's agent link prefers it while it is still on the stage. */
@@ -2673,6 +2685,7 @@ function workingSetRowOf(s: InboxSession): WorkingSetRow {
     inbox_stashed_at: s.inbox_stashed_at ?? null,
     inbox_snoozed_until: s.inbox_snoozed_until ?? null,
     inbox_adopted_at: s.inbox_adopted_at ?? null,
+    inbox_stash_ride: s.inbox_stash_ride ?? null,
     has_pending_messages: s.has_pending ?? null,
     owned_by_me: s.owned_by_me ?? null,
     // The lead a teammate rides (rollupParentIdOf): the fold and the bucket
@@ -3693,6 +3706,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     nestParentIdOf(s) || "",
     // An adopted child stands alone instead of riding its parent.
     s.inbox_adopted_at ? 1 : 0,
+    s.inbox_stash_ride ?? 0,
     s.forked_from || "",
     orchestrationGroupLabelOf(s) || "",
     // Presence of an unacked assignment flips the row's prominent treatment.
@@ -3981,7 +3995,7 @@ export const INBOX_PAYLOAD_FRESH_MS = 90_000;
 // clock (ct-47609). Fields the server enrichment ships already
 // currency-filtered (user_rest, settle_verdict) are mapped back onto stamps
 // the shared currency rules accept as current.
-function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow {
+function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow & Required<Pick<FireAndForgetRow, "fire_and_forget">> {
   const base = workingSetRowOf(s);
   return {
     ...base,
@@ -3990,6 +4004,8 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     // The Close marker (shared isClosedRow): an open ask holds a close in view.
     inbox_closed_at: s.inbox_closed_at ?? null,
     inbox_stash_hidden: s.inbox_stash_hidden ?? null,
+    // The Ship-it marker the birth hide reads (shared placeProjectableRow).
+    fire_and_forget: s.fire_and_forget ?? null,
     inbox_dimmed_at: s.inbox_dimmed_at ?? null,
     owner_session_id: s.owner_session_id ?? null,
     wait_up_count: s.wait_up_count ?? null,
@@ -9647,11 +9663,10 @@ function hideSessionInDraft(
   const groupIds = sessionValues
     .filter((s) => s._id !== id && nestParentIdOf(s) === id)
     .map((s) => s._id);
-  // A stash leaves nested children (isOrphanOrSubagent) unstamped: they file
-  // with their parent at read time (placeInboxRows), so restoring the parent
-  // brings them back with it. A kill still takes every child down.
+  // A stash stamps no child (store/stashRide). A kill takes every child down.
+  if (mode === "stash") rideLeadStashInDraft(draft, groupIds, now, bridgeUserId(draft));
   const childIds = mode === "stash"
-    ? groupIds.filter((cid) => !isOrphanOrSubagent(draft.sessions[cid]))
+    ? []
     : close
       ? groupIds.filter((cid) => cascadeTakesDownRow(draft.sessions[cid], field, { forceKill: true, close: true, queued: !!draft.sessions[cid]?.has_pending }))
       : groupIds;
@@ -10377,8 +10392,8 @@ function applyGestureInDraft(draft: any, msg: GestureMessage) {
     for (const sid of msg.ids) {
       // A no-op restore still carries a newer causal tombstone. Without these
       // locks, a delayed older kill sees visible nulls and re-applies.
-      acceptTransition(sid, ["inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_killed_at"], {
-        shared: { inbox_dismissed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null, inbox_killed_at: null },
+      acceptTransition(sid, ["inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_stash_ride", "inbox_killed_at"], {
+        shared: { inbox_dismissed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null, inbox_stash_ride: null, inbox_killed_at: null },
       });
     }
     return;
@@ -12202,6 +12217,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         this.sessions[sid].inbox_stashed_at = null;
         // The hidden flag goes with the stash, so a later plain stash is plain.
         if (this.sessions[sid].inbox_stash_hidden) this.sessions[sid].inbox_stash_hidden = null;
+        if (this.sessions[sid].inbox_stash_ride) this.sessions[sid].inbox_stash_ride = null;
         this.sessions[sid].inbox_snoozed_until = null;
         this.sessions[sid].inbox_killed_at = null;
       }
@@ -12210,6 +12226,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         conv.inbox_dismissed_at = null;
         conv.inbox_stashed_at = null;
         if (conv.inbox_stash_hidden) conv.inbox_stash_hidden = null;
+        if (conv.inbox_stash_ride) conv.inbox_stash_ride = null;
         conv.inbox_snoozed_until = null;
         conv.inbox_killed_at = null;
       }
@@ -16415,9 +16432,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // `focus: false` leaves what was on stage exactly as it was: the focused
     // leaf (the seed, for a plain tab) and so `tab.path` and the URL stand.
     const focus = opts?.focus !== false;
-    const focusedLeafId = focus ? res.leafId : (tab.focusedLeafId ?? firstLeafId!);
+    const was = { ...tab, focusedLeafId: tab.focusedLeafId ?? firstLeafId! };
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? (focus ? withTabPath({ ...t, layout: res.root, focusedLeafId }, path) : { ...t, layout: res.root, focusedLeafId }) : t,
+      t.id === tab.id
+        ? (focus
+          ? withTabPath({ ...t, layout: res.root, ...focusStageLeaf(was, res.leafId) }, path)
+          : { ...t, layout: res.root, focusedLeafId: was.focusedLeafId })
+        : t,
     );
     return res.leafId;
   }),
@@ -16445,7 +16466,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const leaf = findStageLeaf(tab.layout, leafId);
     if (!leaf) return;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, focusedLeafId: leafId, path: leaf.path } : t,
+      t.id === tab.id ? { ...t, ...focusStageLeaf(tab, leafId), path: leaf.path } : t,
     );
   }),
 
@@ -16461,18 +16482,20 @@ const inboxStoreConfig = (set: any, get: any) => ({
       const survivor = next ? stageLeavesOf(next)[0] : null;
       this.tabs = this.tabs.map((t: AppTab) =>
         t.id === tab.id
-          ? { ...t, layout: undefined, focusedLeafId: undefined, ...(survivor ? { path: conversationTabPath(survivor.path) } : {}) }
+          ? { ...t, layout: undefined, focusedLeafId: undefined, focusTrail: undefined, ...(survivor ? { path: conversationTabPath(survivor.path) } : {}) }
           : t,
       );
       return;
     }
-    // Focus falls to the first remaining leaf when the focused one closed.
-    const focused = tab.focusedLeafId && findStageLeaf(next, tab.focusedLeafId)
-      ? tab.focusedLeafId
-      : stageLeavesOf(next)[0].id;
+    // When the focused leaf closed, focus goes back to the pane the person
+    // came from (the most recent one still open), not wherever the tree starts.
+    const live = (tab.focusTrail ?? []).filter((id) => findStageLeaf(next, id));
+    const kept = tab.focusedLeafId && findStageLeaf(next, tab.focusedLeafId) ? tab.focusedLeafId : null;
+    const focused = kept ?? live[0] ?? stageLeavesOf(next)[0].id;
+    const focusTrail = live.filter((id) => id !== focused);
     const path = findStageLeaf(next, focused)!.path;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: next, focusedLeafId: focused, path } : t,
+      t.id === tab.id ? { ...t, layout: next, focusedLeafId: focused, focusTrail, path } : t,
     );
   }),
 
@@ -16484,7 +16507,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // Same rule as the collapse in stageCloseLeaf: a plain tab never sits on
     // the /conversation/<id> redirect route.
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: undefined, focusedLeafId: undefined, path: conversationTabPath(leaf.path) } : t,
+      t.id === tab.id ? { ...t, layout: undefined, focusedLeafId: undefined, focusTrail: undefined, path: conversationTabPath(leaf.path) } : t,
     );
   }),
 
@@ -16499,7 +16522,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!next) return;
     const path = findStageLeaf(next, leafId)!.path;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: next, focusedLeafId: leafId, path } : t,
+      t.id === tab.id ? { ...t, layout: next, ...focusStageLeaf(tab, leafId), path } : t,
     );
   }),
 

@@ -1251,6 +1251,10 @@ export default defineSchema({
     // inbox instead of riding a parent they never see (inboxProjection
     // isAdoptedChild). Only nested rows carry it. Read by the adopted window.
     inbox_adopted_at: v.optional(v.number()),
+    // Its lead's stash took it down: the lead's inbox_stashed_at, which this
+    // child rides while the lead holds that same stash (shared stashRideLeadOf).
+    // Written by the stash cascade in place of a stash of the child's own.
+    inbox_stash_ride: v.optional(v.number()),
     // The settle classifier's verdict for the settle it last inspected: "done"
     // (delivered, no ask present) or "needs_input" — never "dormant", which
     // needs a wake the system can verify. Written by idleSummary alongside idle_summary, from the
@@ -4751,6 +4755,9 @@ export default defineSchema({
     // The line-deploy run that carries it through its steps (DP8): each
     // step's state is that run's station, read from the run, never copied here.
     run_id: v.optional(v.id("workflow_runs")),
+    // When its send's command ran to an exit (the send step reports it): the deploy tried its commit, so a failure holds
+    // that commit back from the automatic deploys (deploySendHold.ts deployRan).
+    sent_at: v.optional(v.number()),
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
@@ -8855,6 +8862,7 @@ export default defineSchema({
     // transcripts.start hands the scribe seat to the first client that asks
     // and clears this. getLive reports no scribe while it is set.
     scribe_open: v.optional(v.boolean()),
+    scribe_beat_at: v.optional(v.number()), // the scribe's last beat: lib/scribeLease
     // "cl-N" from counters.nextShortId: the handle a call is quoted by in
     // prose (`cl-42`, `cl-42:15-25` for turns 15 to 25), like ct-/pl-.
     // Optional only for rows older than the backfill.
