@@ -18,6 +18,7 @@ const SHOWN = 40;
 export type RunState = "live" | "you" | "stalled" | "failed" | "done";
 const FILTERS: Array<{ key: ActivityFilter; label: string }> = [
   { key: "all", label: "All" },
+  { key: "flight", label: "In flight" },
   { key: "you", label: "On a person" },
   { key: "stalled", label: "Stalled" },
   { key: "failed", label: "Failed" },
@@ -44,7 +45,9 @@ function runWords(r: FlowRun, st: RunState): string {
   }
 }
 
-export type ActivityFilter = RunState | "all" | "check";
+export type ActivityFilter = RunState | "all" | "check" | "flight";
+/** What the Build stage counts as in flight: running, waiting on a person, or stalled. */
+const IN_FLIGHT: ReadonlySet<RunState> = new Set(["live", "you", "stalled"]);
 
 const rowsOf = (runs: FlowRun[], now: number) => runs.map((r) => ({ r, st: runState(r, now) })).sort((a, b) => b.r.updated_at - a.r.updated_at);
 
@@ -56,12 +59,12 @@ export function FlowActivity({ runs, atCheck, flowLabel, now, href, filter, onFi
   const checkRows = useMemo(() => rowsOf(atCheck, now), [atCheck, now]);
   const counts = useMemo(() => {
     const c: Record<string, number> = { check: checkRows.length };
-    for (const x of rows) c[x.st] = (c[x.st] ?? 0) + 1;
+    for (const x of rows) { c[x.st] = (c[x.st] ?? 0) + 1; if (IN_FLIGHT.has(x.st)) c.flight = (c.flight ?? 0) + 1; }
     return c;
   }, [rows, checkRows]);
   const shownFilters = FILTERS.filter((f) => f.key === "all" || counts[f.key]);
   const picked = filter !== "all" && !counts[filter] ? "all" : filter;
-  const list = picked === "all" ? rows : picked === "check" ? checkRows : rows.filter((x) => x.st === picked);
+  const list = picked === "all" ? rows : picked === "check" ? checkRows : picked === "flight" ? rows.filter((x) => IN_FLIGHT.has(x.st)) : rows.filter((x) => x.st === picked);
   const shown = more ? list : list.slice(0, SHOWN);
   return (
     <aside className="fs-rail" aria-label="Activity" data-flow-activity={rows.length}>

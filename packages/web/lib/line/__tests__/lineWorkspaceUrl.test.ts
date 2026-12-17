@@ -28,6 +28,8 @@ describe("the line app's selection in the URL", () => {
     expect(lineSelectionSearch(q("view=line&mode=map"), { activity: "stalled" })).toBe("?view=line&activity=stalled&mode=map");
     expect(readLineSelection(q("view=line&mode=map&activity=check"))).toMatchObject({ view: "line", mode: "map", landing: false, activity: "check" });
     expect(lineSelectionSearch(q("view=line&mode=map&activity=stalled"), { view: "problems" })).toBe("?view=problems");
+    // All is the run list unnarrowed, still named in the address, so pressing it never drops back to the kept view.
+    expect(lineSelectionSearch(q("view=line&mode=map&activity=stalled"), { activity: "all" })).toBe("?view=line&activity=all&mode=map");
   });
 
   test("every earlier view name reads as the page that holds its job now (LJ5)", () => {
