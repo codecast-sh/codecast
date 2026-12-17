@@ -133,69 +133,90 @@ describe("flag off: nothing new draws", () => {
     ownerReads = 0;
     (document as any).querySelectorAll = (sel: string) => { if (sel.includes("data-owners-seg")) layout++; return queryAll(sel); };
     try {
+        await render(<>
+          <ComposerOwnerStrip conversationId={S} active />
+          <DropdownMenu open><DropdownMenuContent><OwnersMenuItem conversationId={S} onOpen={() => {}} /></DropdownMenuContent></DropdownMenu>
+        </>);
+      } finally {
+        (document as any).querySelectorAll = queryAll;
+      }
+      expect($("[data-owners-menu-item]")).toBeNull();
+      expect({ ownerReads, layout }).toEqual({ ownerReads: 0, layout: 0 });
+    });
+
+    test("the tmux pill keeps its copy button and the terminal's title is the bare pane name", async () => {
       await render(<>
-        <ComposerOwnerStrip conversationId={S} active />
-        <DropdownMenu open><DropdownMenuContent><OwnersMenuItem conversationId={S} onOpen={() => {}} /></DropdownMenuContent></DropdownMenu>
+        <TmuxAttachPill tmuxSession="cc-resume-7ea05201" isLive conversationKey={S} />
+        <TerminalTitle target="cc-resume-7ea05201" convKey={S} machineName="Mac-mini" ownersOn={false} />
       </>);
-    } finally {
-      (document as any).querySelectorAll = queryAll;
-    }
-    expect($("[data-owners-menu-item]")).toBeNull();
-    expect({ ownerReads, layout }).toEqual({ ownerReads: 0, layout: 0 });
+      expect($('[aria-label="Copy tmux attach command"]')).not.toBeNull();
+      expect($("[data-terminal-attach]")).toBeNull();
+      expect(container.textContent).not.toContain("Mac-mini");
+    });
   });
 
-  test("the tmux pill keeps its copy button and the terminal's title is the bare pane name", async () => {
-    await render(<>
-      <TmuxAttachPill tmuxSession="cc-resume-7ea05201" isLive conversationKey={S} />
-      <TerminalTitle target="cc-resume-7ea05201" convKey={S} machineName="Mac-mini" ownersOn={false} />
-    </>);
-    expect($('[aria-label="Copy tmux attach command"]')).not.toBeNull();
-    expect($("[data-terminal-attach]")).toBeNull();
-    expect(container.textContent).not.toContain("Mac-mini");
-  });
-});
-
-describe("flag on: the tmux copy moves into the terminal's title", () => {
-  test("no copy button on the pill; the title names the machine and copies", async () => {
-    seed(true);
-    await render(<>
-      <TmuxAttachPill tmuxSession="cc-resume-7ea05201" isLive conversationKey={S} />
-      <TerminalTitle target="cc-resume-7ea05201" convKey={S} machineName="Mac-mini" ownersOn />
-    </>);
-    expect($('[aria-label="Copy tmux attach command"]')).toBeNull();
-    expect($("[data-terminal-attach]")).not.toBeNull();
-    expect(container.textContent).toContain("Mac-mini");
-  });
-});
-
-describe("flag on: the header's owners segment and menu", () => {
-  beforeEach(() => seed(true, { role: { role_id: ROLE, short_id: "or-1", handle: "evals", name: "Eval Suite lead" }, people: [{ user_id: "me", name: me.name, email: null, added_by: "me", added_at: 1 }] }));
-
-  test("the segment shows the people and the role tile, and names them", async () => {
-    await render(<OwnersSegment conversationId={S} />);
-    const seg = $("[data-owners-seg]")!;
-    expect(seg.title).toBe("Owners: You, Eval Suite lead");
-    expect(seg.querySelectorAll(".role-tile, [role=img]").length).toBeGreaterThan(0);
+  describe("flag on: the tmux copy moves into the terminal's title", () => {
+    test("no copy button on the pill; the title names the machine and copies", async () => {
+      seed(true);
+      await render(<>
+        <TmuxAttachPill tmuxSession="cc-resume-7ea05201" isLive conversationKey={S} />
+        <TerminalTitle target="cc-resume-7ea05201" convKey={S} machineName="Mac-mini" ownersOn />
+      </>);
+      expect($('[aria-label="Copy tmux attach command"]')).toBeNull();
+      expect($("[data-terminal-attach]")).not.toBeNull();
+      expect(container.textContent).toContain("Mac-mini");
+    });
   });
 
-  test("the menu lists each owner with ×, stages adds as chips, and Save sends one change", async () => {
-    await render(<OwnersSegment conversationId={S} />);
-    await click($("[data-owners-seg]"));
-    const menu = $("[data-owners-menu]")!;
-    expect(menu).not.toBeNull();
-    expect(menu.textContent).toContain("Owners · whose inbox");
-    expect($$("[data-owner-row]").map(rowText)).toEqual(["YouOwner", "Eval Suite leadRole · answers for you"]);
-    expect(menu.textContent).toContain("Teammates");
-    expect(menu.textContent).not.toContain("Select all teammates");
-    expect($("[data-owners-save]")!.hasAttribute("disabled")).toBe(true);
-    await click($('[data-owner-candidate="p:ashot"] .own-plus'));
-    expect($$("[data-chip-label]").map((c) => c.textContent)).toEqual(["+ Ashot"]);
-    expect($$("[data-owner-row]").map(rowText)).toContain("Ashot PetrosianOwner · new");
-    await click($("[data-owners-save]"));
-    await settle();
-    expect(ownersSent()).toEqual([{ add: ["ashot"] }]);
-    expect(ownerIdsOf(useInboxStore.getState() as any, S)).toEqual(["me", "ashot"]);
-    expect($("[data-owners-menu]")).toBeNull();
+  describe("flag on: the header's owners segment and menu", () => {
+    beforeEach(() => seed(true, { role: { role_id: ROLE, short_id: "or-1", handle: "evals", name: "Eval Suite lead" }, people: [{ user_id: "me", name: me.name, email: null, added_by: "me", added_at: 1 }] }));
+
+    test("the segment shows the people and the role tile, and names them", async () => {
+      await render(<OwnersSegment conversationId={S} />);
+      const seg = $("[data-owners-seg]")!;
+      expect(seg.title).toBe("Owners: You, Eval Suite lead");
+      expect(seg.querySelectorAll(".role-tile, [role=img]").length).toBeGreaterThan(0);
+    });
+
+    test("the menu lists each owner with ×, stages adds as chips, and Save sends one change", async () => {
+      await render(<OwnersSegment conversationId={S} />);
+      await click($("[data-owners-seg]"));
+      const menu = $("[data-owners-menu]")!;
+      expect(menu).not.toBeNull();
+      expect(menu.textContent).toContain("Owners · whose inbox");
+      expect($$("[data-owner-row]").map(rowText)).toEqual(["YouOwner", "Eval Suite leadRole · answers for you"]);
+      expect(menu.textContent).toContain("Teammates");
+      expect(menu.textContent).not.toContain("Select all teammates");
+      expect($("[data-owners-save]")!.hasAttribute("disabled")).toBe(true);
+      await click($('[data-owner-candidate="p:ashot"] .own-plus'));
+      expect($$("[data-chip-label]").map((c) => c.textContent)).toEqual(["+ Ashot"]);
+      expect($$("[data-owner-row]").map(rowText)).toContain("Ashot PetrosianOwner · new");
+      await click($("[data-owners-save]"));
+      await settle();
+      expect(ownersSent()).toEqual([{ add: ["ashot"] }]);
+      expect(ownerIdsOf(useInboxStore.getState() as any, S)).toEqual(["me", "ashot"]);
+      expect($("[data-owners-menu]")).toBeNull();
+    });
+
+    test("adding a teammate offers a handoff note, and Save sends the note with the same change", async () => {
+      const noteField = () => $$("[data-owners-menu] textarea, [data-owners-menu] input").find((el) => /note/i.test(`${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("placeholder") ?? ""}`)) as HTMLTextAreaElement | HTMLInputElement | undefined;
+      await render(<OwnersSegment conversationId={S} />);
+      try {
+      await click($("[data-owners-seg]"));
+      expect(noteField()).toBeUndefined();
+      await click($('[data-owner-candidate="p:ashot"] .own-plus'));
+      const field = noteField();
+      expect(field).toBeDefined();
+      const note = "Picks up at the eval freeze; read the last two turns first";
+      await act(async () => {
+        const proto = field instanceof dom.window.HTMLTextAreaElement ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(field, note);
+        field!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await click($("[data-owners-save]"));
+      await settle();
+      expect(ownersSent()).toEqual([{ add: ["ashot"], note }]);
+    } finally { await render(null); }
   });
 
   test("× stages a remove; Cancel sends nothing", async () => {
