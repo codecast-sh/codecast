@@ -1,0 +1,227 @@
+// The session view log, end to end over convex-test: what each report writes
+// (a view change, a focus loss, a quiet client, the phone app), what
+// `cast viewed` reads back (the caller's own rows only, paged), and the two
+// sweeps (stale rows closed, old rows deleted).
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { allModules } from "./testModules.testkit";
+import { hashToken } from "./apiTokens";
+import { VIEW_RETENTION_MS, VIEW_SEEN_REFRESH_MS, VIEW_STALE_MS, viewStep } from "./lib/sessionViews";
+
+const TOKEN = "viewed-test-token";
+const T0 = 1_800_000_000_000;
+
+afterEach(() => setSystemTime());
+
+async function seed() {
+  const t = convexTest(schema, allModules);
+  const ids = await t.run(async (ctx) => {
+    const me = await ctx.db.insert("users", { name: "Me" } as any);
+    const other = await ctx.db.insert("users", { name: "Other" } as any);
+    await ctx.db.insert("api_tokens", { user_id: me, token_hash: await hashToken(TOKEN), name: "cli", created_at: 1, last_used_at: 1 } as any);
+    const conv = (user: Id<"users">, short_id: string, is_private = false) =>
+      ctx.db.insert("conversations", {
+        user_id: user, short_id, project_path: "/Users/me/src/app", agent_type: "claude_code", is_private,
+        session_id: short_id, started_at: 1, updated_at: 1, message_count: 0, status: "active",
+      } as any);
+    return {
+      me, other,
+      a: await conv(me, "jx7aaaa"),
+      b: await conv(me, "jx7bbbb"),
+      othersPrivate: await conv(other, "jx7priv", true),
+    };
+  });
+  const as = (user: Id<"users">) => t.withIdentity({ subject: `${user}|session` });
+  return { t, ...ids, me: as(ids.me), otherUser: as(ids.other), meId: ids.me, otherId: ids.other };
+}
+
+const at = (ms: number) => setSystemTime(new Date(ms));
+const desk = (view: Id<"conversations"> | undefined, focused = true, client = "win-1") =>
+  ({ focused, idle_ms: 0, viewing_conversation_id: view, client_id: client, surface: "desktop" });
+
+async function rows(t: ReturnType<typeof convexTest>) {
+  const all = await t.run((ctx) => ctx.db.query("session_views").collect());
+  return all
+    .sort((x, y) => x.since - y.since)
+    .map((r) => ({ client: r.client_id, surface: r.surface, conv: r.conversation_id, since: r.since, seen: r.seen_at, until: r.until }));
+}
+
+describe("viewStep", () => {
+  const open = (seen: number) => ({ conversation_id: "a" as Id<"conversations">, since: T0, seen_at: seen, until: undefined });
+  test("the same view writes nothing until seen_at is due a refresh", () => {
+    expect(viewStep(open(T0), "a" as any, T0 + 1000)).toEqual({ kind: "none" });
+    expect(viewStep(open(T0), "a" as any, T0 + VIEW_SEEN_REFRESH_MS)).toEqual({ kind: "refresh" });
+  });
+  test("a stale row closes at its last confirmation, even when the view is unchanged", () => {
+    expect(viewStep(open(T0), "a" as any, T0 + VIEW_STALE_MS)).toEqual({ kind: "switch", until: T0, open: "a" });
+    expect(viewStep(open(T0), null, T0 + VIEW_STALE_MS)).toEqual({ kind: "close", until: T0 });
+  });
+  test("nothing open and nothing viewed writes nothing", () => {
+    expect(viewStep(null, null, T0)).toEqual({ kind: "none" });
+  });
+});
+
+describe("reportPresence writes the window's view log", () => {
+  test("a change of view closes the old row and opens one; focus loss closes it", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    at(T0 + 5_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    at(T0 + 10_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.b));
+    at(T0 + 20_000);
+    // Blurred: the report still names b (the roster keeps it for a while), but
+    // an unfocused window is not viewing.
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.b, false));
+    expect(await rows(s.t)).toEqual([
+      { client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0 + 10_000 },
+      { client: "win-1", surface: "desktop", conv: s.b, since: T0 + 10_000, seen: T0 + 10_000, until: T0 + 20_000 },
+    ]);
+    // The roster's own fields are untouched by the log: b is still the viewed id.
+    const presence = await s.t.run((ctx) => ctx.db.query("user_presence").first());
+    expect(presence?.viewing_conversation_id).toBe(s.b);
+  });
+
+  test("a heartbeat on the same view refreshes seen_at, at most every refresh interval", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    at(T0 + 10_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    expect((await rows(s.t))[0].seen).toBe(T0);
+    at(T0 + 30_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0 + 30_000, until: undefined }]);
+  });
+
+  test("a client back after going quiet closes its old row at the last confirmation", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    at(T0 + VIEW_STALE_MS + 60_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    expect(await rows(s.t)).toEqual([
+      { client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0 },
+      { client: "win-1", surface: "desktop", conv: s.a, since: T0 + VIEW_STALE_MS + 60_000, seen: T0 + VIEW_STALE_MS + 60_000, until: undefined },
+    ]);
+  });
+
+  test("each window keeps its own row: an unfocused window does not close the focused one", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a, true, "win-1"));
+    at(T0 + 1_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.b, false, "win-2"));
+    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: undefined }]);
+  });
+
+  test("a session the reporter cannot open is logged as nothing open", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a));
+    at(T0 + 1_000);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.othersPrivate));
+    expect(await rows(s.t)).toEqual([{ client: "win-1", surface: "desktop", conv: s.a, since: T0, seen: T0, until: T0 + 1_000 }]);
+  });
+
+  test("an older client that names no window writes no log", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, { focused: true, idle_ms: 0, viewing_conversation_id: s.a });
+    expect(await rows(s.t)).toEqual([]);
+  });
+});
+
+describe("reportView (the phone app)", () => {
+  test("opens on a session screen, closes on leaving it, and never touches desktop presence", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", viewing_conversation_id: s.a });
+    at(T0 + 40_000);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios" });
+    expect(await rows(s.t)).toEqual([{ client: "phone-1", surface: "ios", conv: s.a, since: T0, seen: T0, until: T0 + 40_000 }]);
+    expect(await s.t.run((ctx) => ctx.db.query("user_presence").collect())).toEqual([]);
+  });
+});
+
+describe("viewedSince (cast viewed)", () => {
+  async function seedViews() {
+    const s = await seed();
+    await s.t.run(async (ctx) => {
+      const row = (user: Id<"users">, conv: Id<"conversations">, since: number, until?: number, seen = since) =>
+        ctx.db.insert("session_views", { user_id: user, surface: "web", client_id: "c", conversation_id: conv, since, seen_at: seen, ...(until ? { until } : {}) });
+      await row(s.meId, s.a, T0 - 10_000, T0 - 5_000);
+      await row(s.meId, s.a, T0 + 1_000, T0 + 2_000);
+      await row(s.otherId, s.othersPrivate, T0 + 1_500, T0 + 2_500);
+      await row(s.meId, s.b, T0 + 3_000, T0 + 4_000);
+      // Still open, and fresh.
+      await row(s.meId, s.a, T0 + 5_000);
+    });
+    return s;
+  }
+
+  test("the caller's own views since a time, oldest first, with ids and no titles", async () => {
+    const s = await seedViews();
+    at(T0 + 6_000);
+    const page = await s.t.query(api.sessionViews.viewedSince, { api_token: TOKEN, since: T0 });
+    expect(page).toEqual({
+      views: [
+        { at: T0 + 1_000, until: T0 + 2_000, session: "jx7aaaa", conversation_id: String(s.a), surface: "web" },
+        { at: T0 + 3_000, until: T0 + 4_000, session: "jx7bbbb", conversation_id: String(s.b), surface: "web" },
+        { at: T0 + 5_000, until: null, session: "jx7aaaa", conversation_id: String(s.a), surface: "web" },
+      ],
+      next: null,
+    });
+  });
+
+  test("an open row whose client went quiet reads as ending at its last confirmation", async () => {
+    const s = await seedViews();
+    at(T0 + 5_000 + VIEW_STALE_MS);
+    const page = await s.t.query(api.sessionViews.viewedSince, { api_token: TOKEN, since: T0 + 5_000 });
+    expect(page.views.map((v) => v.until)).toEqual([T0 + 5_000]);
+  });
+
+  test("pages walk the window with the cursor each page returns", async () => {
+    const s = await seedViews();
+    at(T0 + 6_000);
+    const first = await s.t.query(api.sessionViews.viewedSince, { api_token: TOKEN, since: T0, limit: 2 });
+    expect(first.views.map((v) => v.at)).toEqual([T0 + 1_000, T0 + 3_000]);
+    expect(first.next).not.toBeNull();
+    const second = await s.t.query(api.sessionViews.viewedSince, { api_token: TOKEN, since: T0, limit: 2, cursor: first.next! });
+    expect(second.views.map((v) => v.at)).toEqual([T0 + 5_000]);
+    expect(second.next).toBeNull();
+  });
+
+  test("a bad token is refused", async () => {
+    const s = await seedViews();
+    await expect(s.t.query(api.sessionViews.viewedSince, { api_token: "nope", since: 0 })).rejects.toThrow(/Unauthorized/);
+  });
+});
+
+describe("sweeps", () => {
+  test("closeStale closes quiet open rows at their last confirmation and leaves fresh ones open", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.a, true, "win-1"));
+    at(T0 + VIEW_STALE_MS);
+    await s.me.mutation(api.pushRouter.reportPresence, desk(s.b, true, "win-2"));
+    await s.t.mutation(internal.sessionViews.closeStale, {});
+    expect((await rows(s.t)).map((r) => [r.client, r.until])).toEqual([["win-1", T0], ["win-2", undefined]]);
+  });
+
+  test("prune deletes rows older than the retention window", async () => {
+    const s = await seed();
+    at(T0);
+    await s.t.run(async (ctx) => {
+      for (const since of [T0 - VIEW_RETENTION_MS - 1, T0 - VIEW_RETENTION_MS + 60_000]) {
+        await ctx.db.insert("session_views", { user_id: s.meId, surface: "web", client_id: "c", conversation_id: s.a, since, seen_at: since, until: since + 1 });
+      }
+    });
+    expect(await s.t.mutation(internal.sessionViews.prune, {})).toBe(1);
+    expect((await rows(s.t)).map((r) => r.since)).toEqual([T0 - VIEW_RETENTION_MS + 60_000]);
+  });
+});
