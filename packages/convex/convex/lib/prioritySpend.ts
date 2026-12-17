@@ -56,6 +56,6 @@ export async function prioritySpendFor(ctx: Ctx, p: Doc<"priorities">, now: numb
     for (const child of await childConversations(ctx, p.session_id)) await priceSession(ctx, child, seen, total);
   }
   // cap_usd is a deploy alias (ct-111523): CLIs released while there was a cap call toFixed on it and compare today
-  // against it. A placeholder no day reaches; delete after the next CLI release.
+  // against it. A placeholder no day reaches; delete once no device runs a CLI at or below 1.1.439 (ct-112913).
   return { session_total_usd: total.usd, today_usd: today, cap_usd: 1_000_000 };
 }
