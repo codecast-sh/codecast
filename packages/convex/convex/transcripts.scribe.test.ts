@@ -96,7 +96,9 @@ test("only the claim's holder seats Scribe", async () => {
 
 test("a claim whose agent never landed expires, and a later invite takes the slot", async () => {
   const { ana, ben, room, anaAgent, benAgent, as, seat, call } = await seed();
+  // Freeze the clock, so the claim is stamped at `start` and not a busy host's few ms later.
   const start = Date.now();
+  setSystemTime(start);
   const first = await as(String(ana)).mutation(api.transcriptsScribe.inviteScribe, { room_key: room });
   setSystemTime(start + SCRIBE_CLAIM_TTL_MS - 1);
   expect(await as(String(ben)).mutation(api.transcriptsScribe.inviteScribe, { room_key: room })).toEqual({ claimed: false, existing: "joining" });

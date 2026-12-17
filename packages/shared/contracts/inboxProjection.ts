@@ -153,7 +153,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 39 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915).
+export const INBOX_PROJECTION_VERSION = 40 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -1361,7 +1361,7 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   /** conversations.last_turn_origin: who started the latest turn. */
   last_turn_origin?: "person" | "machine" | null;
   armed_trigger_kind?: string | null;
-  /** conversations.parked_wake_kind: a wake the server sees for this session — "run" (a live workflow run it spawned on its own machine), "blocker" (an open task on the held task's blocked_by), "worker" (a fleet worker it launched still holds its slot) or "wait" (only waits stand: on the held task, or set elsewhere and still owed); "none" or absent otherwise. */
+  /** conversations.parked_wake_kind: a wake the server sees for this session — "run" (a live workflow run it spawned on its own machine), "blocker" (an open task on the held task's blocked_by), "worker" (a fleet worker it launched still holds its slot), "priority" (a priority's own session its priority holds asleep) or "wait" (only waits stand: on the held task, or set elsewhere and still owed); "none" or absent otherwise. */
   parked_wake_kind?: string | null;
   /** The daemon's own status before any trust rule, when the row's agent_status carries the trusted one (the server's placeConversationRow, the web replica). Absent: agent_status is the raw status too. Read only by the pin backstop (WorkStateInput.pinSpeaks). */
   raw_agent_status?: string | null;
