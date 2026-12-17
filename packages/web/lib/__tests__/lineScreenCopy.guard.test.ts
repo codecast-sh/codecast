@@ -24,11 +24,30 @@ function tagName(el: ts.JsxElement | ts.JsxSelfClosingElement): string {
   return tag.getText();
 }
 
+/** The file's own `const`/`let` initializers by name, so copy held in a variable before it renders is read too. */
+let bound = new Map<string, ts.Expression>();
+const resolving = new Set<string>();
+function bindingsOf(sf: ts.SourceFile): Map<string, ts.Expression> {
+  const out = new Map<string, ts.Expression>();
+  const visit = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) out.set(n.name.text, n.initializer);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 // The copy an expression renders, when it is copy: literals, templates (each interpolation read the same way), `+`
-// joins, the longer branch of a choice, the right of `&&`/`??`/`||`, and fragments or inline elements. Null when it
-// holds no copy at all, so a bare value stands in as one short word.
+// joins, the longer branch of a choice, the right of `&&`/`??`/`||`, a same-file variable's initializer, and fragments
+// or inline elements. Null when it holds no copy at all, so a bare value stands in as one short word.
 function textOf(e: ts.Expression): string | null {
   if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text;
+  if (ts.isIdentifier(e)) {
+    const init = bound.get(e.text);
+    if (!init || resolving.has(e.text)) return null;
+    resolving.add(e.text);
+    try { return textOf(init); } finally { resolving.delete(e.text); }
+  }
   if (ts.isTemplateExpression(e)) return e.head.text + e.templateSpans.map((s) => (textOf(s.expression) ?? PLACEHOLDER) + s.literal.text).join("");
   if (ts.isParenthesizedExpression(e)) return textOf(e.expression);
   if (ts.isConditionalExpression(e)) {
@@ -78,6 +97,7 @@ function tooLong(run: string): boolean {
 function offendersIn(file: string): string[] {
   const src = readFileSync(file, "utf8");
   const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  bound = bindingsOf(sf);
   const rel = file.slice(WEB_ROOT.length + 1);
   const found: Array<{ text: string; line: number }> = [];
   const add = (node: ts.Node, run: string) => {
@@ -130,6 +150,22 @@ describe("line screen copy", () => {
       "export const B = () => <div>{`${n} differ.${m ? \" Click one to edit it.\" : \"\"}`}</div>;",
     ].join("\n");
     const sf = ts.createSourceFile("s.tsx", sample, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const runs: string[] = [];
+    const visit = (n: ts.Node) => {
+      if (ts.isJsxElement(n)) runs.push(runOf(n.children));
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    expect(runs.filter(tooLong)).toHaveLength(2);
+  });
+
+  test("the guard reads copy held in a same-file variable before it renders", () => {
+    const sample = [
+      "const WHAT = \"A flow listens to a project's sources. After a ship it watches.\";",
+      "export const P = ({ x }: { x: boolean }) => { const blocked = x ? \"Nothing to run. Ask an agent instead.\" : null; return <><p>{WHAT}</p><p>{blocked}</p></>; };",
+    ].join("\n");
+    const sf = ts.createSourceFile("s.tsx", sample, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    bound = bindingsOf(sf);
     const runs: string[] = [];
     const visit = (n: ts.Node) => {
       if (ts.isJsxElement(n)) runs.push(runOf(n.children));

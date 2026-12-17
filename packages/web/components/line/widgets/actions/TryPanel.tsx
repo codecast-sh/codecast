@@ -183,7 +183,7 @@ function TryResult({ t, step, open: initiallyOpen }: { t: LineTry; step: LineSte
   const backLine = !backRows.length ? null
     : answered < backRows.length ? `${answered} of ${backRows.length} came-back ${backRows.length === 1 ? "case" : "cases"} answered`
     : stillSame === 0 ? `None of the ${backRows.length === 1 ? "came-back case" : `${backRows.length} came-back cases`} ${verb ? verb.replace(/s it$/, "") : "closes the same way"} it again`
-    : `${stillSame} of ${backRows.length} came-back ${backRows.length === 1 ? "case" : "cases"} still ${verb ?? "closes it the same way"}: the edit repeats the fix that did not hold`;
+    : `${stillSame} of ${backRows.length} came-back ${backRows.length === 1 ? "case" : "cases"} still ${verb ?? "closes it the same way"}`;
   if (!open) {
     return (
       <button type="button" className="lw-try-past" onClick={() => setOpen(true)}>
