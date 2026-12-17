@@ -765,7 +765,7 @@ export async function retireTeam(
     deleted_members: roster,
     invite_code_expires_at: now,
   });
-  for (const m of memberships) await endMembership(ctx, m.user_id, team._id, actorId);
+  for (const m of memberships) await endMembership(ctx, m.user_id, team._id, actorId, { teamDeleted: true });
   // Mappings owned by non-members (a user removed earlier, a mapping created
   // before their membership ended) would otherwise outlive the team.
   const strays = await ctx.db
