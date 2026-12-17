@@ -85,11 +85,15 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // resumes, only for PARKED_WAKE_TTL_MS of quiet too. "worker", a fleet worker
 // still holding its slot, ends by its own declaration or a drain's at-rest
 // check, and a worker whose machine died is seen only at the next drain, so it
-// counts for PARKED_WAKE_TTL_MS of quiet, as a wait does.
+// counts for PARKED_WAKE_TTL_MS of quiet, as a wait does. "priority", a
+// priority's own session its priority holds asleep (set aside, snoozed, or
+// evaluating with a check ahead), is recomputed on every write to that sleep
+// and by the scheduled wake that ends it, so it is exact, as a blocker is.
 export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at" | "last_heartbeat">, epoch: number): boolean {
   const quiet = epoch - row.updated_at < PARKED_WAKE_TTL_MS;
   switch (row.parked_wake_kind) {
-    case "blocker": return true;
+    case "blocker":
+    case "priority": return true;
     case "worker":
     case "wait": return quiet;
     case "run": return quiet && rowHeartbeatAliveAt(row, epoch);
