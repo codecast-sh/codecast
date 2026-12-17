@@ -27073,11 +27073,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     const startTime = Date.now();
     let ready = false;
 
-    // Deadline, not an iteration count. The old `maxPollMs / 250` loop assumed a
-    // capture-pane was free; each one actually costs 150-800ms depending on how
-    // many panes the tmux server holds, so a nominal 30s budget burned 128s of
-    // wall clock on a busy box (70+ panes here). That overrun is what pushed a
-    // single resume past the in-flight guard and let a second one collide with it.
+    // Deadline, not an iteration count: each capture-pane costs 150-800ms on a busy
+    // tmux server, so counting polls overran the in-flight guard and let a second
+    // resume collide with this one.
     while (Date.now() - startTime < maxPollMs) {
         await new Promise(resolve => setTimeout(resolve, 250));
         try {
@@ -27094,17 +27092,13 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
           if (!parsePollMessage(content) && isClaudeBypassWarning(paneContent, true)) { await acceptTrustPrompt(tmuxSession); continue; }
           if (isAccountCopyDialog(paneContent) && !parsePollMessage(content) && !forkFromSessionId && await answerAccountCopyDialog(paneContent, { enabled: readConfig()?.claude_account_copy_auto === true,
             sessionId, jsonlPath, account: resumeAccount, accountPrefix: resumeAccountPrefix }, (isRow, dialog) => selectHighlightedOption(tmuxSession, isRow, dialog))) continue;
-          if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) {
-            throw new InputBlockedError("terminal is waiting for a human answer");
-          }
+          if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) throw new InputBlockedError("terminal is waiting for a human answer");
           // Scan only output below the echoed launch command — shell rc noise
           // above it must not read as an agent crash (see paneContentAfterLaunchEcho).
           const agentPane = paneContentAfterLaunchEcho(paneContent);
           if (heldFatal(fatalPaneSince, tmuxSession, fatalErrors.some(e => agentPane.includes(e)) ? "fatal" : "booting", Date.now()) === "fatal") {
             const fatalReason = agentType === "claude" ? classifyClaudeResumeFatalReason(agentPane) : null;
-            if (fatalReason) {
-              resumeFatalReasons.set(sessionId, fatalReason);
-            }
+            if (fatalReason) resumeFatalReasons.set(sessionId, fatalReason);
             logDelivery(`Auto-resume FATAL for ${shortId}: agent crashed. Pane: ${agentPane.slice(0, 300)}`);
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
             return false;
