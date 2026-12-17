@@ -7,6 +7,7 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
 import { unreachableTerminalOf } from "@codecast/shared/contracts/deliveryHold";
 import { isWorkflowRunLog } from "./lib/runLog";
+import { oldestRowOfOtherSessions } from "./lib/pendingSessionSpread";
 import { clientRunAnswerRefusal } from "./lib/commandRuns";
 import { formatShare, formatTokens, wakeCost, wakeFieldsOf } from "./wakeCost";
 import { noteWriteCause } from "./lifecycleEvents";
@@ -1863,7 +1864,6 @@ export const getPendingMessages = query({
 });
 
 const DEVICE_READ_LIMIT = 200;
-const EXTRA_SESSION_LIMIT = 50;
 
 // The set of pending messages THIS daemon should deliver: every still-pending row whose target
 // conversation this user owns and this device may serve.
@@ -1907,30 +1907,7 @@ export async function collectDeliverableForOwner(
     scan("by_owner_status_device", "owner_user_id", DEVICE_READ_LIMIT, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
     scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
   ]);
-  const deviceRows = reads[0];
-  if (deviceRows.length === DEVICE_READ_LIMIT) {
-    const sessions = new Set<Id<"conversations">>(deviceRows.map((row: any) => row.conversation_id));
-    if (sessions.size < DEVICE_READ_LIMIT) {
-      const extra = [];
-      let lower: Id<"conversations"> | undefined;
-      for (const upper of [...Array.from(sessions).sort(), undefined]) {
-        while (extra.length < EXTRA_SESSION_LIMIT) {
-          const row = await ctx.db.query("pending_messages").withIndex("by_owner_status_device_conversation", (q: any) => {
-            let range = q.eq("owner_user_id", ownerUserId).eq("status", "pending").eq("target_device_id", deviceId);
-            if (lower !== undefined) range = range.gt("conversation_id", lower);
-            if (upper !== undefined) range = range.lt("conversation_id", upper);
-            return range;
-          }).first();
-          if (!row) break;
-          extra.push(row);
-          lower = row.conversation_id;
-        }
-        if (extra.length === EXTRA_SESSION_LIMIT) break;
-        lower = upper;
-      }
-      reads.push(extra);
-    }
-  }
+  if (reads[0].length === DEVICE_READ_LIMIT) reads.push(await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0]));
 
   // DPM-02: this query reads pending rows and their conversations only. Owner
   // mismatch is decided from the conversation row alone (canDaemonSeePendingMessage),
