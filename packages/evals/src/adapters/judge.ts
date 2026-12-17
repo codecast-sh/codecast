@@ -6,7 +6,7 @@ import type { CheckResult, ConvoMessage, Freeze, ReplyJudge, Verdict } from '@pl
 import { parseJsonBlock } from '../../../convex/convex/lib/anthropic';
 import { JUDGE_MODEL } from '../models';
 import { homePaths } from '../paths';
-import type { SurfaceImpl } from '../surface';
+import type { SurfaceImpl, SurfaceRequest } from '../surface';
 import { runCall } from './dryRun';
 
 // One judged criterion per freeze: the moment up to the freeze, the reply,
@@ -118,8 +118,19 @@ export function criteriaCheck(f: Freeze, v: Pick<Verdict, 'score' | 'reasoning'>
   return { id: 'criteria', ask: f.judge ?? '', weight: 1, score: v.score, reasoning: v.reasoning ?? null, must: f.tags.includes('must') ? PASS_AT : null };
 }
 
+/** The verdict's shape, enforced by the API (structured outputs): reasoning first, so the score follows from it, as the prompt asks. */
+export const JUDGE_SCHEMA = {
+  type: 'object',
+  properties: { reasoning: { type: 'string' }, score: { type: 'number' } },
+  required: ['reasoning', 'score'],
+  additionalProperties: false,
+} as const;
+
+/** The judge's request: a prompt alone left the shape to the model, which on 2 or 3 reps a night wrote prose with no score. */
+export const judgeRequest = (prompt: string): SurfaceRequest => ({ model: JUDGE_MODEL, prompt, max_tokens: JUDGE_MAX_TOKENS, output_schema: JUDGE_SCHEMA });
+
 async function runJudge(prompt: string, dir: string): Promise<JudgedVerdict> {
-  const r = await runCall({ model: JUDGE_MODEL, prompt, max_tokens: JUDGE_MAX_TOKENS }, dir, { dry: false });
+  const r = await runCall(judgeRequest(prompt), dir, { dry: false });
   // A judge that never answered says nothing about the reply: the rep is a crash, not a 0.
   if (r.isError) throw new Error(`the judge run failed (exit ${r.exitCode}${r.text ? `: ${r.text.slice(0, 200)}` : ''}); see ${r.dir}`);
   const parsed = parseJsonBlock(r.text) as { score?: unknown; reasoning?: unknown } | null;
