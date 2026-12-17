@@ -8,7 +8,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
-import { lostRunAgent, runPaneFinished } from "./triggerPane.js";
+import { lostRunAgent, runPaneFinished, runningTriggerPanes } from "./triggerPane.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
@@ -563,7 +563,7 @@ export class TaskScheduler {
   private track(run: TrackedRun): void {
     const heartbeatTimer = setInterval(() => this.heartbeat(run.taskId), HEARTBEAT_INTERVAL_MS);
 
-    this.running.set(run.taskId, { ...run, heartbeatTimer });
+    this.running.set(run.taskId, { ...run, heartbeatTimer }); runningTriggerPanes.add(run.tmuxSession);
     // Link the run's conversation to the task as soon as it syncs (bounded
     // retries — the first JSONL write usually lands within seconds). This makes
     // the schedule strip/badge work DURING the run and folds the previous
@@ -785,7 +785,7 @@ export class TaskScheduler {
     const entry = this.running.get(taskId);
     if (entry) {
       clearInterval(entry.heartbeatTimer);
-      this.running.delete(taskId);
+      this.running.delete(taskId); runningTriggerPanes.delete(entry.tmuxSession);
       this.saveRuns();
     }
   }

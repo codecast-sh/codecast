@@ -119,3 +119,7 @@ export async function lostRunAgent(sessionUuid: string, gone: string, startedAt:
   if (revivedIn) return { revivedIn };
   return { pid: (await liveRunAgentPid(sessionUuid, startedAt)) ?? undefined };
 }
+
+/** tmux sessions of the trigger runs this daemon's scheduler is running (track adds, cleanupTask removes). Their agent
+ *  runs in print mode with no composer, so a message typed into one never lands, and its pane must outlive that. */
+export const runningTriggerPanes = new Set<string>();
