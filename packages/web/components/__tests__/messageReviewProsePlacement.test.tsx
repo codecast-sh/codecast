@@ -73,21 +73,31 @@ test("a quote card reads moved, then outdated, as its block moves and goes", asy
 // A canvas (components/HtmlSnippet) draws its words into a shadow root, and a
 // quote taken from inside one is that shadow text (lib/quoteSelection). The
 // block's text the rail resolves against must include it, or a quote of words
-// still on screen reads OUTDATED the moment it is made (ct-112565, rp-39656).
-test("a quote of text inside a canvas is not outdated while that text is on screen", async () => {
-  const quote = "About 10 min, any time after 9am. California Advanced Imaging sent the 7/7 imaging bill here.";
-  const item = { id: "q2", messageId: "m1", blockIndex: 1, quote, body: "", createdAt: 1 };
-  useInboxStore.setState({ reviewComments: { c1: [item] } });
+// still on screen reads OUTDATED the moment it is made (ct-112565). The message
+// and both quotes are rp-39656's: a drag that stops mid-word in the first call
+// card, and a triple-click on the second card's heading, both sent.
+test("both quotes of text inside a canvas (rp-39656) are not outdated while that text is on screen", async () => {
+  const cardOne = "About 10 min, any time after 9am. California Advanced Imaging sent the 7/7 imaging bill here. They hung up on the phone agent twice, so it has to be you.";
+  const sent = { sentAt: 1, conversationId: "c1" };
+  const items = [
+    { id: "q2", messageId: "m1", blockIndex: 1, quote: "About 10 min, any time after 9am. California Advanced Imaging sent the 7/7 imaging bill here. They hung up on the phone agent twice, so it h", body: "I found the original bill for this one and just paid it. Hallelujah!", createdAt: 1, sent },
+    { id: "q3", messageId: "m1", blockIndex: 1, quote: "2. Farallon Medical Alliance: $185.81", body: "This one, I still need to call. I'll call them tomorrow.", createdAt: 2, sent },
+  ];
+  useInboxStore.setState({ reviewComments: { c1: items } });
 
   const canvas = (el: HTMLDivElement | null) => {
     if (!el || el.shadowRoot) return;
-    el.attachShadow({ mode: "open" }).innerHTML = `<h3>1. California Advanced Imaging: $203.98</h3><p>${quote}</p>`;
+    el.attachShadow({ mode: "open" }).innerHTML = `<style>h3{margin:0}</style><div class="card">`
+      + `<div class="head">Medical bill calls, today (Tue 12/15)</div>`
+      + `<p>Two calls of 10 to 15 minutes each pay off $389.79. Do Creditors Bureau first: it's been in collections since 10/30.</p>`
+      + `<section><h3>1. Creditors Bureau USA: $203.98</h3><p>${cardOne}</p></section>`
+      + `<section><h3>2. Farallon Medical Alliance: $185.81</h3><p>About 15 min. This is the hospital doctors' bill from the July appendectomy.</p></section>`
+      + `</div>`;
   };
   const withCanvas = () => (
     <>
-      <p>Two calls today pay off both medical bills.</p>
+      <p>Okay, both bills are ready to call about.</p>
       <div style={{ contain: "layout paint" }}><div ref={canvas} className="cc-canvas-host" /></div>
-      <p>When you're done, reply here with how each call went.</p>
     </>
   );
 
@@ -95,12 +105,14 @@ test("a quote of text inside a canvas is not outdated while that text is on scre
   host.style.overflowY = "auto";
   document.body.appendChild(host);
   const root = createRoot(host);
-  const state = () => host.querySelector("[data-review-comment='q2'] [data-anchor-state]")?.getAttribute("data-anchor-state") ?? null;
+  const card = (id: string) => host.querySelector(`[data-review-comment='${id}']`);
 
   try {
     await act(() => root.render(<MessageReview conversationId="c1" messageId="m1" content="canvas message" renderBlock={withCanvas} />));
-    expect(host.querySelector("[data-review-comment='q2']")).not.toBeNull();
-    expect(state()).toBeNull();
+    for (const { id } of items) {
+      expect(card(id)?.querySelector("[data-state='sent']")).not.toBeNull();
+      expect(card(id)?.querySelector("[data-anchor-state]")?.getAttribute("data-anchor-state") ?? null).toBeNull();
+    }
   } finally {
     await act(() => root.unmount());
     useInboxStore.setState({ reviewComments: {} });

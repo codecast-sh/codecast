@@ -2,7 +2,7 @@
 // selection toolbar (mouse path) and the `r` conversation shortcut (keyboard
 // path) so both quote the SAME thing the same way — one resolver, one verb.
 
-import { CANVAS_HOST_CLASS, quoteUnitAt } from "./quoteUnits";
+import { CANVAS_HOST_CLASS, getQuoteUnits, quoteUnitAt } from "./quoteUnits";
 import { createReviewComment } from "./reviewActions";
 
 export type QuoteSelection = {
@@ -37,6 +37,23 @@ export function liveSelectionRange(): Range | null {
   return range;
 }
 
+// The unit the selected words begin in. A triple-click's range can start at
+// the very end of the block before the one clicked, where it selects nothing,
+// so the unit is the first one the range holds a word of, not the one its start
+// sits in.
+function firstSelectedUnit(content: HTMLElement, range: Range): number {
+  const units = getQuoteUnits(content);
+  for (let i = 0; i < units.length; i++) {
+    if (!range.intersectsNode(units[i])) continue;
+    const part = document.createRange();
+    part.selectNodeContents(units[i]);
+    if (range.compareBoundaryPoints(range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
+    if (range.compareBoundaryPoints(range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
+    if (part.toString().trim()) return i;
+  }
+  return 0;
+}
+
 export function resolveQuoteSelection(): QuoteSelection | null {
   const range = liveSelectionRange();
   if (!range) return null;
@@ -59,12 +76,14 @@ export function resolveQuoteSelection(): QuoteSelection | null {
   const messageId = msgEl?.id?.slice(4);
   if (!messageId) return null;
 
-  // Which quote unit does the selection start in? Units are the top-level blocks
-  // of the .cc-content column, with lists expanded per <li> — see lib/quoteUnits.
-  // The hover handle resolves the same way, so selection and hover indices agree.
+  // Which quote unit do the selected words start in? Units are the top-level
+  // blocks of the .cc-content column, with lists expanded per <li> — see
+  // lib/quoteUnits. A canvas's words are its host's unit.
   const contentEl = region.querySelector(":scope > .cc-content") as HTMLElement | null;
   if (!contentEl) return null;
-  const blockIndex = quoteUnitAt(contentEl, anchorEl)?.index ?? 0;
+  const blockIndex = root instanceof ShadowRoot
+    ? (quoteUnitAt(contentEl, anchorEl)?.index ?? 0)
+    : firstSelectedUnit(contentEl, range);
 
   const rect = range.getBoundingClientRect();
   if (!rect || (rect.width === 0 && rect.height === 0)) return null;
