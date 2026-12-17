@@ -7,7 +7,7 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
 import { enqueueConfigCommand } from "./users";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { splitPresentedToken } from "@platform/auth/convex";
 
