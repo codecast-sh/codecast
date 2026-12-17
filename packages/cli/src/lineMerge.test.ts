@@ -473,6 +473,8 @@ describe("fetchOrigin", () => {
       git(seed, "push", "-q", "origin", "HEAD:main");
       // Another session's fetch holds refs/remotes/origin/main while this one runs.
       const lock = join(local, ".git", "refs", "remotes", "origin", "main.lock");
+      // A fresh clone may keep origin's refs only in packed-refs, so the loose ref directory can be missing.
+      mkdirSync(dirname(lock), { recursive: true });
       writeFileSync(lock, "");
       const waits: number[] = [];
       const r = fetchOrigin(defaultExec, local, ["main"], (ms) => { waits.push(ms); if (waits.length === 2) rmSync(lock); });

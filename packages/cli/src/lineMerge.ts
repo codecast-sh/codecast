@@ -63,7 +63,7 @@ export function checksGreen(rollup: unknown): { green: boolean; detail: string }
 export function mergeBranch(args: { cwd: string; branch: string; into: string; pr_url: string | null; title?: string; exec?: Exec; wait?: Wait }): MergeOutcome {
   const exec = args.exec ?? defaultExec;
   const { cwd, branch, into } = args;
-  const fetch = fetchOrigin(exec, cwd, [branch, into]);
+  const fetch = fetchOrigin(exec, cwd, [branch, into], args.wait);
   if (fetch.status !== 0) return { kind: "left", reason: `git fetch failed: ${(fetch.stderr || fetch.stdout).trim().split("\n")[0]}` };
   const headOf = exec("git", ["rev-parse", `origin/${branch}`], cwd);
   if (headOf.status !== 0) return { kind: "left", reason: `no branch ${branch} on origin` };
@@ -114,7 +114,7 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     // Another push reached the default branch after the fetch (a merge, a run's record commit): read it again.
     const said = (push.stderr || push.stdout).trim();
     if (attempt >= 3 || !/\[rejected\]|non-fast-forward|fetch first/i.test(said)) return { kind: "left", reason: `git push failed: ${said.split("\n")[0]}` };
-    fetchOrigin(exec, cwd, [into]);
+    fetchOrigin(exec, cwd, [into], args.wait);
   }
 }
 
