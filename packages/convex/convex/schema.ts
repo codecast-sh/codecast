@@ -8109,6 +8109,12 @@ export default defineSchema({
     // block of its declaration (docs/architecture/installed-apps.md). Absent:
     // the page declares none and installs with the defaults.
     app: v.optional(pageAppValidator),
+    // A stored copy of the page's workspace (lib/pageWorkspace.ts), stamped on
+    // every write that changes its links and when a linked session, task or
+    // plan changes workspace. The gallery reads teammates' pages by it so
+    // pages a viewer cannot see are never read; the live rule still decides.
+    // Absent on rows from before the backfill (teamScopeSweep).
+    workspace: v.optional(v.string()),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -8116,6 +8122,7 @@ export default defineSchema({
     .index("by_user", ["user_id"])
     // The gallery reads each owner's newest pages first (artifacts.listForWeb).
     .index("by_user_updated", ["user_id", "updated_at"])
+    .index("by_workspace_user_updated", ["workspace", "user_id", "updated_at"])
     .index("by_user_path", ["user_id", "source_path"])
     .index("by_task", ["task_id"])
     .index("by_plan", ["plan_id"])
@@ -8204,6 +8211,8 @@ export default defineSchema({
     created_at: v.number(),
   })
     .index("by_artifact", ["artifact_id", "created_at"])
+    // The gallery counts a page's open comments without reading the resolved ones.
+    .index("by_artifact_status", ["artifact_id", "status"])
     .index("by_artifact_client_id", ["artifact_id", "client_id"]),
 
   // Live data on a published page (cast-data.json): one row per declared

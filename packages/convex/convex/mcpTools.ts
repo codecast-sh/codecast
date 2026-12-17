@@ -203,11 +203,12 @@ async function listPages(ctx: Ctx, userId: Id<"users">, args: any) {
   const scope = await resolveScope(ctx, userId, args.workspace);
   const keys = scopeKeys(userId, scope);
   const limit = clampLimit(args.limit);
-  const rows = (await pagesVisibleTo(ctx, userId))
-    .filter((p) => (!keys || keys.has(p.workspace)) && matches(args.query, p.row.title, p.row.slug))
-    .sort((a, b) => b.row.updated_at - a.row.updated_at);
+  const rows = await pagesVisibleTo(ctx, userId, {
+    limit,
+    match: (row, claimed) => (!keys || claimed === undefined || keys.has(claimed as WorkspaceKey)) && matches(args.query, row.title, row.slug),
+  });
   const out = [];
-  for (const p of rows.slice(0, limit)) {
+  for (const p of rows) {
     out.push({
       url: artifactUrl(p.row.slug),
       title: p.row.title,

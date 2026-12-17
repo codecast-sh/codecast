@@ -357,9 +357,9 @@ describe("a runner's environment", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("a step's environment drops what an agent session set and gives tmux the run's own directory", () => {
+  test("a step's environment drops what an agent session set and the provider keys CI lacks, and gives tmux the run's own directory", () => {
     const run = mkdtempSync(join(tmpdir(), "ci-local-test-"));
-    const env = runnerEnv({ HOME: "/h", PATH: "/no/such/dir", CODECAST_LAUNCH_TOKEN: "t", CLAUDE_CODE_SESSION_ID: "s", TMUX: "/tmp/x", TMUX_TMPDIR: "/tmp" }, run);
+    const env = runnerEnv({ HOME: "/h", PATH: "/no/such/dir", CODECAST_LAUNCH_TOKEN: "t", CLAUDE_CODE_SESSION_ID: "s", TMUX: "/tmp/x", TMUX_TMPDIR: "/tmp", ANTHROPIC_API_KEY: "k", GEMINI_API_KEY: "k" }, run);
     expect(env).toEqual({ HOME: "/h", PATH: "/no/such/dir", CI: "true", TMUX_TMPDIR: join(run, "tmux") });
     rmSync(run, { recursive: true, force: true });
   });
