@@ -6,7 +6,7 @@ import { atomicJson, readArtifact, substitute, validateTemplate, type OrgTemplat
 import { diffTemplate, draftRoot, editTemplate, listTools, releaseDraft, runTool } from "./orgTemplateTools";
 import { bindTemplate, catalogTemplates, cutoverTemplate, evidenceTemplate, installTemplate, loaderPrompt, lessonTemplate, listLessons, publishTemplate, publishTemplates, reportTemplate, retireTemplate, yankRelease, setLessonStatus, setupTemplate, templateLearning, readReceipt, receiptPath, reconcileTemplate, templateInstructions, templateStatus, upgradeTemplate, type TemplateOptions } from "./orgTemplateRun";
 import { learnPass } from "./orgTemplateLearn";
-import { fixture, folder, manifest, ready, removeTmpDirs, Server, tmp } from "./orgTemplateHarness";
+import { fixture, folder, manifest, ready, removeTmpDirs, Server, tmp } from "./orgTemplate.testHarness";
 
 afterEach(removeTmpDirs);
 
@@ -804,6 +804,16 @@ describe("the host step for a hire accepted on the web (org-hire.md H1, H3)", ()
     expect((await upgradeTemplate(server.deps, "acme-growth", source, options)).drift).toMatchObject({ values: [{ key: "budget.ads_daily_usd", file: 25, receipt: 12 }], kept: [] });
     await bindTemplate(server.deps, "acme-growth", options);
     expect(fs.readFileSync(pack, "utf8")).toContain("ads_daily_usd = 12");
+    // A receipt bound before the host step recorded its write: its answers are that write, so a
+    // role-page change still reaches the pack, and a pack edit is still kept.
+    const legacy = () => { const r: any = readReceipt(server.dir, "acme-growth"); delete r.instanceWritten; saveReceipt(server.dir, r); };
+    legacy(); server.instances[0].config = { ...server.instances[0].config, "budget.ads_daily_usd": "14" };
+    expect((await bindTemplate(server.deps, "acme-growth", options)).config).toMatchObject({ "budget.ads_daily_usd": "14" });
+    expect(fs.readFileSync(pack, "utf8")).toContain("ads_daily_usd = 14");
+    expect(server.instances[0].config).toMatchObject({ "budget.ads_daily_usd": "14" });
+    legacy(); fs.writeFileSync(pack, fs.readFileSync(pack, "utf8").replace("ads_daily_usd = 14", "ads_daily_usd = 30"));
+    expect((await bindTemplate(server.deps, "acme-growth", options)).config).toMatchObject({ "budget.ads_daily_usd": "30" });
+    expect(server.instances[0].config).toMatchObject({ "budget.ads_daily_usd": "30" });
   });
   test("lessons are listed for an instance or a template, judged by the publisher; the opt-in is read and set; the pass asks again while instances remain", async () => {
     const f = await ready();
