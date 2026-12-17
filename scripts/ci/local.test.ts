@@ -9,6 +9,8 @@ import {
   changedPaths,
   DEFAULT_DROPS,
   hostMismatch,
+  hostUnready,
+  WORKFLOW,
   localJobs,
   matrixOf,
   planJobs,
@@ -312,6 +314,42 @@ describe("failures", () => {
       { job: "typecheck", file: "packages/web/components/priorities/parts.tsx", line: 7, test: "local only (CI doesn't typecheck mobile): packages/web/components/priorities/parts.tsx: TS2307 Cannot find module 'next/link'." },
     ]);
     expect(unjudged).toMatchObject([{ job: "ci-station", test: "typecheck: sim", assertion: "ENOENT: no such file or directory, stat 'capacity.lock'" }]);
+  });
+});
+
+describe("a Linux host missing what CI's runner setup gives the job", () => {
+  const workflow = {
+    jobs: {
+      electron: {
+        "runs-on": "ubuntu-latest",
+        steps: [
+          { name: "Allow the Electron sandbox, and a display for it", run: "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\ncommand -v xvfb-run || sudo apt-get install -y xvfb" },
+          { name: "Unit tests (electron package)", run: "xvfb-run -a bun run test" },
+        ],
+      },
+      cli: { "runs-on": "ubuntu-latest", steps: [{ name: "Test", run: "bun test" }] },
+    },
+  };
+  const restricted = (path: string) => (path.endsWith("apparmor_restrict_unprivileged_userns") ? "1\n" : null);
+
+  test("names each missing piece, so the job has no verdict here rather than failing its tests", () => {
+    const why = hostUnready("electron", "linux", workflow, restricted, () => false);
+    expect(why).toContain("sysctl -w kernel.apparmor_restrict_unprivileged_userns=0");
+    expect(why).toContain("apt-get install -y xvfb");
+  });
+
+  test("a host set up the way the runner is, or a job with no such setup, is ready", () => {
+    expect(hostUnready("electron", "linux", workflow, () => "0\n", () => true)).toBeNull();
+    expect(hostUnready("electron", "linux", workflow, () => null, () => true)).toBeNull();
+    expect(hostUnready("cli", "linux", workflow, restricted, () => false)).toBeNull();
+  });
+
+  test("only Linux needs it", () => {
+    expect(hostUnready("electron", "darwin", workflow, restricted, () => false)).toBeNull();
+  });
+
+  test("ci.yml's electron setup step is the one it reads", () => {
+    expect(hostUnready("test-electron", "linux", WORKFLOW, restricted, () => true)).toContain("AppArmor");
   });
 });
 
