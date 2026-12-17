@@ -348,7 +348,7 @@ test("two partial login rotates at once keep both edits, and two fills at once f
   expect((await as(ana).query(api.secrets.show, { ref: "late-key" })).version_count ?? 0).toBe(0);
 });
 
-test("Save sign-in from my Chrome queues one command for an online laptop of the person's, carrying only site, name and workspace", async () => {
+test("Save sign-in from my Chrome queues one command for an online laptop of the person's, carrying only site, name, workspace and its own id", async () => {
   const { t, as, ana, cat, acme, beta } = await seed();
   const now = Date.now();
   await t.run(async (ctx: any) => {
