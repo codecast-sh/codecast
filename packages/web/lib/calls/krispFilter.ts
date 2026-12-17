@@ -20,7 +20,12 @@ export const KRISP_PROCESSOR_NAME = "livekit-noise-filter";
 
 export type KrispModule = {
   isKrispNoiseFilterSupported: () => boolean;
-  KrispNoiseFilter: (opts?: { quality?: "low" | "medium" | "high"; useBVC?: boolean }) => {
+  KrispNoiseFilter: (opts?: {
+    quality?: "low" | "medium" | "high";
+    useBVC?: boolean;
+    bufferOverflowMs?: number;
+    onBufferDrop?: () => void;
+  }) => {
     name: string;
     init: (opts: any) => Promise<void>;
     restart: (opts: any) => Promise<void>;
@@ -124,6 +129,52 @@ function settleEnable(processor: KrispProcessor): KrispProcessor {
   return processor;
 }
 
+// A FILTER THAT KEEPS FALLING BEHIND IS TAKEN OFF THE CALL.
+//
+// Krisp cleans the microphone on a worker thread and hands the audio thread
+// what it has finished. Whenever the worker is held up (a busy machine, memory
+// being paged in), the audio thread has nothing to play and sends silence, and
+// the audio that then arrives late stays late: the delay only ever grows. The
+// package's own answer, read from its source (0.4.6), is worse than the
+// stall. At a quarter second behind it throws the buffered speech away and
+// switches the filter off for 20 seconds, then 40, then 80, and after the
+// fourth time for good, and all that while the microphone goes out with no
+// suppression of any kind, because the browser's was turned off to make room
+// for Krisp. Listeners hear a voice cut out and then change character, again
+// and again.
+//
+// So it is told to give up sooner, at a delay still short of a stumble in
+// conversation, and what happens then is decided here. The first time is taken
+// for a busy moment (a join is one): the filter is rebuilt on the spot, which
+// starts it again with no delay at all. The second time is this machine: the
+// call goes back to the browser's own suppression and stays there, one change
+// and then a steady voice. The next call tries Krisp again.
+const FELL_BEHIND_MS = 120;
+const STALLS_ALLOWED = 1;
+const stalls = new WeakMap<object, number>();
+
+/** How many times this room's filter fell behind. */
+export function noiseFilterStalls(room: Room | null): number {
+  return (room && stalls.get(room)) || 0;
+}
+
+/** Whether this room's filter was taken off for falling behind. */
+export function noiseFilterFellBehind(room: Room | null): boolean {
+  return noiseFilterStalls(room) > STALLS_ALLOWED;
+}
+
+// By the time this runs the package has switched the filter off, so the
+// reconcile finds it attached and idle: it builds a fresh one, or, past the
+// allowance, takes it off for good. It asks for what the person last asked
+// for, so a stall that lands just after they turned the filter off cannot
+// turn it back on.
+function onFilterStall(room: Room): void {
+  stalls.set(room, noiseFilterStalls(room) + 1);
+  void syncRoomNoiseCancellation(room, wanted.get(room) ?? true);
+}
+
+const wanted = new WeakMap<object, boolean>();
+
 // Serialize attach/detach per LocalAudioTrack so a join and a LocalTrackPublished
 // event arriving in the same turn never instantiate two processors on one mic.
 const inFlight = new WeakMap<object, Promise<boolean>>();
@@ -134,6 +185,7 @@ const inFlight = new WeakMap<object, Promise<boolean>>();
  * when browser `noiseSuppression` stands in instead.
  */
 export function syncRoomNoiseCancellation(room: Room | null, enabled: boolean): Promise<boolean> {
+  if (room) wanted.set(room, enabled);
   const track = micTrackOf(room);
   if (!room || !track) return Promise.resolve(false);
   const prev = inFlight.get(track) ?? Promise.resolve(false);
@@ -149,7 +201,7 @@ async function reconcileTrack(room: Room, track: LocalAudioTrack, enabled: boole
   const existing = track.getProcessor?.() as any;
   const hasKrisp = existing?.name === KRISP_PROCESSOR_NAME;
 
-  if (!enabled) {
+  if (!enabled || noiseFilterFellBehind(room)) {
     if (hasKrisp) {
       try {
         await existing.setEnabled?.(false);
@@ -168,9 +220,11 @@ async function reconcileTrack(room: Room, track: LocalAudioTrack, enabled: boole
       return true;
     }
     // Attached but not filtering means the track went through `restartTrack`
-    // (mic switch, unmute after a stopped mic). Krisp's `restart()` builds a new
-    // WASM filter node but keeps the "ready" flag of the old one, so enabling it
-    // throws WASM_OR_WORKER_NOT_READY. A fresh processor waits for its own node.
+    // (mic switch, unmute after a stopped mic), or the filter fell behind and
+    // the package switched it off. Krisp's `restart()` builds a new WASM filter
+    // node but keeps the "ready" flag of the old one, so enabling it throws
+    // WASM_OR_WORKER_NOT_READY. A fresh processor waits for its own node, and
+    // starts with nothing buffered.
     try {
       await track.stopProcessor?.();
     } catch {}
@@ -187,7 +241,21 @@ async function reconcileTrack(room: Room, track: LocalAudioTrack, enabled: boole
     return false;
   }
 
-  const processor = settleEnable(mod.KrispNoiseFilter({ quality: "high" }));
+  // One filter falls behind once. The package reports the same stall again for
+  // every further stretch of delay until its switch-off reaches the audio
+  // thread, and reports queued before a filter was replaced arrive after it.
+  let stalled = false;
+  const processor = settleEnable(
+    mod.KrispNoiseFilter({
+      quality: "high",
+      bufferOverflowMs: FELL_BEHIND_MS,
+      onBufferDrop: () => {
+        if (stalled) return;
+        stalled = true;
+        onFilterStall(room);
+      },
+    }),
+  );
   try {
     await track.setProcessor(processor as any);
     // If the track was already published before setProcessor ran, Room's

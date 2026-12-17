@@ -10,10 +10,26 @@
 export type DeviceInfoLike = Pick<MediaDeviceInfo, "deviceId" | "label">;
 
 const BLUETOOTH_RE =
-  /\(bluetooth\)|\b(airpods|beats|powerbeats|wh-1000x|wf-1000x|linkbuds|quietcomfort|bose\s*(?:nc|700|head|ultra)|jabra\s*evolve|galaxy\s*buds|pixel\s*buds|momentum\s*(?:true|\d)|nothing\s*ear|anker\s*soundcore)\b/i;
+  /\(bluetooth\)|\b(airpods|beats|powerbeats|wh-1000x\w*|wf-1000x\w*|linkbuds|quietcomfort|bose\s*(?:nc|700|head|ultra)|jabra\s*evolve|galaxy\s*buds|pixel\s*buds|momentum\s*(?:true|\d)|nothing\s*ear|anker\s*soundcore)\b/i;
+
+// Worn on the ears, as far as a name can say. Narrower than the list above on
+// purpose: "(Bluetooth)" is also a conference speakerphone on the table, and a
+// brand is also its loudspeakers. A speakerphone's own microphone is the right
+// one for it, and the laptop's would hear its loudspeaker.
+const HEADPHONES_RE =
+  /\b(airpods|beats|powerbeats|wh-1000x\w*|wf-1000x\w*|linkbuds|quietcomfort|bose\s*(?:nc|700|head\w*|ultra)|jabra\s*evolve\w*|galaxy\s*buds|pixel\s*buds|momentum\s*(?:true|\d)|nothing\s*ear|headphones?|headsets?|earbuds?|earphones?)\b/i;
+const LOUDSPEAKER_RE = /\b(speaker\w*|speak|pill|soundlink|homepod|soundbar|boombox|conf\w*)\b/i;
+
+export function isHeadphones(label: string | undefined): boolean {
+  return !!label && HEADPHONES_RE.test(label) && !LOUDSPEAKER_RE.test(label);
+}
 
 const VIRTUAL_MIC_RE =
-  /\b(virtual|blackhole|loopback|soundflower|zoomaudio|teamsaudio|vb-cable|ndi\s*audio)\b/i;
+  /\b(virtual|blackhole|loopback|soundflower|zoomaudio|teamsaudio|vb-cable|ndi\s*audio|loomaudio\w*|krisp\s*microphone|aggregate\s*device)\b/i;
+
+// A phone offered as this computer's microphone. Opening it wakes the phone,
+// so it is never the alternative a call reaches for.
+const PHONE_MIC_RE = /\b(iphone|ipad)\b/i;
 
 const PREFERRED_LOCAL_MIC_RE =
   /\(built-in\)|\b(macbook|studio\s*display|imac|mac\s*pro|mac\s*mini|built-in|internal|shure|yeti|blue\s*microphones|rode|røde|elgato|wave:\d|scarlett|focusrite|audio-technica|at2020|fifine|hyperx\s*quadcast|samson)\b/i;
@@ -83,7 +99,8 @@ export function bluetoothHfpConflict(
       d.deviceId !== mic.deviceId &&
       !!d.label &&
       !isBluetoothAudioDevice(d.label) &&
-      !VIRTUAL_MIC_RE.test(d.label),
+      !VIRTUAL_MIC_RE.test(d.label) &&
+      !PHONE_MIC_RE.test(d.label),
   );
   if (candidates.length === 0) return null;
 
@@ -94,4 +111,40 @@ export function bluetoothHfpConflict(
     altMic,
     altMicName: cleanDeviceLabel(altMic.label) || altMic.label,
   };
+}
+
+/** "Follow the OS": the entries a browser lists for the system's own pick. */
+export function isOsDeviceEntry(d: Pick<MediaDeviceInfo, "deviceId">): boolean {
+  return d.deviceId === "default" || d.deviceId === "communications";
+}
+
+/**
+ * The microphone a call opens in place of a headset's own while nobody has
+ * picked the headset's: a built-in or desk microphone, which leaves the
+ * headphones in their full-quality mode. Stricter than the hint above, because
+ * nobody is asked: only for headphones (a speakerphone keeps its own), and
+ * only a microphone known to be a good one qualifies, never whatever else
+ * happens to be plugged in. Null when the headset's microphone is not the
+ * trap, or nothing trusted is there.
+ */
+export function clearMicInstead(
+  mics: DeviceInfoLike[],
+  speakers: DeviceInfoLike[],
+  micId?: string,
+  speakerId?: string,
+): DeviceInfoLike | null {
+  if (!isHeadphones(resolveSelected(mics, micId)?.label)) return null;
+  const conflict = bluetoothHfpConflict(mics, speakers, micId, speakerId);
+  return conflict && PREFERRED_LOCAL_MIC_RE.test(conflict.altMic.label) ? conflict.altMic : null;
+}
+
+/**
+ * The listed device a pick of "System default" names, when the default is a
+ * headset's microphone: the headset's own entry. Remembered that way, the pick
+ * holds against the microphone a call would otherwise prefer.
+ */
+export function headsetBehindDefault<D extends DeviceInfoLike>(picked: D, present: D[]): D {
+  if (!isOsDeviceEntry(picked) || !isBluetoothAudioDevice(picked.label) || !isHeadphones(picked.label)) return picked;
+  const name = cleanDeviceLabel(picked.label);
+  return present.find((d) => !isOsDeviceEntry(d) && cleanDeviceLabel(d.label) === name) ?? picked;
 }

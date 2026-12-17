@@ -25,7 +25,9 @@
 // engine's own opens and closes (a walkie burst, a snooze, a join applying
 // these very prefs) pass `remember: false` and leave the choice alone.
 import { useInboxStore } from "../../store/inboxStore";
-import { DEVICE_RANK_KEY, knownDevices, rankAfterPick, resolveDevice, trackOnDevice, type DeviceKind } from "./deviceRank";
+import { clearMicInstead, headsetBehindDefault, isOsDeviceEntry } from "./bluetoothAudioHint";
+import { DEVICE_RANK_KEY, devicesChanged, knownDevices, rankAfterPick, resolveDevice, trackOnDevice, type DeviceKind } from "./deviceRank";
+import { listenToMic, micLife } from "./micLife";
 
 export type JoinPrefs = {
   /** The microphone to open. Undefined means "whatever the browser picks". */
@@ -80,10 +82,56 @@ const LEGACY_DEVICE_KEY = {
  *  Undefined until the browser has listed devices, which means "whatever the
  *  browser picks". */
 export function chosenDevice(kind: DeviceKind, devices = knownDevices(kind)): string | undefined {
+  const id = rankedDevice(kind, devices);
+  if (kind !== "audioinput" || !devices?.length) return id;
+  const clear = clearMicFor(id, devices);
+  return clear && micLife(clear.label) === "live" ? clear.deviceId : id;
+}
+
+/** The person's own ranking, resolved against what is plugged in. */
+function rankedDevice(kind: DeviceKind, devices = knownDevices(kind)): string | undefined {
   const u = ui();
   const legacy = u[LEGACY_DEVICE_KEY[kind]] || undefined;
   if (!devices?.length) return legacy;
   return resolveDevice(u[DEVICE_RANK_KEY[kind]], devices, legacy) || undefined;
+}
+
+// THE HEADSET'S OWN MICROPHONE IS NEVER THE AUTOMATIC CHOICE.
+//
+// Bluetooth headphones play in full quality only while nothing listens through
+// their microphone. The moment a call opens it, the whole link drops to its
+// hands-free mode: everyone the wearer hears turns narrow and compressed, and
+// everyone else hears the wearer through a tiny ear-level microphone. Putting
+// headphones on makes them the system's microphone as well as its speaker, so
+// "follow the OS" walked every wearer into that mode on every call (measured on
+// 2026-12-17: a huddle capturing from AirPods, both directions at 24 kHz).
+//
+// So while the choice follows the OS, and the OS names a headset that is also
+// the speaker, the call opens the built-in or desk microphone instead and the
+// headphones stay headphones. Only while: a headset microphone the person
+// picked by name is theirs, and stays. And only a microphone that has been
+// heard (lib/calls/micLife): a closed laptop lists a built-in microphone that
+// picks up nothing.
+function clearMicFor(id: string | undefined, mics: Pick<MediaDeviceInfo, "deviceId" | "label">[]) {
+  if (!id || !isOsDeviceEntry({ deviceId: id })) return null;
+  return clearMicInstead(mics, knownDevices("audiooutput") ?? [], id, rankedDevice("audiooutput"));
+}
+
+/**
+ * The app has just opened a microphone. Listen to the one a call would rather
+ * use than a headset's, so the next choice rests on what it does now: heard, a
+ * call moves onto it; gone quiet (the lid closed), a call moves back to the
+ * headset. Nothing is opened for this unless a headset's microphone is the
+ * system's pick, and never before the app has a microphone open anyway.
+ * False while the browser has not listed its devices yet (a window's first
+ * grant lists them a moment after the join): ask again.
+ */
+export function verifyClearMic(): boolean {
+  const mics = knownDevices("audioinput");
+  if (!mics?.length) return false;
+  const clear = clearMicFor(rankedDevice("audioinput", mics), mics);
+  if (clear) void listenToMic(clear, devicesChanged);
+  return true;
 }
 
 /** Whether a capture is on the device a join would open now. True while
@@ -98,8 +146,11 @@ export function onChosenDevice(track: MediaStreamTrack, kind: DeviceKind): boole
 export function rememberDevice(kind: DeviceKind, deviceId: string): void {
   if (!deviceId) return;
   const present = knownDevices(kind) ?? [];
-  const picked = present.find((d) => d.deviceId === deviceId);
-  if (!picked) return;
+  const listed = present.find((d) => d.deviceId === deviceId);
+  if (!listed) return;
+  // "System default" while the default is a headset's microphone is a pick of
+  // that headset, and is remembered by its name.
+  const picked = kind === "audioinput" ? headsetBehindDefault(listed, present) : listed;
   const key = DEVICE_RANK_KEY[kind];
   const rank: string[] = ui()[key] ?? [];
   const next = rankAfterPick(rank, picked, present);

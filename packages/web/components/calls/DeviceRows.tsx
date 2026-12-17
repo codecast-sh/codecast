@@ -4,12 +4,12 @@
 // live room AND remembers the choice for the next join, and every picker reads
 // the remembered choice back from the store, so no two surfaces can disagree
 // about what was chosen.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { Check, ChevronUp, Mic, Video, type LucideIcon } from "lucide-react";
 import { grantDeviceNames, listDevices, switchDevice } from "../../lib/calls/callManager";
 import { chosenDevice } from "../../lib/calls/joinPrefs";
 import { bluetoothHfpConflict } from "../../lib/calls/bluetoothAudioHint";
-import { DEVICE_RANK_KEY, type DeviceKind } from "../../lib/calls/deviceRank";
+import { DEVICE_RANK_KEY, deviceChanges, onDevicesChanged, type DeviceKind } from "../../lib/calls/deviceRank";
 import { useInboxStore } from "../../store/inboxStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useEventListener } from "../../hooks/useEventListener";
@@ -47,6 +47,10 @@ function useDeviceLists() {
 // here too.
 function useChosenId(kind: Kind, devices: MediaDeviceInfo[] | undefined): string {
   useInboxStore((s) => (s.clientState?.ui as any)?.[DEVICE_RANK_KEY[kind]]);
+  // The microphone also turns on which speaker is chosen and on which
+  // microphone was heard alive (joinPrefs), and no store row holds the second.
+  useInboxStore((s) => (kind === "audioinput" ? (s.clientState?.ui as any)?.[DEVICE_RANK_KEY.audiooutput] : undefined));
+  useSyncExternalStore(onDevicesChanged, deviceChanges, deviceChanges);
   if (!devices?.length) return "";
   return chosenDevice(kind, devices) ?? "";
 }
