@@ -2,15 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-// A published page runs on its own origin and cannot see the app's sign-in.
-// Opened at a bare /a/<slug>, it treats a signed-in reader, its own owner
-// included, as a stranger: their comments post as "anonymous", show unread to
-// them, and never reach the page's agent (ct-112306). An in-app link to a page
-// goes through pageOpenUrl (lib/publishedPageUrls), which signs the reader in
-// on the way. A source scan sees two forms of the bare address: a literal
-// /a/<slug> anywhere, and a page row's server-sent `url` in the files that
-// render page rows. A page address held in some other field (a decision's
-// evidence link, say) is a runtime value no scan can tell from any other URL.
+// Every in-app link to a published page goes through pageOpenUrl
+// (lib/publishedPageUrls), so how a page opens is decided in one place: today
+// it opens the page itself, and the page's own Sign in link identifies the
+// reader for commenting (ct-112306 is why that matters). A source scan sees
+// two forms of a link that skips it: a literal /a/<slug> anywhere, and a page
+// row's server-sent `url` in the files that render page rows. A page address
+// held in some other field (a decision's evidence link, say) is a runtime
+// value no scan can tell from any other URL.
 const ROOT = join(import.meta.dir, "..", "..");
 // Files that draw a page row (artifacts.listForWeb's `a`) and so hold its
 // bare `a.url`: it may be copied or forwarded, never opened.
