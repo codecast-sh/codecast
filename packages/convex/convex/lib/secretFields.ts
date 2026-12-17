@@ -1,5 +1,6 @@
 // Fields of the `secrets` table kept out of schema.ts (docs/architecture/vault.md).
 import { v } from "convex/values";
+import { secretAccessValidator } from "../vaultAccessSchema";
 
 export const secretExtraFields = {
   // Asked again for a new value: an agent's copy stopped working (`cast vault
@@ -8,4 +9,11 @@ export const secretExtraFields = {
   renewal: v.optional(v.object({ why: v.string(), by: v.id("users"), at: v.number(), from: v.array(v.id("conversations")) })),
   // A keyed hash of the value (lib/secretDigest.ts), so the same value under another name is found without decrypting.
   value_digest: v.optional(v.string()),
+  // Who may use and manage it (shared/contracts/secretAccess.ts). Absent:
+  // everyone in the team manages it. A personal secret never carries one.
+  access: v.optional(secretAccessValidator),
+  // When a narrowing took use from someone recorded as holding the current
+  // value (a read, a sign-in, a daemon copy or a reveal). Cleared only by a
+  // different value; a kept version carries its own copy, so a restore puts it back.
+  exposed_at: v.optional(v.number()),
 };
