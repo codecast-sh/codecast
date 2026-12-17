@@ -538,6 +538,22 @@ describe("idbCache.native cache ownership", () => {
     expect(ownedKeys().every((k) => k.startsWith("pendingInput:v1:userB:"))).toBe(true);
   });
 
+  // ct-112959: a send before the user row loads is keyed by the token's
+  // account; with no account it stays in memory and nothing is written.
+  it("keys a send made before the user row loads by the signed-in account", async () => {
+    signedInAs("userB");
+    expect(() => persistPendingMessageChanges({}, { c: [{ _id: "p3", _clientId: "p3", role: "user", content: "early", timestamp: 4 }] })).not.toThrow();
+    expect((await loadCache())?.pendingMessages?.c?.map((m: any) => m.content)).toEqual(["early"]);
+    expect(ownedKeys().filter((k) => k.startsWith("pendingInput:v1:"))).toEqual(["pendingInput:v1:userB:p3"]);
+  });
+
+  it("writes a send made with no account signed in under no one", async () => {
+    signedInAs(null);
+    expect(() => persistPendingMessageChanges({}, { c: [{ _id: "p4", _clientId: "p4", role: "user", content: "anon", timestamp: 5 }] })).not.toThrow();
+    await Promise.resolve();
+    expect(ownedKeys()).toEqual([]);
+  });
+
   it("sign-out purge removes every key the cache wrote and nothing else", async () => {
     await writeCacheFor("userA");
     persistPendingMessageChanges({}, { c: [{ _id: "p2", _clientId: "p2", role: "user", content: "A typed", timestamp: 3 }] }, "userA");
