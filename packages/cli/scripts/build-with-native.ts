@@ -41,9 +41,17 @@ const SPLIT_COMPILED_BUILDS = args.includes("--compile") && !args.includes("--sp
  * GITHUB_TOKEN to every station it ran, and gh's credential helper took that
  * token over the host's own login, so every fetch was refused (Union
  * ct-102909). A project's CONVEX_URL would point the CLI at another backend
- * the same way. Development runs (`bun src/main.ts`) keep bun's own loading.
+ * the same way, and a checkout's bunfig.toml preload would run as the user (ct-95521).
  */
-export const COMPILED_ENV_ARGS = ["--no-compile-autoload-dotenv"];
+export const COMPILED_ENV_ARGS = ["--no-compile-autoload-bunfig", "--no-compile-autoload-dotenv"];
+
+/** COMPILED_ENV_ARGS for a compile, less the ones the caller already passes; a compile that turns either autoload back on is refused (ct-95521: a checkout's bunfig.toml preload ran as the user). */
+export function compileIsolationArgs(argv: string[]): string[] {
+  if (!argv.includes("--compile")) return [];
+  const reenabled = argv.find((arg) => /^--compile-autoload-(bunfig|dotenv)\b/.test(arg));
+  if (reenabled) throw new Error(`${reenabled} would let a compiled cast run a checkout's bunfig.toml or .env (ct-95521)`);
+  return COMPILED_ENV_ARGS.filter((flag) => !argv.includes(flag));
+}
 
 /**
  * Files the CLI starts as a `new Worker`. Bun bundles a worker only when the
@@ -309,7 +317,7 @@ if (import.meta.main) {
       fs.writeFileSync(COMPUTER_HELPER_PAYLOAD, "");
     }
     console.error(`browser extension: ${await packBrowserExtension()} bytes embedded`);
-    run(process.execPath, ["build", ...args, ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...(args.includes("--compile") ? COMPILED_ENV_ARGS : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine()]);
+    run(process.execPath, ["build", ...args, ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine()]);
     if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps();
   } finally {
     // Leave the tracked placeholder empty again: the payload belongs in the

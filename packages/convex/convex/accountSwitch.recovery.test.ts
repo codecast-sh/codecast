@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { autoSwitchCheck, onFreshApiErrorPark, reclassifyParkedApiErrorFlags, requestAccountSwitch, reviveAuthBlockedOnRemotes, throttleContinueCheck } from "./accountSwitch";
+import { autoSwitchCheck, reclassifyParkedApiErrorFlags, requestAccountSwitch, reviveAuthBlockedOnRemotes, throttleContinueCheck } from "./accountSwitch";
+import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { AUTO_SWITCH_CODEX_CONTINUE_KEY, AUTO_SWITCH_CONTINUE_KEY, authRestartAttemptKey, resetCreditAttemptKey } from "./ccAccountsShared";
 import { blockedKindsForAgent } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner } from "./inboxFilters";

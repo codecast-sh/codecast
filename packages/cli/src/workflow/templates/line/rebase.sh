@@ -99,6 +99,20 @@ if [ "$(git rev-list --count "$upstream..HEAD")" = 0 ]; then
     for f in "${touched[@]}"; do [ "$(git rev-parse -q --verify "$c:$f")" = "$(git rev-parse -q --verify "$was:$f")" ] || { same=0; break; }; done
     [ "$same" = 1 ] && { echo "$c"; break; }
   done)"
+  # Nothing left to replay proves the change landed only when the change was here to replay. A worktree with no commit
+  # of its own (made again, or reset onto the default branch) has nothing to replay either, while the branch on the
+  # remote may still hold the change: that is not on the default branch, so it goes back rather than to watch. A
+  # worktree that had commits had them dropped by the rebase because their patches are upstream (cherry-picked,
+  # squashed), so it is landed. The branch is read the way the rebase read the worktree, by patch.
+  tip=""
+  [ "$fork" = "$was" ] && git fetch -q origin "+refs/heads/$br:refs/remotes/origin/$br" 2>/dev/null && tip="$(git rev-parse -q --verify "refs/remotes/origin/$br")"
+  if [ -z "$landed" ] && [ -n "$tip" ] && git cherry "$upstream" "$tip" | grep -q '^+'; then
+    git reset -q --keep "$was"
+    restore
+    cast task comment $task_id "The run's worktree $worktree does not hold the change: it has no commit that is not already on $upstream, but $br on origin (${tip:0:10}) has commits $upstream lacks. Nothing was landed. Put the branch back in the worktree (git reset --keep origin/$br there) and run Land again." -t review > /dev/null
+    answer false false "the run's worktree does not hold the change: origin/$br at ${tip:0:10} is not on $upstream"
+    exit 1
+  fi
   # The commit that carries it goes where Deploy starts from, and on the run as its merge, as Land would have done.
   # Where the change started: what Land read before landing it ($run_dir/since), else the commit the run froze the
   # change on (change.json's base), else the fork here unless that is the branch's own tip (after a fast-forward it is,

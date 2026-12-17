@@ -8,11 +8,10 @@
 // reached that no owner row names (wait_up_at, wait_up_count, wait_up_person),
 // and the inbox and the needs-input push both read that one audience.
 import type { Id } from "../_generated/dataModel";
-import { internal } from "../_generated/api";
 import { formatScheduledTask, isClosedSession, waitReachedPeople, agentOwnerOfRow, type InboxAgentOwner } from "@codecast/shared/contracts";
-import { routeUpHears, routeUpWaitingSession } from "../agentTasks";
+import { routeUpHears, routeUpWaitingSession } from "./roleRouteUp";
 import { enqueuePendingMessage } from "../pendingMessages";
-import { inboxOwnersOf, ownersModelOnMemo, unseatedChild } from "./inboxOwners";
+import { inboxOwnersOf, unseatedChild } from "./inboxOwners";
 export { escalateWait } from "./inboxOwners";
 import { isSpawnedWorker } from "./workerSettleTrigger";
 import { roleMachineAway } from "./orgRoutine";
@@ -91,20 +90,3 @@ export async function routeWaitToAgentOwner(
   return "told";
 }
 
-// A dead parent's children are released once its kill cascade has run (it
-// takes most of them down, and the job skips a killed child), and the waits
-// it was answering reach a person (notifications.releaseDeadParentChildren).
-// Under the owners model only.
-const DEAD_PARENT_RELEASE_MS = 60_000;
-export async function releaseDeadParentChildrenLater(
-  ctx: { db: any; scheduler?: any },
-  parent: { _id: any; team_id?: any; user_id?: any; inbox_killed_at?: number },
-  opts: { onlyWithChildren?: boolean } = {},
-): Promise<void> {
-  if (!ctx.scheduler || !(await ownersModelOnMemo(ctx, parent))) return;
-  if (opts.onlyWithChildren) {
-    const sub = await ctx.db.query("conversations").withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", parent._id)).first();
-    if (!sub) return;
-  }
-  await ctx.scheduler.runAfter(DEAD_PARENT_RELEASE_MS, internal.notifications.releaseDeadParentChildren, { parent_id: String(parent._id), released_at: parent.inbox_killed_at ?? Date.now() });
-}

@@ -564,6 +564,16 @@
       "stop": "The change was not merged. $land__ship.output"
     },
     {
+      "id": "land__in_line",
+      "label": "Still in line",
+      "shape": "parallelogram",
+      "type": "command",
+      "segment": "land",
+      "segment_flow": "ship",
+      "segment_exit": "stop",
+      "stop": "Land waited its turns in line for the repository's lease, and the line is still long. The change is not at fault: resume this run at Land to ask again. $land__ship.output"
+    },
+    {
       "id": "land",
       "label": "Land",
       "shape": "diamond",
@@ -1161,6 +1171,18 @@
       "condition": "outcome = failure and land__unshipped.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation"
     },
     {
+      "from": "land__in_line",
+      "to": "direct_conflict",
+      "label": "conflicts with main",
+      "condition": "outcome = failure and land__in_line.json.exit = conflict and change_conversation"
+    },
+    {
+      "from": "land__in_line",
+      "to": "direct_ci_red",
+      "label": "CI red on the landing",
+      "condition": "outcome = failure and land__in_line.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation"
+    },
+    {
       "from": "land",
       "to": "land__rebase"
     },
@@ -1194,6 +1216,18 @@
       "to": "land__rebase",
       "label": "default branch moved",
       "condition": "outcome = failure and land__ship.exit_code = 3"
+    },
+    {
+      "from": "land__ship",
+      "to": "land__ship",
+      "label": "still in line",
+      "condition": "outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 3"
+    },
+    {
+      "from": "land__ship",
+      "to": "land__in_line",
+      "label": "line still long",
+      "condition": "outcome = failure and land__ship.exit_code = 4"
     },
     {
       "from": "land__ship",

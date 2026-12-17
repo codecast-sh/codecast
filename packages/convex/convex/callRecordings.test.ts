@@ -40,6 +40,7 @@ const modules = {
   "./publicShare.ts": () => import("./publicShare"),
   "./dispatch.ts": () => import("./dispatch"),
   "./teamFeatures.ts": () => import("./teamFeatures"),
+  "./orgRoles.ts": () => import("./orgRoles"),
 };
 
 const ENV: Record<string, string> = {

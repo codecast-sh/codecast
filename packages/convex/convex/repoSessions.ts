@@ -22,7 +22,7 @@ import { repositoryFromRemote, SESSION_ACTIVITY_FRESH_MS } from "@codecast/share
 import { pathInRepository } from "@codecast/shared/search";
 import { profilePublicSessionVisible } from "./privacy";
 import { blameSessionsFor, cacheKeyFor, cacheRowByKey, canBrowseRepository, localSourcesFor } from "./repos";
-import { type BlameViewer, type ResolvedSession } from "./blame";
+import { type BlameViewer, type ResolvedSession } from "./lib/commitSessions";
 
 /** One session as a reader may see it, whichever surface names it. */
 export type SessionRefForReader = {

@@ -13,6 +13,7 @@ import { useGuestRemover } from "@/components/calls/GuestDoor";
 import { stageGrid, stageMode, type Box } from "@/lib/calls/stageLayout";
 import { firstName, participantName } from "@/components/calls/callNames";
 import { styles } from "@/components/calls/callStageStyles";
+import { TileReactions } from "@/components/calls/CallReactions";
 import { serverImageSource } from "@/lib/serverSources";
 
 // VideoTrack from the guarded native module: on a binary without the LiveKit
@@ -126,6 +127,8 @@ export function Stage({ call, compact, onAddPeople }: { call: CallSnapshot; comp
                     <Text style={styles.addBtnText} maxFontSizeMultiplier={CHROME_FONT_CAP}>Add people</Text>
                   </Pressable>
                 )}
+                {/* Last, so it draws over the face: my own reaction, seen while I wait. */}
+                <TileReactions identity={self.identity} />
               </View>
             )}
             {cams.get(self.identity) && note && (
@@ -244,6 +247,7 @@ export function PersonTile({
           <Avatar person={person} size={avatarSize} speaking={false} />
         </View>
       )}
+      <TileReactions identity={person.identity} small={small} />
       <View style={[styles.plate, small && styles.plateSmall]}>
         {person.micMuted && <Ionicons name="mic-off" size={small ? 9 : 11} color={Theme.red} />}
         <Text style={[styles.plateText, small && styles.plateTextSmall]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>
@@ -281,6 +285,7 @@ export function SelfView({ person, cam, speaking }: { person: Person; cam: CamRe
           <Avatar person={person} size={44} speaking={false} />
         </View>
       )}
+      <TileReactions identity={person.identity} small />
       {person.micMuted && (
         <View style={styles.selfMute}>
           <Ionicons name="mic-off" size={10} color={Theme.red} />

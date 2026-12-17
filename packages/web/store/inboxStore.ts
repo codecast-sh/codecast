@@ -204,6 +204,7 @@ import { escalationTargetIds } from "@codecast/shared/contracts/decisionEscalati
 import { peopleAboveRole } from "@codecast/shared/contracts/orgLead";
 import type { OrgTree } from "../components/org/orgTypes";
 import { answersToParent, isAgentSpawnedConversation, isAgentTeamWorker, nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
+import { normalizeWorkingDays } from "@codecast/shared/contracts/decisionAreas";
 
 export type { PendingEntry } from "./syncProtocol";
 
@@ -1650,6 +1651,7 @@ export type SessionDecisionItem = {
   passed_to?: { by?: string; id: string; kind: "user" | "role"; note?: string } | null;
   /** Sent up to the owner's manager, else the admins (convex escalateCore); no `by`: `waiting` changes wait on it. */
   escalated?: { at: number; by?: string; note: string; to: string[]; waiting?: number } | null;
+  covering_for?: string | null;
   /** Whether it sits in the viewer's own queue (convex decisionRowsForViewer). A row the team's line decisions
    *  brought in that is not the viewer's says false; the queue surfaces read inViewerQueue. */
   in_queue?: boolean;
@@ -2044,6 +2046,7 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // sidebar's shape is a per-device layout preference like the rest.
   nav_sections?: Record<string, boolean>;
   layout_order?: string[]; // the rail's saved layouts as dragged, by client key or id; unlisted ones go last (lib/workbenchSwitch.ts)
+  hidden_layouts?: string[]; // teammates' shared layouts this person removed from their own rail, by id (lib/workbenchSwitch.ts)
   /** Teammates' shared mods this person runs (lib/mods/host): mod ids. Their own mods run by their own switch. */
   mods_installed?: string[];
   zen_mode?: boolean;
@@ -7643,6 +7646,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Who answers for the team (anchors.workspaceAgentRoleOf): a role id, or null for the Head of People. */
   setTeamWorkspaceAgent: (teamId: string, roleId: string | null) => Promise<unknown>;
   setTeamMemberRole: (teamId: string, userId: string, role: "member" | "admin") => Promise<unknown>;
+  setTeamMemberWorkingDays: (teamId: string, userId: string, days: number[] | null) => Promise<unknown>;
   removeTeamMember: (teamId: string, userId: string) => Promise<unknown>;
   updateBucket: (id: string, fields: { name?: string; color?: string; sort_order?: number; archived_at?: number | null }) => void;
   assignSessionToBucket: (conversationId: string, bucketId: string | null) => void;
@@ -15518,6 +15522,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (this.clientState.ui?.active_team_id !== teamId) return;
     const member = teamMembersOf(this).find((m: any) => String(m?._id) === userId);
     if (member) member.role = role;
+  }),
+
+  setTeamMemberWorkingDays: asyncAction(function (this: Draft, teamId: string, userId: string, days: number[] | null) {
+    if (this.clientState.ui?.active_team_id !== teamId) return;
+    const member = teamMembersOf(this).find((m: any) => String(m?._id) === userId);
+    if (member) member.working_days = normalizeWorkingDays(days);
   }),
 
   removeTeamMember: asyncAction(function (this: Draft, teamId: string, userId: string) {

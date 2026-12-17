@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
+import { withPrParts } from "./lib/prParts";
 import { processCheckRunEvent, processStatusEvent, processCheckSuiteEvent, processReviewThreadEvent } from "./githubWebhooks";
 
+const prOf = (ctx: any) => withPrParts(ctx, ctx.db._tables.pull_requests[0]);
 const TEAM = "team_1" as any;
 const CONV = "conv_1" as any;
 const PR = "pr_1" as any;
@@ -100,7 +102,7 @@ describe("check_run", () => {
     const result = await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
     expect(result.prs).toBe(1);
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(1);
     expect(pr.checks[0]).toMatchObject({ name: "test (ubuntu)", conclusion: "failure", external_id: "991" });
     expect(pr.checks_state).toBe("failure");
@@ -141,11 +143,11 @@ describe("check_run", () => {
     );
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    expect(ctx.db._tables.pull_requests[0].checks_state).toBe("success");
+    expect((await prOf(ctx)).checks_state).toBe("success");
     expect(ctx.db._tables.external_events[0].title).toBe("CI passed on PR #12");
     expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_checks_green")).toBe(true);
     expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old");
-    expect(ctx.db._tables.pull_requests[0].shepherd_wake_count).toBeUndefined();
+    expect((await prOf(ctx)).shepherd_wake_count).toBeUndefined();
   });
 
   test("an already green PR going green again wakes nobody", async () => {
@@ -171,7 +173,7 @@ describe("check_run", () => {
     const ctx = context(checkRunPayload({ pull_requests: [] }), "completed", "check_run");
     const result = await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
     expect(result.prs).toBe(1);
-    expect(ctx.db._tables.pull_requests[0].checks_state).toBe("failure");
+    expect((await prOf(ctx)).checks_state).toBe("failure");
   });
 
   test("a sha belonging to no open pull request is left alone", async () => {
@@ -193,8 +195,7 @@ describe("check_run", () => {
       "check_run",
     );
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
-    expect(ctx.db._tables.pull_requests[0].checks_state).toBe("pending");
-    expect(ctx.db._tables.pull_requests[0].shepherd_state).toBe("ci_pending");
+    expect(await prOf(ctx)).toMatchObject({ checks_state: "pending", shepherd_state: "ci_pending" });
     expect(ctx.db._tables.external_events).toHaveLength(0);
   });
 
@@ -203,7 +204,7 @@ describe("check_run", () => {
   test.each([["an older head", "1".repeat(40), false], ["the PR's head", HEAD, true]])("a run cancelled on %s: CI failed said is %p", async (_on, sha, said) => {
     const ctx = context(checkRunPayload({ conclusion: "cancelled", head_sha: sha }), "completed", "check_run");
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
-    expect(ctx.db._tables.pull_requests[0].checks[0]).toMatchObject({ conclusion: "cancelled" });
+    expect((await prOf(ctx)).checks[0]).toMatchObject({ conclusion: "cancelled" });
     expect((ctx.db._tables.external_events ?? []).some((e: any) => /^CI failed/.test(e.title))).toBe(said);
     expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_check_failed")).toBe(said);
   });
@@ -225,7 +226,7 @@ describe("status", () => {
     );
     await (processStatusEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks[0]).toMatchObject({ name: "buildkite/build", conclusion: "failure", external_id: "status:buildkite/build" });
     expect(pr.checks_state).toBe("failure");
     expect(ctx.db._tables.external_events[0].title).toBe("CI failed: buildkite/build");
@@ -243,7 +244,7 @@ describe("status", () => {
       "status",
     );
     await (processStatusEvent as any)._handler(ctx, { event_id: "event_1" });
-    expect(ctx.db._tables.pull_requests[0].checks_state).toBe("pending");
+    expect((await prOf(ctx)).checks_state).toBe("pending");
   });
 });
 
@@ -277,7 +278,7 @@ describe("check_suite", () => {
     );
     const result = await (processCheckSuiteEvent as any)._handler(ctx, { event_id: "event_1" });
     expect(result.prs).toBe(1);
-    expect(ctx.db._tables.pull_requests[0].checks_state).toBe("failure");
+    expect((await prOf(ctx)).checks_state).toBe("failure");
     expect(ctx.db._tables.external_events[0].title).toBe("CI failed: GitHub Actions checks");
   });
 });
@@ -325,7 +326,7 @@ describe("a check that re-runs", () => {
     );
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(1);
     expect(pr.checks[0]).toMatchObject({ name: "test (ubuntu)", conclusion: "success", external_id: "1002" });
     expect(pr.checks_state).toBe("success");
@@ -351,7 +352,7 @@ describe("a check that re-runs", () => {
     );
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks_state).toBe("failure");
   });
@@ -371,7 +372,7 @@ describe("check_suite beside real check runs", () => {
     });
     await (processCheckSuiteEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(1);
     expect(pr.checks[0].external_id).toBe("991");
   });
@@ -404,13 +405,13 @@ describe("check_suite beside real check runs", () => {
     });
 
     await (processCheckSuiteEvent as any)._handler(ctx, { event_id: "event_1" });
-    let pr = ctx.db._tables.pull_requests[0];
+    let pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(1);
     expect(pr.checks[0].external_id).toBe("suite:555");
     expect(pr.checks_state).toBe("failure");
 
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_2" });
-    pr = ctx.db._tables.pull_requests[0];
+    pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(1);
     expect(pr.checks[0]).toMatchObject({ name: "test (ubuntu)", external_id: "1002" });
     expect(pr.checks_state).toBe("success");
@@ -424,7 +425,7 @@ describe("check_suite beside real check runs", () => {
     );
     await (processCheckSuiteEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    expect(ctx.db._tables.pull_requests[0].checks ?? []).toHaveLength(0);
+    expect((await prOf(ctx)).checks ?? []).toHaveLength(0);
   });
 });
 
@@ -458,7 +459,7 @@ describe("a settled check asks whether the branch still merges", () => {
       ],
     });
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
-    expect(ctx.db._tables.pull_requests[0].checks_state).toBe("pending");
+    expect((await prOf(ctx)).checks_state).toBe("pending");
     expect(ctx._scheduled.filter((s: any) => s.args?.attempt === 0)).toHaveLength(0);
   });
 });
@@ -591,7 +592,7 @@ describe("a job that runs on both push and pull_request", () => {
     });
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks.map((c: any) => [c.event, c.conclusion])).toEqual([
       ["push", "failure"],
@@ -618,7 +619,7 @@ describe("a job that runs on both push and pull_request", () => {
     });
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks.find((c: any) => c.event === "pull_request").external_id).toBe("992");
     expect(pr.checks.find((c: any) => c.event === "push")).toMatchObject({ external_id: "1003", conclusion: "success" });
@@ -641,7 +642,7 @@ describe("a job that runs on both push and pull_request", () => {
     });
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks.find((c: any) => c.event === "push").external_id).toBe("991");
     expect(pr.checks.find((c: any) => c.event === "pull_request")).toMatchObject({ external_id: "1004", conclusion: "failure" });
@@ -682,14 +683,14 @@ describe("a job that runs on both push and pull_request", () => {
     });
 
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
-    let pr = ctx.db._tables.pull_requests[0];
+    let pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks[1]).toMatchObject({ external_id: "1005", suite_id: "9002" });
     expect(pr.checks[1].event).toBeUndefined();
 
     await (processWorkflowRunEvent as any)._handler(ctx, { event_id: "event_2" });
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_3" });
-    pr = ctx.db._tables.pull_requests[0];
+    pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks.map((c: any) => [c.event, c.external_id, c.conclusion])).toEqual([
       ["push", "991", "failure"],
@@ -718,7 +719,7 @@ describe("a job that runs on both push and pull_request", () => {
     });
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(1);
     expect(pr.checks[0]).toMatchObject({ name: "buildkite/build", external_id: "2002", conclusion: "success", app: "buildkite" });
     expect(pr.checks[0].event).toBeUndefined();
@@ -744,7 +745,7 @@ describe("a job that runs on both push and pull_request", () => {
     });
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
 
-    const pr = ctx.db._tables.pull_requests[0];
+    const pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks.map((c: any) => [c.suite_id, c.conclusion, c.event])).toEqual([
       ["9001", "failure", undefined],
@@ -785,12 +786,12 @@ describe("a job that runs on both push and pull_request", () => {
     await (processWorkflowRunEvent as any)._handler(ctx, { event_id: "event_1" });
     await (processWorkflowRunEvent as any)._handler(ctx, { event_id: "event_2" });
     // Learning the events touched the suite table only; the entries are as they were.
-    let pr = ctx.db._tables.pull_requests[0];
+    let pr = (await prOf(ctx));
     expect(pr.checks.map((c: any) => c.external_id)).toEqual(["991", "1002"]);
 
     // The push job re-runs green: it replaces the 9001 failure and only that.
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_3" });
-    pr = ctx.db._tables.pull_requests[0];
+    pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks.map((c: any) => [c.suite_id, c.event, c.external_id, c.conclusion])).toEqual([
       ["9002", undefined, "1002", "success"],
@@ -801,7 +802,7 @@ describe("a job that runs on both push and pull_request", () => {
 
     // The pull_request job re-runs red: it replaces the 9002 entry and only that.
     await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_4" });
-    pr = ctx.db._tables.pull_requests[0];
+    pr = (await prOf(ctx));
     expect(pr.checks).toHaveLength(2);
     expect(pr.checks.map((c: any) => [c.suite_id, c.event, c.external_id, c.conclusion])).toEqual([
       ["9001", "push", "1003", "success"],
@@ -827,8 +828,8 @@ describe("a job that runs on both push and pull_request", () => {
       },
     );
     await (processStatusEvent as any)._handler(ctx, { event_id: "event_1" });
-    expect(ctx.db._tables.pull_requests[0].checks).toHaveLength(2);
-    expect(ctx.db._tables.pull_requests[0].checks_state).toBe("failure");
+    expect((await prOf(ctx)).checks).toHaveLength(2);
+    expect((await prOf(ctx)).checks_state).toBe("failure");
   });
 
   test("a commit status with the same name as an Actions job with no known event replaces it by name", async () => {
@@ -843,7 +844,7 @@ describe("a job that runs on both push and pull_request", () => {
       },
     );
     await (processStatusEvent as any)._handler(ctx, { event_id: "event_1" });
-    expect(ctx.db._tables.pull_requests[0].checks).toHaveLength(1);
-    expect(ctx.db._tables.pull_requests[0].checks_state).toBe("success");
+    expect((await prOf(ctx)).checks).toHaveLength(1);
+    expect((await prOf(ctx)).checks_state).toBe("success");
   });
 });

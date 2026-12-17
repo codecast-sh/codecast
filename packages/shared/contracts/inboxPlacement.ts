@@ -44,8 +44,7 @@ import {
 // How long a server-seen "wait" or "run" (conversations.parked_wake_kind)
 // vouches for a quiet session: a wait settles on a webhook or a job that can be
 // lost, and a run can hang with a live pid or run out of resumes, so neither
-// stamp may park a row forever. A run counts besides only while its session's
-// daemon reports. A task blocker is exact, so it has no TTL (rowParkedWakeLive).
+// stamp may park a row forever. A task blocker is exact, so it has no TTL (rowParkedWakeLive).
 export const PARKED_WAKE_TTL_MS = 72 * 60 * 60 * 1000;
 
 // Every instant at which one of the row's time terms crosses its threshold
@@ -79,24 +78,26 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // blocked_by, is recomputed on every task write, so it is exact. "wait" (a PR,
 // decision or time wait) rests on a webhook or a job that can be lost, so it
 // counts only for PARKED_WAKE_TTL_MS of quiet. "run" executes on the
-// spawner's machine, whose daemon resumes its runner and tells the subject, so
-// it counts only while that session's daemon heartbeat is alive, and, since a
-// hung runner is never resumed and a runner that keeps dying runs out of
-// resumes, only for PARKED_WAKE_TTL_MS of quiet too. "worker", a fleet worker
+// spawner's machine, whose daemon resumes its runner and resumes the spawner
+// with the run's end whether its pane lives or not, so the session's own
+// heartbeat says nothing about the run (a parked pane exits or hibernates,
+// ct-112910); a machine that is off holds the run live until it returns.
+// Since a hung runner is never resumed and a runner that keeps dying runs out
+// of resumes, it counts only for PARKED_WAKE_TTL_MS of quiet. "worker", a fleet worker
 // still holding its slot, ends by its own declaration or a drain's at-rest
 // check, and a worker whose machine died is seen only at the next drain, so it
 // counts for PARKED_WAKE_TTL_MS of quiet, as a wait does. "priority", a
 // priority's own session its priority holds asleep (set aside, snoozed, or
 // evaluating with a check ahead), is recomputed on every write to that sleep
 // and by the scheduled wake that ends it, so it is exact, as a blocker is.
-export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at" | "last_heartbeat">, epoch: number): boolean {
+export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at">, epoch: number): boolean {
   const quiet = epoch - row.updated_at < PARKED_WAKE_TTL_MS;
   switch (row.parked_wake_kind) {
     case "blocker":
     case "priority": return true;
     case "worker":
-    case "wait": return quiet;
-    case "run": return quiet && rowHeartbeatAliveAt(row, epoch);
+    case "wait":
+    case "run": return quiet;
     default: return false;
   }
 }

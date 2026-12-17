@@ -1,15 +1,15 @@
-// One send at a time on a deploy machine (docs/architecture/deploys.md DP13): the automatic deploys hold a target's
-// next send while any send placed on its machine has not ended, and a deploy closed by hand ends its run so its send
-// ends with it. Kept out of deployTargets.ts and deploys.ts, which read it.
+// One send at a time per target (docs/architecture/deploys.md DP13): the automatic deploys hold a target's next send
+// while its own last send on its machine has not ended, and a deploy closed by hand ends its run so its send ends with
+// it. Kept out of deployTargets.ts and deploys.ts, which read it.
 import type { Doc } from "./_generated/dataModel";
 import { targetDeploys } from "./deployTargetsState";
 import { LINE_DEPLOY_STEPS, deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
 import { cancelCore } from "./workflow_runs";
 
 /**
- * How long one send holds its machine at most, from when it started (or was asked for, before it starts). The Send
+ * How long one send holds its target at most, from when it started (or was asked for, before it starts). The Send
  * station times out at 90 minutes, but a runner that dies leaves the station running in its row for good; past this
- * the machine is free again.
+ * the target may send again.
  */
 export const SEND_HOLD_MAX_MS = 3 * 60 * 60_000;
 
@@ -17,23 +17,21 @@ export const SEND_HOLD_MAX_MS = 3 * 60 * 60_000;
 const DEPLOYS_SCAN = 10;
 
 /**
- * The deploy whose send still runs on the machine `t` sends from, or null. A send ends when its line-deploy run's Send
- * station ends, not when its deploy row closes: a newer deploy of the target that goes live by another path (a
- * GitHub workflow) closes the row as superseded (closeSuperseded) while its Send still runs, and the machine is still
- * busy with it. A deploy asked for and not yet started counts too, so one cron pass sends one target per machine.
- * Only a send on `t`'s machine holds it: a target moved to another machine is not held by its old deploy still
+ * The deploy of `t` whose send still runs on `t`'s machine, or null. A send ends when its line-deploy run's Send station
+ * ends, not when its deploy row closes: a newer deploy of the target that goes live by another path (a GitHub workflow)
+ * closes the row as superseded (closeSuperseded) while its Send still runs, and sending again would put a second send
+ * of the target on a starved machine (dp-5756, dp-5768, dp-5774, Dec 15). A deploy asked for and not yet started counts
+ * too. Only a send on `t`'s machine holds it: a target moved to another machine is not held by its old deploy still
  * sending (or stuck) on the machine it left, as dp-5774's stuck Send held production on intern-box-m4pro (Dec 15).
+ * Another target's send on the same machine holds nothing: line-flows' five-minute publish held Union's production
+ * auto-deploy that long after its CI verdict (dp-6327, dp-6328, Dec 16).
  */
-export async function sendOnDevice(ctx: any, t: Doc<"deploy_targets">, now = Date.now()): Promise<Doc<"deploys"> | null> {
+export async function targetSending(ctx: any, t: Doc<"deploy_targets">, now = Date.now()): Promise<Doc<"deploys"> | null> {
   if (!t.device_id) return null;
-  const onDevice = ((await ctx.db.query("deploy_targets").take(500)) as Doc<"deploy_targets">[])
-    .filter((r) => r.device_id === t.device_id && r.runs === "here" && !r.retired_at);
-  for (const r of onDevice) {
-    for (const d of await targetDeploys(ctx, r.workspace, r.name, DEPLOYS_SCAN)) {
-      if (d.created_at < now - SEND_HOLD_MAX_MS) break;
-      if (d.source !== "codecast" || d.dispatch || (d.repository && d.repository !== r.repository)) continue;
-      if (await sending(ctx, d, t.device_id, now)) return d;
-    }
+  for (const d of await targetDeploys(ctx, t.workspace, t.name, DEPLOYS_SCAN)) {
+    if (d.created_at < now - SEND_HOLD_MAX_MS) break;
+    if (d.source !== "codecast" || d.dispatch || (d.repository && d.repository !== t.repository)) continue;
+    if (await sending(ctx, d, t.device_id, now)) return d;
   }
   return null;
 }
@@ -97,8 +95,8 @@ export async function lastTriedDeploy<H extends HistoryRow>(ctx: any, history: H
 
 /**
  * A deploy closed as failed or cancelled by a report from outside its run (a person ending one stuck in Send) ends the
- * run too, through the run cancel `cast workflow cancel` uses: otherwise its Send still holds the machine
- * (sendOnDevice, above), and a runner that gets its worktree later sends a stale sha over newer deploys (dp-5774, Dec 15).
+ * run too, through the run cancel `cast workflow cancel` uses: otherwise its Send still holds its target
+ * (targetSending, above), and a runner that gets its worktree later sends a stale sha over newer deploys (dp-5774, Dec 15).
  * A run on its own failure path (a step failed, Returned reporting it) is left to finish its Returned station.
  */
 export async function stopRunOfClosed(ctx: any, d: Doc<"deploys">, now: number): Promise<void> {

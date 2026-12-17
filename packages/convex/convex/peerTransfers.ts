@@ -10,7 +10,7 @@ import { mutation } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./permissions";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 
 export const PEER_TRANSFER_TEXT_MAX = 200;
 

@@ -39,7 +39,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { vendorRefusalFor } from "../lib/vendorGuard";
 import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../functions";
 import { callModelMetered, cheapModelCost, estimatedUsage } from "../lib/anthropic";
-import { isRefusalProse } from "../idleSummary";
+import { isRefusalProse } from "../lib/summaryProse";
 import { actionStore } from "../tidemark";
 import { isNoticeUuid, type WindowStart } from "./history";
 import { allOutsideToolNames } from "./tools";

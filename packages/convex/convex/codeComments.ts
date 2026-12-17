@@ -25,6 +25,7 @@ import { recordExternalEvent } from "./externalEvents";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitUrl, normalizeRepository, shortSha } from "./lib/gitRefs";
 import { isRevokedGithubToken } from "./lib/githubRest";
+import { withPrParts } from "./lib/prParts";
 import { resolveMentions, resolveSessionMentions } from "./lib/mentionResolve";
 import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
 import { webBaseUrl } from "./lib/slackOAuth";
@@ -128,9 +129,8 @@ async function openPRsTouchingFile(
     .query("pull_requests")
     .withIndex("by_repository", (q: any) => q.eq("repository", normalizeRepository(repository)))
     .collect();
-  return prs.filter(
-    (pr) => pr.state === "open" && (pr.files ?? []).some((f: any) => f.filename === filePath),
-  );
+  const open = await Promise.all(prs.filter((pr) => pr.state === "open").map((pr) => withPrParts(ctx, pr, ["files"])));
+  return open.filter((pr) => (pr.files ?? []).some((f: any) => f.filename === filePath));
 }
 
 /**

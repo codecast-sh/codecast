@@ -54,15 +54,15 @@ const NOT_A_WRITE = /^(require|get|is|assert|load|resolve|find|can|check|ensure|
 const writeHelpersOf = (body: string) =>
   [...body.matchAll(WRITE_HELPER)].map((m) => m[1]!).filter((name) => !NOT_A_WRITE.test(name));
 
-/** Each public mutation's handler body in the Convex tree, by its api path. */
-function publicMutations(): Map<string, string> {
+/** Each exported `kind` function's handler body in the Convex tree, by its api path. */
+function convexFunctions(kind: "mutation" | "internalMutation"): Map<string, string> {
   const out = new Map<string, string>();
   for (const f of new Bun.Glob("**/*.ts").scanSync({ cwd: CONVEX })) {
     // dispatch.ts is the rail every store action rides, not a gesture's write.
     if (/\.test\.ts$|(^|\/)_generated\/|^dispatch(Settings)?\.ts$/.test(f)) continue;
     const mod = f.replace(/\.ts$/, "").split("/").join(".");
     const src = withoutComments(readFileSync(join(CONVEX, f), "utf8"));
-    const starts = [...src.matchAll(/^export const (\w+) = mutation\(/gm)];
+    const starts = [...src.matchAll(new RegExp(`^export const (\\w+) = ${kind}\\(`, "gm"))];
     for (const m of starts) {
       const end = src.slice(m.index! + 1).search(/^export /m);
       const body = end === -1 ? src.slice(m.index!) : src.slice(m.index!, m.index! + 1 + end);
@@ -71,6 +71,17 @@ function publicMutations(): Map<string, string> {
   }
   return out;
 }
+const publicMutations = () => convexFunctions("mutation");
+
+// A mutation that runs a write through a nested internal mutation
+// (`ctx.runMutation(internal.x.y, ...)`, which keeps a heavy module out of the
+// caller's import graph) runs that handler's write helpers as its own.
+const NESTED_MUTATION = /\bctx\.runMutation\(\s*internal\.((?:\w+\.)*\w+)/g;
+const internalMutations = convexFunctions("internalMutation");
+const helpersRunBy = (body: string) => [
+  ...writeHelpersOf(body),
+  ...[...body.matchAll(NESTED_MUTATION)].flatMap((m) => writeHelpersOf(internalMutations.get(m[1]!) ?? "")),
+];
 
 /** mutation path → the classified store actions whose side effect runs it,
  *  by name or by running the same server helper as the action's handler. */
@@ -86,7 +97,7 @@ function ownedMutations(): Map<string, string[]> {
     for (const helper of writeHelpersOf(body)) helperActions.set(helper, [...(helperActions.get(helper) ?? []), action]);
   }
   for (const [path, body] of publicMutations()) {
-    for (const helper of writeHelpersOf(body)) for (const action of helperActions.get(helper) ?? []) own(path, action);
+    for (const helper of helpersRunBy(body)) for (const action of helperActions.get(helper) ?? []) own(path, action);
   }
   return owned;
 }

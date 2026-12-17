@@ -31,7 +31,8 @@ import { performSetDeviceDirectLinks } from "./peerLinks";
 import { performSetClaudeProfileLook } from "./claudeProfileLooks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
-import { enqueueStartSession, performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { killUnlessQueued, START_UNQUEUED } from "./workQueue";
 import { performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, performUnregisterTeamHost } from "./teamHosts";
 import { performSetAccountDevices, performSetAccountShares } from "./accountPool";
@@ -72,15 +73,15 @@ import { canAccessDoc } from "./docs";
 import { requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { applyAsWebUser } from "./liveArtifacts";
 import { docTypeChangeAllowed } from "@codecast/shared/docs";
-import { startHostedConversationFor } from "./assistant/entry";
+import { startHostedConversationFor } from "./assistant/start";
 import { castMachinesEnabledFor, startOnCastMachine } from "./castMachines";
 import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesSent } from "./quoteDrafts";
 import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { composerSendContent } from "./sendAttribution";
 import { composerChannel } from "./pendingMessageWrites";
-import { enqueueCloudSpawn, performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
+import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
-import { effectiveStartFrom, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
+import { effectiveStartFrom, enqueueCloudSpawn, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
 import { claudeProfileCreate, findAgentBoxSessionCreatedBy, refuseHostedClaudeProfile, retainSessionCreator, sessionLaunchRunner, stampLaunchModel } from "./sessionLaunch";
@@ -2601,6 +2602,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   setTeamMemberRole: async (ctx, _userId, [teamId, userId, role]: [string, string, "member" | "admin"]) => {
     return await ctx.runMutation!((api as any).teams.setMemberRole, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, role });
+  },
+  setTeamMemberWorkingDays: async (ctx, _userId, [teamId, userId, days]: [string, string, number[] | null]) => {
+    return await ctx.runMutation!((api as any).decisionAreas.setWorkingDays, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, days });
   },
   removeTeamMember: async (ctx, _userId, [teamId, userId]: [string, string]) => {
     return await ctx.runMutation!((api as any).teams.removeMember, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users"> });

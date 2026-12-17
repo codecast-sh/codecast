@@ -76,7 +76,7 @@ import { findInitiative } from "./lib/initiativeRef";
 import { applyRoutineTune, performPauseRole, performResumeRole, performSetHiresFreely, performSetKeepsReportsInside, performSetTrust, performUpdateRole, roleCheckOf, standingConversationOf } from "./orgRoles";
 import { roleWakeOf } from "@codecast/shared/contracts/rolePlaybook";
 import { roleRoutineFor } from "./lib/orgRoutine";
-import { insertTask } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 import { charterPatch } from "./lib/orgCharter";
 import { handTask, recalcPlanProgress, resolveStatusWrite } from "./tasks";
 import { afterStatusEdges } from "./taskLinks";

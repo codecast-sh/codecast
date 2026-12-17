@@ -27,7 +27,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { nextShortId } from "./counters";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { scopeArgs } from "./lib/ingestScopeArgs";
 import { scopeOf, sourceByRef } from "./lib/ingestScope";
 import { resolveWorkspaceProject } from "./lib/projectRef";

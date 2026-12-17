@@ -64,26 +64,42 @@ export function deviceKindLabel(d: DeviceNameSource): string {
   return "Mac";
 }
 
-/** A clean display name: chosen names when present, generated hostnames by kind. */
-export function deviceDisplayName(d: DeviceNameSource | undefined | null): string {
-  if (!d) return "Unknown device";
+/** A device's shown name, and whether it was generated from the machine's kind
+ *  ("Cloud Linux", "Remote Mac", "AWS Linux") rather than being its own. */
+function shownDeviceName(d: DeviceNameSource): { name: string; generated: boolean } {
   // A name typed in Settings wins over every generated one, including a
   // cloud host's AWS Name tag.
   const chosen = d.display_name?.trim();
-  if (chosen) return chosen;
+  if (chosen) return { name: chosen, generated: false };
   // A cloud host someone named (union-line-1, a codecast-linux box) reads by
   // that name; eight hosts that all read "Cloud Linux" cannot be told apart.
   const named = d.cloud_host?.name?.trim();
-  if (named) return named;
+  if (named) return { name: named, generated: false };
   // The same predicate that decides "this machine boots when work arrives",
   // so the name and the placement rule cannot diverge.
-  if (deviceWakesOnUse(d) && /linux/i.test(d.platform)) return "Cloud Linux";
+  if (deviceWakesOnUse(d) && /linux/i.test(d.platform)) return { name: "Cloud Linux", generated: true };
   const host = hostnameFromLabel(d.label);
-  if (d.is_remote && (!host.trim() || isCloudAssignedHostname(d.label) || MAC_UUID_HOSTNAME.test(host.replace(/\.local$/i, "")))) return deviceWakesOnUse(d) ? "Cloud Mac" : "Remote Mac";
-  if (AWS_AUTO_HOSTNAME.test(host)) return `AWS ${deviceKindLabel(d)}`;
+  if (d.is_remote && (!host.trim() || isCloudAssignedHostname(d.label) || MAC_UUID_HOSTNAME.test(host.replace(/\.local$/i, "")))) {
+    return { name: deviceWakesOnUse(d) ? "Cloud Mac" : "Remote Mac", generated: true };
+  }
+  if (AWS_AUTO_HOSTNAME.test(host)) return { name: `AWS ${deviceKindLabel(d)}`, generated: true };
   // "MacBook-Pro-4.local" → "MacBook-Pro-4"
   const stripped = host.replace(/\.local$/i, "").replace(/\.([a-z0-9-]+\.)*(compute\.)?internal$/i, "");
-  return stripped || d.label;
+  return { name: stripped || d.label, generated: false };
+}
+
+/** A clean display name: chosen names when present, generated hostnames by kind. */
+export function deviceDisplayName(d: DeviceNameSource | undefined | null): string {
+  if (!d) return "Unknown device";
+  return shownDeviceName(d).name;
+}
+
+/** The shown name when it names this machine (a set name, its cloud host's
+ *  name, its hostname), or undefined when it only names a kind of machine
+ *  that many share ("Cloud Linux", "Remote Mac", "AWS Linux"). */
+export function deviceOwnName(d: DeviceNameSource): string | undefined {
+  const shown = shownDeviceName(d);
+  return shown.generated || !shown.name.trim() ? undefined : shown.name;
 }
 
 /**

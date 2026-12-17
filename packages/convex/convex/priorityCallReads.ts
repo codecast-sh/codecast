@@ -4,7 +4,7 @@
 
 import type { Doc, Id } from "./_generated/dataModel";
 import type { SessionVisibility } from "./lib/prioritySessionVisibility";
-import { canReadCall } from "./transcripts";
+import { canReadCall } from "./lib/callReadAccess";
 import { isRestricted } from "./chatAccess";
 import { parseRoomKey } from "@codecast/shared/contracts";
 

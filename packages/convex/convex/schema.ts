@@ -33,6 +33,7 @@ import { metricValidator } from "./lib/metricSeries";
 import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
 import { externalAuthorValidator } from "./lib/externalAuthor";
+import { prCheckValidator, prCommitValidator, prFileValidator } from "./lib/prPartValidators";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { storyScreenValidator } from "./lib/storyScreens";
 import { publishedLineProfileValidator } from "./lib/lineProfileValidator";
@@ -763,6 +764,7 @@ export default defineSchema({
     labels: v.optional(v.array(v.string())),
     about: v.optional(v.string()),
     profile_updated: v.optional(v.object({ by: v.id("users"), at: v.number() })),
+    working_days: v.optional(v.array(v.number())),
   })
     .index("by_user_id", ["user_id"])
     .index("by_team_id", ["team_id"])
@@ -3353,6 +3355,7 @@ export default defineSchema({
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
+    .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).
@@ -4161,14 +4164,9 @@ export default defineSchema({
     base_ref: v.optional(v.string()),
     linked_session_ids: v.array(v.id("conversations")),
     pr_comment_posted: v.optional(v.boolean()),
-    files: v.optional(v.array(v.object({
-      filename: v.string(),
-      status: v.string(),
-      additions: v.number(),
-      deletions: v.number(),
-      changes: v.number(),
-      patch: v.optional(v.string()),
-    }))),
+    // files, commits, checks, behind_by and base_sha live in pull_request_parts
+    // (lib/prParts.ts). They stay declared here only for rows not yet moved.
+    files: v.optional(v.array(prFileValidator)),
     additions: v.optional(v.number()),
     deletions: v.optional(v.number()),
     changed_files: v.optional(v.number()),
@@ -4208,31 +4206,13 @@ export default defineSchema({
     labels: v.optional(v.array(v.object({ name: v.string(), color: v.optional(v.string()) }))),
     assignees: v.optional(v.array(v.string())),
     // The commits on the head branch, oldest first, read when the files are.
-    commits: v.optional(v.array(v.object({
-      sha: v.string(),
-      message: v.string(),
-      author_login: v.optional(v.string()),
-      author_name: v.optional(v.string()),
-      author_avatar_url: v.optional(v.string()),
-      committed_at: v.optional(v.number()),
-      url: v.optional(v.string()),
-    }))),
+    commits: v.optional(v.array(prCommitValidator)),
     unresolved_review_count: v.optional(v.number()),
     // One entry per check run or commit status context on head_sha, keyed by
     // name plus the suite's triggering event when known (a job that runs on
     // both push and pull_request is two entries, as on GitHub). checks_state
     // folds them: "none" | "pending" | "success" | "failure".
-    checks: v.optional(v.array(v.object({
-      name: v.string(),
-      status: v.string(),
-      conclusion: v.optional(v.string()),
-      url: v.optional(v.string()),
-      updated_at: v.number(),
-      external_id: v.optional(v.string()),
-      suite_id: v.optional(v.string()),
-      event: v.optional(v.string()),
-      app: v.optional(v.string()),
-    }))),
+    checks: v.optional(v.array(prCheckValidator)),
     checks_state: v.optional(v.string()),
     // Reasons that piled up since the last wake was DELIVERED. Several events
     // often land while the shepherd is mid-run, and the newest is rarely the
@@ -4281,6 +4261,19 @@ export default defineSchema({
     .index("by_team_repository", ["team_id", "repository"])
     // A pull request named by its number alone (prCli.resolvePullRequest).
     .index("by_team_number", ["team_id", "number"]),
+
+  // A pull request's fast-moving and heavy fields, one row per part
+  // (lib/prParts.ts): "merge" behind_by and base_sha, "checks", "files",
+  // "commits". A write rewrites only the part it changes, never the PR row.
+  pull_request_parts: defineTable({
+    pr_id: v.id("pull_requests"),
+    part: v.union(v.literal("merge"), v.literal("checks"), v.literal("files"), v.literal("commits")),
+    behind_by: v.optional(v.number()),
+    base_sha: v.optional(v.string()),
+    checks: v.optional(v.array(prCheckValidator)),
+    files: v.optional(v.array(prFileValidator)),
+    commits: v.optional(v.array(prCommitValidator)),
+  }).index("by_pr_part", ["pr_id", "part"]),
 
   // A person's approval of a change to judged paths (ct-100350, changeApprovals.ts): a Ship press in codecast that
   // listed the judged files beside the button, or a person's Ship on a run's card. Bound to the judged diff's key (its
@@ -4767,8 +4760,12 @@ export default defineSchema({
     // that commit back from the automatic deploys (deploySendHold.ts deployRan).
     sent_at: v.optional(v.number()),
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
-    // runner: a send holds only the machine it is on (deploySendHold.ts).
+    // runner: a send holds only its own target, on the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
+    // The line_deploy command that asked device_id for it, and each move of a send its machine could not take to the
+    // target's next machine (deploySenders.ts).
+    send_command: v.optional(v.id("daemon_commands")),
+    moves: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), why: v.string() }))),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),
     // A deploy codecast sends through its GitHub app (deploys.md DP17): queued until nothing runs or waits for the
@@ -5981,6 +5978,7 @@ export default defineSchema({
     escalated: v.optional(v.object({ by: v.optional(v.id("users")), at: v.number(), note: v.string(), to: v.array(v.id("users")), waiting: v.optional(v.number()) })),
     // Asked of named people (`cast decide --to`): Share out leaves it with them (decisionRouting.ts).
     addressed: v.optional(v.boolean()),
+    covering_for: v.optional(v.id("users")),
     // The people it is visible to; materialized one row each in decision_inbox.
     asked_user_ids: v.optional(v.array(v.id("users"))),
     // The ladder: roles from the asker up to the first person, in order. A

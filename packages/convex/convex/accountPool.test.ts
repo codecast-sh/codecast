@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { dispatch } from "./dispatch";
-import { ensurePersonalShares, listPool, PoolReads, performSetAccountDevices, performSetAccountShares, poolForDevice, poolUsageOverlay, storePoolCopies, poolProfileName, SEALER_STALE_MS } from "./accountPool";
+import { listPool, PoolReads, performSetAccountDevices, performSetAccountShares, poolForDevice, poolUsageOverlay, storePoolCopies, poolProfileName, SEALER_STALE_MS } from "./accountPool";
+import { ensurePersonalShares } from "./lib/personalShares";
 import { fallbackProfiles } from "./ccAccountsShared";
 import { rollUpUsage } from "./messages";
 import { fold } from "./usageDays";

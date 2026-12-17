@@ -7,6 +7,7 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
 import { unreachableTerminalOf } from "@codecast/shared/contracts/deliveryHold";
 import { isWorkflowRunLog } from "./lib/runLog";
+import { DEVICE_READ_LIMIT, oldestRowOfOtherSessions } from "./lib/pendingSessionSpread";
 import { clientRunAnswerRefusal } from "./lib/commandRuns";
 import { formatShare, formatTokens, wakeCost, wakeFieldsOf } from "./wakeCost";
 import { noteWriteCause } from "./lifecycleEvents";
@@ -27,7 +28,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, sessionMessageIntentOf, trustedAgentStatus, restoreFrameTags, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -148,7 +149,7 @@ const HOLD_SCREEN_MAX_CHARS = 6000;
 
 async function rependPendingMessage(
   ctx: { db: any },
-  message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string; retry_count: number },
+  message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string; retry_count: number } & PendingRowFields,
   retryCount: number,
   hold?: { reason: string; screen?: string },
   force?: boolean,
@@ -157,6 +158,7 @@ async function rependPendingMessage(
   if (isTerminalPendingStatus(message.status)) return false;
   const conversation = await ctx.db.get(message.conversation_id);
   if (conversation && isConversationSafetyBlocked(conversation)) return false;
+  if (isAlreadyRepended(message, retryCount, hold, force)) return true;
   await ctx.db.patch(message._id, {
     status: "pending" as const,
     retry_count: retryCount,
@@ -172,13 +174,22 @@ async function rependPendingMessage(
 
 export async function patchPendingMessageStatus(
   ctx: { db: any },
-  message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string; delivery_disposition_reason?: string },
+  message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string } & PendingRowFields,
   patch: { status: PendingStatus; delivered_at?: number; paste_verified_at?: number }
 ): Promise<boolean> {
   if (isFencedPendingMessage(message)) return false;
   if (isTerminalPendingStatus(message.status)) return false;
   // Leaving the unconfirmed state (a late echo, a cancel) drops the reason with it.
   const leavesUnconfirmed = isUnconfirmedRow(message) && patch.status !== "failed";
+  // A repeated status report (the daemon's dedup pass re-marks "injected" on
+  // every scan) changes nothing: same status, same delivered_at, and a paste
+  // already stamped keeps its first stamp, which is when the ack grace began.
+  if (
+    !leavesUnconfirmed
+    && message.status === patch.status
+    && message.delivered_at === patch.delivered_at
+    && (patch.paste_verified_at === undefined || message.paste_verified_at !== undefined)
+  ) return true;
   await ctx.db.patch(message._id, leavesUnconfirmed ? { ...patch, delivery_disposition_reason: undefined } : patch);
   if (patch.status === "delivered") await clearPaneRefused(ctx, message.conversation_id);
   if (patch.status === "delivered" || patch.status === "cancelled") {
@@ -1900,6 +1911,7 @@ export async function collectDeliverableForOwner(
   ownerUserId: Id<"users">,
   deviceId: string,
   canSee: (message: any, conversation: any, userId: Id<"users">, deviceId: string) => boolean = canDaemonSeePendingMessage,
+  spreadAfter?: Id<"conversations">,
 ): Promise<any[]> {
   // Bounded scans, oldest first. Unbounded collects made this query's cost track
   // the pending BACKLOG, so the exact moment delivery fell behind (backend
@@ -1911,6 +1923,7 @@ export async function collectDeliverableForOwner(
   // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
   // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
   // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
+  // A full device read adds the oldest row of up to 50 more sessions past spreadAfter (at most 450 rows); each row carries spread_next, where that walk stopped, to pass back as spread_after.
   const scan = (index: string, field: string, take: number, device?: string) => ctx.db
     .query("pending_messages")
     .withIndex(index, (q: any) => {
@@ -1919,9 +1932,10 @@ export async function collectDeliverableForOwner(
     })
     .take(take);
   const reads = await Promise.all([
-    scan("by_owner_status_device", "owner_user_id", 200, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
+    scan("by_owner_status_device", "owner_user_id", DEVICE_READ_LIMIT, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
     scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
   ]);
+  const spread = reads[0].length === DEVICE_READ_LIMIT ? await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter) : [];
 
   // DPM-02: this query reads pending rows and their conversations only. Owner
   // mismatch is decided from the conversation row alone (canDaemonSeePendingMessage),
@@ -1930,7 +1944,7 @@ export async function collectDeliverableForOwner(
   const owned = [];
   const seen = new Set<string>();
   const conversations = new Map<string, Promise<any>>();
-  for (const message of reads.flat()) {
+  for (const message of [...reads.flat(), ...spread]) {
     const key = message._id.toString();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1953,20 +1967,21 @@ export async function collectDeliverableForOwner(
       q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
     if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type });
   }
-  return headOfEachQueue(owned);
+  return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
 }
 
 export const pendingForDevice = query({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.string(),
+    spread_after: v.optional(v.id("conversations")),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    const rows = await collectDeliverableForOwner(ctx, authUserId, args.device_id, canRelaySeePendingMessage);
+    const rows = await collectDeliverableForOwner(ctx, authUserId, args.device_id, canRelaySeePendingMessage, args.spread_after);
     return await Promise.all(rows.map(async (row) => {
       const conversation = await ctx.db.get(row.conversation_id as Id<"conversations">);
       return { ...row, delivery_target: conversation?.delivery_target, session_id: conversation?.session_id };
@@ -1978,13 +1993,14 @@ export const getPendingMessagesForDaemon = query({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.string(),
+    spread_after: v.optional(v.id("conversations")),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    return await collectDeliverableForOwner(ctx, authUserId, args.device_id);
+    return await collectDeliverableForOwner(ctx, authUserId, args.device_id, undefined, args.spread_after);
   },
 });
 

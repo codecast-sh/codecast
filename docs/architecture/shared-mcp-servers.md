@@ -339,8 +339,89 @@ Only the workspace's admins read it: Settings, Shared MCP servers, "Calls" on a
 server in the app, and `cast mcp calls <name>`. A member's call is theirs to make
 and not theirs to read back.
 
-## What the next piece plugs into
+## The stand-in: `cast mcp connect`
 
-The local stand-in only forwards `tools/list` and
-`tools/call` over the daemon's connection to `mcpGateway.definitions` and
-`mcpGateway.call`, which already apply every rule above.
+An agent that speaks MCP and has no shell habit of calling `cast` names the shared
+server in its own config, and a small local process answers for it:
+
+```json
+{ "mcpServers": { "azure": { "command": "cast", "args": ["mcp", "connect", "azure"] } } }
+```
+
+`--team <name|id>` or `--personal` picks the workspace when a name is held by more
+than one. It is resolved on the first request that needs it and kept once known,
+never at start, so `initialize` is answered whatever state the machine is in and an
+unreachable Codecast or a missing sign-in is a tool error like any other. The config holds no key and no token. The process reads this machine's
+sign-in when it makes a request, the same stored token the daemon and every `cast`
+command use, so a machine signed in later, or a token renewed meanwhile, is picked
+up by the next call. The server's own key never leaves the backend.
+
+It is a stdio server speaking newline-delimited JSON-RPC 2.0, and it forwards
+through the two routes `cast mcp call` uses, so every rule of the gateway above
+applies unchanged and each call is logged the same way:
+
+- `initialize` answers with the tools capability and the protocol revision the
+  client asked for, when this knows it (2024-11-05 and 2025-06-18). 2025-03-26
+  requires a server to accept JSON-RPC batches, so it is answered with
+  2024-11-05, which a client that asks for it also knows. Any other is answered
+  with 2025-06-18. A batch is refused whole with -32600.
+- `tools/list` asks `describe` for the tools that are on and read only (a tool the
+  server does not mark read only is not listed, since a call would be refused), then for the stored
+  definition of each, and lists those: the description and schema a person
+  approved, not whatever the server says today. A tool whose definition cannot be
+  read is still listed, with an open schema. The whole answer comes within 20
+  seconds whatever the backend does: each describe waits at most 10 seconds and is
+  not retried, and a definition that is not in when the 20 seconds are up is listed
+  as its summary with an open schema, the same as one that cannot be read. If even
+  the list of tools is late, `tools/list` is a JSON-RPC error saying so.
+- `tools/call` posts to `call` and returns the text as the tool's content.
+- `ping` answers. Every other method is method-not-found (-32601), including the
+  requests a server starts (sampling, elicitation, roots): nothing a shared
+  server asks of its client is passed on. A notification, a line with no id, gets
+  no reply, and neither does a response from the client, since this starts no
+  request of its own. An id that is not a string or a number (null included) is
+  refused with -32600 under a null id.
+
+Nothing the gateway or the network does ends the process, which stops only when
+its input does. A call the gateway refuses (the tool is off, the minute's limit,
+the definition changed) is a tool result with `isError: true` holding the
+gateway's sentence. An expired or missing sign-in comes back the same way and
+says to run `cast auth` on that machine (the routes answer it as a 401 or as a 200
+whose error starts with "Unauthorized", and both are read as that). No network and a backend that is down are
+a tool error that says to call again. Only `tools/list` and a malformed request
+are JSON-RPC errors, since neither is a tool call.
+
+Standard output carries the protocol and nothing else: the command skips the
+usual command log and daemon check that every other `cast` command runs first, and
+the binding of a task or plan named in the environment (`CODECAST_TASK_ID`,
+`CODECAST_PLAN_ID`), so it posts only what the agent asked and starts nothing
+beside it. Everything it says goes to standard error. Requests run at once and each is answered as it
+finishes, so a call that takes up to the gateway's deadline never holds back a
+ping or a list. When input ends the process waits for the requests still running.
+
+A request is one line of at most 1,000,000 characters (the backend refuses
+arguments over 32 KB, so a real one is far smaller). What is past that, up to the
+next newline, is dropped as it arrives and never held, and the line is answered
+once with -32600 under a null id, so a client that never sends a newline cannot
+grow this process without bound.
+
+The call carries the session the agent's own environment names, or the one its
+process tree names, and no session when neither does. It never takes the most
+recently active session of the folder, which `cast mcp call` falls back to: the
+backend accepts any session of the same person, so a guess would log, limit and
+scope a call under another of their sessions. The process lives with one agent
+session, so a session once found is kept and the lookup is not repeated for each
+request of a listing. An agent that keeps its MCP servers through /clear or an
+in-app resume keeps this process too, so its later calls stay under the session
+the agent was started with: the same person and the same agent process, not a
+guess.
+
+### Why the agent config is written by hand
+
+The capability library materializes a kit's files into an agent's config under an
+ownership ledger, so it can update and remove what it wrote. A shared server is
+not a kit: it has no files, versions or removal to track, and a list of servers
+per workspace would be a second place for the registry's facts. So this step
+documents the snippet above. A later
+change can let the library write that entry once servers are also placed on a
+machine.

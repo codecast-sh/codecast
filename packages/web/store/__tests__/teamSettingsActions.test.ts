@@ -76,4 +76,15 @@ describe("team settings store actions", () => {
     // Never set means off for full access (teamAppsPolicy); the inverse names only the field the call touched.
     expect(calls).toContainEqual({ action: "setTeamAppsPolicy", args: [TEAM, { full_access: false }] });
   });
+
+  it("working days paint at once, dispatch, and undo to every day", async () => {
+    await useInboxStore.getState().setTeamMemberWorkingDays(TEAM, ADA, [2, 1]);
+    expect(useInboxStore.getState().teamMembers[0].working_days).toEqual([1, 2]);
+    expect(calls[0]).toEqual({ action: "setTeamMemberWorkingDays", args: [TEAM, ADA, [2, 1]] });
+    calls = [];
+    expect(performUndo()).toBeTruthy();
+    expect(useInboxStore.getState().teamMembers[0].working_days).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.some((c) => c.action === "setTeamMemberWorkingDays" && c.args[2] === null)).toBe(true);
+  });
 });

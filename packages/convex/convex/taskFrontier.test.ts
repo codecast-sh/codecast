@@ -219,6 +219,19 @@ describe("claiming the frontier (TG7)", () => {
     expect(status(tables, "ct-1")).toBe("in_progress");
   });
 
+  test("a claim the workspace rule keeps the session off says so, like a start", async () => {
+    const TEAM = "e".repeat(32);
+    const { ctx, tables } = await makeCtx([task("ct-1", { team_id: TEAM, workspace: `team:${TEAM}` })], {
+      ...sessions(false),
+      teams: [{ _id: TEAM, name: "Team" }],
+      team_memberships: [{ _id: "tm_1", user_id: USER, team_id: TEAM, role: "admin" }],
+    });
+    const res = await claimNextReady._handler(ctx, { api_token: TOKEN, candidates: ["ct-1"], conversation_id: "sess-me" });
+    expect(res).toMatchObject({ task: { short_id: "ct-1" }, unbound: "workspace" });
+    expect(tables.tasks[0]).toMatchObject({ status: "in_progress" });
+    expect(tables.tasks[0].conversation_ids ?? []).toEqual([]);
+  });
+
   test("a start refused partway leaves nothing behind and the claim takes the next row", async () => {
     const { ctx, tables } = await makeCtx([
       task("ct-1", { priority: "urgent", conversation_ids: ["c_other"] }),

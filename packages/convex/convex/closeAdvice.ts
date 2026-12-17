@@ -106,7 +106,6 @@ async function closeFactsOnServer(ctx: { db: any }, conv: any, now: number): Pro
   const facts = closeFactsFrom(conv, {
     inFlight,
     armedTriggers: injecting.filter(isArmedInjectTrigger).length,
-    lastHeartbeat: managed?.last_heartbeat ?? null,
     runLive: !!run && (run.status === "running" || run.status === "pending"),
     inProcessRun: run?.run_kind === "workflow",
     // The members its stop takes down, by the cascade's own rule (the web's closeTakesDownOf).

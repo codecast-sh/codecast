@@ -6,6 +6,7 @@ import { usePressOutside } from "../../../hooks/usePressOutside";
 import { useScreenWakeLock } from "../../../lib/calls/useScreenWakeLock";
 import { stageTiles } from "../../../lib/calls/callMedia";
 import { AutoStage, GridStage, SpeakerStage } from "../../../components/calls/StageViews";
+import { ReactionControl } from "../../../components/calls/CallReactions";
 import {
   STAGE_CTL,
   STAGE_CTL_IDLE,
@@ -396,6 +397,7 @@ export function GuestInCall({
               <MonitorUp className="h-[18px] w-[18px]" />
             </button>
           )}
+          <ReactionControl disabled={resting} />
           <DevicesButton call={call} disabled={resting} />
           <div className="mx-1.5 h-5 w-px bg-white/10" />
           <Button

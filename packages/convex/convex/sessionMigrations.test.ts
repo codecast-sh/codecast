@@ -12,9 +12,8 @@ import {
   performReapStale,
   performRunHere,
   performRetryFailed,
-  settleLateResume,
-  reissueWaitingMigrations,
 } from "./sessionMigrations";
+import { settleLateResume, reissueWaitingMigrations } from "./lib/migrationReissue";
 import { isStaleMigration, planMigration, STALE_MIGRATION_MS, summarizeBatch } from "./lib/sessionMigrationPlan";
 import { canDaemonSeePendingMessage } from "./pendingMessages";
 import { templateMoveRefusal } from "./lib/templateHost";

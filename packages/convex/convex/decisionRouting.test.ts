@@ -4,13 +4,13 @@
 // tie-break, the members skipped (away, not taking decisions, bots), the
 // chain every other ask keeps, the admins' areas card, and Share out's
 // preview matching what it applies.
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { askCore, finalizeAnswer, reroutePendingDecisionsForConversation, rerouteAreaGivenDecisionsCore } from "./sessionDecisions";
-import { passCore } from "./decisionHandoff";
+import { askCore, finalizeAnswer, handUpLapsedCore, rehearSilentCore, reroutePendingDecisionsForConversation, rerouteAreaGivenDecisionsCore, LEAD_ACT_DEADLINE_MS } from "./sessionDecisions";
+import { escalateCore, passCore } from "./decisionHandoff";
 import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 import { shareOutCore, shareOutPreviewCore } from "./decisionShareOut";
-import { AREAS_RECHECK_MS, askForAreas } from "./decisionAreas";
+import { AREAS_RECHECK_MS, askForAreas, parseDaysArg, setWorkingDaysCore } from "./decisionAreas";
 import { workspaceFallbackCardsCore } from "./decisionFallbackAudit";
 import { AREAS_CARD_QUESTION } from "@codecast/shared/contracts/decisionAreas";
 
@@ -434,6 +434,34 @@ describe("the whole workspace role on another area's decision", () => {
     expect(toldRoles(tables)).toContain("conversations_head");
   });
 
+  test("a lead silent on another area's card: its people hold it, the head of people never hears", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    expect(toldRoles(tables)).toEqual(["conversations_deskstand"]);
+    expect(await rehearSilentCore(ctx, r.id, DESK_ROLE as any, NOW + LEAD_ACT_DEADLINE_MS)).toBeNull();
+    expect(toldRoles(tables)).not.toContain("conversations_head");
+    expect(hopsOf(tables, r.id)).toEqual([DESK_ROLE]);
+    expect(tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(r.id)).map((i: any) => String(i.user_id))).toEqual([HOST]);
+  });
+
+  test("a lead silent on a card a role holds through a live grant: it stays with the role, in nobody's queue", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    const row = tables.session_decisions.find((d: any) => String(d._id) === String(r.id));
+    Object.assign(row, { holder: { kind: "role", id: DESK_ROLE }, holder_key: `role:${DESK_ROLE}` });
+    expect(await rehearSilentCore(ctx, r.id, DESK_ROLE as any, NOW + LEAD_ACT_DEADLINE_MS)).toBeNull();
+    expect(tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(r.id))).toEqual([]);
+  });
+
+  test("a lead silent on a card in the head of people's own area: the head of people hears it next", async () => {
+    const { ctx, tables } = withHead();
+    tables.projects.find((p: any) => p._id === LOOSE).owner_role_id = HEAD;
+    const r = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    expect(await rehearSilentCore(ctx, r.id, DESK_ROLE as any, NOW + LEAD_ACT_DEADLINE_MS)).toBe(HEAD);
+    expect(toldRoles(tables)).toContain("conversations_head");
+    expect(hopsOf(tables, r.id)).toEqual([DESK_ROLE, HEAD]);
+  });
+
   test("a session filed under a role climbs that role's line", async () => {
     const { ctx, tables } = withHead();
     const desk = await agentAsk(ctx, "sess-agent-desk", "ct-3");
@@ -464,6 +492,157 @@ describe("the whole workspace role on another area's decision", () => {
     expect(one).toMatchObject({ heard_by: "@head-of-people", goes_to: "area", ladder: [], hears: null, asked_now: ["Host"], question: "session_decisions_1?" });
     expect(["Samvit", "Jason"]).toContain(one.people[0]);
     expect(cards.find((c) => c.short_id === "sd-2")).toMatchObject({ goes_to: "admins", people: ["Host"], ladder: [], hears: null });
+  });
+});
+
+describe("cover for a person who is unavailable", () => {
+  const MON = Date.UTC(2026, 10, 16, 15);
+  const WED = Date.UTC(2026, 10, 18, 15);
+  afterEach(() => setSystemTime());
+  function jasonPartTime(over: { manager?: string } = {}) {
+    const s = seed();
+    const jas = s.tables.team_memberships.find((m: any) => m._id === "m_jas");
+    jas.working_days = [1, 2];
+    jas.reports_to_user_id = over.manager ?? HOST;
+    s.tables.conversations.push({ _id: "conversations_jas", session_id: "sess-jas", user_id: JAS, owner_user_id: JAS, team_id: TEAM, message_count: 1 });
+    return s;
+  }
+  async function jasonAsks(ctx: any, at: number, over: Record<string, any> = {}) {
+    setSystemTime(new Date(at));
+    const r = await askCore(ctx, { userId: JAS }, { session_id: "sess-jas", question: `Jason's question ${++n}?`, options, context_md: "Why.", category: "approach", task: "ct-3", ...over });
+    expect(r.error).toBeUndefined();
+    return r;
+  }
+  const queued = (tables: any, id: string) => tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(id)).map((i: any) => String(i.user_id));
+
+  test("asked on a Wednesday his manager owns it, covering for him, and he stays asked; on a Monday it is his", async () => {
+    const { ctx, tables } = jasonPartTime();
+    const wed = await jasonAsks(ctx, WED);
+    expect(askedOf(tables, wed.id)).toEqual([HOST, JAS]);
+    expect(row(tables, wed.id).holder).toEqual({ kind: "user", id: HOST });
+    expect(String(row(tables, wed.id).covering_for)).toBe(JAS);
+    expect(new Set(queued(tables, wed.id))).toEqual(new Set([HOST, JAS]));
+    const mon = await jasonAsks(ctx, MON);
+    expect(askedOf(tables, mon.id)).toEqual([JAS]);
+    expect(row(tables, mon.id).covering_for).toBeUndefined();
+  });
+
+  test("a re-ask on his working day goes back to him and drops the cover", async () => {
+    const { ctx, tables } = jasonPartTime();
+    const wed = await jasonAsks(ctx, WED, { question: "Same question?" });
+    const mon = await jasonAsks(ctx, MON, { question: "Same question?" });
+    expect(mon.id).toBe(wed.id);
+    expect(askedOf(tables, mon.id)).toEqual([JAS]);
+    expect(row(tables, mon.id).covering_for).toBeUndefined();
+  });
+
+  test("away still means cover, on any day", async () => {
+    const { ctx, tables } = jasonPartTime();
+    tables.users.find((u: any) => u._id === JAS).status = "away";
+    const r = await jasonAsks(ctx, MON);
+    expect(askedOf(tables, r.id)).toEqual([HOST, JAS]);
+    expect(String(row(tables, r.id).covering_for)).toBe(JAS);
+  });
+
+  test("a bot is never cover: a bot manager falls to the admins", async () => {
+    const { ctx, tables } = jasonPartTime({ manager: BOT });
+    const r = await jasonAsks(ctx, WED);
+    expect(askedOf(tables, r.id)).toEqual([HOST, JAS]);
+  });
+
+  test("a private session's card stays with him on his day off: cover never widens who reads it", async () => {
+    const { ctx, tables } = jasonPartTime();
+    tables.conversations.find((c: any) => c._id === "conversations_jas").is_private = true;
+    const r = await jasonAsks(ctx, WED);
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    expect(row(tables, r.id).covering_for).toBeUndefined();
+    expect(queued(tables, r.id)).toEqual([JAS]);
+  });
+
+  test("a card a lead heard on Tuesday night lapses on Wednesday to his cover, and back to him on Monday", async () => {
+    const { ctx, tables } = jasonPartTime();
+    tables.teams[0].features = { org: true };
+    tables.org_roles.push({
+      _id: "org_roles_aq", short_id: "or-9", scope_type: "team", team_id: TEAM, host_user_id: HOST, name: "Agent Quality", handle: "agent-quality",
+      reports_to: { kind: "user", user_id: JAS }, status: "active", anchor_id: "anchors_aq", created_by: HOST, created_at: NOW, updated_at: NOW,
+    });
+    tables.anchors.push({ _id: "anchors_aq", team_id: TEAM, scope_type: "team", org_role_id: "org_roles_aq", conversation_id: "conversations_aqstand", status: "active" });
+    tables.conversations.push(
+      { _id: "conversations_aqstand", short_id: "jxaqstd", session_id: "sess-aqstand", user_id: HOST, team_id: TEAM, standing_role_id: "org_roles_aq", message_count: 1 },
+      { _id: "conversations_aqfix", short_id: "jxaqfix", session_id: "sess-aqfix", user_id: BOT, team_id: TEAM, org_role_id: "org_roles_aq", message_count: 1 },
+    );
+    const TUE_NIGHT = Date.UTC(2026, 10, 17, 23);
+    setSystemTime(new Date(TUE_NIGHT));
+    const r = await askCore(ctx, { userId: BOT }, { session_id: "sess-aqfix", question: "Ship the fix?", options, context_md: "Why.", category: "approach", task: "ct-3" });
+    expect(r.error).toBeUndefined();
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    expect(queued(tables, r.id)).toEqual([]);
+    await handUpLapsedCore(ctx, r.id, WED);
+    expect(askedOf(tables, r.id)).toEqual([HOST, JAS]);
+    expect(String(row(tables, r.id).covering_for)).toBe(JAS);
+    expect(row(tables, r.id).holder).toEqual({ kind: "user", id: HOST });
+    expect(new Set(queued(tables, r.id))).toEqual(new Set([HOST, JAS]));
+    await handUpLapsedCore(ctx, r.id, MON);
+    expect(askedOf(tables, r.id)).toEqual([JAS, HOST]);
+    expect(row(tables, r.id).covering_for).toBeUndefined();
+    expect(row(tables, r.id).holder).toEqual({ kind: "user", id: JAS });
+  });
+
+  test("with no zone of his own, his days read in the team's zone", async () => {
+    const { ctx, tables } = jasonPartTime();
+    tables.teams[0].timezone = "America/Los_Angeles";
+    const r = await jasonAsks(ctx, Date.UTC(2026, 10, 18, 5));
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    tables.users.find((u: any) => u._id === JAS).timezone = "UTC";
+    const utc = await jasonAsks(ctx, Date.UTC(2026, 10, 18, 5));
+    expect(askedOf(tables, utc.id)).toEqual([HOST, JAS]);
+  });
+
+  test("passing or escalating a covered card drops the covering-for name", async () => {
+    const { ctx, tables } = jasonPartTime();
+    const passed = await jasonAsks(ctx, WED);
+    expect((await passCore(ctx, HOST, passed.id, { kind: "user", id: String(SAM) })).error).toBeUndefined();
+    expect(row(tables, passed.id).covering_for).toBeUndefined();
+    tables.team_memberships.find((m: any) => m._id === "m_host").reports_to_user_id = SAM;
+    const up = await jasonAsks(ctx, WED);
+    expect((await escalateCore(ctx, HOST, up.id, "Needs a call")).error).toBeUndefined();
+    expect(row(tables, up.id).covering_for).toBeUndefined();
+  });
+
+  test("--to keeps the named person, off or not", async () => {
+    const { ctx, tables } = jasonPartTime();
+    const r = await jasonAsks(ctx, WED, { to: ["Jason"] });
+    expect(askedOf(tables, r.id)).toEqual([JAS]);
+    expect(row(tables, r.id).covering_for).toBeUndefined();
+  });
+
+  test("an admin sets anyone's days, a member only their own; every day is stored as nothing", async () => {
+    const { ctx, tables } = seed();
+    const jas = () => tables.team_memberships.find((m: any) => m._id === "m_jas");
+    expect(await setWorkingDaysCore(ctx, HOST, TEAM, JAS, [2, 1, 1])).toEqual({ working_days: [1, 2] });
+    expect(jas().working_days).toEqual([1, 2]);
+    expect(await setWorkingDaysCore(ctx, SAM, TEAM, JAS, [3])).toEqual({ error: "Only a team admin sets a teammate's working days" });
+    expect(jas().working_days).toEqual([1, 2]);
+    expect(await setWorkingDaysCore(ctx, JAS, TEAM, JAS, [0, 1, 2, 3, 4, 5, 6])).toEqual({ working_days: null });
+    expect(jas().working_days).toBeUndefined();
+  });
+
+  test("--days names a member by first name, handle or email and the days in words", () => {
+    const members = [{ user_id: "u_j", name: "Jason Benn", email: "jason@acme.co" }, { user_id: "u_s", name: "Samvit" }];
+    expect(parseDaysArg("Jason=mon,tue", members)).toEqual({ user_id: "u_j", days: [1, 2] });
+    expect(parseDaysArg("@jason=mon-wed", members)).toEqual({ user_id: "u_j", days: [1, 2, 3] });
+    expect(parseDaysArg("jason@acme.co=every day", members)).toEqual({ user_id: "u_j", days: [0, 1, 2, 3, 4, 5, 6] });
+    expect(parseDaysArg("Kim=mon", members)).toEqual({ error: 'No member named "kim"' });
+    expect("error" in parseDaysArg("Jason=someday", members)).toBe(true);
+    expect("error" in parseDaysArg("mon,tue", members)).toBe(true);
+  });
+
+  test("the area rotation skips him on his day off and counts him on his working day", async () => {
+    const { ctx, tables } = jasonPartTime();
+    setSystemTime(new Date(WED));
+    for (let i = 0; i < 3; i++) expect(askedOf(tables, (await ask(ctx, { task: "ct-1" })).id)).toEqual([SAM]);
+    setSystemTime(new Date(MON));
+    expect(askedOf(tables, (await ask(ctx, { task: "ct-1" })).id)).toEqual([JAS]);
   });
 });
 

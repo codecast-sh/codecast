@@ -53,7 +53,7 @@ import { importVendorRecording, VendorCallError, type ImportOutcome, type Vendor
 import type { RrwebEvent } from "@codecast/shared/replay";
 import { HOUR_MS } from "../lib/ingestGroups";
 import { auditOutsideCall, grantUrlFor, type OutsideCall } from "./app";
-import { scopeArgs } from "../ingest";
+import { scopeArgs } from "../lib/ingestScopeArgs";
 import { VENDOR_ACTIONS, sentryStatusAction, writeRefusal } from "@codecast/shared/contracts/appConnector";
 import { FETCH_TIMEOUT_MS, type IssueStatus, SENTRY_POLL, type SentryTarget, type SentryWebhookWork, issueProject, issueToMirror, issueUrl, issuesListUrl, latestEventUrl, nextCursor, onWebhookHost, orgPath, projectsUrl, sentryTarget, str, targetReads, time, webhookHost } from "./sentryShape";
 export * from "./sentryShape";

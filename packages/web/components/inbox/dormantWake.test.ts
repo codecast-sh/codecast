@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DORMANT_CLAIM_TTL_MS } from "@codecast/shared/contracts";
 import { PARKED_WAKE_TTL_MS } from "@codecast/shared/contracts/inboxPlacement";
-import { DORMANT_RUN_UNREPORTED_TITLE, DORMANT_UNCONFIRMED_TITLE, dormantWakeLabel, dormantWakeOf } from "./dormantWake";
+import { DORMANT_UNCONFIRMED_TITLE, dormantWakeLabel, dormantWakeOf } from "./dormantWake";
 import type { TriggerRow } from "../triggerTasks";
 
 const NOW = 1_800_000_000_000;
@@ -59,15 +59,11 @@ describe("dormantWakeOf", () => {
     expect(dormantWakeLabel(blocker, NOW)).toEqual({ what: "a task it waits on", when: "when it closes", warn: null });
     const wait = dormantWakeOf(quiet(3 * 3_600_000, { parked_wake_kind: "wait" }), [], [], NOW);
     expect(dormantWakeLabel(wait, NOW)).toEqual({ what: "a pending wait", when: "when it clears", warn: null });
-    // A run counts while its machine's daemon reports.
-    const run = dormantWakeOf(quiet(3 * 3_600_000, { parked_wake_kind: "run", last_heartbeat: NOW - 5_000 }), [], [], NOW);
+    // A run counts whether or not its session's pane still reports (ct-112910).
+    const run = dormantWakeOf(quiet(3 * 3_600_000, { parked_wake_kind: "run" }), [], [], NOW);
     expect(dormantWakeLabel(run, NOW)).toEqual({ what: "a run it started", when: "when it ends or asks you", warn: null });
     // The row's own running workflow already says what it waits on.
     expect(dormantWakeOf(quiet(0, { parked_wake_kind: "run", workflow_run_id: "r", workflow_run_status: "running", workflow_run_name: "audit" }), [], [], NOW)).toEqual({ kind: "workflow", name: "audit" });
-    // A run whose machine stopped reporting: named, with why, never hidden.
-    const unreported = dormantWakeOf(quiet(3 * 3_600_000, { parked_wake_kind: "run", last_heartbeat: NOW - 3 * 3_600_000 }), [], [], NOW);
-    expect(unreported).toEqual({ kind: "run_unreported" });
-    expect(dormantWakeLabel(unreported, NOW)).toEqual({ what: "a run it started · its session's daemon is not reporting", when: "yours now", warn: DORMANT_RUN_UNREPORTED_TITLE });
     // A wait past its lifetime is unconfirmed for its age, never "nothing scheduled".
     const stale = dormantWakeOf(quiet(PARKED_WAKE_TTL_MS + 3_600_000, { parked_wake_kind: "wait" }), [], [], NOW);
     expect(stale).toEqual({ kind: "unconfirmed", wake: "wait", since: NOW - PARKED_WAKE_TTL_MS - 3_600_000 });

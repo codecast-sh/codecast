@@ -87,14 +87,14 @@ import {
   authorizeRoomNoGrant,
   liveMembers,
   liveSeat,
-  parseRoomKey,
   readRoomState,
 } from "./callRooms";
+import { parseRoomKey } from "@codecast/shared/contracts";
 import { liveTranscriptFor, postEvent } from "./callChat";
 import { isRestricted } from "./chatAccess";
 import { huddleAlive } from "./transcripts";
 import { isTeamMember } from "./privacy";
-import { teamHasFeature } from "./teamFeatures";
+import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { bucketTs } from "./presenceState";
 import { enqueuePush, readPresence } from "./pushRouter";
 import { signLivekitJwt } from "./lib/livekitJwt";

@@ -22,7 +22,7 @@ export function WakeWhen({ when }: { when: DormantWakeLabel["when"] }) {
 // cannot see, or the bare claim outlived DORMANT_CLAIM_TTL_MS). The row names
 // the claim and marks it unverified, so the card explains why it still asks.
 // A park the server saw and the classifier dropped (a wait or run quiet past
-// its trust, a run while its session's daemon is not reporting) is named even when the
+// its trust) is named even when the
 // thread has run past the pin itself (threadStateView hides it), and a pin
 // older than the session's last turn says so: that, not the wake, is why it
 // asks.

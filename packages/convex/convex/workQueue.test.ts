@@ -8,7 +8,7 @@ import { canDaemonSeePendingMessage, enqueuePendingMessage } from "./pendingMess
 import { drainFleet } from "./subagentFleet";
 import { applyHideTransition } from "./cleanup";
 import { QUEUE_START_SPACING_MS } from "@codecast/shared/contracts";
-import { linkSession } from "./lib/priorityLinks";
+import { linkSession } from "./lib/priorityLinkWrite";
 import type { Id } from "./_generated/dataModel";
 import { GB, TOKEN, snapshot, world } from "./workQueue.testkit";
 

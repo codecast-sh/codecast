@@ -133,6 +133,64 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(fs.existsSync(path.join(root, "run", "merge.json"))).toBe(false);
   });
 
+  // A worktree made again, or reset onto main, has nothing to replay while the branch on origin still holds the
+  // change; reading that as landed sent a run to Live with nothing of its change on main (ct-112910, 2026-12-17).
+  test("a worktree that lost the change's commits is not landed while the branch on origin still holds them", () => {
+    git(work, "reset", "-q", "--hard", "origin/main");
+    const r = station();
+    expect(r.code).toBe(1);
+    expect(r.json).toMatchObject({ rebased: false, landed: false });
+    expect(r.json.why).toContain("does not hold the change");
+    expect(r.comments).toContain("Nothing was landed");
+    expect(fs.existsSync(path.join(root, "landed-args"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "run", "merge.json"))).toBe(false);
+  });
+
+  // A two-commit branch squash-merged after main edited the same file: no one main commit matches either branch commit
+  // by patch, and no main commit's file equals the branch's. The worktree had commits the rebase dropped: landed.
+  test("a multi-commit change squash-merged onto main, after main edited the same file, is landed", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+    landOnMain("a.txt", lines.join("\n") + "\n", "a.txt");
+    git(work, "fetch", "-q", "origin");
+    git(work, "reset", "-q", "--hard", "origin/main");
+    const one = ["line 1, edited by the change", ...lines.slice(1)];
+    commit(work, "a.txt", one.join("\n") + "\n", "fix(ct-1): first part");
+    const two = [...one.slice(0, 5), "line 6, edited by the change", ...one.slice(6)];
+    commit(work, "a.txt", two.join("\n") + "\n", "fix(ct-1): second part");
+    git(work, "push", "-q", "-f", "origin", "codecast/line-ct-1");
+    landOnMain("a.txt", [...lines.slice(0, 11), "line 12, edited on main"].join("\n") + "\n", "someone else edits a.txt");
+    const other = path.join(root, "squasher");
+    git(root, "clone", "-q", origin, other);
+    git(other, "fetch", "-q", "origin", "codecast/line-ct-1");
+    git(other, "merge", "-q", "--squash", "FETCH_HEAD");
+    git(other, "commit", "-qm", "fix(ct-1): squashed");
+    git(other, "push", "-q", "origin", "main");
+    const r = station();
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: true });
+  });
+
+  // Landed by a cherry-pick after main edited the same file: main carries the change under another sha, and no main
+  // commit's file equals the branch's, so the patch on main is what says it landed.
+  test("a change main carries under another sha, after main edited the same file, is landed", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+    landOnMain("a.txt", lines.join("\n") + "\n", "a.txt");
+    git(work, "fetch", "-q", "origin");
+    git(work, "reset", "-q", "--hard", "origin/main");
+    commit(work, "a.txt", ["line 1, edited by the change", ...lines.slice(1)].join("\n") + "\n", "fix(ct-1): edit a.txt");
+    git(work, "push", "-q", "-f", "origin", "codecast/line-ct-1");
+    const change = git(work, "rev-parse", "HEAD");
+    landOnMain("a.txt", [...lines.slice(0, 11), "line 12, edited on main"].join("\n") + "\n", "someone else edits a.txt");
+    const other = path.join(root, "picker");
+    git(root, "clone", "-q", origin, other);
+    git(other, "fetch", "-q", "origin", "codecast/line-ct-1");
+    git(other, "cherry-pick", change);
+    git(other, "push", "-q", "origin", "main");
+    const r = station();
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ rebased: true, landed: true });
+  });
+
   test("with no fork kept by Land, the commit the run froze the change on says where it started", () => {
     const start = git(work, "rev-parse", "HEAD~1");
     fs.mkdirSync(path.join(root, "run"), { recursive: true });
