@@ -3,8 +3,8 @@
 // goal yet" while none is written; cut with an ellipsis, opening the
 // priority's page, which holds the goal whole beside all its work. The line
 // says the goal's brief (`goal_brief`, display only) when its session wrote
-// one, else the done condition itself. An evaluating priority's line wears an
-// hourglass in the flag's place and, at its end, when its session next checks
+// one, else the done condition itself. An evaluating priority's line wears the
+// flag filled in the rank's cyan (what its session is checking now) and, at its end, when its session next checks
 // the goal ("in 40m", "check due"). It never draws the session's state: the
 // session shows among the work while it needs you (lib/priorityList
 // workModel), and its title opens it. On its owner's row, hovering the line
@@ -12,13 +12,13 @@
 // look): it opens the priority's own session with its composer started on the
 // goal (lib/composeLink `?compose=`), nothing sent.
 import Link from "next/link";
-import { Hourglass, MessageSquare } from "lucide-react";
+import { MessageSquare } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { Mark } from "../Mark";
 import { GoalGlyph } from "./GoalGlyph";
 import { ICON, ITEM_ACTIONS } from "./hoverActions";
 import { useNowWhen } from "../../hooks/useCoarseNow";
-import { priorityHref } from "../../lib/priorities";
+import { priorityHref, RANK_INK } from "../../lib/priorities";
 import { checkLabel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 
@@ -40,7 +40,7 @@ export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "sho
       <Link href={priorityHref(row.short_id)} data-goal-line={goal ? "defined" : "none"} data-evaluating={evaluating || undefined} className={cn(LINE, goal ? "text-sol-text-muted" : "text-sol-text-dim")}>
         <span className="flex h-5 w-4 shrink-0 items-center justify-center">
           {evaluating
-            ? <Mark id="priority.evaluating"><Hourglass aria-hidden data-goal-glyph="evaluating" className={GLYPH} /></Mark>
+            ? <Mark id="priority.evaluating"><GoalGlyph defined evaluating className={cn("size-3.5", RANK_INK)} /></Mark>
             : <Mark id={goal ? "priority.goal" : "priority.no_goal"} labeled={!goal}><GoalGlyph defined={!!goal} className={GLYPH} /></Mark>}
         </span>
         {/* The text and the check time on one baseline, as an item's title and age (Items). */}
