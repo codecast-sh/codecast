@@ -1,0 +1,28 @@
+{
+  "name": "settle claimed-done-unfinished-ask-offers-follow-ups",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:claimed-done-unfinished-ask-offers-follow-ups"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:claimed-done-unfinished-ask-offers-follow-ups",
+    "title": "settle claimed-done-unfinished-ask-offers-follow-ups"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/claimed-done-unfinished-ask-offers-follow-ups.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [
+    "b1-done-claim"
+  ],
+  "id": "d2082e15-fbbb-4eee-80f0-cd0f95090489",
+  "createdAt": "2026-12-17T14:58:46.065Z"
+}
