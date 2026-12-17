@@ -44,7 +44,7 @@ export const backfill = internalMutation({
       page = await ctx.db.query("workflow_runs").withIndex("by_status", (q) => q.eq("status", status)).paginate({ cursor, numItems: args.numItems ?? RUN_PAGE });
       for (const run of page.page) if (run.spawner_conversation_id) convIds.add(String(run.spawner_conversation_id));
     }
-    const stamped: Record<ParkedWakeKind, number> = { run: 0, blocker: 0, worker: 0, wait: 0, none: 0 };
+    const stamped: Record<ParkedWakeKind, number> = { run: 0, blocker: 0, worker: 0, priority: 0, wait: 0, none: 0 };
     let repaired = 0;
     for (const ref of convIds) {
       const id = ctx.db.normalizeId("conversations", ref);

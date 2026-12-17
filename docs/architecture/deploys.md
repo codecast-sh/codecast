@@ -373,11 +373,27 @@ them: where a deploy of a `here` target runs. A `here` target that names a
 `machine` (a device id or its first eight or more characters, as `cast
 machines` prints it; the CLI release names Ashot's Main Mac, the one machine
 holding its signing identity) is placed only by a publish from that machine
-(`deployTargets.ts placeTarget`). A publish from any other machine leaves it
+(`deploySenders.ts placeTarget`). A publish from any other machine leaves it
 where it is, including a publish by an older cast that drops the key, so a
 pin is cleared only by a publish from its own machine of a file without the
 key. Until its own machine has published, a pinned target has no machine and
-nothing runs it. A change that lands
+nothing runs it. A `here` target's `standby` lists machines, by device id in
+order, that take a send its machine cannot (`deploySenders.ts`). Each records
+its checkout when it publishes, and its publish leaves the target on its own
+machine. A Send that its machine stopped before the command ran (no room to
+make the target's tree, or a tree that could not be made or set up), or that
+no daemon picked up in ten minutes (a sweep every two minutes), moves the
+same dp-N to the first standby it has not been on that has published, is the
+asker's and is online. The machine it leaves has its unclaimed command closed,
+and its runner's exit report is set aside: the report names its machine, or
+its bound token does, and from an older cast naming neither it counts as the
+machine left while the standby has not claimed its command. A publish without
+the key keeps the list; `standby = []` clears it.
+The deploy goes back to requested with no run, its note says where it moved
+and why, and nothing is filed as a failure. With no standby left, it fails as
+before. Union's production sends failed ten times in a day on one busy Mac,
+while another host could have sent them. A key of its own, not a list in
+`machine`, so an older cast reads past it. A change that lands
 `.codecast/line.toml`, `deploy.toml`, `workspace.toml` or a file in the
 line's own folder is republished by its run's Deploy station (`workflow/republishLanded.ts`):
 it checks out a clean detached worktree of the merged commit, runs `cast line
@@ -552,12 +568,18 @@ files (`deployAtCommit.ts`). The commit is the deploy's sha, or, for a deploy
 that names none yet (a target whose command takes no `$sha`, asked for by `cast
 deploy` or the Deploys page), origin's head, fetched, which the first step then
 fixes as its sha. The step reads the target as that commit's deploy.toml has
-it, and runs its command in a clean worktree at the commit, made and set up the
-way `cast ws acquire` makes one (the Merge station's scratch tree,
-`mergeScratch.ts`) and released when the command ends, so every file the
+it, and runs its command in the target's own worktree on that machine
+(`deploy-<target>`, `keptTree`), moved to the commit, so every file the
 command reaches is the commit's: dp-5517 ran main's deploy.sh in a checkout 287
-commits behind, which lacked the ci-verdict.sh it calls. The checkout itself is
-never touched. A tree that cannot be made fails the step after three tries. A
+commits behind, which lacked the ci-verdict.sh it calls. The tree is made and
+set up the way `cast ws acquire` makes one the first time (or when it is gone),
+then kept: each step resets it to its commit, keeping its ignored env files and
+install, and sets it up again only when a setup input (a lockfile, a package
+manifest, `.codecast/workspace.toml`) differs from the commit it was last set up
+at. One step holds it at a time. A fresh tree for every step made a checkout and
+an install each time, and ten of Union's sends failed in a day waiting for room
+to make one on a busy machine (dp-5914 to dp-6201). The checkout itself is never
+touched. A tree that cannot be made fails the step after three tries. A
 step that only follows the deploy (`cast line deploy ci`, `follow`,
 `await-live`) reads nothing from the repository and runs where it is. A commit
 the checkout lacks is fetched from origin first; one origin does not have
