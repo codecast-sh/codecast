@@ -578,6 +578,9 @@ async function stampManualRecovery(
   }
 }
 
+const SWITCH_CONTINUE_WAIT_MS = 2 * 60_000;
+const SWITCH_CONTINUE_POLL_MS = 3_000;
+
 export const enqueueSwitchContinue = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -589,6 +592,15 @@ export const enqueueSwitchContinue = internalMutation({
   handler: async (ctx, args) => {
     const conversationId = args.conversation_ids[args.index];
     if (!conversationId) return;
+    // The daemon kills each session before it continues it. A continue that
+    // lands first goes into the turn the kill interrupts and is lost, and the
+    // daemon's own continue then dedupes against it (jx7e8bb, 2026-12-16), so
+    // the backup waits for the command to run, up to SWITCH_CONTINUE_WAIT_MS.
+    const command = await ctx.db.get(args.command_id);
+    if (command && !command.executed_at && Date.now() - command.created_at < SWITCH_CONTINUE_WAIT_MS) {
+      await ctx.scheduler.runAfter(SWITCH_CONTINUE_POLL_MS, internal.accountSwitch.enqueueSwitchContinue, args);
+      return;
+    }
     const conv = await ctx.db.get(conversationId);
     const clientId = args.client_ids?.[conversationId] ?? `acct-switch-${args.command_id}-${conversationId}`;
     // A continue already waiting is the retry. One already delivered under

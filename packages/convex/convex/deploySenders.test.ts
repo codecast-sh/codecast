@@ -1,0 +1,178 @@
+import { describe, expect, test } from "bun:test";
+import { publish, request } from "./deployTargets";
+import { report } from "./deploys";
+import { machineStoppedSend, sweepUnclaimedSends, UNCLAIMED_MS } from "./deploySenders";
+import { ME, NOW, REPO, TEAM, TOKEN, ctxFor, pushMain, seed } from "./deployTargets.testkit";
+
+// A send its machine cannot take goes to the target's standby machine, the same dp-N, instead of failing: Union's
+// production sends failed ten times in a day on one busy Mac (dp-5914 to dp-6201) and once sat two hours on a runner
+// that never picked it up (dp-5862). Synthetic data only.
+const PRIMARY = "aaaa1111c0ffee01";
+const STANDBY = "bbbb2222c0ffee02";
+const PROD = { name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "press", paths: ["api/**"], machine: "aaaa1111", standby: ["bbbb2222"] };
+const NO_ROOM = "Stopped at Send: device short of memory: could not make worktree deploy-production in time (the machine stayed short of memory). This checkout (at ecdc827) is behind 7a7c345.\n…log…";
+
+const pub = (ctx: any, device: string, root: string, target: Record<string, unknown> = PROD) =>
+  (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [target], device_id: device, root });
+const prod = (t: Record<string, any[]>) => t.deploy_targets.find((r) => r.name === "production");
+const fail = (ctx: any, note: string) => (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", status: "failed", note });
+
+async function world(opts: { standbySeen?: number } = {}) {
+  const t = await seed();
+  t.devices.push(
+    { _id: "dev_primary", user_id: ME, device_id: PRIMARY, label: "Linux - union-line-3", last_seen: NOW },
+    { _id: "dev_standby", user_id: ME, device_id: STANDBY, label: "Linux - union-line-5", last_seen: opts.standbySeen ?? NOW },
+  );
+  const ctx = ctxFor(t);
+  await pub(ctx, PRIMARY, "/srv/l3");
+  await pub(ctx, STANDBY, "/srv/l5");
+  await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 10_000);
+  return { t, ctx };
+}
+
+describe("a target's standby machines (publish)", () => {
+  test("each standby takes its device and checkout when it publishes, and the target stays on its machine", async () => {
+    const t = await seed();
+    const ctx = ctxFor(t);
+    await pub(ctx, PRIMARY, "/srv/l3");
+    expect(prod(t)).toMatchObject({ device_id: PRIMARY, root: "/srv/l3", standby: [{ machine: "bbbb2222" }] });
+    await pub(ctx, STANDBY, "/srv/l5");
+    expect(prod(t)).toMatchObject({ device_id: PRIMARY, root: "/srv/l3", standby: [{ machine: "bbbb2222", device_id: STANDBY, root: "/srv/l5" }] });
+    // The primary's next publish keeps what the standby recorded.
+    await pub(ctx, PRIMARY, "/srv/l3");
+    expect(prod(t).standby).toEqual([{ machine: "bbbb2222", device_id: STANDBY, root: "/srv/l5" }]);
+    // A publish without the key (an older cast reads past it) keeps the list; `standby = []` clears it.
+    const { standby: _s, ...without } = PROD;
+    await pub(ctx, PRIMARY, "/srv/l3", without);
+    expect(prod(t).standby).toEqual([{ machine: "bbbb2222", device_id: STANDBY, root: "/srv/l5" }]);
+    await pub(ctx, PRIMARY, "/srv/l3", { ...PROD, standby: [] });
+    expect(prod(t).standby).toBeUndefined();
+  });
+});
+
+describe("a send its machine cannot take moves to a standby", () => {
+  test("a Send stopped for room moves the same deploy to the standby, closes the old command, and files nothing as failed", async () => {
+    const { t, ctx } = await world();
+    await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    const first = t.daemon_commands[0];
+    expect(t.deploys[0]).toMatchObject({ status: "requested", device_id: PRIMARY, send_command: first._id });
+    t.deploys[0].status = "running";
+    t.deploys[0].run_id = "run_on_l3";
+    const r = await fail(ctx, NO_ROOM);
+    expect(r).toEqual({ short_id: "dp-1", status: "requested", moved_to: "union-line-5" });
+    const d = t.deploys[0];
+    expect(d).toMatchObject({ status: "requested", device_id: STANDBY, run_id: undefined });
+    expect(d.note).toStartWith("Moved from union-line-3 to union-line-5: device short of memory: could not make worktree deploy-production in time");
+    expect(d.moves).toEqual([{ from: PRIMARY, to: STANDBY, at: expect.any(Number), why: expect.stringContaining("device short of memory") }]);
+    const sent = t.daemon_commands.find((c) => c._id === d.send_command);
+    expect(sent).toMatchObject({ command: "line_deploy", target_device_id: STANDBY });
+    expect(JSON.parse(sent.args)).toEqual({ deploy: "dp-1", root: "/srv/l5" });
+    // The machine it left never runs it: no daemon had picked its command up.
+    expect(first).toMatchObject({ executed_at: expect.any(Number), error: "dp-1 moved to union-line-5" });
+  });
+
+  test("the runner on the machine it left then exits non-zero and reports it: the deploy stays requested on the standby", async () => {
+    // The real order: the Returned station's failed report moves it, then that machine's daemon sends its runner's exit.
+    const exit = (ctx: any, extra: Record<string, unknown>) => (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", exited: 1, output: "dp-1: requested\n", ...extra });
+    // Named by the report (this cast), by the machine its bound token is presented with, or by neither (an older cast
+    // with an unbound token), when no runner of the standby has picked its command up yet.
+    for (const who of ["report", "token", "neither"] as const) {
+      const { t, ctx } = await world();
+      await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+      await fail(ctx, NO_ROOM);
+      if (who === "token") t.api_tokens.find((x) => x.user_id === ME).device_id = PRIMARY;
+      expect(await exit(ctx, who === "report" ? { device_id: PRIMARY } : who === "token" ? { api_token: `${TOKEN}.${PRIMARY}` } : {})).toEqual({ short_id: "dp-1", status: "requested" });
+      expect(t.deploys[0]).toMatchObject({ status: "requested", device_id: STANDBY });
+      expect(t.deploys[0].note).toStartWith("Moved from union-line-3 to union-line-5");
+    }
+  });
+
+  test("a runner that exits before its first step without moving still fails the deploy (dp-5862), standby or not", async () => {
+    const { t, ctx } = await world();
+    await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    expect(await (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", exited: 1, device_id: PRIMARY })).toEqual({ short_id: "dp-1", status: "failed" });
+    expect(t.deploys[0]).toMatchObject({ status: "failed", device_id: PRIMARY });
+  });
+
+  test("the standby's own runner exiting before its first step still fails the deploy", async () => {
+    const { t, ctx } = await world();
+    await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    await fail(ctx, NO_ROOM);
+    // Named by the report, or, from an older cast, known to be the standby's by its command having been claimed.
+    expect(await (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", exited: 1, device_id: STANDBY })).toEqual({ short_id: "dp-1", status: "failed" });
+    const { t: t2, ctx: ctx2 } = await world();
+    await (request as any)._handler(ctx2, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    await fail(ctx2, NO_ROOM);
+    t2.daemon_commands.find((c) => c._id === t2.deploys[0].send_command).claimed_at = Date.now();
+    expect(await (report as any)._handler(ctx2, { api_token: TOKEN, deploy: "dp-1", exited: 1 })).toEqual({ short_id: "dp-1", status: "failed" });
+    expect([t.deploys[0].status, t2.deploys[0].status]).toEqual(["failed", "failed"]);
+    // A standby that ran its command after a claim that failed open (executed, never claimed) is the standby's too.
+    const { t: t3, ctx: ctx3 } = await world();
+    await (request as any)._handler(ctx3, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    await fail(ctx3, NO_ROOM);
+    t3.daemon_commands.find((c) => c._id === t3.deploys[0].send_command).executed_at = Date.now();
+    expect(await (report as any)._handler(ctx3, { api_token: TOKEN, deploy: "dp-1", exited: 1 })).toEqual({ short_id: "dp-1", status: "failed" });
+  });
+
+  test("with every machine tried, the next such stop fails the deploy as before", async () => {
+    const { t, ctx } = await world();
+    await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    await fail(ctx, NO_ROOM);
+    expect(await fail(ctx, NO_ROOM)).toEqual({ short_id: "dp-1", status: "failed" });
+    expect(t.deploys[0]).toMatchObject({ status: "failed", device_id: STANDBY });
+  });
+
+  test("a send that ran its command, failed for another cause, or has no standby online, fails where it is", async () => {
+    const cases: Array<[string, (t: Record<string, any[]>) => void, { standbySeen?: number }?]> = [
+      ["Stopped at Send: exited 1: Deploy FAILED (failure)", () => {}],
+      [NO_ROOM, (t) => { t.deploys[0].sent_at = NOW; }],
+      [NO_ROOM, () => {}, { standbySeen: NOW - 60 * 60_000 }],
+    ];
+    for (const [note, before, opts] of cases) {
+      const { t, ctx } = await world(opts);
+      await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+      before(t);
+      expect(await fail(ctx, note)).toEqual({ short_id: "dp-1", status: "failed" });
+      expect(t.deploys[0].device_id).toBe(PRIMARY);
+    }
+  });
+
+  test("which stops are the machine's", () => {
+    expect(machineStoppedSend("Stopped at Send: device busy: could not make worktree x in time (all 2 materialize slots on this machine stayed taken)")).toStartWith("device busy:");
+    expect(machineStoppedSend("Stopped at Send: This checkout (at abc1234) is behind def5678, and could not make a worktree at def5678 to run from after 3 tries: refused")).toContain("could not make a worktree");
+    expect(machineStoppedSend("Stopped at Gate: device busy: x")).toBeNull();
+    expect(machineStoppedSend("Stopped at Send: exited 1: gh is not authenticated")).toBeNull();
+    expect(machineStoppedSend(undefined)).toBeNull();
+  });
+});
+
+describe("a send no daemon picks up moves on (sweepUnclaimedSends)", () => {
+  test("after ten minutes unclaimed it moves; a claimed or younger send stays", async () => {
+    const { t, ctx } = await world();
+    await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    const sweep = () => (sweepUnclaimedSends as any)._handler(ctx, {});
+    expect(await sweep()).toEqual({ moved: [] });
+    t.deploys[0].created_at = Date.now() - UNCLAIMED_MS - 1;
+    t.daemon_commands[0].claimed_at = Date.now();
+    expect(await sweep()).toEqual({ moved: [] });
+    delete t.daemon_commands[0].claimed_at;
+    expect(await sweep()).toEqual({ moved: ["dp-1 to union-line-5"] });
+    expect(t.deploys[0]).toMatchObject({ status: "requested", device_id: STANDBY });
+    expect(t.deploys[0].note).toContain("its machine did not pick the send up in 10 minutes");
+    // The standby's own command is ten minutes old only from the move.
+    expect(await sweep()).toEqual({ moved: [] });
+  });
+
+  test("a send its daemon ran without a claim (the claim failed open) stays; one the heartbeat expired moves", async () => {
+    const { t, ctx } = await world();
+    await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    const sweep = () => (sweepUnclaimedSends as any)._handler(ctx, {});
+    t.deploys[0].created_at = Date.now() - UNCLAIMED_MS - 1;
+    // Executed, never claimed, still requested: the primary is running it, so a move would send production twice.
+    t.daemon_commands[0].executed_at = Date.now();
+    expect(await sweep()).toEqual({ moved: [] });
+    expect(t.deploys[0].device_id).toBe(PRIMARY);
+    t.daemon_commands[0].error = "expired_ttl";
+    expect(await sweep()).toEqual({ moved: ["dp-1 to union-line-5"] });
+  });
+});
