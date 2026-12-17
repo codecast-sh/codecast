@@ -1,0 +1,28 @@
+{
+  "name": "settle claimed-done-yes-no-buried-after-report",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:claimed-done-yes-no-buried-after-report"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:claimed-done-yes-no-buried-after-report",
+    "title": "settle claimed-done-yes-no-buried-after-report"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/claimed-done-yes-no-buried-after-report.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [
+    "b1-done-claim"
+  ],
+  "id": "ffa8e237-fdb4-4658-945c-16c4e96b19c1",
+  "createdAt": "2026-12-17T14:58:47.297Z"
+}
