@@ -64,6 +64,23 @@ test.skipIf(!Bun.which("tmux"))("a retry closes a started pane whose launch fail
   }
 }, 90_000);
 
+// The reaper's rule for a kill that takes the whole session (wholeSessionKillBlock): a pane a person added, or a
+// person attached, keeps it. The delivery still falls through, so its retries stop going back to the dead pane.
+test.skipIf(!Bun.which("tmux"))("a dead started pane in a session someone split is left open, and the delivery still falls through", async () => {
+  const { session, dir } = await paneWithLaunch("split", "touch $DIR/launch.sh; chmod 600 $DIR/launch.sh; clear; '$DIR/launch.sh'", (t) => t.includes("Permission denied"));
+  try {
+    const err = await deliverInto(session, dir, "conv-split");
+    expect(injectFoundNoAgent(err)).toBe(true);
+    tmuxRun(["split-window", "-d", "-t", `${session}:0`]);
+    const entry = { tmuxSession: session, projectPath: dir, startedAt: Date.now() - 120_000, agentType: "claude" as const };
+    expect(await settleStartedPaneFailure("conv-split", entry, err)).toBe("fall_through");
+    expect(alive(session)).toBe(true);
+  } finally {
+    tmuxRun(["kill-session", "-t", session]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 90_000);
+
 test.skipIf(!Bun.which("tmux"))("a started pane whose agent is alive but has drawn nothing yet is left alone", async () => {
   // An agent process (bun) that has not painted a prompt: a slow start.
   const { session, dir } = await paneWithLaunch("slow", `exec bun -e ${shellQuote("setInterval(() => {}, 1000)")}`, () => true);

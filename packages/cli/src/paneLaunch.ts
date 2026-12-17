@@ -138,22 +138,37 @@ export function injectFoundNoAgent(err: unknown): boolean {
 }
 
 /**
- * The shell a started pane is back at when a delivery's inject found it dead,
- * else null. Dead means the inject found no agent process anywhere in the
- * pane's tree and the pane's foreground is its shell: the launch line failed
- * (a startup prompt ate its first key and the shell ran the launch script as a
- * program, ct-105899) or the agent exited. A delivery wraps that inject failure
- * as a verdict that keeps the pane, which suits a booting agent: so for 55
- * minutes every retry went back into the same dead window and read its old
- * error again. An agent still booting is in the tree, so its pane stays.
+ * Why a kill that takes a whole tmux session must not run on it: one pane nobody
+ * is attached to is the only session a kill may take (a person working there, or
+ * a pane they added, goes with it). The dead-pane reaper and a delivery's
+ * dead-pane close share this rule.
  */
-export async function deadStartedPaneShell(err: unknown, session: string, tmux: PaneTmux): Promise<string | null> {
+export function wholeSessionKillBlock(p: { windows: number; panes: number; attached: number }): "multi-pane" | "attached" | null {
+  if (p.windows !== 1 || p.panes !== 1) return "multi-pane";
+  return p.attached > 0 ? "attached" : null;
+}
+
+/**
+ * The shell a started pane is back at when a delivery's inject found it dead,
+ * with why its session must stay (wholeSessionKillBlock), else null. Dead means
+ * the inject found no agent process anywhere in the pane's tree and the pane's
+ * foreground is its shell: the launch line failed (a startup prompt ate its
+ * first key and the shell ran the launch script as a program, ct-105899) or the
+ * agent exited. A delivery wraps that inject failure as a verdict that keeps the
+ * pane, which suits a booting agent: so for 55 minutes every retry went back
+ * into the same dead window and read its old error again. An agent still
+ * booting is in the tree, so its pane stays. It reads the pane the inject went
+ * to (`<session>:0.0`), not whichever pane is active.
+ */
+export async function deadStartedPaneShell(err: unknown, session: string, tmux: PaneTmux): Promise<{ shell: string; keep: string | null } | null> {
   if (!injectFoundNoAgent(err)) return null;
-  let foreground: string;
+  let facts: string[];
   try {
-    foreground = (await tmux(["display-message", "-p", "-t", session, "#{pane_current_command}"])).trim();
+    facts = (await tmux(["display-message", "-p", "-t", `${session}:0.0`, "#{pane_current_command}|#{session_windows}|#{window_panes}|#{session_attached}"])).trim().split("|");
   } catch {
     return null;
   }
-  return EXITED_AGENT_SHELLS.has(foreground.replace(/^-/, "")) ? foreground : null;
+  const [shell = "", windows, panes, attached] = facts;
+  if (!EXITED_AGENT_SHELLS.has(shell.replace(/^-/, ""))) return null;
+  return { shell, keep: wholeSessionKillBlock({ windows: Number(windows), panes: Number(panes), attached: Number(attached) }) };
 }
