@@ -148,14 +148,17 @@ describe("closeSessions", () => {
     const LIVE = "e".repeat(32);
     const DONE = ["1", "2", "3"].map((c) => c.repeat(32));
     const kid = (id: string, extra: Record<string, unknown>) => row(id, { session_id: `ca19ce3d-${id[0]}`, parent_conversation_id: IDLE, is_subagent: true, ...extra });
+    // Its process is up but it reported and sits idle: a live process alone holds nothing (ct-113549).
+    const REPORTED = "4".repeat(32);
     const kids = {
-      [LIVE]: kid(LIVE, {}),
+      [LIVE]: kid(LIVE, { armed_trigger_kind: "once" }),
+      [REPORTED]: kid(REPORTED, {}),
       ...Object.fromEntries(DONE.map((id) => [id, kid(id, { status: "completed", agent_status: "stopped", last_heartbeat: NOW - 3_600_000 })])),
     };
     useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, ...kids }, conversations: { ...s.conversations, ...kids } }));
     useInboxStore.getState().closeSession(IDLE);
     expect(get(LIVE).inbox_adopted_at).toBeGreaterThan(0);
-    for (const id of DONE) expect([get(id).inbox_adopted_at ?? null, get(id).inbox_dismissed_at ?? null]).toEqual([null, null]);
+    for (const id of [...DONE, REPORTED]) expect([get(id).inbox_adopted_at ?? null, get(id).inbox_dismissed_at ?? null]).toEqual([null, null]);
     expect(Object.keys(sent.find((s) => s.action === "closeSession")!.patches.conversations).sort()).toEqual([IDLE, LIVE].sort());
   });
 
@@ -202,7 +205,7 @@ describe("closeSessions", () => {
 
   test("a codex child /cli/spawn started (headless_launch false) stays up, adopted", () => {
     const CODEX = "e".repeat(32);
-    const kid = row(CODEX, { session_id: "019a0000-codex-station", agent_type: "codex", parent_conversation_id: IDLE, is_subagent: true, headless_launch: false });
+    const kid = row(CODEX, { session_id: "019a0000-codex-station", agent_type: "codex", parent_conversation_id: IDLE, is_subagent: true, headless_launch: false, armed_trigger_kind: "once" });
     useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [CODEX]: kid }, conversations: { ...s.conversations, [CODEX]: { ...kid } } }));
     useInboxStore.getState().closeSession(IDLE);
     expect(get(CODEX).inbox_dismissed_at ?? null).toBeNull();

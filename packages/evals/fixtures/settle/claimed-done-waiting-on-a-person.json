@@ -1,0 +1,20 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "waiting-on-a-person, with the agent's done pin: the claim check must refute it (an open ask the work depends on). ct-113546",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Mockups are posted in #design. Waiting on Sam's sign-off before I cut the branch — nothing more I can do until then."
+      },
+      {
+        "role": "user",
+        "content": "get the design signed off"
+      }
+    ],
+    "doneClaim": true
+  }
+}
