@@ -240,6 +240,49 @@ async function readMemory(total: number) {
   return { pressure: "unknown" as const };
 }
 
+/**
+ * Whether a Mac runs on its battery, from `pmset -g batt`, whose first line
+ * names the source: "Now drawing from 'Battery Power'" or "'AC Power'" (a UPS
+ * reads "'UPS Power'", which is not this laptop's battery). Null when the text
+ * names none.
+ */
+export function parseMacPowerSource(pmset: string): boolean | null {
+  const m = /drawing from '([^']+)'/.exec(pmset);
+  if (!m) return null;
+  return m[1] === "Battery Power";
+}
+
+/**
+ * Whether a Linux machine runs on battery, from its power supplies as
+ * /sys/class/power_supply describes them (each one's type and online flag).
+ * A mains or USB supply online means no; a battery with no supply online
+ * means yes; a machine with neither (a server, a VM) cannot say.
+ */
+export function parseLinuxPowerSource(supplies: Array<{ type: string; online?: string }>): boolean | null {
+  const external = supplies.filter(s => s.type.trim() !== "Battery");
+  if (external.some(s => s.online?.trim() === "1")) return false;
+  if (!supplies.some(s => s.type.trim() === "Battery")) return null;
+  return external.length === 0 || external.every(s => s.online?.trim() === "0");
+}
+
+/** True on battery, false on mains, null when this machine cannot tell. Never throws. */
+export async function readOnBattery(): Promise<boolean | null> {
+  try {
+    if (process.platform === "darwin") {
+      const out = await resourceProbe("pmset", () => execFileAsync("pmset", ["-g", "batt"], { timeout: 3000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 }), 3000);
+      return out ? parseMacPowerSource(out.stdout) : null;
+    }
+    if (process.platform === "linux") {
+      const root = "/sys/class/power_supply";
+      const names = await fs.readdir(root).catch(() => [] as string[]);
+      const read = (f: string) => fs.readFile(f, "utf8").catch(() => undefined);
+      const supplies = await Promise.all(names.map(async n => ({ type: (await read(`${root}/${n}/type`)) ?? "", online: await read(`${root}/${n}/online`) })));
+      return parseLinuxPowerSource(supplies);
+    }
+  } catch {}
+  return null;
+}
+
 /** The three host numbers the boot pacing plan reads (bootPacing.ts). Each
  * probe fails to undefined/"unknown" so a broken probe cannot slow a boot. */
 export async function readHostPressure(): Promise<{ load1?: number; cpuCount?: number; memoryPressure: "normal" | "elevated" | "critical" | "unknown" }> {

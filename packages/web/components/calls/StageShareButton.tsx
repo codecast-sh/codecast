@@ -1,9 +1,10 @@
 // The stage's screen share button, and the picker the desktop shell opens
 // from it: whole screens as previews, windows as a list filtered by typing.
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { AppWindow, MonitorUp } from "lucide-react";
 import { setScreenShare } from "../../lib/calls/callManager";
 import { usePressOutside } from "../../hooks/usePressOutside";
+import { useRoomToEdge } from "../../hooks/useRoomToEdge";
 import { STAGE_CTL, STAGE_CTL_IDLE } from "./stageHost";
 import type { DesktopDisplaySource } from "../../lib/desktop";
 
@@ -25,8 +26,9 @@ export function StageShareButton({ sharing }: { sharing: boolean }) {
     }
   };
 
+  const anchorRef = useRef<HTMLSpanElement>(null);
   return (
-    <span className="relative">
+    <span ref={anchorRef} className="relative">
       <button
         onClick={() => void onClick()}
         className={`${STAGE_CTL} ${
@@ -38,6 +40,7 @@ export function StageShareButton({ sharing }: { sharing: boolean }) {
       </button>
       {open && (
         <SharePicker
+          anchorRef={anchorRef}
           sources={sources}
           onClose={() => setOpen(false)}
           onPick={(id) => {
@@ -70,10 +73,12 @@ function ShareThumb({ src, icon: Icon, className }: { src: string; icon: typeof 
  *  the app's icon and full title, filtered by typing. The shell lists windows
  *  front to back, so the one you were just in is already near the top. */
 function SharePicker({
+  anchorRef,
   sources,
   onClose,
   onPick,
 }: {
+  anchorRef: RefObject<HTMLElement | null>;
   sources: DesktopDisplaySource[] | null;
   onClose: () => void;
   onPick: (id: string) => void;
@@ -81,6 +86,7 @@ function SharePicker({
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   usePressOutside(rootRef, true, onClose, { escape: true });
+  const room = useRoomToEdge(anchorRef, true);
 
   const screens = sources?.filter((s) => s.kind === "screen") ?? [];
   const q = query.trim().toLowerCase();
@@ -90,7 +96,8 @@ function SharePicker({
   return (
     <div
       ref={rootRef}
-      className="absolute bottom-full left-1/2 z-10 mb-3 max-h-[calc(100dvh-120px)] w-[min(440px,calc(100vw-24px))] -translate-x-1/2 overflow-y-auto rounded-xl bg-sol-bg-alt p-2.5 shadow-2xl ring-1 ring-sol-text/5"
+      style={room === undefined ? undefined : { maxHeight: room }}
+      className="absolute bottom-full left-1/2 z-10 mb-3 max-h-[calc(100dvh-120px)] w-[min(440px,calc(100vw-24px))] -translate-x-1/2 overflow-y-auto overscroll-contain rounded-xl bg-sol-bg-alt p-2.5 shadow-2xl ring-1 ring-sol-text/5"
     >
       {sources === null ? (
         <div className="px-1 py-6 text-center text-meta text-sol-text-muted">Looking…</div>

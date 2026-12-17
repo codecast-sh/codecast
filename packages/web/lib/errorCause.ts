@@ -86,7 +86,8 @@ export function serverErrorText(error: unknown): string {
     .trim();
 
   // Cut the server's own stack, which starts at the first frame marker.
-  text = text.split(/\s+at\s+\S+\s*\(/)[0].replace(/\s*Called by client\s*$/, "").trim();
+  // A frame may carry an alias first: "at handler [as handler] (file:1:2)".
+  text = text.split(/\s+at\s+\S+(?:\s+\[as [^\]]+\])?\s*\(/)[0].replace(/\s*Called by client\s*$/, "").trim();
 
   // A GitHub or Convex body is JSON; its `message` is the part worth showing.
   const body = text.match(/\{[\s\S]*\}$/);

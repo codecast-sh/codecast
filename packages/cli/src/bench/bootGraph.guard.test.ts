@@ -39,7 +39,7 @@ const GRAPH_WALK_TIMEOUT = 60_000;
 // arriving sideways cannot hide in the headroom.
 type Ceiling = { ceiling: number; step: number };
 const INDEX_FILES: Ceiling = { ceiling: 450, step: 50 }; // 2026-12-16: main sat at 400; bunIsolation.ts, the import-free leaf every entry loads first so a checkout's bunfig.toml and .env stay out (ct-95521)
-const INDEX_KB: Ceiling = { ceiling: 5250, step: 250 }; // 2026-11-27: main sat at 4999.x; `cast sessions` splitting Dormant (formatter) added ~2 KB
+const INDEX_KB: Ceiling = { ceiling: 5250, step: 250 }; // 2026-12-17: main sat at 5215.6 after PRIORITIES_CONTEXT moved to a leaf (ct-113629), so the 5500 raise left it a whole step under
 const DAEMON_FILES: Ceiling = { ceiling: 700, step: 100 };
 
 function expectUnderCeiling(measured: number, what: string, { ceiling, step }: Ceiling) {

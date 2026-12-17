@@ -133,6 +133,7 @@ const CALLER_REPORTED_ACTIONS = new Set([
   "deleteCallRecording",
   "setCallShareVideo",
   "setCallAgentFace",
+  "setCallAgentMuted",
   "admitGuestKnock",
   "denyGuestKnock",
   "removeCallGuest",

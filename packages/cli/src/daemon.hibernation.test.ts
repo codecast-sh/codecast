@@ -30,96 +30,16 @@ import {
   subagentParentSessionFromPath,
   trackSessionPaneForTests,
   wakeStatusAfterPark,
-  type HibernationPassIo,
 } from "./daemon.js";
 import { HIBERNATE_SUBAGENT_QUIET_MS, HIBERNATE_RESUME_GRACE_MS } from "./hibernation.js";
+import { NOW, armedLoop, fixture, lifecycleOf, releaseTrackedSessions, tracked, type FixtureOpts } from "./test-helpers/hibernationPassFixture.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import type { ConversationLifecycle } from "./syncService.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-const NOW = 1_000_000_000_000;
-
-type Fixture = {
-  io: HibernationPassIo;
-  parked: string[];
-  sessions: string[];
-  /** The command path, on the same io the pass runs on. */
-  hibernate(sessionId: string): Promise<{ result?: string; error?: string }>;
-};
-
-const tracked: string[] = [];
-
-type FixtureOpts = {
-  count: number;
-  maxLive?: number;
-  idleMs?: number;
-  maxPerPass?: number;
-  attached?: (i: number) => number;
-  awakeIdleMs?: (i: number) => number;
-  subagentActiveAgoMs?: (id: string) => number;
-  sidecarMtimeMs?: (id: string) => number | null;
-  transcriptLastRealMs?: (id: string) => number | null;
-  lifecycle?: (id: string) => ConversationLifecycle | null;
-  canReapPidTree?: (id: string) => boolean;
-  deliveryActive?: (id: string) => boolean;
-  /** Per-session daemon memory: the status the daemon last sent, and the resume clock. */
-  facts?: (i: number) => { status?: AgentStatus; resumedAt?: number };
-  /** Same tmux name for every session: a parent running a subagent in its pane. */
-  onePane?: boolean;
-};
-
-function fixture(opts: FixtureOpts): Fixture {
-  const sessions = Array.from({ length: opts.count }, (_, i) => `hib-test-${String(i).padStart(3, "0")}`);
-  const tmuxOf = (id: string) => (opts.onePane ? "cc-resume-shared" : `cc-resume-${id}`);
-  const conversationIds: Record<string, string> = {};
-  sessions.forEach((id, i) => {
-    trackSessionPaneForTests(id, tmuxOf(id), { status: "idle", ...(opts.facts ? opts.facts(i) : {}) });
-    tracked.push(id);
-    conversationIds[id] = `conv-${i}`;
-  });
-  const parked: string[] = [];
-  const io: HibernationPassIo = {
-    terminal: async () => ({ stdout: "" }),
-    policy: () => ({ maxLive: opts.maxLive ?? 0, idleMs: opts.idleMs ?? 0, maxPerPass: opts.maxPerPass ?? 5 }),
-    tmuxSessions: async () => {
-      const m = new Map<string, number>();
-      sessions.forEach((id, i) => m.set(tmuxOf(id), opts.attached ? opts.attached(i) : 0));
-      return m;
-    },
-    awakeIdleMs: (id) => (opts.awakeIdleMs ? opts.awakeIdleMs(sessions.indexOf(id)) : 0),
-    subagentActiveAgoMs: (id) => (opts.subagentActiveAgoMs ? opts.subagentActiveAgoMs(id) : Infinity),
-    conversationIds: () => conversationIds,
-    askSidecarMtimeMs: async (id) => (opts.sidecarMtimeMs ? opts.sidecarMtimeMs(id) : null),
-    transcriptLastRealMs: async (id) => (opts.transcriptLastRealMs ? opts.transcriptLastRealMs(id) : null),
-    lifecycle: async (_conv, id) => (opts.lifecycle ? opts.lifecycle(id) : lifecycleOf({})),
-    canReapPidTree: (id) => (opts.canReapPidTree ? opts.canReapPidTree(id) : true),
-    deliveryActive: (id) => (opts.deliveryActive ? opts.deliveryActive(id) : false),
-    inspectTarget: async (id) => ({ session: "$1", pane: "%1", pid: 100, agentPid: 100, start: "start", stamp: id, conversationStamp: "" }),
-    park: async (id) => { parked.push(id); return true; },
-    now: () => NOW,
-  };
-  return { io, parked, sessions, hibernate: (id) => hibernateSessionNow(id, undefined, io) };
-}
-
-const lifecycleOf = (over: Partial<ConversationLifecycle>): ConversationLifecycle => ({
-  status: "active",
-  inboxKilledAt: null,
-  inboxStashedAt: null,
-  inboxDismissedAt: null,
-  inboxPinnedAt: null,
-  hideStateKnown: true,
-  hasPendingMessages: false,
-  loopState: null,
-  source: "lifecycle",
-  ...over,
-});
-const armedLoop = (wakeupAt: number) => ({ status: "armed" as const, wakeup_at: wakeupAt, armed_at: wakeupAt - 600_000, event_at: wakeupAt - 600_000 });
-
-afterEach(() => {
-  for (const id of tracked.splice(0)) trackSessionPaneForTests(id, null);
-});
+afterEach(releaseTrackedSessions);
 
 describe("runHibernationPass", () => {
   test("both knobs off parks nothing and never asks tmux", async () => {
@@ -195,6 +115,10 @@ describe("runHibernationPass", () => {
   });
 });
 
+// ct-107595: a Mac under memory pressure, or on battery, parks inbox-visible
+// sessions whose transcripts have been silent for hours, with no knob turned
+// on. The lifecycle every fixture session has is inbox-visible (no kill, stash
+// or dismiss), which is what the reaper refuses and strain parking must not.
 describe("cast hibernate", () => {
   test("parks the session it names, whatever the fleet size", async () => {
     // No cap and no idle bar: the pass would park nobody, and the command still

@@ -39,6 +39,14 @@ function repo(): { cwd: string; remote: string } {
 }
 
 describe("createTurnSnapshot", () => {
+  test("a directory inside .git has no working tree: null, without running add", async () => {
+    const { cwd } = repo();
+    const scratch = path.join(cwd, ".git", "cast-line", "change-ct-1", "present");
+    fs.mkdirSync(scratch, { recursive: true });
+    fs.writeFileSync(path.join(scratch, "page.html"), "<p>scratch</p>\n");
+    expect(await createTurnSnapshot(scratch)).toBeNull();
+  });
+
   test("a lock left on the private index by a killed git is cleared once stale; a fresh one is respected", async () => {
     const { cwd } = repo();
     expect(await createTurnSnapshot(cwd)).not.toBeNull();

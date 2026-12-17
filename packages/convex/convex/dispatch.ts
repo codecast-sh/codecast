@@ -3575,6 +3575,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   // Settings › Voice, dictation and Phone (dispatchSettings.ts).
   ...SETTINGS_SIDE_EFFECTS,
+  setCallAgentMuted: async (ctx, _userId, [roomKey, conversationId, muted]: [string, string, boolean]) => await ctx.runMutation!(api.callFace.setAgentMuted, { room_key: roomKey, conversation_id: conversationId, muted: !!muted }),
   // A picture of the call taken off its public link (store
   // deleteCallFrameShare drops the row first). Already gone is acknowledged.
   deleteCallFrameShare: async (ctx, _userId, [shareId]: [string]) => {
@@ -3769,6 +3770,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   clearLiveFlowHold: async (ctx, userId, [id]: [string]) => {
     const flowId = ctx.db.normalizeId("live_flows", id);
     await clearHoldCore(ctx, userId, flowId ? await ctx.db.get(flowId) : null);
+  },
+  requestIdlePark: async (ctx, _userId, [device_id]: [string]) => {
+    return ctx.runMutation!(api.machineResources.requestIdlePark, { device_id });
   },
   setSessionBackground: async (ctx, _userId, [device_id, session_id, background]: [string, string, boolean]) => {
     return ctx.runMutation!(api.machineResources.setSessionBackground, { device_id, session_id, background });

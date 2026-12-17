@@ -4619,12 +4619,13 @@ accountsCmd
   )
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
+  .option("--force", "with --continue: switch even onto an account with no room")
   .action(async (name: string, options: any) => {
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const reviveArgs = { profile: name, include_subagents: options.includeSubagents === true };
+      const reviveArgs = { profile: name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
       const probe = await cliPost("/cli/accounts/switch", { ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
@@ -10998,10 +10999,9 @@ program
         call.summary_status === "failed" ? "summary generation failed" : "summary pending";
       console.log(`\n${c.dim}(${why})${c.reset}`);
     }
-    if ((call.action_items || []).length > 0) {
-      console.log(`\n${c.bold}Action items${c.reset}`);
-      call.action_items.forEach((a: string, i: number) => console.log(`  ${i + 1}. ${a}`));
-    }
+    if ((call.action_items || []).length > 0) console.log(`\n${c.bold}Action items${c.reset}\n${call.action_items.map((a: string, i: number) => `  ${i + 1}. ${a}`).join("\n")}`);
+    if (call.notes) console.log(`\n${c.bold}Full notes${c.reset}\n${(await import("@codecast/shared/contracts/callNotes")).formatCallNotes(call.notes, handle)}`);
+    else if (call.notes_status === "pending") console.log(`\n${c.dim}(full notes pending)${c.reset}`);
     if ((call.tasks || []).length > 0) {
       console.log(`\n${c.bold}Tasks${c.reset}`);
       for (const t of call.tasks) console.log(`  ${c.cyan}${t.short_id}${c.reset} ${t.title} ${c.dim}(${t.status})${c.reset}`);
@@ -18385,7 +18385,7 @@ work
   .option("-t, --title <title>", stdinText("New title"))
   .option("-d, --description <text>", stdinText("New description"))
   .option("--assignee <name>", "New assignee")
-  .option("--labels <labels>", "Comma-separated labels")
+  .option("--labels <labels>", "Comma-separated labels, replacing the current ones (\"\" or none clears)")
   .option("--project <ref>", "Project ID, short ID, or title substring")
   .option("--project-path <path>", "Project directory path")
   .option("--plan <plan_id>", "Plan short ID to associate this task with")
@@ -18438,7 +18438,7 @@ work
     if (options.title) body.title = options.title;
     if (options.description !== undefined) body.description = options.description;
     if (options.assignee !== undefined) body.assignee = options.assignee;
-    if (options.labels) body.labels = options.labels.split(",").map((s: string) => s.trim());
+    if (options.labels !== undefined) body.labels = (await import("./taskClaim.js")).parseLabelsReplacement(options.labels);
     if (options.project !== undefined) body.project_id = await resolveProjectId(options.project);
     if (options.projectPath !== undefined) body.project_path = options.projectPath;
     if (options.plan) body.plan_id = options.plan;

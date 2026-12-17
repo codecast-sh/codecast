@@ -358,7 +358,7 @@ function withoutDeliveryIds<T extends { delivery_ids?: unknown }>(message: T): O
 
 export class SyncService {
   /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine, and (work_queue on) each local session's rank. */
-  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number> } | undefined> {
+  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number>; idle_park_requested_at?: number } | undefined> {
     try {
       return await this.mutate("machineResources:report" as any, { api_token: this.apiToken, snapshot }) as any;
     } catch (err) {

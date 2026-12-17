@@ -23,7 +23,11 @@ copy = [
 # release bumps workspace versions bun.lock also records, and a plain install
 # rewrites the lockfile, which a change's worktree then reads as its own edit.
 # A lock that is really out of step with package.json still installs, unfrozen.
-install = ["bun install --frozen-lockfile || bun install"]
+# bun copies each file: dependency (the @platform mirror) into node_modules/.bun
+# and never refreshes the copy when the folder changes under the same path, so
+# those copies go first, as scripts/vendor-platform.sh does. Land's rebase runs
+# this again when a rebase changes what an install reads (`cast ws install`).
+install = ["rm -rf node_modules/.bun/@platform+* && (bun install --frozen-lockfile || bun install)"]
 
 # Per-worktree web dev server port. `acquire` picks the first free port at/after
 # `base` and exposes it as PORT_WEB, so parallel worktrees never collide.

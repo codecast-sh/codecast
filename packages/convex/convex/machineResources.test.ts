@@ -4,6 +4,7 @@ import schema from "./schema";
 import { makeFunctionReference } from "convex/server";
 const listMine = makeFunctionReference<"query">("machineResources:listMine");
 const getMine = makeFunctionReference<"query">("machineResources:getMine");
+const requestIdlePark = makeFunctionReference<"mutation">("machineResources:requestIdlePark");
 import { hashToken } from "./apiTokens";
 import { ATTENDANCE_REREAD_MS, ATTENDED_AFTER_MESSAGE_MS, nextOverloadAlert, OVERLOAD_QUIET_MS, overloadAlertDue, overloadMessage, storeResourceSnapshot, validateResourceSnapshot } from "./machineResources";
 import type { MachineResourceSnapshot } from "@codecast/shared/contracts";
@@ -303,4 +304,29 @@ test("a report whose process capture timed out keeps the last list while it is r
   row = await read();
   expect(row.snapshot.processes).toEqual([]);
   expect(row.snapshot.processesAt).toBeUndefined();
+});
+
+// ct-107595: "Park idle sessions" on the overload alert reaches the machine's
+// daemon through the next report answer, refused reports included.
+test("a park request stamps the machine and rides every report answer after it", async () => {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const [owner, other] = await t.run(async ctx => {
+    const owner = await ctx.db.insert("users", { name: "Owner" });
+    const other = await ctx.db.insert("users", { name: "Other" });
+    await ctx.db.insert("devices", { user_id: owner, device_id: "mac", label: "Mac", platform: "darwin", last_seen: now });
+    return [owner, other];
+  });
+  await expect(t.withIdentity({ subject: owner }).mutation(requestIdlePark, { device_id: "mac" })).rejects.toThrow("has not reported");
+  const first = await t.run(ctx => storeResourceSnapshot(ctx, owner, sample(now), now));
+  expect(first.idle_park_requested_at).toBeUndefined();
+  await expect(t.mutation(requestIdlePark, { device_id: "mac" })).rejects.toThrow("Authentication required");
+  await expect(t.withIdentity({ subject: other }).mutation(requestIdlePark, { device_id: "mac" })).rejects.toThrow("has not reported");
+  const { requested_at } = await t.withIdentity({ subject: owner }).mutation(requestIdlePark, { device_id: "mac" });
+  expect(typeof requested_at).toBe("number");
+  // Too soon after the last report: refused, and the request still rides it.
+  expect(await t.run(ctx => storeResourceSnapshot(ctx, owner, sample(now + 1000), now + 1000))).toEqual({ accepted: false, background_sessions: [], idle_park_requested_at: requested_at });
+  const accepted = await t.run(ctx => storeResourceSnapshot(ctx, owner, sample(now + 60_000), now + 60_000));
+  expect(accepted).toMatchObject({ accepted: true, idle_park_requested_at: requested_at });
+  expect((await t.withIdentity({ subject: owner }).query(getMine, { device_id: "mac" }))?.idle_park_requested_at).toBe(requested_at);
 });

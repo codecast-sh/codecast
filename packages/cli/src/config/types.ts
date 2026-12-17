@@ -272,6 +272,13 @@ export interface Config extends CloudSessionSyncSettings {
   // re-validation at the kill, so it can only over-report: a session it names
   // may still refuse for real. Absent = off (the pass parks).
   hibernate_dry_run?: boolean;
+  // While the machine is under strain (memory pressure elevated or critical,
+  // or running on battery), a session whose transcript has been silent this
+  // long is parked even with the two knobs above off. Every gate the park
+  // applies still holds, and a parked session resumes on its next message.
+  // Absent = STRAIN_HIBERNATE_IDLE_MS (3h); 0 = never park for strain. The
+  // overload alert's "Park idle sessions" uses this bar too (3h when 0).
+  hibernate_strain_idle_ms?: number;
 
   // --- OpenCode rich transport (daemon.ts, opencodeServer.ts) ---
   // The optional `opencode serve` sidecar the daemon attaches to for opencode's

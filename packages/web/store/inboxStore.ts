@@ -29,6 +29,7 @@ import { addWaitDraft, removeBlockerEdge, removeBlocksEdge, removeWaitDraft, rol
 import { carryRingStubs, dropSettledRings } from "../lib/calls/ringStubs";
 import { carryNodeSessions } from "../lib/workflowRun";
 import { runFilesOf } from "../lib/calls/callVideo";
+import { withAgentMuted } from "../lib/calls/agentMute";
 import { nextMembershipVisibility, type TeamVisibilityLevel, type VisibilityChangeMode } from "@codecast/convex/convex/teamVisibility";
 import { queuedMessagesFromPending } from "./pendingMessageJournal";
 import { carryReleasedQueueRows, mergeQueueRows, rehold, reorderQueueRows } from "../lib/sharedQueue";
@@ -351,6 +352,7 @@ import {
   setBranchSizes as setStageBranchSizes,
   setLeafPath as setStageLeafPath,
   setLeafPinned as setStageLeafPinned,
+  tabShowsSession as stageShowsSession,
   MAX_STAGE_LEAVES,
   type SplitEdge,
   type SplitTarget,
@@ -7009,6 +7011,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   cancelResourceOffload: (batchId: string) => Promise<any>;
   retryMigrationBatch: (batchId: string) => Promise<any>;
   setSessionBackground: (deviceId: string, sessionId: string, background: boolean) => Promise<any>;
+  requestIdlePark: (deviceId: string) => Promise<any>;
   hibernateSession: (requestId: string, convId: string, sessionId: string, ownerDeviceId: string) => Promise<any>;
   /** Move a Claude conversation between tmux and the Agent SDK (lib/sessionCommands requestBackendSwitch). */
   switchClaudeBackend: (requestId: string, convId: string, backend: "sdk" | "tmux", interrupt?: boolean) => Promise<any>;
@@ -7997,6 +8000,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Move line `seq` to voice `key`, an existing one or nextSpeakerKey(speakers)
    *  for a new voice (transcripts.moveLineSpeaker). */
   moveCallLineSpeaker: (transcriptId: string, seq: number, key: string) => Promise<unknown>;
+  setCallAgentMuted: (roomKey: string, conversationId: string, muted: boolean) => Promise<unknown>;
   // Ephemeral media-plane state, written only by lib/calls/callManager. The
   // dock renders from THIS synchronously (local-first: joining paints
   // "connecting" before any server or SFU round-trip).
@@ -9767,7 +9771,7 @@ function hideSessionInDraft(
     }
     writes[sid] = wrote;
   }
-  advanceSelection(draft, newSessionId);
+  if (newSessionId !== undefined) advanceSelection(draft, newSessionId);
   return { hidden, forgotten, writes, ts: now };
 }
 
@@ -9794,8 +9798,12 @@ function releaseCloseAdoptionsInDraft(draft: any, leadId: string) {
 
 // The session to show once `removedIds` leave the list: the current one if it
 // survives, else the next in the order the user is LOOKING at (active view
-// mode, same as j/k), not the default grouped layout's order.
-function sessionPastRemoved(draft: any, removedIds: string[]): string | null {
+// mode, same as j/k), not the default grouped layout's order. Undefined when a
+// pane shows a removed one by its own address (a conversation beside a pinned
+// Priorities): that pane keeps showing it, so nothing is selected in its place,
+// and the lists, which no longer hold it, light nothing.
+function sessionPastRemoved(draft: any, removedIds: string[]): string | null | undefined {
+  if (stageShowsSession(draft.tabs.find((t: AppTab) => t.id === draft.activeTabId), removedIds)) return undefined;
   if (!draft.currentSessionId || !removedIds.includes(draft.currentSessionId)) return draft.currentSessionId;
   const next = nextSessionPastRemoved(computeVisualOrder(draft), draft.currentSessionId, new Set(removedIds));
   return next?._id ?? null;
@@ -11696,7 +11704,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // session id so the daemon never recreates it. Owner-only; the menus offer it
   // only on the viewer's own rows.
   deleteSession: action(function (this: Draft, id: string) {
-    advanceSelection(this, sessionPastRemoved(this, [id]));
+    const next = sessionPastRemoved(this, [id]);
+    if (next !== undefined) advanceSelection(this, next);
     delete this.sessions[id];
     delete this.conversations[id];
     delete this.messages[id];
@@ -12157,6 +12166,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const next = nextSessionPastRemoved(computeVisualOrder(this), id, new Set(ids));
     if (!setSessionSnoozeInDraft(this, id, until)) return;
     for (const sid of ids.slice(1)) setSessionSnoozeInDraft(this, sid, until);
+    // A pane showing it keeps it (sessionPastRemoved), so no pointer moves.
+    if (stageShowsSession(this.tabs.find((t) => t.id === this.activeTabId), ids)) return;
     if (ids.includes(this.currentSessionId ?? "")) {
       declareViewNav("gesture");
       this.currentSessionId = next?._id ?? null;
@@ -12817,6 +12828,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!row) return;
     const rest = (row.background_sessions ?? []).filter((id: string) => id !== sessionId);
     row.background_sessions = background ? [...rest, sessionId] : rest;
+  }),
+
+  // "Park idle sessions" on an overload alert: the daemon hears the stamp in its next report answer.
+  requestIdlePark: asyncAction(function (this: Draft, deviceId: string) {
+    const row = Object.values(this.machineResources ?? {}).find((r: any) => r.device_id === deviceId) as any;
+    if (row) row.idle_park_requested_at = Date.now();
   }),
 
   hibernateSession: asyncAction(function (this: Draft, requestId: string, convId: string, _sessionId: string, _ownerDeviceId: string) {
@@ -14072,24 +14089,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   markKilling: action(function (this: Draft, id: string) {
-    let newSessionId = this.currentSessionId;
-    if (this.currentSessionId === id) {
-      const next = nextSessionPastRemoved(computeVisualOrder(this), id, new Set([id]));
-      newSessionId = next?._id ?? null;
-    }
+    const newSessionId = sessionPastRemoved(this, [id]);
     delete this.sessions[id];
     // Killing an already-dismissed session HARD-REMOVES its inbox row, so a
     // sibling window still holding that row would re-put it and the killed card
     // would come back (gestureBridge.ts). Scoped to the session row because
     // that is all this action drops — the conversation stays cached.
     broadcastGesture({ kind: "forget", ids: [id], scope: "session-row", ts: Date.now() }, bridgeUserId(this));
-    declareViewNav("gesture");
-    this.currentSessionId = newSessionId;
-    recordCurrentConversationPointer(this, newSessionId ?? undefined);
-    // Same lockstep as commitCurrentSession / hideSessionInDraft: advancing the
-    // selection must rewrite the active inbox tab's `?s=`, or the re-assert effect
-    // snaps the view back onto the just-removed session.
-    syncActiveInboxTabPath(this, newSessionId);
+    if (newSessionId !== undefined) advanceSelection(this, newSessionId);
   }),
 
 
@@ -16747,6 +16754,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const row = ((this as any).callRecordingCalls as Record<string, { video_shared?: boolean }>)[transcriptId];
     if (row) row.video_shared = include;
     return { transcriptId, include };
+  }),
+  // An agent's voice muted for the whole room in this frame; dispatch runs callFace.setAgentMuted (callRooms is localFirst).
+  setCallAgentMuted: asyncAction(function (this: Draft, roomKey: string, conversationId: string, muted: boolean) {
+    const row = (this.callRooms[roomKey] ??= { _id: roomKey, locked: false, transcribe_off: false, transcribe_off_at: null });
+    row.agents_muted = withAgentMuted(row.agents_muted, conversationId, muted); return { roomKey, conversationId, muted };
   }),
   // The avatar toggle moves on the press: the call's route for the agent
   // gains or drops `face: false` on the draft, as the server writes it.
