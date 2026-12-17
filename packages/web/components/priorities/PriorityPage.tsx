@@ -2,7 +2,8 @@
 // /priorities/pri-N: one priority's own page, the thing a reference opens and
 // Share sends. It is the list's row made bigger: the title (the owner
 // double-clicks it to rename); for a priority a session runs, its goal whole,
-// condition by condition; ten days of typing across the page with a date
+// condition by condition, and under it Go to orchestrator session (the session
+// that runs it, on its owner's page); ten days of typing across the page with a date
 // under each; then every item (its own session among them) in one flat
 // list, best first, its done ones folded (components/priorities/Items), and
 // the owner's corrections to the
@@ -15,7 +16,8 @@
 // session's ⋯, and a delete on each correction.
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, SquarePen, Target, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, SquarePen, Target, X } from "lucide-react";
+import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { isOpenPriority, type PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
@@ -31,9 +33,10 @@ import { ShareControl } from "../ShareControl";
 import { EmptyState } from "../ui/empty-state";
 import { SkeletonRows } from "../ui/skeleton";
 import { PageFrame } from "../ui/page-header";
-import { pastBadge, priorityHref, wakesLabel } from "../../lib/priorities";
+import { pastBadge, priorityHref, RANK_INK, wakesLabel } from "../../lib/priorities";
+import { cn } from "../../lib/utils";
 import { isSleeping } from "../../lib/priorityFilters";
-import { LIST_DAYS, checkLabel, goalParts, lastDays, localDayKey } from "../../lib/priorityList";
+import { LIST_DAYS, checkLabel, goalParts, lastDays, localDayKey, type PrioritySessionLine } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
 import { GoalGlyph } from "./GoalGlyph";
 import { PriorityTitleInput } from "./PriorityBlock";
@@ -147,7 +150,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </header>
 
       {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal agreed yet" while none is written. */}
-      {row.session_run && <GoalSection goal={row.done_when} />}
+      {row.session_run && <GoalSection goal={row.done_when} evaluating={row.status === "evaluating"} />}
+      {model.session && <OrchestratorLink session={model.session} />}
 
       <section data-ten-days className="mt-4">
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} pending={!history} page />
@@ -192,12 +196,14 @@ function PriorityBody({ row }: { row: PriorityView }) {
 }
 
 /** The goal: its conditions as a quiet list under a small heading, or "No goal agreed yet" beside the dashed flag. */
-function GoalSection({ goal }: { goal: string | undefined }) {
+function GoalSection({ goal, evaluating }: { goal: string | undefined; evaluating: boolean }) {
   const parts = goal?.trim() ? goalParts(goal) : [];
   return (
     <section data-priority-goal={parts.length ? "defined" : "none"} className="mt-4">
       <h2 className={HEAD}>
-        <Mark id={parts.length ? "priority.goal" : "priority.no_goal"} quiet><GoalGlyph defined={parts.length > 0} className="size-3 self-center" /></Mark>
+        {evaluating
+          ? <Mark id="priority.evaluating" quiet><GoalGlyph defined evaluating className={cn("size-3 self-center", RANK_INK)} /></Mark>
+          : <Mark id={parts.length ? "priority.goal" : "priority.no_goal"} quiet><GoalGlyph defined={parts.length > 0} className="size-3 self-center" /></Mark>}
         Goal
       </h2>
       {parts.length === 0 ? (
@@ -215,6 +221,20 @@ function GoalSection({ goal }: { goal: string | undefined }) {
         </ul>
       )}
     </section>
+  );
+}
+
+/**
+ * Under the goal, the way to the session that runs the priority (the list's title opens it too, which nobody can
+ * guess from the page): its state beside the words, as the phone's (mobile PriorityGoalLine OpenSessionButton).
+ */
+function OrchestratorLink({ session }: { session: PrioritySessionLine }) {
+  return (
+    <Link href={session.href} data-orchestrator-session className="mt-3 inline-flex h-8 items-center gap-2 rounded-control border border-sol-border bg-sol-bg-alt px-3 text-ui font-medium text-sol-text no-underline hover:border-sol-text-dim hover:bg-sol-bg-highlight [@media(pointer:coarse)]:h-11">
+      <SessionStatusMark status={session.mark} size={12} />
+      Go to orchestrator session
+      <ArrowRight className="size-3.5 text-sol-text-dim" aria-hidden />
+    </Link>
   );
 }
 
