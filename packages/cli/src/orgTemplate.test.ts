@@ -953,7 +953,7 @@ describe("the host step for a hire accepted on the web (org-hire.md H1, H3)", ()
     expect((await bindTemplate(server.deps, "acme-growth", { ...options, to: "2.0.0" })).template.hash).toBe(first.digest);
     await expect(bindTemplate(server.deps, "nothing", { ...options, to: "2.0.0" })).rejects.toThrow(/No instance nothing/);
   });
-  test("an answer changed on the role page reaches the pack on the next bind; the upgrade preview names pack values the receipt would overwrite", async () => {
+  test("an answer changed on the role page reaches the pack on the next bind; a value changed in the pack survives an unattended upgrade and becomes the answer", async () => {
     const m = hired();
     m.inputs.push({ key: "budget.ads_daily_usd", label: "Ads per day", kind: "money", required: true });
     const source = folder(m);
@@ -970,23 +970,31 @@ describe("the host step for a hire accepted on the web (org-hire.md H1, H3)", ()
     fs.writeFileSync(path.join(source, "org/ads.md"), "Run ads, next release.");
     const next = JSON.parse(fs.readFileSync(path.join(source, "org-template.json"), "utf8")); next.version = "2.0.1"; fs.writeFileSync(path.join(source, "org-template.json"), JSON.stringify(next));
     const second: any = await publishTemplate(server.deps, source, { team: "team-1", status: "stable" });
-    // The preview names the value the upgrade's host step would overwrite, and changes nothing.
+    // The preview names the pack value it keeps, overwrites nothing, and changes nothing.
     const preview = await upgradeTemplate(server.deps, "acme-growth", source, options);
-    expect(preview.drift).toEqual({ file: ".codecast/packs/growth.toml", values: [{ key: "budget.ads_daily_usd", file: 20, receipt: 10 }] });
+    expect(preview.drift).toEqual({ file: ".codecast/packs/growth.toml", values: [], kept: [{ key: "budget.ads_daily_usd", file: 20, receipt: 10 }] });
     expect(fs.readFileSync(pack, "utf8")).toContain("ads_daily_usd = 20");
-    // Applied without a changed answer, the receipt is the authority: the pack goes back to 10.
+    // Applied by the rollout with nobody reading the preview, the pack keeps 20, and the receipt
+    // and the server row (the role page) take it as the answer.
     server.instances[0].pending_upgrade = { to: "2.0.1", digest: second.digest };
     expect((await bindTemplate(server.deps, "acme-growth", options)).template.version).toBe("2.0.1");
-    expect(fs.readFileSync(pack, "utf8")).toContain("ads_daily_usd = 10   # raised Oct 16");
-    // The person changes the answer on the role page (orgTemplates.answer patches the row and queues this bind):
-    // the bind pulls it into the receipt and the pack, and the preview has nothing left to name.
-    delete server.instances[0].pending_upgrade;
-    server.instances[0].config = { ...server.instances[0].config, "budget.ads_daily_usd": "20" };
-    const rebound = await bindTemplate(server.deps, "acme-growth", options);
-    expect(rebound.config).toMatchObject({ "budget.ads_daily_usd": "20" });
-    expect(readReceipt(server.dir, "acme-growth").config).toMatchObject({ "budget.ads_daily_usd": "20" });
     expect(fs.readFileSync(pack, "utf8")).toContain("ads_daily_usd = 20   # raised Oct 16");
-    expect((await upgradeTemplate(server.deps, "acme-growth", source, options)).drift.values).toEqual([]);
+    expect(readReceipt(server.dir, "acme-growth").config).toMatchObject({ "budget.ads_daily_usd": "20" });
+    expect(server.instances[0].config).toMatchObject({ "budget.ads_daily_usd": "20" });
+    delete server.instances[0].pending_upgrade;
+    expect((await upgradeTemplate(server.deps, "acme-growth", source, options)).drift).toMatchObject({ values: [], kept: [] });
+    // The person changes the answer on the role page (orgTemplates.answer patches the row and queues this bind):
+    // the answer moved since the last write, so it reaches the receipt and the pack.
+    server.instances[0].config = { ...server.instances[0].config, "budget.ads_daily_usd": "15" };
+    const rebound = await bindTemplate(server.deps, "acme-growth", options);
+    expect(rebound.config).toMatchObject({ "budget.ads_daily_usd": "15" });
+    expect(fs.readFileSync(pack, "utf8")).toContain("ads_daily_usd = 15   # raised Oct 16");
+    // A role-page change and a pack edit at once: the role page moved since the last write, so it wins.
+    fs.writeFileSync(pack, fs.readFileSync(pack, "utf8").replace("ads_daily_usd = 15", "ads_daily_usd = 25"));
+    server.instances[0].config = { ...server.instances[0].config, "budget.ads_daily_usd": "12" };
+    expect((await upgradeTemplate(server.deps, "acme-growth", source, options)).drift).toMatchObject({ values: [{ key: "budget.ads_daily_usd", file: 25, receipt: 12 }], kept: [] });
+    await bindTemplate(server.deps, "acme-growth", options);
+    expect(fs.readFileSync(pack, "utf8")).toContain("ads_daily_usd = 12");
   });
   test("lessons are listed for an instance or a template, judged by the publisher; the opt-in is read and set; the pass asks again while instances remain", async () => {
     const f = await ready();
@@ -1005,8 +1013,9 @@ describe("the host step for a hire accepted on the web (org-hire.md H1, H3)", ()
       expect(await templateLearning(f.server.deps, "on", { team: "team-1" })).toMatchObject({ enabled: true });
       expect(await templateLearning(f.server.deps, "off", { team: "team-1", session: "session-1" })).toMatchObject({ enabled: false });
     } finally { for (const [key, value] of Object.entries(env)) if (value !== undefined) process.env[key] = value; }
-    f.server.passes = [{ template_id: "growth", read: 2, failed: 0, filed: [{ id: "l-1" }], refused: { name: 1 }, remaining: 1 }, { template_id: "growth", read: 1, failed: 1, filed: [], refused: { url: 1 }, remaining: 1 }];
-    expect(await learnPass(f.server.deps, "growth")).toEqual({ template_id: "growth", read: 3, failed: 1, filed: [{ id: "l-1" }], refused: { name: 1, url: 1 }, remaining: 1 });
+    f.server.passes = [{ template_id: "growth", read: 2, failed: 0, filed: [{ id: "l-1" }], refused: { name: 1 }, remaining: 1 }, { template_id: "growth", read: 1, failed: 1, filed: [], refused: { url: 1 }, remaining: 1, errors: ["the model API answered 400: Your credit balance is too low"] }];
+    // A failed call's cause comes back as the model API gave it, so the publisher reads a spent balance, not a guess.
+    expect(await learnPass(f.server.deps, "growth")).toEqual({ template_id: "growth", read: 3, failed: 1, filed: [{ id: "l-1" }], refused: { name: 1, url: 1 }, remaining: 1, errors: ["the model API answered 400: Your credit balance is too low"] });
     expect(f.server.calls.filter((c) => c.endpoint === "/cli/org/template/learn/pass")).toHaveLength(2);
   });
   test("several folders publish in one run; a broken one is reported beside the rest", async () => {
