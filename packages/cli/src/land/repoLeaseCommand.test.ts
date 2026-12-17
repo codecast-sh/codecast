@@ -50,9 +50,14 @@ describe("cast repo lease", () => {
     expect(signals.listenerCount("SIGTERM")).toBe(0);
     rmSync(dir, { recursive: true, force: true });
 
-    const missing = server();
-    expect(await runUnderLease({ post: missing.post, repository: "o/r", holder: "x", log: () => {}, cmd: ["no-such-command-anywhere"] })).toBe(127);
-    expect(missing.ops).toEqual(["take", "release"]);
+  });
+
+  test("a command naming no program on PATH is refused before it joins the line", async () => {
+    const missing = server(Infinity);
+    const said: string[] = [];
+    expect(await runUnderLease({ post: missing.post, repository: "o/r", holder: "x", log: (l) => said.push(l), cmd: ["status"] })).toBe(127);
+    expect(missing.ops).toEqual([]);
+    expect(said[0]).toStartWith("could not start status: no such program on PATH");
   });
 
   test("--team and --run go to the server as team_id and run_id", async () => {

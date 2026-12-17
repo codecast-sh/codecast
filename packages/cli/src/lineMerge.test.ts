@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractSessionTrailer, splitSessionTrailer } from "@codecast/shared/blame";
-import { checksGreen, defaultExec, landedSha, mergeBranch, mergePullRequest, runMergeStep, squashBody, type Exec, type MergeCheck } from "./lineMerge";
+import { checksGreen, defaultExec, fetchOrigin, landedSha, mergeBranch, mergePullRequest, runMergeStep, squashBody, type Exec, type MergeCheck } from "./lineMerge";
 
 // The line's merge step (the-line.md L12), driven with a scripted git/gh and
 // a scripted server: what it merges, what it leaves to a person, and that a
@@ -435,6 +435,40 @@ describe("mergeBranch", () => {
       expect(mergeBranch({ cwd: r.work, branch: "b", into: "main", pr_url: null, exec: onGitHub(ok("false\n"), ok("[]\n")) })).toEqual({ kind: "merged", sha: head, into: "main", via: "push" });
       expect(r.git(r.origin, "rev-parse", "main")).toBe(head);
     } finally { r.done(); }
+  });
+});
+
+describe("fetchOrigin", () => {
+  test("a fetch that loses origin's ref lock to another process in the same repository is asked again", () => {
+    const root = mkdtempSync(join(tmpdir(), "fetch-origin-"));
+    try {
+      const git = (cwd: string, ...a: string[]) => spawnSync("git", a, { cwd, encoding: "utf-8" });
+      git(root, "init", "-q", "--bare", "origin.git");
+      git(root, "clone", "-q", "origin.git", "seed");
+      const seed = join(root, "seed");
+      git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a");
+      git(seed, "push", "-q", "origin", "HEAD:main");
+      git(root, "clone", "-q", "origin.git", "local");
+      const local = join(root, "local");
+      git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "b");
+      git(seed, "push", "-q", "origin", "HEAD:main");
+      // Another session's fetch holds refs/remotes/origin/main while this one runs.
+      const lock = join(local, ".git", "refs", "remotes", "origin", "main.lock");
+      writeFileSync(lock, "");
+      const waits: number[] = [];
+      const r = fetchOrigin(defaultExec, local, ["main"], (ms) => { waits.push(ms); if (waits.length === 2) rmSync(lock); });
+      expect(r.status).toBe(0);
+      expect(waits.length).toBe(2);
+      expect(git(local, "rev-parse", "origin/main").stdout).toBe(git(seed, "rev-parse", "HEAD").stdout);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("any other fetch failure is not retried", () => {
+    const { exec, calls } = scripted({ "git fetch": { status: 128, stderr: "fatal: unable to access origin" } });
+    expect(fetchOrigin(exec, "/r", ["main"], () => { throw new Error("no wait expected"); }).status).toBe(128);
+    expect(calls.length).toBe(1);
   });
 });
 

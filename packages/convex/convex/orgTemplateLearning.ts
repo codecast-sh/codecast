@@ -15,7 +15,7 @@ import { action, internalMutation, internalQuery, mutation, query } from "./func
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { parseWorkspaceKey, requireTeamAdmin, requireTeamMembership } from "./lib/access";
-import { callModel, parseJsonBlock } from "./lib/anthropic";
+import { callModelMetered, parseJsonBlock } from "./lib/anthropic";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
 import { noteOrgChange, roleSubject, whereOfRole } from "./lib/orgChangeLog";
 import { trustOf } from "./lib/orgCaps";
@@ -383,11 +383,18 @@ export const learnPass = action({
   handler: async (ctx, args): Promise<any> => {
     const now = Date.now();
     const plan: { user_id: Id<"users">; instances: Id<"org_template_instances">[]; remaining: number } = await ctx.runQuery((internal as any).orgTemplateLearning.passPlan, { ...args, now });
-    const totals = { template_id: args.template_id, read: 0, failed: 0, filed: [] as LearnedResult["filed"], refused: {} as Partial<Record<LeakKind, number>>, remaining: plan.remaining };
+    // Why model calls failed, in the API's own words (a spent balance, a refusal), so the publisher reads the cause instead of a guess.
+    const errors = new Set<string>();
+    const totals = { template_id: args.template_id, read: 0, failed: 0, filed: [] as LearnedResult["filed"], refused: {} as Partial<Record<LeakKind, number>>, remaining: plan.remaining, errors: [] as string[] };
     const one = async (instance_id: Id<"org_template_instances">): Promise<LearnedResult | null> => {
       const digest: { request: { system: string; prompt: string } | null; signal_keys: string[]; workspace: string } | null = await ctx.runQuery((internal as any).orgTemplateLearning.passDigest, { instance_id, now });
       if (!digest) return null;
-      const reply = digest.request ? (await callModel({ ...digest.request, model: LEARNING_MODEL, max_tokens: 2000, label: "template-learning", timeout_ms: 120_000, gate: { ctx, scope: { workspace: digest.workspace } } }))?.text ?? null : "[]";
+      let reply: string | null = "[]";
+      if (digest.request) {
+        const call = await callModelMetered({ ...digest.request, model: LEARNING_MODEL, max_tokens: 2000, label: "template-learning", timeout_ms: 120_000, gate: { ctx, scope: { workspace: digest.workspace } } });
+        reply = call.reply?.text ?? null;
+        if (reply === null) errors.add(call.error ?? (process.env.ANTHROPIC_API_KEY ? "the model gave no usable reply" : "ANTHROPIC_API_KEY is not set on this deployment"));
+      }
       return ctx.runMutation((internal as any).orgTemplateLearning.fileLearned, { instance_id, user_id: plan.user_id, reply, signal_keys: digest.signal_keys, now });
     };
     for (let i = 0; i < plan.instances.length; i += 4) {
@@ -399,6 +406,7 @@ export const learnPass = action({
         for (const [kind, n] of Object.entries(result.refused)) totals.refused[kind as LeakKind] = (totals.refused[kind as LeakKind] ?? 0) + n;
       }
     }
+    totals.errors = [...errors];
     return totals;
   },
 });
