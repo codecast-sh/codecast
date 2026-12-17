@@ -737,11 +737,13 @@ export async function landCommand(opts: { head?: string; dir?: string; run?: str
   return say(landExit(r));
 }
 
-/** A ship command's exits the change flow reads (line/ship.sh): 0 landed, 3 rebase and check again, anything else
- *  not landed. A conflict with the main that moved under Land, and a wait in line for the lease (whose kept place stays
- *  in $run_dir), both go back round: the rebase meets the conflict and routes it to the session, and the next Land asks
- *  again in the same place. */
-export const landExit = (r: MergeStationResult): MergeStationResult => (r.code === 1 || r.code === 4 ? { code: 3, line: r.line } : r);
+/** A ship command's exits the change flow reads (line/ship.sh): 0 landed, 3 rebase and check again, 4 still in line,
+ *  anything else not landed. A conflict with the main that moved under Land goes back round: the rebase meets it and
+ *  routes it to the session. A wait in line for the lease goes straight back to Land, which asks again with the place
+ *  it kept in $run_dir: the server holds a place for a minute, and a rebase and check in between outlast that, so the
+ *  run used to rejoin at the back of the line (and spend a rebase visit) after every wait. Land rebases onto the
+ *  newest default branch itself once it holds the lease. */
+export const landExit = (r: MergeStationResult): MergeStationResult => (r.code === 1 ? { code: 3, line: r.line } : r);
 
 /** `cast flow merge`: the station run from a flow's script, its run named by the run's environment. */
 export async function mergeCommand(opts: { pr: string; branch: string; dir: string; run?: string; cwd: string; post: MergeStationArgs["post"] }): Promise<number> {
