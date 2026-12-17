@@ -47,6 +47,10 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
   /** A `cast spawn --subagent` worker it launched has not ended: queued for a
    *  machine, or running (parked_wake_kind "worker"). Its end wakes the session. */
   | { kind: "worker" }
+  /** A priority's own session that its priority holds asleep (parked_wake_kind
+   *  "priority"): set aside, snoozed, or evaluating with its next check ahead.
+   *  A restore, the snooze's end or the check wakes it. */
+  | { kind: "priority" }
   /** Only waits stand (parked_wake_kind "wait"): on the held task, or set on
    *  another. The row does not say which wait, nor who set it. */
   | { kind: "wait" }
@@ -146,7 +150,7 @@ export function dormantWakeOf<T extends DormantTriggerRow>(
   return sleepingWakeOf(session, triggers, now, queuePlace);
 }
 
-type ParkWake = Extract<DormantWake<never>, { kind: "run" | "run_unreported" | "blocker" | "worker" | "wait" | "unconfirmed" }>;
+type ParkWake = Extract<DormantWake<never>, { kind: "run" | "run_unreported" | "blocker" | "worker" | "priority" | "wait" | "unconfirmed" }>;
 export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "queued" }> | ParkWake;
 
 /** The wake of a row with no work of its own running: its start in the work
@@ -167,7 +171,7 @@ export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWake
  *  session's daemon is not running) rather than hidden. */
 export function serverParkOf(session: Pick<DormantWakeSession, "parked_wake_kind" | "updated_at" | "last_heartbeat">, now: number): ParkWake | null {
   const kind = session.parked_wake_kind;
-  if (kind !== "run" && kind !== "blocker" && kind !== "worker" && kind !== "wait") return null;
+  if (kind !== "run" && kind !== "blocker" && kind !== "worker" && kind !== "priority" && kind !== "wait") return null;
   const row = { parked_wake_kind: kind, updated_at: session.updated_at ?? now, last_heartbeat: session.last_heartbeat ?? null };
   if (rowParkedWakeLive(row, now)) return { kind };
   if (kind === "run" && !rowHeartbeatAliveAt(row, now)) return { kind: "run_unreported" };
@@ -175,4 +179,4 @@ export function serverParkOf(session: Pick<DormantWakeSession, "parked_wake_kind
 }
 
 /** A park the classifier counts as a wake right now. */
-export const isLivePark = (wake: DormantWake<any> | null): boolean => wake?.kind === "run" || wake?.kind === "blocker" || wake?.kind === "worker" || wake?.kind === "wait";
+export const isLivePark = (wake: DormantWake<any> | null): boolean => wake?.kind === "run" || wake?.kind === "blocker" || wake?.kind === "worker" || wake?.kind === "priority" || wake?.kind === "wait";
