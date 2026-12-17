@@ -1882,6 +1882,7 @@ export async function collectDeliverableForOwner(
   ownerUserId: Id<"users">,
   deviceId: string,
   canSee: (message: any, conversation: any, userId: Id<"users">, deviceId: string) => boolean = canDaemonSeePendingMessage,
+  spreadAfter?: Id<"conversations">,
 ): Promise<any[]> {
   // Bounded scans, oldest first. Unbounded collects made this query's cost track
   // the pending BACKLOG, so the exact moment delivery fell behind (backend
@@ -1894,8 +1895,9 @@ export async function collectDeliverableForOwner(
   // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
   // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
   //
-  // When repeated sessions fill the device read, the oldest message of each of up to 50 more sessions is read too,
-  // so one busy session does not hide the rest: at most 450 rows.
+  // When the device read is full, the oldest message of each of up to 50 more sessions is read too, so one busy session
+  // does not hide the rest: at most 450 rows. That walk starts past spreadAfter, and every row returned carries
+  // spread_next, the session it stopped at: a client that passes it back as spread_after reaches the next 50.
   const scan = (index: string, field: string, take: number, device?: string) => ctx.db
     .query("pending_messages")
     .withIndex(index, (q: any) => {
@@ -1907,7 +1909,8 @@ export async function collectDeliverableForOwner(
     scan("by_owner_status_device", "owner_user_id", DEVICE_READ_LIMIT, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
     scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
   ]);
-  if (reads[0].length === DEVICE_READ_LIMIT) reads.push(await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0]));
+  const spread = reads[0].length === DEVICE_READ_LIMIT ? await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter) : [];
+  reads.push(spread);
 
   // DPM-02: this query reads pending rows and their conversations only. Owner
   // mismatch is decided from the conversation row alone (canDaemonSeePendingMessage),
@@ -1939,20 +1942,22 @@ export async function collectDeliverableForOwner(
       q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
     if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type });
   }
-  return headOfEachQueue(owned);
+  const spreadNext = spread.at(-1)?.conversation_id;
+  return headOfEachQueue(owned).map((row) => spreadNext ? { ...row, spread_next: spreadNext } : row);
 }
 
 export const pendingForDevice = query({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.string(),
+    spread_after: v.optional(v.id("conversations")),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    const rows = await collectDeliverableForOwner(ctx, authUserId, args.device_id, canRelaySeePendingMessage);
+    const rows = await collectDeliverableForOwner(ctx, authUserId, args.device_id, canRelaySeePendingMessage, args.spread_after);
     return await Promise.all(rows.map(async (row) => {
       const conversation = await ctx.db.get(row.conversation_id as Id<"conversations">);
       return { ...row, delivery_target: conversation?.delivery_target, session_id: conversation?.session_id };
@@ -1964,13 +1969,14 @@ export const getPendingMessagesForDaemon = query({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.string(),
+    spread_after: v.optional(v.id("conversations")),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    return await collectDeliverableForOwner(ctx, authUserId, args.device_id);
+    return await collectDeliverableForOwner(ctx, authUserId, args.device_id, undefined, args.spread_after);
   },
 });
 

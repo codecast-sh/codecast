@@ -67,20 +67,67 @@ test("a busy session and a newer session on the same device both get their oldes
 test("a busy session leaves room for 50 other sessions inside the read and byte limits", async () => {
   const t = convexTest(schema, modules);
   const user = await owner(t);
-  const busy = await t.run(async (ctx) => {
+  const others = await t.run(async (ctx) => {
     const session = await conversation(ctx, user, "laptop");
     for (let i = 0; i < 250; i++) await queue(ctx, user, session, BRIEF, "laptop");
-    for (let i = 0; i < 60; i++) await queue(ctx, user, await conversation(ctx, user, "laptop"), BRIEF, "laptop");
-    return session;
+    for (let i = 0; i < 100; i++) await queue(ctx, user, await conversation(ctx, user), BRIEF, UNOWNED_TARGET_DEVICE);
+    const ids = [];
+    for (let i = 0; i < 60; i++) ids.push(String(await conversation(ctx, user, "laptop")));
+    for (const id of ids) await queue(ctx, user, id, BRIEF, "laptop");
+    return ids;
   });
   const { sessions, spent } = await t.run(async (ctx) => {
     const m = measured(ctx.db);
     const rows = await collectDeliverableForOwner(m, user, "laptop");
-    return { sessions: rows.map(r => r.conversation_id), spent: m.spent };
+    return { sessions: rows.map(r => String(r.conversation_id)), spent: m.spent };
   });
-  expect(new Set(sessions.filter(id => id !== busy)).size).toBe(50);
+  expect(sessions.filter(id => others.includes(id))).toHaveLength(50);
+  expect(spent.bytes).toBeGreaterThan(450 * BRIEF.length);
   expect(spent.bytes).toBeLessThan(16 * MiB);
   expect(spent.reads).toBeLessThan(4096);
+}, 120_000);
+
+// Held sessions keep their rows pending, so each read sees the same rows: the read is called again with the spread_next
+// the last one returned, as the daemon's poll does.
+const reachedIn = async (t: ReturnType<typeof convexTest>, user: any, reads: number) => {
+  const reached = new Set<string>();
+  let after: any;
+  for (let i = 0; i < reads; i++) {
+    const rows = await t.run((ctx) => collectDeliverableForOwner(ctx as any, user, "laptop", undefined, after));
+    rows.forEach((r: any) => reached.add(String(r.conversation_id)));
+    after = rows.find((r: any) => r.spread_next)?.spread_next;
+  }
+  return reached;
+};
+
+test("held sessions cannot keep every spread slot: 61 more sessions are all reached within two reads", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const held = await t.run(async (ctx) => {
+    const busy = await conversation(ctx, user, "laptop");
+    for (let i = 0; i < 250; i++) await queue(ctx, user, busy, "later", "laptop");
+    const ids: string[] = [];
+    for (let i = 0; i < 61; i++) {
+      const session = await conversation(ctx, user, "laptop");
+      await queue(ctx, user, session, "held", "laptop");
+      ids.push(String(session));
+    }
+    return ids;
+  });
+  const reached = await reachedIn(t, user, 2);
+  expect(held.filter((id) => !reached.has(id))).toEqual([]);
+}, 120_000);
+
+test("200 held sessions of one row each fill the device read, and the 201st is still reached", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const last = await t.run(async (ctx) => {
+    for (let i = 0; i < 200; i++) await queue(ctx, user, await conversation(ctx, user, "laptop"), "held", "laptop");
+    const session = await conversation(ctx, user, "laptop");
+    await queue(ctx, user, session, "new", "laptop");
+    return String(session);
+  });
+  expect((await reachedIn(t, user, 1)).has(last)).toBe(true);
 }, 120_000);
 
 test("a device with fewer than 200 rows skips the conversation index", async () => {
@@ -115,7 +162,7 @@ test("600 large stuck rows on another device: this device still gets its fresh r
   expect(spent.reads).toBeLessThan(4096);
 }, 120_000);
 
-test("600 large stuck rows of this device's own: it drains them 200 at a time, oldest first, inside the same limits", async () => {
+test("600 large stuck rows of this device's own, one a session: it drains them 250 at a time, oldest first, inside the same limits", async () => {
   const t = convexTest(schema, modules);
   const user = await owner(t);
   const firstRow = await t.run(async (ctx) => {
@@ -131,7 +178,7 @@ test("600 large stuck rows of this device's own: it drains them 200 at a time, o
     const found = await collectDeliverableForOwner(m as any, user, "laptop");
     return { rows: found.map((r: any) => r._id), spent: m.spent };
   });
-  expect(rows).toHaveLength(200);
+  expect(rows).toHaveLength(250);
   expect(rows[0]).toBe(firstRow);
   expect(spent.bytes).toBeLessThan(16 * MiB);
   expect(spent.reads).toBeLessThan(4096);
