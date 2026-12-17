@@ -110,7 +110,9 @@ describe("daemon restart gating", () => {
     { version: "1.1.125", boot: "abc123abc123", build: null, restarts: 1 },
     { version: "1.1.125", boot: null, build: "abc123abc123", restarts: 1 },
     { version: "invalid", boot: "abc123abc123", build: null, restarts: 0 },
-  ])("disk update poll uses the installed package version: %j", async ({ version, boot, build, restarts }) => {
+    // A deploy's Send running here holds the restart onto the new binary until it ends (lineDeploySend.ts, dp-6075).
+    { version: "1.1.125", boot: null, build: "abc123abc123", restarts: 0, sending: true },
+  ])("disk update poll uses the installed package version: %j", async ({ version, boot, build, restarts, sending }) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "cast-disk-version-"));
     const moduleDir = path.join(root, "src");
     const restarted: string[] = [];
@@ -124,6 +126,7 @@ describe("daemon restart gating", () => {
         sourceBuildIdOnDisk: async () => build, vetoedDiskVersion: null,
         log: () => {}, logLifecycle: () => {}, flushRemoteLogs: async () => {},
         restartDaemonProcess: (reason: string) => restarted.push(reason),
+        restartWaitsForSends: () => !!sending,
       };
       const code = new Bun.Transpiler({ loader: "ts", define: { __dirname: "fixtureModuleDir" } }).transformSync(`async function diskPoll() ${functionBody(src("daemon.ts"), "checkDiskVersionMismatch")}`);
       const poll = new Function(...Object.keys(deps), `${code}\nreturn diskPoll();`);

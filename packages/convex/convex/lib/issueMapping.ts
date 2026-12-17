@@ -9,7 +9,9 @@
 // already equal the task's is an empty diff, which is what makes the
 // echo loop terminate (S3, S4.2).
 
-export type IssueProvider = "linear" | "github";
+import { pushingFields } from "./pushLease";
+
+export type IssueProvider = "linear" | "github" | "kaneo";
 
 /** A provider issue reduced to our vocabulary. Mirrors normalizedIssueValidator. */
 export type NormalizedIssue = {
@@ -42,6 +44,13 @@ export type NormalizedIssue = {
   remote_created_at?: number;
   actor?: string;
   deleted?: boolean;
+  /**
+   * For a provider that stamps no update time (Kaneo): what the provider held
+   * per synced field at this read, digested. The task keeps it as
+   * `external.seen`, and the provider's diff applies a field only when its
+   * value moved off the one last seen.
+   */
+  seen?: Record<string, string>;
 };
 
 export type NormalizedComment = {
@@ -286,7 +295,7 @@ export type DiffableTask = {
   priority?: string;
   assignee?: string;
   labels?: string[];
-  external?: { field_ts?: Record<string, number>; assignee_label?: string };
+  external?: { field_ts?: Record<string, number>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean };
 };
 
 /** Does the provider show anyone on the issue at all? */
@@ -400,4 +409,69 @@ export function linearStateFor(
   if (category === "in_review") return states.find((s) => s.type === "started");
   if (category === "backlog") return states.find((s) => s.type === "triage" || s.type === "backlog");
   return undefined;
+}
+
+/**
+ * What we last saw at the provider, per field, after this read, and each
+ * field's read mark. A read only moves a field's record when it was allowed to
+ * judge that field: one taken before our own push of the field
+ * (`remote_updated_at` under `field_ts`) shows what the provider held before
+ * the push, and recording it would let the next read mistake the pushed value
+ * for a remote change. The read mark (`read_n`) counts the reads that changed a
+ * field's record. Only reads move it, never a push's stamp, so a push can tell
+ * whether a read came in between (see `stampSeen`).
+ */
+export function readAfter(issue: NormalizedIssue, prev?: any): { seen?: Record<string, string>; read_n?: Record<string, number> } {
+  if (!issue.seen) return { seen: prev?.seen, read_n: prev?.read_n };
+  const fieldTs: Record<string, number> = prev?.field_ts ?? {};
+  const busy = pushingFields(prev);
+  const judged = Object.entries(issue.seen).filter(([field]) => !busy.has(field) && issue.remote_updated_at >= (fieldTs[field] ?? 0));
+  const moved = judged.filter(([field, value]) => prev?.seen?.[field] !== value).map(([field]) => [field, (prev?.read_n?.[field] ?? 0) + 1]);
+  return { seen: { ...prev?.seen, ...Object.fromEntries(judged) }, read_n: { ...prev?.read_n, ...Object.fromEntries(moved) } };
+}
+
+/** What `external` says of a task the provider no longer holds where we hold it (Kaneo only, whose pushes check it). */
+export const goneAfter = (issue: NormalizedIssue): { gone?: true } => (issue.provider === "kaneo" && issue.deleted ? { gone: true } : {});
+
+/**
+ * The round a pull of `source` counts as. A provider that spreads its comment
+ * reads over turns (Kaneo) starts a source that never synced at 0, so every
+ * continuation of one chain reads the same round and a pull finishing between
+ * two of them cannot move the window.
+ */
+export const roundFor = (source: any): number | undefined => source.comment_round ?? (source.provider === "kaneo" ? 0 : undefined);
+
+/**
+ * The fields of `external` that say WHAT the provider holds, as opposed to
+ * WHEN we last looked (`synced_at`, `remote_updated_at`). A pull that finds
+ * the same issue again moves only the clocks, and a clock alone is not worth a
+ * write: S3 says an inbound that changes nothing is a no-op, and a no-op that
+ * still patched the row would bump `updated_at` on every reconcile and push
+ * the task through the sync log for nothing.
+ */
+export function externalFacts(ext: any): string {
+  if (!ext) return "";
+  const { synced_at: _s, remote_updated_at: _r, field_ts: _f, read_n: _n, push_lease: _l, push_fields: _pf, push_queued: _q, seen, ...facts } = ext;
+  // `seen` is a nested record, and the key list that sorts the rest would filter its keys out.
+  return JSON.stringify(facts, Object.keys(facts).sort()) + JSON.stringify(seen ? Object.entries(seen).sort() : null);
+}
+
+/**
+ * What a push's stamp records as seen at the provider: the pushed value of each
+ * field no read has moved since the push began. `built` carries the read marks
+ * as they stood then. A read that landed while the push was in flight was
+ * fetched before the PATCH, and a record claiming the provider holds the pushed
+ * value would hide that for good, so the field is left out and the next read
+ * brings the provider's value home. A local edit moves no mark, so a newer edit
+ * does not stop a push being recorded. Pushes of one task run one at a time
+ * (lib/pushLease), so none is stamped out of order; a push that has lost its
+ * lease to a later one records nothing. Without `built` every field is recorded.
+ */
+export function stampSeen(ext: any, args: { fields: string[]; seen?: Record<string, string>; built?: { marks: Record<string, number>; lease?: number } }) {
+  const { seen, built } = args;
+  if (!seen || (built?.lease !== undefined && ext.push_lease !== built.lease)) return {};
+  const keep = Object.keys(seen).filter((f) => !built || (ext.read_n?.[f] ?? 0) === (built.marks[f] ?? 0));
+  // What the holder has stamped is no longer in flight: only the fields it has yet to write stay guarded.
+  const settled = built?.lease !== undefined && ext.push_fields ? { push_fields: ext.push_fields.filter((f: string) => !args.fields.includes(f)) } : {};
+  return { seen: { ...ext.seen, ...Object.fromEntries(keep.map((f) => [f, seen[f]])) }, ...settled };
 }

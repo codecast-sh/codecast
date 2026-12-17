@@ -9,7 +9,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitBySha } from "./deployTargetsState";
 import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
-import { ciConclusionRed, commitCiState, decidingCi, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
+import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, runnerRowOnMain, RUNNER_FALLBACK_MS, RUNNER_MIRROR_WORKFLOW, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
 import { teamKey } from "./lib/repoTeam";
 export { teamKey };
@@ -25,6 +25,8 @@ export type CommitCiInput = {
   /** Our own runner's rows only (`cast ci record`). */
   host?: string;
   run_kind?: "main" | "landing";
+  /** A landing run's: whether it ran under its sha's own runner config. */
+  same_config?: boolean;
   jobs?: NonNullable<Doc<"commit_ci">["jobs"]>;
   /** A workflow run's file (`.github/workflows/ci.yml`). */
   path?: string;
@@ -59,6 +61,7 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
     ...(row.url ? { url: row.url } : {}),
     ...(row.host ? { host: row.host } : {}),
     ...(row.run_kind ? { run_kind: row.run_kind } : {}),
+    ...(row.same_config !== undefined ? { same_config: row.same_config } : {}),
     ...(row.jobs ? { jobs: row.jobs } : {}),
     started_at: row.started_at,
     updated_at: now,
@@ -131,22 +134,32 @@ export function checkSuiteCi(payload: any): CommitCiInput | null {
 /**
  * A commit's CI rows that decide a deploy, rollback or red-main reading for a target whose `ci_workflow` names
  * `deciding` (shared contracts `decidingCi`). A runner (`runner:<name>`) speaks through its main runs recorded in the
- * reading workspace alone, never a landing candidate's run. A workflow file speaks through its own runs. With none,
+ * reading workspace alone, a passed landing run main took as its own among them (shared runnerRowOnMain), and never
+ * any other landing candidate's run. A workflow file speaks through its own runs. With none,
  * every GitHub run and other app's suite on the commit speaks, and our runner's rows say nothing. GitHub's rows are
  * written only by its webhook and backfill, always in the repository's routed team, so they speak for the repository
  * wherever its targets are published.
  */
-export async function deployCiRows(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null): Promise<Doc<"commit_ci">[]> {
+export async function deployCiRows(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null, now = Date.now()): Promise<Doc<"commit_ci">[]> {
   const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha.toLowerCase())).take(50);
-  return rows.filter((r) => decidesOn(workspace, ciWorkflow, r));
+  const deciding = rows.filter((r) => decidesOn(workspace, ciWorkflow, r));
+  if (!isRunner(ciWorkflow)) return deciding;
+  // A runner that has not judged the commit RUNNER_FALLBACK_MS after its push hands the decision to GitHub's CI.
+  const github = rows.filter((r) => decidesOn(workspace, RUNNER_MIRROR_WORKFLOW, r));
+  return runnerOrFallback(deciding, github, now, (r) => ({ name: r.name, status: r.status, conclusion: r.conclusion ?? null, at: r.started_at }));
 }
 
-type CiRowKey = Pick<Doc<"commit_ci">, "workspace" | "kind" | "name" | "run_kind" | "path">;
+const isRunner = (ciWorkflow: string | null | undefined) => {
+  const deciding = decidingCi(ciWorkflow);
+  return !!deciding && "runner" in deciding;
+};
+
+type CiRowKey = Pick<Doc<"commit_ci">, "workspace" | "kind" | "name" | "run_kind" | "path" | "status" | "conclusion" | "main_verdict_at">;
 
 /** Whether a target's deciding CI reads this row: its runner's main runs in its own workspace, its workflow, or (none named) every GitHub run. */
 function decidesOn(workspace: string, ciWorkflow: string | null | undefined, r: CiRowKey): boolean {
   const deciding = decidingCi(ciWorkflow);
-  if (deciding && "runner" in deciding) return r.kind === "runner" && r.name === deciding.runner && r.workspace === workspace && r.run_kind !== "landing";
+  if (deciding && "runner" in deciding) return r.kind === "runner" && r.name === deciding.runner && r.workspace === workspace && runnerRowOnMain(r);
   if (deciding) return r.kind === "workflow" && r.path?.split("/").pop() === deciding.workflow;
   return r.kind !== "runner";
 }
@@ -157,10 +170,19 @@ function decidesOn(workspace: string, ciWorkflow: string | null | undefined, r: 
  * when main moves, and when one of their deploys ends. The check is one mutation, so a burst of kicks asks for at most
  * one deploy: the first asks, and every later one finds it open. A run no auto target reads kicks nothing.
  */
-export async function kickAutoDeploy(ctx: any, repository: string, ci?: CiRowKey): Promise<void> {
+export async function kickAutoDeploy(ctx: any, repository: string, ci?: CiRowKey & { started_at?: number }): Promise<void> {
   const targets: Doc<"deploy_targets">[] = await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50);
-  if (!targets.some((t) => t.policy === "auto" && !t.retired_at && (!ci || decidesOn(t.workspace, t.ci_workflow, ci)))) return;
-  await ctx.scheduler.runAfter(0, internal.deployTargets.autoDeployTargets, { repository });
+  const auto = targets.filter((t) => t.policy === "auto" && !t.retired_at);
+  if (auto.some((t) => !ci || decidesOn(t.workspace, t.ci_workflow, ci))) {
+    await ctx.scheduler.runAfter(0, internal.deployTargets.autoDeployTargets, { repository });
+    return;
+  }
+  // GitHub's run of the workflow our runner runs decides a runner target's commit the runner has not judged
+  // RUNNER_FALLBACK_MS after the push (runnerOrFallback): check then, rather than at the next cron.
+  if (ci && auto.some((t) => isRunner(t.ci_workflow) && decidesOn(t.workspace, RUNNER_MIRROR_WORKFLOW, ci))) {
+    const wait = Math.max(0, (ci.started_at ?? 0) + RUNNER_FALLBACK_MS - Date.now());
+    await ctx.scheduler.runAfter(wait, internal.deployTargets.autoDeployTargets, { repository });
+  }
 }
 
 /** Each commit's CI in a workspace, read from the rows the target's deciding CI names (none: every GitHub run). */
@@ -310,6 +332,8 @@ export type WorkflowRunDeploy = {
   head_sha: string;
   /** A dispatched run's run-name hex words, any of which may be the commit its input said to ship. */
   named_shas: string[];
+  /** Started by a workflow_dispatch, as codecast sends a deploy (deployDispatch.send). */
+  dispatched: boolean;
   /** When the run started, and when it last moved (its finish, once completed). */
   started_at: number;
   status: "running" | "live" | "failed" | "cancelled";
@@ -350,6 +374,7 @@ export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
     url,
     head_sha: String(run.head_sha).toLowerCase(),
     named_shas: named.map((t) => t.toLowerCase()),
+    dispatched: run.event === "workflow_dispatch",
     status: runDeployStatus(String(run.status ?? "queued"), run.conclusion),
     ...(run.conclusion ? { conclusion: String(run.conclusion) } : {}),
     name: String(name),
@@ -382,7 +407,8 @@ export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<s
       source: `github: ${r.name}`,
       url: r.url,
       workflow_run: r.run,
-      ...(sha !== r.head_sha ? { sha_named: true as const } : {}),
+      ...(r.named_shas.length ? { sha_named: true as const } : {}),
+      ...(r.dispatched ? { dispatched: true as const } : {}),
       status: r.status,
       ...(r.status === "failed" ? { note: `${r.name} run ended ${r.conclusion ?? "failed"}.` } : {}),
       ...(r.actor ? { started_by: { kind: "source" as const, name: r.actor } } : {}),

@@ -23,18 +23,27 @@ import { useInboxStore } from "../../store/inboxStore";
 import { useIssueSyncSources } from "../../hooks/useSyncIssueSyncSources";
 import { useWorkspaceCollection } from "../../hooks/useWorkspaceCollection";
 import { formatRelative } from "../../lib/utils";
+import { ISSUE_PROVIDER_NAME } from "../../lib/integrations";
 import { Switch } from "../ui/switch";
 import { ConsequentialSwitch } from "../consequential/ConsequentialSwitch";
 import { issuePushLedger, issueSpawnLedger } from "../consequential/ledgers";
 import { ConfirmButton, LedgerLine, QuietButton, StatusDot, type DotTone } from "./parts";
+import { KaneoWebhook } from "./KaneoWebhook";
 
 const api = _api as any;
 
-type Provider = "linear" | "github";
+type Provider = "linear" | "github" | "kaneo";
+
+/** What each provider holds that can be imported, for the picker and the empty states. */
+const IMPORTABLE: Record<Provider, { all: string; one: string; assignee: string }> = {
+  github: { all: "repositories", one: "repository", assignee: "github login" },
+  linear: { all: "teams or projects", one: "team or project", assignee: "linear user id, email or name" },
+  kaneo: { all: "projects", one: "project", assignee: "kaneo user id, email or name" },
+};
 
 /** A candidate as listRemoteCandidates reports it (S9). */
 type Candidate = {
-  kind: "linear_project" | "linear_team" | "github_repo";
+  kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project";
   external_id: string;
   external_key?: string;
   name: string;
@@ -45,6 +54,7 @@ const KIND_LABEL: Record<string, string> = {
   linear_project: "project",
   linear_team: "team",
   github_repo: "repo",
+  kaneo_project: "project",
 };
 
 /** A source's state in one dot: an error outranks a pause, which outranks running. */
@@ -58,11 +68,17 @@ function sourceTone(source: any): { tone: DotTone; label: string } {
 function DelegationSettings({ source }: { source: any }) {
   const update = useInboxStore((s) => s.updateIssueSyncSource);
   const set = (fields: Record<string, any>) => update(source._id, fields);
-  const provider = source.provider === "github" ? "GitHub" : "Linear";
+  const provider = ISSUE_PROVIDER_NAME[source.provider as Provider];
+  const setupWebhook = useAction(api.kaneoWebhooks.setupWebhook);
 
   return (
     <div className="mt-2 space-y-2 rounded-md bg-sol-bg-highlight/30 px-3 py-2.5">
+      {source.provider === "kaneo" && (
+        <KaneoWebhook sourceId={String(source._id)} name={source.name} isSet={!!source.webhook_set} setAt={source.webhook_set_at} setup={(id, rotate) => setupWebhook({ source_id: id, ...(rotate ? { rotate: true } : {}) })} />
+      )}
       <div className="grid gap-2 sm:grid-cols-2">
+        {/* Kaneo issues carry no labels here, so only the assignee can hand one to an agent. */}
+        {source.provider !== "kaneo" && (
         <label className="block">
           <span className="text-mark uppercase tracking-wider text-sol-text-dim">Delegate label</span>
           <input
@@ -76,12 +92,13 @@ function DelegationSettings({ source }: { source: any }) {
             className="mt-1 h-7 w-full rounded border border-sol-border bg-sol-bg px-2 font-mono text-xs text-sol-text focus:border-sol-cyan focus:outline-none"
           />
         </label>
+        )}
         <label className="block">
           <span className="text-mark uppercase tracking-wider text-sol-text-dim">Delegate assignee</span>
           <input
             type="text"
             defaultValue={source.delegate_assignee ?? ""}
-            placeholder={source.provider === "github" ? "github login" : "linear user id, email or name"}
+            placeholder={(IMPORTABLE[source.provider as Provider] ?? IMPORTABLE.linear).assignee}
             onBlur={(e) => {
               const value = e.target.value.trim();
               if (value !== (source.delegate_assignee ?? "")) set({ delegate_assignee: value });
@@ -178,6 +195,7 @@ function SourceRow({ source }: { source: any }) {
               ),
               source.last_synced_at ? `synced ${formatRelative(source.last_synced_at)}` : "never synced",
               source.last_webhook_at ? `webhook ${formatRelative(source.last_webhook_at)}` : null,
+              source.provider === "kaneo" && !source.webhook_set ? "webhook not set" : null,
             ]}
           />
           {source.last_error && (
@@ -263,7 +281,7 @@ function ImportPicker({ provider, onDone }: { provider: Provider; onDone: () => 
       {loading ? (
         <div className="flex items-center gap-2 py-2 text-xs text-sol-text-muted">
           <Loader2 className="h-3 w-3 animate-spin" />
-          Asking {provider === "github" ? "GitHub" : "Linear"} what you can import
+          Asking {ISSUE_PROVIDER_NAME[provider]} what you can import
         </div>
       ) : error ? (
         <div className="space-y-2">
@@ -272,7 +290,7 @@ function ImportPicker({ provider, onDone }: { provider: Provider; onDone: () => 
         </div>
       ) : !candidates || candidates.length === 0 ? (
         <p className="py-1 text-xs text-sol-text-muted">
-          Nothing to import — the connection can see no {provider === "github" ? "repositories" : "teams or projects"}.
+          Nothing to import — the connection can see no {IMPORTABLE[provider].all}.
         </p>
       ) : (
         <>
@@ -364,7 +382,7 @@ export function IssueSyncSources({ provider, connected }: { provider: Provider; 
       {sources.length === 0 ? (
         !importing && (
           <p className="mt-1.5 text-xs leading-relaxed text-sol-text-muted">
-            Nothing imported yet. Import a {provider === "github" ? "repository" : "team or project"} and its
+            Nothing imported yet. Import a {IMPORTABLE[provider].one} and its
             issues become tasks in a codecast project, both ways.
           </p>
         )

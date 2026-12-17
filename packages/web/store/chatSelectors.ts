@@ -116,6 +116,9 @@ export type ChatRailChannel = ChatChannelView & {
    *  (or this is not a DM). A surface that keys presence to inbound activity
    *  reads this, never sortAt. */
   lastInboundAt?: number;
+  /** The mentions on the room's own lines (mentionCount less those in thread
+   *  replies, which count on their threads): what reading the room clears. */
+  roomMentionCount?: number;
   unreadCapped?: boolean;
   /** The server's rail summary attests this room has NO messages. Distinct
    *  from "no rail row" (channel the client has never synced — genuinely
@@ -240,7 +243,7 @@ export function selectChatRail(
       if (isDm && m.user_id !== viewer && (!inbound || byCreatedAsc(inbound, m) < 0)) inbound = m;
     }
     const held = !!loaded && loaded.length > 0;
-    const tally = held ? tallyUnread(loaded!, read?.last_read_at, viewer, { isDm }) : { unread: 0, mentions: 0 };
+    const tally = held ? tallyUnread(loaded!, read?.last_read_at, viewer, { isDm }) : { unread: 0, mentions: 0, roomMentions: 0 };
     const unread = tally.unread;
     const mentions = tally.mentions;
     // Nothing held yet (a cold cache): the server's stamp orders the room, and
@@ -270,6 +273,7 @@ export function selectChatRail(
       topic: channel.topic,
       unreadCount: unread,
       mentionCount: mentions,
+      roomMentionCount: tally.roomMentions,
       muted: notifyLevel === "none",
       teamId: channel.team_id,
       slack: slackByChannel.get(id),

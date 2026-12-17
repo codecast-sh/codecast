@@ -69,6 +69,8 @@ export type RunInput = {
   base?: string;
   /** A landing candidate's branch name (github.head_ref). */
   headRef?: string;
+  /** A landing run's: whether `config` (ci.toml at the base) is the one at `sha` (the verdict's `same_config`). */
+  sameConfig?: boolean;
   /** Where checkouts clone from: the host's bare mirror, or a local repository. */
   source: string;
   out: string;
@@ -159,6 +161,7 @@ export async function runCommit(input: RunInput): Promise<RunOutcome> {
     sha: input.sha,
     name: `${input.lane === "linux" ? config.name : `${config.name}-${input.lane}`}${input.only ? "-partial" : ""}`,
     kind: input.event === "pull_request" ? "landing" : "main",
+    ...(input.event === "pull_request" && input.sameConfig !== undefined ? { same_config: input.sameConfig } : {}),
     host: input.host,
     run_id: `castci-${input.id}`,
     started_at: Date.now(),
@@ -517,9 +520,15 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
       log.line(`##[warning]actions/cache: ${err instanceof Error ? err.message : String(err)}`);
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   };
-  /** A save: never from a pull request run, never over an entry that exists, only the paths that exist. */
+  /**
+   * A save: never over an entry that exists, only the paths that exist, and never from a pull request run unless the
+   * trusted ci.toml (a landing run reads its base's, never its own) sets `vars.CI_LANDING_SAVES_CACHE`: a pool whose
+   * main takes its landing runs' verdicts (convex ciLeases.ts adoptLanding) runs no push CI on a landed tip, so its
+   * landing runs keep the caches moving.
+   */
+  const landingSaves = input.event === "pull_request" && input.config.vars.CI_LANDING_SAVES_CACHE === "true";
   const save = async (store: CacheStore, version: string, key: string, paths: CachePath[], file: string): Promise<Record<string, string>> => {
-    if (input.event !== "push") { log.line("##[notice]A pull request run reads the cache and never writes it; not saved"); return {}; }
+    if (input.event !== "push" && !landingSaves) { log.line("##[notice]A pull request run reads the cache and never writes it; not saved"); return {}; }
     const t = Date.now();
     const name = entryName(input.repository, version, key);
     if ((await store.list(name)).some((e) => e.name === name)) { log.line(`Cache already exists for key: ${key}; not saved`); return {}; }

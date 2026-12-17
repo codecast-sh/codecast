@@ -122,6 +122,12 @@ export const deployTables = {
     // log a gzipped tail in file storage.
     host: v.optional(v.string()),
     run_kind: v.optional(v.union(v.literal("main"), v.literal("landing"))),
+    // A passed landing run's commit became main's tip and main took this run as its own verdict, running no CI of its
+    // own (ciLeases.ts adoptLanding); deploys then read it as a main run (shared runnerRowOnMain).
+    main_verdict_at: v.optional(v.number()),
+    // A landing run's: whether the runner config it ran under (ci.toml at its base) is its sha's own. Main takes only
+    // a landing run that ran under it.
+    same_config: v.optional(v.boolean()),
     jobs: v.optional(v.array(runnerJob)),
     // A workflow run's file (`.github/workflows/ci.yml`), so a reader can ask for one workflow's verdict.
     path: v.optional(v.string()),
@@ -149,8 +155,10 @@ export const deployTables = {
     // push: a commit on main; pull_request: a landing candidate (its branch in `landing`).
     event: v.union(v.literal("push"), v.literal("pull_request")),
     landing: v.optional(v.string()),
-    // A push's previous head, so the run diffs what GitHub's push event would.
+    // A push's previous head, so the run diffs what GitHub's push event would. A run that stands in for queued main
+    // commits below it diffs from below them, and `parent` keeps its commit's own first parent (ciLeases widenBelow).
     before: v.optional(v.string()),
+    parent: v.optional(v.string()),
     status: v.union(v.literal("queued"), v.literal("running"), v.literal("done")),
     // The holder: the host's name in verdicts (its EC2 Name tag) and the run it started.
     host: v.optional(v.string()),
@@ -162,11 +170,15 @@ export const deployTables = {
     // The previous holder a takeover replaced, and why.
     taken_from: v.optional(v.object({ host: v.string(), run_id: v.optional(v.string()), heartbeat_at: v.number() })),
     conclusion: v.optional(v.string()),
+    // A push lease finished at birth with its sha's passed landing run (ciLeases.ts adoptLanding): that lease.
+    verdict_from: v.optional(v.id("ci_leases")),
     queued_at: v.number(),
     updated_at: v.number(),
   })
     .index("by_repository_sha_lane", ["repository", "sha", "lane"])
-    .index("by_repository_lane_status", ["repository", "lane", "status", "queued_at"]),
+    .index("by_repository_lane_status", ["repository", "lane", "status", "queued_at"])
+    // Landing runs before main runs (ciLeases.pending): a landing holds the repository's lease while it waits.
+    .index("by_repository_lane_status_event", ["repository", "lane", "status", "event", "queued_at"]),
 
   // A repository's CI pool as codecast knows it (ct-103161): which branch it watches and which lanes (linux, darwin)
   // its hosts run. Each pool host's daemon tick registers it hourly; GitHub's push and pull_request webhooks queue
@@ -179,6 +191,9 @@ export const deployTables = {
     lanes: v.array(v.union(v.literal("linux"), v.literal("darwin"))),
     // The runner's name its verdicts carry (`union-ci`): the commit status context `codecast/<name>` its leases post.
     name: v.optional(v.string()),
+    // Land pushes onto the branch only a commit this pool passed as a landing run (`cast ci gate`, landingCi.ts);
+    // absent is off. Switched here, never by a commit, so a dead pool cannot block the change that turns it off.
+    landing_gate: v.optional(v.object({ on: v.boolean(), at: v.number(), by: v.string() })),
     last_host: v.string(),
     registered_at: v.number(),
     updated_at: v.number(),

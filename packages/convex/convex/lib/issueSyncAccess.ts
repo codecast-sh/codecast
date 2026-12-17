@@ -68,7 +68,7 @@ export async function connectionReaches(
   userId: Id<"users">,
   externalId: string,
 ): Promise<boolean> {
-  if (provider === "linear") return !!(await connectionForWork(ctx, "linear", { team_id: teamId, user_id: userId }));
+  if (provider !== "github") return !!(await connectionForWork(ctx, provider, { team_id: teamId, user_id: userId }));
   const installs: any[] = await ctx.db
     .query("github_app_installations")
     .withIndex("by_account_login", (q: any) => q.eq("account_login", repositoryOwner(externalId)))
@@ -96,7 +96,7 @@ export async function hasPersonalConnection(
   userId: Id<"users">,
   externalId: string,
 ): Promise<boolean> {
-  if (provider === "linear") return !!(await connectionForWork(ctx, "linear", { user_id: userId }));
+  if (provider !== "github") return !!(await connectionForWork(ctx, provider, { user_id: userId }));
   const installs = await ctx.db
     .query("github_app_installations")
     .withIndex("by_scope_user", (q: any) => q.eq("scope_user_id", userId))

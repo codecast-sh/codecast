@@ -26,15 +26,15 @@ describe("parsePoolHosts", () => {
       instanceXml({ id: "i-0bbbbbbbbbbbbbbb2", name: "convex-prod", state: "running", code: 16, spot: false, launch: "2026-11-01T00:00:00.000Z", role: "prod" }),
     );
     expect(parsePoolHosts(xml)).toEqual([
-      { id: "i-0cd8f718dbabbba52", name: "codecast-ci-1", market: "spot", state: "running", startedAt: Date.parse("2026-11-28T20:33:21Z") },
-      { id: "i-0aaaaaaaaaaaaaaa1", name: "codecast-ci-od-1", market: "on-demand", state: "stopped", startedAt: Date.parse("2026-11-27T10:00:00Z") },
+      { id: "i-0cd8f718dbabbba52", name: "codecast-ci-1", market: "spot", type: "c7i.4xlarge", state: "running", startedAt: Date.parse("2026-11-28T20:33:21Z") },
+      { id: "i-0aaaaaaaaaaaaaaa1", name: "codecast-ci-od-1", market: "on-demand", type: "c7i.4xlarge", state: "stopped", startedAt: Date.parse("2026-11-27T10:00:00Z") },
     ]);
   });
 
   test("reads EC2's own indented XML", () => {
     const xml = describeXml(instanceXml({ id: "i-09b1486610133bd7a", name: "codecast-ci-2", state: "running", code: 16, spot: true, launch: "2026-11-29T03:12:37.000Z" }))
       .replace(/></g, ">\n                    <");
-    expect(parsePoolHosts(xml)).toEqual([{ id: "i-09b1486610133bd7a", name: "codecast-ci-2", market: "spot", state: "running", startedAt: Date.parse("2026-11-29T03:12:37Z") }]);
+    expect(parsePoolHosts(xml)).toEqual([{ id: "i-09b1486610133bd7a", name: "codecast-ci-2", market: "spot", type: "c7i.4xlarge", state: "running", startedAt: Date.parse("2026-11-29T03:12:37Z") }]);
   });
 });
 
@@ -63,6 +63,14 @@ describe("planCiPool", () => {
     const plan = planCiPool([od, host("codecast-ci-2"), host("codecast-ci-1")], { ...none, queued: 1 }, now);
     expect(plan.want).toBe(1);
     expect(plan.candidates).toEqual([host("codecast-ci-1").id, host("codecast-ci-2").id, od.id]);
+  });
+
+  test("within a market the fastest type wakes first, whatever the hosts are named", () => {
+    // ct-112575: od-2 (c6id) answered while od-1 (c8id) had capacity only by name order; the type decides now.
+    const slow = host("codecast-ci-od-1", { market: "on-demand", type: "c6id.16xlarge" });
+    const fast = host("codecast-ci-od-2", { market: "on-demand", type: "c8id.16xlarge" });
+    const spot = host("codecast-ci-3", { type: "c7i.16xlarge" });
+    expect(planCiPool([slow, fast, spot], { ...none, queued: 1 }, now).candidates).toEqual([spot.id, fast.id, slow.id]);
   });
 
   test("a free awake host takes the queued work: nothing starts, and it is not stopped", () => {

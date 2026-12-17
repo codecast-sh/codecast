@@ -10,6 +10,7 @@
 // unique in its workspace, so opsSources' altKey on `name` supersedes the stub
 // onto the server row the moment listSources carries it.
 import { action, asyncAction } from "./mutativeMiddleware";
+import { createMcpSlice, type McpSliceActions } from "./mcpSlice";
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import { KEYED_SOURCE_PROVIDERS, normalizeSourceName, type GroupStatus, type SourceProvider } from "@codecast/shared/contracts/ingest";
 import { normalizeNotify, type AlertNotifyInput } from "@codecast/shared/contracts/metricMonitor";
@@ -104,7 +105,9 @@ type OpsDraft = {
   currentUser?: { _id: string } | null;
 };
 
-export function createOpsSlice(): OpsSliceActions {
+export type { McpSliceActions };
+
+export function createOpsSlice(): OpsSliceActions & McpSliceActions {
   const impl: OpsSliceImpl = {
     // Only `status` is written: it reconciles by value. The resolve stamps are
     // the server's, and a locked number that never matches would freeze.
@@ -322,5 +325,5 @@ export function createOpsSlice(): OpsSliceActions {
       delete row.old_key_prefix;
     }),
   };
-  return impl as unknown as OpsSliceActions;
+  return { ...(impl as unknown as OpsSliceActions), ...createMcpSlice() };
 }

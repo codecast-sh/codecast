@@ -222,7 +222,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
 
   // Read state
   markAllNotificationsRead: READ_STATE,
-  markAllThreadsRead: READ_STATE,
+  markEveryThreadRead: READ_STATE,
   markChannelRead: READ_STATE,
   markNotificationRead: READ_STATE,
   markThreadRead: READ_STATE,
@@ -315,6 +315,8 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setSessionNotify: SETTINGS,
   setPriorityFocus: SETTINGS,
   updateIssueSyncSource: SETTINGS,
+  setMcpTool: SETTINGS,
+  removeMcpServer: SETTINGS,
   setOpsSourceStatus: SETTINGS,
   setAnchorCleanChat: SEND,
   setOpsSourceProject: SETTINGS,

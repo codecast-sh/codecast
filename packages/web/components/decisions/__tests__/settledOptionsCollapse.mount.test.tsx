@@ -115,3 +115,17 @@ test("a settled answer with no answerer on record still says when it was answere
   expect(text).toContain("Answered 1m ago");
   await unmount();
 }, 30_000);
+
+// ct-112359: an approval card is answered once (its answer merged, revised or dropped the change), so its answered
+// page offers nothing to pick: the server would drop a second answer.
+test("an answered approval card offers no option to change its answer", async () => {
+  seed(approval({ approval_card: true }));
+  const { host, unmount } = await mount();
+  const text = host.textContent ?? "";
+  expect(host.querySelectorAll("[data-option]").length).toBe(0);
+  expect(text).not.toContain("Change your answer");
+  expect(text).not.toContain(HOLD);
+  expect(count(text, APPROVE)).toBe(1);
+  for (const el of pressable(host)) expect(el.textContent ?? "").not.toContain(APPROVE);
+  await unmount();
+}, 30_000);

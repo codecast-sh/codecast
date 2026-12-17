@@ -10,6 +10,7 @@
 //   the stub back with discardMeetingBotStub.
 // - cancelMeetingBot marks the bot cancelled on the draft; the server row
 //   echoes the same status.
+import { calendarMeetingWanted } from "@codecast/shared/contracts/meetingLinks";
 import { asyncAction, action, sync } from "./mutativeMiddleware";
 
 export type MeetingBotStatus =
@@ -61,9 +62,14 @@ export type MeetingBotSettings = {
 
 export const MEETING_BOT_SETTINGS_ID = "meetingBotSettings";
 
-/** Whether a bot is wanted for a meeting: its own switch, else join-all. */
-export const calendarMeetingWanted = (m: Pick<CalendarMeeting, "choice">, joinAll: boolean) =>
-  m.choice === "on" || (m.choice !== "off" && joinAll);
+export { calendarMeetingWanted, joinAllCovers } from "@codecast/shared/contracts/meetingLinks";
+
+/** The switch a press leaves on a meeting: back to following join-all when
+ *  the press lands on what join-all says for this meeting. */
+export function choiceAfterToggle(on: boolean, meeting: Pick<CalendarMeeting, "platform">, joinAll: boolean): "on" | "off" | null {
+  const byJoinAll = calendarMeetingWanted({ choice: null, platform: meeting.platform }, joinAll);
+  return on === byJoinAll ? null : on ? "on" : "off";
+}
 
 export type MeetingBotsSliceActions = {
   setCalendarMeetingChoice: (id: string, choice: "on" | "off" | null) => void;

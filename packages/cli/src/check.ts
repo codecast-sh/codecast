@@ -52,7 +52,7 @@ import { memoryDeath, oomKillCount } from "./repoNeed.js";
 import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativeFrame, tscNodeOptions } from "./checkHeap.js";
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
-import { repoOf, startWhenSlotFrees } from "./checkCapacity.js";
+import { repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
 import { tscFileVersion } from "./tscFileVersion.js";
 export * from "./checkCapacity.js";
 import { readCheckConfig, type CheckProject } from "./checkConfig.js";
@@ -920,13 +920,13 @@ export async function checkProject(
   let behind = null as { finishedAt: number; since: number } | null;
   for (;;) {
     const s = readWatchState(dir);
-    if (!s) throw watcherDeath(project, dir, "went away", logFrom);
+    if (!s) throw withRoomNow(watcherDeath(project, dir, "went away", logFrom), root, project);
     // A watcher killed outright leaves its state behind, marked mid-pass. Its
     // pid can also change while it starts (it relaunches itself under
     // launchd), so only a pid that stays dead counts as gone.
     if (isPidAlive(s.pid)) deadSince = null;
     else if (!deadSince || deadSince.pid !== s.pid) deadSince = { pid: s.pid, at: Date.now() };
-    else if (Date.now() - deadSince.at > DEAD_GRACE_MS) throw watcherDeath(project, dir, "died", logFrom);
+    else if (Date.now() - deadSince.at > DEAD_GRACE_MS) throw withRoomNow(watcherDeath(project, dir, "died", logFrom), root, project);
     // Keep the pass wanted while this ask waits on it, so the queue never takes its slot.
     if (Date.now() - beat >= ASK_HEARTBEAT_MS) {
       beat = Date.now();

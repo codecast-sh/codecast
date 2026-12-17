@@ -293,6 +293,20 @@ export function isAccountDataPath(rel: string): boolean {
 /** The first four bytes of ELF and Mach-O (thin and fat) executables; a PE one starts "MZ". */
 export const NATIVE_BINARY_MAGICS: readonly string[] = ["7f454c46", "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca"];
 
+/**
+ * A command in the host's ~/.local/bin that the host linked there itself (its
+ * tools step links fly, gcloud and opencode; a person may link a checkout's
+ * launcher). The mirror only writes regular files, so the receiver keeps such
+ * a link as the host's own rather than refusing it, which failed every push
+ * and kept cloud sessions from starting. A linked ~/.local or ~/.local/bin is
+ * not this: the receiver still refuses to write through it.
+ */
+export function isHostLinkedCommand(home: string, rel: string): boolean {
+  if (path.posix.dirname(rel) !== LOCAL_BIN_ROOT) return false;
+  if ([".local", LOCAL_BIN_ROOT].some((dir) => fs.lstatSync(path.join(home, dir), { throwIfNoEntry: false })?.isSymbolicLink())) return false;
+  return !!fs.lstatSync(path.join(home, rel), { throwIfNoEntry: false })?.isSymbolicLink();
+}
+
 export function isNativeBinary(bytes: Buffer): boolean {
   const magic = bytes.subarray(0, 4).toString("hex");
   return bytes.subarray(0, 2).toString() === "MZ" || NATIVE_BINARY_MAGICS.includes(magic);

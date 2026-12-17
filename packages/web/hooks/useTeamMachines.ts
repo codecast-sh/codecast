@@ -8,7 +8,7 @@
  */
 import { useMemo } from "react";
 import type { Device } from "../lib/deviceRow";
-import { deviceDisplayName, distinctDeviceNames } from "@codecast/shared/contracts";
+import { listedDeviceNames } from "@codecast/shared/contracts";
 import { useSettingsData } from "./useSyncSettings";
 
 export type TeamMachine = Device & { bot_name: string | null; runner_name: string | null };
@@ -26,17 +26,10 @@ export function useTeamMachines(own: readonly Device[]): TeamMachine[] {
 
 /**
  * The team rows' names, told apart from each other and from your own machines
- * the way your rows are (distinctDeviceNames). Two team machines with the same
- * name and hostname (two agent boxes both "Mac-mini") fall back to a short
- * machine id, so a pick never has to be a guess.
+ * (listedDeviceNames): a hostname where names collide, a short machine id where
+ * the hostname collides too.
  */
 export function teamRowNames(own: readonly Device[], team: readonly Device[]): Map<string, { name: string; host?: string }> {
-  const names = distinctDeviceNames([...own, ...team]);
-  const label = (d: Device) => { const n = names.get(d.device_id); return `${n?.name ?? deviceDisplayName(d)}|${n?.host ?? ""}`; };
-  const counts = new Map<string, number>();
-  for (const d of [...own, ...team]) counts.set(label(d), (counts.get(label(d)) ?? 0) + 1);
-  return new Map(team.map((d) => {
-    const n = names.get(d.device_id) ?? { name: deviceDisplayName(d) };
-    return [d.device_id, (counts.get(label(d)) ?? 0) > 1 ? { name: n.name, host: d.device_id.slice(0, 6) } : n];
-  }));
+  const names = listedDeviceNames([...own, ...team]);
+  return new Map(team.map((d) => [d.device_id, names.get(d.device_id)!]));
 }

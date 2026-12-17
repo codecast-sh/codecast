@@ -45,7 +45,7 @@ import { liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { checkSuiteCi, ciOf, deliveredCi, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
-import { sendOnDevice } from "./deploySendHold";
+import { lastTriedDeploy, sendOnDevice } from "./deploySendHold";
 export { requestTargetDeployCore };
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
@@ -325,7 +325,8 @@ export const forDeploy = query({
  * though it touches none of the target's paths (greenCommitHolding). A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
  * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
  * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
- * every older one, never a newer commit that passes after it. Nothing is asked while a send on the target's machine
+ * every older one, never a newer commit that passes after it; one that failed before it dispatched anything holds
+ * nothing (lastTriedDeploy). Nothing is asked while a send on the target's machine
  * has not ended (sendOnDevice), so sends never pile up on one machine.
  */
 export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
@@ -340,7 +341,7 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     const bySha = canRedeploySha(t);
     const pick = bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
     if (!pick) { out.push({ target: t.name, why: bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
-    const last = s.history[0];
+    const { last, cooling } = await lastTriedDeploy(ctx, s.history);
     // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer. A commit that is not
     // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that
     // touches none of its paths) is placed by its own place on main; no commit at all (a send that failed before it
@@ -349,6 +350,7 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
       : last.sha === pick.sha ? pick.at
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
     if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
+    if (cooling) { out.push({ target: t.name, why: cooling }); continue; }
     const sending = await sendOnDevice(ctx, t);
     if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }
     try {

@@ -45,6 +45,18 @@ simulators = ["iOS"]
 # are sized to it (a 16 GB t3.xlarge), and placements prefer hosts that have it.
 memory_gb = 12
 
+# The check the change flow's Check runs (line.toml's check is `cast ws check`,
+# which runs this in the change's worktree). scripts/flow-check.sh runs a bare
+# `cast check`, which typechecks the programs the change reaches since it
+# forked from origin/main, committed work included, and nothing for a change
+# no program holds. Its exit 1 is a type error, the change's; its exit 2 is a
+# machine that could not hold a program, which Check stops as "Not checked
+# here" (line-profile.md LP4). On an exit with no verdict (70, 75, 124) the
+# script asks once more, and a second one ends as 2, so Check never hands a
+# session a failure with no type error in it.
+[verify]
+command = "bash scripts/flow-check.sh"
+
 # How a change lands. Every change goes straight onto main with no pull request:
 # a session's Ship (`cast flow run`), the checkout's Ship and `cast ship
 # checkout` (the cast-ship and cast-deploy skills, a commit per session) all

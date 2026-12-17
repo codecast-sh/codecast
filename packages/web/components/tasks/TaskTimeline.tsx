@@ -15,6 +15,7 @@ import { ArrowRight, History, Link2, ListPlus, MessageSquare, Pencil, Terminal, 
 import { WAIT_STATE_STYLE } from "./TaskBlockedMark";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { ISSUE_PROVIDER_NAME } from "../../lib/integrations";
+import type { IssueProvider } from "../../store/inboxStore";
 import { SegmentedToggle } from "../SegmentedToggle";
 import { SessionTag } from "../identity/SessionTag";
 import { CollapsibleBody } from "../CollapsibleBody";
@@ -106,7 +107,7 @@ export function TaskSessionLink({ session, onOpen }: { session: TaskLinkedSessio
   return <SessionTag session={session} size="sm" onClick={() => onOpen(session)} className="font-medium" />;
 }
 
-function ChangeBody({ row, graph, provider, origin, openLinkedSession }: { row: HistoryRow; graph: GraphChange | null; provider?: "linear" | "github"; origin?: TaskLinkedSession; openLinkedSession: (info: any) => void }) {
+function ChangeBody({ row, graph, provider, origin, openLinkedSession }: { row: HistoryRow; graph: GraphChange | null; provider?: IssueProvider; origin?: TaskLinkedSession; openLinkedSession: (info: any) => void }) {
   const dim = "text-sol-text-muted";
   if (row.action === "created") {
     // A task a session filed says so: the session is the author, and its
@@ -183,7 +184,7 @@ export function TaskTimeline({
   externalEvents,
   openLinkedSession,
 }: {
-  task: { _id: string; created_at: number; creator?: Person | null; created_from_conversation?: string | null; history?: HistoryRow[]; comments?: TaskCommentRow[]; external?: { provider: "linear" | "github" } };
+  task: { _id: string; created_at: number; creator?: Person | null; created_from_conversation?: string | null; history?: HistoryRow[]; comments?: TaskCommentRow[]; external?: { provider: IssueProvider } };
   /** The task's thread. The store's task row does not carry it (lib/detailRows), so the task page hands it in; a caller
    *  with a whole task object (a fixture) may leave it on the task. */
   comments?: TaskCommentRow[];

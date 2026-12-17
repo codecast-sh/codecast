@@ -1,5 +1,6 @@
-// The team's shared account pool (convex/accountPool.ts), registered in
-// CLIENT_SYNC_REGISTRY by spread (store/clientSyncRegistry.ts).
+// What a team shares, registered in CLIENT_SYNC_REGISTRY by spread
+// (store/clientSyncRegistry.ts): its account pool (convex/accountPool.ts) and
+// its shared MCP servers (convex/mcpServers.ts).
 import type { ClientSyncRegistryEntry } from "./clientSyncRegistry";
 
 export const POOL_SYNC_COLLECTIONS = {
@@ -18,5 +19,30 @@ export const POOL_SYNC_COLLECTIONS = {
     sync: { rowKey: "share_key", deepFields: ["usage", "split"] },
     feeds: ["accountPool.listPool"],
     writtenBy: ["accountPool"],
+  },
+  // Shared MCP servers of the viewer's workspaces (mcpServers.list): host, key
+  // set or not, last refresh. Never the key and never the address. Snapshot:
+  // the answer is the whole visible set, so a removed server is gone on the
+  // next push.
+  mcpServers: {
+    persistence: { kind: "collection", key: "mcpServers" },
+    hydration: { phase: "deferred" },
+    localFirst: true,
+    sync: {},
+    feeds: ["mcpServers.list"],
+    writtenBy: ["mcpServers"],
+  },
+  // Each server's tools (mcpServers.listTools): name, the server's description
+  // and claim, on or off, who turned it on. localFirst: the toggle
+  // (setMcpTool, store/mcpSlice.ts) flips `enabled` on the draft and rides a
+  // dispatch side effect to the person-only mutation. No schema in the row.
+  mcpServerTools: {
+    persistence: { kind: "collection", key: "mcpServerTools" },
+    hydration: { phase: "deferred" },
+    localFirst: true,
+    indexes: "_id, server_id",
+    sync: {},
+    feeds: ["mcpServers.listTools"],
+    writtenBy: ["mcpServers"],
   },
 } as const satisfies Record<string, ClientSyncRegistryEntry>;

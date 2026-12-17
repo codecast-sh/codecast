@@ -34,7 +34,9 @@ const RULE_RUN_EDGE = /^[─━═▔▁\-_]{3,}\s*|\s*[─━═▔▁\-_]{3,}$
 // classified "unknown", and every message to the session deferred for hours
 // (GitHub #88). The title is one run of non-rule text between rule runs that
 // together span a full rule, so a line of prose with a dash in it never counts.
-const TITLED_RULE = /^([─━]+)[^\S\n]+[^─━\s](?:[^─━\n]*[^─━\s])?[^\S\n]+([─━]+)$/;
+// A draft scrolled past the box puts its hidden-line count in the same rule,
+// ahead of the title: "─── ↑ 46 more ───…──── Fix the login bug ─".
+const TITLED_RULE = /^([─━]+(?:[^\S\n]+↑[^\S\n]*\d+[^\S\n]+more[^\S\n]+[─━]+)?)[^\S\n]+[^─━\s](?:[^─━\n]*[^─━\s])?[^\S\n]+([─━]+)$/;
 export function isTitledRule(line: string): boolean {
   const m = TITLED_RULE.exec(line.trim());
   return !!m && m[1].length + m[2].length >= 20;

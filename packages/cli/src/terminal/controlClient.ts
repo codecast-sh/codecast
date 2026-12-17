@@ -133,23 +133,23 @@ export function parseSeedState(line: string): SeedState {
 /**
  * The bytes that repaint a captured screen into an xterm of `paneRows` rows:
  * alternate-screen switch first (so the content lands in the right buffer),
- * the captured rows padded to a full screen, the cursor walked into place,
- * then the modes tmux reports. Pure: what controlClient captures is what
- * this lays out.
+ * every captured row, the cursor walked into place, then the modes tmux reports.
+ * Pure: what controlClient captures is what this lays out.
+ *
+ * Every row is written, blank ones at the bottom included. The capture is the
+ * history followed by the whole screen, so its last line is the screen's
+ * bottom row, and xterm lands it there. Trimming the blank rows under an
+ * agent's question menu (with history above, nothing pads them back) drew
+ * the screen a row low; the agent's relative cursor moves then painted every
+ * redraw onto the wrong rows (a multi-question AskUserQuestion turned to
+ * garbage in the terminal view on the first arrow key).
  */
 export function buildSeed(captured: string[], paneRows: number, state: SeedState): string {
-  // Trim trailing blank rows, then pad back to a full screen so the visible
-  // area occupies exactly `paneRows` xterm rows and cursor math is absolute.
-  let lines = captured;
-  let last = lines.length - 1;
-  while (last >= 0 && lines[last] === "") last--;
-  lines = lines.slice(0, last + 1);
-  const pad = Math.max(0, paneRows - Math.max(lines.length, 1));
-
   let text = state.alternate ? "\x1b[?1049h" : "";
-  text += lines.join("\r\n");
-  if (pad > 0) text += "\r\n".repeat(pad);
+  text += captured.join("\r\n");
   // Cursor sits at the last screen row after the write; walk it into place.
+  // Relative, not absolute: a shell view reopened in a taller panel keeps its
+  // own height with no reseed, and only the walk lands it where tmux has it.
   const up = paneRows - 1 - Math.min(state.cursorY, paneRows - 1);
   text += "\x1b[0m\r"; // reset any dangling attributes from the capture
   if (up > 0) text += `\x1b[${up}A`;

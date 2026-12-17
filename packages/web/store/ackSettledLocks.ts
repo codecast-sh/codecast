@@ -3,7 +3,10 @@
 // the inbox row's stamps), and every field a priority control paints
 // (prioritiesSlice: a move's places on the owner's other rows, which the
 // server computes over rows this window may not hold, and done stamps on the
-// server's clock). The acknowledgement (inboxStore settleAckedLocks) marks each
+// server's clock), and a decision's answer (store answerDecision): the server
+// drops an answer that comes late, after the decision settled on another rail
+// (convex guardClientResolution), so its answer on record is the truth, never
+// the late pick this window painted. The acknowledgement (inboxStore settleAckedLocks) marks each
 // lock the write planted `acked`, and the first server value applied to that
 // field after the ack retires it (store syncProtocol), the exact echo or not:
 // the server had the change by then, so its answer is the truth (someone
@@ -17,6 +20,7 @@ export const ACK_SETTLED_LOCK_FIELDS: Readonly<Record<string, readonly string[] 
   // An adopt's parent link and stamp too: the server's adopted_at is its own clock.
   sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at"],
   priorities: "every",
+  sessionDecisions: ["status", "answer_index", "answer_text", "answer_json", "resolved_at"],
 };
 
 /** Whether a pending key (`store:id:field`) names a lock its write's acknowledgement settles. */
