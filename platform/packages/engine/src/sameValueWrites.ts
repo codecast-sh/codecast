@@ -43,6 +43,14 @@ function unwrap(value: unknown, seen?: Set<object>): unknown {
 // wrapper), and nothing inside it is a field write the watcher reports.
 const opaque = (v: object) => v instanceof Map || v instanceof Set || v instanceof Date;
 
+// A get trap must return a read-only, non-configurable data property's own
+// value (the Proxy invariant), so a frozen object's fields pass through
+// unwrapped. Nothing can be assigned into them, so the watcher loses nothing.
+function pinned(t: object, p: string): boolean {
+  const d = Reflect.getOwnPropertyDescriptor(t, p);
+  return !!d && d.configurable === false && d.writable === false;
+}
+
 function plain(target: object, cache: WeakMap<object, object>): object {
   if (opaque(target)) return target;
   const known = cache.get(target);
@@ -51,7 +59,7 @@ function plain(target: object, cache: WeakMap<object, object>): object {
   const proxy = new Proxy(target, {
     get(t, p, r) {
       const v = Reflect.get(t, p, r);
-      return v !== null && typeof v === "object" && typeof p === "string" ? plain(v, cache) : v;
+      return v !== null && typeof v === "object" && typeof p === "string" && !pinned(t, p) ? plain(v, cache) : v;
     },
     set(t, p, v) { return Reflect.set(t, p, unwrap(v)); },
     defineProperty(t, p, d) { return Reflect.defineProperty(t, p, "value" in d ? { ...d, value: unwrap(d.value) } : d); },
@@ -94,7 +102,7 @@ export function watchFieldWrites(draft: any, collections: ReadonlySet<string>, o
     const proxy = new Proxy(target, {
       get(t, p, r) {
         const v = Reflect.get(t, p, r);
-        if (typeof p !== "string" || v === null || typeof v !== "object" || Array.isArray(t) || opaque(v)) return v;
+        if (typeof p !== "string" || v === null || typeof v !== "object" || Array.isArray(t) || opaque(v) || pinned(t, p)) return v;
         // Shard (a shard key at the top), then bucket (any key below it), then records.
         if ((sharded && isShardKey(p)) || depth === 1) return collection(storeKey, v, depth + 1);
         return record(storeKey, p, v);
@@ -109,7 +117,7 @@ export function watchFieldWrites(draft: any, collections: ReadonlySet<string>, o
   const top = new Proxy(draft, {
     get(t, p, r) {
       const v = Reflect.get(t, p, r);
-      if (typeof p !== "string" || v === null || typeof v !== "object" || opaque(v)) return v;
+      if (typeof p !== "string" || v === null || typeof v !== "object" || opaque(v) || pinned(t, p)) return v;
       return collections.has(p) ? collection(p, v) : plain(v, cache);
     },
     set(t, p, v) { return Reflect.set(t, p, unwrap(v)); },
