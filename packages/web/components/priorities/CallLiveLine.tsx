@@ -13,7 +13,8 @@
 // device (clientState.dismissed.priority_call_line holds its end time), and
 // the next call shows; it also leaves by itself when the window ends. It sits
 // on the list's own columns: its marks on the rank column, its titles where
-// the list's titles start.
+// the list's titles start. When the page's filters narrow the list, it lists
+// only the changed priorities they keep, and is gone when they keep none.
 
 import Link from "next/link";
 import { ChevronRight, Loader2, Phone, Target, X } from "lucide-react";
@@ -42,7 +43,8 @@ function callLineState(line: PriorityCallLine | null | undefined, now: number): 
 /** A priority's page at a call's entry in its History. */
 const atCall = (shortId: string, call: string) => `${priorityHref(shortId)}?call=${encodeURIComponent(call)}`;
 
-export function CallLiveLine() {
+/** `keeps`: whether the page's filters keep a priority (by short id); absent while nothing narrows the list. */
+export function CallLiveLine({ keeps }: { keeps?: (shortId: string) => boolean } = {}) {
   const t = useT();
   const line = useQueryNoThrow(api.priorities.callLine, {}, { remember: true }).data as PriorityCallLine | null | undefined;
   // Re-reads when what it says changes on the clock alone: a wait runs out, the window ends, the age moves on.
@@ -54,7 +56,9 @@ export function CallLiveLine() {
   if (!line || !state || line.ended_at <= closedUpTo) return null;
   const call = callPathRef(line.call);
   const heard = line.heard ?? { noted: [], started: [] };
-  const changed = [...heard.noted.map((id) => ({ id, started: false })), ...heard.started.map((id) => ({ id, started: true }))];
+  const changed = [...heard.noted.map((id) => ({ id, started: false })), ...heard.started.map((id) => ({ id, started: true }))]
+    .filter((c) => !keeps || keeps(c.id));
+  if (keeps && state === "heard" && changed.length === 0) return null;
   const age = ago(line.ended_at, now);
   return (
     <section data-call-live-line={state} aria-label={t("Call")} className="-mx-2 mb-3 mt-1 rounded-lg border border-sol-border/70 bg-sol-bg-alt/60">
