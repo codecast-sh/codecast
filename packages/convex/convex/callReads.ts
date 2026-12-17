@@ -296,6 +296,10 @@ export async function getCallCore(
     .collect();
   return {
     ...shapeCallRow(t),
+    // The full notes under the summary (lib/callNotes). The detail only: the
+    // list rows stay thin.
+    notes: t.notes ?? null,
+    notes_status: t.notes_status ?? null,
     // "Anyone with the link" (publicShare.ts): readers may copy it, like a doc's.
     share_token: t.share_token ?? null,
     // Whether this viewer may open the link to anyone (mayPublishCall: in the

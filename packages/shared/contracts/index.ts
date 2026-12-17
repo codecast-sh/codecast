@@ -81,6 +81,7 @@ export * from "./terminalStream";
 export * from "./replyStream";
 export * from "./browserStream";
 export * from "./callRoomKeys";
+export * from "./callNotes";
 export * from "./recordingAudio";
 export * from "./transcribeLanguage";
 export * from "./callPush";

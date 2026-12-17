@@ -1,4 +1,5 @@
 import { changeApprovalRecordValidator } from "./lib/changeApprovalRecordValidator";
+import { callNotesValidator } from "./lib/callNotesShape";
 import { permissionRemovalValidator } from "./lib/permissionRemoval";
 import { ruleRequestValidator } from "./lib/permissionRuleRequest";
 import { distributionValidator, updateStateValidator } from "./lib/deviceUpdate";
@@ -8707,6 +8708,8 @@ export default defineSchema({
     // summary_status stays untouched until the call ends.
     summary_at: v.optional(v.number()),
     summary_seq: v.optional(v.number()),
+    notes: v.optional(callNotesValidator), // the full notes under the summary: callNotesRun
+    notes_status: v.optional(v.union(v.literal("pending"), v.literal("done"), v.literal("failed"), v.literal("skipped"))),
     routes: v.array(
       v.object({
         kind: v.union(v.literal("session"), v.literal("doc"), v.literal("slack")),
