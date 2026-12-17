@@ -237,6 +237,7 @@ export async function runRelayCommand(opts: { background?: boolean; stop?: boole
       if (stopping) return;
       try { unsubscribe?.(); } catch {}
       unsubscribe = null;
+      spreadAfter = spreadNext = undefined;
       if (isAuthError(err)) return void stop(1, `subscription error: ${err.message.split("\n")[0]}`);
       deps.log(`subscription error: ${err.message.split("\n")[0]}; resubscribing in ${backoff}ms`);
       resubscribeTimer = setTimeout(subscribe, backoff);
