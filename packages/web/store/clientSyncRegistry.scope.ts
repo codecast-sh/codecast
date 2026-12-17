@@ -102,6 +102,7 @@ export const DATA_SCOPE = {
   agentDefinitions: "workspace",
   secrets: "workspace",
   secretHistory: "entity",
+  vaultGroups: "workspace",
   agentChains: "workspace",
   issueSyncSources: "workspace",
   mcpServers: "workspace",

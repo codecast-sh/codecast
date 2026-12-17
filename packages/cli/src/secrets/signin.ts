@@ -283,7 +283,8 @@ export function unapprovedSignins(state: Record<string, SigninMemory>, host: str
 
 // ── The vault_capture_signin daemon command ─────────────────────────────────
 
-export type CaptureSigninArgs = { site: string; name?: string; where: { team_id: string } | { personal: true } };
+/** `vouch`: the command's own id, which the save names so the server counts it as the person's write, once. `access`: who may use a new team sign-in. */
+export type CaptureSigninArgs = { site: string; name?: string; where: { team_id: string } | { personal: true }; vouch?: string; access?: unknown };
 
 /**
  * The command's args as the mutation wrote them: a site, an optional name and
@@ -306,7 +307,13 @@ export function parseCaptureSigninArgs(json: string | undefined): CaptureSigninA
   }
   const team = typeof a.team_id === "string" && a.team_id ? a.team_id : null;
   if (!!team === (a.personal === true)) throw new Error("name exactly one of team_id, personal");
-  return { site, ...(a.name ? { name: a.name } : {}), where: team ? { team_id: team } : { personal: true } };
+  return {
+    site,
+    ...(a.name ? { name: a.name } : {}),
+    where: team ? { team_id: team } : { personal: true },
+    ...(typeof a.vouch === "string" && a.vouch ? { vouch: a.vouch } : {}),
+    ...(team && a.access && typeof a.access === "object" ? { access: a.access } : {}),
+  };
 }
 
 /** The `cast vault save-signin` argv the daemon runs for these args; `check` only counts the cookies (vault_check_signin). */
@@ -316,5 +323,7 @@ export function captureSigninArgv(a: CaptureSigninArgs, check = false): string[]
     ...(check ? ["--check"] : []),
     ...(a.name ? ["--name", a.name] : []),
     ...("team_id" in a.where ? ["--team", a.where.team_id] : ["--personal"]),
+    ...(!check && a.vouch ? ["--vouch", a.vouch] : []),
+    ...(!check && a.access ? ["--access-json", JSON.stringify(a.access)] : []),
   ];
 }

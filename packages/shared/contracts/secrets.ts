@@ -9,6 +9,7 @@
 // Convex, Node/Bun and the browser.
 
 import { isPublicSuffix, siteOf } from "./productView";
+import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 
@@ -45,6 +46,14 @@ export const SECRET_EVENT_KINDS = [
   "withdrawn",
   "restored",
   "redaction_sync",
+  // Access (shared/contracts/secretAccess.ts): who may use or manage it changed, with a one-line detail.
+  "access_changed",
+  // Someone without use asked for it; a manager gave it (for a session or always) or declined.
+  "access_requested",
+  "access_given",
+  "access_declined",
+  // A manager ended a session give before it ran out.
+  "give_ended",
 ] as const;
 export type SecretEventKind = (typeof SECRET_EVENT_KINDS)[number];
 
@@ -742,7 +751,8 @@ export type SecretMeta = {
   short_id: string;
   name: string;
   kind: SecretKind;
-  status: SecretStatus;
+  /** `locked`: the viewer may not use it (a planner that reads only ready rows leaves it out as a gap). */
+  status: SecretStatus | "locked";
   workspace: string;
   team_id?: string;
   env?: string[];
@@ -750,7 +760,8 @@ export type SecretMeta = {
   note?: string;
   fingerprint?: string;
   signin_expires_at?: number;
-  created_by: string;
+  /** Absent on a locked row. */
+  created_by?: string;
   created_by_name?: string;
   created_at: number;
   updated_at: number;
@@ -775,6 +786,16 @@ export type SecretMeta = {
   touch_id?: boolean;
   /** Previous values kept for restore (`versions`). */
   version_count?: number;
+  /** The viewer's role (shared/contracts/secretAccess.ts). Absent on rows from a server before access existed: read as manage. */
+  role?: VaultRole;
+  /** The viewer may not use it: only its name, kind, short id and who has access are sent. */
+  locked?: boolean;
+  /** Who has access, when it is restricted (not everyone in the team manages it). */
+  access?: AccessSummary;
+  /** People who lost use hold the current value: rotate it (shared/contracts/secretAccess.ts isExposed). */
+  exposed?: boolean;
+  /** Open asks for access, shown to its managers and to the asker. */
+  access_asks?: { by: string; by_name?: string; why: string; at: number; mine: boolean; decision_id?: string }[];
 };
 
 /** One previous value of a secret, as `versions` lists it: metadata only. */
@@ -798,7 +819,9 @@ export const DENY = "Deny";
 
 /** Whether answering `decision` with option `index` lets its session read an Ask first secret. */
 export function approvesSecretRead(decision: { category?: string; options: readonly { label: string }[] }, index: number): boolean {
-  return decision.category === "access" && decision.options[index]?.label === APPROVE_FOR_SESSION;
+  const label = decision.options[index]?.label;
+  // An access ask's gives open a secret too (convex lib/secretAccessAsks.ts), behind the same passkey.
+  return decision.category === "access" && (label === APPROVE_FOR_SESSION || label === GIVE_FOR_SESSION);
 }
 
 /**
@@ -807,7 +830,9 @@ export function approvesSecretRead(decision: { category?: string; options: reado
  * the decision id for approve, the passkey id for remove_passkey, and the
  * user's own id for add_passkey.
  */
-export const PRESENCE_ACTIONS = ["reveal", "approve", "ask_first_off", "touch_id_off", "add_passkey", "remove_passkey"] as const;
+// `access`: an access change a passkey must confirm (a widening of a Touch ID secret, an admin's override, a group
+// edit that reaches restricted secrets), on a secret id or a group id.
+export const PRESENCE_ACTIONS = ["reveal", "approve", "ask_first_off", "touch_id_off", "add_passkey", "remove_passkey", "access"] as const;
 export type PresenceAction = (typeof PRESENCE_ACTIONS)[number];
 
 /** How long a presence challenge waits for its assertion, and then how long the grant it earns stays usable. */
@@ -834,6 +859,7 @@ export const PRESENCE_PHRASE: Record<PresenceAction, string> = {
   touch_id_off: "turn Touch ID off",
   add_passkey: "add another passkey",
   remove_passkey: "remove a passkey",
+  access: "change who can use this",
 };
 
 export function presenceRequiredMessage(action: PresenceAction): string {
@@ -922,9 +948,11 @@ export const SECRET_HEALTH_DAYS = { expiring: 3, unused: 1, stale: 90 } as const
 /** A sign-in that has not expired yet but will within SECRET_HEALTH_DAYS.expiring. */
 export const isExpiring = (exp: number, now: number) => exp > now && exp - now < SECRET_HEALTH_DAYS.expiring * DAY_MS;
 
-/** The order every Vault list shows: open requests first, then by name. */
+const STATUS_RANK: Record<SecretMeta["status"], number> = { requested: 0, ready: 1, locked: 2 };
+
+/** The order every Vault list shows: open requests first, then the secrets you can use, then locked ones; each by name. */
 export const compareSecrets = (a: Pick<SecretMeta, "status" | "name">, b: Pick<SecretMeta, "status" | "name">) =>
-  a.status === b.status ? a.name.localeCompare(b.name) : a.status === "requested" ? -1 : 1;
+  a.status === b.status ? a.name.localeCompare(b.name) : STATUS_RANK[a.status] - STATUS_RANK[b.status];
 
 /**
  * A ready secret's health from its metadata alone: a sign-in past or within
