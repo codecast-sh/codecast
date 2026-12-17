@@ -592,6 +592,11 @@ async function pullSetupMarks(deps: OrgInitDeps, receipt: TemplateReceipt): Prom
   const status = await request(deps, "/cli/org/template/instance-status", { instance_key: receipt.key });
   receipt.setup = { ...receipt.setup, ...(status.setup_marks ?? {}) };
   // An answer a person gave on the role page after the hire lands in the receipt and so in the instance file.
+  // A receipt bound before the host step recorded what it wrote holds that
+  // write in its answers until this merge, so they become the base the
+  // instance file is settled against: a role-page change then counts as the
+  // answer moving, and only a value changed in the file itself is kept.
+  receipt.instanceWritten ??= { ...(receipt.config ?? {}) };
   const answered = Object.entries((status.config ?? {}) as Record<string, string>).filter(([, v]) => typeof v === "string" && v !== "");
   if (answered.length) receipt.config = { ...receipt.config, ...Object.fromEntries(answered) };
 }
