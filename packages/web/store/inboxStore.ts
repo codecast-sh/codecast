@@ -12830,8 +12830,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     row.background_sessions = background ? [...rest, sessionId] : rest;
   }),
 
-  // "Park idle sessions" on a machine's overload alert. The stamp is the
-  // request; the daemon hears it in its next report answer.
+  // "Park idle sessions" on an overload alert: the daemon hears the stamp in its next report answer.
   requestIdlePark: asyncAction(function (this: Draft, deviceId: string) {
     const row = Object.values(this.machineResources ?? {}).find((r: any) => r.device_id === deviceId) as any;
     if (row) row.idle_park_requested_at = Date.now();
