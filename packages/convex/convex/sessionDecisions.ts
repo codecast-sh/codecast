@@ -14,7 +14,7 @@
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
 import { lineFeedHoldsTask } from "./lib/lineFeed";
-import { fireRoleNeedsInput } from "./agentTasks";
+import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";

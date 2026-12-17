@@ -42,7 +42,8 @@ import {
   scheduleLiveActivityRefresh,
   settleLiveActivitySend,
 } from "./lib/liveActivityRefresh";
-import { deriveConversationVerdict, auqQuestionPreview, notifPreview } from "./notifications";
+import { auqQuestionPreview, notifPreview } from "./notifications";
+import { deriveConversationVerdict } from "./lib/conversationVerdict";
 import { needsInputKind, HEARTBEAT_ALIVE_MS } from "./inboxFilters";
 import { isAgentSpawnedConversation } from "./ccAccountsShared";
 import { APNS_LIVE_ACTIVITY_TOPIC, apnsTokenIsDead, sendApns, type ApnsEnvironment, type ApnsSendResult } from "./apns";

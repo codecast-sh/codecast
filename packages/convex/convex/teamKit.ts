@@ -29,7 +29,7 @@ import {
   workspaceGrantsAccess,
 } from "./lib/access";
 import { recordConsent } from "./capabilityBindings";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { identityText, sanitizeReported } from "./capabilityState";
 import {
   MAX_DESCRIPTION_CHARS,

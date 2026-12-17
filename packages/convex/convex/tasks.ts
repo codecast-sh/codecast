@@ -13,7 +13,7 @@ import { taskWork } from "./lib/orgOwnership";
 import { ownerOf } from "@codecast/shared/contracts/orgLead";
 import { matchHandle, teamRoster } from "./lib/mentionResolve";
 import { chainAssignees, roleAssigneeInfo, type AssigneeInfo } from "@codecast/shared/contracts/orgAssignee";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { resolveSpawnDefinition, resolveTaskSpawnDevice } from "./spawn";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { fromCallWorkspace, resolveFromCall } from "./callReads";

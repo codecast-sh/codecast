@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { api, internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
-import { isLowSignalPrompt } from "./titleGeneration";
+import { isLowSignalPrompt } from "./lib/titleText";
 import { verifyApiToken } from "./apiTokens";
 import { CHEAP_MODEL, parseJsonBlock, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
 import { openaiFetch } from "./lib/openai";

@@ -25,12 +25,12 @@ import { resolveConversationRefRanked } from "../conversationSessionLookup";
 import { canAccessConversation, canAccessPullRequest, canAccessTask } from "./access";
 import { taskByRef } from "./taskGraph";
 import { patchTask, tasksOriginatedBy } from "./agentTaskRows";
-import { taskName } from "./waitSetters";
+import { taskName } from "./taskName";
 import { sessionSettledWhy } from "./sessionSettle";
 import { WORKER_SETTLE_WORDS } from "@codecast/shared/contracts";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { parseWaitingOnRef, personWaitNeedsAsk, prOfWaitingRef, prWaitingRef, type WaitingOnKind } from "@codecast/shared/contracts/waitingOn";
-import { armEscalation, askPerson, withdrawPersonCards, type PersonAsk } from "./personWait";
+import { armEscalation, type PersonAsk } from "./personWaitArm";
 
 type Ctx = MutationCtx;
 type Conv = Doc<"conversations">;
@@ -76,7 +76,10 @@ export async function resolveWaitingOn(ctx: Ctx, userId: Id<"users">, conv: Conv
   const prev = conv.waiting_on;
   const held = prev?.kind === "person" && prev.ref === parsed.ref && prev.decision_id ? ((await ctx.db.get(prev.decision_id)) as Doc<"session_decisions"> | null) : null;
   if (held?.status === "pending" && held.question.trim() === ask.question.trim()) return { kind: "person", ref: parsed.ref, decision_id: held._id };
-  return { kind: "person", ref: parsed.ref, decision_id: await askPerson(ctx, conv, parsed.ref, ask) };
+  // Through an internal ref: the decisions system loads only when a person is asked.
+  const asked: { id: Id<"session_decisions"> } | { error: string } = await ctx.runMutation(internal.waitingOn.askPersonFor, { conversation_id: conv._id, person: parsed.ref, ask: { question: ask.question, options: ask.options.map((o) => ({ label: o.label, ...(o.description !== undefined ? { description: o.description } : {}) })) } });
+  if ("error" in asked) throw new Error(asked.error);
+  return { kind: "person", ref: parsed.ref, decision_id: asked.id };
 }
 
 /** A pull request the server has seen merged or closed, in a team one of
@@ -108,7 +111,9 @@ export async function writeWaitingOn(ctx: Ctx, conv: Conv, next: WaitingOnTarget
   if (prev?.kind === "pr") await cancelPrWake(ctx, conv._id, prev.ref);
   // Written first, so the old card's withdrawal finds no wait of its own to settle.
   await ctx.db.patch(conv._id, { waiting_on: next ? { ...next, at: now } : undefined });
-  if (prev?.kind === "person") await withdrawPersonCards(ctx, prev, now);
+  if (prev?.kind === "person" && (prev.decision_id || prev.escalation_id)) {
+    await ctx.runMutation(internal.waitingOn.withdrawPersonCardsFor, { ...(prev.decision_id ? { decision_id: prev.decision_id } : {}), ...(prev.escalation_id ? { escalation_id: prev.escalation_id } : {}), now });
+  }
   if (next?.kind === "pr") await ctx.scheduler.runAfter(0, internal.waitingOn.armPrWake, { conversation_id: conv._id });
   if (next?.kind === "person" && next.decision_id) await armEscalation(ctx, conv._id, next.decision_id);
 }

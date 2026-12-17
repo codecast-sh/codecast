@@ -78,7 +78,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { isTeamMember } from "./privacy";
 import { callTeamsOf, isOwnerOnlyRoom, sessionIsOwnerOnly } from "./callRoomOwnership";
 import { canAccessChannel, isCommunity, isRestricted } from "./chatAccess";
-import { teamFeatureOffMessage, teamHasFeature } from "./teamFeatures";
+import { teamFeatureOffMessage, teamHasFeature } from "./lib/teamFeatureGuard";
 import { checkGuestRoster, endGuestAdmissions, roomHasGuestLinks } from "./lib/callGuestAdmission";
 // Key shapes, builders and lease timings are the shared contract
 // (@codecast/shared/contracts/callRoomKeys) so the web client can build keys
