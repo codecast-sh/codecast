@@ -19,7 +19,7 @@ import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MAR
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
-import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unclaimedLine, underTarget } from "./taskClaim.js";
+import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
@@ -1621,8 +1621,8 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   const unit = findSystemDaemonUnit();
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
-  stopDaemon();
-  startDaemon({ afterStop: true });
+  const log = console.log; console.log = console.error; stopDaemon(); // its notes on stderr: the command that auto-updated may have its stdout captured
+  startDaemon({ afterStop: true }); console.log = log;
   return true;
 }
 
@@ -18115,8 +18115,10 @@ async function printTaskShow(t: any, options: any, line?: import("./taskShow.js"
  *  the server's notes unless `quiet` (--json prints the result instead). */
 async function afterTaskStarted(shortId: string, sessionId: string | null, result: any, opts: { quiet?: boolean } = {}): Promise<void> {
   const boundPlan = await recordTaskStart(sessionId, shortId, result.plan_id, (planId, session) =>
-    cliPost("/cli/plans/bind", { short_id: planId, session_id: session }));
+    cliPost("/cli/plans/bind", { short_id: planId, session_id: session }, { throwOnError: true }));
   if (opts.quiet) return;
+  const unbound = unboundStartLine(result, shortId); // the start moved the task but bound no session
+  if (unbound) console.log(`${c.yellow}${unbound}${c.reset}`);
   const blockers = listedBlockers({ open_blockers: result.open_blockers ?? [] }, checkoutWords(getRealCwd()));
   // A session now holds a task that cannot move yet: say how to park it.
   const park = sessionId && blockers.length ? ` ${parkingLine((result.open_blockers ?? []).filter((b: unknown) => typeof b === "object"), shortId)}` : "";

@@ -51,6 +51,8 @@ beforeEach(() => {
   fetchFailure = false;
   slackAnswer = { ok: true, access_token: "test-bot-token", bot_user_id: "bot", team: { id: "slack-team", name: "Test Workspace" }, app_id: "test-app", authed_user: { id: "slack-alice", access_token: "test-person-token", scope: "chat:write" } };
   globalThis.fetch = (async (input: any, init: any) => {
+    // A fetch another test file left in flight can land while this mock is installed; only Slack calls belong to these tests.
+    if (!String(input).startsWith("https://slack.com/")) return originalFetch(input, init);
     requests.push({ url: String(input), body: new URLSearchParams(init.body) });
     if (fetchFailure) throw new Error("network unavailable");
     return Response.json(slackAnswer);

@@ -6,20 +6,17 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { canReadRun, enrichRun, newRunReads, withAgentSessions } from "./workflow_runs";
+import { canReadRun, enrichRun, feedWorkflowOf, newRunReads, withAgentSessions, type RunReads } from "./workflow_runs";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { LIVE_RUN_STATUSES, SHIPPING_FLOWS } from "@codecast/shared/contracts/shipRun";
 import { workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
-import { runWorkflowOf } from "./lib/runGraph";
 
 /** A run of a flow a session's change goes through (its graph takes a branch: the session's edits frozen onto one), a flow the session wrote for it included, not a deploy or a line run it also started. */
-async function takesSessionChange(ctx: any, run: any, cache: Map<string, boolean>): Promise<boolean> {
-  if (!run.workflow_id) return false;
-  // The graph the run executes (lib/runGraph.ts), once per version the runs pinned.
-  const key = `${run.workflow_id}@${run.flow_versions?.[0]?.version_id ?? run.graph_version_id ?? ""}`;
-  if (!cache.has(key)) cache.set(key, sourceTakesSessionChange((await runWorkflowOf(ctx, run))?.source));
-  return cache.get(key)!;
+async function takesSessionChange(ctx: any, run: any, reads: RunReads): Promise<boolean> {
+  // The graph the run executes (lib/runGraph.ts), read once per workflow and pinned version through the feed's own
+  // reads, which enrichRun reuses: a graph is ~150 KB and a workflows row up to ~120 KB, read per run otherwise.
+  return sourceTakesSessionChange((await feedWorkflowOf(ctx, run, reads))?.source);
 }
 
 const LIVE = ["pending", "running", "paused"] as const;
@@ -27,8 +24,8 @@ const LIVE = ["pending", "running", "paused"] as const;
 /** A run a session's change feeds carry: its flow takes the change (a variant that only extends a library flow by
  *  name reads its takes from there, flowRunAttr), or it is a live run of a shipping flow whose base the source alone
  *  cannot name (one extended by file path), which the rail splits a session by. */
-async function countsAsChangeRun(ctx: any, run: any, cache: Map<string, boolean>): Promise<boolean> {
-  return (await takesSessionChange(ctx, run, cache)) || (LIVE_RUN_STATUSES.has(run.status) && SHIPPING_FLOWS.has(run.workflow_name ?? ""));
+async function countsAsChangeRun(ctx: any, run: any, reads: RunReads): Promise<boolean> {
+  return (await takesSessionChange(ctx, run, reads)) || (LIVE_RUN_STATUSES.has(run.status) && SHIPPING_FLOWS.has(run.workflow_name ?? ""));
 }
 
 export const forConversation = query({
@@ -48,10 +45,9 @@ export const forConversation = query({
       .take(3)))).flat();
     const runs = [...live, ...ended].filter((r) => r.run_kind !== "workflow");
     const readable = [];
-    const kinds = new Map<string, boolean>();
-    for (const r of runs) if ((await countsAsChangeRun(ctx, r, kinds)) && (await canReadRun(ctx, userId, r))) readable.push(r);
-    const budget = { reads: 120 };
     const reads = newRunReads();
+    for (const r of runs) if ((await countsAsChangeRun(ctx, r, reads)) && (await canReadRun(ctx, userId, r))) readable.push(r);
+    const budget = { reads: 120 };
     const out = await Promise.all(readable.map(async (r) => enrichRun(ctx, await withAgentSessions(ctx, r, budget), reads)));
     return out.sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
   },
@@ -90,20 +86,20 @@ export const forTeam = query({
     const workspace = `team:${args.team_id}`;
     if (!(await workspaceGrantsAccess(ctx, userId, workspace))) return [];
     const runs = await ctx.db.query("workflow_runs").withIndex("by_workspace_updated", (q) => q.eq("workspace", workspace)).order("desc").take(RECENT_RUNS);
-    const kinds = new Map<string, boolean>();
+    const reads = newRunReads();
     const seen = new Set<string>();
     const picked: any[] = [];
     for (const r of runs) {
       if (!r.spawner_conversation_id || r.run_kind === "workflow" || seen.has(String(r.spawner_conversation_id))) continue;
-      if (!(await countsAsChangeRun(ctx, r, kinds))) continue;
+      if (!(await countsAsChangeRun(ctx, r, reads))) continue;
       seen.add(String(r.spawner_conversation_id));
       if (await canReadRun(ctx, userId, r)) picked.push(r);
     }
     // The same rows every run feed writes (one home: workflowRuns), so an inbox card and a run card read one run.
-    const budget = { reads: 150 };
-    const reads = newRunReads();
-    const out = await Promise.all(picked.map(async (r) => enrichRun(ctx, await withAgentSessions(ctx, r, budget), reads)));
-    return out;
+    // Without the stations' sessions: a card reads only each node's status, and the store keeps the sessions a run's
+    // own feed attached (carryNodeSessions). Joined here they read every running station's conversation and its task's
+    // comments, so each message any station wrote re-ran this for every window of the team (12 MB a call, 3 a second).
+    return await Promise.all(picked.map((r) => enrichRun(ctx, r, reads)));
   },
 });
 
