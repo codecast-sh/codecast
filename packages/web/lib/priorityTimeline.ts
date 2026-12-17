@@ -175,6 +175,23 @@ function byDay<E extends { key: string }>(entries: readonly E[], now: number, tz
 /** When a done item finished: a task when it closed (else its last update), anything else its last activity. */
 const doneAt = (i: { kind?: string; last_active_at: number; closed_at?: number | null }): number => (i.kind === "task" ? i.closed_at ?? i.last_active_at : i.last_active_at);
 
+/**
+ * A priority page's History on the web: its completed items (as itemsTimeline
+ * places them) and the calls that changed it, each on the day it reached the
+ * priority, newest first under their local days. The header's bars count the
+ * completed items alone.
+ */
+export function pageTimeline<I extends { kind?: string; last_active_at: number; closed_at?: number | null }, C extends { at: number }>(
+  done: readonly I[],
+  calls: readonly C[],
+  now: number = Date.now(),
+  tz?: string,
+): TimelineCounts & { count: number; days: Array<{ key: string; label: string; entries: Array<{ item?: I; call?: C }> }> } {
+  const dated: Array<{ item?: I; call?: C; at: number }> = [...done.map((item) => ({ item, at: doneAt(item) })), ...calls.map((call) => ({ call, at: call.at }))];
+  const entries = dated.sort((a, b) => b.at - a.at).map(({ at, ...entry }) => ({ ...entry, key: dayKeyIn(at, tz) }));
+  return { ...byDay(entries, now, tz), last7: itemsTimeline(done, now, tz).last7 };
+}
+
 /** A priority page's completed items as a timeline: newest first under their local days, each on the day it finished (doneAt). Both apps. */
 export function itemsTimeline<I extends { kind?: string; last_active_at: number; closed_at?: number | null }>(done: readonly I[], now: number = Date.now(), tz?: string): TimelineCounts & { count: number; days: Array<{ key: string; label: string; entries: Array<{ item: I }> }> } {
   const entries = [...done].sort((a, b) => doneAt(b) - doneAt(a)).map((item) => ({ item, key: dayKeyIn(doneAt(item), tz) }));
