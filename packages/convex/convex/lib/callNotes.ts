@@ -97,9 +97,9 @@ Write the full notes of this call, for a teammate who missed it and has to act a
 - open_questions: what was raised and left unresolved, each written as a question, with who raised it.
 - disagreements: where people held different views, each person's position in one sentence in their own terms, with the line where it came to a head. Empty when nobody disagreed.${unnamed ? `
 - Nobody in this transcript is identified by voice. Leave by and raised_by out unless the words themselves name the person, and in a disagreement name each side by what it holds ("For narrowing first"), never by an invented label such as "one speaker".` : ""}
-- facts: up to 8 of the numbers that matter most: amounts, counts, percentages, dates, stated as fact. value is the figure alone, a few characters ("47%", "$25K", "~1,500", "Thursday"); label says what it measures in a few words ("LLM share of spend"). Each where it was said.
+- facts: up to 8 of the numbers that matter most: amounts, counts, percentages, dates, stated as fact. value is the figure alone, a few characters ("30%", "$8K", "~200", "Friday"); label says what it measures in a few words ("weekly signups"). Each where it was said.
 
-Read the whole transcript before writing: the decisions and the hardest questions usually come late in a call. Be specific and concrete: "Only 3 to 5 of the deals in the deal book are real" says what "they discussed the deal book" does not. Use people's first names. Keep each line short. Never invent anything that was not said, and leave a list empty rather than pad it.
+Read the whole transcript before writing: the decisions and the hardest questions usually come late in a call. Be specific and concrete: "Two of the four beta teams use it daily" says what "they discussed the beta" does not. Use people's first names. Keep each line short. Never invent anything that was not said, and leave a list empty rather than pad it.
 
 Transcript:
 ${source}`,
