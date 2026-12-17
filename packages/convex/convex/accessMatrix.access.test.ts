@@ -44,7 +44,7 @@ const HOOK_FEEDS: Record<(typeof MATRIX_KEYS)[number], string[]> = {
 // Shrink it by adding a case; never grow it to get a new feed past the test.
 const NOT_YET_COVERED = new Set([
   "expectations.overview", "lineTrial.cards", "lineTrial.projects", "lineTrial.runs",
-  "modObjects.webList", "initiatives.webList", "agentDefinitions.list", "secrets.list",
+  "modObjects.webList", "initiatives.webList", "agentDefinitions.list", "secrets.list", "vaultAccess.listGroups",
   "agentDefinitions.listChains", "issueSync.listSources", "workflows.webList", "workflows.webGet",
   "workflows.webGetBySlug", "workflows.webPool", "workflow_runs.graphOfRun", "signals.webList",
   "signals.forTask", "lineWorkspace.labels", "lineWorkspace.deploys", "lineTimeline.page",

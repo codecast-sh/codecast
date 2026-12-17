@@ -4,6 +4,8 @@
 // access afterwards is a person's job on the Vault page; a token never does it.
 import { ROLE_LABEL, type AccessSummary, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
+import { apiPost, type PublishDeps } from "../castApi.js";
+import { fail } from "../externalDataCli.js";
 
 type Grant = AccessSummary["grants"][number];
 
@@ -81,4 +83,19 @@ export function onlyAccess(spec: string, people: readonly TeamPerson[], team: st
   }
   const chosen = [...picked.values()];
   return { access: { team: "none", grants: chosen.map((p) => ({ to: { user: p._id }, role: "use" as const })) }, names: chosen.map((p) => (p.is_you ? "you" : p.name)) };
+}
+
+/** `--only` as the access a create or request sends, resolved against the team it lands in (onlyAccess). */
+export async function onlyFor(deps: PublishDeps, spec: string, where: { body: { team_id: string } | { personal: true }; label: string }): Promise<Extract<ReturnType<typeof onlyAccess>, { access: unknown }>> {
+  if (!("team_id" in where.body)) fail(`--only restricts a team secret; one in ${where.label} is already yours alone`);
+  const { people }: { people: TeamPerson[] } = await apiPost(deps, "/cli/chat/people", { team_id: where.body.team_id }, { read: true });
+  const res = onlyAccess(spec, people, where.label);
+  if ("error" in res) fail(res.error);
+  return res;
+}
+
+/** `cast vault access --json`: who can use a secret, and whether the viewer can. */
+export function accessJson(meta: SecretMeta) {
+  const { short_id, role, locked, access, exposed } = meta;
+  return { short_id, name: meta.name, workspace: meta.workspace, restricted: !!access, locked: meta.status === "locked" || !!locked, role, access, exposed: !!exposed };
 }

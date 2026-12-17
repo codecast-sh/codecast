@@ -74,8 +74,10 @@ import {
 } from "@codecast/shared/contracts/secrets";
 import { DAEMON_COMMAND_TTL_MS, formatVaultDeclined, formatVaultReady, isHostedAgentType } from "@codecast/shared/contracts";
 import { isManaged, vaultRows } from "./lib/managedSecret";
-import { accessForWrite, accessInputValidator, accessRefusal, accessSummary, accessInputOf, fillNeed, heldForPerson, roleFor, vaultAccessFor, type AccessInput, type VaultJudge } from "./lib/secretAccess";
-import { atLeast, isExposed, isRestricted, type AccessSummary, type VaultRole } from "@codecast/shared/contracts/secretAccess";
+import { captureAccessFor, runVouchFor, scopedBy, vouchFor } from "./lib/secretCapture";
+import { approvedForUser, feedRow, hasValue, liveVersions, reachedUser, valueRefOf, valueVersion, type FeedRow, type ValueRef } from "./lib/secretFeed";
+import { accessForWrite, accessInputValidator, accessRefusal, accessInputOf, fillNeed, heldForPerson, roleFor, vaultAccessFor, viewOf, type AccessInput, type RowView, type VaultJudge } from "./lib/secretAccess";
+import { atLeast, isExposed, isRestricted, type VaultRole } from "@codecast/shared/contracts/secretAccess";
 
 type SecretRow = Doc<"secrets">;
 
@@ -202,126 +204,6 @@ async function resolveConversation(ctx: any, userId: Id<"users">, ref?: string):
 
 // ── Who answers for a sign-in's sites ────────────────────────────────────────
 
-/**
- * A browser writes back every cookie it holds for a sign-in's sites, so the
- * sites are a person's decision: a token that could set them for the team
- * would plant a jar for a site and collect the real session of the next
- * teammate who signs in there. undefined when a person set them (signed in to
- * the app, or through a Save sign-in from my Chrome they asked a laptop for),
- * else the user whose token did; such a sign-in signs in and takes write-backs
- * only from that user's browsers until a person sets its sites.
- */
-async function scopedBy(ctx: any, userId: Id<"users">, person: boolean, sites: string[] | undefined): Promise<Id<"users"> | undefined> {
-  if (person || !sites?.length || (await captureAskedFor(ctx, userId, sites))) return undefined;
-  return userId;
-}
-
-/**
- * The person's own save from their Chrome still running for these sites: the
- * cookies their laptop stores with their token are theirs. Either Save sign-in
- * on the Vault page (requestSigninCapture's vault_capture_signin, pending until
- * the daemon reports it), or Run on an agent's `save-signin --from-chrome` card
- * (lib/commandRuns.ts: pressed by the person, signed in; its run_cast is acked
- * at start, so the decision's run state is what says it is still going).
- */
-/**
- * The pending vault_capture_signin of this person's that `ref` names, for these
- * sites and not yet spent: what lets a laptop's token write a restricted
- * sign-in's value for the person who asked on the web. One write spends it.
- */
-async function vouchFor(ctx: any, userId: Id<"users">, ref: string, row: SecretRow): Promise<Id<"daemon_commands"> | null> {
-  const id = ctx.db.normalizeId("daemon_commands", ref);
-  const c: Doc<"daemon_commands"> | null = id ? await ctx.db.get(id) : null;
-  if (!c || String(c.user_id) !== String(userId) || c.command !== "vault_capture_signin" || !c.person_asked) return null;
-  if (c.vouch_spent_at || c.executed_at || c.error || Date.now() - c.created_at > DAEMON_COMMAND_TTL_MS || !row.sites?.length) return null;
-  return captureIsFor(c, row) ? c._id : null;
-}
-
-/**
- * The person's pressed Run of an agent's `cast vault save-signin <site> --from-chrome` card, still going, for
- * this row (its site, its `--name`, its `--team`/`--personal`) and not yet used: the write that run makes is the
- * person's, once, like a Save sign-in they pressed on the web (vouchFor).
- */
-async function runVouchFor(ctx: any, userId: Id<"users">, row: SecretRow): Promise<Id<"session_decisions"> | null> {
-  if (!row.sites?.length) return null;
-  const now = Date.now();
-  const pressed: Doc<"session_decisions">[] = await ctx.db
-    .query("session_decisions")
-    .withIndex("by_user_status_resolved", (q: any) => q.eq("user_id", userId).eq("status", "answered").gte("resolved_at", now - DAEMON_COMMAND_TTL_MS))
-    .collect();
-  for (const d of pressed) {
-    if (d.vouch_spent_at || (d.run?.state !== "queued" && d.run?.state !== "running")) continue;
-    const argv = d.run.argv;
-    const site = chromeSigninRunSite(argv);
-    const flag = (f: string) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
-    const workspace = flag("--team") ? `team:${flag("--team")}` : argv.includes("--personal") ? `user:${String(userId)}` : null;
-    if (!site || workspace !== row.workspace || flag("--name") !== row.name) continue;
-    if (row.sites.every((s) => bareSite(s) === bareSite(site))) return d._id;
-  }
-  return null;
-}
-
-/** Whether a capture command names this row: its site, its workspace, and its name when it gives one. */
-function captureIsFor(c: Doc<"daemon_commands">, row: { name?: string; workspace: string; sites?: string[] }): boolean {
-  try {
-    const a = JSON.parse(c.args ?? "{}");
-    const workspace = a.team_id ? `team:${a.team_id}` : a.personal ? `user:${String(c.user_id)}` : null;
-    if (typeof a.site !== "string" || workspace !== row.workspace) return false;
-    if (a.name && row.name !== undefined && a.name !== row.name) return false;
-    return !!row.sites?.length && row.sites.every((s) => bareSite(s) === bareSite(a.site));
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The "Who can use it" a person picked for a Save sign-in on the web, from
- * their pending vault_capture_signin for these sites: the server applies it to
- * the sign-in their laptop creates, so a daemon that predates access (and
- * never forwards it) lands the sign-in restricted all the same.
- */
-async function captureAccessFor(ctx: any, userId: Id<"users">, row: { name: string; workspace: string; sites?: string[] }): Promise<AccessInput | null> {
-  if (!row.sites?.length) return null;
-  const now = Date.now();
-  const pending: Doc<"daemon_commands">[] = await ctx.db
-    .query("daemon_commands")
-    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
-    .collect();
-  for (const c of pending.reverse()) {
-    if (c.command !== "vault_capture_signin" || !c.person_asked || now - c.created_at > DAEMON_COMMAND_TTL_MS || !captureIsFor(c, row)) continue;
-    try {
-      const a = JSON.parse(c.args ?? "{}");
-      if (a.access) return a.access as AccessInput;
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
-async function captureAskedFor(ctx: any, userId: Id<"users">, sites: string[]): Promise<boolean> {
-  const now = Date.now();
-  const forSites = (site: unknown) => typeof site === "string" && sites.every((s) => bareSite(s) === bareSite(site));
-  const pending: Doc<"daemon_commands">[] = await ctx.db
-    .query("daemon_commands")
-    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
-    .collect();
-  const fromVaultPage = pending.some((c) => {
-    if (c.command !== "vault_capture_signin" || now - c.created_at > DAEMON_COMMAND_TTL_MS) return false;
-    try {
-      return forSites(JSON.parse(c.args ?? "{}").site);
-    } catch {
-      return false;
-    }
-  });
-  if (fromVaultPage) return true;
-  const pressed: Doc<"session_decisions">[] = await ctx.db
-    .query("session_decisions")
-    .withIndex("by_user_status_resolved", (q: any) => q.eq("user_id", userId).eq("status", "answered").gte("resolved_at", now - DAEMON_COMMAND_TTL_MS))
-    .collect();
-  return pressed.some((d) => (d.run?.state === "queued" || d.run?.state === "running") && forSites(chromeSigninRunSite(d.run.argv)));
-}
-
 /** Signed in to the app, not an api token: an agent holds the token, so guarded changes (lib/secretAccess heldForPerson) take a person. */
 const isPerson = async (ctx: any) => !!(await getAuthUserId(ctx));
 
@@ -332,13 +214,6 @@ const foreignScope = (row: { name: string; sites_by_token?: Id<"users"> }, userI
 
 // ── Values (secret_values) ───────────────────────────────────────────────────
 
-/** Where a value's ciphertext is: its secret_values row, or inline on a row written before the split (LEGACY, moveValuesOut). */
-type ValueRef = { value_id?: Id<"secret_values">; value_enc?: string };
-
-const hasValue = (h: ValueRef) => !!(h.value_id || h.value_enc);
-
-/** What an action carries to load a value later: the id, or the legacy inline ciphertext when there is none. */
-const valueRefOf = (h: ValueRef): ValueRef => (h.value_id ? { value_id: h.value_id } : { value_enc: h.value_enc });
 
 /** A holder's value as a secret_values row, moving a legacy inline ciphertext there first. */
 async function valueIdOf(ctx: any, secret: { _id: Id<"secrets">; workspace: string }, h: ValueRef): Promise<Id<"secret_values"> | undefined> {
@@ -404,7 +279,6 @@ async function clearApprovals(ctx: any, row: SecretRow, which: "approved" | "all
 // ── Bookkeeping ──────────────────────────────────────────────────────────────
 
 /** The version of a row's value a write-back names; a row stored before value_updated_at existed falls back to updated_at. */
-const valueVersion = (row: SecretRow) => row.value_updated_at ?? row.updated_at;
 
 /**
  * The version a new value gets: past the millisecond it is written in and past
@@ -476,34 +350,8 @@ async function namesOf(ctx: any, ids: (Id<"users"> | undefined)[]): Promise<Map<
   return out;
 }
 
-/** What one viewer may see of a row beyond its metadata: their role, who has access, the asks they may answer. */
-type RowView = { role: VaultRole; access?: AccessSummary; asks?: SecretMeta["access_asks"] };
-
-const nameFrom = (ctx: any, names: Map<string, string>) => async (id: Id<"users">) => names.get(String(id)) ?? displayName(await ctx.db.get(id));
-
-async function viewOf(ctx: any, row: SecretRow, judge: VaultJudge, names: Map<string, string>): Promise<RowView> {
-  const role = judge.roleOf(row);
-  if (!isRestricted(row.access as any)) return { role };
-  const access = await accessSummary(ctx, row, nameFrom(ctx, names));
-  // An ask is its asker's and its answerers': the managers and the admins.
-  const answers = role === "manage" || judge.isAdminOf(row);
-  const open = (await ctx.db.query("secret_access_asks").withIndex("by_secret_user", (q: any) => q.eq("secret_id", row._id)).collect())
-    .filter((a: Doc<"secret_access_asks">) => !a.declined_at && (answers || String(a.user_id) === String(judge.userId)));
-  const asks = await Promise.all(open.map(async (a: Doc<"secret_access_asks">) => ({
-    by: String(a.user_id), by_name: await nameFrom(ctx, names)(a.user_id), why: a.why, at: a.at, mine: String(a.user_id) === String(judge.userId),
-    decision_id: a.decision_id ? String(a.decision_id) : undefined,
-    // The asking session, by short id, so an answerer can open it before giving it the secret.
-    session: a.conversation_id ? ((await ctx.db.get(a.conversation_id)) as Doc<"conversations"> | null)?.short_id ?? undefined : undefined,
-  })));
-  return { role, access, ...(asks.length ? { asks } : {}) };
-}
-
-/**
- * A row as every surface sees it: metadata only. Built field by field so a new
- * column never leaks by default. A viewer without use gets the locked
- * projection: what it is called and who has access, nothing about the value,
- * its use, its guards or why it was asked for.
- */
+/** A row as every surface sees it: metadata only, field by field so a new column never leaks. A viewer without use gets
+ *  the locked projection: its name and who has access, nothing about the value, its use, its guards or why it was asked for. */
 function metaOf(row: SecretRow, names: Map<string, string>, view: RowView = { role: "manage" }): SecretMeta {
   // A request holds no value, and whoever fills it needs to see what it is for: never locked.
   if (view.role === "none" && row.status === "ready") {
@@ -772,8 +620,7 @@ export const valueTarget = internalQuery({
     if (row.status !== args.want && !renew) {
       return { error: args.want === "ready" ? `${row.name} has no value yet (${row.short_id} is a request): fill it with cast vault fulfill ${row.name}` : alreadyFilled(row) };
     }
-    // A sign-in saved again from the person's own Chrome, at their ask on the web, is the person's write: the
-    // laptop names the vault_capture_signin it runs, still pending, for this site, and not yet used (vouchFor).
+    // A sign-in saved again from the person's own Chrome at their press (lib/secretCapture) is the person's write.
     const vouched = row.kind === "signin" ? (args.vouch ? await vouchFor(ctx, args.user_id, args.vouch, row) : null) ?? (await runVouchFor(ctx, args.user_id, row)) : null;
     return { renew, vouched: vouched ? String(vouched) : undefined, id: row._id, workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
   },
@@ -791,8 +638,7 @@ export const storeValue = internalMutation({
     person: v.boolean(),
     // A fill's choice of who may use it, replacing the request's proposal; the filler keeps manage.
     access: v.optional(accessInputValidator),
-    // A person's capture this write runs for (valueTarget vouchFor): it counts as the person for a restricted
-    // sign-in's guard, never for Ask first's, and is spent here.
+    // The person's press this write runs for (valueTarget): a person for a restricted sign-in, never for Ask first; spent here.
     vouch: v.optional(v.union(v.id("daemon_commands"), v.id("session_decisions"))),
     // refresh: the value_updated_at this machine read the row at; a value written since refuses the write-back.
     // A login rotate passes the version it merged from, so a write in between is merged again rather than lost.
@@ -1168,10 +1014,6 @@ export const setTouchId = mutation({
   },
 });
 
-async function liveVersions(ctx: any, secretId: Id<"secrets">, now: number): Promise<Doc<"secret_versions">[]> {
-  const rows: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", secretId)).order("desc").collect();
-  return rows.filter((r) => r.expires_at > now);
-}
 
 /** A secret's previous values, newest first: metadata only. */
 export const versions = query({
@@ -1602,94 +1444,6 @@ export const cliRead = action({
   },
 });
 
-/** Whether one of the user's own sessions holds a live approval (approvalHolds) to read this Ask first secret; with `live` false, whether any ever got one for its current value (a new value or a switch drops them). */
-async function approvedForUser(ctx: any, row: SecretRow, userId: Id<"users">, now: number, live = true): Promise<boolean> {
-  const approvals = await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect();
-  for (const a of approvals) {
-    if (a.status !== "approved") continue;
-    const conversation: any = await ctx.db.get(a.conversation_id);
-    if (conversation && String(conversation.user_id) === String(userId) && (!live || approvalHolds(a, conversation, now))) return true;
-  }
-  return false;
-}
-
-/**
- * Event kinds that mean a value reached a user's terminal or agents, which
- * puts an Ask first value in their daemon's feed: an agent of theirs read it
- * or signed in with it, or their daemon loaded it to redact. A reveal reached
- * the person's screen only and stays in the trail alone: the feed's token is
- * the gated agent's too, so counting it would hand a Touch ID reveal to the agent.
- */
-const FEED_KINDS = ["read", "signed_in", "redaction_sync"] as const;
-
-/** Whether a value of the row reached `userId` by one of `kinds`: by default its current value (since it was written); with `before`, one it held until then. */
-async function reachedUser(
-  ctx: any,
-  row: SecretRow,
-  userId: Id<"users">,
-  { kinds = FEED_KINDS, before }: { kinds?: readonly (typeof FEED_KINDS)[number][]; before?: number } = {},
-): Promise<boolean> {
-  for (const kind of kinds) {
-    const hit = await ctx.db
-      .query("secret_events")
-      .withIndex("by_secret_actor_kind_at", (q: any) => {
-        const at = q.eq("secret_id", row._id).eq("actor_user_id", userId).eq("kind", kind);
-        return before === undefined ? at.gte("at", valueVersion(row)) : at.lte("at", before);
-      })
-      .first();
-    if (hit) return true;
-  }
-  return false;
-}
-
-/**
- * The rows whose values go to the user's daemon, each with its current value
- * and the previous ones still restorable: a value rotated away after a leak
- * still sits in logs and files an agent may print. An Ask first secret goes
- * once its current value has reached the user's agents (an approval for one
- * of their sessions, a read, a copy already in their daemon; not their own
- * reveal on screen, FEED_KINDS) and stays until
- * a new value: an approval that lapsed, a session that ended or a switch to
- * Ask first after a leak leaves the value in agents' hands and terminals, so
- * it must stay redacted. A value it held before (kept) stays too, so a rotate
- * after a leak keeps the leaked value redacted. A user a value never reached
- * is not sent it, since the feed's token is the gated agent's too. `unsent`
- * marks a row whose current value this user's daemon has not loaded yet
- * (recordRedactionSync); a kept value was recorded when it was current. Value
- * refs only; the action loads the ciphertexts a batch at a time.
- */
-/** `byRole`: its current value is in the feed only because the user may use it now, so a narrowing mid-fetch takes it out (recordRedactionSync). */
-// `byRole`: held only because the user has use, so recordRedactionSync judges it again; if that drops it, only the
-// values at `ifDropped` (kept versions that reached the user) still go out.
-type FeedRow = { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; values: ValueRef[]; unsent: boolean; byRole: boolean; ifDropped: number[] };
-
-/**
- * One row's place in a user's feed, or null: its current value when they
- * hold it, and the kept values that reached them. Who uses it holds it as
- * today (Ask first gating that); whoever's agents read the current value keeps
- * it redacted until the next value, whatever their role now. A person who
- * lost use and held only a daemon copy stops.
- */
-async function feedRow(ctx: any, r: SecretRow, userId: Id<"users">, judge: VaultJudge, now: number): Promise<FeedRow | null> {
-  if (r.status !== "ready" || !hasValue(r) || isManaged(r)) return null;
-  const uses = atLeast(judge.roleOf(r), "use");
-  const restricted = isRestricted(r.access as any);
-  const readIt = restricted && (await reachedUser(ctx, r, userId, { kinds: ["read", "signed_in"] }));
-  const held = (uses && (!r.ask_first || (await approvedForUser(ctx, r, userId, now, false)) || (await reachedUser(ctx, r, userId)))) || readIt;
-  const byRole = held && restricted && !readIt;
-  const kept: ValueRef[] = [];
-  const reached: number[] = [];
-  for (const ver of await liveVersions(ctx, r._id, now)) {
-    if (ver.workspace !== r.workspace) continue;
-    const reachedIt = (!held || byRole) && (await reachedUser(ctx, r, userId, { before: ver.rotated_at }));
-    if (held || reachedIt) kept.push(valueRefOf(ver));
-    if (reachedIt) reached.push(kept.length);
-  }
-  if (!held && !kept.length) return null;
-  const unsent = held && !(await reachedUser(ctx, r, userId, { kinds: ["redaction_sync"] }));
-  return { id: r._id, name: r.name, kind: r.kind, workspace: r.workspace, values: held ? [valueRefOf(r), ...kept] : kept, unsent, byRole, ifDropped: byRole ? reached : [] };
-}
-
 export const redactionRows = internalQuery({
   args: { user_id: v.id("users") },
   handler: async (ctx, args) => {
@@ -1714,8 +1468,7 @@ export const redactionRows = internalQuery({
  */
 export const recordRedactionSync = internalMutation({
   args: { user_id: v.id("users"), unsent: v.array(v.id("secrets")), by_role: v.array(v.id("secrets")) },
-  // The first copy of each unsent value is recorded; the rows held only because the user may use them are judged
-  // again, by role alone, so a narrowing that landed while the action decrypted sends nothing it took away.
+  // Records each unsent value's first copy; rows held only by role are judged again, so a narrowing mid-fetch sends nothing.
   handler: async (ctx, args): Promise<string[]> => {
     const judge = await vaultAccessFor(ctx, args.user_id);
     const dropped: string[] = [];
@@ -1726,8 +1479,7 @@ export const recordRedactionSync = internalMutation({
     for (const id of args.unsent) {
       if (dropped.includes(String(id))) continue;
       const row = await ctx.db.get(id);
-      // Stamped no earlier than the value's version (which runs a millisecond ahead of its write), so a sync in the
-      // rotate's own millisecond counts for the value it carried.
+      // Stamped no earlier than the value's version (a millisecond ahead of its write): a sync in that millisecond counts.
       if (row && !(await reachedUser(ctx, row, args.user_id, { kinds: ["redaction_sync"] }))) await recordSecretEvent(ctx, row, "redaction_sync", { actor: args.user_id, at: Math.max(Date.now(), valueVersion(row)) });
     }
     return dropped;

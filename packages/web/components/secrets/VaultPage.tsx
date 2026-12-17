@@ -10,7 +10,7 @@
 
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, FileUp, Globe, Lock, Plus, Search, ShieldCheck, UserRound, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, FileUp, Globe, Plus, Search, ShieldCheck, UserRound, X } from "lucide-react";
 import { type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
 import { useLinkedSecret, useSecrets, useSecretsLoaded, useVaultScope } from "../../hooks/useSyncSecrets";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -32,7 +32,7 @@ import { DeclineRequest, ValueEditor } from "./ValueForm";
 import { CommandDisclosure, KindGlyph, LinkedText, RequestHead, ScopeMark } from "./parts";
 import { KIND } from "../../lib/secretLook";
 import { Button } from "../ui/button";
-import { AccessAskCard, AccessChip, CanUseFilter } from "./AccessSection";
+import { AccessAskCard, AccessChip, AccessFilters, ExposedMark } from "./AccessSection";
 import { HEALTH, envPairLabel, filterSecrets, type CanUsePick, formatIn, isOlderAsk, isOpenAsk, isStub, secretHealth, whereUsed, type Scope } from "./vaultModel";
 import { useSampleVault } from "./sampleVault";
 import { VaultSource } from "./VaultSource";
@@ -121,25 +121,6 @@ function AttentionFilter({ on, count, onChange }: { on: boolean; count: number; 
       <span className="size-1.5 rounded-full bg-sol-orange" />
       Needs attention
       <span className="tabular-nums text-sol-text-dim">{count}</span>
-    </button>
-  );
-}
-
-/** Show only the secrets that are not open to the whole team: the ones access decides. */
-function RestrictedFilter({ on, count, onChange }: { on: boolean; count: number; onChange: (on: boolean) => void }) {
-  if (!count && !on) return null;
-  return (
-    <button
-      type="button"
-      aria-pressed={on}
-      onClick={() => onChange(!on)}
-      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-[3px] text-[12px] transition-colors ${on ? "border-sol-blue/60 bg-sol-blue/10 text-sol-text" : "border-sol-border/60 text-sol-text-muted hover:text-sol-text"} ${modernChip({ active: on })}`}
-      aria-label="Restricted"
-      title="Restricted: not open to the whole team"
-      data-vault-restricted={on ? "on" : "off"}
-    >
-      <Lock size={11} />
-      <span className="tabular-nums">{count}</span>
     </button>
   );
 }
@@ -369,12 +350,7 @@ function SecretRow({ row, teamName, showScope, onlyMe, cols, detailOpen, active,
         <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           <span className={`max-w-[60%] truncate font-mono text-[13px] ${row.locked ? "text-sol-text-muted" : "text-sol-text"} ${fit === "narrow" ? "min-w-[4ch]" : "shrink-0"}`}>{row.name}</span>
           {row.access && !showScope ? <AccessChip row={row} /> : null}
-          {row.exposed ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-meta text-sol-orange" title="People who lost access still hold this value: rotate it" data-vault-exposed-mark>
-              <span className="size-1.5 rounded-full bg-sol-orange" />
-              Old value out
-            </span>
-          ) : null}
+          {row.exposed ? <ExposedMark /> : null}
           {onlyMe ? (
             <span className="shrink-0 text-sol-text-dim" title="Only me" data-vault-scope-mark="personal">
               <UserRound size={12} />
@@ -657,8 +633,7 @@ function VaultBody({ fit }: { fit: Fit }) {
   const filterBody = (
         <>
           <AttentionFilter on={attention} count={attentionCount} onChange={setAttention} />
-          <RestrictedFilter on={restricted} count={restrictedCount} onChange={setRestricted} />
-          {keys.team?.startsWith("team:") && (restrictedCount > 0 || canUse) && <CanUseFilter teamId={keys.team.slice(5)} value={canUse} onChange={setCanUse} />}
+          <AccessFilters restricted={restricted} count={restrictedCount} onRestricted={setRestricted} teamId={keys.team?.startsWith("team:") ? keys.team.slice(5) : null} canUse={canUse} onCanUse={setCanUse} />
           {scopeFilterUseful && <ScopeFilter value={scope} onChange={setScope} counts={counts} />}
           <label className={`relative ${searchShut ? "w-7 shrink-0 cursor-pointer" : fit === "narrow" ? "min-w-[12rem] flex-1" : listFit === "narrow" ? "min-w-0 flex-1" : "w-56"}`} title={searchShut ? "Search" : undefined}>
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-sol-text-dim" />
@@ -779,11 +754,7 @@ function VaultBody({ fit }: { fit: Fit }) {
                     ))}
                     {!olderOpen && older.length > 0 && <OlderToggle open={false} count={older.length} onToggle={() => setOlderOpen(true)} />}
                     {/* Someone asking to use a restricted secret this viewer manages: answered here. */}
-                    {accessAsks.map((r) => (
-                      <li key={`ask-${r._id}`}>
-                        <AccessAskCard row={r} onOpen={() => openRow(r)} />
-                      </li>
-                    ))}
+                    {accessAsks.map((r) => <li key={`ask-${r._id}`}><AccessAskCard row={r} onOpen={() => openRow(r)} /></li>)}
                   </ul>
                 </section>
                 </Grow>
