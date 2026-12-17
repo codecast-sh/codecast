@@ -79,10 +79,12 @@ export async function reportUntilTaken(
 /** One try at posting an exit report to the server: a 5xx, a 429 or no answer can pass; any other refusal will not. */
 export function postExitReport(siteUrl: string, apiToken: string): (body: ExitReport) => Promise<ExitReportAnswer> {
   return async (body) => {
+    // The machine reporting: an exit from one the deploy moved off is not the deploy's (convex deploySenders.ts).
+    const { deviceId } = await import("./remote/device.js");
     const res = await cliFetch(`${siteUrl}/cli/line/deploy/report`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: apiToken, ...body }),
+      body: JSON.stringify({ api_token: apiToken, device_id: deviceId(), ...body }),
     }, { timeoutMs: 30_000 });
     if (res.ok) return { ok: true };
     const text = await res.text().catch(() => "");
