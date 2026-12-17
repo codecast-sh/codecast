@@ -6,7 +6,9 @@ import { readFile } from "fs/promises";
 import { join } from "path";
 import { createRequire } from "module";
 import { botMetaMiddleware, prerenderedRouteCount } from "./bot-meta";
-import { isMissingMarketingPage } from "../lib/seoRoutes";
+import { shellStatus } from "./routeStatus";
+import { cachedQuery, convex } from "./shareData";
+import { api } from "../../convex/convex/_generated/api.js";
 import { registerShareRoutes, getShellHtml, shareSsrReady } from "./share";
 import { registerWeekCardImage } from "./weekCardImage";
 import { registerHashedAssets, registerMissingArtifactGuard, registerStableEntryPoints } from "./staticAssets";
@@ -260,12 +262,19 @@ registerStableEntryPoints(app);
 app.use("*", serveStatic({ root: DIST_DIR }));
 registerMissingArtifactGuard(app);
 
+async function publicProfileExists(username: string): Promise<boolean | null> {
+  const key = username.trim().toLowerCase();
+  const result = await cachedQuery(`profile:${key}`, () => convex.query(api.users.getPublicProfile, { username: key }));
+  return result ? result.value != null : null;
+}
+
 app.get("*", async (c) => {
   const html = (await getShellHtml()) ?? (await readFile(join(DIST_DIR, "index.html"), "utf-8"));
   c.header("Cache-Control", "no-cache");
-  // The page draws its own "No such post" (or guide, chapter, comparison);
-  // the status tells crawlers the same, so a mistyped or draft slug is no soft 404.
-  return c.html(html, isMissingMarketingPage(new URL(c.req.url).pathname) ? 404 : 200);
+  // An address no page answers goes out with a 404, so a mistyped slug or a
+  // stray path is no soft 404 (server/routeStatus.ts). The SPA still loads and
+  // draws its own "No such post" or empty profile.
+  return c.html(html, await shellStatus(new URL(c.req.url).pathname, publicProfileExists));
 });
 
 const port = parseInt(process.env.PORT || "3000", 10);

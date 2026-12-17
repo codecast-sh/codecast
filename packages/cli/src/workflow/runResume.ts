@@ -15,6 +15,7 @@ import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { LINE_DEPLOY_GRAPH } from "@codecast/shared/contracts/lineDeploy";
 import type { NodeOutcome, WorkflowGraph, WorkflowNode, WorkflowRunState } from "./types";
 import { stationNotRun } from "./commandStation";
+import { PANE_WRAPPER, RUNNER_EXIT_MARK, readPaneExit } from "../tmuxRoute.js";
 
 // ─── The runner's claim on a run ──────────────────────────
 
@@ -25,31 +26,93 @@ export function runnerPidFile(runId: string): string {
 /** The tmux session a run's runner lives in on this machine. */
 export const runPaneName = (runId: string): string => `wf-${runId.slice(-6)}`;
 
+/** Where a run pane records how its runner ended: the first lines of its stderr, then its exit code. */
+export function runnerLaunchLog(runId: string): string {
+  return codecastPath("workflow-runs", `${runId.replace(/[^\w-]/g, "")}.launch.log`);
+}
+
+export { RUNNER_EXIT_MARK, readPaneExit };
+
+// The pane's own command (a workflow runner, a line deploy's host): no shell rc runs and nothing is typed, so a shell
+// that asks something at startup (oh-my-zsh's update prompt) can no longer eat
+// the first keystroke of a typed line. Its arguments are the log file, the
+// PATH and the runner's argv, so no part of them is ever quoted into shell
+// text. The runner's stderr reaches the pane as before and its first 40 lines
+// reach the log; when the runner ends, the exit line is logged and the pane
+// exits with the runner's code, which ends the session and its tmux server.
+const RUN_PANE_SCRIPT = [
+  'log=$1; PATH=$2; export PATH; shift 2; t0=$(date +%s)',
+  `{ { "$@" 2>&1 1>&3 3>&-; c=$?; echo "${RUNNER_EXIT_MARK} $c $(( $(date +%s) - t0 ))"; } | awk -v f="$log" -v m="${RUNNER_EXIT_MARK}" '`
+    + 'BEGIN { printf "" > f; close(f) } '
+    + 'index($0, m " ") == 1 { print >> f; close(f); code = $2; exit } '
+    + 'n < 40 { n++; print >> f; close(f) } '
+    + '{ print; fflush() } '
+    + "END { exit code }' >&2 3>&-; } 3>&1",
+].join("\n");
+
 /**
- * The line typed into a run's pane. The runner replaces the pane's shell, so
- * the session and its tmux server (one per session, tmuxRoute.ts) end with
- * the run. A shell left behind kept its server alive forever: 247 of them on
- * 2026-10-23, and every fleet listing asks every server, so message delivery
- * waited 40s on average.
+ * The argv a run's tmux pane runs (tmux new-session's command). The runner is
+ * the pane's own process tree, so the session and its tmux server (one per
+ * session, tmuxRoute.ts) end with the run. A shell left behind kept its server
+ * alive forever: 247 of them on 2026-10-23, and every fleet listing asks every
+ * server, so message delivery waited 40s on average.
  */
 // `automatic`: the daemon's resume of a runner that died, which no person asked for (automaticResumeRefusal).
-export const runPaneLaunchLine = (cast: string[], runId: string, automatic = false): string => `exec ${cast.join(" ")} workflow run-daemon ${runId}${automatic ? " --automatic" : ""}`;
+export function runPaneCommand(cast: string[], runId: string, opts: { log: string; path: string; automatic?: boolean }): string[] {
+  return paneCommand([...cast, "workflow", "run-daemon", runId, ...(opts.automatic ? ["--automatic"] : [])], opts);
+}
+
+/** The argv a tmux pane runs to run `argv` as its own command, its stderr head and exit logged to `log`, under `path`. */
+export function paneCommand(argv: string[], opts: { log: string; path: string }): string[] {
+  return ["/bin/sh", "-c", RUN_PANE_SCRIPT, PANE_WRAPPER, opts.log, opts.path, ...argv];
+}
+
+/** Start a run's pane through `tmux` (one tmux call). */
+export async function startRunPane(
+  tmux: (args: string[]) => Promise<unknown>,
+  opts: { session: string; cwd: string; cast: string[]; runId: string; path: string; sizeArgs?: string[]; automatic?: boolean },
+): Promise<void> {
+  const log = runnerLaunchLog(opts.runId);
+  fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
+  fs.rmSync(log, { force: true });
+  await tmux(["new-session", "-d", ...(opts.sizeArgs ?? []), "-s", opts.session, "-c", opts.cwd, ...runPaneCommand(opts.cast, opts.runId, { log, path: opts.path, automatic: opts.automatic })]);
+}
+
+/** How a run pane's runner ended, from its launch log; null while it runs, or when no pane logged one. */
+export function readRunnerExit(runId: string): { code: number; seconds: number; stderr: string[] } | null {
+  return readPaneExit(runnerLaunchLog(runId));
+}
 
 const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);
 /** A fresh pane's runner has this long to claim the run before the pane counts as dead. */
 export const PANE_CLAIM_GRACE_S = 120;
 
 /**
+ * What the daemon reads of a run pane: its current command, and whether it was
+ * started with its command as the pane's own (paneCommand: a runner, a deploy host). Such a pane's
+ * current command is its wrapper's `sh` while the runner lives, and the pane
+ * is gone once it exits, so it is never a shell left behind. Panes an older
+ * daemon made started a shell and typed the runner in.
+ */
+export const RUN_PANE_FORMAT = `#{pane_current_command}|#{m:*${PANE_WRAPPER}*,#{pane_start_command}}`;
+export interface RunPane { command: string; runner?: boolean }
+export function parseRunPane(field: string, startedWithRunner: string | undefined): RunPane {
+  return { command: field, runner: startedWithRunner === "1" };
+}
+
+const leftAtShell = (pane: RunPane): boolean => !pane.runner && SHELLS.has(pane.command.replace(/^-/, ""));
+
+/**
  * Whether a run's existing pane may be replaced by a new launch. One run, one
  * pane: a run_workflow command can arrive twice (a daemon restart between
  * launching and reporting hands it to the next daemon), and killing the first
  * pane before its runner claimed the run left the run pending forever. So a
- * pane still running something other than its shell, or created moments ago,
- * stays; a pane back at its shell (the runner exited) is replaced.
+ * pane running its runner, or created moments ago, stays; a pane back at its
+ * shell (the runner exited) is replaced.
  */
-export function paneReplaceable(pane: { command: string; createdS: number } | null, nowS: number): boolean {
+export function paneReplaceable(pane: (RunPane & { createdS: number }) | null, nowS: number): boolean {
   if (!pane) return true;
-  if (!SHELLS.has(pane.command.replace(/^-/, ""))) return false;
+  if (!leftAtShell(pane)) return false;
   return nowS - pane.createdS >= PANE_CLAIM_GRACE_S;
 }
 
@@ -57,22 +120,25 @@ export function paneReplaceable(pane: { command: string; createdS: number } | nu
 export const DEAD_RUN_PANE_IDLE_S = 30 * 60;
 
 /**
- * The run panes to close: back at their shell (the runner exited, or its
- * `exec` failed, which leaves an interactive shell standing) and idle past
- * DEAD_RUN_PANE_IDLE_S. Nothing reads them and a resume makes its own pane,
- * but each kept its session: 1,420 across the five Union line hosts on
- * 2026-10-27, about 100 a host a day.
+ * The run panes to close: back at their shell (an older daemon's pane whose
+ * runner exited, or whose typed `exec` failed, which leaves an interactive
+ * shell standing) and idle past DEAD_RUN_PANE_IDLE_S. Nothing reads them and a
+ * resume makes its own pane, but each kept its session: 1,420 across the five
+ * Union line hosts on 2026-10-27, about 100 a host a day.
  */
-export function deadRunPanes(panes: ReadonlyArray<{ session: string; command: string; activityS: number }>, nowS: number): string[] {
-  return [...new Set(panes.filter((p) => p.session.startsWith("wf-") && SHELLS.has(p.command.replace(/^-/, "")) && nowS - p.activityS >= DEAD_RUN_PANE_IDLE_S).map((p) => p.session))];
+export function deadRunPanes(panes: ReadonlyArray<RunPane & { session: string; activityS: number }>, nowS: number): string[] {
+  return [...new Set(panes.filter((p) => p.session.startsWith("wf-") && leftAtShell(p) && nowS - p.activityS >= DEAD_RUN_PANE_IDLE_S).map((p) => p.session))];
 }
 
 /** Close them, through the daemon's tmux (`tmux` runs one command and resolves to its output, rejecting on failure).
  *  Async because the listing walks every tmux server: done synchronously it froze the daemon's loop for 30 to 80s under load. */
 export async function closeDeadRunPanes(tmux: (args: string[]) => Promise<string>, log: (line: string) => void, nowS = Date.now() / 1000): Promise<void> {
   let listed = "";
-  try { listed = await tmux(["list-panes", "-a", "-F", "#{session_name}|#{pane_current_command}|#{session_activity}"]); } catch { return; }
-  const panes = listed.trim().split("\n").filter(Boolean).map((l) => { const [session, command, activity] = l.split("|"); return { session: session ?? "", command: command ?? "", activityS: Number(activity) || 0 }; });
+  try { listed = await tmux(["list-panes", "-a", "-F", `#{session_name}|#{session_activity}|${RUN_PANE_FORMAT}`]); } catch { return; }
+  const panes = listed.trim().split("\n").filter(Boolean).map((l) => {
+    const [session, activity, command, runner] = l.split("|");
+    return { session: session ?? "", activityS: Number(activity) || 0, ...parseRunPane(command ?? "", runner) };
+  });
   for (const session of deadRunPanes(panes, nowS)) {
     try { await tmux(["kill-session", "-t", `=${session}`]); log(`[WORKFLOW] closed ${session}: its runner was gone and its shell idle`); } catch { /* gone */ }
   }

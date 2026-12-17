@@ -24,7 +24,7 @@ export function productionHome(prefix:string):ProductionHome {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),prefix)),bin=path.join(root,'bin'),tmp=path.join(root,'tmux');
   fs.mkdirSync(bin);fs.mkdirSync(tmp);
   for(const name of ['tmux','ps','lsof','claude','codex','gemini','opencode','pi','grok'])fs.writeFileSync(path.join(bin,name),'#!/bin/sh\nexit 1\n',{mode:0o755});
-  return {root,env:{...process.env,HOME:root,TMUX_TMPDIR:tmp,TMUX:'',PATH:bin+path.delimiter+process.env.PATH,NODE_ENV:'test'}};
+  return {root,env:{...process.env,HOME:root,CODECAST_DIR:path.join(root,'.codecast'),TMUX_TMPDIR:tmp,TMUX:'',PATH:bin+path.delimiter+process.env.PATH,NODE_ENV:'test'}};
 }
 
 /** Runs the fixture with `args` (the worker flag, then the mode) in `home`. It

@@ -92,7 +92,7 @@ import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilit
 import { reconcileFromHeartbeat } from "./capabilities/reconcile.js";
 import { deviceId, deviceLabel, isRemoteDevice, recordRemoteLaunch, stableHostnameAsync } from "./remote/device.js";
 import { UNSAFE_PATH_RE, cloneDestination, creatableStartFolder, excludedFolderStartError, missingFolderError, missingResumeFolderError, noLocalCheckoutBannerActionable, noLocalCheckoutError, placeFreshDeliverySession, type ConversationProjectInfo } from "./resumePlacement.js";
-import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, paneReplaceable, restartsForNewerFlow, runAttempt, runPaneLaunchLine, runPaneName } from "./workflow/runResume.js";
+import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, paneReplaceable, parseRunPane, readRunnerExit, restartsForNewerFlow, runAttempt, RUN_PANE_FORMAT, runPaneName, startRunPane } from "./workflow/runResume.js";
 import { liveRunIdsOf, type LiveRunsOnDevice } from "./workflow/liveRuns.js";
 import {
   accountSwitchRestartReason,
@@ -360,9 +360,11 @@ import {
 import { SubagentFinishTracker } from "./subagentFinish.js";
 import { holdForInProcessSubagent } from "./subagentPromotionGate.js";
 import { TEST_SCRATCH_DIRNAME, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
+import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
 import { TaskScheduler, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
+import { runningTriggerRuns } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
 import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
@@ -1830,12 +1832,12 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
   if (way.stopped) log(`[WORKFLOW] ${runId}: stopped pid ${way.stopped}, its runner from an attempt that ended, to start the attempt it is on now`);
   if (!hasTmux()) return { error: "tmux is not installed" };
   const tmuxSession = runPaneName(runId);
-  let pane: { command: string; createdS: number } | null = null;
+  let pane: (ReturnType<typeof parseRunPane> & { createdS: number }) | null = null;
   try {
     // list-panes, not display-message: display-message answers for a missing session with empty output and exit 0.
     // A printable separator: the routed tmux path prints a tab as "_", which read a dead runner's shell as "bash_1791761667", never replaceable.
-    const [command, created] = tmuxExecSync(["list-panes", "-s", "-t", `=${tmuxSession}`, "-F", "#{pane_current_command}|#{session_created}"], { timeout: 5000 }).trim().split("\n")[0].split("|");
-    pane = { command: command ?? "", createdS: Number(created) || 0 };
+    const [created, command, runner] = tmuxExecSync(["list-panes", "-s", "-t", `=${tmuxSession}`, "-F", `#{session_created}|${RUN_PANE_FORMAT}`], { timeout: 5000 }).trim().split("\n")[0].split("|");
+    pane = { ...parseRunPane(command ?? "", runner), createdS: Number(created) || 0 };
   } catch { /* no pane */ }
   // The pane of a leftover just stopped is that runner's, however far its exit has got.
   if (!way.stopped && !paneReplaceable(pane, Date.now() / 1000)) {
@@ -1845,11 +1847,21 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
   const projectPath = (run?.project_path ? validatePath(run.project_path) : null) || process.env.HOME || "/tmp";
   if (pane) try { tmuxExecSync(["kill-session", "-t", `=${tmuxSession}`], { timeout: 5000 }); } catch { /* none left */ }
   const { cmd: castCmd, prefixArgs: castPrefix } = resolveCastInvocation();
-  const cmdText = runPaneLaunchLine([castCmd, ...castPrefix], runId, opts.automatic);
   try {
-    await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", projectPath], { timeout: 5000 });
-    await typeIntoPane(tmuxSession, cmdText);
+    // The pane runs no shell, so the PATH an interactive shell used to give the runner comes from here: the daemon's
+    // (which its launcher starts with the login shell's, loginShellPath.ts) plus the agent bin dirs (git, bun, claude).
+    // No other rc-exported variable reaches the runner or its command steps (decision qd79rxm).
+    await startRunPane((args) => tmuxExec(args, { timeout: 5000 }), {
+      session: tmuxSession, cwd: projectPath, sizeArgs: TMUX_SIZE_ARGS, cast: [castCmd, ...castPrefix], runId, path: agentSpawnPath(), automatic: opts.automatic,
+    });
     log(`[REMOTE] Started workflow run ${runId} in tmux: ${tmuxSession}`);
+    // A runner that dies on start closes its pane at once; its launch log says why.
+    const logExit = () => {
+      const ended = readRunnerExit(runId);
+      if (ended) log(`[WORKFLOW] runner for ${runId} exited ${ended.code} after ${ended.seconds}s${ended.stderr.length ? `: ${ended.stderr.slice(0, 5).join(" | ")}` : ""}`);
+      return !!ended;
+    };
+    if (!logExit()) setTimeout(logExit, 15_000).unref?.();
     return { tmux_session: tmuxSession };
   } catch (spawnErr) {
     return { error: `Failed to start workflow: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}` };
@@ -9851,7 +9863,7 @@ async function executeRemoteCommand(
         // in a tmux pane that outlives a daemon restart, and the process there reports the exit (ct-112276).
         try {
           const { startLineDeploy, tmuxDeployPanes } = await import("./lineDeployRunner.js");
-          const panes = hasTmux() ? tmuxDeployPanes({ tmux: (a) => tmuxExecSync(a, { timeout: 5000 }), open: (a) => tmuxExec(a, { timeout: 5000 }), type: typeIntoPane, sizeArgs: TMUX_SIZE_ARGS, cast: resolveCastInvocation(), env: { PATH: agentSpawnPath() } }) : null;
+          const panes = hasTmux() ? tmuxDeployPanes({ tmux: (a) => tmuxExecSync(a, { timeout: 5000 }), open: (a) => tmuxExec(a, { timeout: 5000 }), sizeArgs: TMUX_SIZE_ARGS, cast: resolveCastInvocation(), env: { PATH: agentSpawnPath() } }) : null;
           result = JSON.stringify(await startLineDeploy(commandArgs, { siteUrl, token: config.auth_token!, log, runCast: runCastCommand, panes }));
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
@@ -22012,6 +22024,12 @@ export function noteUnreachableAgent(
   return count >= PANE_REBUILD_THRESHOLD;
 }
 
+/** Why an unreachable agent's pane or process must not be torn down (the message waits), or null: background work or a subagent in it dies with the tree, and a trigger run is a print-mode agent with no composer, so every inject fails (tearing one down killed a live run, tr-15620). */
+export function paneRebuildHold(sessionId: string, tmuxSession: string | null, probes = { busy: (id: string) => hasOpenBackgroundWork(id) || subagentActiveAgoMs(id) !== Infinity, triggerRun: (key: string) => runningTriggerRuns.has(key) }): string | null {
+  if (probes.busy(sessionId)) return "holds open background work";
+  return probes.triggerRun(sessionId) || (tmuxSession !== null && probes.triggerRun(tmuxSession)) ? "is a running trigger run" : null;
+}
+
 /** Any successful delivery clears the streak — the pane demonstrably works. */
 export function clearUnresolvablePane(sessionId: string, store = unresolvablePanes): void {
   store.delete(sessionId);
@@ -25827,6 +25845,9 @@ export async function reconcileSessionLiveness(): Promise<void> {
 
   const catalog = await syncServiceRef.listManagedSessions();
   if (!catalog || catalog.length === 0) return;
+  const cache = readConversationCache();
+  const restored = restoreMissingConversations(catalog, cache, (id) => resumeSessionCache.has(id), conversationCacheRef);
+  if (restored > 0) { saveConversationCache(cache); log(`[LIVENESS] Restored ${restored} live session(s) missing from conversations.json`); }
 
   // session_name -> pane_pid for every live pane, in one call.
   const paneByTmux = new Map<string, { pid: number; tty: string }>();
@@ -28646,10 +28667,9 @@ async function deliverMessageIntoSession(
       }
       logDelivery(`tmux injection failed for ${injectTarget}: ${msg}`);
       if (rebuild) {
-        if (hasOpenBackgroundWork(sessionId) || subagentActiveAgoMs(sessionId) !== Infinity) {
-          // An unreadable pane is not a dead agent. Background work or a subagent
-          // running inside it dies with the tree, so the message waits instead.
-          logDelivery(`[REBUILD] ${resumeShortId(sessionId)}: ${tmuxSessionName} unresolvable ${PANE_REBUILD_THRESHOLD}x but holds open background work — not rebuilding`);
+        const hold = paneRebuildHold(sessionId, tmuxSessionName);
+        if (hold) {
+          logDelivery(`[REBUILD] ${resumeShortId(sessionId)}: ${tmuxSessionName} unresolvable ${PANE_REBUILD_THRESHOLD}x but ${hold} — not rebuilding`);
           clearUnresolvablePane(sessionId);
         } else {
           // Deferring again would just reproduce this verdict. Tear the pane down
@@ -28714,8 +28734,9 @@ async function deliverMessageIntoSession(
             logDelivery(`Live process pid=${live.proc.pid} unreachable; holding the message rather than resuming beside it`);
             return false;
           }
-          if (hasOpenBackgroundWork(sessionId) || subagentActiveAgoMs(sessionId) !== Infinity) {
-            logDelivery(`[REBUILD] ${resumeShortId(sessionId)}: pid=${live.proc.pid} unreachable ${PANE_REBUILD_THRESHOLD}x but holds open background work — not replacing`);
+          const hold = paneRebuildHold(sessionId, null);
+          if (hold) {
+            logDelivery(`[REBUILD] ${resumeShortId(sessionId)}: pid=${live.proc.pid} unreachable ${PANE_REBUILD_THRESHOLD}x but ${hold} — not replacing`);
             clearUnresolvablePane(sessionId);
             return false;
           }

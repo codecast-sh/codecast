@@ -124,6 +124,7 @@ export type AreaRouteArgs = {
   /** A re-ask keeps its owner while they still cover its project. */
   keep?: Id<"users">;
   now: number;
+  preview?: boolean;
 };
 
 /**
@@ -137,7 +138,7 @@ export async function routeByArea(ctx: Ctx, a: AreaRouteArgs): Promise<Id<"users
   if (await ownPersonAnswers(ctx, a.conversation, a.team_id)) return null;
   const members = await teamAreaMembers(ctx, a.team_id);
   if (members.length === 0) {
-    await scheduleAreasCard(ctx, a.team_id, a.conversation._id, a.now);
+    if (!a.preview) await scheduleAreasCard(ctx, a.team_id, a.conversation._id, a.now);
     return null;
   }
   const pool = areaPool(members, await areaProjectsOf(ctx, a));

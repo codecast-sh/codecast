@@ -1,0 +1,72 @@
+// Re-explain's row on a decision card: a card the store holds gets the
+// buttons, the viewer's own rewrite is marked with Original beside it, a
+// request in flight reads as rewriting, and a card the store does not hold
+// (a fixture, as the marketing hero draws) gets no row at all.
+
+import { describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { mockInboxStore } from "../../__tests__/mockInboxStore";
+import type { SessionDecisionItem } from "../../../store/inboxStore";
+
+const card = (over: Partial<SessionDecisionItem> = {}): SessionDecisionItem =>
+  ({ _id: "dec1", conversation_id: "c1", question: "Ship it?", context_md: "The asker's words.", options: [{ label: "Ship" }], status: "pending", created_at: 1, ...over }) as SessionDecisionItem;
+
+let held: Record<string, SessionDecisionItem> = {};
+let details: Record<string, any> = {};
+mockInboxStore(() => ({ sessionDecisions: held, decisionDetails: details }));
+const { DecisionReexplain } = await import("../DecisionReexplain");
+const draw = (row: SessionDecisionItem) => renderToStaticMarkup(<div className="decision-card"><DecisionReexplain decision={row} /></div>);
+
+describe("Re-explain row", () => {
+  test("a card the store does not hold draws nothing", () => {
+    held = {};
+    details = {};
+    expect(draw(card())).toBe('<div class="decision-card"></div>');
+  });
+
+  test("an open card offers the four ways, unmarked", () => {
+    const row = card();
+    held = { dec1: row };
+    const html = draw(row);
+    for (const label of ["Re-explain", "Simpler", "Give me an example", "What happens if I say no?"]) expect(html).toContain(`>${label}</button>`);
+    expect(html).not.toContain("Rewritten for you");
+    expect(html).not.toContain("Original");
+  });
+
+  test("the viewer's own rewrite is marked, with Original beside it", () => {
+    const row = card({ reexplain: { client_id: "r1", style: "simpler", status: "done", at: 1, text: "Plain words." } });
+    held = { dec1: row };
+    const html = draw(row);
+    expect(html).toContain("Rewritten for you by AI");
+    expect(html).toContain(">Original</button>");
+  });
+
+  test("a request in flight reads as rewriting, and Original's mark hides the rewrite", () => {
+    const asking = card({ reexplain_req: "r2" });
+    held = { dec1: asking };
+    expect(draw(asking)).toContain("Rewriting the explanation for you");
+    const off = card({ reexplain: { client_id: "r1", style: "again", status: "done", at: 1, text: "Plain." }, reexplain_off: "r1" });
+    held = { dec1: off };
+    expect(draw(off)).not.toContain("Rewritten for you");
+  });
+
+  test("a rewrite the asker's edit cleared gives the buttons back to the window that asked", () => {
+    const row = card({ reexplain: { client_id: "r4", style: "again", status: "cleared", at: 1 }, reexplain_req: "r4" });
+    held = { dec1: row };
+    const html = draw(row);
+    expect(html).not.toContain("Rewriting the explanation for you");
+    expect(html).not.toContain("Rewritten for you");
+    expect(html).toContain(">Re-explain</button>");
+  });
+
+  test("a card held only as an opened detail reads this window's marks from the detail", () => {
+    held = {};
+    const row = card();
+    details = { dec1: { _id: "dec1", decision: row, reexplain_req: "r3" } };
+    expect(draw(row)).toContain("Rewriting the explanation for you");
+    const done = card({ reexplain: { client_id: "r3", style: "again", status: "done", at: 1, text: "Plain." } });
+    details = { dec1: { _id: "dec1", decision: done, reexplain_req: "r3", reexplain_off: "r3" } };
+    expect(draw(done)).not.toContain("Rewritten for you");
+    details = {};
+  });
+});
