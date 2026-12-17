@@ -398,9 +398,12 @@ export const requestAccountSwitch = mutation({
     // the swapping machine's switch_account row, so the row the click painted
     // settles when that daemon reports; a replayed request queues nothing.
     request_id: v.optional(v.string()),
-    // Switch even when the target's meter says it has no room (a person who
-    // knows the reading is wrong). Without it a spent target is refused.
-    force: v.optional(v.boolean()),
+    // Refuse a target whose meter shows no room, naming accounts that have
+    // some. `cast accounts use --continue` sends it (and leaves it off on
+    // --force): agents run that command from machines whose own view of the
+    // pool can be unmeasured. The app's pickers draw each account's meter
+    // beside it, so a person choosing there sees what they pick.
+    refuse_spent: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -421,6 +424,14 @@ export const requestAccountSwitch = mutation({
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
     const blocked = actedBlockedConversations(candidates, includeSubagents);
+    // Asked before the dry run answers, so the CLI's probe reports a refusal
+    // before it asks to confirm a revive that would then be refused.
+    if ((args.profile || args.email) && args.refuse_spent) {
+      const { online: seen, primary: seenPrimary } = await listOnlineDevices(ctx, userId, now);
+      const target = args.device_id ? seen.find((d: any) => d.device_id === args.device_id) : seenPrimary;
+      const refusal = await spentTargetRefusal(ctx, userId, seen, target, { profile: args.profile, email: args.email }, now);
+      if (refusal) throw new Error(refusal);
+    }
     if (args.dry_run) {
       return {
         devices: 0,
@@ -444,11 +455,6 @@ export const requestAccountSwitch = mutation({
           ? "That device's daemon is offline"
           : "No online daemon on a primary (non-remote) device to execute the switch",
       );
-    }
-
-    if ((args.profile || args.email) && !args.force && !args.dry_run) {
-      const refusal = await spentTargetRefusal(ctx, userId, online, primary, { profile: args.profile, email: args.email }, now);
-      if (refusal) throw new Error(refusal);
     }
 
     // A pure swap (continue_blocked: false) selects nothing, so `skipped` is
@@ -525,9 +531,6 @@ export const requestAccountSwitch = mutation({
   },
 });
 
-// A recovery a person started: recorded as "manual" (so the loop's cooldown
-// and attempt memory see it) with the decision it amounts to, so the park card
-// can follow it the same way it follows the loop's own.
 // A manual switch moves the whole fleet, the cloud hosts that draw the pool
 // included, so a switch onto an account with no room parks every session
 // again a turn later. On 2026-12-16 agents on several machines each picked a
@@ -572,6 +575,9 @@ async function spentTargetRefusal(
   );
 }
 
+// A recovery a person started: recorded as "manual" (so the loop's cooldown
+// and attempt memory see it) with the decision it amounts to, so the park card
+// can follow it the same way it follows the loop's own.
 async function recordManualRecovery(
   ctx: { db: any },
   device: Doc<"devices">,
