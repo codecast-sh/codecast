@@ -1,7 +1,6 @@
 import { pageEmbedUrl, pageServingOrigin } from "@codecast/shared/contracts";
 import { pageShareUrl, parsePublishedPageUrl } from "@codecast/shared/entities";
 import { CONVEX_URL } from "./convexUrl";
-import { hasStoredAuthToken } from "./localAuth";
 import { DOCS_SHOTS, DOCS_SHOTS_PAGES_ORIGIN } from "./docsShots/flag";
 
 // The three URLs a published page (`cast publish`) has, in one place so the
@@ -33,20 +32,13 @@ export function pageMetaUrl(slug: string): string {
 // The public share page: what "copy link" hands out.
 export { pageShareUrl } from "@codecast/shared/entities";
 
-// What "open" goes to. A page runs sandboxed on its own origin and cannot see
-// this app's sign-in, so a signed-in person opens it through the comment
-// sign-in relay (app/artifacts/auth), which lands on the page already knowing
-// who they are. The relay keeps `href`'s query, and its fragment (a manage
-// key can ride there) travels in the relay's own fragment, never a query a
-// server logs. go=1 sends anyone the relay cannot sign in (a reader the link
-// was copied to, or the desktop app's system browser when it is signed out)
-// straight to the page. A guest opens the page directly.
+// What "open" goes to: the page itself. Every in-app link to a page goes
+// through here, so how pages open is decided in one place. Opening does not
+// sign the reader in: the page runs on its own origin and cannot see the app's
+// sign-in, so a reader is anonymous there until they press Sign in in its
+// Discussion panel, which goes through the relay (app/artifacts/auth).
 export function pageOpenUrl(slug: string, href = pageShareUrl(slug)): string {
-  if (typeof window === "undefined" || !hasStoredAuthToken()) return href;
-  const back = new URL(href, window.location.origin);
-  const hash = back.hash;
-  back.hash = "";
-  return `${window.location.origin}/pages/auth?slug=${encodeURIComponent(slug)}&back=${encodeURIComponent(back.href)}&go=1${hash}`;
+  return href;
 }
 
 // What opening any link goes to, for a link that may or may not name a page
