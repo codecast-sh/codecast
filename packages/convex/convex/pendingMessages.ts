@@ -49,7 +49,7 @@ import { isConversationSafetyBlocked, type ConversationSafetyState } from "./con
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
-import { cancelRows, isUnconfirmedRow, sendRef, sendRowsInto, sendStatusRow, type SendCancelOutcome, type SendStatusRow } from "./lib/sendRows";
+import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendRef, sendRowsInto, sendStatusRow, stampClaim, type ClaimUse, type SendCancelOutcome, type SendStatusRow } from "./lib/sendRows";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
@@ -328,12 +328,13 @@ export async function claimPendingMessageForDaemon(
   userId: Id<"users">,
   deviceId: string,
   targetConversationId?: Id<"conversations">,
+  use?: ClaimUse,
 ): Promise<any | null> {
   const message = await ctx.db.get(messageId);
   if (!message) return null;
   const conversation = await ctx.db.get(message.conversation_id);
   if (!conversation) return null;
-  if (!canDaemonSeePendingMessage(message, conversation, userId, deviceId)) return null;
+  if (!canDaemonSeePendingMessage(claimView(message, use), conversation, userId, deviceId)) return null;
   if (targetConversationId && targetConversationId !== message.conversation_id) {
     const target = await ctx.db.get(targetConversationId);
     if (!target || target.user_id !== userId || isConversationSafetyBlocked(target)) return null;
@@ -342,7 +343,7 @@ export async function claimPendingMessageForDaemon(
     if (await reservedAdopter(ctx, userId, deviceId)) return null;
     await ctx.db.patch(message.conversation_id, { owner_device_id: deviceId });
   }
-  await ctx.db.patch(message._id, { claimed_at: Date.now() }); // the daemon may paste from here
+  await stampClaim(ctx, message, use);
   return message;
 }
 
@@ -1315,7 +1316,6 @@ export const sendSessionMessage = mutation({
 // The target resolves under the same rule a send does, so a sender that could
 // no longer message it cannot read its delivery state either.
 export const SEND_STATUS_LIMIT = 10;
-
 async function sendPair(ctx: { db: any }, authUserId: Id<"users">, args: { to: string; from: string }) {
   const sender = await findConversationByAnyRef(ctx, args.from, authUserId);
   if (!sender) throw new Error(`Sender session "${args.from}" not found; pass --from <your session short id>`);
@@ -1342,11 +1342,10 @@ export async function cancelSendsFor(
   args: { to: string; from: string; ref?: string },
 ): Promise<{ to_short_id: string; sends: Array<{ ref: string; preview: string; outcome: SendCancelOutcome }> }> {
   const { sender, target } = await sendPair(ctx, authUserId, args);
-  const rows = await sendRowsInto(ctx, sender._id, target);
+  const rows = await sendRowsInto(ctx, sender._id, target, SEND_HISTORY_READ_LIMIT);
   const picked = rows.filter((row) => (args.ref ? sendRef(row) === args.ref : !isTerminalPendingStatus(row.status)));
   if (args.ref && picked.length !== 1) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
-  const sends = await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id }));
-  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends };
+  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
 }
 
 export const cancelSends = mutation({
@@ -1994,13 +1993,14 @@ export const claimPendingMessageForDelivery = mutation({
     conversation_id: v.optional(v.id("conversations")),
     api_token: v.optional(v.string()),
     device_id: v.string(),
+    use: v.optional(v.union(v.literal("scan"), v.literal("paste"))),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    return await claimPendingMessageForDaemon(ctx, args.message_id, authUserId, args.device_id, args.conversation_id);
+    return await claimPendingMessageForDaemon(ctx, args.message_id, authUserId, args.device_id, args.conversation_id, args.use);
   },
 });
 

@@ -2313,11 +2313,14 @@ export class SyncService {
     return result.status;
   }
 
-  async claimPendingMessageForDelivery(messageId: string, conversationId?: string): Promise<PendingMessageForDelivery | null> {
+  // `use`: "scan" checks the row is still this daemon's without stamping it,
+  // "paste" re-checks right before a paste (pendingDeliveryAdmission.ts).
+  async claimPendingMessageForDelivery(messageId: string, conversationId?: string, use?: "scan" | "paste"): Promise<PendingMessageForDelivery | null> {
     return this.guarded(async () => {
       const result = await this.mutate("pendingMessages:claimPendingMessageForDelivery" as any, {
         message_id: messageId,
         ...(conversationId ? { conversation_id: conversationId } : {}),
+        ...(use ? { use } : {}),
         api_token: this.apiToken,
         device_id: deviceId(),
       });

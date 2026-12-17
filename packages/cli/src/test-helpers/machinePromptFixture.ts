@@ -69,7 +69,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const captureSizes: number[] = [];
   const reaped: number[] = [];
   const killed: string[] = [];
-  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), live: undefined as undefined | (() => unknown), repair: fail("repair") as (...args: unknown[]) => unknown, retired: false, promote: async (_conversationId: string): Promise<void> => {} };
+  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), live: undefined as undefined | (() => unknown), repair: fail("repair") as (...args: unknown[]) => unknown, retired: false, promote: async (_conversationId: string): Promise<void> => {}, refuse: (_use: string | undefined): boolean => false };
   const timers: Array<{ fn: () => unknown; ms: number; cancelled: boolean }> = [];
   const clock = { now: 1_000_000, steps: 0 };
   const step = (ms = 0) => {
@@ -160,6 +160,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   let journal: TmuxDeliveryJournal | undefined;
   let echoes: DeliveryEchoLedger | undefined;
   const messages = new Map<string, any>();
+  const claims: string[] = [];
   const statuses: Array<{ messageId: string; status: string }> = [];
   const holds: Array<{ id: string; holdReason?: string; holdScreen?: string }> = [];
   const injectedMessageTs = new Map<string, { ts: number; conversationId: string; confirmed: boolean; pasted: boolean }>();
@@ -167,7 +168,10 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const launchPromptCarries = new Map<string, { conversationId: string; tmuxSession: string; projectPath: string; sessionId: string; transcript: string; startedAt: number }>();
   const syncService = {
     getConversationOwnerInfo: async () => null,
-    claimPendingMessageForDelivery: async (id: string) => messages.get(id) ?? { _id: id, conversation_id: "conv" },
+    claimPendingMessageForDelivery: async (id: string, _conversationId?: string, use?: string) => {
+      claims.push(`${use ?? "claim"}:${id}`);
+      return hooks.refuse(use) ? null : messages.get(id) ?? { _id: id, conversation_id: "conv" };
+    },
     updateMessageStatus: async (args: any) => { statuses.push(args); },
     updateSessionAgentStatus: async () => {},
     retryMessage: async (id: string, opts?: { holdReason?: string; holdScreen?: string }) => {
@@ -378,7 +382,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   }
   const api = fixtureFactory(...Object.values(deps));
   return {
-    ...api, reaped, killed, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
+    ...api, claims, reaped, killed, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
     deliver: (body: string, id = "update") => api.deliverMessage("conv", body, deps.conversationCache, syncService, id, {}),
     scan: async (rows: Array<{ _id: string; content: string; delivery_force?: boolean; human?: boolean }>) => {
       for (const row of rows) messages.set(row._id, { ...row, conversation_id: "conv" });

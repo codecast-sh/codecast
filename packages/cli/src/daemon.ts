@@ -34408,7 +34408,8 @@ async function main(): Promise<void> {
           );
           continue;
         }
-        const claimed = await syncService.claimPendingMessageForDelivery(pendingMsg._id);
+        // "scan": a row this pass then skips (a hold, a delivery already active) stays unwritten.
+        const claimed = await syncService.claimPendingMessageForDelivery(pendingMsg._id, undefined, "scan");
         if (!claimed) {
           logDelivery(`Skipping msg=${pendingMsg._id.slice(0, 8)} - not owned by this daemon`);
           continue;

@@ -7,6 +7,7 @@ import {
   retryPendingMessageForUser,
   sendStatusFor,
 } from "./pendingMessages";
+import { SEND_HISTORY_READ_LIMIT } from "./lib/sendRows";
 import { world } from "./sendWorld.testkit";
 
 const SENDER = { to: "jxbob01", from: "jxalice" };
@@ -108,4 +109,71 @@ describe("a claim does not hold a send forever", () => {
     tables.pending_messages[0].claimed_at = Date.now() - 6 * 60_000;
     expect((await cancel(ctx)).sends[0].outcome).toBe("cancelled");
   });
+});
+
+const claim = (ctx: any, id: any, use?: "scan" | "paste") => claimPendingMessageForDaemon(ctx, id, "uBob" as any, "devBob", undefined, use);
+
+describe("a claim the daemon then skips writes nothing", () => {
+  test("the scan's claim leaves the row as it was, so a held send stays cancellable", async () => {
+    const { ctx, tables, id } = await sent();
+    const before = { ...tables.pending_messages[0] };
+    expect(await claim(ctx, id, "scan")).not.toBeNull();
+    expect(await claim(ctx, id, "scan")).not.toBeNull();
+    expect(tables.pending_messages[0]).toEqual(before);
+    expect((await cancel(ctx)).sends[0].outcome).toBe("cancelled");
+  });
+
+  test("an older daemon claiming on every pass stamps the row at most once per half hold", async () => {
+    const { ctx, tables, id } = await sent();
+    await claim(ctx, id);
+    const recent = Date.now() - 60_000;
+    tables.pending_messages[0].claimed_at = recent;
+    await claim(ctx, id);
+    expect(tables.pending_messages[0].claimed_at).toBe(recent);
+    tables.pending_messages[0].claimed_at = Date.now() - 3 * 60_000;
+    await claim(ctx, id);
+    expect(tables.pending_messages[0].claimed_at).toBeGreaterThan(Date.now() - 5_000);
+  });
+});
+
+describe("the re-check right before a paste", () => {
+  test("admits a send this device already marked injected; a plain claim does not", async () => {
+    const { ctx, tables, id } = await sent();
+    await claim(ctx, id);
+    await patchPendingMessageStatus(ctx, tables.pending_messages[0] as any, { status: "injected" });
+    expect(await claim(ctx, id, "paste")).not.toBeNull();
+    expect(await claim(ctx, id)).toBeNull();
+  });
+
+  test("refuses a send cancelled while a long attempt ran", async () => {
+    const { ctx, tables, id } = await sent();
+    await claim(ctx, id);
+    tables.pending_messages[0].claimed_at = Date.now() - 6 * 60_000; // the laptop slept mid-attempt
+    expect((await cancel(ctx)).sends[0].outcome).toBe("cancelled");
+    expect(await claim(ctx, id, "paste")).toBeNull();
+  });
+
+  test("refuses another device's injected send", async () => {
+    const { ctx, tables, id } = await sent();
+    tables.pending_messages[0].status = "injected";
+    expect(await claimPendingMessageForDaemon(ctx, id, "uBob" as any, "devOther", undefined, "paste")).toBeNull();
+  });
+});
+
+test("cancel reads a bounded, newest-first slice of a long history", async () => {
+  const w = await sent("old, delivered");
+  for (let i = 0; i < SEND_HISTORY_READ_LIMIT * 2; i++) w.tables.pending_messages.push({ ...w.tables.pending_messages[0], _id: `old${i}`, status: "delivered" });
+  await performSessionSend(w.ctx as any, "uAlice" as any, { ...SENDER, body: "queued" });
+  let read = 0;
+  const query = w.ctx.db.query.bind(w.ctx.db);
+  (w.ctx.db as any).query = (table: string) => {
+    const chain = query(table);
+    if (table !== "pending_messages") return chain;
+    const counted = { ...chain, withIndex: (...a: any[]) => (chain.withIndex(...a), counted), order: (d: any) => (chain.order(d), counted),
+      take: async (n: number) => { const rows = await chain.take(n); read += rows.length; return rows; },
+      collect: async () => { const rows = await chain.collect(); read += rows.length; return rows; } };
+    return counted;
+  };
+  expect((await cancel(w.ctx)).sends.map((s) => s.preview)).toEqual(["queued"]);
+  expect(read).toBeLessThanOrEqual(2 * SEND_HISTORY_READ_LIMIT);
 });

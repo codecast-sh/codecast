@@ -33,23 +33,30 @@ async function continuationIds(ctx: { db: any }, start: any): Promise<string[]> 
   return [...seen];
 }
 
+// The most sends one `cast send --cancel` reads from one session into another.
+// A worker that reports to its lead for weeks has thousands, each with its
+// content; a queued send is among the newest.
+export const SEND_HISTORY_READ_LIMIT = 200;
+
 // One session's sends into another, newest first, under any id the target has
 // had: rows a restarted role seat carried over are found by where they were
-// first sent. `limit` bounds each index read.
+// first sent. `limit` bounds each index read, and no read starts once `limit`
+// rows are in hand (the target's own id is read first).
 export async function sendRowsInto(
   ctx: { db: any },
   from: Id<"conversations">,
   target: any,
-  limit?: number,
+  limit: number,
 ): Promise<any[]> {
   const rows = new Map<string, any>();
   for (const id of await continuationIds(ctx, target)) {
     for (const [index, field] of [["by_from_conversation", "conversation_id"], ["by_from_moved", "moved_from_conversation_id"]]) {
+      if (rows.size >= limit) break;
       const query = ctx.db
         .query("pending_messages")
         .withIndex(index, (q: any) => q.eq("from_conversation_id", from).eq(field, id))
         .order("desc");
-      for (const row of limit ? await query.take(limit) : await query.collect()) rows.set(String(row._id), row);
+      for (const row of await query.take(limit)) rows.set(String(row._id), row);
     }
   }
   return [...rows.values()].sort((a, b) => b.created_at - a.created_at);
@@ -94,6 +101,27 @@ export const sendStatusRow = (row: any): SendStatusRow => ({
 // How long a daemon's claim holds a row it has not yet marked. An attempt that
 // gives up hands the row back (rependPendingMessage), which clears the claim.
 const CLAIM_HOLD_MS = 5 * 60_000;
+
+// How a daemon asks for a row. "scan": its delivery scan, checking the row is
+// still its own before it decides whether to deliver. A scan that then skips
+// the row (a prompt hold, a delivery already active) must leave it unchanged,
+// or the subscription hands it straight back. "paste": the re-check right
+// before a paste; it also passes a row this device already marked injected,
+// and refuses one cancelled while the attempt ran. None: an attempt's
+// admission, and every claim of a daemon too old to say.
+export type ClaimUse = "scan" | "paste";
+
+export const claimView = <T extends { status: string }>(row: T, use?: ClaimUse): T =>
+  use === "paste" && row.status === "injected" ? { ...row, status: "pending" } : row;
+
+// The claim's stamp, which holds off a cancel. Written at most once per half
+// hold, so a daemon that claims on every pass writes the row once every few
+// minutes, not at the subscription's round-trip speed.
+export async function stampClaim(ctx: { db: any }, row: any, use?: ClaimUse): Promise<void> {
+  const now = Date.now();
+  if (use === "scan" || row.status !== "pending" || now - (row.claimed_at ?? 0) < CLAIM_HOLD_MS / 2) return;
+  await ctx.db.patch(row._id, { claimed_at: now }); // the daemon may paste from here
+}
 
 function isBeingDelivered(row: any, now: number): boolean {
   return row.status === "injected"
