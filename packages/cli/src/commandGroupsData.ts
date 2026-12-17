@@ -89,6 +89,12 @@ the same command with --approval sd-N.`,
     load: () => import("./typedCommand.js").then((m) => m.registerTypedCommand),
   },
   {
+    token: "viewed",
+    description: "Which session each of your devices had open, and when, on every workspace: time, session and device, no text",
+    hasOptions: true,
+    load: () => import("./viewedCommand.js").then((m) => m.registerViewedCommand),
+  },
+  {
     token: "replay",
     description: `Replays: what a person did before something broke, as text, as frames of the page and as a repro
 

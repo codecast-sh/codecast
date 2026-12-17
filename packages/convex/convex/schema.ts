@@ -5639,6 +5639,26 @@ export default defineSchema({
   }).index("by_user", ["user_id"])
     .index("by_viewing_conversation", ["viewing_conversation_id"]),
 
+  // Which session each of a person's clients had open, and when (`cast
+  // viewed`). Append-only apart from closing: one row per stretch a focused,
+  // visible client showed one conversation. `client_id` is one window or app
+  // process, `surface` its kind (desktop, web, ios, android). The write rule
+  // and its timings are in lib/sessionViews.ts; rows go after 120 days.
+  // Read only by the person themselves, never by teammates.
+  session_views: defineTable({
+    user_id: v.id("users"),
+    surface: v.string(),
+    client_id: v.string(),
+    conversation_id: v.id("conversations"),
+    since: v.number(),
+    // The last report that confirmed this view; a quiet client's row ends here.
+    seen_at: v.number(),
+    until: v.optional(v.number()),
+  }).index("by_user_since", ["user_id", "since"])
+    .index("by_user_client_open", ["user_id", "client_id", "until"])
+    .index("by_until_seen", ["until", "seen_at"])
+    .index("by_since", ["since"]),
+
   // Mobile push staging (pushRouter.ts). Rows wait out a routing delay (short
   // away-debounce, or a longer hold while the desktop is active), then a
   // per-user flush sends everything pending as ONE push — a burst of
