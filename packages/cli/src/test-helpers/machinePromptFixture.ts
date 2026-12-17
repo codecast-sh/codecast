@@ -68,7 +68,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const captureSizes: number[] = [];
   const reaped: number[] = [];
   const killed: string[] = [];
-  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), promote: async (_conversationId: string): Promise<void> => {} };
+  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), promote: async (_conversationId: string): Promise<void> => {}, live: undefined as undefined | (() => unknown) };
   const timers: Array<{ fn: () => unknown; ms: number; cancelled: boolean }> = [];
   const clock = { now: 1_000_000, steps: 0 };
   const step = (ms = 0) => {
@@ -245,9 +245,9 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     resumeShortId: (id: string) => id, resumeTmuxName: () => "target", syncServiceRef: undefined,
     readConfig: fail("full resume fallback"), isTmuxAgentAlive: async () => true,
     classifyClaudeResumeFatalReason: fail("fatal classification"),
-    resolveLiveTmuxTarget: async () => transport === "tmux"
+    resolveLiveTmuxTarget: async () => hooks.live?.() ?? (transport === "tmux"
       ? { tmuxTarget: "target:0.0", source: "started" }
-      : { tmuxTarget: null, proc: { pid: 4242, tty: "ttys-test", termProgram: transport } },
+      : { tmuxTarget: null, proc: { pid: 4242, tty: "ttys-test", termProgram: transport } }),
     markInjectedBestEffort: (_sync: unknown, id: string) => {
       const write = hooks.markWrite?.(id); if (write) injectedMarkWrites.set(id, write);
       statuses.push({ messageId: id, status: "injected" });

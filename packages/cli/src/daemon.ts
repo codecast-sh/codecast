@@ -28609,7 +28609,7 @@ async function deliverMessageIntoSession(
   // Find an already-live session (cached tmux / started session / live process pane) via the
   // shared resolver, so this path and autoResumeSession agree on "is it live and where".
   const live = await deliveryStep(messageId, "resolve_live_target", () => resolveLiveTmuxTarget(conversationId, sessionId, detectedType));
-  let agentDetectedDead = false;
+  let agentDetectedDead = false, rebuiltPane = false;
   if (live.tmuxTarget) {
     // Bare names (cache/started) target the session's active pane via ":0.0"; a
     // process-discovered pane ("cc-x:win.pane") is already fully qualified.
@@ -28666,7 +28666,7 @@ async function deliverMessageIntoSession(
           sessionProcessCache.delete(sessionId);
           clearUnresolvablePane(sessionId);
           paneRebuilds.set(sessionId, rebuilds + 1);
-          agentDetectedDead = true;
+          agentDetectedDead = rebuiltPane = true;
         }
       }
     }
@@ -28813,6 +28813,7 @@ async function deliverMessageIntoSession(
   // gets the same prompt watch and health check a live delivery gets.
   const resumedDelivery = (via: string, sid: string): true => {
     resetSessionDeliveryFailures(sid);
+    if (!rebuiltPane) paneRebuilds.delete(sid);
     materializedSessions.delete(sid);
     logDelivery(`Injected via ${via} for session=${sid.slice(0, 8)}`);
     const resumeTmux = resumeSessionCache.get(sid);

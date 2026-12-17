@@ -712,6 +712,16 @@ describe("every daemon launch site goes through the profile", () => {
     expect(start).toContain("claudeProfile: claudeProfile ?? undefined,");
   });
 
+  test("a spawn's required account refuses before the profile, the teardown, the worktree and the launch", () => {
+    const start = source.slice(source.indexOf('case "start_session": {'), source.indexOf('case "start_session": {') + 40_000);
+    const check = start.indexOf("const accountProblem = startAccountProblem(parsed);");
+    expect(check).toBeGreaterThan(0);
+    expect(start.slice(check, start.indexOf("break;", check))).toContain("syncServiceRef?.setSessionError(conversationId, error)");
+    for (const step of ["claudeProfileLaunchFor(", "teardownConversationBackendsLive(", "isolatedWorktree("]) {
+      expect(start.indexOf(step)).toBeGreaterThan(check);
+    }
+  });
+
   test("a resume refuses before it marks, clears or tears anything down", () => {
     const start = source.indexOf('case "resume_session": {');
     const resume = source.slice(start, start + 40_000);
