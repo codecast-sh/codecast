@@ -31581,7 +31581,6 @@ async function main(): Promise<void> {
     console.error(`Daemon already running (PID: ${existingPid}). Exiting.`);
     process.exit(0);
   }
-
   if (process.platform === "linux" && !findSystemDaemonUnit()) ensureKeepSessionsDropIn();
 
   // Nobody watches the daemon: a locked keychain fails its calls instead of prompting (proc.ts).
@@ -31616,8 +31615,7 @@ async function main(): Promise<void> {
   // drop the pin until the next daemon restart.
   assertClaudePersistencePin();
 
-  // Exit guard: respawn with backoff if crash looping.
-  // Skip self-respawn when launchd or a systemd unit handles restarts.
+  // Exit guard: respawn with backoff if crash looping, unless launchd or a systemd unit handles restarts.
   const supervised = isManagedByLaunchd() || supervisedBySystemdUnit();
   process.on("exit", (code) => {
     closeDaemonWorkers();
