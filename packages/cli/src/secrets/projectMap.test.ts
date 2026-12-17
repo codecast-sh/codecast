@@ -108,6 +108,18 @@ describe("planProjectRead", () => {
     expect(plan).toEqual({ read: ["gcp-sa"], gaps: [] });
   });
 
+  test("a mapped secret locked to others is a gap that says who has it and how to ask, stopping only when required", () => {
+    const access = { team: "none" as const, grants: [{ to: { group: "g1" }, role: "manage" as const, name: "Payments", people: 4 }] };
+    const locked = { name: "prod-db", kind: "key" as const, status: "locked" as const, short_id: "sec-7", workspace: "team:t1", access };
+    const plan = planProjectRead({ DATABASE_URL: { secret: "prod-db", required: false }, PROD: { secret: "prod-db", required: true } }, [locked]);
+    expect(plan.read).toEqual([]);
+    const line = 'prod-db is restricted to Payments (managed by Payments): if your task needs it, ask with cast vault request prod-db --why "<what for>"';
+    expect(plan.gaps).toEqual([
+      { envVar: "DATABASE_URL", secret: "prod-db", required: false, line: `DATABASE_URL: ${line}` },
+      { envVar: "PROD", secret: "prod-db", required: true, line: `PROD: ${line}` },
+    ]);
+  });
+
   test("a mapped sign-in fills nothing and says so", () => {
     const plan = planProjectRead({ SESSION: { secret: "vercel", required: false } }, [meta("vercel", "signin")]);
     expect(plan.read).toEqual([]);

@@ -9,7 +9,7 @@
 // personal); the server refuses a write that names none.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { apiPost, type PublishDeps } from "../castApi.js";
 import { fmt } from "../colors.js";
 import { commandGroup } from "../commandGroupLookup.js";
@@ -64,12 +64,14 @@ import { envToSecret, planProjectRead, preferredWorkspace, projectVault, unfille
 import { refreshDaemonRedaction } from "./redactionSource.js";
 import { renewRequest } from "./renewRequest.js";
 import { formatSecretLine, formatShow, formatVersions, pickVersion, unmappedLines, type SecretEvent } from "./format.js";
+import { formatAccess, onlyAccess, type TeamPerson } from "./access.js";
 
 const WRITE_TEAM_OPTION = ["--team <name|id|personal>", "Where it goes (default: the repo profile's team, else your active team, else personal)"] as const;
 /** --team on a verb over secrets you already hold: one workspace's, for a name two workspaces share. */
 const READ_TEAM_OPTION = ["--team <name|id|personal>", "The secret in that workspace (personal: yours alone), for a name more than one holds"] as const;
 const PERSONAL_OPTION = ["--personal", "The same as --team personal"] as const;
 type WorkspacePick = { team?: string; personal?: boolean };
+const ONLY_OPTION = ["--only <who>", "Only these people can use it: @handle or name, comma-separated (cast teams members lists them); you keep manage. Groups are given access on the Vault page"] as const;
 const WHY_OPTION = ["--why <text>", "The task, as a verb phrase ('run the billing tests'); an Ask first secret shows it to the person who approves"] as const;
 /** Ask first's exit, as every read verb's help states it. */
 const ASK_FIRST_EXIT = `  ${NEEDS_APPROVAL_EXIT}  Ask first: a secret marked Ask first has no approval for this session yet. Nothing was read; stderr names the decision. End your turn dormant on it and run this again once the answer wakes you`;
@@ -138,6 +140,15 @@ async function writeWhere(deps: PublishDeps, team: string | undefined): Promise<
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
+}
+
+/** `--only` as the access a create or request sends, resolved against the team it lands in (onlyAccess). */
+async function onlyFor(deps: PublishDeps, spec: string, where: Awaited<ReturnType<typeof writeWhere>>): Promise<Extract<ReturnType<typeof onlyAccess>, { access: unknown }>> {
+  if (!("team_id" in where.body)) fail(`--only restricts a team secret; one in ${where.label} is already yours alone`);
+  const { people }: { people: TeamPerson[] } = await apiPost(deps, "/cli/chat/people", { team_id: where.body.team_id }, { read: true });
+  const res = onlyAccess(spec, people, where.label);
+  if ("error" in res) fail(res.error);
+  return res;
 }
 
 /** The workspace --team or --personal names, as the key a secret row carries, or null when neither is given. */
@@ -340,7 +351,8 @@ function listAction(deps: PublishDeps) {
     const now = Date.now();
     const filtering = !!(query || o.kind || o.ready || ws);
     const kept = filterSecrets(all, { query, kind: o.kind, ready: o.ready, workspace: ws?.key });
-    const rows = o.stale ? kept.filter((r) => secretHealth(r, now)) : kept;
+    // Locked rows (restricted to others) last: a reader looks for what they can use first.
+    const rows = (o.stale ? kept.filter((r) => secretHealth(r, now)) : kept).sort((a, b) => Number(a.status === "locked") - Number(b.status === "locked"));
     const map = projectMap();
     const uses = map ? varsBySecret(map) : new Map<string, string[]>();
     if (o.json) {
@@ -371,6 +383,10 @@ function registerListVerb(vault: Command, list: ReturnType<typeof listAction>): 
       `  expiring    a sign-in whose cookies run out within ${SECRET_HEALTH_DAYS.expiring} days\n` +
       `  never used  stored over ${SECRET_HEALTH_DAYS.unused} day ago and never read by an agent\n` +
       `  stale       last read over ${SECRET_HEALTH_DAYS.stale} days ago: still needed, or rm it\n\n` +
+      "Access marks:\n" +
+      "  restricted:<who>  only some people can use it; cast vault access <name> lists them\n" +
+      "  exposed           people who lost use still hold its value: a person rotates it on the Vault page\n" +
+      "  locked            restricted to others: if your task needs it, ask with cast vault request <name> --why \"…\"\n\n" +
       "Example: cast vault ls stripe            # name, vars, sites or note containing stripe\n" +
       "Example: cast vault ls --kind login --ready --team personal\n" +
       "Example: cast vault ls --stale --json",
@@ -402,6 +418,7 @@ function registerWriteVerbs(vault: Command, deps: PublishDeps): void {
       .option("--site <host>", "Site it is for (repeatable; a login needs one: it says which account it is)", collect, [])
       .option("--note <text>", "What it is for"),
   )
+    .option(...ONLY_OPTION)
     .option(...WRITE_TEAM_OPTION)
     .option(...PERSONAL_OPTION)
     .option(...JSON_OPTION)
@@ -524,7 +541,9 @@ function registerRequestVerbs(vault: Command, deps: PublishDeps): void {
     ". Then end your turn dormant: the fill wakes this session. A name the Vault already holds is not asked again; it says how to use it\n\n" +
       "Example: cast vault request stripe-test --env STRIPE_SECRET_KEY --why \"run the billing tests\"\n" +
       "Example: cast vault request vercel-signin --kind signin --site vercel.com --why \"check the deploy logs\"\n" +
-      "Example: cast vault request stripe-test --renew --why \"401 from Stripe: the key was rolled\"",
+      "Example: cast vault request stripe-test --renew --why \"401 from Stripe: the key was rolled\"\n" +
+      "Example: cast vault request prod-db --only @ana,@raj --why \"run the migration\"\n\n" +
+      "A locked name (restricted to others) asks its managers for access instead. When that files a decision, it exits 3: end your turn dormant naming it.",
   )
     .argument("<name>", "The name it should have, like stripe-test")
     .option("--kind <kind>", "key (default), login, file or signin")
@@ -532,6 +551,7 @@ function registerRequestVerbs(vault: Command, deps: PublishDeps): void {
     .option("--site <host>", "Site it is for (repeatable; a login needs one: it says which account it is)", collect, [])
     .option("--why <text>", "What you need it for, shown to the person")
     .option("--renew", "The one you hold stopped working: a person replaces its value in place (--why says what failed)")
+    .option(...ONLY_OPTION)
     .option(...WRITE_TEAM_OPTION)
     .option(...PERSONAL_OPTION)
     .option(...JSON_OPTION)
@@ -546,6 +566,8 @@ function registerRequestVerbs(vault: Command, deps: PublishDeps): void {
     .option("--name <name>", "Name it (default: <site>-signin)")
     .option("--from-chrome", "Read the sign-in out of your own Chrome on this machine; run by an agent, it posts a Yes card in the conversation instead and Yes saves it as the person's")
     .option("--check", "With --from-chrome: count the site's cookies there and store nothing")
+    .addOption(new Option("--vouch <command>", "The daemon's capture command this save runs for (set by the daemon)").hideHelp())
+    .addOption(new Option("--access-json <json>", "Who may use a new team sign-in, as the web chose it (set by the daemon)").hideHelp())
     .option(...WRITE_TEAM_OPTION)
     .option("--personal", "Only you can use it")
     .option(...JSON_OPTION)
@@ -566,9 +588,30 @@ function registerManageVerbs(vault: Command, deps: PublishDeps): void {
     .action(async (name: string, o: WorkspacePick & { json?: boolean }) => {
       const ref = await pinRef(deps, name, o);
       const meta: SecretMeta = await apiPost(deps, "/cli/vault/show", { ref }, { read: true });
-      const events: SecretEvent[] = await apiPost(deps, "/cli/vault/events", { ref: meta.short_id }, { read: true });
+      // A locked secret's activity is its users' and admins': the row holds only who to ask.
+      const events: SecretEvent[] = meta.status === "locked" ? [] : await apiPost(deps, "/cli/vault/events", { ref: meta.short_id }, { read: true });
       if (o.json) return emit(true, { ...meta, events }, () => "");
       console.log(formatShow(meta, await scopeOf(deps, meta), events));
+    });
+
+  helpText(
+    vault.command("access"),
+    "Who can use a secret and who manages it; a locked one says how to ask",
+    "\n\nRestrict a new secret with --only on add or request. After that, only a person changes who can use it, on the Vault page.\n\n" +
+      "Example: cast vault access prod-db",
+  )
+    .argument("<name>", "Name or sec-N")
+    .option(...READ_TEAM_OPTION)
+    .option(...PERSONAL_OPTION)
+    .option(...JSON_OPTION)
+    .action(async (name: string, o: WorkspacePick & { json?: boolean }) => {
+      const ref = await pinRef(deps, name, o);
+      const meta: SecretMeta = await apiPost(deps, "/cli/vault/show", { ref }, { read: true });
+      if (o.json) {
+        const { short_id, role, locked, access, exposed } = meta;
+        return emit(true, { short_id, name: meta.name, workspace: meta.workspace, restricted: !!access, locked: meta.status === "locked" || !!locked, role, access, exposed: !!exposed }, () => "");
+      }
+      console.log(formatAccess(meta, await scopeOf(deps, meta)));
     });
 
   helpText(
@@ -634,11 +677,12 @@ function registerGuardVerb(vault: Command, deps: PublishDeps, g: { verb: string;
 }
 
 function addAction(deps: PublishDeps) {
-  return async (name: string, o: ValueOptions & { kind?: string; env: string[]; site: string[]; note?: string; team?: string; personal?: boolean; json?: boolean }) => {
+  return async (name: string, o: ValueOptions & { kind?: string; env: string[]; site: string[]; note?: string; only?: string; team?: string; personal?: boolean; json?: boolean }) => {
     const kind = kindOf(o.kind, ["key", "login", "file"]);
     const problem = secretNameProblem(name) ?? secretEnvProblem({ name, kind, env: o.env });
     if (problem) fail(problem);
     const where = await writeWhere(deps, o.personal ? "personal" : o.team);
+    const only = o.only === undefined ? null : await onlyFor(deps, o.only, where);
     const payload = await payloadFor(kind, o);
     const res = await apiPost(deps, "/cli/vault/create", {
       name,
@@ -647,11 +691,13 @@ function addAction(deps: PublishDeps) {
       ...(o.env.length ? { env: o.env } : {}),
       ...(o.site.length ? { sites: o.site } : {}),
       ...(o.note ? { note: o.note } : {}),
+      ...(only ? { access: only.access } : {}),
       ...where.body,
     });
     const print = payloadFingerprint(kind, payload);
     const vars = envFor({ name: res.name, kind, env: o.env }).map((b) => b.var);
-    emit(o.json, { ...res, fingerprint: print, env_vars: vars }, () => `${fmt.success("stored")} ${fmt.id(res.short_id)} ${res.name} in ${where.label}  ${fmt.muted(`run fills ${vars.join(", ")}`)}${print ? `  ${fmt.muted(print)}` : ""}`);
+    const restricted = only ? `  ${fmt.accent(`only ${only.names.join(", ")}`)}` : "";
+    emit(o.json, { ...res, fingerprint: print, env_vars: vars }, () => `${fmt.success("stored")} ${fmt.id(res.short_id)} ${res.name} in ${where.label}${restricted}  ${fmt.muted(`run fills ${vars.join(", ")}`)}${print ? `  ${fmt.muted(print)}` : ""}`);
   };
 }
 
@@ -724,7 +770,7 @@ function envAction(deps: PublishDeps) {
 }
 
 function requestAction(deps: PublishDeps) {
-  return async (name: string, o: { kind?: string; env: string[]; site: string[]; why?: string; renew?: boolean; team?: string; personal?: boolean; json?: boolean }, cmd: Command) => {
+  return async (name: string, o: { kind?: string; env: string[]; site: string[]; why?: string; renew?: boolean; only?: string; team?: string; personal?: boolean; json?: boolean }, cmd: Command) => {
     const verbs = new Set(cmd.parent?.commands.flatMap((c) => [c.name(), ...c.aliases()]));
     if (verbs.has(name)) fail(`"${name}" is a vault verb, not a secret name: cast vault ${name} --help says what it does (cast vault show sec-N shows a request)`);
     // Sent only when given: an open request keeps the kind its first asker named.
@@ -743,15 +789,23 @@ function requestAction(deps: PublishDeps) {
       return emit(o.json, { exists: true, short_id: ready[0]!.short_id, name, message }, () => message);
     }
     const where = await writeWhere(deps, o.personal ? "personal" : o.team);
+    const only = o.only === undefined ? null : await onlyFor(deps, o.only, where);
     const res = await apiPost(deps, "/cli/vault/request", {
       name,
       ...(kind ? { kind } : {}),
       ...(o.why ? { why: o.why } : {}),
       ...(o.env.length ? { env: o.env } : {}),
       ...(o.site.length ? { sites: o.site } : {}),
+      ...(only ? { access: only.access } : {}),
       ...convo,
       ...where.body,
     });
+    // A name the caller cannot use: the server asked its managers instead. A filed decision is waited on like Ask first.
+    if (res.access_ask) {
+      emit(o.json, res, () => res.message);
+      if (res.decision) process.exit(NEEDS_APPROVAL_EXIT);
+      return;
+    }
     const again = before.some((r) => r.short_id === res.short_id);
     emit(o.json, again ? { ...res, asked_again: true } : res, () => {
       if (res.exists) return res.message;
@@ -769,7 +823,7 @@ function requestAction(deps: PublishDeps) {
 }
 
 function saveSigninAction(deps: PublishDeps) {
-  return async (site: string, o: { name?: string; fromChrome?: boolean; check?: boolean; team?: string; personal?: boolean; json?: boolean }) => {
+  return async (site: string, o: { name?: string; fromChrome?: boolean; check?: boolean; team?: string; personal?: boolean; json?: boolean; vouch?: string; accessJson?: string }) => {
     const { checkChromeSignin, saveSignin, SigninRefused, chromeReadIsAgents, chromeSigninAsk } = await import("./signinCommand.js");
     if (o.fromChrome && !o.check && chromeReadIsAgents()) {
       const { askPersonToRun } = await import("../decideCommand.js");
@@ -787,7 +841,13 @@ function saveSigninAction(deps: PublishDeps) {
         return console.log(o.json ? JSON.stringify(res) : res.cookies ? `${res.cookies} cookies for ${res.host}${res.account_hint ? `, signed in as ${res.account_hint}` : ""}` : `Chrome here is not signed in to ${res.host}`);
       }
       const where = await writeWhere(deps, o.personal ? "personal" : o.team);
-      const res = await saveSignin(deps, site, { name: o.name, where: where.body, fromChrome: o.fromChrome });
+      let access: unknown;
+      try {
+        access = o.accessJson ? JSON.parse(o.accessJson) : undefined;
+      } catch {
+        throw new SigninRefused("--access-json is not JSON");
+      }
+      const res = await saveSignin(deps, site, { name: o.name, where: where.body, fromChrome: o.fromChrome, vouch: o.vouch, access });
       // One compact line under --json: the daemon reads the outcome from the last line of stdout.
       console.log(o.json ? JSON.stringify(res) : `${fmt.success(res.action)} ${fmt.id(res.short_id)} ${res.name} in ${where.label}  ${fmt.muted(`${res.cookies} cookies for ${res.host}${res.account_hint ? `, signed in as ${res.account_hint}` : ""}`)}`);
     } catch (err) {
