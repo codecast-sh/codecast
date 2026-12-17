@@ -39,21 +39,26 @@ function fixture() {
 }
 
 describe("a manual switch onto a spent account", () => {
-  test("is refused, naming the accounts with room", async () => {
+  test("is refused when the caller asks for it, naming the accounts with room", async () => {
     const f = fixture();
-    await expect(f.request({ profile: "claude7" })).rejects.toThrow(/claude7@example\.com has no room.*Accounts with room: james \(1% used\)/);
+    await expect(f.request({ profile: "claude7", refuse_spent: true })).rejects.toThrow(/claude7@example\.com has no room.*Accounts with room: james \(1% used\)/);
     expect(f.tables.daemon_commands).toHaveLength(0);
   });
 
-  test("goes through with force", async () => {
+  test("the CLI's dry-run probe reports the refusal before it asks to confirm", async () => {
     const f = fixture();
-    await f.request({ profile: "claude7", force: true });
+    await expect(f.request({ profile: "claude7", refuse_spent: true, dry_run: true })).rejects.toThrow(/has no room/);
+  });
+
+  test("a caller that does not ask (the app's pickers, host setup) switches as before", async () => {
+    const f = fixture();
+    await f.request({ profile: "claude7" });
     expect(f.tables.daemon_commands.length).toBeGreaterThan(0);
   });
 
-  test("an account with room switches as before", async () => {
+  test("an account with room switches with the refusal on", async () => {
     const f = fixture();
-    await f.request({ profile: "james" });
+    await f.request({ profile: "james", refuse_spent: true });
     expect(f.tables.daemon_commands.length).toBeGreaterThan(0);
   });
 });
