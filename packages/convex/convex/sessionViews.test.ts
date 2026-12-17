@@ -9,7 +9,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { VIEW_IDLE_MS, VIEW_RETENTION_MS, VIEW_SEEN_REFRESH_MS, VIEW_STALE_MS, viewStep } from "./lib/sessionViews";
+import { VIEW_IDLE_MS, VIEW_RETENTION_MS, VIEW_SEEN_REFRESH_MS, VIEW_STALE_MS, recordView, viewStep } from "./lib/sessionViews";
 
 const TOKEN = "viewed-test-token";
 const T0 = 1_800_000_000_000;
@@ -51,7 +51,7 @@ async function rows(t: ReturnType<typeof convexTest>) {
 
 describe("viewStep", () => {
   const open = (seen: number, since = T0) => ({ conversation_id: "a" as Id<"conversations">, since, seen_at: seen, until: undefined });
-  const sees = (viewing: string | null, over: Partial<{ focused: boolean; hidden: boolean; lastInputAt: number }> = {}) =>
+  const sees = (viewing: string | null, over: Partial<{ focused: boolean; hidden: boolean; lastInputAt: number; endedAt: number }> = {}) =>
     ({ viewing: viewing as Id<"conversations"> | null, focused: true, hidden: false, ...over });
 
   test("the same view writes nothing until seen_at is due a refresh", () => {
@@ -77,6 +77,12 @@ describe("viewStep", () => {
     expect(viewStep(open(t - 1000, T0), sees("a", { focused: false, lastInputAt: T0 + 60_000 }), t).close?.by).toBe("idle");
     // Idle with nothing open opens nothing.
     expect(viewStep(null, sees("a", { lastInputAt: T0 }), t)).toEqual({});
+  });
+  test("a close at the client's own time is kept between the row's start and now", () => {
+    const t = T0 + 60_000;
+    expect(viewStep(open(T0 + 50_000), sees(null, { hidden: true, endedAt: T0 + 20_000 }), t).close).toEqual({ until: T0 + 20_000, by: "hidden" });
+    expect(viewStep(open(T0 + 50_000), sees(null, { hidden: true, endedAt: T0 - 5_000 }), t).close).toEqual({ until: T0, by: "hidden" });
+    expect(viewStep(open(T0 + 50_000), sees(null, { hidden: true, endedAt: t + 90_000 }), t).close).toEqual({ until: t, by: "hidden" });
   });
   test("nothing open and nothing viewed writes nothing", () => {
     expect(viewStep(null, sees(null), T0)).toEqual({});
@@ -180,6 +186,26 @@ describe("reportPresence writes the window's view log", () => {
     ]);
   });
 
+  test("a report that would open no row reads no conversation", async () => {
+    const s = await seed();
+    at(T0);
+    const reads = await s.t.run(async (ctx) => {
+      const gets: unknown[] = [];
+      const spy = { db: { query: (t: any) => ctx.db.query(t), get: (id: any) => { gets.push(id); return ctx.db.get(id); }, patch: ctx.db.patch.bind(ctx.db), insert: ctx.db.insert.bind(ctx.db) } };
+      const client = { surface: "desktop", clientId: "win-1" };
+      // An unfocused window, a hidden one and an idle one with a session open.
+      await recordView(spy, s.meId, client, { viewing: s.a, focused: false, hidden: false, lastInputAt: T0 }, T0);
+      await recordView(spy, s.meId, client, { viewing: s.a, focused: false, hidden: true, lastInputAt: T0 }, T0);
+      await recordView(spy, s.meId, client, { viewing: s.a, focused: true, hidden: false, lastInputAt: T0 - VIEW_IDLE_MS }, T0);
+      const before = gets.length;
+      // A focused one opens a row, and is checked.
+      await recordView(spy, s.meId, client, { viewing: s.a, focused: true, hidden: false, lastInputAt: T0 }, T0);
+      return { before, after: gets.length };
+    });
+    expect(reads).toEqual({ before: 0, after: 1 });
+    expect((await rows(s.t)).map((r) => r.conv)).toEqual([s.a]);
+  });
+
   test("an older client that names no window writes no log", async () => {
     const s = await seed();
     at(T0);
@@ -197,6 +223,37 @@ describe("reportView (the phone app)", () => {
     await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios" });
     expect(await rows(s.t)).toEqual([{ client: "phone-1", surface: "ios", conv: s.a, since: T0, seen: T0, until: T0 + 40_000, by: "change" }]);
     expect(await s.t.run((ctx) => ctx.db.query("user_presence").collect())).toEqual([]);
+  });
+
+  test("twenty minutes without a touch closes the row at the last touch", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", viewing_conversation_id: s.a, idle_ms: 0 });
+    // Last touch at T0+5s; the phone beats every 30s with nobody touching it.
+    const t = T0 + VIEW_IDLE_MS + 30_000;
+    for (let b = T0 + 30_000; b < t; b += 30_000) {
+      at(b);
+      await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", viewing_conversation_id: s.a, idle_ms: Math.max(0, b - T0 - 5_000) });
+    }
+    at(t);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", viewing_conversation_id: s.a, idle_ms: VIEW_IDLE_MS + 25_000 });
+    // A touch, and the next beat opens a new row on the same session.
+    at(t + 30_000);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", viewing_conversation_id: s.a, idle_ms: 2_000 });
+    expect((await rows(s.t)).map((r) => [r.since, r.until, r.by])).toEqual([
+      [T0, T0 + 5_000, "idle"],
+      [t + 30_000, undefined, undefined],
+    ]);
+  });
+
+  test("a background report delivered on resume ends the row when the app left", async () => {
+    const s = await seed();
+    at(T0);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", viewing_conversation_id: s.a, idle_ms: 0 });
+    // Backgrounded at T0+40s; iOS delivered the report 100s later.
+    at(T0 + 140_000);
+    await s.me.mutation(api.sessionViews.reportView, { client_id: "phone-1", surface: "ios", hidden: true, ended_at: T0 + 40_000 });
+    expect((await rows(s.t)).map((r) => [r.until, r.by])).toEqual([[T0 + 40_000, "hidden"]]);
   });
 
   test("the app going to the background closes the row as hidden", async () => {

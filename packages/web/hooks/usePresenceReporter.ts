@@ -196,13 +196,16 @@ export function usePresenceReporter() {
   const viewingRef = useRef(viewing);
   viewingRef.current = viewing;
   const reporterRef = useRef<ReturnType<typeof createPresenceReporter> | null>(null);
+  // This window, for the view log: one id for as long as the window lives. A
+  // ref, so an effect re-run (auth flipping, a new mutation handle) keeps the
+  // window's open row instead of leaving it to go stale beside a new one.
+  const clientIdRef = useRef<string | null>(null);
 
   useWatchEffect(() => {
     if (typeof window === "undefined" || !isAuthenticated) return;
     installDesktopInputTracker();
-    // This window, for the view log: one id per window for as long as it lives.
     // (randomUUID exists only in a secure context; a LAN dev server is not one.)
-    const clientId = crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const clientId = (clientIdRef.current ??= crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
     const surface = isElectron() ? "desktop" : "web";
 
     const reporter = createPresenceReporter({
