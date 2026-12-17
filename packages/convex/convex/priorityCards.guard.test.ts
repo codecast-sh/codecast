@@ -54,6 +54,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "decisionHandoff.ts:unassignCore": { ignores: "takes back a pass; a card is never passed (openForHandoff)" },
   "decisionShareOut.ts:shareOutCore": { ignores: "Share out moves only rows movable() keeps, and it leaves silent ones" },
   "sessionDecisions.ts:rerouteRow": { handles: "an owner change never reroutes a card" },
+  "sessionDecisions.ts:coveredNow": { handles: "a hand-up never moves a card to cover; it keeps its person" },
   "sessionDecisions.ts:refreshHolder": { ignores: "recomputes the holder from asked_user_ids, which nothing moves on a card" },
   "sessionDecisions.ts:restoreAskedPeople": { ignores: "a by-hand repair, run on a named decision" },
   "decisionStacks.ts:addToStackCore": { handles: "a card never joins a stack (its delegate and defaults would take it)" },
