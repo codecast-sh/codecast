@@ -1,6 +1,7 @@
 import { Id } from "../_generated/dataModel";
 
 const EXTRA_SESSION_LIMIT = 50;
+export const DEVICE_READ_LIMIT = 200;
 
 // When the device read came back full, the oldest pending row of each of up to 50 sessions it did not reach, walking
 // the conversation index around the sessions it did, so one busy session does not hide the rest. The walk starts past

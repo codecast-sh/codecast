@@ -7,7 +7,7 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
 import { unreachableTerminalOf } from "@codecast/shared/contracts/deliveryHold";
 import { isWorkflowRunLog } from "./lib/runLog";
-import { oldestRowOfOtherSessions } from "./lib/pendingSessionSpread";
+import { DEVICE_READ_LIMIT, oldestRowOfOtherSessions } from "./lib/pendingSessionSpread";
 import { clientRunAnswerRefusal } from "./lib/commandRuns";
 import { formatShare, formatTokens, wakeCost, wakeFieldsOf } from "./wakeCost";
 import { noteWriteCause } from "./lifecycleEvents";
@@ -1863,8 +1863,6 @@ export const getPendingMessages = query({
   },
 });
 
-const DEVICE_READ_LIMIT = 200;
-
 // The set of pending messages THIS daemon should deliver: every still-pending row whose target
 // conversation this user owns and this device may serve.
 //
@@ -1894,10 +1892,7 @@ export async function collectDeliverableForOwner(
   // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
   // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
   // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
-  //
-  // When the device read is full, the oldest message of each of up to 50 more sessions is read too, so one busy session
-  // does not hide the rest: at most 450 rows. That walk starts past spreadAfter, and every row returned carries
-  // spread_next, the session it stopped at: a client that passes it back as spread_after reaches the next 50.
+  // A full device read adds the oldest row of up to 50 more sessions past spreadAfter (at most 450 rows); each row carries spread_next, where that walk stopped, to pass back as spread_after.
   const scan = (index: string, field: string, take: number, device?: string) => ctx.db
     .query("pending_messages")
     .withIndex(index, (q: any) => {
@@ -1910,7 +1905,6 @@ export async function collectDeliverableForOwner(
     scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
   ]);
   const spread = reads[0].length === DEVICE_READ_LIMIT ? await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter) : [];
-  reads.push(spread);
 
   // DPM-02: this query reads pending rows and their conversations only. Owner
   // mismatch is decided from the conversation row alone (canDaemonSeePendingMessage),
@@ -1919,7 +1913,7 @@ export async function collectDeliverableForOwner(
   const owned = [];
   const seen = new Set<string>();
   const conversations = new Map<string, Promise<any>>();
-  for (const message of reads.flat()) {
+  for (const message of [...reads.flat(), ...spread]) {
     const key = message._id.toString();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1942,8 +1936,7 @@ export async function collectDeliverableForOwner(
       q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
     if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type });
   }
-  const spreadNext = spread.at(-1)?.conversation_id;
-  return headOfEachQueue(owned).map((row) => spreadNext ? { ...row, spread_next: spreadNext } : row);
+  return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
 }
 
 export const pendingForDevice = query({
