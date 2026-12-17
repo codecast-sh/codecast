@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
-import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
+import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
 import { stepTimer } from "./stepTimer.js";
@@ -15967,7 +15967,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
   return null;
 }
 
-import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
+import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -17995,11 +17995,12 @@ export function highlightFailureCount(target: string): number {
   return highlightFailures.get(highlightPane(target)) ?? 0;
 }
 
-export async function selectHighlightedOption(target: string, isTarget: (line: string) => boolean, dialog: string, exec: typeof tmuxExec = tmuxExec): Promise<boolean> {
+export async function selectHighlightedOption(target: string, isTarget: (line: string) => boolean, dialog: string, exec: typeof tmuxExec = tmuxExec, scope?: (text: string) => string[]): Promise<boolean> {
   let rows: string[] = [];
   const capture = async (): Promise<string[]> => {
     const { stdout } = await exec(["capture-pane", "-p", "-J", "-t", target, "-S", "-30"]);
-    return rows = stdout.split("\n");
+    rows = stdout.split("\n");
+    return scope?.(stdout) ?? rows;
   };
   const press = async (key: string, times = 1) => {
     for (let i = 0; i < times; i++) {
@@ -19195,14 +19196,19 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
 
     const menuSteps = pollMenuSteps(poll);
     for (const step of menuSteps) {
-      // An unnumbered select list ignores digits (see parseSelectDialog), so the
-      // digit names an option: land the highlight on it and confirm it there.
-      // selectHighlightedOption presses Enter only once the highlight provably
-      // sits on that row, so a refusal pressed nothing and the retry is safe.
+      // Enter takes whatever row is highlighted, and this answer names none.
+      if (liveMenu.unnumbered && step.key === "Enter") {
+        log(`Dropped a bare Enter for the "${liveMenu.question}" dialog in ${target}: it names no option`);
+        return;
+      }
       if (liveMenu.unnumbered && /^\d+$/.test(step.key)) {
-        const option = liveMenu.options[Number(step.key) - 1];
-        const selected = !!option && await selectHighlightedOption(
-          target, (line) => selectRowHasLabel(line, option.label), `the "${liveMenu.question}" dialog`);
+        const option = selectDialogOption(liveMenu.options, step.key, poll.display);
+        if (!option && poll.display !== undefined) {
+          log(`Dropped poll answer for the "${liveMenu.question}" dialog in ${target}: no unique matching label`);
+          return;
+        }
+        const selected = !!option && await selectHighlightedOption(target, (line) => selectRowHasLabel(line, option.label),
+          `the "${liveMenu.question}" dialog`, tmuxExec, (text) => liveSelectRows(text, liveMenu.question));
         if (!selected) throw new Error(`AGENT_STDIN_NOT_READY: could not select option ${step.key} of "${liveMenu.question}"`);
         continue;
       }
@@ -27212,7 +27218,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       try {
         const { stdout: preInjectPane } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-15"]);
         const warningPatterns = /⚠|recorded with model|weekly limit|Update available|Press enter to continue/;
-        if (warningPatterns.test(preInjectPane)) {
+        // Escape is Cancel on an open dialog, and a card answer is here to answer it.
+        const answersOpenDialog = !!parsePollMessage(content) && !!parseInteractivePrompt(preInjectPane, true);
+        if (warningPatterns.test(preInjectPane) && !answersOpenDialog) {
           if (!parsePollMessage(content)) await inputGuard(async () =>
             (await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-80"])).stdout)();
           logDelivery(`Clearing startup warnings for ${shortId} before injection`);
