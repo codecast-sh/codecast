@@ -15,6 +15,7 @@ test("--like copies region, network, key and profile; given options win", () => 
 });
 
 test("a clone launches a Linux host like the source at an offered size only", () => {
-  expect(hostActionArgs("clone", "i-1", undefined, "t3.xlarge")).toEqual(["hosts", "create", "linux", "--like", "i-1", "--type", "t3.xlarge"]);
+  expect(hostActionArgs("clone", "i-1", undefined, "t3.2xlarge")).toEqual(["hosts", "create", "linux", "--like", "i-1", "--type", "t3.2xlarge"]);
+  expect(() => hostActionArgs("clone", "i-1", undefined, "t3.xlarge")).toThrow("clone needs a host size");
   expect(() => hostActionArgs("clone", "i-1", undefined, "p5.48xlarge")).toThrow("clone needs a host size");
 });
