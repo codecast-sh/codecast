@@ -11,7 +11,7 @@ import { isClosedSession } from "@codecast/shared/contracts";
 // "continue" enqueue for the no-swap case (limit window reset).
 
 import { mutation, query, internalMutation } from "./functions";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id, Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -993,16 +993,21 @@ export const removeAccountProfile = mutation({
       throw new Error("Profile names: letters/digits/dot/dash/underscore, max 41 chars");
     }
 
+    // Each refusal below is an answer the person meets from Settings, so it is
+    // a ConvexError: production replaces a plain Error's text with "Server
+    // Error" (eg-6441).
     const { online } = await listOnlineDevices(ctx, userId, Date.now());
     const target = online.find((d) => d.device_id === args.device_id);
-    if (!target) throw new Error("That device's daemon is offline");
+    if (!target) throw new ConvexError({ message: "That device's daemon is offline" });
     const accounts = target.cc_accounts;
     const profile = accounts?.profiles.find((p) => p.name === args.name);
-    if (!accounts || !profile) throw new Error(`No saved profile "${args.name}" on that device`);
+    if (!accounts || !profile) {
+      throw new ConvexError({ message: `No saved profile "${args.name}" on that device` });
+    }
     if (profile.email && profile.email === accounts.active_email) {
-      throw new Error(
-        `"${args.name}" is that machine's active login — switch to another account first`,
-      );
+      throw new ConvexError({
+        message: `"${args.name}" is that machine's active login — switch to another account first`,
+      });
     }
 
     const commandId = await ctx.db.insert("daemon_commands", {

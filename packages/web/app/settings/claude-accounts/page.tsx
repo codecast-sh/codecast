@@ -37,7 +37,7 @@ import {
 } from "../../../components/AccountUsageMeter";
 import { MintTokenButton, SetupTokenBadge, type MintFlow } from "../../../components/MintTokenDialog";
 import { isFleetProfile, profileHasSetupToken } from "@codecast/convex/convex/ccAccountsShared";
-import { describeLastAction, formatAgo, planTypeLabel, profileLabel, rankByHeadroom, type RecoveryDecision } from "@codecast/shared/contracts";
+import { describeLastAction, formatAgo, humanizeConvexError, planTypeLabel, profileLabel, rankByHeadroom, type RecoveryDecision } from "@codecast/shared/contracts";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useAccountRecoveryToggles } from "../../../hooks/useAccountRecoveryToggles";
 import { RecoveryModeSelect, RecoveryDecisionNote } from "../../../components/RecoveryModeSelect";
@@ -309,7 +309,7 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
       await removeProfile({ name: profile, device_id: device.device_id });
       toast.success(`Removed "${profile}"`, { description: "Log into that account again anytime to re-add it." });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Remove failed");
+      toast.error(humanizeConvexError(err, "Remove failed"));
     } finally {
       setBusy(null);
       setConfirmRemove(null);
@@ -427,7 +427,9 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
                         </Button>
                       );
                     })()}
-                    {!pooledFrom && <button
+                    {/* The machine's own login can't be forgotten while it is
+                        signed in; the server refuses the same rows. */}
+                    {!pooledFrom && !keychainLoginAside && <button
                       onClick={() => setConfirmRemove(p.name)}
                       disabled={rowBusy !== null || !online}
                       aria-label="Remove this profile from the machine"
