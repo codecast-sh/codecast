@@ -164,15 +164,30 @@ export type Scope = "all" | "team" | "personal";
  * secrets whose health needs a look, then every query word against name, env
  * vars, sites and note. Requests first, then by name.
  */
-export function filterSecrets(rows: readonly SecretMeta[], opts: { query: string; scope: Scope; team: string | null; personal: string | null; attention?: boolean; now?: number }): SecretMeta[] {
+/** A "Can use" pick on the list: a person (with the groups they are in) or a group. */
+export type CanUsePick = { user: string; groups: readonly string[]; name: string } | { group: string; name: string };
+
+/** Whether a restricted row opens to the pick: the team's role, a grant to the person, or one to a group the pick is or holds. */
+export function restrictedOpensTo(r: SecretMeta, pick: CanUsePick): boolean {
+  const a = r.access;
+  if (!a || r.status === "requested") return false;
+  if (a.team !== "none") return true;
+  const groups = "user" in pick ? new Set(pick.groups) : new Set([pick.group]);
+  return a.grants.some((g) => (g.to.group ? groups.has(g.to.group) : "user" in pick && g.to.user === pick.user));
+}
+
+export function filterSecrets(rows: readonly SecretMeta[], opts: { query: string; scope: Scope; team: string | null; personal: string | null; attention?: boolean; restricted?: boolean; canUse?: CanUsePick | null; now?: number }): SecretMeta[] {
   const words = opts.query.toLowerCase().split(/\s+/).filter(Boolean);
   const now = opts.now ?? Date.now();
   return rows
     .filter((r) => opts.scope === "all" || r.workspace === (opts.scope === "team" ? opts.team : opts.personal))
-    .filter((r) => !opts.attention || r.status === "requested" || secretHealth(r, now) !== null)
+    .filter((r) => !opts.attention || r.status === "requested" || secretHealth(r, now) !== null || !!r.exposed)
+    .filter((r) => !opts.restricted || !!r.access)
+    .filter((r) => !opts.canUse || restrictedOpensTo(r, opts.canUse))
     .filter((r) => {
       if (!words.length) return true;
-      const hay = [r.name, r.short_id, r.kind, ...(r.env ?? []), ...(r.sites ?? []), r.note ?? ""].join(" ").toLowerCase();
+      // Who it is open to is searchable too: a person's or a group's name finds the secrets naming them.
+      const hay = [r.name, r.short_id, r.kind, ...(r.env ?? []), ...(r.sites ?? []), r.note ?? "", ...(r.access?.grants ?? []).map((g) => g.name)].join(" ").toLowerCase();
       return words.every((w) => hay.includes(w));
     })
     .sort(compareSecrets);
@@ -231,6 +246,11 @@ export const EVENT_VERB: Record<SecretEventKind, string> = {
   withdrawn: "withdrew a read request",
   restored: "restored an earlier value",
   redaction_sync: "loaded it to redact transcripts",
+  access_changed: "changed who can use it",
+  access_requested: "asked for access",
+  access_given: "gave access",
+  access_declined: "declined an ask for access",
+  give_ended: "ended a session's access",
 };
 
 /** The sol accent of each event's dot, on the web panel and the phone; unlisted kinds stay dim. A read request closed without a read (denied, withdrawn) is orange. */
@@ -245,6 +265,10 @@ export const EVENT_TONE: Partial<Record<SecretEventKind, "blue" | "cyan" | "oran
   created: "green",
   approval_requested: "magenta",
   approved: "green",
+  access_changed: "yellow",
+  access_requested: "magenta",
+  access_given: "green",
+  access_declined: "orange",
   denied: "orange",
   withdrawn: "orange",
   restored: "yellow",
@@ -320,12 +344,13 @@ export const isOlderAsk = (r: Pick<SecretMeta, "updated_at" | "renewal">, now: n
 export async function fillRequest(
   row: SecretMeta,
   payload: SecretPayload,
-  io: { stage: (row: SecretMeta, hold: readonly (keyof SecretMeta)[]) => void; fulfill: (args: { ref: string; payload: SecretPayload }) => Promise<any> },
+  io: { stage: (row: SecretMeta, hold: readonly (keyof SecretMeta)[]) => void; fulfill: (args: { ref: string; payload: SecretPayload; access?: any }) => Promise<any> },
+  access?: { team: string; grants: { to: { group?: string; user?: string }; role: string }[] },
 ): Promise<{ error: string } | { delivered: boolean }> {
   // A renewal's fill replaces the value in place: what changes on the row is the ask going away.
   const field = row.renewal ? "renewal" : "status";
   io.stage({ ...row, status: "ready", renewal: undefined, updated_at: Date.now() }, [field]);
-  const res: any = await io.fulfill({ ref: row._id, payload }).catch(vaultFailure);
+  const res: any = await io.fulfill({ ref: row._id, payload, ...(access ? { access } : {}) }).catch(vaultFailure);
   if (res?.error) {
     io.stage(row, [field]);
     return { error: String(res.error) };
@@ -377,3 +402,4 @@ export function matchPaletteSecrets(rows: readonly SecretMeta[], query: string, 
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
     .slice(0, cap);
 }
+

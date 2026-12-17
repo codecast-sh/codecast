@@ -38,4 +38,22 @@ describe("--from-chrome", () => {
     });
     expect(env).toEqual(NO_SESSION_ENV);
   });
+
+  test("a save names its own command as the vouch; a check never does", async () => {
+    const runs: string[][] = [];
+    const deps = {
+      isRemoteDevice: () => false,
+      runCastCommand: async (args: string[]) => {
+        runs.push(args);
+        return { code: 0, stdout: JSON.stringify({ ok: true, action: "created", short_id: "sec-1", cookies: 2 }), stderr: "" };
+      },
+      log: () => {},
+      childErrorDetail: () => "",
+    };
+    await handleCaptureSigninCommand(JSON.stringify({ site: "bank.com", team_id: "t1" }), deps, false, "cmd42");
+    await handleCaptureSigninCommand(JSON.stringify({ site: "bank.com", team_id: "t1" }), deps, true, "cmd43");
+    expect(runs[0]).toContain("--vouch");
+    expect(runs[0][runs[0].indexOf("--vouch") + 1]).toBe("cmd42");
+    expect(runs[1]).not.toContain("--vouch");
+  });
 });
