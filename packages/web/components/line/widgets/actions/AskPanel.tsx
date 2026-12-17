@@ -119,8 +119,8 @@ export function AskPanel({ model, step, draft, projects }: AskSlotProps) {
       <div className="lw-ask-goes">
         {cases.length > 0
           ? <span>Goes with {caseCount} {caseCount === 1 ? "case" : "cases"}{[back ? `${back} ${back === 1 ? "close" : "closes"} that came back, presumed wrong` : null, wrong ? `${wrong} marked wrong` : null].filter(Boolean).map((x) => `, ${x}`).join("")}: the agent checks its change against each.</span>
-          : all.length > 0 ? <span>No cases go with the ask. Add one back below.</span>
-          : <span>No labeled cases yet. Mark decisions right or wrong and they go with the ask as examples.</span>}
+          : all.length > 0 ? <span>No cases go with the ask; add one back below</span>
+          : <span>No cases yet; mark decisions right or wrong to add them</span>}
         {draft && <span>Your unsaved edit goes as the change you propose.</span>}
       </div>
       {all.length > 0 && (
@@ -159,7 +159,7 @@ export function AskPanel({ model, step, draft, projects }: AskSlotProps) {
         <div className="lw-save-note" data-tone={sent.error || (sent.result && !sent.result.started) ? "warn" : "ok"} aria-live="polite">
           {sent.error ? `Not filed: ${sent.error}`
             : !sent.result ? `Filing ${task?.short_id && task.short_id !== "ct-…" ? task.short_id : "the ask"}…`
-            : sent.result.started ? `Filed ${task?.short_id ?? sent.result.task_short_id}${sent.result.role_handle ? `; @${sent.result.role_handle}'s flow is on it` : "; its flow is on it"}. Its card comes back with before and after.`
+            : sent.result.started ? `Filed ${task?.short_id ?? sent.result.task_short_id}${sent.result.role_handle ? `; @${sent.result.role_handle}'s flow is on it` : "; its flow is on it"}`
             : `Filed ${task?.short_id ?? sent.result.task_short_id}, not started: ${sent.result.reason}`}
         </div>
       )}
