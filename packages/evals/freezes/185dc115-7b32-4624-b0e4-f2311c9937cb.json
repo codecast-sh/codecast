@@ -1,0 +1,28 @@
+{
+  "name": "settle claimed-done-design-spec-build-ahead",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:claimed-done-design-spec-build-ahead"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:claimed-done-design-spec-build-ahead",
+    "title": "settle claimed-done-design-spec-build-ahead"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/claimed-done-design-spec-build-ahead.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [
+    "b1-done-claim"
+  ],
+  "id": "185dc115-7b32-4624-b0e4-f2311c9937cb",
+  "createdAt": "2026-12-17T14:58:44.442Z"
+}
