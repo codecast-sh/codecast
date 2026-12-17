@@ -4,7 +4,7 @@
 // a turn off or drops a wake. Both sides only gather facts and ask the shared
 // closeInFlightReason. Pure reads, no writes.
 import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
-import { cascadeTakesDownRow, NESTED_GROUP_SCAN, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
+import { cascadeTakesDownRow, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { isBlockedConversation, isCurrentBlock, nestParentIdOf } from "../ccAccountsShared";
 import { closeInFlightOf, nestedInFlightFrom, type CloseFacts, type NestedInFlight } from "@codecast/shared/contracts/closeKind";
 
@@ -112,23 +112,25 @@ export async function hasDeliverableMessage(ctx: { db: any }, convId: any): Prom
 }
 
 /** What a child its lead's close leaves up still holds (shared HoldFacts),
- *  from the database: its in-flight facts and its armed trigger. The web reads the same off the row (holdFactsOfRow).
+ *  from the database: its in-flight facts, its armed trigger and a park it
+ *  declared. The web reads the same off the row (holdFactsOfRow).
  *  A finished child (completed) whose row says nothing waits for it costs no
  *  reads: the daemon marked its process gone, as closeSetsAsideOnServer assumes. */
 export async function holdFactsOnServer(ctx: { db: any }, conv: any, now: number): Promise<HoldFacts> {
   const row = rowInFlightFacts(conv, now);
   const triggerArmed = (conv.armed_trigger_kind ?? "none") !== "none";
+  const parkDeclared = parkDeclaredByRow(conv);
   if (finishedByRow(conv, now)) {
-    return { ...row, inProcessRun: false, turnLive: false, awaitingInput: false, openBackgroundWork: false, triggerArmed };
+    return { ...row, inProcessRun: false, turnLive: false, awaitingInput: false, openBackgroundWork: false, triggerArmed, parkDeclared };
   }
-  return { ...(await inFlightFactsOnServer(ctx, conv, now)), triggerArmed };
+  return { ...(await inFlightFactsOnServer(ctx, conv, now)), triggerArmed, parkDeclared };
 }
 
 /** A finished child whose row says nothing waits for it: it holds nothing,
  *  and telling so costs no reads (holdFactsOnServer). */
 export function finishedByRow(conv: any, now: number): boolean {
   const row = rowInFlightFacts(conv, now);
-  return conv.status === "completed" && (conv.armed_trigger_kind ?? "none") === "none" && !row.queued && !row.loopFresh && !row.limitParked && !row.fleetQueued;
+  return conv.status === "completed" && (conv.armed_trigger_kind ?? "none") === "none" && !parkDeclaredByRow(conv) && !row.queued && !row.loopFresh && !row.limitParked && !row.fleetQueued;
 }
 
 const managedOf = (ctx: { db: any }, conv: any) =>

@@ -17,6 +17,7 @@ import type * as accountPoolSchema from "../accountPoolSchema.js";
 import type * as accountSwitch from "../accountSwitch.js";
 import type * as activityDays from "../activityDays.js";
 import type * as admin_mergeUser from "../admin_mergeUser.js";
+import type * as adoptedSettleBackfill from "../adoptedSettleBackfill.js";
 import type * as agentDefinitions from "../agentDefinitions.js";
 import type * as agentPromptRepair from "../agentPromptRepair.js";
 import type * as agentReviews from "../agentReviews.js";
@@ -1077,6 +1078,7 @@ declare const fullApi: ApiFromModules<{
   accountSwitch: typeof accountSwitch;
   activityDays: typeof activityDays;
   admin_mergeUser: typeof admin_mergeUser;
+  adoptedSettleBackfill: typeof adoptedSettleBackfill;
   agentDefinitions: typeof agentDefinitions;
   agentPromptRepair: typeof agentPromptRepair;
   agentReviews: typeof agentReviews;
