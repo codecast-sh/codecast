@@ -1,4 +1,4 @@
-import { restoreFrameTags, SESSION_MESSAGE_OPEN_TAG, UNCONFIRMED_DELIVERY_REASON } from "@codecast/shared/contracts";
+import { restoreFrameTags, sessionMessageIntentOf, SESSION_MESSAGE_OPEN_TAG, UNCONFIRMED_DELIVERY_REASON, type SessionMessageIntent } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
 
 const LINEAGE_LIMIT = 20;
@@ -76,6 +76,20 @@ export function sendStatusOf(row: any): string {
   if (row.status === "cancelled" && !row.merged_into && (row.paste_verified_at || /ambiguous/.test(row.delivery_status ?? ""))) return "unconfirmed";
   return row.status;
 }
+
+export type SendStatusRow = { ref: string; created_at: number; status: string; typed_in_at?: number; delivered_at?: number; reason?: string; intent: SessionMessageIntent; preview: string };
+
+// One line of `cast send --status`.
+export const sendStatusRow = (row: any): SendStatusRow => ({
+  ref: sendRef(row),
+  created_at: row.created_at,
+  status: sendStatusOf(row),
+  typed_in_at: row.paste_verified_at,
+  reason: row.status === "delivered" || isUnconfirmedRow(row) ? undefined : row.delivery_disposition_reason,
+  delivered_at: row.status === "delivered" ? row.delivered_at : undefined,
+  intent: sessionMessageIntentOf(row.content),
+  preview: sendPreview(row),
+});
 
 // How long a daemon's claim holds a row it has not yet marked. An attempt that
 // gives up hands the row back (rependPendingMessage), which clears the claim.

@@ -29,7 +29,7 @@ import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
-import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, sessionMessageIntentOf, trustedAgentStatus, restoreFrameTags, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
+import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import {
@@ -49,7 +49,7 @@ import { isConversationSafetyBlocked, type ConversationSafetyState } from "./con
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
-import { cancelRows, isUnconfirmedRow, sendPreview, sendRef, sendRowsInto, sendStatusOf, type SendCancelOutcome } from "./lib/sendRows";
+import { cancelRows, isUnconfirmedRow, sendRef, sendRowsInto, sendStatusRow, type SendCancelOutcome, type SendStatusRow } from "./lib/sendRows";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
@@ -1328,22 +1328,10 @@ export async function sendStatusFor(
   ctx: { db: any },
   authUserId: Id<"users">,
   args: { to: string; from: string },
-): Promise<{ to_short_id: string; sends: Array<{ ref: string; created_at: number; status: string; typed_in_at?: number; delivered_at?: number; reason?: string; intent: SessionMessageIntent; preview: string }> }> {
+): Promise<{ to_short_id: string; sends: SendStatusRow[] }> {
   const { sender, target } = await sendPair(ctx, authUserId, args);
   const rows = (await sendRowsInto(ctx, sender._id, target, SEND_STATUS_LIMIT)).slice(0, SEND_STATUS_LIMIT);
-  return {
-    to_short_id: target.short_id ?? String(target._id).slice(0, 7),
-    sends: rows.map((row: any) => ({
-      ref: sendRef(row),
-      created_at: row.created_at,
-      status: sendStatusOf(row),
-      typed_in_at: row.paste_verified_at,
-      reason: row.status === "delivered" || isUnconfirmedRow(row) ? undefined : row.delivery_disposition_reason,
-      delivered_at: row.status === "delivered" ? row.delivered_at : undefined,
-      intent: sessionMessageIntentOf(row.content),
-      preview: sendPreview(row),
-    })),
-  };
+  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends: rows.map(sendStatusRow) };
 }
 
 // `cast send <session> --cancel [ref]`, this session's own sends only. One
@@ -1355,12 +1343,8 @@ export async function cancelSendsFor(
 ): Promise<{ to_short_id: string; sends: Array<{ ref: string; preview: string; outcome: SendCancelOutcome }> }> {
   const { sender, target } = await sendPair(ctx, authUserId, args);
   const rows = await sendRowsInto(ctx, sender._id, target);
-  const picked = args.ref
-    ? rows.filter((row) => sendRef(row) === args.ref)
-    : rows.filter((row) => !isTerminalPendingStatus(row.status));
-  if (args.ref && picked.length !== 1) {
-    throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
-  }
+  const picked = rows.filter((row) => (args.ref ? sendRef(row) === args.ref : !isTerminalPendingStatus(row.status)));
+  if (args.ref && picked.length !== 1) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
   const sends = await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id }));
   return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends };
 }
