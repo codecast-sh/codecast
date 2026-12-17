@@ -20,6 +20,16 @@ export function argumentValidationProblem(err: unknown): string | null {
 }
 
 /**
+ * The code a ConvexError carries when it is the product turning a request
+ * down for a reason the person can act on (that login is the machine's own,
+ * that daemon is offline), which the page shows them as its message. The
+ * web client still logs the failed call as a console error; replay issue
+ * filing skips a line whose error data carries this code, and only that
+ * one, so every other ConvexError keeps filing (eg-6441).
+ */
+export const REFUSED_CODE = "REFUSED";
+
+/**
  * Human-readable message from a thrown Convex error. The client wraps every
  * server throw as "[CONVEX M(fn:name)] [Request ID: …] Server Error\nUncaught
  * Error: <the actual message>\n    at handler (…)" — none of which belongs in

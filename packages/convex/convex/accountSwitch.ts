@@ -1,4 +1,4 @@
-import { isClosedSession } from "@codecast/shared/contracts";
+import { isClosedSession, REFUSED_CODE } from "@codecast/shared/contracts";
 // Claude Code account switching + mass-continue for limit-blocked sessions.
 //
 // The daemon owns the actual swap (the credential lives in the machine's
@@ -991,23 +991,23 @@ export const removeAccountProfile = mutation({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     // Each refusal below is an answer the person meets from Settings, so it is
-    // a ConvexError: production replaces a plain Error's text with "Server
-    // Error" (eg-6441).
+    // a REFUSED ConvexError: production replaces a plain Error's text with
+    // "Server Error", and the code keeps the refusal from filing a replay
+    // issue (eg-6441).
+    const refuse = (message: string) => new ConvexError({ code: REFUSED_CODE, message });
     if (!isValidProfileName(args.name)) {
-      throw new ConvexError({ message: "Profile names: letters/digits/dot/dash/underscore, max 41 chars" });
+      throw refuse("Profile names: letters/digits/dot/dash/underscore, max 41 chars");
     }
     const { online } = await listOnlineDevices(ctx, userId, Date.now());
     const target = online.find((d) => d.device_id === args.device_id);
-    if (!target) throw new ConvexError({ message: "That device's daemon is offline" });
+    if (!target) throw refuse("That device's daemon is offline");
     const accounts = target.cc_accounts;
     const profile = accounts?.profiles.find((p) => p.name === args.name);
     if (!accounts || !profile) {
-      throw new ConvexError({ message: `No saved profile "${args.name}" on that device` });
+      throw refuse(`No saved profile "${args.name}" on that device`);
     }
     if (profileIsCurrentLogin(profile, accounts.active_email)) {
-      throw new ConvexError({
-        message: `"${args.name}" is that machine's active login — switch to another account first`,
-      });
+      throw refuse(`"${args.name}" is that machine's active login — switch to another account first`);
     }
 
     const commandId = await ctx.db.insert("daemon_commands", {

@@ -84,16 +84,21 @@ describe("replayIssues", () => {
     expect(rage("https://app.example.com/a").fp).not.toBe(rage("https://app.example.com/b").fp);
   });
 
-  test("a Convex refusal the page shows files nothing; a plain server error still does (eg-6441)", () => {
+  test("a ConvexError marked REFUSED files nothing; any other ConvexError or a plain server error still does (eg-6441)", () => {
     const head = "[CONVEX M(accountSwitch:removeAccountProfile)] [Request ID: fca3fe58cb802e67] Server Error";
-    const refusal = `${head}\nUncaught ConvexError: {"message":"\\"ankit\\" is that machine's active login"}\n    at handler (../../convex/accountSwitch.ts:1035:12)`;
-    const crash = `${head}\nUncaught Error: "ankit" is that machine's active login\n    at handler (../../convex/accountSwitch.ts:1035:12)`;
     const at = (message: string): ReplayEvent[] => [{ type: "nav", t: 0, url: page }, { type: "console", t: 5, level: "error", message }];
+    // Production's shape, and the dev client's (errorData pretty-printed).
+    const refusal = `${head}\nUncaught ConvexError: {"code":"REFUSED","message":"\\"ankit\\" is that machine's active login"}\n    at handler (../../convex/accountSwitch.ts:1035:12)`;
     expect(replayIssues(at(refusal))).toEqual([]);
-    expect(replayIssues(at(`[CONVEX M(a:b)] ConvexError {\n  "message": "no"\n}`))).toEqual([]);
-    expect(replayIssues(at(crash))).toHaveLength(1);
-    // Thrown past the page, a ConvexError is an "error" event, not Convex's log line, and still files.
-    expect(replayIssues([{ type: "nav", t: 0, url: page }, { type: "error", t: 5, message: "Uncaught ConvexError: boom" }])).toHaveLength(1);
+    expect(replayIssues(at(`[CONVEX M(a:b)] ConvexError {\n  "code": "REFUSED",\n  "message": "no"\n}`))).toEqual([]);
+    // A ConvexError not marked as a refusal is still a signal (eg-3341's shape).
+    const presence = `[CONVEX M(docSync:updatePresence)] [Request ID: 1a2b3c4d5e6f7a8b] Server Error\nUncaught ConvexError: {"code":"NOT_FOUND","message":"Doc not found"}`;
+    expect(replayIssues(at(presence))).toHaveLength(1);
+    // The refusal's words inside the message cannot mark it: they arrive escaped.
+    expect(replayIssues(at(`${head}\nUncaught ConvexError: {"message":"\\"code\\":\\"REFUSED\\""}`))).toHaveLength(1);
+    expect(replayIssues(at(`${head}\nUncaught Error: "ankit" is that machine's active login\n    at handler (../../convex/accountSwitch.ts:1035:12)`))).toHaveLength(1);
+    // Thrown past the page, a refusal is an "error" event, not Convex's log line, and still files.
+    expect(replayIssues([{ type: "nav", t: 0, url: page }, { type: "error", t: 5, message: 'Uncaught ConvexError: {"code":"REFUSED","message":"no"}' }])).toHaveLength(1);
   });
 
   test("repeated clicks on text, fields and choices are not rage, nor is Cloudflare's own traffic", () => {
