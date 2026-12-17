@@ -28828,8 +28828,7 @@ async function deliverMessageIntoSession(
   // A resume that delivered: the session is healthy again, and its new pane
   // gets the same prompt watch and health check a live delivery gets.
   const resumedDelivery = (via: string, sid: string): true => {
-    resetSessionDeliveryFailures(sid);
-    if (!rebuiltPane) paneRebuilds.delete(sid);
+    resetSessionDeliveryFailures(sid); if (!rebuiltPane) paneRebuilds.delete(sid);
     materializedSessions.delete(sid);
     logDelivery(`Injected via ${via} for session=${sid.slice(0, 8)}`);
     const resumeTmux = resumeSessionCache.get(sid);
