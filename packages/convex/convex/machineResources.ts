@@ -8,11 +8,10 @@ import { emitNotification } from "./notificationRouter";
 import { drainStartQueue } from "./lib/startQueue";
 import { priorityRank, rankPriorityId } from "./lib/startQueueRank";
 import { groupMemo } from "./lib/priorityGroup";
-import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { listResourceSnapshots } from "./lib/startQueue";
+import { listResourceSnapshots, workQueueOn } from "./lib/startQueue";
 
 /** The first number in a snapshot that is negative or not finite, as `path=value`; the error names it and the device so a refused report says which collector misread, and where. */
 function invalidMeasurement(value: unknown, path: string): string | null {
@@ -105,7 +104,7 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   const alert = overloadAlertDue(incident, existing?.overload_alert, now);
   const overload_alert = nextOverloadAlert(incident, alert, existing?.overload_alert, now);
   const stamp = overload_alert ? { overload_alert } : {};
-  const ranked = await workQueueOn(ctx, userId);
+  const ranked = await workQueueOnSafe(ctx, userId);
   // A timed-out capture lists no processes; with the queue on, keep the stored attendance its carried list was read with.
   const carried = ranked && data.snapshot !== snapshot && existing?.session_attendance;
   const session_attendance = carried || await sessionAttendance(ctx, userId, snapshot, existing?.session_attendance ?? [], now, ranked);
@@ -116,9 +115,9 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
 }
 
 /** Whether the work_queue feature is on for the machine's owner; a failed read is off, so a work queue bug never costs a report. */
-async function workQueueOn(ctx: MutationCtx, userId: Id<"users">): Promise<boolean> {
+async function workQueueOnSafe(ctx: MutationCtx, userId: Id<"users">): Promise<boolean> {
   try {
-    return await workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
+    return await workQueueOn(ctx, userId);
   } catch (err) {
     console.error("work queue flag read failed in a resource report", err);
     return false;

@@ -127,6 +127,18 @@ export async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: 
 }
 
 /**
+ * Whether the work queue holds this person's new sessions: the work_queue
+ * feature on in one of their workspaces, unless they turned it off for
+ * themselves (Settings, `ui.work_queue: false` on their client_state). Every
+ * gate reads this, so an opt-out also starts whatever is still waiting.
+ */
+export async function workQueueOn(ctx: Ctx, userId: Id<"users">): Promise<boolean> {
+  const state = await ctx.db.query("client_state").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).first();
+  if (state?.ui?.work_queue === false) return false;
+  return workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
+}
+
+/**
  * Start every queued row a machine has room for, top of the queue first.
  * With the feature off, every row still waiting starts on its normal route,
  * so turning the feature off never strands one. Returns each started row's
@@ -136,7 +148,7 @@ export async function drainStartQueue(ctx: Ctx, userId: Id<"users">, now = Date.
   const started = new Map<string, Id<"daemon_commands"> | null>();
   const rows = await queuedRows(ctx, userId);
   if (rows.length === 0) return started;
-  const on = await workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
+  const on = await workQueueOn(ctx, userId);
   const machines = await machinesOf(ctx, userId, now);
   for (const conv of rows) {
     // One row that throws leaves the queue with its error; the rest still drain.
@@ -182,7 +194,7 @@ export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"c
 
 /** enqueueStartSession's queue step: a queueable start with the feature on joins the queue (its command, or null while it waits); undefined when it starts as usual. */
 export async function joinIfQueueable(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations"> | null, opts: StartOpts): Promise<Id<"daemon_commands"> | null | undefined> {
-  if (!opts.queueable || !conv || !(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return undefined;
+  if (!opts.queueable || !conv || !(await workQueueOn(ctx, userId))) return undefined;
   return joinStartQueue(ctx, userId, conv, opts);
 }
 

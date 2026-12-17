@@ -2217,6 +2217,10 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // inputs. Off by default; stamped LWW — a behavior pref that follows the
   // user, not the device.
   composer_suggestions?: boolean;
+  // false: new sessions start at once instead of waiting in the work queue
+  // for a machine with room, even where a team turned the work_queue feature
+  // on (convex lib/startQueue workQueueOn reads it from client_state).
+  work_queue?: boolean;
   // The composer's mic has been explained once, so it never explains itself
   // again. A hold is not a click, and a small round key cannot say so on its own
   // — the first DM composer that offers push to talk floats a small callout

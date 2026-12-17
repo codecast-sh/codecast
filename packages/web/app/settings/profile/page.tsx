@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { personalSettingOn } from "@codecast/shared/contracts";
+import { anyWorkspaceFeature } from "../../../lib/teamFeatures";
 import { SUPPORTED_LOCALES, type AppLocale } from "@codecast/shared/i18n";
 import { useI18n, useT } from "../../../hooks/useI18n";
 import { Input } from "../../../components/ui/input";
@@ -291,6 +292,8 @@ const INTERFACE_TOGGLES: Array<{
   /** The preference is decided elsewhere right now: the row shows that value,
    *  cannot be switched, and says why. The stored value is kept for when that ends. */
   locked?: (ui: ClientUI | undefined) => { on: boolean; why: string } | undefined;
+  /** Shown only when this holds (a switch over a team feature the person's teams have not turned on means nothing). */
+  shown?: (teams: TeamsWithFeatures) => boolean;
   /** The value when it is not a plain stored boolean (a default that depends
    *  on the style). Overrides `defaultOn`. */
   resolve?: (ui: ClientUI | undefined, teams: TeamsWithFeatures) => boolean;
@@ -307,6 +310,7 @@ const INTERFACE_TOGGLES: Array<{
   { prefKey: "comments_enabled", label: "Comments", desc: "Show the tools to leave comments on conversations. You can always read and reply to comments others leave, even with this off.", resolve: resolveCommentsEnabled },
   { prefKey: "auto_open_browser_panes", label: "Open agent pane offers", desc: "When an agent offers a page (cast browser pane), open it beside the conversation you are reading instead of waiting for a click" },
   { prefKey: "composer_suggestions", label: "Suggested replies", desc: "One-tap reply suggestions above the composer when a session waits on you, predicted from the session and how you usually reply", resolve: resolveComposerSuggestions },
+  { prefKey: "work_queue", label: "Work queue", desc: "New sessions wait for a machine with memory to spare. Off, they start at once", defaultOn: true, shown: (teams) => anyWorkspaceFeature(teams, "work_queue") },
 ];
 
 type TeamsWithFeatures = Parameters<typeof personalSettingOn>[1];
@@ -321,12 +325,17 @@ function InterfaceSection() {
   return (
     <SettingsSection title={t("Interface")} icon={LayoutList} description={t("What the inbox and conversations show.")}>
       {INTERFACE_TOGGLES.map((item) => (
-        <PrefToggleRow key={item.prefKey} {...item} />
+        item.shown ? <ShownPrefToggleRow key={item.prefKey} {...item} /> : <PrefToggleRow key={item.prefKey} {...item} />
       ))}
       <ClearOnPrRows />
       <SoundsLinkRow />
     </SettingsSection>
   );
+}
+
+function ShownPrefToggleRow(item: (typeof INTERFACE_TOGGLES)[number]) {
+  const shown = useInboxStore((s) => item.shown!(s.teams || []));
+  return shown ? <PrefToggleRow {...item} /> : null;
 }
 
 function PrefToggleRow(item: (typeof INTERFACE_TOGGLES)[number]) {

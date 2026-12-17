@@ -20,7 +20,6 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
-import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { rankPriorityId } from "./lib/startQueueRank";
 import { positionOf, rankMemo, type RankMemo } from "./lib/priorityGroup";
 import { canAccessConversation } from "./lib/access";
@@ -35,7 +34,7 @@ import {
   type Room,
 } from "@codecast/shared/contracts";
 import { type Ctx, type Machine, queuedRows, machinesOf, queueStartOf, leftForGood, leaveStartQueue, startQueued } from "./lib/startQueue";
-import { placesOf, startQueuePlaces } from "./lib/startQueue";
+import { placesOf, startQueuePlaces, workQueueOn } from "./lib/startQueue";
 
 /** A create the composer's way that must not wait here (a project trigger's
  *  first run, dispatch.startSessionAsComposer): a Symbol, so no client sends it. */
@@ -154,7 +153,7 @@ export const list = query({
     const now = Date.now();
     const machines = await machinesOf(ctx, userId, now);
     const names = new Map(machines.map((m) => [m.device.device_id, deviceDisplayName(m.row)]));
-    const on = await workspaceHasFeature(ctx, { user_id: userId }, "work_queue");
+    const on = await workQueueOn(ctx, userId);
     const jobsOf = waitingJobsReader(ctx, userId);
     const shown: QueueMachine[] = [];
     for (const m of machines) {
@@ -248,7 +247,7 @@ function waitingJobsReader(ctx: Ctx, viewer: Id<"users">) {
  */
 async function drainPreview(ctx: Ctx, userId: Id<"users">, rows: Doc<"conversations">[], machines: Machine[], now: number): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  if (rows.length === 0 || !(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return out;
+  if (rows.length === 0 || !(await workQueueOn(ctx, userId))) return out;
   const fleet = machines.map((m) => ({ device: { ...m.device }, sample: m.sample }));
   for (const r of rows) {
     if (r.migration) continue;
