@@ -192,11 +192,12 @@ export const updatePermissionStatus = mutation({
       throw new Error("Unauthorized: can only manage permissions for your own conversations");
     }
 
+    // A card settled another way (cancelled by the session, expired, or
+    // answered the other way) loses the race to a late press: the first
+    // answer stands, and the press lands quietly rather than as a failed
+    // write. The echo then shows the person how the card was settled.
     if (permission.status !== "pending") {
-      if (permission.status === args.status) {
-        return args.permission_id;
-      }
-      throw new Error("Permission already resolved");
+      return args.permission_id;
     }
 
     const message = args.status === "denied" ? args.message?.trim().slice(0, MAX_DENY_MESSAGE) : undefined;
