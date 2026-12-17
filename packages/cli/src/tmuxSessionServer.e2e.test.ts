@@ -112,6 +112,28 @@ describe("one tmux server per agent session", () => {
     expect(sessionServerSockets()).not.toContain(`cast-${second}`);
   });
 
+  // 2026-12-15: a scheduled run reuses its pane name and kills the last run's
+  // session right before its new-session, which reached the exiting server
+  // ("server exited unexpectedly", "duplicate session", "can't find pane").
+  test("a kill that ends a session's server returns once the server is gone, so the same name starts again at once", async () => {
+    const reused = `ct-claude-reuse${run}`;
+    const serverPid = () => Number((spawnSync("pgrep", ["-f", `tmux -L cast-${reused} `], { encoding: "utf-8" }).stdout ?? "").trim().split("\n")[0]);
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (const kill of [() => tmuxRun(["kill-session", "-t", reused], slow), () => tmuxRunAsync(["kill-session", "-t", reused], slow)]) {
+      expect((await tmuxRunAsync(["new-session", "-d", "-s", reused, "-x", "80", "-y", "20"], on)).status).toBe(0);
+      const pid = serverPid();
+      expect(pid).toBeGreaterThan(1);
+      expect((await kill()).status).toBe(0);
+      expect(alive(pid)).toBe(false);
+      expect(fs.existsSync(socketPath(reused))).toBe(false);
+    }
+    for (let i = 0; i < 5; i++) {
+      expect((await tmuxRunAsync(["new-session", "-d", "-s", reused, "-x", "80", "-y", "20"], on)).status).toBe(0);
+      expect((await tmuxRunAsync(["send-keys", "-t", reused, "-l", "true"], slow)).status).toBe(0);
+      expect((await tmuxRunAsync(["kill-session", "-t", reused], slow)).status).toBe(0);
+    }
+  });
+
   test("with the switch off an agent session stays on the shared server", () => {
     const plain = `cc-claude-plain${run}`;
     expect(tmuxRun(["new-session", "-d", "-s", plain], { env: { CODECAST_TMUX_PER_SESSION: "0" }, timeout: 60_000 }).status).toBe(0);
