@@ -62,8 +62,8 @@ export function quoteUnitText(unit: HTMLElement): string {
     ? [unit]
     : Array.from(unit.querySelectorAll<HTMLElement>(`.${CANVAS_HOST_CLASS}`));
   const canvasTexts = hosts.flatMap((h) =>
-    Array.from(h.shadowRoot?.children ?? [])
-      .filter((c) => c.tagName !== "STYLE" && c.tagName !== "SCRIPT")
+    Array.from(h.shadowRoot?.childNodes ?? [])
+      .filter((c) => c.nodeName !== "STYLE" && c.nodeName !== "SCRIPT")
       .map((c) => (c as HTMLElement).innerText ?? c.textContent ?? ""),
   );
   return [text, ...canvasTexts].filter((t) => t.trim()).join("\n");
