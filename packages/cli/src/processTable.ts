@@ -449,10 +449,14 @@ export function isDaemonCommand(command: string): boolean {
   // nothing else may. `bun run x/daemon.ts` executes the file in this process,
   // so it is a daemon like any other shape.
   const rest = /^(bun|deno)(\.exe)?$/.test(argv0) && argv[1] === "run" ? argv.slice(2) : argv.slice(1);
-  const first = rest.find((t) => t !== "--" && !t.startsWith("-"));
+  const interpreter = /^(bun|node|deno)(\.exe)?$/.test(argv0);
+  const positional = rest.filter((t, i) => t !== "--" && !t.startsWith("-") && !(interpreter && INTERPRETER_VALUE_FLAGS.has(rest[i - 1] ?? "")));
+  const [first, second] = positional;
   if (!first) return false;
-  return first === "_daemon" || first.endsWith("/daemon.ts") || first.endsWith("/daemon.js");
+  return first === "_daemon" || /\/daemon\.(ts|js)$/.test(first) || (interpreter && /\/(main|index)\.(ts|js)$/.test(first) && second === "_daemon");
 }
+
+const INTERPRETER_VALUE_FLAGS = new Set(["--cwd", "--preload", "-r", "--require", "--import", "--config", "-c", "--env-file", "--tsconfig-override"]);
 
 /** Every other daemon process on this machine, as the rows it was seen in — a
  *  killer needs the identity, not just the slot number. */

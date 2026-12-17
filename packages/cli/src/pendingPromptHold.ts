@@ -92,3 +92,18 @@ export function setForcedPastDialog(messageId: string, forced: boolean): void {
 export function isForcedPastDialog(messageId: string | undefined): boolean {
   return !!messageId && forcedPastDialog.has(messageId);
 }
+
+// A message a machine sent (the PR-merged wake, a scheduled task, a `cast send`,
+// any program's queue row: no `human` on the pending row, which the server sets)
+// must not answer a question the agent asked the person. Same route as the
+// forced mark: each scan records it by message id, and the SDK delivery reads it.
+const machineSent = new Set<string>();
+
+export function setMachineSent(messageId: string, machine: boolean): void {
+  if (machine) machineSent.add(messageId);
+  else machineSent.delete(messageId);
+}
+
+export function isMachineSent(messageId: string | undefined): boolean {
+  return !!messageId && machineSent.has(messageId);
+}

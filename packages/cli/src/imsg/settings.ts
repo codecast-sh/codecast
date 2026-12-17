@@ -2,7 +2,7 @@
  * Whether this Mac shares the person's Messages with their codecast sessions
  * (docs/proposals/personal-integrations.md, section 3). Off until the person
  * turns it on with `cast imsg enable`: once on, the computer helper serves the
- * whole archive on ~/.imsg/service.sock, so it is a per-machine choice, kept
+ * whole archive on codecast's Messages socket (socket.ts), so it is a per-machine choice, kept
  * in ~/.codecast/imsg.json and never synced.
  */
 

@@ -10,7 +10,6 @@ import {
   usageCachePath,
   writeAccountToken,
 } from "./ccAccounts.js";
-import { setRemoteMarkerForTests } from "./remote/device.js";
 import { chooseLaunchAccount, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
 
 // ct-111027: unattended line hands started on an account at its weekly limit
@@ -103,7 +102,6 @@ describe("launchAccountPrefix on a spent account (sandboxed $HOME)", () => {
     delete process.env.CODECAST_DIR;
     delete process.env.CODECAST_CC_FLEET;
     process.env.CODECAST_REMOTE_DEVICE = "0";
-    setRemoteMarkerForTests(false); // a host's own ~/.codecast/remote-device marker must not decide these
     const cfg = path.join(home, ".codecast");
     fs.mkdirSync(path.join(cfg, "cc-accounts"), { recursive: true });
     fs.writeFileSync(path.join(cfg, "cc-accounts.json"), JSON.stringify({
@@ -120,7 +118,6 @@ describe("launchAccountPrefix on a spent account (sandboxed $HOME)", () => {
   });
 
   afterEach(() => {
-    setRemoteMarkerForTests(null);
     for (const [k, v] of Object.entries(savedEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;

@@ -286,6 +286,8 @@ describe("a station whose checkout is gone", () => {
     const node = { id: "lint", label: "Lint", type: "command", script: "echo linted" } as WorkflowNode;
     expect(await executeCommand(node, ctx, checkout)).toBe("failure");
     expect(ctx["lint.output"]).toBe(`the run's checkout ${checkout} no longer exists, so Lint could not run in it`);
+    // The failure edge's station reads it as `$last_error` (line-deploy's Returned passes it as `--note`).
+    expect(ctx["last_error"]).toBe(ctx["lint.output"]);
     fs.mkdirSync(checkout);
     expect(checkoutGone(checkout)).toBeNull();
     expect(await executeCommand(node, ctx, checkout)).toBe("success");

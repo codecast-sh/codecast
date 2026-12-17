@@ -97,16 +97,35 @@ function remember(conversationId: string, choice: ClaudeProfileChoice | null): v
   atomicWriteFile(path.join(defaultConfigDir(), MEMO_FILE), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
 }
 
-// A row never gains a profile (it is set as the row is made), so one that
-// answered without stays without, and costs no second read.
+// What this machine last heard the server say a conversation's profile is:
+// the memo (profile or none, on disk) and `unprofiled` (none, in process). A
+// conversation can gain or lose a profile after it launches (the new-session
+// picker reconfigures a blank session) and a command that told this machine
+// can expire or go to another machine, so either can be stale. They answer
+// only when the server row cannot be read: every launch reads the row, and
+// the row is the answer. Every answer, from a row read or from the profile a
+// start_session or resume carries, goes through recordAnswer.
 const unprofiled = new WeakMap<object, Set<string>>();
 
+/** What the server last said a conversation's profile is (null for none): kept
+ *  in the memo and, for none, in `unprofiled`. A row read and a command's own
+ *  args are the same kind of answer. */
+function recordAnswer(server: ClaudeProfileServer, conversationId: string, answer: ClaudeProfileChoice | null): void {
+  remember(conversationId, answer);
+  if (!server) return;
+  const none = unprofiled.get(server) ?? new Set<string>();
+  if (answer) none.delete(conversationId);
+  else none.add(conversationId);
+  unprofiled.set(server, none);
+}
+
 /** The profile a conversation runs under, or null. The server row is the
- *  record, and each answer it gives is kept in the memo (profile or none). A
- *  row that cannot be read falls back to a cached or remembered answer, and
- *  with none throws ClaudeProfileLookupError: a failed read (an expired login
- *  included) never turns a profile session into a default account one, and
- *  never stops a session known to have no profile. */
+ *  record: it is read (strictly) at every launch, and each answer it gives is
+ *  kept in the memo (profile or none). A row that cannot be read falls back to
+ *  what this machine last heard, and with nothing throws ClaudeProfileLookupError:
+ *  a failed read (an expired login included) never turns a profile session
+ *  into a default account one, and never stops a session known to have no
+ *  profile. */
 export async function conversationClaudeProfile(
   server: ClaudeProfileServer,
   conversationId: string | undefined,
@@ -114,10 +133,8 @@ export async function conversationClaudeProfile(
    *  (or left out) when it could not be read, which asks again. */
   known?: ClaudeProfileRow | null,
 ): Promise<ClaudeProfileChoice | null> {
-  if (!conversationId || (server && unprofiled.get(server)?.has(conversationId))) return null;
+  if (!conversationId) return null;
   const memo = readMemo()[conversationId];
-  // Remembered as having none: no read to confirm it. Any row a resume reads overwrites it.
-  if (known === undefined && memo === null) return null;
   let row: ClaudeProfileRow | null = known ?? null;
   let failed = false;
   if (known === undefined && server?.getProjectInfo) {
@@ -128,14 +145,14 @@ export async function conversationClaudeProfile(
     }
   }
   if (!row) {
-    if (memo || !failed) return memo ?? null;
+    if (!failed) return memo ?? null;
+    if (server && unprofiled.get(server)?.has(conversationId)) return null;
+    if (memo !== undefined) return memo;
     throw new ClaudeProfileLookupError();
   }
   const answer = row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null;
-  remember(conversationId, answer);
-  if (answer) return answer;
-  if (server) unprofiled.set(server, (unprofiled.get(server) ?? new Set<string>()).add(conversationId));
-  return null;
+  recordAnswer(server, conversationId, answer);
+  return answer;
 }
 
 /** A profile found on this machine's disk, nothing written. */
@@ -210,25 +227,36 @@ export async function resolveClaudeProfile(
 }
 
 /** resolveClaudeProfile, then the launch for it, for the places a process
- *  starts. The conversation is remembered here, once the launch is possible. */
+ *  starts. The conversation is remembered here, once the launch is possible.
+ *  A `requested` profile (or null: a start_session that named none) is the
+ *  server's answer for the conversation as of this start, so it replaces what
+ *  was remembered whether or not the launch can happen, and a launch under a
+ *  profile always leaves `unprofiled`. */
 export async function claudeProfileLaunchFor(
   server: ClaudeProfileServer,
   conversationId: string | undefined,
   requested?: ClaudeProfileChoice | null,
   known?: ClaudeProfileRow | null,
 ): Promise<ClaudeProfileLaunch | null> {
+  // Recorded before the disk is asked: a profile this machine lacks must not
+  // leave the conversation looking unprofiled, or the next launch (a message
+  // with no pane) would start it on the default account instead of refusing.
+  if (requested !== undefined && conversationId) recordAnswer(server, conversationId, requested);
   const profile = await resolveClaudeProfile(server, conversationId, requested, known);
   if (!profile) return null;
   const launch = await prepareClaudeProfileLaunch(profile);
-  if (conversationId) remember(conversationId, { id: profile.id, model: profile.model });
+  if (conversationId) recordAnswer(server, conversationId, { id: profile.id, model: profile.model });
   return launch;
 }
 
 /** A preflight for a command that is about to stop or replace a running
- *  session: the reason its profile cannot launch, or undefined. */
-export async function claudeProfileProblem(server: ClaudeProfileServer, conversationId: string | undefined): Promise<string | undefined> {
+ *  session: the reason its profile cannot launch, or undefined. `carried` is
+ *  what a resume or move command named (carriedClaudeProfile): the server's
+ *  answer for the conversation, recorded like a start_session's. */
+export async function claudeProfileProblem(server: ClaudeProfileServer, conversationId: string | undefined, carried?: ClaudeProfileChoice | null): Promise<string | undefined> {
   try {
-    await resolveClaudeProfile(server, conversationId);
+    if (carried !== undefined && conversationId) recordAnswer(server, conversationId, carried);
+    await resolveClaudeProfile(server, conversationId, carried);
     return undefined;
   } catch (err) {
     if (err instanceof ClaudeProfileUnavailableError) return err.message;
@@ -271,6 +299,15 @@ export function keepsProfileCopy(profile: ClaudeProfileLaunch | null, copy: stri
 export function requestedClaudeProfile(args: { claude_profile?: unknown; model?: unknown }): ClaudeProfileChoice | null {
   if (typeof args.claude_profile !== "string") return null;
   return { id: args.claude_profile, model: typeof args.model === "string" ? args.model : undefined };
+}
+
+/** The profile a resume_session or move carries: the choice, null when the
+ *  server says the conversation has none, undefined when the command does not
+ *  say (an older server), which asks the conversation as before. */
+export function carriedClaudeProfile(args: { claude_profile?: unknown; claude_profile_model?: unknown; [key: string]: unknown }): ClaudeProfileChoice | null | undefined {
+  if (args.claude_profile === null) return null;
+  if (typeof args.claude_profile !== "string") return undefined;
+  return { id: args.claude_profile, model: typeof args.claude_profile_model === "string" ? args.claude_profile_model : undefined };
 }
 
 /**

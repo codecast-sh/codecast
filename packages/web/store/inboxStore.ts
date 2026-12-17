@@ -53,7 +53,9 @@ import {
   bindUndoStore,
   type DurableCreateContinuation,
 } from "./mutativeMiddleware";
-import { afterCommit, freezeTable, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
+import { holdEarlySettle, noteRetiredAck, sameLockValue, takeEarlySettle } from "./replicatedFieldPolicy";
+import { shadowSyncTable, withLiveShadow } from "./liveShadow";
+import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, sameShape, seenValue, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureStage, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
@@ -65,7 +67,7 @@ import { current, isDraft, original } from "mutative";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
-import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
+import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
 import {
   DISPATCH_TABLE_MAP,
   HYDRATION_CRITICAL_READ_KEYS,
@@ -74,7 +76,6 @@ import {
   HYDRATION_DEFERRED_KEYS,
   REGISTRY_SYNC_OPTS,
   REPLICATION_CLASSIFICATION,
-  actionLocksField,
   collectionInitialState,
   hydrationMergeStrategy,
   type RegisteredCollectionSlots,
@@ -100,18 +101,19 @@ for (const [storeKey, cfg] of Object.entries(DISPATCH_TABLE_MAP)) {
 import { makeCollectionSig } from "./wakeSig";
 import { inboxFoldsOf, legacyInboxFoldsToAdopt, toggledInboxFolds } from "./inboxFolds";
 import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessage } from "./gestureBridge";
+import { rideLeadStashInDraft } from "./stashRide";
 // Single source of truth for the agent-status contract, shared with the Convex
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
 import { adoptedByClose, cascadeTakesDownRow, closeAdoptionWindow, closeLeavesStanding } from "@codecast/shared/contracts/closeCascade";
-import { type AgentStatus, fireAndForgetBirthFields, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
+import { type AgentStatus, fireAndForgetBirthFields, type FireAndForgetRow, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
 import {
   rowLiveDeadlines,
   projectInbox,
   placeProjectableRow,
   rowArmedHomes,
   rowVerifiedWake,
-  rowPinPredatesTurn,
+  rowPinStale,
   type QueueRow,
 } from "@codecast/shared/contracts/inboxPlacement";
 import { agentStatusAt, liveFactsOf } from "../lib/liveness";
@@ -203,6 +205,7 @@ import { escalationTargetIds } from "@codecast/shared/contracts/decisionEscalati
 import { peopleAboveRole } from "@codecast/shared/contracts/orgLead";
 import type { OrgTree } from "../components/org/orgTypes";
 import { answersToParent, isAgentSpawnedConversation, isAgentTeamWorker, nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
+import { normalizeWorkingDays } from "@codecast/shared/contracts/decisionAreas";
 
 export type { PendingEntry } from "./syncProtocol";
 
@@ -338,7 +341,7 @@ import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabAr
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
 import {
-  countLeaves, followSessionPane,
+  countLeaves, focusStageLeaf, followSessionPane, openInFocusedSessionPane, rekeyTabSession, returnStubPanes,
   findLeaf as findStageLeaf,
   insertLeaf as insertStageLeaf,
   seedLeafId as stageSeedLeafId,
@@ -396,11 +399,17 @@ import { createPrioritiesSlice, type PrioritiesSliceActions } from "./priorities
 import { createTrialSlice, type TrialSliceActions } from "./trialSlice";
 import { taskCreateStub, taskStubId } from "./taskStub";
 import { createExpectationsSlice, type ExpectationsSliceActions } from "./expectationsSlice";
-import { createOpsSlice, type OpsSliceActions } from "./opsSlice";
+import { createOpsSlice, type OpsSliceActions, type McpSliceActions } from "./opsSlice";
 import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./liveArtifactsSlice";
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
+import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type ReexplainRowFields } from "./decisionReexplainSlice";
+import { adoptDecisionDraft } from "./decisionAnswering";
+import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
+import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
+import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
+import { createShareLinkSlice, type ShareLinkSliceActions } from "./shareLinkSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
 import { createComposeSlice, composeDraftContent, type ComposeInstance, type ComposeSliceState, type SessionStart } from "./composeSlice";
 // Re-exported so chat surfaces import their selectors from the store, like every
@@ -716,6 +725,8 @@ export type InboxSession = ToolBlockerRow & {
   stable_mode?: string;
   /** Blank session: the agent definition it launches as (compose "as" pill). */
   agent_definition?: string;
+  /** A Claude provider profile id and the id of its model (store/claudeProfileSlice). */
+  claude_profile?: string; claude_profile_model?: string;
   stable_exclude?: string[];
   message_count: number;
   idle_summary?: string;
@@ -828,6 +839,10 @@ export type InboxSession = ToolBlockerRow & {
   // The stash survives trigger wakes (shared isStashHidden); Dim quiets the row in place (isDimmed).
   inbox_stash_hidden?: boolean | null;
   inbox_dimmed_at?: number | null;
+  // Started with Ship it: under its birth hide it is in no list (shared isFireAndForgetHidden).
+  fire_and_forget?: boolean | null;
+  // Rides its lead's stash while the lead holds it (shared stashRideLeadOf).
+  inbox_stash_ride?: number | null;
   // The RETIRED marker — the user tore this session down. Set by every kill
   // surface (`cast kill`, the web killSession command, applyHideTransition's
   // kill branch) and outranks every other state signal: a killed row is never
@@ -957,9 +972,8 @@ export type InboxSession = ToolBlockerRow & {
   // placeProjectableRow (rowParkedWakeLive). Absent reads as "none".
   parked_wake_kind?: string | null;
   waiting_on?: WaitingOn | null; // What the dormant pin waits on (`cast state --on`, contracts/waitingOn).
-  // When the latest turn of any origin opened (conversations.last_turn_at). A
-  // pin older than it parks nothing (rowPinPredatesTurn).
-  last_turn_at?: number | null;
+  last_turn_at?: number | null; // When the latest turn opened: a pin older than it parks nothing unless carried (rowPinStale).
+  last_turn_origin?: "person" | "machine" | null; // Who opened the latest turn: a machine's keeps the pin unless its verdict asks (rowPinCarried).
   // That rule's fallback with no last_turn_at, answered by the server
   // (pinPredatesUserMessage): a bit, not the churning timestamp.
   pin_predates_user_message?: boolean | null;
@@ -1234,6 +1248,7 @@ export type ForkChild = {
   inbox_killed_at?: number | null;
   inbox_pinned_at?: number | null;
   inbox_adopted_at?: number | null;
+  inbox_stash_ride?: number | null;
 };
 
 // The loose conversation-summary shape every cache-seeding surface maps its
@@ -1279,6 +1294,7 @@ export type SessionSummary = {
   inbox_killed_at?: number | null;
   inbox_pinned_at?: number | null;
   inbox_adopted_at?: number | null;
+  inbox_stash_ride?: number | null;
 };
 
 const SUMMARY_PASSTHROUGH_KEYS = [
@@ -1305,6 +1321,7 @@ export const TRIAGE_STAMP_KEYS = [
   "inbox_killed_at",
   "inbox_pinned_at",
   "inbox_adopted_at",
+  "inbox_stash_ride",
 ] as const;
 
 // Build a session cache row from a server summary. The one rule that makes
@@ -1368,7 +1385,7 @@ export type TaskStep = {
 
 export type TaskExecutionStatus = "done" | "done_with_concerns" | "blocked" | "needs_context";
 
-export type IssueProvider = "linear" | "github";
+export type IssueProvider = "linear" | "github" | "kaneo";
 
 // The provider twin of a task backed by a Linear or GitHub issue
 // (docs/architecture/issue-sync.md S1.1). Server authored: clients never write
@@ -1635,6 +1652,7 @@ export type SessionDecisionItem = {
   passed_to?: { by?: string; id: string; kind: "user" | "role"; note?: string } | null;
   /** Sent up to the owner's manager, else the admins (convex escalateCore); no `by`: `waiting` changes wait on it. */
   escalated?: { at: number; by?: string; note: string; to: string[]; waiting?: number } | null;
+  covering_for?: string | null;
   /** Whether it sits in the viewer's own queue (convex decisionRowsForViewer). A row the team's line decisions
    *  brought in that is not the viewer's says false; the queue surfaces read inViewerQueue. */
   in_queue?: boolean;
@@ -1658,7 +1676,7 @@ export type SessionDecisionItem = {
   // Who asked, as a snapshot (see schema); the live session row wins at render.
   session_title?: string;
   project_path?: string;
-} & DecisionRowStamps & ParkFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
+} & DecisionRowStamps & ParkFields & ReexplainRowFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
 
 // What the stack page hands setStackPolicy: the mutation's own argument names.
 export type StackPolicyPatch = {
@@ -2028,6 +2046,8 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // otherwise, so it outlives the route — and the reload. Unstamped: the
   // sidebar's shape is a per-device layout preference like the rest.
   nav_sections?: Record<string, boolean>;
+  layout_order?: string[]; // the rail's saved layouts as dragged, by client key or id; unlisted ones go last (lib/workbenchSwitch.ts)
+  hidden_layouts?: string[]; // teammates' shared layouts this person removed from their own rail, by id (lib/workbenchSwitch.ts)
   /** Teammates' shared mods this person runs (lib/mods/host): mod ids. Their own mods run by their own switch. */
   mods_installed?: string[];
   zen_mode?: boolean;
@@ -2052,10 +2072,6 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // When the person last had a pull request open, by pull request id: what
   // the timeline draws its "since you last looked" line from.
   pr_last_seen?: Record<string, number>;
-  // When the person last left or entered each workspace ("personal" or a team
-  // id): the switcher's dot lights only for threads waiting on them that
-  // moved after it (useSwitchWorkspace stamps it).
-  workspace_seen_at?: Record<string, number>;
   // When the person finished or skipped the setup flow (/start). Until it
   // is set, a first-run inbox with no team sends them there once.
   setup_done_at?: number;
@@ -2338,10 +2354,6 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // The time sorts (Recent, Created) list oldest first instead of newest
   // first. Read through resolveInboxArrange.
   inbox_sort_oldest_first?: boolean;
-  // Weighted (the filter menu's Priorities section): each priority's rank
-  // carries its workspace's handicap for the hour, which a mod publishes
-  // (store/priorityOrder priorityHandicapsOf), in the sort, Top N and chips.
-  inbox_priority_weighted?: boolean;
   // Per-user manual order for the "time" view: a SPARSE map of conversation id →
   // sort key, where the key lives in the SAME epoch-ms space as started_at. Rows
   // absent from the map fall back to their creation time, so un-dragged rows and
@@ -2439,6 +2451,10 @@ export type AppTab = {
    */
   layout?: StageNode;
   focusedLeafId?: string;
+  /** Leaves focused before the current one, most recent first: where focus
+   *  goes back to when the focused pane closes. May hold closed leaves; a
+   *  reader skips those. */
+  focusTrail?: string[];
   /** The conversation this tab's Files pane was last opened from (a path
    *  link, a tool card, a diff's Edit: lib/filesPane openInEditor). The code
    *  editor's agent link prefers it while it is still on the stage. */
@@ -2675,6 +2691,7 @@ function workingSetRowOf(s: InboxSession): WorkingSetRow {
     inbox_stashed_at: s.inbox_stashed_at ?? null,
     inbox_snoozed_until: s.inbox_snoozed_until ?? null,
     inbox_adopted_at: s.inbox_adopted_at ?? null,
+    inbox_stash_ride: s.inbox_stash_ride ?? null,
     has_pending_messages: s.has_pending ?? null,
     owned_by_me: s.owned_by_me ?? null,
     // The lead a teammate rides (rollupParentIdOf): the fold and the bucket
@@ -2914,6 +2931,10 @@ export function filterInboxScope(
   return value;
 }
 
+// In scope on its own facts; a row in only because it is open never claims Needs You.
+const inScopeUnfocused = (s: InboxSession, scope: "mine" | "team", meId: string | null | undefined, teamInboxIds: ReadonlySet<string>) =>
+  scope === "team" && teamInboxIds.size > 0 ? teamInboxIds.has(s._id) || !isConvexId(s._id) : !isForeignRow(s, meId);
+
 function computeInboxScope(
   sessions: Record<string, InboxSession>,
   scope: "mine" | "team",
@@ -2930,7 +2951,7 @@ function computeInboxScope(
       // A child its session owns rides that card (ownedChildrenOf), never a
       // card of its own, while that card is on the board to carry it.
       if (id !== focusedId && ownedIds.has(id) && (teamInboxIds.has(String(s.owner_session_id)) || String(s.owner_session_id) === focusedId)) continue;
-      if (teamInboxIds.has(id) || id === focusedId || !isConvexId(id)) out[id] = s;
+      if (id === focusedId || inScopeUnfocused(s, scope, meId, teamInboxIds)) out[id] = s;
     }
     return out;
   }
@@ -2939,14 +2960,14 @@ function computeInboxScope(
   for (const id in sessions) {
     if (!Object.hasOwn(sessions, id)) continue;
     const s = sessions[id];
-    if (s._id !== focusedId && isForeignRow(s, meId)) { anyForeign = true; break; }
+    if (s._id !== focusedId && !inScopeUnfocused(s, "mine", meId, teamInboxIds)) { anyForeign = true; break; }
   }
   if (!anyForeign) return sessions; // referentially stable when nothing to drop
   const out: Record<string, InboxSession> = {};
   for (const id in sessions) {
     if (!Object.hasOwn(sessions, id)) continue;
     const s = sessions[id];
-    if (id === focusedId || !isForeignRow(s, meId)) out[id] = s;
+    if (id === focusedId || inScopeUnfocused(s, "mine", meId, teamInboxIds)) out[id] = s;
   }
   return out;
 }
@@ -3463,7 +3484,7 @@ export function isSessionEffectivelyIdle(session: InboxSession): boolean {
 // attention. No pinned exemption: placement of pinned rows is the caller's
 // concern (they never leave the Pinned group).
 export function isSessionHardBlocked(
-  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park">,
+  session: AgentStatusFacts & Pick<InboxSession, "_id" | "message_count" | "awaiting_input" | "is_unresponsive" | "pending_api_error" | "inbox_killed_at" | "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "settle_verdict" | "pin_predates_user_message" | "parked_wake_kind" | "producing_until" | "armed_trigger_kind" | "loop_state" | "agent_type" | "last_user_message" | "last_turn_allows_park">,
   sessionsWithQueuedMessages?: Set<string>,
   now = Date.now(),
 ): boolean {
@@ -3489,7 +3510,7 @@ export function isSessionHardBlocked(
       open_tasks_at: session.open_tasks_at ?? null,
       last_heartbeat: session.last_heartbeat ?? null,
     }, now),
-    pinPredatesTurn: rowPinPredatesTurn(session),
+    pinPredatesTurn: rowPinStale(session),
     ...rowArmedHomes({
       armed_trigger_kind: session.armed_trigger_kind ?? null,
       loop_state: session.loop_state ?? null,
@@ -3691,6 +3712,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     nestParentIdOf(s) || "",
     // An adopted child stands alone instead of riding its parent.
     s.inbox_adopted_at ? 1 : 0,
+    s.inbox_stash_ride ?? 0,
     s.forked_from || "",
     orchestrationGroupLabelOf(s) || "",
     // Presence of an unacked assignment flips the row's prominent treatment.
@@ -3731,8 +3753,8 @@ export function sessionStructuralSig(s: InboxSession): string {
     // settled idle. Bits, not the stamps: each flips at most once per turn,
     // never on heartbeats. The fresh bit flips when last_turn_at first lands.
     s.parked_wake_kind || "",
-    rowPinPredatesTurn(s) ? 1 : 0,
-    s.last_turn_at != null && !rowPinPredatesTurn(s) ? 1 : 0,
+    rowPinStale(s) ? 1 : 0,
+    s.last_turn_at != null && !rowPinStale(s) ? 1 : 0,
     // The PR chip on the card: its state is what the reader acts on, so a
     // change of state must wake the card. The rest of pr_status cannot change
     // without it (a new PR carries a new number and a new state).
@@ -3744,7 +3766,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     s.git_remote_url || "",
     s.git_branch || "",
     s.worktree_branch || "",
-    s.owner_device_id || "",
+    s.owner_device_id || "", s.claude_profile ? `${s.claude_profile}:${s.claude_profile_model ?? ""}` : "", // the card's profile icon and model name
     // The workspace chip filters on it; it moves only on "Move to workspace" or a share.
     workspaceChipKeyOf(s) || "",
     s.cloud_placement || "",
@@ -3979,7 +4001,7 @@ export const INBOX_PAYLOAD_FRESH_MS = 90_000;
 // clock (ct-47609). Fields the server enrichment ships already
 // currency-filtered (user_rest, settle_verdict) are mapped back onto stamps
 // the shared currency rules accept as current.
-function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow {
+function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow & Required<Pick<FireAndForgetRow, "fire_and_forget">> {
   const base = workingSetRowOf(s);
   return {
     ...base,
@@ -3988,6 +4010,8 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     // The Close marker (shared isClosedRow): an open ask holds a close in view.
     inbox_closed_at: s.inbox_closed_at ?? null,
     inbox_stash_hidden: s.inbox_stash_hidden ?? null,
+    // The Ship-it marker the birth hide reads (shared placeProjectableRow).
+    fire_and_forget: s.fire_and_forget ?? null,
     inbox_dimmed_at: s.inbox_dimmed_at ?? null,
     owner_session_id: s.owner_session_id ?? null,
     wait_up_count: s.wait_up_count ?? null,
@@ -3997,6 +4021,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     armed_trigger_kind: s.armed_trigger_kind ?? null,
     parked_wake_kind: s.parked_wake_kind ?? null,
     last_turn_at: s.last_turn_at ?? null,
+    last_turn_origin: s.last_turn_origin ?? null, // a machine's turn carries the pin (rowPinCarried)
     pin_predates_user_message: s.pin_predates_user_message ?? null,
     thread_state_at: s.thread_state_at ?? null,
     loop_state: s.loop_state ?? null,
@@ -4932,7 +4957,7 @@ export function placeInboxRows(
         if (isEngagedBlank(s)) newSessions.push(s);
         break;
       case "needs_input":
-        if (waitsOnViewer(s, meId)) needsInput.push(s);
+        if (waitsOnViewer(s, meId) && (s._id !== focusedId || inScopeUnfocused(s, scope, meId, teamInboxIds))) needsInput.push(s);
         else dormant.push(s);
         break;
       case "done": done.push(s); break;
@@ -6541,7 +6566,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -6655,11 +6680,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // undo the write on the host before the server echoes it — the follower's
   // dispatch is the one server write; the host only mirrors its intent.
   protectReplicatedWrite: (key: string, entries: Array<{ id: string; field: string; value: unknown; ts?: number; ack?: unknown }>) => void;
-  // A follower window's field writes (its action's exact patches), applied on
-  // the host: the value lands on the row this window holds, under the same
-  // field lock the follower holds, until the server echoes it. Rows this
-  // window does not hold are skipped (the mut ships those whole).
-  applyReplicatedFields: (key: string, fields: Record<string, Record<string, unknown>>, ts?: number, release?: Record<string, Record<string, unknown>>) => void;
   // Team-mode active set: the ids the team board is currently showing (own +
   // teammates' team-visible), fed by the listTeamInboxSessions subscription.
   // The analogue of liveInboxIds for inbox_scope "team" — the panel gates the
@@ -6914,10 +6934,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setPrivacy: (id: string, isPrivate: boolean) => void;
   /** "Move to workspace": share the session with exactly this team, or make it Personal (null). Owner only. */
   moveSessionToWorkspace: (id: string, teamId: string | null) => void;
-  /** "Anyone with the link" on (a freshly minted token) or off (null). */
-  setShareLink: (id: string, token: string | null) => void;
-  /** Let anonymous viewers of the share link suggest messages for this session. */
-  setGuestSuggestions: (id: string, enabled: boolean) => void;
   /** Send a guest's suggestion into the session (optionally as edited); the card leaves at once. */
   sendGuestSuggestion: (suggestionId: string, body?: string) => Promise<unknown>;
   dismissGuestSuggestion: (suggestionId: string) => void;
@@ -7008,7 +7024,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   confirmSessionCommand: (requestId: string) => void;
   dismissSessionCommand: (requestId: string) => void;
   convCommand: (convId: string, command: string, extraArgs?: Record<string, any>, optimistic?: Record<string, any>) => Promise<any>;
-  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
+  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
   // Create the server session for a DEFERRED stub, sourcing project + agent from
   // the LIVE stub row (the new-session pickers write it via updateSessionProject /
   // setConversationAgent) rather than a begin-time closure. This is what makes a
@@ -7051,6 +7067,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   stampSyncAck: (patches: any, ack: Array<{ scope_key: string; position: number }>, sentAt: number, opts?: { local?: boolean; lockIds?: ReadonlySet<string> | readonly string[] }) => void;
   /** An owners change's or a priority control's dispatch was acknowledged: mark the locks it planted (by lock id) acked, so the next server value for each field lands (store/ackSettledLocks). */
   settleAckedLocks: (lockIds: readonly string[]) => void;
+  /** Mirrors just planted by a follower's mut (the engine's _applyReplicatedFields): a settle that came first marks them acked (replicatedFieldPolicy). */
+  settleEarlyMirrors: (keys: readonly string[]) => void;
   retireAckedPending: (scopeKey: string, upTo: number, opts?: { restore?: boolean }) => void;
   /** A follower's own write echoed by the host: its locks on these cells (and on every field of these rows) forget the host rows they recorded before. */
   forgetLockSeen: (keys: string[], rowPrefixes?: string[]) => void;
@@ -7166,7 +7184,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setComposerPrefill: (req: { convId: string; fill: string; add: string } | null) => void;
   setViewingDismissedId: (id: string | null) => void;
   getCurrentSession: () => InboxSession | null;
-  injectSession: (session: InboxSession) => void;
+  injectSession: (session: InboxSession, opts?: { inPlace?: boolean }) => void;
   seedSession: (session: InboxSession) => void;
   preloadForkSessions: (forks: ForkChild[], forkedFrom?: string) => void;
   updateSessionProject: (id: string, projectPath: string) => void;
@@ -7626,6 +7644,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Who answers for the team (anchors.workspaceAgentRoleOf): a role id, or null for the Head of People. */
   setTeamWorkspaceAgent: (teamId: string, roleId: string | null) => Promise<unknown>;
   setTeamMemberRole: (teamId: string, userId: string, role: "member" | "admin") => Promise<unknown>;
+  setTeamMemberWorkingDays: (teamId: string, userId: string, days: number[] | null) => Promise<unknown>;
   removeTeamMember: (teamId: string, userId: string) => Promise<unknown>;
   updateBucket: (id: string, fields: { name?: string; color?: string; sort_order?: number; archived_at?: number | null }) => void;
   assignSessionToBucket: (conversationId: string, bucketId: string | null) => void;
@@ -7849,7 +7868,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   updateProject: (id: string, fields: { title?: string; description?: string; instructions?: string; status?: string; color?: string; icon?: string; target_date?: number | null; goal?: string; success_metrics?: string[]; priority?: "p0" | "p1" | "p2" | "p3" | null; owner_role_id?: string | null; non_goals?: string[]; risks?: string[]; budget?: { tokens_per_day?: number; hands_per_day?: number } | null; project_path?: string | null; metrics?: InitiativeMetric[] }) => void;
 
   // -- Issue sync sources (docs/architecture/issue-sync.md S1.3) --
-  addIssueSyncSource: (opts: { provider: "linear" | "github"; kind: "linear_project" | "linear_team" | "github_repo"; external_id: string; external_key?: string; name: string; url?: string; project_id?: string; project_name?: string }) => Promise<any>;
+  addIssueSyncSource: (opts: { provider: "linear" | "github" | "kaneo"; kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project"; external_id: string; external_key?: string; name: string; url?: string; project_id?: string; project_name?: string }) => Promise<any>;
   updateIssueSyncSource: (id: string, fields: { status?: "active" | "paused"; delegate_label?: string; delegate_assignee?: string; auto_spawn?: boolean; push_new_tasks?: boolean }) => void;
   removeIssueSyncSource: (id: string) => void;
 
@@ -8700,9 +8719,9 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
     // channels (webList, webListPaginated, webGetByIds) never carry them.
     // Preserve them across list deltas so a fetched task's detail renders
     // instantly from cache on the next open instead of reloading async.
-    // Comments never land on the row: every list channel carries them (one
-    // row builder, tasks.ts enrichTasks) and DETAIL_SPLITS below takes them
-    // off on the way in, leaving their count. The count is preserved so a row
+    // Comments never land on the row: the lists send only comment_count, and
+    // webGetByIds sends the thread, which DETAIL_SPLITS below takes off on the
+    // way in, leaving its count. The count is preserved so a row
     // that arrives without the thread (the create stub's rekey) keeps it.
     preserveFields: ["comment_count", "history", "linked_conversations", "related_docs", "source_insight", "graph_missing", "graph_status"],
   },
@@ -8881,6 +8900,7 @@ type SessionLaunchSnapshot = {
   git_root?: string;
   model?: string | null;
   effort?: string | null;
+  claude_profile?: string;
   stable_mode?: string;
   stable_exclude?: string[];
 };
@@ -8892,6 +8912,7 @@ function launchSnapshotFromRow(row: any): SessionLaunchSnapshot {
     git_root: row?.git_root,
     model: row?.model,
     effort: row?.effort,
+    claude_profile: row?.agent_type === "claude_code" ? row.claude_profile : undefined,
     stable_mode: row?.stable_mode,
     stable_exclude: Array.isArray(row?.stable_exclude) ? [...row.stable_exclude] : undefined,
   };
@@ -8903,6 +8924,7 @@ function launchSnapshotsEqual(a: SessionLaunchSnapshot, b: SessionLaunchSnapshot
     && a.git_root === b.git_root
     && a.model === b.model
     && a.effort === b.effort
+    && a.claude_profile === b.claude_profile
     && a.stable_mode === b.stable_mode
     && JSON.stringify(a.stable_exclude ?? []) === JSON.stringify(b.stable_exclude ?? []);
 }
@@ -8911,11 +8933,16 @@ function pendingLaunchReconfigure(row: any): Record<string, any> | null {
   const requested = row?._launchSnapshot as SessionLaunchSnapshot | undefined;
   if (!requested) return null;
   const latest = launchSnapshotFromRow(row);
+  // The profile counts only on a machine that can start it (what the picker shows); the server refuses the whole reconcile otherwise.
+  const leftProfile = !!latest.claude_profile && !launchClaudeProfilePick(useInboxStore.getState().machineRoster.find((d: any) => d.device_id === launchDeviceId(row)) as any, latest.claude_profile, row.claude_profile_model).profile;
+  if (leftProfile) { latest.claude_profile = undefined; latest.model = undefined; }
   if (launchSnapshotsEqual(requested, latest)) return null;
   const agentType = latest.agent_type || requested.agent_type || "claude_code";
-  const model = modelOptionKey(latest.model ?? undefined, agentType);
+  // A profile's model is the provider's id; leaving a profile sends null so the server drops it.
+  const model = latest.claude_profile ? (latest.model ?? "default") : modelOptionKey(latest.model ?? undefined, agentType);
   return {
     agent_type: agentType,
+    ...(latest.claude_profile || requested.claude_profile || leftProfile ? { claude_profile: latest.claude_profile ?? null } : {}),
     ...(latest.project_path !== undefined ? { project_path: latest.project_path } : {}),
     ...(latest.git_root !== undefined ? { git_root: latest.git_root } : {}),
     // Explicit defaults clear a launch pin that was selected when the parked
@@ -9134,6 +9161,7 @@ function resumePostCreateBucketIntentFor(
 function scheduleResolvedSessionContinuations(
   convexId: string,
   launchReconfigure: Record<string, any> | null,
+  created?: { _launchSnapshot?: SessionLaunchSnapshot } | null,
 ): void {
   const prepare = new Promise<void>((resolve) => {
     setTimeout(() => {
@@ -9142,15 +9170,15 @@ function scheduleResolvedSessionContinuations(
         // parked, its frozen outbox args are stale. Reconfigure the still-blank
         // real session before releasing any first-message waiter.
         if (launchReconfigure) {
+          // A profile left behind because the machine lacks it is cleared on the row too.
+          if (launchReconfigure.claude_profile === null) useInboxStore.getState().setConversationClaudeProfile(convexId, null);
           try {
-            await useInboxStore.getState().convCommand(
-              convexId,
-              "reconfigureSession",
-              launchReconfigure,
-            );
+            await useInboxStore.getState().convCommand(convexId, "reconfigureSession", launchReconfigure);
           } catch (error) {
             if (!isParkedDispatchError(error)) {
               console.error("[sync] failed to reconcile parked session launch preferences", error);
+              // A refusal (not a retry in flight): the server holds what the create carried.
+              if (isRefusedDispatchError(error)) putBackCreatedProfile(convexId, created?._launchSnapshot, launchReconfigure);
             }
           }
         }
@@ -9329,15 +9357,13 @@ function rekeyId(draft: any, oldId: string, newId: string) {
   // that no longer exists — the same param/currentSession drift, just born from a
   // create instead of an in-pane click.
   for (const t of draft.tabs) {
-    if (t.sessionId === oldId) t.sessionId = newId;
-    if (t.path === `/inbox?s=${oldId}`) t.path = `/inbox?s=${newId}`;
-    else if (t.path === `/conversation/${oldId}`) t.path = `/conversation/${newId}`;
+    rekeyTabSession(t, oldId, newId);
     // A newly created channel is navigated to by its stub id, because the rail
     // can select it before the server has answered. The tab path is the app's
     // real router (TabContent), and TabPane re-stamps window.location from it,
     // so rewriting it here is what stops the reader sitting on a dead
     // /chat/chatstub-… while their channel lives beside it under its real id.
-    else if (t.path === `/chat/${oldId}` || t.path.startsWith(`/chat/${oldId}?`)) {
+    if (t.path === `/chat/${oldId}` || t.path.startsWith(`/chat/${oldId}?`)) {
       t.path = `/chat/${newId}${t.path.slice(`/chat/${oldId}`.length)}`;
     }
   }
@@ -9641,11 +9667,10 @@ function hideSessionInDraft(
   const groupIds = sessionValues
     .filter((s) => s._id !== id && nestParentIdOf(s) === id)
     .map((s) => s._id);
-  // A stash leaves nested children (isOrphanOrSubagent) unstamped: they file
-  // with their parent at read time (placeInboxRows), so restoring the parent
-  // brings them back with it. A kill still takes every child down.
+  // A stash stamps no child (store/stashRide). A kill takes every child down.
+  if (mode === "stash") rideLeadStashInDraft(draft, groupIds, now, bridgeUserId(draft));
   const childIds = mode === "stash"
-    ? groupIds.filter((cid) => !isOrphanOrSubagent(draft.sessions[cid]))
+    ? []
     : close
       ? groupIds.filter((cid) => cascadeTakesDownRow(draft.sessions[cid], field, { forceKill: true, close: true, queued: !!draft.sessions[cid]?.has_pending }))
       : groupIds;
@@ -9950,26 +9975,17 @@ const ACK_DERIVED_TWINS: Record<string, string> = CONVERSATION_FIELD_TWINS;
 // from the lock's own value. The host's log applier retires before it applies
 // a range and passes `restore: false`: that range's rows land unblocked.
 //
-// The lock's time is remembered per field (retiredAckTs): the same write can
-// still reach this window late, as a sibling's replicated mut that waited in
-// the channel, and it must not put its value back over what the server has
-// delivered since, under a lock no acknowledgement covers any more.
-const RETIRED_ACK_LIMIT = 2000;
-const retiredAckTs = new Map<string, number>();
-function noteRetiredAck(key: string, ts: unknown): void {
-  if (typeof ts !== "number") return;
-  if (ts <= (retiredAckTs.get(key) ?? -Infinity)) return;
-  retiredAckTs.delete(key);
-  retiredAckTs.set(key, ts);
-  while (retiredAckTs.size > RETIRED_ACK_LIMIT) retiredAckTs.delete(retiredAckTs.keys().next().value!);
-}
+// The lock's time is remembered per field (noteRetiredAck): a sibling's
+// replicated mut of the same write that arrives late is dropped
+// (replicatedFieldPolicy.ts).
 
 function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   const entry = draft.pending[key] as any;
   delete draft.pending[key];
   noteRetiredAck(key, entry?.ts);
   if (!restore || entry?.type !== "field" || !entry.seen?.length) return;
-  const newest = entry.seen[entry.seen.length - 1];
+  // An absent field is recorded as a sentinel that survives JSON (engine F35).
+  const newest = seenValue(entry.seen[entry.seen.length - 1]);
   if (sameShape(newest, entry.value)) return;
   const fieldAt = key.lastIndexOf(":");
   const storeAt = key.indexOf(":");
@@ -9979,25 +9995,6 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   if (!row || typeof row !== "object" || !sameShape(row[field], entry.value)) return;
   if (newest === undefined) delete row[field];
   else row[field] = newest;
-}
-
-// A sibling's settle that reached this window before the mut it settles (the
-// two ride different channels): held here a minute, by key and value, and
-// applied when that mut plants its lock (applyReplicatedFields).
-const EARLY_SETTLE_MS = 60_000;
-const earlySettles = new Map<string, { value: unknown; sentAt: number; at: number }>();
-
-/** A mirrored lock just planted by a sibling's mut: marked acked when its settle came first. */
-function takeEarlySettle(draft: any, key: string): void {
-  const early = earlySettles.get(key);
-  if (!early) return;
-  earlySettles.delete(key);
-  const entry = draft.pending[key] as any;
-  if (Date.now() - early.at > EARLY_SETTLE_MS || entry?.type !== "field" || entry.lock !== undefined) return;
-  if (sameShape(entry.value, early.value) && (entry.ts ?? 0) <= early.sentAt) {
-    draft.pending[key] = { ...entry, acked: true };
-    noteAckedLock();
-  }
 }
 
 /** Marks acked the ack-settled locks a send planted: by lock id, or (a sibling's
@@ -10010,7 +10007,7 @@ function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?
     const entry = draft.pending[key] as any;
     if (entry?.type !== "field") {
       const value = sent?.find((s) => s.key === key)?.value;
-      if (sent) earlySettles.set(key, { value, sentAt, at: Date.now() });
+      if (sent) holdEarlySettle(key, value, sentAt, [...lockIds]);
       continue;
     }
     const ours = entry.lock !== undefined
@@ -10371,8 +10368,8 @@ function applyGestureInDraft(draft: any, msg: GestureMessage) {
     for (const sid of msg.ids) {
       // A no-op restore still carries a newer causal tombstone. Without these
       // locks, a delayed older kill sees visible nulls and re-applies.
-      acceptTransition(sid, ["inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_killed_at"], {
-        shared: { inbox_dismissed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null, inbox_killed_at: null },
+      acceptTransition(sid, ["inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_stash_ride", "inbox_killed_at"], {
+        shared: { inbox_dismissed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null, inbox_stash_ride: null, inbox_killed_at: null },
       });
     }
     return;
@@ -10425,11 +10422,6 @@ function applyGestureInDraft(draft: any, msg: GestureMessage) {
   });
 }
 
-// Whether a lock's value and a row value are the same write. Objects compare
-// by JSON: both sides may have crossed a structured-clone boundary.
-function sameLockValue(a: unknown, b: unknown): boolean {
-  return a === b || (a !== null && b !== null && typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
-}
 
 // When this window last wrote a field it still holds a lock on (0 for none):
 // the ordering clock every cross-window write of the field is judged by.
@@ -10604,70 +10596,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.sessionsProjection[scopeKey] = { ...slot, receivedAtMono };
     }
   }),
-  applyReplicatedFields: sync(function (this: Draft, key: string, fields: Record<string, Record<string, unknown>>, ts: number = Date.now(), release?: Record<string, Record<string, unknown>>) {
-    const rows = (this as any)[key] as Record<string, any> | undefined;
-    if (!rows) return;
-    for (const id in fields) {
-      const row = rows[id];
-      if (!row) continue;
-      for (const [field, value] of Object.entries(fields[id])) {
-        // A sibling's refused write, rolled back there: the server never took
-        // `refused`, so no echo will retire the lock this window mirrored on
-        // it. Release that lock and take the rolled-back value without a new
-        // lock. A field holding anything else has moved on since; leave it.
-        if (release?.[id] && field in release[id]) {
-          const refused = release[id][field];
-          const rk = `${key}:${id}:${field}`;
-          const held = this.pending[rk] as any;
-          const mirrored = held?.type === "field" && sameLockValue(held.value, refused);
-          if (!mirrored && (held?.type === "field" || !sameLockValue(row[field], refused))) continue;
-          if (mirrored) delete this.pending[rk];
-          if (value === undefined) delete row[field];
-          else row[field] = value;
-          continue;
-        }
-        // The same write can reach this window twice (the gesture bridge and
-        // the follower's replicated mut), in either order with its server
-        // acknowledgement. A row already holding the value with no lock on it
-        // has had it acknowledged and echoed: a fresh lock there would wait
-        // for an echo that already came. A lock already holding the value
-        // keeps the acknowledgement the bridge stamped on it.
-        //
-        // A write older than this window's own lock on the field is stale: a
-        // mut that waited in the channel while this window wrote the field
-        // again would put back the value the newer write replaced, under a
-        // lock the server, holding the newer write, never echoes.
-        const k = `${key}:${id}:${field}`;
-        const prev = this.pending[k] as any;
-        const locked = prev?.type === "field";
-        if (locked && fieldLockTs(this, k) > ts) continue;
-        // The same write, or an older one, already landed here and was
-        // acknowledged: the row holds the server's state since.
-        if (!locked && (retiredAckTs.get(k) ?? -Infinity) >= ts) continue;
-        // Only the server's kill transition writes inbox_killed_at, so the stamp
-        // a row holds is the newest kill: a sibling's clear made before it (an
-        // undone kill's mut, late behind a redo) is stale, and its lock would
-        // wait for a null echo that kill never sends. A tie is dropped too:
-        // skipping a mirror plants nothing, so the server's own row heals it,
-        // where a stale clear held under a lock never would.
-        if (field === "inbox_killed_at" && value == null && typeof row[field] === "number" && row[field] >= ts) continue;
-        if (!locked && value !== undefined && sameLockValue(row[field], value)) continue;
-        if (value === undefined) delete row[field];
-        else row[field] = value;
-        // The lock mirrors the one the sibling's action holds, and an action
-        // holds one only on a local-first field. Elsewhere (a chat read mark,
-        // which the server stamps with its own clock) the sibling holds none,
-        // no acknowledgement would ever reach this one, and it kept a read
-        // mark twelve hours stale over every later push and every later read.
-        if (!actionLocksField(key, field)) {
-          if (locked) delete this.pending[k];
-          continue;
-        }
-        const ack = locked && prev.ack && sameLockValue(prev.value, value) ? prev.ack : undefined;
-        this.pending[k] = fieldLockEntry(value, ts, ack);
-        takeEarlySettle(this, k);
-      }
-    }
+  // A follower's edited fields land through the engine (_applyReplicatedFields,
+  // store/syncReplication's host); a settle that reached this window before
+  // the mut that plants a mirror is applied right after it (replicatedFieldPolicy).
+  settleEarlyMirrors: sync(function (this: Draft, keys: readonly string[]) {
+    for (const k of keys) if (takeEarlySettle(this.pending as any, k)) noteAckedLock();
   }),
   protectReplicatedWrite: sync(function (this: Draft, key: string, entries: Array<{ id: string; field: string; value: unknown; ts?: number; ack?: unknown }>) {
     const rows = (this as any)[key] as Record<string, any> | undefined;
@@ -11226,7 +11159,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   dropRows: sync(function (this: Draft, key: string, ids: string[]) {
     const coll = (this as any)[key];
     if (!coll) return;
-    for (const id of ids) if (id in coll) delete coll[id];
+    for (const id of ids) if (hasRow(coll, id)) deleteRow(coll, id);
   }),
   activeProjectPath: null,
   activeProjectFilter: null,
@@ -12196,6 +12129,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         this.sessions[sid].inbox_stashed_at = null;
         // The hidden flag goes with the stash, so a later plain stash is plain.
         if (this.sessions[sid].inbox_stash_hidden) this.sessions[sid].inbox_stash_hidden = null;
+        if (this.sessions[sid].inbox_stash_ride) this.sessions[sid].inbox_stash_ride = null;
         this.sessions[sid].inbox_snoozed_until = null;
         this.sessions[sid].inbox_killed_at = null;
       }
@@ -12204,6 +12138,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         conv.inbox_dismissed_at = null;
         conv.inbox_stashed_at = null;
         if (conv.inbox_stash_hidden) conv.inbox_stash_hidden = null;
+        if (conv.inbox_stash_ride) conv.inbox_stash_ride = null;
         conv.inbox_snoozed_until = null;
         conv.inbox_killed_at = null;
       }
@@ -12470,22 +12405,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
       c.is_private = false;
       c.team_id = teamId;
       if (c.team_visibility === "private") c.team_visibility = undefined;
-    });
-  }),
-
-  // The token is minted by the caller, not here, so the value the server
-  // stores (dispatch setShareLink) is the one the draft already holds. Off
-  // also clears the profile pin, which that token serves.
-  setShareLink: action(function (this: Draft, id: string, token: string | null) {
-    patchConversationRows(this, id, (c) => {
-      c.share_token = token ?? null;
-      if (!token) c.profile_pinned_at = undefined;
-    });
-  }),
-
-  setGuestSuggestions: action(function (this: Draft, id: string, enabled: boolean) {
-    patchConversationRows(this, id, (c) => {
-      c.guest_suggestions = enabled;
     });
   }),
 
@@ -12993,7 +12912,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // first_message/first_message_client_id ride the dispatch only: a hosted
   // conversation's start queues its first message server side, matched to
   // the optimistic bubble by its client id.
-  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
+  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
     const sessionId = opts.session_id || (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
     if (!opts.session_id) opts.session_id = sessionId;
     const existing = this.sessions[sessionId];
@@ -13004,7 +12923,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // row so the badge keeps the launch picker's choice through the create —
     // opts.model is the contract option key ("opus"), the row wants the full id.
     const normalizedModel = opts.model
-      ? (opts.agent_type === "claude_code" ? `claude-${opts.model}` : opts.model)
+      ? (opts.agent_type === "claude_code" && !opts.claude_profile ? `claude-${opts.model}` : opts.model)
       : existing?.model;
     const nextSession = {
       ...existing,
@@ -13558,19 +13477,18 @@ const inboxStoreConfig = (set: any, get: any) => ({
         return out;
       });
     }
-    let { table, pending } = applySyncTable(
-      field, incoming, base.pending, prevCollection,
-      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
-        ? {
-            isDelta: config.isDelta,
-            ignoreFields: config.ignoreFields,
-            deepFields: config.deepFields as string[] | undefined,
-            preserveFields: config.preserveFields,
-            pruneAbsentScope: config.pruneAbsentScope,
-            incomingLiftsExcludes: config.incomingLiftsExcludes,
-          }
-        : undefined,
-    );
+    const syncOpts = (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
+      ? {
+          isDelta: config.isDelta,
+          ignoreFields: config.ignoreFields,
+          deepFields: config.deepFields as string[] | undefined,
+          preserveFields: config.preserveFields as string[] | undefined,
+          pruneAbsentScope: config.pruneAbsentScope,
+          incomingLiftsExcludes: config.incomingLiftsExcludes,
+        }
+      : undefined;
+    let { table, pending } = applySyncTable(field, incoming, base.pending, prevCollection, syncOpts);
+    if (field === "liveElements") shadowSyncTable(field, incoming as any[], syncOpts, table as any, pending as any);
 
     if (config.altKey) {
       // applySyncTable hands back the BASE table/pending objects when a push
@@ -13627,7 +13545,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
             // sync() commits after this recipe returns. A timer makes the
             // continuation observe the rekeyed store and keeps dispatch out of
             // the incoming-data transaction itself.
-            scheduleResolvedSessionContinuations(match._id, launchReconfigure);
+            scheduleResolvedSessionContinuations(match._id, launchReconfigure, old);
           }
           if (field === "chatChannels" && isConvexId(match._id)) {
             scheduleResolvedChatChannelSends(match._id);
@@ -13959,7 +13877,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     return sessions[currentSessionId] ?? null;
   },
 
-  injectSession: action(function (this: Draft, session: InboxSession) {
+  injectSession: action(function (this: Draft, session: InboxSession, opts?: { inPlace?: boolean }) {
     // Dismiss/stash are absolute — never altered by viewing. If the injected
     // session arrived hidden, surface it through viewingDismissedId so the user
     // can read it without resurrecting it into the active inbox.
@@ -13970,6 +13888,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       declareViewNav("gesture");
       commitCurrentSession(this, session._id);
     }
+    this.tabs = opts?.inPlace ? openInFocusedSessionPane(this.tabs, this.activeTabId, session._id) : followSessionPane(this.tabs, this.activeTabId, session._id, true);
   }),
 
   // Put one fetched row in the store without moving the view: a pane showing a
@@ -14566,11 +14485,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   resolveSessionId: (sessionId: string, convexId: string) => {
-    const launchReconfigure = pendingLaunchReconfigure(
-      get().sessions[sessionId] || get().conversations[sessionId],
-    );
+    const stub = get().sessions[sessionId] || get().conversations[sessionId], launchReconfigure = pendingLaunchReconfigure(stub);
     (get() as any)._rekeySession(sessionId, convexId);
-    scheduleResolvedSessionContinuations(convexId, launchReconfigure);
+    scheduleResolvedSessionContinuations(convexId, launchReconfigure, stub);
   },
 
   getConvexId: (id: string) => {
@@ -14839,6 +14756,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       if (row.conversation_id === stubId) delete this.bucketAssignments[key];
     }
     this.optimisticForkChildren = this.optimisticForkChildren.filter((f: ForkChild) => f._id !== stubId);
+    if (parentId) this.tabs = returnStubPanes(this.tabs, stubId, parentId);
     if (this.currentSessionId === stubId) {
       // Follow the discarded stub to its parent; with no parent the view goes
       // EMPTY (null), never to some other session — the inbox's adopt fallback
@@ -14972,7 +14890,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
         const rowId = `task:${id}`;
         const row = this.threadInbox[rowId];
         if (!row) continue;
-        if (row.unread > 0 && this.threadUnread > 0) this.threadUnread -= 1;
         delete this.threadInbox[rowId];
         this.pending[`threadInbox:${rowId}`] = { type: "exclude", ts: Date.now() };
       }
@@ -15130,7 +15047,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     Object.assign(row, cleanSecretEdit(fields));
   }),
   removeSecret: action(function (this: Draft, id: string, _only?: "requested") {
-    delete (this.secrets as any)[id];
+    if (_only && (this.secrets as any)[id]?.renewal) (this.secrets as any)[id].renewal = undefined; else delete (this.secrets as any)[id];
   }),
   // Off rides the dispatch with the Touch ID `grant` string the server's gate spends.
   setSecretAskFirst: action(function (this: Draft, id: string, askFirst: boolean, _grant?: string) {
@@ -15510,6 +15427,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (this.clientState.ui?.active_team_id !== teamId) return;
     const member = teamMembersOf(this).find((m: any) => String(m?._id) === userId);
     if (member) member.role = role;
+  }),
+
+  setTeamMemberWorkingDays: asyncAction(function (this: Draft, teamId: string, userId: string, days: number[] | null) {
+    if (this.clientState.ui?.active_team_id !== teamId) return;
+    const member = teamMembersOf(this).find((m: any) => String(m?._id) === userId);
+    if (member) member.working_days = normalizeWorkingDays(days);
   }),
 
   removeTeamMember: asyncAction(function (this: Draft, teamId: string, userId: string) {
@@ -16426,9 +16349,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // `focus: false` leaves what was on stage exactly as it was: the focused
     // leaf (the seed, for a plain tab) and so `tab.path` and the URL stand.
     const focus = opts?.focus !== false;
-    const focusedLeafId = focus ? res.leafId : (tab.focusedLeafId ?? firstLeafId!);
+    const was = { ...tab, focusedLeafId: tab.focusedLeafId ?? firstLeafId! };
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? (focus ? withTabPath({ ...t, layout: res.root, focusedLeafId }, path) : { ...t, layout: res.root, focusedLeafId }) : t,
+      t.id === tab.id
+        ? (focus
+          ? withTabPath({ ...t, layout: res.root, ...focusStageLeaf(was, res.leafId) }, path)
+          : { ...t, layout: res.root, focusedLeafId: was.focusedLeafId })
+        : t,
     );
     return res.leafId;
   }),
@@ -16456,7 +16383,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const leaf = findStageLeaf(tab.layout, leafId);
     if (!leaf) return;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, focusedLeafId: leafId, path: leaf.path } : t,
+      t.id === tab.id ? { ...t, ...focusStageLeaf(tab, leafId), path: leaf.path } : t,
     );
   }),
 
@@ -16472,18 +16399,20 @@ const inboxStoreConfig = (set: any, get: any) => ({
       const survivor = next ? stageLeavesOf(next)[0] : null;
       this.tabs = this.tabs.map((t: AppTab) =>
         t.id === tab.id
-          ? { ...t, layout: undefined, focusedLeafId: undefined, ...(survivor ? { path: conversationTabPath(survivor.path) } : {}) }
+          ? { ...t, layout: undefined, focusedLeafId: undefined, focusTrail: undefined, ...(survivor ? { path: conversationTabPath(survivor.path) } : {}) }
           : t,
       );
       return;
     }
-    // Focus falls to the first remaining leaf when the focused one closed.
-    const focused = tab.focusedLeafId && findStageLeaf(next, tab.focusedLeafId)
-      ? tab.focusedLeafId
-      : stageLeavesOf(next)[0].id;
+    // When the focused leaf closed, focus goes back to the pane the person
+    // came from (the most recent one still open), not wherever the tree starts.
+    const live = (tab.focusTrail ?? []).filter((id) => findStageLeaf(next, id));
+    const kept = tab.focusedLeafId && findStageLeaf(next, tab.focusedLeafId) ? tab.focusedLeafId : null;
+    const focused = kept ?? live[0] ?? stageLeavesOf(next)[0].id;
+    const focusTrail = live.filter((id) => id !== focused);
     const path = findStageLeaf(next, focused)!.path;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: next, focusedLeafId: focused, path } : t,
+      t.id === tab.id ? { ...t, layout: next, focusedLeafId: focused, focusTrail, path } : t,
     );
   }),
 
@@ -16495,7 +16424,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // Same rule as the collapse in stageCloseLeaf: a plain tab never sits on
     // the /conversation/<id> redirect route.
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: undefined, focusedLeafId: undefined, path: conversationTabPath(leaf.path) } : t,
+      t.id === tab.id ? { ...t, layout: undefined, focusedLeafId: undefined, focusTrail: undefined, path: conversationTabPath(leaf.path) } : t,
     );
   }),
 
@@ -16510,7 +16439,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!next) return;
     const path = findStageLeaf(next, leafId)!.path;
     this.tabs = this.tabs.map((t: AppTab) =>
-      t.id === tab.id ? { ...t, layout: next, focusedLeafId: leafId, path } : t,
+      t.id === tab.id ? { ...t, layout: next, ...focusStageLeaf(tab, leafId), path } : t,
     );
   }),
 
@@ -16895,7 +16824,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createTrialSlice(),
   ...createExpectationsSlice(answerDecisionDraft),
 
-  // Ops writes (store/opsSlice.ts): group triage, sources, app grants.
+  // Ops writes (store/opsSlice.ts): group triage, sources, app grants, and the shared MCP writes it composes.
   ...createOpsSlice(),
   // Live artifact writes (store/liveArtifactsSlice.ts): element batches, drafts, checkpoints.
   ...createLiveArtifactsSlice(),
@@ -16907,6 +16836,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createAgentConnectionsSlice(),
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
+  ...createDecisionReexplainSlice(),
+  ...createClaudeProfileSlice(),
+  ...createShareLinkSlice(patchConversationRows),
 
 });
 
@@ -16993,32 +16925,12 @@ function patchMyProfileInDraft(draft: any, patch: MyProfilePatch) {
   if (me) Object.assign(me, patch);
 }
 
-/**
- * Anyone the server let read the decision may answer it (sessionDecisions
- * userMayRead); when it is held by somebody else, the page warns and the
- * server tells its people who answered for them.
- */
-export function mayAnswerFromDocument(detail: DecisionDetailItem, meId: string): boolean {
-  return !!meId && !!detail;
-}
-
-/** Answering would act for somebody else: a role holds it, or the viewer is not one of its people. */
-export function answersForOthers(detail: DecisionDetailItem, meId: string): boolean {
-  return detail.decision.holder?.kind === "role" || !detail.asked_users.some((u) => u._id === meId);
-}
 
 /**
  * A decision answered on the draft: the row flips and, for a decision not
  * bound to a run, the answer goes into the session as a message. The
  * answerDecision action and a Ship press on a change card both answer here.
  */
-/** A decision's document copy becomes its row when the viewer may answer it and holds no queue row (adoptDecision). */
-function adoptDecisionDraft(draft: Draft, decisionId: string): void {
-  const detail = draft.decisionDetails[decisionId];
-  if (draft.sessionDecisions[decisionId] || !detail || !mayAnswerFromDocument(detail, String(draft.currentUser?._id ?? ""))) return;
-  draft.sessionDecisions[decisionId] = { ...detail.decision };
-}
-
 function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionAnswerInput): void {
   const row = draft.sessionDecisions[decisionId];
   // Pending, or an answer on record a person is changing (answerOpenToChange):
@@ -17137,6 +17049,7 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     && (!projectPath || cloudPlacementFor({ target: stamped, locals, paths: [gitRoot || projectPath] }) !== "native")
     ? stamped
     : undefined;
+  const claudePick = launchClaudeProfilePick(agentType === "claude_code" ? stamped : null, cur?.claude_profile, cur?.claude_profile_model);
   return {
     agent_type: agentType,
     project_path: projectPath,
@@ -17157,7 +17070,10 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     // whether it is the project's own composer (its canonical session).
     ...(cur?.project_id ? { project_id: cur.project_id, ...(cur._projectDefault ? { project_default: true } : {}) } : {}),
     ...(cur?._newProject && !cur?.project_id ? { new_project: newProjectFor(s, stubId, fallback?.firstMessage?.content) } : {}),
-    ...(modelKey !== "default" ? { model: modelKey } : {}),
+    // A profile the machine can start (a machine without it starts the default account, as the picker shows).
+    ...(claudePick.profile
+      ? { claude_profile: claudePick.profile, ...(claudePick.model ? { model: claudePick.model } : {}) }
+      : modelKey !== "default" ? { model: modelKey } : {}),
     ...(cur?.effort ? { effort: cur.effort } : {}),
     // A cloud session's worktree is made on the HOST, by the daemon that
     // prepares it — so `isolated` (which asks a local daemon to make one
@@ -17566,8 +17482,8 @@ async function hydrateInboxCacheFromIDB(): Promise<boolean> {
   const epoch = hydrationEpoch;
   const superseded = () => epoch !== hydrationEpoch;
 
-  (useInboxStore.getState() as any)._setIDBWrite(writePatchesToIDB);
-  (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox);
+  (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(writePatchesToIDB));
+  (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox, updateDispatch);
   const setStorageDegraded = (next: InboxStoreState["storageDegraded"]) => {
     if (useInboxStore.getState().storageDegraded === next) return;
     useInboxStore.setState({ storageDegraded: next });
@@ -17921,7 +17837,7 @@ if (!survivingInboxStore) useInboxStore.subscribe((state, prev) => {
 export const __createInboxStoreForTests = createInboxStore;
 const windowBindings = () => ({
   _heldOverlayFacts, recentlyRequestedPendingMessages, resolvedSessionPreparations, recentThawTimer, _userMsgsProbed, _idbHydrating, hydrationEpoch, _lastParityCheckAt, deferredDeletedSessions, heldAnswerDeliveries,
-  _membershipKey, _membershipVal, _visibleMemo, _pendingSendSigRef, _pendingSendSig, _placementDeadlineMemo, _placedMemo, retiredAckTs, earlySettles,
+  _membershipKey, _membershipVal, _visibleMemo, _pendingSendSigRef, _pendingSendSig, _placementDeadlineMemo, _placedMemo,
 });
 /** The live per-window bindings (collections by reference), and set() for the ones a window swaps by value. */
 export const __inboxStoreWindowBindings = {

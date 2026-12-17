@@ -104,6 +104,31 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  test("GitHub refuses the push because another landing locked main first: another round onto main, and it lands", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      // ct-112206: two pushes reached GitHub together, and the losing one came back "[remote rejected]", not "[rejected]".
+      let raced = false;
+      const exec: typeof s.exec = (cmd, args, cwd, env) => {
+        if (!raced && cmd === "git" && args[0] === "push" && args.at(-1)?.endsWith(":refs/heads/main")) {
+          raced = true;
+          const was = s.main();
+          const now = s.advanceMain("other.txt", "theirs\n");
+          return { status: 1, stdout: "", stderr: `To github.com:o/r.git\n ! [remote rejected]       ${head} -> main (cannot lock ref 'refs/heads/main': is at ${now} but expected ${was})\nerror: failed to push some refs to 'github.com:o/r.git'\n` };
+        }
+        return s.exec(cmd, args, cwd, env);
+      };
+      const r = await s.land(head, { exec });
+      expect(raced).toBe(true);
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
+      expect(s.git(s.work, "show", `${r.line}:other.txt`)).toBe("theirs");
+      expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("new");
+    } finally { s.done(); }
+  }, T);
+
   test("a failing before-merge step lands nothing (exit 2)", async () => {
     const s = setup();
     try {
@@ -135,9 +160,11 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
-  test("as a ship command, a conflict and a wait in line go back round (exit 3); landed and refused stay as they are", () => {
+  // A wait in line keeps exit 4 so the flow asks again straight away with its kept place, before the server's minute
+  // of grace runs out; sent round the rebase and check first, it rejoined at the back of the line (ct-112910).
+  test("as a ship command, a conflict goes back round (exit 3); a wait in line, landed and refused stay as they are", () => {
     expect(landExit({ code: 1, line: "conflicts" })).toEqual({ code: 3, line: "conflicts" });
-    expect(landExit({ code: 4, line: "still in line" })).toEqual({ code: 3, line: "still in line" });
+    expect(landExit({ code: 4, line: "still in line" })).toEqual({ code: 4, line: "still in line" });
     expect(landExit({ code: 0, line: "abc" })).toEqual({ code: 0, line: "abc" });
     expect(landExit({ code: 2, line: "refused" })).toEqual({ code: 2, line: "refused" });
   });

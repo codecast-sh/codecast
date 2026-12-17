@@ -253,6 +253,18 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       if (after?.status !== "live") process.exit(code || 1);
     });
   deploy
+    .command("hosted", { hidden: true })
+    .description("Run a deploy (dp-N) as the daemon's line_deploy does, in a tmux pane of its own, and report its exit to the deploy (ct-112276)")
+    .argument("<deploy>", "The deploy (dp-N)")
+    .action(async (ref: string) => {
+      const { hostClaimedDeploy, postExitReport } = await import("./lineDeployRunner.js");
+      const { resolveCastInvocation } = await import("./castInvocation.js");
+      const { siteUrl, apiToken } = deps.getCliEndpoint();
+      const { cmd, prefixArgs } = resolveCastInvocation();
+      const code = await hostClaimedDeploy({ deploy: ref, root: process.env.CODECAST_CWD || process.cwd(), cast: [cmd, ...prefixArgs], report: postExitReport(siteUrl, apiToken) });
+      process.exit(code);
+    });
+  deploy
     .command("step")
     .description("Run one step of a deploy (ci, send, gate, rollout, live) through this checkout's [line.deploy] command for it; a station of the line-deploy graph")
     .argument("<step>", "ci, send, gate, rollout or live")
@@ -266,12 +278,14 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const read = (d: string) => apiPost(deps, "/cli/deploys/get", { ref: d }, { read: true });
       const d = await read(ref);
       const { profile, root: profileRoot } = d ? await deployProfileFor(d, root) : { profile: null, root };
+      // A Send holds this machine while it runs, so the daemon's forced update waits for it (lineDeploySend.ts).
+      const held = step === "send" ? (await import("./lineDeploySend.js")).holdDeploySend(ref) : null;
       const r = await runDeployStep({
         step: step as any, deploy: ref, root: profileRoot, profile, runId: options.run || undefined,
         read,
         post: (path, body) => apiPost(deps, path, body),
         report: (path, body) => apiPost(deps, path, body, { exitOnError: false }),
-      });
+      }).finally(() => held?.release());
       // The command's own output is the station's output already; only the exit and its cause are said again, last, where
       // the Returned station's note reads them (`exited 1: <cause>`).
       if (r.code !== 0) { console.error(r.note?.split("\n")[0] || `exited ${r.code}`); process.exit(r.code); }
@@ -305,6 +319,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
         post: (path, body) => apiPost(deps, path, body),
       });
       const { LINE_DEPLOY_STEP_LABELS } = await import("@codecast/shared/contracts/lineDeploy");
+      if (r.movedTo) return void console.log(`${ref} could not be sent from this machine; ${r.movedTo} sends it`);
       console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}; ${r.signal?.task_short_id ? `the line has it as ${r.signal.task_short_id}` : `filed as ${r.signal?.short_id ?? "a finding"}`}`);
     });
   deploy

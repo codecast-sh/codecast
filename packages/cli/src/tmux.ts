@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { defaultConfigDir } from "./config/configDir.js";
 import { startLaunchdJob, startLaunchdJobAsync, stopLaunchdJob } from "./launchdJob.js";
 import { tmuxSessionEnvUpdates } from "./processEnv.js";
-import { joinListings, ownServerSession, routeTmuxArgs, runRouted, runRoutedSync, sessionServerKey, sessionSocketName, splitServerFlags, tmuxCallWrites, tmuxSocketDir } from "./tmuxRoute.js";
+import { joinListings, ownServerSession, paneLogOf, readPaneExit, routeTmuxArgs, runRouted, runRoutedSync, sessionServerKey, sessionSocketName, splitServerFlags, tmuxCallWrites, tmuxSocketDir } from "./tmuxRoute.js";
 import { fleetInventory } from "./tmuxFleetInventory.js";
 
 const ENRICHED_PATH = TOOL_PATH;
@@ -115,8 +115,131 @@ export function runTmuxSync<T>(args: string[], env: TmuxEnv, exec: (argv: string
   }
   const run = (argv: string[]) => (startsTmuxServer(withoutGlobals(argv)) ? startTmuxGuardedSync(argv, exec) : exec(argv));
   const argvs = routeTmuxArgs(args, env);
-  if (argvs.length === 1) noteTmuxWrite(argvs[0], env);
+  if (argvs.length === 1) {
+    noteTmuxWrite(argvs[0], env);
+    const ending = isOwnServerKill(argvs[0], env) ? ownServerEnding(argvs[0], env, () => stdoutText(exec(serverPidQuery(argvs[0])))) : null;
+    if (ending) {
+      const result = run(argvs[0]);
+      while (ending.pending()) sleepSync(OWN_SERVER_POLL_MS);
+      ending.settle();
+      return result;
+    }
+  }
   return runRoutedSync(argvs, run, join, env);
+}
+
+// ── A kill that ends a session's own server returns once that server is gone ──
+// A session's own server exits when its last session is killed, but about
+// 100ms after kill-session returns, and its socket file can outlive it by
+// seconds. Every scheduled run reuses its pane name (ct-<agent>-<id>), and
+// spawnAgentTmux kills the last run's session right before its new-session, so
+// that new-session reached the exiting server: "server exited unexpectedly",
+// "duplicate session", or a session made in the dying server that took it
+// along, leaving the next call with "can't find pane" (12 of 167 scheduled
+// starts on one Mac, 2026-12-15). So such a kill waits for the server process
+// to exit, then removes the socket it left, and the next start launches a
+// fresh server without probing a dead one. The socket is removed only while it
+// is still the file that server made: a start of the same name in that gap
+// binds a new one, and removing that would strand the new server's agent.
+const OWN_SERVER_EXIT_MS = 3_000;
+const OWN_SERVER_POLL_MS = 20;
+const SERVER_PID_FORMAT = "#{pid} #{server_sessions}";
+
+function serverPidQuery(argv: string[]): string[] {
+  const [server, cmd] = splitServerFlags(argv);
+  const target = cmd[0] === "kill-server" ? null : flagAfter(cmd, "-t");
+  return [...server, "display-message", "-p", ...(target ? ["-t", target] : []), SERVER_PID_FORMAT];
+}
+
+const flagAfter = (args: string[], flag: string): string | null => {
+  const i = args.indexOf(flag);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
+};
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Which file sits at `socketPath` now, `null` when none does. The inode alone
+ * is not enough: Linux gives a removed file's inode to the next file made in
+ * the same directory, so a new server's socket can carry the old one's number.
+ * Its modification time is fresh, and tmux's chmod of a live socket (on attach
+ * and detach) moves only the change time, so the pair names one file.
+ */
+function socketIdentity(socketPath: string): string | null {
+  try {
+    const st = fs.statSync(socketPath, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.mtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
+export type OwnServerEndingDeps = {
+  alive?: (pid: number) => boolean;
+  socketId?: (socketPath: string) => string | null;
+  now?: () => number;
+};
+
+/**
+ * When `argv` kills the last session on a session's own server (or that
+ * server): `pending` is true until that server has exited or the wait ran
+ * out, and `settle` then removes the socket it left. `null` for any other
+ * call, and when the server cannot say its pid: the kill then runs as it
+ * always has. Call it before the kill, which it reads the socket's identity
+ * ahead of.
+ */
+export function ownServerEnding(
+  argv: string[],
+  env: TmuxEnv,
+  readPid: () => string,
+  deps: OwnServerEndingDeps = {},
+): { pending: () => boolean; settle: () => void } | null {
+  const { alive = pidAlive, socketId = socketIdentity, now = Date.now } = deps;
+  const socketPath = sessionServerKey(argv, env);
+  if (!socketPath || !isOwnServerKill(argv, env)) return null;
+  const verb = splitServerFlags(argv)[1][0];
+  let answer = "";
+  try { answer = readPid(); } catch { return null; }
+  const [pidText, sessionsText] = answer.trim().split(/\s+/);
+  const pid = Number(pidText);
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  if (verb === "kill-session" && Number(sessionsText) > 1) return null;
+  const socketBefore = socketId(socketPath);
+  let deadline: number | null = null;
+  return {
+    pending: () => {
+      deadline ??= now() + OWN_SERVER_EXIT_MS;
+      return alive(pid) && now() < deadline;
+    },
+    settle: () => {
+      fleetInventory.invalidate(socketPath);
+      if (alive(pid) || socketBefore === null || socketId(socketPath) !== socketBefore) return;
+      fs.rmSync(socketPath, { force: true });
+    },
+  };
+}
+
+function isOwnServerKill(argv: string[], env: TmuxEnv): boolean {
+  const verb = splitServerFlags(argv)[1][0];
+  return (verb === "kill-session" || verb === "kill-server") && sessionServerKey(argv, env) !== null;
+}
+
+async function runEndingOwnServer<T>(argv: string[], env: TmuxEnv, exec: (argv: string[]) => Promise<T>, run: (argv: string[]) => Promise<T>): Promise<T | undefined> {
+  let pidAnswer = "";
+  try { pidAnswer = stdoutText(await exec(serverPidQuery(argv))); } catch {}
+  const ending = ownServerEnding(argv, env, () => pidAnswer);
+  if (!ending) return undefined;
+  const result = await run(argv);
+  while (ending.pending()) await new Promise((r) => setTimeout(r, OWN_SERVER_POLL_MS));
+  ending.settle();
+  return result;
 }
 
 /** A write reaches a server: the fleet inventory's answers for it no longer hold. */
@@ -146,6 +269,10 @@ export async function runTmux<T>(args: string[], env: TmuxEnv, exec: (argv: stri
   const argvs = routeTmuxArgs(args, env);
   if (argvs.length === 1) {
     noteTmuxWrite(argvs[0], env);
+    if (isOwnServerKill(argvs[0], env)) {
+      const ended = await runEndingOwnServer(argvs[0], env, exec, run);
+      if (ended !== undefined) return ended;
+    }
     return run(argvs[0]);
   }
   // A fleet listing asks every server; callers asking the same one at the same
@@ -301,6 +428,10 @@ export function startSessionServerSync(session: string, args: string[], env: Tmu
     }
   }
   fs.rmSync(plan.logPath, { force: true });
+  // A pane that runs its command through the wrapper (paneCommand) and exits within the first poll ends its session and
+  // server before has-session can see them: its launch log's exit line says it started, and why it ended.
+  const paneLog = paneLogOf(args);
+  if (paneLog) fs.rmSync(paneLog, { force: true });
   if (!startLaunchdJob({ label: plan.label, argv: plan.argv, plistPath: plan.plistPath, logPath: plan.logPath, env: plan.env, exportLabel: false })) {
     exec([...L, ...withoutGlobals(args)]);
     carrySessionIdsSync(L, exec);
@@ -312,6 +443,7 @@ export function startSessionServerSync(session: string, args: string[], env: Tmu
       exec([...L, "has-session", "-t", `=${session}`]);
       break;
     } catch {}
+    if (paneLog && readPaneExit(paneLog)) break;
     const failure = startFailure(plan);
     if (failure || Date.now() > deadline) {
       abandonSessionServer(plan, snapshotProcessTable());
@@ -339,6 +471,10 @@ export async function startSessionServer(session: string, args: string[], env: T
     }
   }
   fs.rmSync(plan.logPath, { force: true });
+  // A pane that runs its command through the wrapper (paneCommand) and exits within the first poll ends its session and
+  // server before has-session can see them: its launch log's exit line says it started, and why it ended.
+  const paneLog = paneLogOf(args);
+  if (paneLog) fs.rmSync(paneLog, { force: true });
   if (!await startLaunchdJobAsync({ label: plan.label, argv: plan.argv, plistPath: plan.plistPath, logPath: plan.logPath, env: plan.env, exportLabel: false })) {
     await exec([...L, ...withoutGlobals(args)]);
     await carrySessionIds(L, exec);
@@ -350,6 +486,7 @@ export async function startSessionServer(session: string, args: string[], env: T
       await exec([...L, "has-session", "-t", `=${session}`]);
       break;
     } catch {}
+    if (paneLog && readPaneExit(paneLog)) break;
     const failure = startFailure(plan);
     if (failure || Date.now() > deadline) {
       abandonSessionServer(plan, await snapshotProcessTableAsync());

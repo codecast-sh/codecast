@@ -5,9 +5,9 @@
 // GitHub's rules: a restore takes the exact key, else the newest entry under each restore key's prefix in turn; an
 // entry is versioned by its paths and OS, so a key saved for other paths never restores here; a save of a key that
 // exists is a no-op; the combined action saves in a post step when the job succeeded and the key was not an exact
-// hit. A pull request run reads the store and never writes it. A path is cached relative to the runner's temp dir,
-// the workspace or the home it lies under (each run's checkout sits in a directory of its own, where GitHub's never
-// moves), and the archive is made and unpacked as the run user. A store that fails costs a warning, never the job.
+// hit. A pull request run reads the store and never writes it, unless ci.toml lets landing runs (run.ts save). A path
+// is cached relative to the runner's temp dir, the workspace or the home it lies under (each run's checkout sits in a
+// directory of its own, where GitHub's never moves), and the archive is made and unpacked as the run user. A store that fails costs a warning, never the job.
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, copyFileSync, renameSync } from "node:fs";

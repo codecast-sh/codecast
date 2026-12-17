@@ -6,6 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { atomicJson, noSymlink, type OrgTemplate } from "./orgTemplateArtifact.js";
+import type { TemplateReceipt } from "./orgTemplateRun.js";
 
 export const DEFAULT_INSTANCE_FILE = (instance: string) => `.codecast/org-templates/${instance}.config.json`;
 
@@ -106,10 +107,10 @@ export function writeInstanceFile(dir: string, instance: string, manifest: Pick<
 
 export type InstanceDrift = { key: string; file: unknown; receipt: unknown };
 /**
- * The values the instance file holds now that writing `config` would change:
- * a hand edit the next bind or upgrade overwrites, since the answers (the
- * receipt, fed from the role page) are the authority. A key the file lacks is
- * not drift; writing only adds it.
+ * The values the instance file holds now that differ from `config`: what a
+ * host step writing `config` as it stands would change (reconcileInstanceFile
+ * settles which side wins). A key the file lacks is not drift; writing only
+ * adds it.
  */
 export function instanceFileDrift(dir: string, instance: string, manifest: Pick<OrgTemplate, "inputs" | "instance_file">, config: Record<string, string>): InstanceDrift[] {
   const file = instanceFilePath(dir, instance, manifest);
@@ -124,6 +125,37 @@ export function instanceFileDrift(dir: string, instance: string, manifest: Pick<
   });
 }
 
+export type InstanceReconcile = {
+  /** What the host step writes: the answers, with each kept file value in place of its answer. */
+  config: Record<string, string>;
+  /** File values a person or the role changed since the last write, while the answer stayed: they stay and become the answer. */
+  kept: InstanceDrift[];
+  /** File values the write replaces, because the answer itself changed since the last write (on the role page). */
+  overwritten: InstanceDrift[];
+};
+/**
+ * Settles each instance file value the answers disagree with, against what
+ * the last host step wrote (`written`). The side that changed since then
+ * wins: an answer changed on the role page reaches the file, and a value
+ * changed in the file (a person's lowered cap, a decision the role carried
+ * out) stays and becomes the answer, so an unattended upgrade never puts back
+ * a figure someone moved. With no record of the last write, a differing file
+ * value counts as the change. Only the answers in `adoptable` (plain inputs,
+ * never a secret's path or a ledger id) can be kept.
+ */
+export function reconcileInstanceFile(dir: string, instance: string, manifest: Pick<OrgTemplate, "inputs" | "instance_file">, config: Record<string, string>, written: Record<string, string> | undefined, adoptable: Set<string>): InstanceReconcile {
+  const kept: InstanceDrift[] = [];
+  const overwritten: InstanceDrift[] = [];
+  const out = { ...config };
+  for (const d of instanceFileDrift(dir, instance, manifest, config)) {
+    const answerMoved = written?.[d.key] !== undefined && written[d.key] !== config[d.key];
+    const scalar = typeof d.file === "string" || typeof d.file === "number" || typeof d.file === "boolean";
+    if (!answerMoved && scalar && adoptable.has(d.key)) { kept.push(d); out[d.key] = String(d.file); }
+    else overwritten.push(d);
+  }
+  return { config: out, kept, overwritten };
+}
+
 function deepMerge(base: Record<string, unknown>, over: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(over)) {
@@ -132,4 +164,26 @@ function deepMerge(base: Record<string, unknown>, over: Record<string, unknown>)
       ? deepMerge(prior as Record<string, unknown>, value as Record<string, unknown>) : value;
   }
   return out;
+}
+
+/**
+ * What the host step writes into the instance file: the answers, the secret
+ * paths bound in this run (paths, never contents) and the ledger ids, for the
+ * release's own scripts. The upgrade preview reads the same to name drift.
+ */
+export function instanceFileOf(manifest: OrgTemplate, receipt: TemplateReceipt, paths: Record<string, string> = {}) {
+  const ledgerInputs = Object.fromEntries(Object.entries(receipt.ledgers ?? {}).map(([id, l]) => [`ledgers.${id}`, l.shortId]));
+  return {
+    shape: { inputs: [...(manifest.inputs ?? []), ...Object.keys(ledgerInputs).map((key) => ({ key, label: key, kind: "string" as const }))], instance_file: manifest.instance_file },
+    config: { ...(receipt.config ?? {}), ...paths, ...ledgerInputs } as Record<string, string>,
+  };
+}
+
+/** The answers a value changed in the instance file can replace: plain inputs, never a secret's path or a ledger id. */
+function adoptableInputs(manifest: OrgTemplate): Set<string> {
+  return new Set((manifest.inputs ?? []).filter((i) => i.kind !== "secret").map((i) => i.key));
+}
+export function settleInstanceFile(manifest: OrgTemplate, receipt: TemplateReceipt, rendered: ReturnType<typeof instanceFileOf>) {
+  const adoptable = adoptableInputs(manifest);
+  return { ...reconcileInstanceFile(receipt.project.dir, receipt.instance, rendered.shape, rendered.config, receipt.instanceWritten, adoptable), adoptable };
 }

@@ -20,7 +20,6 @@ import { fitWebhookPayload } from "./lib/webhookPayload";
 import { recordLanded } from "./lib/taskLanded";
 import { v } from "convex/values";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
-import { routingTeamForInstallation } from "./githubApp";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
 import { enqueueFromWebhook } from "./ciLeases";
@@ -33,7 +32,7 @@ import { liftEndedPauses } from "./deployRollback";
 import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
-import { checkLabel, repositoryOwner } from "@codecast/shared/contracts";
+import { checkLabel } from "@codecast/shared/contracts";
 import { parseReleaseTag } from "@codecast/shared/changes";
 import {
   patchPullRequest,
@@ -158,27 +157,8 @@ function actorFrom(payload: any): { actor_login?: string; actor_avatar_url?: str
   return { actor_login: sender?.login, actor_avatar_url: sender?.avatar_url };
 }
 
-/**
- * The team a repository's activity routes to: the team that installed the App
- * on its owner account. Routing only — it grants nobody access on its own.
- */
-export async function resolveTeamForRepository(
-  ctx: { db: any },
-  repository: string,
-): Promise<Id<"teams"> | null> {
-  // One rule for every installation (githubApp.routingTeamForInstallation):
-  // a team install routes to its team, a personal install to wherever its
-  // owner is working now. Attribution only — nothing is minted here.
-  const installations = await ctx.db
-    .query("github_app_installations")
-    .withIndex("by_account_login", (q: any) => q.eq("account_login", repositoryOwner(repository)))
-    .collect();
-  for (const installation of installations) {
-    const team = await routingTeamForInstallation(ctx, installation, repository);
-    if (team) return team;
-  }
-  return null;
-}
+import { resolveTeamForRepository } from "./lib/repoTeam";
+export { resolveTeamForRepository };
 
 /**
  * The pull requests a check or a commit status belongs to.

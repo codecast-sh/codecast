@@ -31,7 +31,9 @@ export { _setReadSliceBytes } from "./idbCacheRead.native";
 import { batchStatements, createWriteBehind } from "./idbCacheWriteBehind.native";
 export { readPlan, readPlanSql };
 import { diffCollection, durableDeletes } from "./idbCollectionDiff";
+import { createBlobOutbox } from "./outboxBlob";
 import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
+import { overlayHeldLocks } from "@platform/engine"; // a loaded row shows the value of the field lock held on it (engine F31)
 
 let Storage: any = null;
 // Send writes the pending-input journal with setItemSync. That used to hit the
@@ -145,13 +147,18 @@ async function flushPendingInputJournal(): Promise<void> {
   }
 }
 
+// The owner rule of idbCache.ts pendingInputOwner: user row, else token principal.
+export function pendingInputOwner(currentUserId?: string | null): string | null {
+  return currentUserId ?? (principalSource ? readCachePrincipal().principal : null) ?? null;
+}
+
 export function persistPendingMessageChanges(before: PendingMessages, after: PendingMessages, ownerId?: string): void {
   if (before === after) return;
   const writes = pendingMessageWrites(before, after);
-  if (!writes.length) return;
+  const owner = writes.length ? pendingInputOwner(ownerId) : null;
+  if (!owner) return;
   if (!PendingStorage?.setItemSync) throw new Error("Update Codecast before sending so your messages can be saved safely.");
-  if (!ownerId) throw new Error("Sign in before sending a message so it can be saved safely.");
-  writePendingMessageJournal(pendingJournalStorage, ownerId, writes);
+  writePendingMessageJournal(pendingJournalStorage, owner, writes);
   void flushPendingInputJournal().catch(error => captureException(error, { tags: { source: "pending-input-journal" } }));
 }
 
@@ -480,6 +487,7 @@ function materializeLoadedCache(
     result.pending = expireExcludeTombstones(result.pending, Date.now());
   }
 
+  if (result.pending) overlayHeldLocks(result);
   return hasData ? result : null;
 }
 
@@ -620,7 +628,8 @@ export async function loadCache(keys?: readonly string[], context: Record<string
       }
     }
 
-    return hasData ? result : null;
+    if (result.pending) overlayHeldLocks(result);
+  return hasData ? result : null;
   } catch {
     return null;
   }
@@ -715,46 +724,9 @@ export function writeConversationMessages(convId: string, messages: any[], pagin
   });
 }
 
-// -- Dispatch outbox: persist server-bound mutations until acknowledged --
-// Stored as a single JSON array. Each mutation is a read-modify-write on that
-// blob, so concurrent enqueue/remove calls must be serialized — otherwise two
-// in-flight calls read the same stale array and the second clobbers the first.
-// We chain every mutation onto a single tail promise to enforce ordering.
-
-async function readOutbox(): Promise<OutboxEntry[]> {
-  if (!Storage) return [];
-  const raw = await Storage.getItem(OUTBOX_KEY);
-  if (raw == null) return [];
-  return JSON.parse(raw) as OutboxEntry[];
-}
-
-let _outboxQueue: Promise<unknown> = Promise.resolve();
-
-function mutateOutbox(transform: (entries: OutboxEntry[]) => OutboxEntry[]) {
-  if (!Storage) return;
-  _outboxQueue = _outboxQueue
-    .then(() => readOutbox())
-    .then((entries) => Storage.setItem(OUTBOX_KEY, JSON.stringify(transform(entries))))
-    .catch(() => {});
-}
-
-export function enqueueDispatch(entry: OutboxEntry) {
-  mutateOutbox((entries) => [...entries.filter((e) => e.id !== entry.id), entry]);
-}
-
-export function removeDispatch(id: string) {
-  mutateOutbox((entries) => entries.filter((e) => e.id !== id));
-}
-
-export async function loadOutbox(): Promise<OutboxEntry[]> {
-  try {
-    // Drain queued writes first so the read reflects every prior enqueue/remove.
-    await _outboxQueue;
-    return (await readOutbox()).sort((a, b) => a.ts - b.ts);
-  } catch {
-    return [];
-  }
-}
+// -- Dispatch outbox (outboxBlob.ts): one JSON array under OUTBOX_KEY --
+const outbox = createBlobOutbox(() => Storage, OUTBOX_KEY);
+export const { enqueueDispatch, updateDispatch, removeDispatch, loadOutbox } = outbox;
 
 // Web-only surface, stubbed for Metro: the retired browser v2 databases never
 // existed on native.
@@ -856,7 +828,7 @@ async function purgeLocalCacheNow(keep: string | null): Promise<void> {
   // Nothing queued for the cache being purged may land after the delete.
   writes.clearScheduled();
   await writes.settleInflight();
-  await _outboxQueue.catch(() => {});
+  await outbox.drain();
   lastPersisted.clear();
   droppedLegacyBlobs.clear();
   const keepPrefix = keep ? `${PENDING_INPUT_PREFIX}${keep}:` : null;

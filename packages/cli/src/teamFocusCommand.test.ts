@@ -5,7 +5,7 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 const result = {
   assignments: [
     { user_id: "u1", name: "Sam", takes_decisions: true, projects: [{ id: "p1", title: "Deal flow" }, { id: "p2", title: "Intros" }] },
-    { user_id: "u2", name: "Jason", takes_decisions: false, projects: [{ id: "p3", title: "Desk" }] },
+    { user_id: "u2", name: "Jason", takes_decisions: false, working_days: [1, 2], projects: [{ id: "p3", title: "Desk" }] },
     { user_id: "u3", name: "Dev", takes_decisions: true, projects: [] },
   ],
   unplaced: ["calling"],
@@ -17,7 +17,8 @@ describe("cast team focus", () => {
     const out = strip(formatFocus({ ...result, applied: 2 }, { team: "Acme" }));
     expect(out).toContain("Areas in Acme, applied");
     expect(out).toMatch(/Sam\s+Deal flow, Intros/);
-    expect(out).toMatch(/Jason\s+Desk  \(takes no decisions\)/);
+    expect(out).toMatch(/Jason\s+Desk  \(takes no decisions\)  \(works Mon, Tue\)/);
+    expect(out).not.toMatch(/Sam.*works/);
     expect(out).toMatch(/Dev\s+no areas/);
     expect(out).toContain("Matched no project: calling");
   });
@@ -37,5 +38,17 @@ describe("cast team focus", () => {
       console.log = log;
     }
     expect(posts).toEqual([["/cli/team/focus", { team_id: "t1", words: "Sam: deals", dry_run: true }]]);
+  });
+
+  test("posts --days with no words", async () => {
+    const posts: any[] = [];
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await runTeamFocus(async (route, body) => { posts.push([route, body]); return result; }, { kind: "team", teamId: "t1" }, () => "Union", undefined, false, ["Jason=mon,tue"]);
+    } finally {
+      console.log = log;
+    }
+    expect(posts).toEqual([["/cli/team/focus", { team_id: "t1", days: ["Jason=mon,tue"] }]]);
   });
 });

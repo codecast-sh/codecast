@@ -34,6 +34,7 @@ import * as path from "path";
 import { isLaunchToken, LAUNCH_TOKEN_VAR } from "../agentEnv.js";
 import { tmuxRunAsync } from "../tmux.js";
 import { tmuxLiteralArg } from "../tmuxPaste.js";
+import { sessionSocketName } from "../tmuxRoute.js";
 import type { Config } from "../config/types.js";
 import type { AgentClientId } from "@codecast/shared/contracts";
 
@@ -148,6 +149,32 @@ export function validateSpawnCwd(p: string): string | null {
   return resolved;
 }
 
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** A failed removal that only means there was nothing there to remove. */
+const NOTHING_THERE_RE = /no server running|can't find session|session not found|no such file|error connecting/i;
+
+/**
+ * Remove whatever holds `name`. The session's own server is named outright: a
+ * routed kill-session picks the server by whether the socket file exists, and
+ * while that file is missing it goes to the shared server, kills nothing, and
+ * the leftover then blocks every later start with "duplicate session"
+ * (ct-106429). The routed kill-session still covers a session on the shared
+ * server. Any failure other than "nothing there" is logged, not swallowed.
+ */
+async function removeLeftover(tmux: TmuxRunner, name: string, log: SpawnAgentTmuxDeps["log"]): Promise<void> {
+  for (const args of [["-L", sessionSocketName(name), "kill-server"], ["kill-session", "-t", name]]) {
+    try {
+      await tmux(args);
+    } catch (err) {
+      const msg = errText(err);
+      if (!NOTHING_THERE_RE.test(msg)) log(`[spawnAgentTmux] could not remove ${name} (tmux ${args.join(" ")}): ${msg}`, "warn");
+    }
+  }
+}
+
 /**
  * Launch `command` for `agentType` inside a tagged tmux session at `cwd`.
  *
@@ -198,11 +225,21 @@ export async function spawnAgentTmux(
   }
 
   // (b) No shell interpolation — arg arrays only; command sent literally.
+  const replace = req.killExisting !== false;
   try {
-    if (req.killExisting !== false) {
-      try { await tmux(["kill-session", "-t", req.tmuxSession]); } catch { /* none to kill */ }
+    if (replace) await removeLeftover(tmux, req.tmuxSession, log);
+    try {
+      await tmux(["new-session", "-d", "-s", req.tmuxSession, "-c", cwd]);
+    } catch (err) {
+      // The session's own socket can be missing while its server still runs
+      // (a loaded daemon, then a later rebind brings the socket back), so the
+      // removal above reached nothing and this name is taken. Replacing it was
+      // the intent: remove it again, now reachable, and start once more.
+      if (!replace || !/duplicate session/i.test(errText(err))) throw err;
+      log(`[spawnAgentTmux] ${req.tmuxSession} survived its removal; removing it again`, "warn");
+      await removeLeftover(tmux, req.tmuxSession, log);
+      await tmux(["new-session", "-d", "-s", req.tmuxSession, "-c", cwd]);
     }
-    await tmux(["new-session", "-d", "-s", req.tmuxSession, "-c", cwd]);
 
     // (c) Managed-session tag — same options autoResumeSession sets, so a
     // recovered tmux is always matchable and orphans can't slip reconciliation.
@@ -221,7 +258,7 @@ export async function spawnAgentTmux(
     await tmux(["send-keys", "-t", req.tmuxSession, "-l", tmuxLiteralArg(command)]);
     await tmux(["send-keys", "-t", req.tmuxSession, "Enter"]);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errText(err);
     log(`[spawnAgentTmux] failed to spawn ${req.tmuxSession}: ${msg}`, "error");
     return { ok: false, reason: `tmux spawn failed: ${msg}` };
   }

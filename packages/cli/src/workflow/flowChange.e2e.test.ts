@@ -624,6 +624,10 @@ describe("a file two sessions changed", () => {
     const a = await freezeSessionChange(root, "jx7aaaa", { branch: "codecast/a", worktree: "a", title: "Shout" });
     expect(a.paths).toEqual(["src/shared.ts"]);
     expect(git(root, "show", `${a.tip}:src/shared.ts`)).toBe("ONE\ntwo\nthree\nFOUR");
+    // Beside a line no replay explains it cannot be cut: held with why, never dropped unsaid as daemon.ts was (ct-112387).
+    write(root, "src/shared.ts", "ONE\ntwo\nthree\nFOUR\n// formatted\n");
+    const held = await previewSessionChange(root, "jx7aaaa", null, { fetch: false });
+    expect([held.paths, held.held.map((h) => [h.path, h.why.includes("it holds lines no session's edits account for")])]).toEqual([[], [["src/shared.ts", true]]]);
   });
 
   // The snooze session's lines in prioritiesList.ts predated another change's landing, so the freeze neither saw it

@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { buildDisclaimShellPrefix } from "./disclaim.js";
+import { entryArgv, shellWords } from "./bunIsolation.js";
 
 describe("buildDisclaimShellPrefix", () => {
   test("darwin gets the wrapper prefix", () => {
@@ -21,6 +22,23 @@ describe("buildDisclaimShellPrefix", () => {
 
   test("CODECAST_NO_DISCLAIM=1 is the kill switch", () => {
     expect(buildDisclaimShellPrefix("cast", { platform: "darwin", env: { CODECAST_NO_DISCLAIM: "1" } })).toBe("");
+  });
+});
+
+// 2026-12-17: a source-run cast became `/bin/sh -c '<script>' bun main.ts`, and the daemon joined that argv with
+// spaces, so sh ran only `CODECAST_CALLER_CWD="$PWD"` and every agent launch and resume on the Mac ended at once.
+describe("a source-run cast as a launch line", () => {
+  test("reaches its entry with the arguments after it", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "disclaim-line-"));
+    try {
+      const entry = path.join(dir, "main.ts");
+      fs.writeFileSync(entry, 'console.log("entry:" + process.argv.slice(2).join(" "));\n');
+      const line = `${buildDisclaimShellPrefix(shellWords(entryArgv(process.execPath, entry, "darwin")), { platform: "darwin", env: {} })}echo hi`;
+      const out = Bun.spawnSync({ cmd: ["/bin/sh", "-c", line], cwd: dir, stdout: "pipe", stderr: "pipe" });
+      expect(out.stdout.toString().trim()).toBe("entry:_disclaimed -- echo hi");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

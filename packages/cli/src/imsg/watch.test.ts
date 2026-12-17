@@ -10,7 +10,7 @@ import { Database } from "bun:sqlite";
 import { buildFixture, T0 } from "@platform/imsg/messages/fixture";
 import { localBackend } from "@platform/imsg/messages";
 import { serveMessages, type MessagesService } from "@platform/imsg/service";
-import { createImsgWatch, MISSING_CHAT_TRIES, type ImsgEnvelope, type ImsgWatch } from "./watch";
+import { createImsgWatch, MISSING_CHAT_TRIES, PEER_REFUSED_BACKOFF_MS, type ImsgEnvelope, type ImsgWatch } from "./watch";
 
 let dir: string;
 let service: MessagesService;
@@ -47,7 +47,7 @@ function insertMessage(id: number, o: { chat: number; handle: number; text: stri
 }
 
 function watch(posted: ImsgEnvelope[], enabled = () => true) {
-  const w = createImsgWatch({ socketPath, stateFile, enabled, pollMs: 60_000, post: async (e) => void posted.push(structuredClone(e)) });
+  const w = createImsgWatch({ socketPath, stateFile, enabled, pollMs: 60_000, peerPid: () => ({ pid: process.pid }), verifyPeer: () => null, post: async (e) => void posted.push(structuredClone(e)) });
   watches.push(w);
   return w;
 }
@@ -83,7 +83,7 @@ describe("imsg watch", () => {
     let fail = true;
     const second: ImsgEnvelope[] = [];
     const b = createImsgWatch({
-      socketPath, stateFile, enabled: () => true, pollMs: 60_000,
+      socketPath, stateFile, enabled: () => true, pollMs: 60_000, peerPid: () => ({ pid: process.pid }), verifyPeer: () => null,
       post: async (e) => {
         if (fail) throw new Error("offline");
         second.push(e);
@@ -100,7 +100,7 @@ describe("imsg watch", () => {
   test("a row whose chat is not there yet waits for it, then is skipped out loud", async () => {
     const posted: ImsgEnvelope[] = [];
     const lines: string[] = [];
-    const w = createImsgWatch({ socketPath, stateFile, enabled: () => true, pollMs: 60_000, post: async (e) => void posted.push(e), log: (l) => lines.push(l) });
+    const w = createImsgWatch({ socketPath, stateFile, enabled: () => true, pollMs: 60_000, peerPid: () => ({ pid: process.pid }), verifyPeer: () => null, post: async (e) => void posted.push(e), log: (l) => lines.push(l) });
     watches.push(w);
     await w.tick();
     insertMessage(400, { chat: 99, handle: 1, text: "orphan" });
@@ -115,7 +115,7 @@ describe("imsg watch", () => {
 
   test("a missing service is quiet and logged once; off clears the watermark", async () => {
     const lines: string[] = [];
-    const missing = createImsgWatch({ socketPath: path.join(dir, "none.sock"), stateFile, enabled: () => true, pollMs: 60_000, post: async () => {}, log: (l) => lines.push(l) });
+    const missing = createImsgWatch({ socketPath: path.join(dir, "none.sock"), stateFile, enabled: () => true, pollMs: 60_000, peerPid: () => ({ absent: true as const }), post: async () => {}, log: (l) => lines.push(l) });
     watches.push(missing);
     await missing.tick();
     await missing.tick();
@@ -128,5 +128,32 @@ describe("imsg watch", () => {
     on = false;
     await w.tick();
     expect(fs.existsSync(stateFile)).toBe(false);
+  });
+
+  test("a refused peer is checked again only after a growing wait", async () => {
+    let t = 1_000_000;
+    let checks = 0;
+    const lines: string[] = [];
+    const w = createImsgWatch({
+      socketPath, stateFile, enabled: () => true, pollMs: 60_000, now: () => t,
+      peerPid: () => ({ pid: 4242 }),
+      verifyPeer: async () => (checks++, "Averil (pid 4242) answers codecast's Messages socket but is not codecast's signed imsg"),
+      post: async () => {}, log: (l) => lines.push(l),
+    });
+    watches.push(w);
+    await w.tick();
+    expect(checks).toBe(1);
+    for (let i = 0; i < 4; i++) { t += 1_000; await w.tick(); }
+    expect(checks).toBe(1);
+    t += PEER_REFUSED_BACKOFF_MS;
+    await w.tick();
+    expect(checks).toBe(2);
+    t += PEER_REFUSED_BACKOFF_MS;
+    await w.tick();
+    expect(checks).toBe(2);
+    t += PEER_REFUSED_BACKOFF_MS;
+    await w.tick();
+    expect(checks).toBe(3);
+    expect(lines.filter((l) => l.includes("Averil (pid 4242)"))).toHaveLength(1);
   });
 });

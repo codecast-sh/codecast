@@ -7,8 +7,12 @@
  *
  *   0    every project checked clean
  *   1    type errors (some may come with a tool failure elsewhere; the hint names it)
- *   2    the projects asked for could not be resolved
- *   70   a watcher or bun check run died, was killed for memory, or did not start, or bun is missing or too old: no verdict
+ *   2    the projects asked for could not be resolved, or this machine cannot hold a program's
+ *        typecheck (no-room: it would not fit, or memory killed it mid-pass): no verdict, and the
+ *        machine's, not the change's. A flow's Check station reads 2 so (line-profile.md LP4), and
+ *        Local CI as a step it could not judge, without asking again: a retry would only rebuild
+ *        the same program on the same short machine
+ *   70   a watcher or bun check run died, or did not start, or bun is missing or too old: no verdict
  *   75   no verdict yet, retry: the queue stayed full, or the watcher's answer was stale
  *   124  the pass outlived the wait; it keeps running and the next ask picks it up
  */
@@ -17,8 +21,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { EXIT_BUSY, EXIT_INFRA, EXIT_WAIT_ELAPSED } from "./infraExit.js";
 
-export type FailureKind = "oom" | "heap" | "no-tsc" | "no-bun" | "died" | "stuck" | "infra" | "stale" | "wait-elapsed" | "busy" | "locked";
-export type FailureDetail = { log?: string; command?: string; pid?: number; pgid?: number; lock?: string };
+export type FailureKind = "no-room" | "heap" | "no-tsc" | "no-bun" | "died" | "stuck" | "infra" | "stale" | "wait-elapsed" | "busy" | "locked";
+export type FailureDetail = { log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean };
 
 export class CheckFailure extends Error {
   constructor(message: string, readonly kind: FailureKind, readonly detail: FailureDetail = {}) {
@@ -26,15 +30,22 @@ export class CheckFailure extends Error {
   }
 }
 
+/** LP4's "this machine could not judge the change". */
+const EXIT_MACHINE = 2;
+
 const EXIT: Record<FailureKind, number> = {
-  oom: EXIT_INFRA, heap: EXIT_INFRA, "no-tsc": EXIT_INFRA, "no-bun": EXIT_INFRA, died: EXIT_INFRA, stuck: EXIT_INFRA, infra: EXIT_INFRA,
+  "no-room": EXIT_MACHINE,
+  heap: EXIT_INFRA, "no-tsc": EXIT_INFRA, "no-bun": EXIT_INFRA, died: EXIT_INFRA, stuck: EXIT_INFRA, infra: EXIT_INFRA,
   stale: EXIT_BUSY, busy: EXIT_BUSY, locked: EXIT_BUSY, "wait-elapsed": EXIT_WAIT_ELAPSED,
 };
 
-/** Why a watcher stopped, read from the last line it logged (the watcher ends its log with the reason). */
+/** The line memoryDeath (repoNeed.ts) writes for a process killed by memory. */
+export const isMemoryDeath = (line: string): boolean => /out-of-memory killer|most likely for memory/.test(line);
+
+/** Why a watcher stopped, read from the last line it logged (the watcher ends its log with the reason). Killed by memory is the machine's: no-room. */
 export function deathKind(lastLine: string | null): FailureKind {
   if (!lastLine) return "died";
-  if (/out-of-memory killer|most likely for memory/.test(lastLine)) return "oom";
+  if (isMemoryDeath(lastLine)) return "no-room";
   if (/tsc ran out of memory on .* heap cap/.test(lastLine)) return "heap";
   if (/^tsc did not start: this tree has no TypeScript installed/.test(lastLine)) return "no-tsc";
   if (lastLine.startsWith("stopped to make room for another watcher")) return "busy";
@@ -115,7 +126,8 @@ export type ProjectOutcome =
   | { project: string; errors: number; phantom?: number; globalTsc?: boolean }
   | { project: string; failure: CheckFailure };
 
-const ORDER: Array<FailureKind | "phantom" | "global-tsc"> = ["oom", "heap", "no-tsc", "no-bun", "died", "stuck", "infra", "stale", "phantom", "wait-elapsed", "busy", "locked", "global-tsc"];
+// no-room first: with no verdict anywhere, a machine that could not hold a program decides the exit, so a flow reads the run as the machine's.
+const ORDER: Array<FailureKind | "phantom" | "global-tsc"> = ["no-room", "heap", "no-tsc", "no-bun", "died", "stuck", "infra", "stale", "phantom", "wait-elapsed", "busy", "locked", "global-tsc"];
 
 function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[], details: FailureDetail[], examples: string[]): string {
   const names = projects.join(" ");
@@ -123,8 +135,9 @@ function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[
   // A log path or a heap command belongs to one project; with several named, the hint stays general.
   const one = projects.length === 1;
   switch (kind) {
-    case "oom":
-      return `free memory, then run \`cast check ${names}\` again (\`cast check-status\` lists each watcher's size), or check on a bigger machine with \`cast spawn --subagent\``;
+    case "no-room":
+      if (details.every((d) => d.never)) return `this machine can never check ${names}, so the change has no verdict here: check on a bigger machine with \`cast spawn --subagent\``;
+      return `this machine could not check ${names}, so the change has no verdict here: free memory (\`cast check-status\` lists what each watcher holds) and run it again, or check on a bigger machine with \`cast spawn --subagent\``;
     case "heap":
       if (one && detail.command) return `raise tsc's heap and restart the watcher: \`${detail.command}\``;
       // Several at once: the largest cap any of them already asks for, so none is restarted with less than it had.

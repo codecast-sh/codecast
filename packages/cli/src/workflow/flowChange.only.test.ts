@@ -5,8 +5,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
-import { recordSessionWrites } from "../land/writeLedger";
-import { previewSessionChange } from "./flowChange";
+import { recordSessionWrites, writeLedgerFile } from "../land/writeLedger";
+import { freezeSessionChange, previewSessionChange, refreezeSessionChange, writeFrozenChange } from "./flowChange";
 import { freezeAndAttribute } from "../land/shipCheckout";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir";
 isolateCodecastDirEachTest("cast-flow-only-");
@@ -76,5 +76,43 @@ describe("--only", () => {
     expect([...scoped.stale.keys()]).toEqual([]);
     const change = await previewSessionChange(root, SESSION, ["lib/other.ts"], { fetch: false });
     expect(change.paths).toEqual(["lib/other.ts"]);
+  });
+});
+
+// A session's change frozen again after a fix brief (ct-112387).
+describe("a refreeze", () => {
+  const runDir = (name: string) => path.join(root, ".git", "cast-line", name);
+
+  // A run of 14 files refroze to the 2 its session had edited last: the others' writes no longer counted.
+  test("keeps every file the change held that still differs, though no write of it is read back any more", async () => {
+    // A real session carries its conversation id; this one has only its agent session id.
+    writeFrozenChange(runDir("change-keep"), { ...(await freezeSessionChange(root, SESSION, { branch: "codecast/keep", worktree: "change-keep", only: ["app/task/[id].tsx", "lib/other.ts"] })), session: SESSION });
+    const ledger = writeLedgerFile();
+    fs.writeFileSync(ledger, fs.readFileSync(ledger, "utf-8").split("\n").filter((l) => !l.includes("lib/other.ts")).join("\n"));
+    expect((await previewSessionChange(root, SESSION, ["app/task/[id].tsx", "lib/other.ts"], { fetch: false })).paths).toEqual(["app/task/[id].tsx"]);
+    const { change } = await refreezeSessionChange(root, runDir("change-keep"), null);
+    expect(change.paths).toEqual(["app/task/[id].tsx", "lib/other.ts"]);
+  });
+
+  // ct-112281 was frozen with no --only; at its fix brief the session edited three files it froze into its own run
+  // ct-112322, and the refreeze took all four.
+  test("leaves out a file another live run of the same session froze, until that run's worktree is gone", async () => {
+    const ours = { ...(await freezeSessionChange(root, SESSION, { branch: "codecast/ours", worktree: "change-ours" })), session: SESSION };
+    writeFrozenChange(runDir("change-ours"), ours);
+    const brief = Date.now();
+    fs.mkdirSync(path.join(root, "hooks"), { recursive: true });
+    fs.writeFileSync(path.join(root, "hooks/useNew.ts"), "export {};\n");
+    recordSessionWrites(root, [path.join(root, "hooks/useNew.ts")], { env: { CLAUDE_CODE_SESSION_ID: SESSION }, now: brief + 1000 });
+    writeFrozenChange(runDir("change-theirs"), { ...ours, branch: "codecast/theirs", worktree: "change-theirs", paths: ["hooks/useNew.ts"] });
+    const tree = path.join(root, ".codecast", "worktrees", "change-theirs");
+    fs.mkdirSync(tree, { recursive: true });
+    const { change } = await refreezeSessionChange(root, runDir("change-ours"), null, { since: brief });
+    expect(change.paths).toEqual([...FILES].sort());
+    // Left out, but said, naming the run that holds it.
+    expect(change.held.map((h) => [h.path, h.why.includes("change-theirs")])).toEqual([["hooks/useNew.ts", true]]);
+    // That run is over once its worktree is released: the file is this session's again, written after the brief.
+    fs.rmSync(tree, { recursive: true, force: true });
+    writeFrozenChange(runDir("change-ours"), ours);
+    expect((await refreezeSessionChange(root, runDir("change-ours"), null, { since: brief })).change.paths).toEqual([...FILES, "hooks/useNew.ts"].sort());
   });
 });

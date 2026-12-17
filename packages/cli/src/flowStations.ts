@@ -164,11 +164,17 @@ export function registerFlowStations(flow: Command, deps: FlowDeps): Command {
   // And its rebases: a review of the head before covers the head after only once the run holds the link (orgLineMerge.coveredHeads).
   flow
     .command("record-rebase")
-    .description("From a station's script: record that it rebased the pull request's head (or the landing commit) from one commit to another, before it pushes the rebase, so the review of the first covers the second. A report that fails is printed and exits 0, so it never fails the station")
+    .description("From a station's script: record that it rebased the pull request's head (or the landing commit) from one commit to another, before it pushes the rebase, so the review of the first covers the second and a refreeze of the change takes the rebased worktree as the run's own. A report that fails is printed and exits 0, so it never fails the station")
     .requiredOption("--from <sha>", "The head before the rebase")
     .requiredOption("--to <sha>", "The rebased head it is about to push")
     .option("--run <id>", "The run whose station this is (default: $run_id)")
     .action(async (opts: { from: string; to: string; run?: string }) => {
+      // The run's own copy, which its refreeze reads (frozenUnder): written only from this run's station, never for a --run naming another.
+      const runDir = process.env.run_dir;
+      if (runDir && (!opts.run || opts.run === process.env.run_id)) {
+        try { (await import("./workflow/rebaseRecord.js")).noteRebase(runDir, { from: opts.from, to: opts.to }); }
+        catch (err) { console.error(`the rebase was not kept in ${runDir}: ${err instanceof Error ? err.message : String(err)}`); }
+      }
       await reportToRun(deps, "the rebase", "/cli/workflow-runs/rebase", { run_id: opts.run ?? process.env.run_id, from: opts.from, to: opts.to });
     });
 

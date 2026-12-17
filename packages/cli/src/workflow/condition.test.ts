@@ -455,7 +455,7 @@ describe("evalCondition: every condition the shipped workflows use", () => {
     ["outcome = failure and direct_check__verify.exit_code != 2 and line.commands.check", { outcome: "failure", "direct_check__verify.exit_code": "2", "line.commands.check": "make check" }, false],
     ["outcome = failure and direct_check__verify.exit_code = 2 and line.commands.check", { outcome: "failure", "direct_check__verify.exit_code": "2", "line.commands.check": "make check" }, true],
     ["outcome = failure and direct_check__verify.exit_code = 2 and line.commands.check", { outcome: "failure", "direct_check__verify.exit_code": "2", "line.commands.check": "" }, false],
-    // Land (the ship segment): a rebase conflict goes to the session; a ship command's exit 7 is CI red after landing.
+    // Land (the ship segment): a rebase conflict goes to the session; a ship command's exit 7 is CI red on the landing.
     ["outcome = failure and land__conflict.json.exit = conflict and change_conversation", { outcome: "failure", "land__conflict.json": '{"exit":"conflict"}', change_conversation: "conv_1" }, true],
     ["outcome = failure and land__conflict.json.exit = conflict and change_conversation", { outcome: "failure", "land__conflict.json": '{"exit":"conflict"}', change_conversation: "" }, false],
     ["outcome = failure and land__conflict.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__conflict.json": '{"exit":"conflict"}', "land__ship.exit_code": "7", change_conversation: "conv_1" }, false],
@@ -464,6 +464,21 @@ describe("evalCondition: every condition the shipped workflows use", () => {
     ["outcome = failure and land__unshipped.json.exit = conflict and change_conversation", { outcome: "failure", "land__unshipped.json": '{"exit":"conflict"}', change_conversation: "conv_1" }, true],
     ["outcome = failure and land__unshipped.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__unshipped.json": '{"exit":"unshipped"}', "land__ship.exit_code": "7", change_conversation: "conv_1" }, true],
     ["outcome = failure and land__unshipped.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__unshipped.json": '{"exit":"unshipped"}', "land__ship.exit_code": "1", change_conversation: "conv_1" }, false],
+    // Land still in line after its free re-asks stops at its own exit: neither a conflict nor CI red on the landing.
+    ["outcome = failure and land__in_line.json.exit = conflict and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"in_line"}', change_conversation: "conv_1" }, false],
+    ["outcome = failure and land__in_line.json.exit = conflict and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"conflict"}', change_conversation: "conv_1" }, true],
+    ["outcome = failure and land__in_line.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"in_line"}', "land__ship.exit_code": "4", change_conversation: "conv_1" }, false],
+    ["outcome = failure and land__in_line.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"unshipped"}', "land__ship.exit_code": "7", change_conversation: "conv_1" }, true],
+    // A Land still in line asks again at once, three times free, then stops in line.
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "2" }, true],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "3" }, false],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "3" }, false],
+    ["outcome = failure and ship.exit_code = 4", { outcome: "failure", "ship.exit_code": "4" }, true],
+    ["outcome = failure and ship.exit_code = 4", { outcome: "failure", "ship.exit_code": "1" }, false],
+    ["outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 3", { outcome: "failure", "land__ship.exit_code": "4" }, true],
+    ["outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 3", { outcome: "failure", "land__ship.exit_code": "4", "land__ship.free.visits": "3" }, false],
+    ["outcome = failure and land__ship.exit_code = 4", { outcome: "failure", "land__ship.exit_code": "4" }, true],
+    ["outcome = failure and land__ship.exit_code = 4", { outcome: "success", "land__ship.exit_code": "4" }, false],
     ["outcome = success and land__rebase.json.landed != true", { outcome: "success", "land__rebase.json": '{"landed":false}' }, true],
     ["outcome = success and land__rebase.json.landed != true", { outcome: "success", "land__rebase.json": '{"landed":true}' }, false],
     ["outcome = success and land__rebase.json.landed = true", { outcome: "success", "land__rebase.json": '{"landed":true}' }, true],

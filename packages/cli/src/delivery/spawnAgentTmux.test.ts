@@ -228,3 +228,54 @@ describe("spawnAgentTmux — ownership (never auto-own a remote)", () => {
     expect(registrations[0]).toEqual({ sessionId: "s2", tmux: "cc-claude-conv02", conv: "conv-000000000002" });
   });
 });
+
+describe("spawnAgentTmux — replacing a leftover session (ct-106429)", () => {
+  // A leftover session lives on its own server. A routed kill-session cannot
+  // reach it (its socket file was missing when the call was routed, so it went
+  // to the shared server), and only a kill of its own server removes it.
+  function leftoverTmux(opts: { socketBackAfterFirstStart: boolean }) {
+    const calls: string[][] = [];
+    let leftover = true;
+    let socketVisible = !opts.socketBackAfterFirstStart;
+    const runner: TmuxRunner = (args) => {
+      calls.push(args);
+      if (args[0] === "-L" && args[2] === "kill-server") {
+        if (!socketVisible) throw new Error("error connecting to /tmp/tmux-501/cast-ct-claude-8kk9k0 (No such file or directory)");
+        leftover = false;
+        return "";
+      }
+      if (args[0] === "kill-session") throw new Error("can't find session: ct-claude-8kk9k0");
+      if (args[0] === "new-session" && leftover) {
+        socketVisible = true;
+        throw new Error("duplicate session: ct-claude-8kk9k0");
+      }
+      return "";
+    };
+    return { runner, calls };
+  }
+
+  const req = { tmuxSession: "ct-claude-8kk9k0", cwd: REAL_DIR, agentType: "claude" as const, command: "claude" };
+
+  test("kills the session's own server, which a routed kill-session cannot reach", async () => {
+    const { runner, calls } = leftoverTmux({ socketBackAfterFirstStart: false });
+    const res = await spawnAgentTmux(req, baseDeps({ tmux: runner }));
+    expect(res.ok).toBe(true);
+    expect(calls[0]).toEqual(["-L", "cast-ct-claude-8kk9k0", "kill-server"]);
+  });
+
+  test("a leftover whose socket comes back after the removal is removed again and the start goes through", async () => {
+    const warnings: string[] = [];
+    const { runner, calls } = leftoverTmux({ socketBackAfterFirstStart: true });
+    const res = await spawnAgentTmux(req, baseDeps({ tmux: runner, log: (m, l) => { if (l === "warn") warnings.push(m); } }));
+    expect(res.ok).toBe(true);
+    expect(calls.filter((a) => a[0] === "new-session")).toHaveLength(2);
+    expect(warnings.some((w) => w.includes("survived its removal"))).toBe(true);
+  });
+
+  test("keeps an existing session when the caller asked not to replace it", async () => {
+    const { runner, calls } = leftoverTmux({ socketBackAfterFirstStart: false });
+    const res = await spawnAgentTmux({ ...req, killExisting: false }, baseDeps({ tmux: runner }));
+    expect(res.ok).toBe(false);
+    expect(calls.some((a) => a.includes("kill-server") || a[0] === "kill-session")).toBe(false);
+  });
+});

@@ -12,19 +12,28 @@ import { heapCapMb, heapDeath, isNativeFrame, tscNodeOptions, TSC_HEAP_MB } from
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { acquireFileLock } from "./lockFile.js";
 import { EXIT_BUSY } from "./infraExit.js";
-import { checkHome, listWatchers, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { checkHome, listWatchers, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, missingRoots, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
 import { tscFileVersion } from "./tscFileVersion.js";
+import { machineMemoryProbe } from "./watcherMemory.js";
 
 let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
+const realMemory = machineMemoryProbe.read;
+const realTotal = machineMemoryProbe.totalBytes;
 beforeEach(() => {
   isolation = isolateCodecastDir("cast-check-test-");
   // These tests stand in for a watcher with their own pid.
   watcherIdentity.matches = (command, pid) => pid === process.pid || realIdentity(command, pid);
+  // A machine with room, so admission starts the watchers these tests start whatever the host has free
+  // (check.admissionFloor.test.ts covers a machine without it).
+  machineMemoryProbe.read = () => ({ availableBytes: 64 * 2 ** 30, swapUsedBytes: 0, swapTotalBytes: 0 });
+  machineMemoryProbe.totalBytes = () => 128 * 2 ** 30;
 });
 afterEach(() => {
   isolation.restore();
   watcherIdentity.matches = realIdentity;
+  machineMemoryProbe.read = realMemory;
+  machineMemoryProbe.totalBytes = realTotal;
 });
 
 describe("classifyWatchLine", () => {
@@ -196,6 +205,78 @@ describe("an answer describes the files on disk", () => {
     expect(unlistedChanges(dir, tree, "tsconfig.json", passStartedAt)).toEqual([path.join(tree, "b.ts")]);
     fs.rmSync(path.join(tree, "b.ts"));
     expect(unlistedChanges(dir, tree, "tsconfig.json", Date.now() - 60_000)).toEqual([config]);
+  });
+});
+
+describe("a pass that names a deleted root file", () => {
+  // A checkout or clean in a reused tree (a cast run slot) deletes a file the watcher's program held. tsc's next pass
+  // keeps the old root list and reports the file missing (TS6053); only the pass after its directory watch fires is
+  // about the tree on disk.
+  /** A tree with the test's TypeScript installed, a config, and a watcher state on a later (not first) pass. */
+  function treeWith(config: object) {
+    const tree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "check-gone-")));
+    const ts = path.dirname(require.resolve("typescript/package.json"));
+    fs.mkdirSync(path.join(tree, "node_modules/.bin"), { recursive: true });
+    fs.symlinkSync(ts, path.join(tree, "node_modules/typescript"));
+    fs.symlinkSync("../typescript/bin/tsc", path.join(tree, "node_modules/.bin/tsc"));
+    fs.mkdirSync(path.join(tree, "src"));
+    fs.writeFileSync(path.join(tree, "src/a.ts"), "export {};\n");
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { noEmit: true }, ...config }));
+    const dir = watchDir(tree, "web");
+    fs.mkdirSync(dir, { recursive: true });
+    const pass = (diagnostics: string, errors: number) => {
+      fs.writeFileSync(outputPath(dir), diagnostics);
+      writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "tsconfig.json", root: tree, startedAt: 1, inProgress: false, firstFinishedAt: 1, finishedAt: Date.now(), errors });
+    };
+    return { tree, dir, pass };
+  }
+  const byGlob = (tree: string, file: string) => `error TS6053: File '${tree}/${file}' not found.\n  The file is in the program because:\n    Matched by include pattern 'src' in '${tree}/tsconfig.json'\n`;
+
+  test("is not the answer: the ask waits for the pass that has dropped the file", async () => {
+    const { tree, pass } = treeWith({ include: ["src"] });
+    pass(byGlob(tree, "src/RecapNotes.tsx"), 1);
+    setTimeout(() => pass("\n", 0), 400);
+    const r = await checkProject({ name: "web", tsconfig: "tsconfig.json" }, tree, { start: () => {} });
+    expect(r.errors).toBe(0);
+  });
+
+  test("a missing file the config lists itself is the project's error on every pass, never a stale watcher", async () => {
+    const { tree, pass } = treeWith({ files: ["src/a.ts", "src/gone.ts"] });
+    const missing = `error TS6053: File '${tree}/src/gone.ts' not found.\n`;
+    for (const _ of [1, 2]) {
+      pass(missing, 1);
+      const r = await checkProject({ name: "web", tsconfig: "tsconfig.json" }, tree, { start: () => {}, unseenGraceMs: 300 });
+      expect(r).toMatchObject({ errors: 1, diagnostics: missing });
+    }
+  });
+
+  test("on a watcher's first pass it is the answer: that pass read the globs as they are", async () => {
+    const { tree, dir } = treeWith({ include: ["src"] });
+    fs.writeFileSync(outputPath(dir), byGlob(tree, "src/listed.ts"));
+    const at = Date.now();
+    writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "tsconfig.json", root: tree, startedAt: 1, inProgress: false, firstFinishedAt: at, finishedAt: at, errors: 1 });
+    const r = await checkProject({ name: "web", tsconfig: "tsconfig.json" }, tree, { start: () => {}, unseenGraceMs: 300 });
+    expect(r.errors).toBe(1);
+  });
+
+  test("only a file a glob brought in, still gone, and no longer taken by the config counts", () => {
+    const { tree } = treeWith({ include: ["src"], files: ["src/listed.ts"] });
+    fs.writeFileSync(path.join(tree, "src/back.ts"), "export {};\n");
+    const text = [
+      byGlob(tree, "src/gone.ts"),
+      byGlob(tree, "src/back.ts"),
+      `error TS6053: File '${tree}/src/listed.ts' not found.\n  The file is in the program because:\n    Part of 'files' list in tsconfig.json\n    Matched by include pattern 'src' in '${tree}/tsconfig.json'\n`,
+      `src/a.ts(1,22): error TS6053: File '${tree}/src/ref.d.ts' not found.\n`,
+      byGlob(tree, "src/gone.ts"),
+    ].join("");
+    expect(missingRoots(text, tree, "tsconfig.json")).toEqual([path.join(tree, "src/gone.ts")]);
+    expect(missingRoots("a.ts(1,1): error TS2304: Cannot find name 'x'.", tree, "tsconfig.json")).toEqual([]);
+  });
+
+  test("a file the config lists that is not on disk is not a change the pass missed", () => {
+    const { tree, dir } = treeWith({ files: ["src/a.ts", "src/gone.ts"] });
+    fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: [path.relative(dir, path.join(tree, "src/a.ts"))], fileInfos: [], root: [1] }));
+    expect(unlistedChanges(dir, tree, "tsconfig.json")).toEqual([]);
   });
 });
 

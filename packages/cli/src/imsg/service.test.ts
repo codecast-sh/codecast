@@ -29,7 +29,7 @@ describe("the Messages service", () => {
     process.env.IMSG_TCC_DB = path.join(root, "no-tcc.db");
     process.env.IMSG_ADDRESSBOOK_DIR = path.join(root, "AddressBook");
     // sun_path is 104 bytes; $TMPDIR on a Mac is long.
-    process.env.IMSG_SOCKET = path.join("/tmp", `imsg-svc-${process.pid}.sock`);
+    process.env.CODECAST_IMSG_SOCKET = path.join("/tmp", `imsg-svc-${process.pid}.sock`);
     settingsFile = path.join(root, "codecast", "imsg.json");
 
     // A helper bundle whose executable is the fake service.
@@ -60,10 +60,10 @@ describe("the Messages service", () => {
   test.skipIf(process.platform !== "darwin")("enable writes the setting, starts the service, opens setup and reports the grants from the service", async () => {
     const lines: string[] = [];
     const opened: string[] = [];
-    const status = await enableMessages({ settingsFile, helper, imsg, route: "direct", version: "1.0.0", print: (l) => lines.push(l), openWindow: (p) => void opened.push(p) });
+    const status = await enableMessages({ settingsFile, helper, imsg, route: "direct", version: "1.0.0", print: (l) => lines.push(l), openWindow: (p) => void opened.push(p), peer: { verifyPeer: () => null } });
 
     expect(readImsgSettings(settingsFile).enabled).toBe(true);
-    expect(status.service).toMatchObject({ ok: true, started: true, socketPath: process.env.IMSG_SOCKET });
+    expect(status.service).toMatchObject({ ok: true, started: true, socketPath: process.env.CODECAST_IMSG_SOCKET });
     // The fixture archive is readable, so the service reports the archive grant;
     // Automation reads a TCC database that is not there.
     expect(status.fullDiskAccess).toBe("granted");
@@ -135,6 +135,8 @@ describe("the helper's setup window and reset", () => {
 });
 
 describe("reading the grants through the socket", () => {
+  // The peer check is socket.test.ts's; here any in-process server passes it.
+  const anyPeer = { peerPid: () => ({ pid: process.pid }), verifyPeer: () => null };
   // Another app's imsg can read the archive with its own Full Disk Access: that must never read as codecast computer's grant.
   const serveAs = (client: string, archiveOk: boolean) => {
     const socketPath = path.join("/tmp", `imsg-grants-${process.pid}-${client.length}-${archiveOk}.sock`);
@@ -148,7 +150,7 @@ describe("reading the grants through the socket", () => {
   test("another app answering reports codecast computer's grants as unknown, naming the app", async () => {
     const s = serveAs("com.eaiden.desktop", true);
     try {
-      expect(await readGrants(s.socketPath, 2_000)).toEqual({ fullDiskAccess: "unknown", automation: "unknown", servedBy: "com.eaiden.desktop" });
+      expect(await readGrants(s.socketPath, 2_000, anyPeer)).toEqual({ fullDiskAccess: "unknown", automation: "unknown", servedBy: "com.eaiden.desktop" });
     } finally {
       s.stop();
     }
@@ -158,8 +160,11 @@ describe("reading the grants through the socket", () => {
     const granted = serveAs("sh.codecast.computer", true);
     const off = serveAs("sh.codecast.computer", false);
     try {
-      expect(await readGrants(granted.socketPath, 2_000)).toEqual({ fullDiskAccess: "granted", automation: "granted" });
-      expect((await readGrants(off.socketPath, 2_000)).fullDiskAccess).toBe("off");
+      expect(await readGrants(granted.socketPath, 2_000, anyPeer)).toEqual({ fullDiskAccess: "granted", automation: "granted" });
+      expect((await readGrants(off.socketPath, 2_000, anyPeer)).fullDiskAccess).toBe("off");
+      const refused = await readGrants(granted.socketPath, 2_000, { peerPid: () => ({ pid: 4242 }), verifyPeer: () => "pid 4242 is not codecast's signed imsg" });
+      expect(refused).toMatchObject({ fullDiskAccess: "unknown", automation: "unknown" });
+      expect(refused.peerProblem).toContain("pid 4242 is not codecast's signed imsg");
     } finally {
       granted.stop();
       off.stop();

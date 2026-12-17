@@ -13,13 +13,15 @@ import { pollUntil } from "../test-helpers/pollUntil";
 
 function server(waits = 0) {
   const ops: string[] = [];
+  const notes: unknown[] = [];
   const post = async (_path: string, body: Record<string, unknown>) => {
     ops.push(String(body.op));
+    notes.push(body.note);
     if (body.op === "release") return { released: true };
     if (body.op === "take" && waits-- > 0) return { held: false, holder: "the merge of PR #9 on host-2", since: 0, position: 2 };
     return { held: true, expires_at: 0 };
   };
-  return { ops, post };
+  return { ops, notes, post };
 }
 
 describe("cast repo lease", () => {
@@ -37,6 +39,13 @@ describe("cast repo lease", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test("--note rides on every take, never on a renewal or the release", async () => {
+    const s = server(1);
+    expect(await runUnderLease({ post: s.post, repository: "o/r", holder: "x", note: '{"sha":"abc"}', log: () => {}, pollMs: 1, cmd: ["sh", "-c", "exit 0"] })).toBe(0);
+    expect(s.ops).toEqual(["take", "take", "release"]);
+    expect(s.notes).toEqual(['{"sha":"abc"}', '{"sha":"abc"}', undefined]);
+  });
+
   test("SIGTERM passes to the command and the lease is released; a command that cannot start exits 127, released", async () => {
     const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
     const s = server();
@@ -50,9 +59,14 @@ describe("cast repo lease", () => {
     expect(signals.listenerCount("SIGTERM")).toBe(0);
     rmSync(dir, { recursive: true, force: true });
 
-    const missing = server();
-    expect(await runUnderLease({ post: missing.post, repository: "o/r", holder: "x", log: () => {}, cmd: ["no-such-command-anywhere"] })).toBe(127);
-    expect(missing.ops).toEqual(["take", "release"]);
+  });
+
+  test("a command naming no program on PATH is refused before it joins the line", async () => {
+    const missing = server(Infinity);
+    const said: string[] = [];
+    expect(await runUnderLease({ post: missing.post, repository: "o/r", holder: "x", log: (l) => said.push(l), cmd: ["status"] })).toBe(127);
+    expect(missing.ops).toEqual([]);
+    expect(said[0]).toStartWith("could not start status: no such program on PATH");
   });
 
   test("--team and --run go to the server as team_id and run_id", async () => {
@@ -165,8 +179,9 @@ describe("cast repo lease", () => {
   test("a command spawn refuses outright is reported as one that could not start, and the lease goes back", async () => {
     const s = server();
     const said: string[] = [];
-    expect(await runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: (l) => said.push(l), cmd: ["bad\u0000name"] })).toBe(127);
-    expect(said.some((l) => l.startsWith("could not start bad"))).toBe(true);
+    // A path skips the PATH check, so the refusal comes from spawn itself, after the lease was taken.
+    expect(await runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: (l) => said.push(l), cmd: ["/no/such/dir/no-such-command"] })).toBe(127);
+    expect(said.some((l) => l.startsWith("could not start /no/such/dir/no-such-command"))).toBe(true);
     expect(s.ops).toEqual(["take", "release"]);
   });
 
@@ -324,4 +339,19 @@ describe("cast repo lease", () => {
       expect(route.asked.map(([op]) => op)).toEqual(["take"]);
     } finally { route.stop(); }
   });
+});
+
+test("cast repo leases says who holds and waits now, then each grant with its wait and hold", async () => {
+  const { leaseHistoryText } = await import("./repoLeaseCommand");
+  const now = 1_800_000_000_000;
+  const text = leaseHistoryText({ repository: "o/r", holder: { holder: "merge C on host", since: now - 120_000 }, waiting: [{ holder: "merge D", since: now - 30_000 }], grants: [
+    { holder: "merge C on host", run_id: "th1", granted_at: now - 120_000, waited_ms: 0, held_ms: 120_000, end: null },
+    { holder: "merge B", run_id: null, granted_at: now - 900_000, waited_ms: 65_000, held_ms: 600_000, end: "lapsed" },
+  ] }, now);
+  expect(text).toContain("o/r: held by merge C on host for 2m, 1 waiting");
+  expect(text).toContain("holding   merge C on host (run th1)");
+  expect(text).toContain("1 ended: mean wait 1m, mean hold 10m");
+  const noted = leaseHistoryText({ repository: "o/r", holder: { holder: "landing A", since: now, note: '{"sha":"aaa"}' }, waiting: [{ holder: "landing B", since: now, note: '{"sha":"bbb"}' }], grants: [] }, now);
+  expect(noted).toContain('  {"sha":"aaa"}');
+  expect(noted).toContain('waiting 0s  landing B\n           {"sha":"bbb"}');
 });

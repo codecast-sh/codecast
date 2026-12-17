@@ -163,6 +163,10 @@ export interface HostGitScriptOptions {
   appOrigin?: string;
   /** How long to wait for ~/.codecast/mirror.lock before proceeding unlocked (default 60; tests shorten it). */
   lockWaitSeconds?: number;
+  /** Write `identity` only where ~/.gitconfig has no user.email of its own (none, or the placeholder). */
+  keepExistingIdentity?: boolean;
+  /** Keep ssh's default keys (~/.ssh/id_*) offered beside the device key, for a user whose own key already works. */
+  keepDefaultKeys?: boolean;
 }
 
 /** The verb the helper value names. fastPath.ts claims the same word, so git's
@@ -186,12 +190,20 @@ export const CREDENTIAL_HELPER_PATTERN = `^!.*cast ${CREDENTIAL_HELPER_VERB}$`;
 /** An askPass that answers nothing, so a credential prompt fails instead of blocking. */
 export const NO_ASKPASS = "/bin/true";
 
-/** The ssh config block for one host, with the IdentitiesOnly value spelled out. */
-export function sshConfigBlock(sshHost: string, identitiesOnly: boolean): string {
+/** The keys ssh offers when no IdentityFile is configured; naming one IdentityFile drops them all. */
+export const SSH_DEFAULT_KEYS = ["~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa"] as const;
+
+/**
+ * The ssh config block for one host, with the IdentitiesOnly value spelled out.
+ * `keepDefaultKeys` names ssh's default keys too (a missing one is skipped), so
+ * a key the user already had at a default path keeps working once the block exists.
+ */
+export function sshConfigBlock(sshHost: string, identitiesOnly: boolean, keepDefaultKeys = false): string {
   return [
     SSH_CONFIG_BLOCK_START,
     `Host ${sshHost}`,
     `  IdentityFile ~/${DEVICE_GIT_KEY_REL}`,
+    ...(keepDefaultKeys ? SSH_DEFAULT_KEYS.map((k) => `  IdentityFile ${k}`) : []),
     `  IdentitiesOnly ${identitiesOnly ? "yes" : "no"}`,
     "  BatchMode yes",
     "  AddKeysToAgent no",
@@ -217,7 +229,7 @@ export function hostGitScript(opts: HostGitScriptOptions): string {
   const name = opts.identity?.name && opts.identity?.email ? opts.identity.name : "";
   const email = opts.identity?.name && opts.identity?.email ? opts.identity.email : "";
   // awk -v processes \n escapes, so the block travels as one -v value.
-  const blockFor = (yes: boolean) => sshConfigBlock(opts.sshHost, yes).split("\n").join("\\n");
+  const blockFor = (yes: boolean) => sshConfigBlock(opts.sshHost, yes, opts.keepDefaultKeys === true).split("\n").join("\\n");
   const kh = opts.knownHostLines.length ? opts.knownHostLines.join("\n") + "\n" : "";
   return `set -u
 umask 077
@@ -230,6 +242,7 @@ KH="$SSH_DIR/known_hosts"
 GC="$HOME/.gitconfig"
 ID_NAME=${shq(name)}
 ID_EMAIL=${shq(email)}
+KEEP_ID=${opts.keepExistingIdentity ? 1 : 0}
 REPO=${shq(opts.repoPath ?? "")}
 ORIGIN=${shq(opts.origin ?? "")}
 APP_ORIGIN=${shq(opts.appOrigin ?? "")}
@@ -298,9 +311,15 @@ identity=kept
 HOST_GIT="$HOME/.codecast/git/host.gitconfig"
 touch "$HOST_GIT" && chmod 600 "$HOST_GIT"
 git config --file "$GC" --get-all include.path | grep -Fxq "$HOST_GIT" || git config --file "$GC" --add include.path "$HOST_GIT"
-if [ -n "$ID_NAME" ] && [ -n "$ID_EMAIL" ]; then
+# Either global file counts (~/.gitconfig, else git's XDG one; read by name,
+# since some gits skip the XDG file under --global once ~/.gitconfig exists);
+# an identity is still written to ~/.gitconfig.
+have_email=$(git config --file "$GC" --get user.email 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.email 2>/dev/null)
+if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ]; then
+  :
+elif [ -n "$ID_NAME" ] && [ -n "$ID_EMAIL" ]; then
   git config --file "$GC" user.name "$ID_NAME" && git config --file "$GC" user.email "$ID_EMAIL" && git config --file "$HOST_GIT" push.autoSetupRemote true && identity=mirrored
-elif [ -z "$(git config --file "$GC" --get user.email 2>/dev/null)" ]; then
+elif [ -z "$have_email" ]; then
   git config --file "$GC" user.name ${shq(PLACEHOLDER_NAME)} && git config --file "$GC" user.email ${shq(PLACEHOLDER_EMAIL)} && identity=placeholder
 fi
 # 5. github.com's credential helper: \`cast git-credential\` answers with a

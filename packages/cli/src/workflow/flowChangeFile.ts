@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
 import type { UnpushedCommit } from "./unpushedCommits.js";
+import { lineRunsRoot } from "./runDirs.js";
 
 export type FrozenChange = {
   source: "session" | "branch" | "task" | "pr" | "checkout";
@@ -46,6 +47,8 @@ export type FrozenChange = {
   shared: Array<{ path: string; also: string[]; why?: string }>;
   /** Files the session wrote that stay out: credentials, with why. */
   held: Array<{ path: string; why: string }>;
+  /** Changed files the session touched that the change leaves out on purpose (outside --only, another run's, not cut to its own), with why, so none goes missing unsaid. */
+  left_out?: Array<{ path: string; why: string }>;
   /** A checkout's change: the session that wrote each file, which hears findings that name it. A file no session's edit names has no entry. */
   writers?: Record<string, { conversation: string; session: string }>;
   /** The run works on another machine (`cast flow run --device`): the branch is on origin, and the run fetches it again
@@ -60,6 +63,17 @@ const CHANGE_FILE = "change.json";
 export const BRIEF_TREE = "brief-tree";
 /** Where files the session left in the run's worktree that the change holds out are kept, so the next stage checks the change alone. */
 export const heldDir = (runDir: string) => path.join(runDir, "held");
+
+/**
+ * Why a changed file the session touched stays out of its change (FrozenChange.left_out): a run that listed 5 files
+ * where the session changed 6 said nothing about the sixth (jx7d9jd, Dec 16). `named`: the change's --only list (or
+ * none) takes it; `claimedBy`: the other live run of the session that froze it.
+ */
+export function leftOutWhy(named: boolean, claimedBy: string | null): string {
+  if (!named && claimedBy) return `${claimedBy} of this session froze it, so it ships there; name it with --only to move it into this change`;
+  if (!named) return "--only does not name it";
+  return "its last commit came after this session's last edit of it, and its uncommitted lines cannot be told apart as this session's (another session wrote it since, or this session's edits do not replay onto it); commit it on the branch and run with --branch to ship it";
+}
 
 /** What a refreeze held out of the change and set aside, said to the session in its next brief; empty when nothing. */
 export function heldWords(runDir: string, held: Array<{ path: string; why: string }>): string {
@@ -106,6 +120,31 @@ export function readFrozenChange(runDir: string | undefined): FrozenChange | nul
   } catch {
     return null;
   }
+}
+
+/**
+ * The files other live runs of the same session froze from this checkout (their change.json beside `runDir` in the
+ * checkout's run dirs, runDirs.ts). A run is live while its worktree is on disk: the daemon's worktree sweep removes a
+ * run's tree once the server lists no live run working in it (worktreeGc.ts), so this needs no server call, and a run
+ * that just ended keeps its files for the few minutes until the sweep. Each file maps to the run that froze it (its
+ * run dir's name), so a refreeze that leaves one out can say where it went.
+ */
+export async function claimedByOtherRuns(root: string, runDir: string, change: Pick<FrozenChange, "session" | "conversation" | "branch">): Promise<Map<string, string>> {
+  const { runWorktreePath } = await import("./subjectStation.js");
+  const runs = lineRunsRoot(root);
+  const claimed = new Map<string, string>();
+  let dirs: string[];
+  try { dirs = fs.readdirSync(runs); } catch { return claimed; }
+  for (const d of dirs) {
+    const dir = path.join(runs, d);
+    if (path.resolve(dir) === path.resolve(runDir)) continue;
+    const other = readFrozenChange(dir);
+    if (!other || other.source !== "session" || other.pushed || other.branch === change.branch) continue;
+    const same = change.conversation ? other.conversation === change.conversation : !!change.session && other.session === change.session;
+    if (!same || !(await runWorktreePath(root, other.worktree))) continue;
+    for (const p of [...other.paths, ...(other.carried ?? [])]) claimed.set(p, d);
+  }
+  return claimed;
 }
 
 /** Where the asking machine keeps a change it placed on another machine (placedChange.ts), apart from change.json, which a run here reads as its own. */

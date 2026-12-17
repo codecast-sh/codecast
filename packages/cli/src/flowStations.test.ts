@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { Command } from "commander";
 import { registerFlowCommands, type FlowDeps } from "./flowCommand";
 import { stationProgress } from "./flowStations";
 import { sessionIdFromEnv } from "./sessionIdentity";
+import { readRebaseChain } from "./workflow/rebaseRecord";
 
 // The change flow's station commands as `cast flow` parses them. The reviewer's
 // prompt (templates/change/review.md) has its spawned session run one literal
@@ -38,12 +42,16 @@ function argv(line: string, vars: Record<string, string>): string[] {
   return out.split("\0").filter(Boolean);
 }
 
-/** Runs `fn` with $run_id set to `value` (unset when undefined), then puts it back. */
-async function withRunId(value: string | undefined, fn: () => Promise<void>) {
-  const was = process.env.run_id;
-  if (value === undefined) delete process.env.run_id; else process.env.run_id = value;
-  try { await fn(); } finally { if (was === undefined) delete process.env.run_id; else process.env.run_id = was; }
+/** Runs `fn` with each of `vars` set (unset when undefined), then puts them back. */
+async function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void>) {
+  const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const put = (values: Record<string, string | undefined>) => { for (const [k, v] of Object.entries(values)) if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+  put(vars);
+  try { await fn(); } finally { put(was); }
 }
+
+/** Runs `fn` with $run_id set to `value` (unset when undefined), then puts it back. */
+const withRunId = (value: string | undefined, fn: () => Promise<void>) => withEnv({ run_id: value }, fn);
 
 describe("cast flow review-verdict", () => {
   test("review.md's literal line, from a spawned reviewer session, records the verdict naming only the session", async () => {
@@ -79,27 +87,53 @@ describe("cast flow record-pr and record-rebase", () => {
     const { program, posts } = cast({});
     const logged: string[] = [];
     const error = console.error;
-    const runId = process.env.run_id;
     console.error = (l: string) => { logged.push(l); };
-    process.env.run_id = "run_7";
+    // No run directory: run inside a station (Local CI), $run_dir is that live run's.
     try {
-      await program.parseAsync(line);
-      await program.parseAsync(rebaseLine);
-      expect(posts).toEqual([
-        { path: "/cli/workflow-runs/pr", body: { run_id: "run_7", repository: "Acme-AI/Acme-Mobile", number: 4923, head_sha: head } },
-        { path: "/cli/workflow-runs/rebase", body: { run_id: "run_7", from: head, to: rebased } },
-      ]);
+      await withEnv({ run_id: "run_7", run_dir: undefined }, async () => {
+        await program.parseAsync(line);
+        await program.parseAsync(rebaseLine);
+        expect(posts).toEqual([
+          { path: "/cli/workflow-runs/pr", body: { run_id: "run_7", repository: "Acme-AI/Acme-Mobile", number: 4923, head_sha: head } },
+          { path: "/cli/workflow-runs/rebase", body: { run_id: "run_7", from: head, to: rebased } },
+        ]);
 
-      const refused = cast({}, async (path) => { throw new Error(`${path} answered 502`); });
-      await refused.program.parseAsync(line);
-      await refused.program.parseAsync(rebaseLine);
-      expect(logged).toEqual([
-        "the pull request was not recorded on the run: /cli/workflow-runs/pr answered 502",
-        "the rebase was not recorded on the run: /cli/workflow-runs/rebase answered 502",
-      ]);
+        const refused = cast({}, async (path) => { throw new Error(`${path} answered 502`); });
+        await refused.program.parseAsync(line);
+        await refused.program.parseAsync(rebaseLine);
+        expect(logged).toEqual([
+          "the pull request was not recorded on the run: /cli/workflow-runs/pr answered 502",
+          "the rebase was not recorded on the run: /cli/workflow-runs/rebase answered 502",
+        ]);
+      });
     } finally {
       console.error = error;
-      if (runId === undefined) delete process.env.run_id; else process.env.run_id = runId;
+    }
+  });
+
+  // ct-112390: the refreeze after a fix reads the run's own copy to tell its landing station's squash from a reset.
+  test("record-rebase keeps the link in $run_dir/rebase.json for the run's refreeze, even when the report fails; a --run naming another run keeps nothing there", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-record-rebase-"));
+    const [frozen, squashed, rebased, other] = ["e", "a", "b", "c"].map((x) => x.repeat(40));
+    const logged: string[] = [];
+    const error = console.error;
+    console.error = (l: string) => { logged.push(l); };
+    try {
+      await withEnv({ run_id: "run_7", run_dir: dir }, async () => {
+        const refused = cast({}, async (route) => { throw new Error(`${route} answered 502`); });
+        await refused.program.parseAsync(["node", "cast", "flow", "record-rebase", "--from", frozen, "--to", squashed]);
+        // Merge rebases the squash onto a newer main: the chain grows.
+        const { program, posts } = cast({});
+        await program.parseAsync(["node", "cast", "flow", "record-rebase", "--from", squashed, "--to", rebased]);
+        expect(posts).toEqual([{ path: "/cli/workflow-runs/rebase", body: { run_id: "run_7", from: squashed, to: rebased } }]);
+        expect(readRebaseChain(dir)).toEqual([{ from: frozen, to: squashed }, { from: squashed, to: rebased }]);
+        await cast({}).program.parseAsync(["node", "cast", "flow", "record-rebase", "--from", rebased, "--to", other, "--run", "run_8"]);
+        expect(readRebaseChain(dir)).toEqual([{ from: frozen, to: squashed }, { from: squashed, to: rebased }]);
+      });
+      expect(logged).toEqual(["the rebase was not recorded on the run: /cli/workflow-runs/rebase answered 502"]);
+    } finally {
+      console.error = error;
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });
