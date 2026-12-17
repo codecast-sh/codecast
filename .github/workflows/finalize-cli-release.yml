@@ -500,11 +500,12 @@ jobs:
         run: |
           set -euo pipefail
           # GitHub's API answers an occasional 502; under set -e one bad answer would end a 90-minute wait in seconds
-          # (1.1.357, run 47238106525). Each read gets five tries before it counts as a failure.
+          # (1.1.357, run 47238106525). Each read gets five tries before it counts as a failure. A failed gh api prints
+          # the error body on stdout, so only a successful attempt's output is passed on.
           gh_api() {
-            local attempt
+            local attempt out
             for attempt in 1 2 3 4 5; do
-              gh api "$@" && return 0
+              if out=$(gh api "$@"); then printf '%s\n' "$out"; return 0; fi
               [[ "$attempt" -lt 5 ]] && sleep $((attempt * ${GH_RETRY_SECONDS:-5}))
             done
             echo "::error::gh api $1 failed 5 times" >&2

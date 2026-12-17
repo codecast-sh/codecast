@@ -336,8 +336,8 @@ case "$path" in
   *"/actions/runs/"*"/jobs"*) id=\${path#*/actions/runs/}; f=jobs-\${id%%/*}.json ;;
   *) exit 2 ;;
 esac
-# flaky: the first read of each endpoint answers a 502, as GitHub's API sometimes does.
-if [[ -n "\${FLAKY:-}" && ! -e "$FIXTURES/$f.failed" ]]; then touch "$FIXTURES/$f.failed"; echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
+# flaky: the first read of each endpoint answers a 502, as GitHub's API sometimes does; gh prints the error body on stdout.
+if [[ -n "\${FLAKY:-}" && ! -e "$FIXTURES/$f.failed" ]]; then touch "$FIXTURES/$f.failed"; printf '{"message":"Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
 jq -r "$filter" "$FIXTURES/$f"
 `, { mode: 0o755 });
       // Three passes, no waiting between them.
