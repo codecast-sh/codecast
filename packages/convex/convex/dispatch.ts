@@ -191,8 +191,6 @@ const TABLE_CONFIG: Record<string, TableConfig> = {
   },
 };
 
-
-
 export function isDispatchAction(action: string): boolean {
   return Object.prototype.hasOwnProperty.call(SIDE_EFFECTS, action) || PATCH_ONLY_ACTIONS.has(action);
 }
