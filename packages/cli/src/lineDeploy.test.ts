@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
-import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS, watchDeploy } from "./lineDeploy";
+import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS, watchDeploy } from "./lineDeploy";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
 import { expandScriptVars } from "./workflow/commandStation";
 
@@ -116,10 +116,21 @@ describe("a deploy step", () => {
     expect(s.posts.some(([, b]) => /waiting for dp-2/.test(b.note ?? ""))).toBe(true);
   });
 
+  test("a deploy can push until its pushing steps are done: a Live still running does not hold a rollback", () => {
+    expect(cannotPush({ status: "running", steps: [{ id: "send", status: "completed" }, { id: "gate", status: "running" }] })).toBe(false);
+    expect(cannotPush({ status: "running", steps: [{ id: "send", status: "completed" }, { id: "gate", status: "completed" }, { id: "rollout", status: "completed" }, { id: "live", status: "running" }] })).toBe(true);
+    // Closed while its Send still runs: the command may still push.
+    expect(cannotPush({ status: "cancelled", steps: [{ id: "send", status: "running" }] })).toBe(false);
+    // Cancelled before its Send began: the runner starts nothing on a cancelled run.
+    expect(cannotPush({ status: "cancelled", steps: [{ id: "ci", status: "completed" }, { id: "send", status: "pending" }] })).toBe(true);
+    expect(cannotPush({ status: "requested" })).toBe(false);
+    expect(cannotPush(null)).toBe(true);
+  });
+
   test("a rollback still waiting when its wait runs out fails without running its command", async () => {
     let t = 0;
     const r = await waitForDeployEnd({ deploy: "dp-2", read: async () => ({ status: "running" }), say: () => {}, sleep: async () => { t += WAIT_FOR_DEPLOY_POLL_MS; }, now: () => t });
-    expect(r).toEqual({ ok: false, why: "dp-2 was still going out after 4 hours; this rollback did not run" });
+    expect(r).toEqual({ ok: false, why: "dp-2 could still push a commit after 75 minutes; this rollback did not run, so ask for it again once dp-2 ends" });
   });
 
   test("the first step fixes the sha and names the run; the next reads that sha back", async () => {
