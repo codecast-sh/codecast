@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { create } from "mutative";
+import { action, createLocalFirstStore, type PlatformConfig } from "@platform/engine";
 import {
   lastPlacedInbox,
   placedInboxVersion,
@@ -172,5 +173,36 @@ describe("a placement made inside an action outlives its draft", () => {
     });
     expect(lastPlacedInbox(base)!.sorted[0]).toBe(row);
     expect(sidebarStatusOf(base, row, NOW)).toBe("dormant");
+  });
+
+  // An action's `this` is the engine's same-value watcher wrapped around the
+  // draft. current() of the watcher holds its wrappers, not the store's rows,
+  // so the memo must be placed over the real draft (currentDraft): the last
+  // assertion is what fails without it, whatever the engine does with frozen reads.
+  it("places over an action's watched draft and keeps the store's own rows", () => {
+    const row = session(ASKER, { user_id: ME, agent_status: "dormant", thread_state_status: "dormant" });
+    const browse = Object.freeze({ key: Object.freeze({ value: Object.freeze({ branches: [] }) }) });
+    const config = {
+      dbName: "place-in-action", dbVersion: 1,
+      registry: {
+        sessions: { persistence: { kind: "collection", key: "sessions" }, localFirst: true, dispatchTable: { table: "conversations", kind: "collection" } },
+        pending: { persistence: { kind: "meta", key: "pending" } },
+      },
+      syncRegistry: { sessions: { isDelta: true } },
+    } as unknown as PlatformConfig;
+    let placed: string[] = [];
+    const platform = createLocalFirstStore<any>(config, () => ({
+      ...state({ [ASKER]: row }, "mine"),
+      repoBrowse: browse,
+      workspace: { panes: 1 },
+      apply: action(function (this: any) {
+        this.workspace.panes = 2;
+        placed = placeInboxRows(this, { now: NOW }).sorted.map((r) => r._id);
+      }),
+    }), { retryDelays: [], lockManager: null, stampClock: null });
+    platform.useStore.getState().apply();
+    expect(placed).toEqual([ASKER]);
+    expect(platform.useStore.getState().workspace.panes).toBe(2);
+    expect(lastPlacedInbox(platform.useStore.getState())!.sorted[0]).toBe(platform.useStore.getState().sessions[ASKER]);
   });
 });
