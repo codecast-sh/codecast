@@ -293,7 +293,7 @@ export async function standingParentFor(post: Post, root: string): Promise<Stand
   const owner = ownerOf({}, roles);
   const candidates = owner.kind === "owner" ? [owner.role] : owner.kind === "watchers" ? owner.roles : [];
   // A worker nests only under a session of the person whose machine starts it (spawn.ts resolveSpawnParent), and a
-  // standing session is its role's host's.
+  // standing session is usually its role's host's (startClearer falls back when a seat adopted someone else's).
   const seat = candidates.find((r) => typeof r.standing?.conversation_id === "string" && !!me && String(r.host_user_id ?? "") === String(me));
   return seat ? { session: seat.standing!.conversation_id!, role: `@${seat.handle ?? "role"}` } : null;
 }
@@ -312,22 +312,33 @@ export async function standingParentFor(post: Post, root: string): Promise<Stand
 export async function startClearer(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { dir?: string; newestSession?: (root: string) => string | null; standingParent?: (root: string) => Promise<StandingParent | null> } = {}): Promise<{ agent: string | null; parent: string } | null> {
   const standing = await (opts.standingParent ?? ((root: string) => standingParentFor(post, root)))(report.path).catch(() => null);
   const writers = level.files.map((f) => attribution.owners.get(f)).filter((w): w is NonNullable<typeof w> => !!w).sort((a, b) => b.lastActivity - a.lastActivity);
-  const parent = standing?.session ?? writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? (opts.newestSession ?? newestSessionOnMachine)(report.path);
+  const writer = () => writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? (opts.newestSession ?? newestSessionOnMachine)(report.path);
+  const parent = standing?.session ?? writer();
   if (!parent) return null;
   const list = listFile(report, OWNER, opts.dir);
   fs.mkdirSync(path.dirname(list), { recursive: true });
   fs.writeFileSync(list, `${level.files.join("\n")}\n`);
   const repo = report.repository.split("/").pop() ?? report.repository;
-  const result = await post("/cli/spawn", {
+  const spawn = (parentSession: string) => post("/cli/spawn", {
     prompt: ownerBrief(report.path, report.upstream, level.files, list),
     project_path: report.path,
     git_root: report.path,
     title: `Clear the ${level.files.length === 1 ? "file" : "files"} holding ${repo} behind main`,
-    parent_session: parent,
+    parent_session: parentSession,
     stashed: true,
     device: report.device_id,
   });
-  return { agent: typeof result?.short_id === "string" ? result.short_id : typeof result?.conversation_id === "string" ? result.conversation_id : null, parent: standing?.role ?? parent };
+  const agentOf = (result: any) => typeof result?.short_id === "string" ? result.short_id : typeof result?.conversation_id === "string" ? result.conversation_id : null;
+  if (!standing) return { agent: agentOf(await spawn(parent)), parent };
+  try {
+    return { agent: agentOf(await spawn(standing.session)), parent: standing.role };
+  } catch (err) {
+    // The host's machine may not nest under a standing session another account runs, as when a seat adopted a
+    // teammate's session ("not found among your sessions"): the agent works for the writer instead.
+    const fallback = writer();
+    if (!fallback) throw err;
+    return { agent: agentOf(await spawn(fallback)), parent: fallback };
+  }
 }
 
 /**
