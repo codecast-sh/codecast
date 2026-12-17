@@ -72,7 +72,7 @@ export function referencedSecrets(entries: Map<string, EnvEntry>): string[] {
  * judged from list metadata before any read. A name resolves the way the
  * read will (metaFor, with the repo's `prefer`), so the two never disagree.
  */
-export function unresolvedRefs(entries: Map<string, EnvEntry>, metas: Pick<SecretMeta, "name" | "short_id" | "status" | "kind" | "workspace">[], prefer?: string): string[] {
+export function unresolvedRefs(entries: Map<string, EnvEntry>, metas: Pick<SecretMeta, "name" | "short_id" | "status" | "kind" | "workspace" | "access">[], prefer?: string): string[] {
   const out: string[] = [];
   for (const [envVar, { secret, field }] of refs(entries)) {
     const meta = metaFor(metas, secret, prefer);

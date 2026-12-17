@@ -7,6 +7,8 @@ import { APPROVE_FOR_SESSION, SECRET_APPROVAL_TTL_MS, type SecretReadPurpose } f
 import type { Doc, Id } from "../_generated/dataModel";
 import { consumePresence, presenceRefusal } from "./presence";
 import { isSessionOwner } from "../sessionOwners";
+import { roleFor } from "./secretAccess";
+import { atLeast } from "@codecast/shared/contracts/secretAccess";
 
 type Ctx = { db: any };
 type SecretRow = Doc<"secrets">;
@@ -28,7 +30,7 @@ export async function recordSecretEvent(
   ctx: Ctx,
   row: { _id: Id<"secrets">; workspace: string; name: string; short_id: string },
   kind: Doc<"secret_events">["kind"],
-  fields: { actor?: Id<"users">; conversation_id?: Id<"conversations">; purpose?: string; decision_id?: Id<"session_decisions"> } = {},
+  fields: { actor?: Id<"users">; conversation_id?: Id<"conversations">; purpose?: string; decision_id?: Id<"session_decisions">; detail?: string; restricted?: boolean } = {},
 ) {
   await ctx.db.insert("secret_events", {
     secret_id: row._id,
@@ -40,6 +42,8 @@ export async function recordSecretEvent(
     conversation_id: fields.conversation_id,
     purpose: fields.purpose,
     decision_id: fields.decision_id,
+    ...(fields.detail ? { detail: fields.detail } : {}),
+    ...(fields.restricted ? { restricted: true } : {}),
     at: Date.now(),
   });
 }
@@ -55,9 +59,14 @@ export async function recordSecretEvent(
 async function mayApprove(ctx: Ctx, approval: Doc<"secret_approvals">, userId: Id<"users"> | undefined): Promise<boolean> {
   if (!userId) return false;
   if (approval.workspace.startsWith("user:") && approval.workspace !== `user:${userId}`) return false;
+  // Never a person whose input made the read ask (lib/secretReadGate.ts).
+  if (approval.outside?.some((o) => String(o) === String(userId))) return false;
   const conversation = await ctx.db.get(approval.conversation_id);
   if (!conversation) return false;
-  return String(conversation.user_id) === String(userId) || (await isSessionOwner(ctx, conversation._id, userId));
+  if (String(conversation.user_id) !== String(userId) && !(await isSessionOwner(ctx, conversation._id, userId))) return false;
+  // Only someone who may use the secret opens it for a session.
+  const secret = await ctx.db.get(approval.secret_id);
+  return !!secret && atLeast(await roleFor(ctx, userId, secret), "use");
 }
 
 /** The pending Ask first approvals a decision was filed for, one per secret it covers (a read of several files one decision). */
