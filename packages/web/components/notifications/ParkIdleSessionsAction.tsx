@@ -14,7 +14,7 @@ import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { Button } from "../ui/button";
 
 /** Whether a park request for this machine is still live, read from its report row. */
-export function parkRequestLive(requestedAt: number | undefined, now: number): boolean {
+function parkRequestLive(requestedAt: number | undefined, now: number): boolean {
   return requestedAt !== undefined && now - requestedAt < IDLE_PARK_REQUEST_FRESH_MS;
 }
 

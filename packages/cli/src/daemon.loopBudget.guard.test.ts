@@ -130,7 +130,7 @@ const ROWS: Row[] = [
   { file: D, name: "parkHibernationTerminal", kind: "function", minLines: 25, mustContain: "boundary.revalidate" },
   { file: D, name: "flushHibernationStamp", kind: "function", minLines: 20, mustContain: "serializeSessionStatus" },
   { file: D, name: "runHeartbeatFlush", kind: "function", minLines: 20, mustContain: "heartbeatManagedSessionsBatch" },
-  { file: D, name: "runHibernationPass", kind: "function", minLines: 15, mustContain: "selectHibernationCandidates" },
+  { file: D, name: "hibernationPassOnce", kind: "function", minLines: 15, mustContain: "selectHibernationCandidates" },
   { file: D, name: "collectHibernationCandidates", kind: "function", minLines: 20, mustContain: "resumeSessionCache" },
   { file: D, name: "hibernationRefusalReason", kind: "function", minLines: 20, mustContain: "hibernationBlockReason" },
   // The pass itself only calls io methods, so without this row the guard would
