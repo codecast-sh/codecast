@@ -495,6 +495,9 @@ import { planGatedSnippets } from "./gatedSnippets";
 import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { jsonlMessageText, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
+// The launchd job helpers live in launchdDaemonJob.ts; the parser stays importable from here for its tests.
+import { DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
+export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
 import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
@@ -29249,62 +29252,11 @@ async function isAgentProcess(pid: number): Promise<boolean> {
 
 let skipRespawn = false;
 
-const DAEMON_LAUNCHD_LABEL = "sh.codecast.daemon";
 // History import pacing: no age cap, and 250 ms between files (about 4 a
 // second, 14k an hour), sequential.
 const HISTORY_IMPORT_MAX_AGE_MS = Number.POSITIVE_INFINITY;
 const HISTORY_IMPORT_PACE_MS = 250;
 
-// Parse the running instance pid out of `launchctl print gui/<uid>/<label>` output.
-// Pure so ownership detection is testable without a live launchd.
-export function parseLaunchdPrintPid(printOutput: string): number | null {
-  const m = printOutput.match(/^\s*pid = (\d+)\b/m);
-  if (!m) return null;
-  const pid = parseInt(m[1], 10);
-  return Number.isFinite(pid) && pid > 0 ? pid : null;
-}
-
-function readLaunchdDaemonJob(): { loaded: boolean; pid: number | null } {
-  if (platform !== "darwin" || !process.getuid) return { loaded: false, pid: null };
-  try {
-    const res = spawnSync("launchctl", ["print", `gui/${process.getuid()}/${DAEMON_LAUNCHD_LABEL}`], {
-      encoding: "utf-8",
-      timeout: 5000,
-    });
-    if (res.status !== 0) return { loaded: false, pid: null };
-    return { loaded: true, pid: parseLaunchdPrintPid(res.stdout || "") };
-  } catch {
-    return { loaded: false, pid: null };
-  }
-}
-
-// The same question for the timers. The sync read above stays for the
-// restart and lock paths, which cannot await.
-async function readLaunchdDaemonJobAsync(): Promise<{ loaded: boolean; pid: number | null }> {
-  if (platform !== "darwin" || !process.getuid) return { loaded: false, pid: null };
-  try {
-    const { stdout } = await _execFileAsync("launchctl", ["print", `gui/${process.getuid()}/${DAEMON_LAUNCHD_LABEL}`], {
-      encoding: "utf-8",
-      timeout: 5000,
-    });
-    return { loaded: true, pid: parseLaunchdPrintPid(stdout || "") };
-  } catch {
-    return { loaded: false, pid: null };
-  }
-}
-
-// "Managed by launchd" must mean "launchd's supervised instance IS this process".
-// The old env probe (XPC_SERVICE_NAME) survives into every {...process.env} child,
-// so a self-spawned replacement believed launchd owned it: its restarts went
-// through `kickstart -k`, which cannot kill a process that isn't the job instance
-// and instead spawned duplicates that lost the pid-file race — while the shell
-// watchdog kickstarted the "dead" job every cycle. Ask launchd, not the env.
-function isManagedByLaunchd(): boolean {
-  return readLaunchdDaemonJob().pid === process.pid;
-}
-async function isManagedByLaunchdAsync(): Promise<boolean> {
-  return (await readLaunchdDaemonJobAsync()).pid === process.pid;
-}
 
 // Mutual supervision: the launchd watchdog revives the daemon, and the daemon
 // (here) revives the watchdog. As long as either is alive it restores the other,
