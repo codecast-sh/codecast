@@ -3306,6 +3306,11 @@ export default defineSchema({
     // live process, so the daemon would resume it. Set once: a row is revived
     // that way at most one time (see planDeadSessionRevive).
     dead_session_revived_at: v.optional(v.number()),
+    // When a daemon was last let at this row (claimPendingMessageForDaemon);
+    // cleared when the row goes back to the queue.
+    claimed_at: v.optional(v.number()),
+    // Where a row carried to a role's new seat was first sent (carrySeat).
+    moved_from_conversation_id: v.optional(v.id("conversations")),
     // Present only after a conversation crosses the fenced-execution gate.
     // Legacy columns remain as a UI/backward-compatible projection, but legacy
     // daemon endpoints reject these rows. Convex assigns all four values in the
@@ -3358,7 +3363,8 @@ export default defineSchema({
     .index("by_conversation_sequence", ["conversation_id", "conversation_sequence"])
     .index("by_conversation_client_id", ["conversation_id", "client_id"])
     // `cast send --status`: one sender's sends into one target, newest first.
-    .index("by_from_conversation", ["from_conversation_id", "conversation_id"]),
+    .index("by_from_conversation", ["from_conversation_id", "conversation_id"])
+    .index("by_from_moved", ["from_conversation_id", "moved_from_conversation_id"]),
 
   // One authoritative ordering/fencing row per conversation. Convex OCC on
   // this row serializes enqueue, delivery-slot acquisition, terminal-prefix

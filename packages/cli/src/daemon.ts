@@ -397,7 +397,7 @@ import {
   prepareInjectedContent,
   stripComposerChrome,
 } from "./tmuxPaste.js";
-import { LaunchPromptCarriedError, launchPromptFragment, pickLaunchPrompt, transcriptHasUserPrompt } from "./launchPrompt.js";
+import { LaunchPromptCarriedError, launchPromptFragment, takeLaunchPrompt, transcriptHasUserPrompt } from "./launchPrompt.js";
 import {
   attachTerminalServer,
   handleTerminalHttp,
@@ -28100,7 +28100,7 @@ async function waitingLaunchPrompt(conversationId: string): Promise<{ messageId:
       syncServiceRef.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, { api_token: config.auth_token, device_id: deviceId() }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), 5000); }),
     ]);
-    const picked = Array.isArray(rows) ? pickLaunchPrompt(rows, conversationId) : null;
+    const picked = Array.isArray(rows) ? await takeLaunchPrompt(rows, conversationId, async (id) => !!(await syncServiceRef?.claimPendingMessageForDelivery(id, conversationId))) : null;
     if (!picked) return null;
     assertLegacyDeliveryEnvelope(picked.row);
     return { messageId: picked.row._id, fragment: launchPromptFragment(path.join(CONFIG_DIR, "launch-prompts"), conversationId, picked.text), text: picked.text };
@@ -34409,7 +34409,8 @@ async function main(): Promise<void> {
           );
           continue;
         }
-        const claimed = await syncService.claimPendingMessageForDelivery(pendingMsg._id);
+        // "scan": a row this pass then skips (a hold, a delivery already active) stays unwritten.
+        const claimed = await syncService.claimPendingMessageForDelivery(pendingMsg._id, undefined, "scan");
         if (!claimed) {
           logDelivery(`Skipping msg=${pendingMsg._id.slice(0, 8)} - not owned by this daemon`);
           continue;
