@@ -90,22 +90,46 @@ const authored = {
   _id: "d1", short_id: "sd-1", conversation_id: "c1", session_id: "s1", user_id: ME, asked_user_ids: [ME], in_queue: true,
   question: "Ship the migration tonight?", options: [{ label: "Yes" }, { label: "No" }], blocking: true, status: "pending", created_at: NOW - 120_000,
 };
-const fixtures: Array<[string, Record<string, any>, Record<string, any>]> = [
-  ["one authored decision only", { [authored._id]: authored }, {}],
-  ["one terminal ask only", {}, { [asking._id]: asking }],
-  ["one of each", { [authored._id]: authored }, { [asking._id]: asking }],
+const ask = (id: string, over: Record<string, any>) => ({ ...authored, _id: id, short_id: `sd-${id}`, conversation_id: `c-${id}`, question: `Question ${id}?`, ...over });
+// Each authored row where who owns it (passed to, held by, first asked) and whether it waits in the viewer's queue
+// part ways: Mine once read the first and the sidebar the second, so these said "Decisions 1" beside "Nothing waits
+// on you", or the other way round.
+const fixtures: Array<[string, Record<string, any>, Record<string, any>, number]> = [
+  ["one authored decision only", { [authored._id]: authored }, {}, 1],
+  ["one terminal ask only", {}, { [asking._id]: asking }, 1],
+  ["one of each", { [authored._id]: authored }, { [asking._id]: asking }, 2],
+  ["a blocking ask of a teammate and me", { m: ask("m", { asked_user_ids: ["u2", ME] }) }, {}, 1],
+  ["a blocking ask a role holds", { r: ask("r", { holder: { kind: "role", id: "r1" } }) }, {}, 1],
+  ["an advisory ask of me", { a: ask("a", { blocking: false }) }, {}, 0],
+  ["an ask I passed to a teammate", { p: ask("p", { passed_to: { kind: "user", id: "u2" }, in_queue: false }) }, {}, 0],
+  ["a trial ask in my queue", { t: ask("t", { trial: true }) }, {}, 1],
+  ["one I parked", { k: ask("k", { in_queue: false, snoozed_until: NOW + 86_400_000 }) }, {}, 0],
 ];
-for (const [name, sessionDecisions, sessions] of fixtures) {
-  test(`the sidebar's count equals Mine's count: ${name}`, async () => {
+for (const [name, sessionDecisions, sessions, count] of fixtures) {
+  test(`the sidebar's count equals Mine's count and rows: ${name}`, async () => {
     useInboxStore.setState({ sessionDecisions, sessions } as any);
     const root = createRoot(host);
     await act(async () => { root.render(<><SidebarCount /><DecisionsList /></>); });
     const sidebar = Number(host.querySelector("[data-sidebar-decisions]")?.textContent);
     const mineTab = [...host.querySelectorAll("[data-list-tabs] button")].find((b) => b.textContent?.startsWith("Mine"))?.textContent;
-    expect({ mineTab, rows: host.querySelectorAll("[data-decision-row]").length }).toEqual({ mineTab: `Mine${sidebar}`, rows: sidebar });
+    expect({ sidebar, mineTab, rows: host.querySelectorAll("[data-decision-row]").length, saysNothingWaits: (host.textContent ?? "").includes("Nothing waits on you") })
+      .toEqual({ sidebar: count, mineTab: count ? `Mine${count}` : "Mine", rows: count, saysNothingWaits: count === 0 });
     await act(async () => root.unmount());
   });
 }
+
+test("replay rp-40237: Answered shows its own empty state, and Mine still holds the sidebar's 1", async () => {
+  const root = createRoot(host);
+  await act(async () => { root.render(<><SidebarCount /><DecisionsList /></>); });
+  const tab = (name: string) => [...host.querySelectorAll("[data-list-tabs] button")].find((b) => b.textContent?.startsWith(name)) as HTMLElement;
+  await act(async () => { tab("Answered").click(); });
+  expect({ answeredEmpty: !!host.querySelector("[data-answered-feed-empty]"), sidebar: host.querySelector("[data-sidebar-decisions]")?.textContent })
+    .toEqual({ answeredEmpty: true, sidebar: "1" });
+  await act(async () => { tab("Mine").click(); });
+  expect({ mineTab: tab("Mine").textContent, rows: host.querySelectorAll("[data-decision-row]").length, listsTheSession: (host.textContent ?? "").includes(asking.title) })
+    .toEqual({ mineTab: "Mine1", rows: 1, listsTheSession: true });
+  await act(async () => root.unmount());
+});
 
 test("the terminal ask's row opens its waiting session", async () => {
   pushed.length = 0;

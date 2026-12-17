@@ -26,19 +26,19 @@ describe("decisionOwner", () => {
 
 describe("tabs", () => {
   const rows = [
-    row("mine", { holder: { kind: "user", id: "u1" } }),
-    row("theirs", { holder: { kind: "user", id: "u2" } }),
+    row("mine", { holder: { kind: "user", id: "u1" }, asked_user_ids: ["u1"], in_queue: true }),
+    row("theirs", { holder: { kind: "user", id: "u2" }, asked_user_ids: ["u2"], in_queue: false }),
     row("nobody", { asked_user_ids: [] }),
-    row("up", { holder: { kind: "user", id: "u1" }, escalated: { by: "u2", at: NOW, note: "n", to: ["u1"] } }),
+    row("up", { holder: { kind: "user", id: "u1" }, asked_user_ids: ["u1"], in_queue: true, escalated: { by: "u2", at: NOW, note: "n", to: ["u1"] } }),
     row("done", { status: "answered", holder: { kind: "user", id: "u1" }, resolved_at: NOW, escalated: { by: "u2", at: NOW, note: "n", to: ["u1"] } }),
   ];
-  test("Mine is what I own and is open; Team every open one; Answered the settled ones", () => {
+  test("Mine is what waits in my queue (the sidebar's count); Team every open one; Answered the settled ones", () => {
     expect(tabCounts(rows, "u1")).toEqual({ mine: 2, team: 4, unassigned: 1, escalated: 1, snoozed: 0, answered: 1 });
     // An answered row keeps its escalation stamp, but it is no longer escalated.
     expect(inTab(rows[4], "escalated", "u1")).toBe(false);
   });
   test("one I snoozed leaves Mine for Snoozed, and stays on Team; an answer ends the snooze", () => {
-    const later = row("later", { holder: { kind: "user", id: "u1" }, snoozed_until: NOW + 86_400_000 });
+    const later = row("later", { holder: { kind: "user", id: "u1" }, asked_user_ids: ["u1"], in_queue: false, snoozed_until: NOW + 86_400_000 });
     expect(tabCounts([...rows, later], "u1")).toEqual({ mine: 2, team: 5, unassigned: 1, escalated: 1, snoozed: 1, answered: 1 });
     expect(inTab({ ...later, status: "answered" }, "snoozed", "u1")).toBe(false);
   });
