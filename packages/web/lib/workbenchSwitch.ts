@@ -38,17 +38,19 @@ function orderedWorkbenches(
 
 /**
  * The saved workbenches, in rail order: the viewer's own order (see
- * orderedWorkbenches), limited to the active team's and personal ones.
- * ⌥1–⌥9 index into this same order, so the key you learn from the rail's
- * hint is the key that works.
+ * orderedWorkbenches), limited to the active team's and personal ones, less
+ * the teammates' shared layouts this viewer removed from their rail
+ * (ui.hidden_layouts). ⌥1–⌥9 index into this same order, so the key you learn
+ * from the rail's hint is the key that works.
  */
 export function sortedWorkbenches(s: {
   savedViews: Record<string, SavedViewRow>;
-  clientState: { ui?: { active_team_id?: string; layout_order?: string[] } };
+  clientState: { ui?: { active_team_id?: string; layout_order?: string[]; hidden_layouts?: string[] } };
 }): SavedViewRow[] {
   const teamId = s.clientState.ui?.active_team_id;
+  const hidden = new Set(s.clientState.ui?.hidden_layouts ?? []);
   return orderedWorkbenches(s.savedViews, s.clientState.ui?.layout_order)
-    .filter((v) => !v.team_id || v.team_id === teamId);
+    .filter((v) => (!v.team_id || v.team_id === teamId) && !hidden.has(v._id));
 }
 
 /** The viewer's order after dropping one layout just before or after another.

@@ -8,6 +8,7 @@ import { switchToWorkbench, sortedWorkbenches, reorderedWorkbenchKeys } from "..
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { getShortcutsForAction, formatShortcutParts, useKeyBindingsVersion, type ShortcutAction } from "../shortcuts";
 import { useT } from "../hooks/useI18n";
+import { tActive } from "@codecast/shared/i18n";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useEventListener } from "../hooks/useEventListener";
 
@@ -87,6 +88,7 @@ export function WorkbenchSection({
   const updateSavedView = useInboxStore((s) => s.updateSavedView);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
   const layoutOrder = useInboxStore((s) => s.clientState.ui?.layout_order);
+  const hiddenLayouts = useInboxStore((s) => s.clientState.ui?.hidden_layouts);
   // The chip filter is part of the layout, so matching reads it too. Selected
   // field by field: one selector returning the composed filter would hand
   // zustand a fresh object every render.
@@ -105,9 +107,15 @@ export function WorkbenchSection({
   );
 
   const saved = useMemo(
-    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder } } }),
-    [savedViewRows, activeTeamId, layoutOrder],
+    () => sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId, layout_order: layoutOrder, hidden_layouts: hiddenLayouts } } }),
+    [savedViewRows, activeTeamId, layoutOrder, hiddenLayouts],
   );
+  // Teammates' layouts this rail would list had you not removed them: the
+  // way back to one, at the foot of the list, for as long as any is hidden.
+  const hiddenHere = useMemo(() => {
+    const hidden = new Set(hiddenLayouts ?? []);
+    return sortedWorkbenches({ savedViews: savedViewRows ?? {}, clientState: { ui: { active_team_id: activeTeamId } } }).filter((v) => hidden.has(v._id));
+  }, [savedViewRows, activeTeamId, hiddenLayouts]);
 
   // The row you are "in". The stamped id (last switch) wins, so the highlight
   // survives while you adjust panels away from the saved shape — exactly the
@@ -175,6 +183,21 @@ export function WorkbenchSection({
     const next = reorderedWorkbenchKeys(now.savedViews ?? {}, now.clientState.ui?.layout_order, `temp_view_${client_key}`, v._id, true);
     if (next) now.updateClientUI({ layout_order: next });
   }, []);
+
+  // A teammate's shared layout is theirs to delete, so removing one takes it
+  // off your rail alone (ui.hidden_layouts). Undo, or the "Show hidden" row
+  // at the foot of the list, puts it back.
+  const unhide = useCallback((ids: string[]) => {
+    const st = useInboxStore.getState();
+    st.updateClientUI({ hidden_layouts: (st.clientState.ui?.hidden_layouts ?? []).filter((id) => !ids.includes(id)) });
+  }, []);
+  const hide = useCallback((v: SavedViewRow) => {
+    const st = useInboxStore.getState();
+    st.updateClientUI({ hidden_layouts: [...(st.clientState.ui?.hidden_layouts ?? []).filter((id) => id !== v._id), v._id] });
+    toast.success(tActive("Removed \"{name}\" from your layouts", { name: v.name }), {
+      action: { label: tActive("Undo"), onClick: () => unhide([v._id]) },
+    });
+  }, [unhide]);
 
   const update = useCallback(
     (v: SavedViewRow) => {
@@ -335,6 +358,18 @@ export function WorkbenchSection({
                       </button>
                     </>
                   )}
+                  {!mine && (
+                    <button
+                      onClick={() => hide(v)}
+                      className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
+                      title={t("Remove from your layouts")}
+                      aria-label={t("Remove from your layouts")}
+                    >
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  )}
                 </span>
               )}
               {hint && !renaming && (
@@ -358,6 +393,16 @@ export function WorkbenchSection({
           <div className="px-4 py-1">
             <LayoutNameInput placeholder="Name this layout…" onDone={commitSave} />
           </div>
+        )}
+        {hiddenHere.length > 0 && (
+          <button
+            data-show-hidden-layouts
+            onClick={() => unhide(hiddenHere.map((v) => v._id))}
+            className="w-full px-4 py-1 pl-[42px] text-left text-xs text-sol-text-dim hover:text-sol-text transition-colors"
+            title={hiddenHere.map((v) => v.name).join(", ")}
+          >
+            {t("{count, plural, one {Show # hidden layout} other {Show # hidden layouts}}", { count: hiddenHere.length })}
+          </button>
         )}
       </div>
     </div>
