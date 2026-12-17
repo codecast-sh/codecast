@@ -210,6 +210,10 @@ export async function runRelayCommand(opts: { background?: boolean; stop?: boole
   let resubscribeTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubscribe: (() => void) | null = null;
   let backoff = every.resubscribeMin;
+  // A full read also reaches 50 more sessions, starting past spread_after; each sweep moves that start to where the
+  // last read stopped, so held sessions cannot keep those places for good.
+  let spreadAfter: string | undefined;
+  let spreadNext: string | undefined;
 
   return new Promise<number>((resolve) => {
     let stopping = false;
@@ -245,9 +249,10 @@ export async function runRelayCommand(opts: { background?: boolean; stop?: boole
       try {
         unsubscribe = client.onUpdate(
           "pendingMessages:pendingForDevice",
-          { api_token: creds.auth_token, device_id: deps.deviceId },
+          { api_token: creds.auth_token, device_id: deps.deviceId, ...(spreadAfter ? { spread_after: spreadAfter } : {}) },
           (rows: PendingRow[]) => {
             backoff = every.resubscribeMin;
+            spreadNext = rows?.find((row) => row.spread_next)?.spread_next;
             void relay.onRows(rows ?? []);
           },
           onSubscriptionError,
@@ -273,7 +278,10 @@ export async function runRelayCommand(opts: { background?: boolean; stop?: boole
     timers.push(
       setInterval(beat, every.heartbeat),
       setInterval(() => void relay.tick(), every.retry),
-      setInterval(() => void relay.sweep(), every.sweep),
+      setInterval(() => {
+        void relay.sweep();
+        if (spreadNext !== spreadAfter) { spreadAfter = spreadNext; subscribe(); }
+      }, every.sweep),
     );
   });
 }
