@@ -64,6 +64,7 @@ describe("the chokepoint is the only counting reader of the synced view keys", (
     const allowed = new Map<string, string>([
       ["store/inboxStore.ts", "the chokepoint (computeInboxVisible/filterInboxScope), LWW registry, boot seed"],
       ["hooks/useSyncTeamInboxSessions.ts", "feeder mount gate: which subscriptions run, not what counts"],
+      ["hooks/useSyncOrgWaiting.ts", "feeder mount gate: the org waiting feed subscribes only under Everyone, counts nothing"],
       ["components/GlobalSessionPanel.tsx", "chokepoint memo dep + the scope toggle write"],
       ["components/FleetBoard.tsx", "chokepoint memo dep"],
       ["hooks/usePriorityModels.ts", "chokepoint memo dep: placement re-runs when the scope moves"],
