@@ -1276,8 +1276,7 @@ async function requireAdoptable(ctx: Ctx, userId: Id<"users">, role: any, ref: s
     return !!anchor && anchor.status !== "decommissioned" && (await userCanAdminAnchor(ctx, userId, anchor));
   }, callerFirst(userId));
   if (!conv) throw new Error("Session not found, or you are not one of its owners");
-  // A hand of this same role may become its seat (a continuation an older
-  // handoff filed as the seat's hand, ct-104725); seating unnests it.
+  // A hand of this same role may become its seat (an older handoff's continuation); seating unnests it.
   if (conv.org_role_id && String(conv.org_role_id) !== String(role._id)) throw new Error("That session already reports to a role, so it cannot become a role's standing session");
   // A pointer at a live role refuses; one left by a seat retired before
   // retire learned to clear it is stale and the row is free.
@@ -1310,8 +1309,7 @@ export async function performProvisionRole(
 // session before the role's routines arm there (carrySeat).
 type ProvisionRoleArgs = { role_id: string; model?: string; project_path?: string; agent_type?: string; adopt_conversation_id?: string; announce?: string; fresh?: boolean; host_user_id?: Id<"users">; target_device_id?: string; carry_from?: Id<"conversations"> };
 
-// `authorized`: the role row, when the caller was already allowed to reseat
-// it by another door (a handoff from the seat's own runner, reseatRole).
+// `authorized`: the role row when another door already allowed the reseat (reseatRole).
 async function performProvisionRoleCore(
   ctx: any,
   userId: Id<"users">,
@@ -2005,26 +2003,19 @@ export async function performRestartRole(ctx: any, userId: Id<"users">, args: { 
   return reseatRole(ctx, userId, role, conv, { fresh: true });
 }
 
-// A role that is retired has no seat to move, and a paused one would start
-// its routines and opening on the new seat as if it ran.
+// A retired role has no seat to move; a paused one would start its routines on the new seat.
 export function refuseReseat(role: any, then: string): void {
   if (role.status === "retired") throw new Error("That role is retired");
   if (role.status === "paused") throw new Error(`@${role.handle} is paused: resume it first (cast role resume @${role.handle}), then ${then}`);
 }
 
-// The one way a role's seat moves to another session, for a fresh restart,
-// `cast role adopt` and a handoff from the seat (handoff.ts moveSeatToContinuation).
-// The old seat retires: its anchor decommissioned, its seat markers cleared,
-// its thread kept as the role's previous standing session, and its session
-// killed once its work has moved. The new seat is either a fresh session
-// seeded like a first standing session, run where the old one ran (its runner
-// and its machine, not the caller's), or an existing session that becomes the
-// seat the way provision --adopt seats one. Either way it keeps the old seat's
-// Slack channels, a project whose canonical session was the old seat points at
-// it, and what the old seat was waiting on moves with the role (carrySeat):
-// its triggers in the state they stood in and its queued turns. The kill then
-// takes only what was the old process's own. It cannot be undone from the org
-// history: the old session is already killed.
+// The one way a role's seat moves (fresh restart, `cast role adopt`, handoff.ts
+// moveSeatToContinuation). The old seat retires: anchor decommissioned, markers
+// cleared, thread kept as the previous standing session, session killed once its
+// work moved. The new seat is a fresh session run where the old one ran, or an
+// existing session seated as provision --adopt seats one. It keeps the old seat's
+// Slack channels and projects, and carrySeat moves its triggers and queued turns.
+// Not undoable from the org history: the old session is already killed.
 type NewSeat = { fresh: true } | { adopt: any; via: "adopt" | "handoff" };
 
 export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv: any, to: NewSeat): Promise<any> {
@@ -2047,15 +2038,9 @@ export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv:
     await ctx.db.patch(conv._id, { standing_role_id: undefined, anchor_id: undefined, acting_user_id: undefined, updated_at: now });
     await ctx.db.patch(role._id, { previous_standing_conversation_id: conv._id, updated_at: now });
     const seat = "fresh" in to
-      ? {
-        project_path: conv.project_path ?? undefined,
-        model: conv.model ?? anchor?.model ?? undefined,
-        // A backend a device can start (not the hosted assistant's).
-        agent_type: BACKENDS.has(conv.agent_type) ? conv.agent_type : undefined,
-        fresh: true,
-        host_user_id: conv.user_id,
-        target_device_id: await onlineDeviceOf(ctx, conv),
-      }
+      // A backend a device can start (not the hosted assistant's).
+      ? { project_path: conv.project_path ?? undefined, model: conv.model ?? anchor?.model ?? undefined, agent_type: BACKENDS.has(conv.agent_type) ? conv.agent_type : undefined,
+        fresh: true, host_user_id: conv.user_id, target_device_id: await onlineDeviceOf(ctx, conv) }
       : { adopt_conversation_id: String(to.adopt._id), host_user_id: to.adopt.user_id };
     const reread = await ctx.db.get(role._id);
     const provisioned = await withOrgChange(ctx, userId, { kind: "adopt" }, () =>
@@ -2071,13 +2056,9 @@ export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv:
   });
 }
 
-// adopt — `cast role adopt <handle> <session>`: an existing session becomes
-// the role's standing session, and the old seat retires the way a fresh
-// restart retires it. The session must pass what provision --adopt asks of
-// one (requireAdoptable: the caller's own, or a teammate's the role's runner
-// runs; in the role's team; not a hand and not another role's seat). Naming
-// the seat it already has is a no-op. A role with no seat yet is provisioned
-// onto the session, which is what `cast role provision --adopt` does.
+// adopt — `cast role adopt <handle> <session>`: an existing session that passes
+// requireAdoptable becomes the standing session and the old seat retires as in a
+// fresh restart. Naming the current seat is a no-op; a seatless role is provisioned onto it.
 export async function performAdoptRole(ctx: any, userId: Id<"users">, args: { role_id: string; session: string }): Promise<any> {
   const role = await requireRole(ctx, userId, args.role_id, "admin");
   refuseReseat(role, "adopt a session");
