@@ -12622,7 +12622,7 @@ export const setThreadState = mutation({
     return {
       ok: true as const, short_id: shortId, cleared: false as const, state: text, status, previous_state: previous, at, resurfaced,
       // Still stashed after this pin: the agent is told it runs out of sight (cast state).
-      ...(conv.inbox_stashed_at && !resurfaced && !conv.inbox_killed_at ? { stashed: true } : {}),
+      ...((await stashedAtWithRide(ctx, conv)) && !resurfaced && !conv.inbox_killed_at ? { stashed: true } : {}),
       ...(waitingOn ? { waiting_on: waitingOn } : {}),
       // A person's wait: the card that went to them (`cast decide` short id).
       ...(waitingOn?.decision_id ? { asked: { short_id: ((await ctx.db.get(waitingOn.decision_id)) as Doc<"session_decisions"> | null)?.short_id ?? null, person: waitingOn.ref } } : {}),
@@ -12675,7 +12675,7 @@ export const getThreadState = query({
       // wake into a stashed session tells the agent nobody is watching (see
       // taskScheduler's inject preamble). "stashed" | "killed" | null.
       visibility: conv.inbox_killed_at ? ("killed" as const)
-        : conv.inbox_stashed_at ? ("stashed" as const)
+        : (await stashedAtWithRide(ctx, conv)) ? ("stashed" as const)
         : null,
     };
   },

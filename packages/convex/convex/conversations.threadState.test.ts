@@ -271,3 +271,24 @@ describe("getThreadState", () => {
     expect(await (getThreadState as any)._handler(ctxAs(db, RUNNER), { session: "01a14341-cbef-7c30-87b7-e2ccf1f21016", if_exists: true })).toBeNull();
   });
 });
+
+// ct-112909: a worker under a stashed lead rides the lead's stash (inbox_stash_ride)
+// and holds no stamp of its own; it is still told it runs out of sight.
+describe("a child riding its lead's stash", () => {
+  const riding = (leadStash: number | undefined) => {
+    const tables = tablesWith({ parent_conversation_id: "conversations_lead", owners_model: true, inbox_stash_ride: 500 });
+    tables.conversations.push({ _id: "conversations_lead", user_id: RUNNER, short_id: "lead123", session_id: "s0", inbox_stashed_at: leadStash });
+    return tables;
+  };
+
+  test("a trigger's wake reads it as stashed while the lead holds that stash, and visible once the lead is back", async () => {
+    const read = async (t: Record<string, any[]>) => (await (getThreadState as any)._handler(ctxAs(makeFakeDb(t), RUNNER), { session: "abc1234" })).visibility;
+    expect(await read(riding(500))).toBe("stashed");
+    expect(await read(riding(undefined))).toBeNull();
+  });
+
+  test("cast state tells it its pin lands out of sight", async () => {
+    const res = await (setThreadState as any)._handler(ctxAs(makeFakeDb(riding(500)), RUNNER), { session: "abc1234", text: "Working on it", status: "working" });
+    expect(res.stashed).toBe(true);
+  });
+});
