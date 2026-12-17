@@ -33,10 +33,10 @@ export function runnerLaunchLog(runId: string): string {
 /** The last line of a launch log once its runner has exited: `<mark> <exit code> <seconds>`. */
 export const RUNNER_EXIT_MARK = "codecast-runner-exit";
 
-/** What a run's start command names; a pane started with it ends with its runner. */
-const RUNNER_VERB = "run-daemon";
+/** The wrapper's $0, which its pane's start command names: a pane started with it ends with its command. */
+const PANE_WRAPPER = "codecast-run";
 
-// The pane's own command: no shell rc runs and nothing is typed, so a shell
+// The pane's own command (a workflow runner, a line deploy's host): no shell rc runs and nothing is typed, so a shell
 // that asks something at startup (oh-my-zsh's update prompt) can no longer eat
 // the first keystroke of a typed line. Its arguments are the log file, the
 // PATH and the runner's argv, so no part of them is ever quoted into shell
@@ -62,7 +62,12 @@ const RUN_PANE_SCRIPT = [
  */
 // `automatic`: the daemon's resume of a runner that died, which no person asked for (automaticResumeRefusal).
 export function runPaneCommand(cast: string[], runId: string, opts: { log: string; path: string; automatic?: boolean }): string[] {
-  return ["/bin/sh", "-c", RUN_PANE_SCRIPT, "codecast-run", opts.log, opts.path, ...cast, "workflow", RUNNER_VERB, runId, ...(opts.automatic ? ["--automatic"] : [])];
+  return paneCommand([...cast, "workflow", "run-daemon", runId, ...(opts.automatic ? ["--automatic"] : [])], opts);
+}
+
+/** The argv a tmux pane runs to run `argv` as its own command, its stderr head and exit logged to `log`, under `path`. */
+export function paneCommand(argv: string[], opts: { log: string; path: string }): string[] {
+  return ["/bin/sh", "-c", RUN_PANE_SCRIPT, PANE_WRAPPER, opts.log, opts.path, ...argv];
 }
 
 /** Start a run's pane through `tmux` (one tmux call). */
@@ -77,8 +82,13 @@ export async function startRunPane(
 
 /** How a run pane's runner ended, from its launch log; null while it runs, or when no pane logged one. */
 export function readRunnerExit(runId: string): { code: number; seconds: number; stderr: string[] } | null {
+  return readPaneExit(runnerLaunchLog(runId));
+}
+
+/** How a pane's command ended, from the launch log paneCommand wrote; null while it runs, or when none was logged. */
+export function readPaneExit(log: string): { code: number; seconds: number; stderr: string[] } | null {
   let lines: string[];
-  try { lines = fs.readFileSync(runnerLaunchLog(runId), "utf-8").split("\n").filter(Boolean); } catch { return null; }
+  try { lines = fs.readFileSync(log, "utf-8").split("\n").filter(Boolean); } catch { return null; }
   const last = lines[lines.length - 1] ?? "";
   if (!last.startsWith(`${RUNNER_EXIT_MARK} `)) return null;
   const [, code, seconds] = last.split(" ");
@@ -91,12 +101,12 @@ export const PANE_CLAIM_GRACE_S = 120;
 
 /**
  * What the daemon reads of a run pane: its current command, and whether it was
- * started with the runner as its command (runPaneCommand). Such a pane's
+ * started with its command as the pane's own (paneCommand: a runner, a deploy host). Such a pane's
  * current command is its wrapper's `sh` while the runner lives, and the pane
  * is gone once it exits, so it is never a shell left behind. Panes an older
  * daemon made started a shell and typed the runner in.
  */
-export const RUN_PANE_FORMAT = `#{pane_current_command}|#{m:*${RUNNER_VERB}*,#{pane_start_command}}`;
+export const RUN_PANE_FORMAT = `#{pane_current_command}|#{m:*${PANE_WRAPPER}*,#{pane_start_command}}`;
 export interface RunPane { command: string; runner?: boolean }
 export function parseRunPane(field: string, startedWithRunner: string | undefined): RunPane {
   return { command: field, runner: startedWithRunner === "1" };
