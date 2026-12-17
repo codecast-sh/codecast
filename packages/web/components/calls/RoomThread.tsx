@@ -13,8 +13,8 @@ import {
   isRecRoomKey,
   sessionRoomConversationId,
   type CallAnchor,
-  type CallNotes,
 } from "@codecast/shared/contracts";
+import type { CallNotes } from "@codecast/shared/contracts/callNotes";
 import { useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { OWN_ROUTE_HELD, ownRouteHeldFrom } from "../../lib/calls/ownRoute";
 import { navigateMainWindow } from "../../lib/desktop";

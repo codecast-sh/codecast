@@ -4,7 +4,7 @@
 
 import { useMemo, useState } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
-import type { CallNotes } from '@codecast/shared/contracts';
+import type { CallNotes } from '@codecast/shared/contracts/callNotes';
 import { formatCallTime } from '@codecast/shared/entities';
 import { firstName } from '@codecast/web/components/calls/speakers';
 import { seqClock, talkShare } from '@codecast/web/components/calls/recapNotesModel';

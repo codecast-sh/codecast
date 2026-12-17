@@ -21,7 +21,6 @@ import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
 import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
-import { formatCallNotes } from "@codecast/shared/contracts";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
@@ -10999,15 +10998,9 @@ program
         call.summary_status === "failed" ? "summary generation failed" : "summary pending";
       console.log(`\n${c.dim}(${why})${c.reset}`);
     }
-    if ((call.action_items || []).length > 0) {
-      console.log(`\n${c.bold}Action items${c.reset}`);
-      call.action_items.forEach((a: string, i: number) => console.log(`  ${i + 1}. ${a}`));
-    }
-    if (call.notes) {
-      console.log(`\n${c.bold}Full notes${c.reset}\n${formatCallNotes(call.notes, handle)}`);
-    } else if (call.notes_status === "pending") {
-      console.log(`\n${c.dim}(full notes pending)${c.reset}`);
-    }
+    if ((call.action_items || []).length > 0) console.log(`\n${c.bold}Action items${c.reset}\n${call.action_items.map((a: string, i: number) => `  ${i + 1}. ${a}`).join("\n")}`);
+    if (call.notes) console.log(`\n${c.bold}Full notes${c.reset}\n${(await import("@codecast/shared/contracts/callNotes")).formatCallNotes(call.notes, handle)}`);
+    else if (call.notes_status === "pending") console.log(`\n${c.dim}(full notes pending)${c.reset}`);
     if ((call.tasks || []).length > 0) {
       console.log(`\n${c.bold}Tasks${c.reset}`);
       for (const t of call.tasks) console.log(`  ${c.cyan}${t.short_id}${c.reset} ${t.title} ${c.dim}(${t.status})${c.reset}`);
