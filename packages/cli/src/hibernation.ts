@@ -12,7 +12,7 @@
 // lifecycle, process ownership) stay in the daemon, applied only to the handful
 // this module picks. Everything cheap enough to hold in memory lives here.
 
-import { MID_TURN_AGENT_STATUSES, type AgentStatus } from "@codecast/shared/contracts";
+import { IDLE_PARK_REQUEST_FRESH_MS, MID_TURN_AGENT_STATUSES, type AgentStatus } from "@codecast/shared/contracts";
 import { descendantRows, type ProcRow } from "./processTable.js";
 
 // Absent config = hibernation does nothing. 0 means "no cap" for the fleet size
@@ -385,3 +385,97 @@ export function parkTargetsBeyondAgent(
   });
 }
 
+// Collapse a skip reason into a stable bucket for the per-pass summary — the raw
+// reasons embed the exact idle age ("active-37min"), which would give every pane
+// its own tally line.
+export function reapSkipBucket(reason: string): string {
+  return reason.startsWith("active-") ? "active" : reason;
+}
+
+// "pane=busy×3, no-transcript×8" — commonest first, so the reason the reaper is
+// doing nothing is the first thing on the line.
+export function summarizeReapSkips(reasons: string[]): string {
+  if (reasons.length === 0) return "none";
+  const counts = new Map<string, number>();
+  for (const r of reasons) {
+    const bucket = reapSkipBucket(r);
+    counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([bucket, n]) => `${bucket}×${n}`)
+    .join(", ");
+}
+
+
+// When and why the gates last refused each session, so the next passes offer
+// their picks to someone else (HIBERNATE_REFUSAL_BACKOFF_MS) and the pass line
+// can say why those sessions stay awake. Memory only: a restart costs one pass
+// of repeated refusals, which is what every pass cost before.
+export const hibernationRefusals = new Map<string, { at: number; reason: string }>();
+
+/** Session id to refusal reason for every refusal still inside the backoff. */
+export function liveHibernationRefusals(now: number): Map<string, string> {
+  const live = new Map<string, string>();
+  for (const [sessionId, refusal] of hibernationRefusals) {
+    if (now - refusal.at >= HIBERNATE_REFUSAL_BACKOFF_MS) hibernationRefusals.delete(sessionId);
+    else live.set(sessionId, refusal.reason);
+  }
+  return live;
+}
+
+
+/** Test seam: forget every recorded refusal. */
+export function resetHibernationRefusalsForTests(): void {
+  hibernationRefusals.clear();
+}
+
+
+// One pass at a time. The maintenance tick and a person's request to park
+// both run passes, and two passes picking the same session at once would see
+// each other's reservation as a message in flight and back the session off
+// for an hour.
+let hibernationQueue: Promise<unknown> = Promise.resolve();
+export function serialHibernation<T>(run: () => Promise<T>): Promise<T> {
+  const next = hibernationQueue.then(run, run);
+  hibernationQueue = next.catch(() => {});
+  return next;
+}
+
+
+// A request to park older than IDLE_PARK_REQUEST_FRESH_MS (shared with the
+// button) is history: the overload it answered is over or has rung again.
+// Passes one request may run back to back, each bounded by
+// HIBERNATE_MAX_PER_PASS: up to fifty sessions, the size of a loaded laptop.
+export const IDLE_PARK_REQUEST_MAX_PASSES = 10;
+let lastIdleParkRequestAt = 0;
+
+/**
+ * Run one park request's passes (runPass parks under the requested bar) until
+ * one parks nothing. Each request runs once: null when it is one already
+ * handled or too old to act on, else the number parked.
+ */
+export async function parkOnRequest(requestedAt: number, now: number, runPass: () => Promise<number>): Promise<number | null> {
+  if (!(requestedAt > lastIdleParkRequestAt)) return null;
+  lastIdleParkRequestAt = requestedAt;
+  if (now - requestedAt > IDLE_PARK_REQUEST_FRESH_MS) return null;
+  let parked = 0;
+  for (let pass = 0; pass < IDLE_PARK_REQUEST_MAX_PASSES; pass++) {
+    const n = await runPass();
+    parked += n;
+    if (n === 0) break;
+  }
+  return parked;
+}
+
+/** Test seam: forget which park request was handled last. */
+export function resetIdleParkRequestForTests(): void {
+  lastIdleParkRequestAt = 0;
+}
+
+/** The log line for a change in the machine's strain, under strain bar `bar` (0: strain parking off). */
+export function strainChangeLine(strained: string | null, bar: number): string {
+  return strained && bar > 0
+    ? `[HIBERNATE] machine under strain (${strained}): parking sessions silent for ${(bar / 3600_000).toFixed(1)}h or more`
+    : `[HIBERNATE] machine strain ${strained ? `(${strained}) ignored: hibernate_strain_idle_ms is 0` : "cleared: strain parking off"}`;
+}
