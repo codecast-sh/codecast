@@ -552,6 +552,7 @@ export const DELETE_ACTIONS: ReadonlySet<string> = new Set<string>([
   "removeAgentDefinition", // the agent definition
   "removeAgentChain", // the agent chain
   "removeSecret", // the secret and its approvals
+  "deleteVaultGroup", // the group (named by id) and its member rows
   "removeMcpServer", // the MCP server, its tools and its key
   "removePermissionRule", // the permission rule
   "removeKitItem", // tombstones the team kit item (removed_at)
@@ -588,6 +589,10 @@ export const OTHER_ROW_DELETES: Readonly<Record<string, string>> = {
   deleteMyVoiceprints: "the viewer's voiceprints, enrolled server-side from call audio; no client action creates them",
   setVoiceIdEnabled: "the viewer's voiceprints when voice ID is turned off, as deleteMyVoiceprints",
   unpairPhone: "the viewer's phone links, created server-side by the pairing flow (linqInbound pair); no client action creates them",
+  setSecretAccess: "secret_access_asks rows of people it gives use, filed server-side by a request; no client collection holds them",
+  declineSecretAsk: "a secret_access_asks row, filed server-side by a request, as setSecretAccess",
+  endSecretGive: "a secret_approvals give row, written server-side when a manager answers an access ask, as setSecretAskFirst",
+  setVaultGroupMember: "a team_group_members row; the client holds a group's people inside its vaultGroups row, never member rows",
 };
 
 /**
