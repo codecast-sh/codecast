@@ -212,7 +212,9 @@ describe("planJobs", () => {
     const jobs = Object.keys(CI_YML.jobs).filter((job) => !["code_paths", "verify", "computer-macos"].includes(job));
     expect(localJobs()).toEqual(jobs);
     const p = plan(["scripts/new-thing.ts"], true);
-    for (const job of jobs) if (!hostMismatch(job)) expect(p[job].steps.length).toBeGreaterThan(0);
+    // A host missing a job's runner setup (GitHub's Ubuntu runner restricts the user namespaces Electron's sandbox
+    // needs until the job's own setup step lifts it) plans that job with no steps, by design.
+    for (const job of jobs) if (!hostMismatch(job) && !hostUnready(job)) expect(p[job].steps.length).toBeGreaterThan(0);
   });
 });
 
