@@ -8,8 +8,9 @@
 // setClaudeProfileLook rides `dispatch` to the side effect of the same name
 // (convex claudeProfileLooks.ts), with the same rules as shared
 // applyClaudeProfileLookChange. setConversationClaudeProfile is a local stamp
-// on a blank session: createSessionFromStub folds it into the create, and
-// lib/claudeProfilePick sends it to a session that already exists.
+// on a blank stub: createSessionFromStub folds it into the create. A session
+// that already exists is painted by its reconfigureSession (convCommand), so a
+// refusal takes the pick back with the command.
 //
 // Spread into the store (inboxStore), so it gains these without a line of its own.
 import { applyClaudeProfileLookChange, type ClaudeProfileLookChange } from "@codecast/shared/contracts/claudeProfileLook";
@@ -21,6 +22,17 @@ export interface ClaudeProfileSliceActions {
    *  the profile's model id (null = the profile's own default). `prior` puts a
    *  refused pick back: the row's own `model` as it was before the pick. */
   setConversationClaudeProfile: (id: string, profile: string | null, model?: string | null, prior?: { model?: string }) => void;
+}
+
+/** A session row's profile, as reconfigureSession's claude_profile writes it (convex claudeProfileReconfigure). */
+export function paintClaudeProfile(draft: any, id: string, profile: string | null, model?: string | null, prior?: { model?: string }): void {
+  for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
+    if (!row) continue;
+    row.claude_profile = profile ?? undefined;
+    row.claude_profile_model = profile && model ? model : undefined;
+    // The server stamps the provider's id as the row's model too; with no profile the launch model starts over.
+    row.model = prior ? prior.model : profile && model ? model : undefined;
+  }
 }
 
 export function createClaudeProfileSlice() {
@@ -35,13 +47,7 @@ export function createClaudeProfileSlice() {
       row.claude_profile_looks = Object.keys(looks).length > 0 ? looks : undefined;
     }),
     setConversationClaudeProfile: action(function (this: any, id: string, profile: string | null, model?: string | null, prior?: { model?: string }) {
-      for (const row of [this.sessions[id], this.conversations[id]] as any[]) {
-        if (!row) continue;
-        row.claude_profile = profile ?? undefined;
-        row.claude_profile_model = profile && model ? model : undefined;
-        // The server stamps the provider's id as the row's model too; with no profile the launch model starts over.
-        row.model = prior ? prior.model : profile && model ? model : undefined;
-      }
+      paintClaudeProfile(this, id, profile, model, prior);
     }),
   };
 }

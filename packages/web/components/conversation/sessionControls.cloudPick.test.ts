@@ -40,15 +40,15 @@ test("handleSwitch decides placement and builds its payload with the pure helper
   // A profile the target machine lacks is left (and the row's stamp with it), not sent to be refused.
   expect(handleSwitch).toContain("machineSwitchDropsClaudeProfile(");
   expect(handleSwitch).toContain("dropClaudeProfile,");
-  // ...and a refused switch gives back what it dropped (the rollback is tested by behavior in lib/projectSwitchRollback.test.ts).
-  expect(handleSwitch).toContain("snapshotClaudeProfile(id)");
-  // ...and says the refusal once: the failure toast when the bridge has, the plain reason otherwise, never the raw server text.
-  expect(handleSwitch).toContain('toastWriteError(err, "Failed to switch project")');
+  // ...as one write whose refusal gives back what it dropped (tested by behavior in store/__tests__/reconfigureRefusedOnReplay.test.ts).
+  expect(handleSwitch).toContain("commitProjectSwitch({");
+  expect(handleSwitch).not.toContain("updateSessionProject(");
+  expect(handleSwitch).not.toContain("setConversationClaudeProfile(");
   expect(handleSwitch).not.toContain('toast.error(err instanceof Error ? err.message : "Failed to switch project")');
   expect(switcher).not.toContain("cloudPlacementFor(");
   // The workspace and seed picks are read at call time, not from the closure:
   // the shared toggle sets the flag and re-parks in the same tick.
-  expect(handleSwitch).toContain('const cloudShared = useInboxStore.getState().cloudSharedCheckout;');
+  expect(handleSwitch).toContain("cloudShared: useInboxStore.getState().cloudSharedCheckout,");
   expect(handleSwitch).toContain("cloudStartFrom: resolveCloudStartFrom(useInboxStore.getState().clientState.ui),");
   // The shared toggle re-parks an existing row (only when the folder would park) so the
   // isolated cloud_spawn in flight is superseded rather than left to build a worktree.
