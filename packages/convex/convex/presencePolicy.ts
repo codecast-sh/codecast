@@ -53,6 +53,11 @@ export const PRESENCE_INPUT_STEP_MS = 30_000;
  * re-ran the roster at the fleet's report rate (2.1 writes a second on
  * 2026-10-01) while it returned byte identical results. Same rule as the
  * daemon heartbeat's user doc throttle (users.daemonHeartbeat).
+ *
+ * `focused` is read by no server code, so a change of it alone writes
+ * nothing: it rides the next write the row gets anyway. A blur is reported at
+ * once for the session view log (lib/sessionViews.ts), and must not re-run
+ * every teammate's roster on the way.
  */
 export function presenceReportPatch(
   existing: (PresenceRow & { focused?: boolean }) | null | undefined,
@@ -62,8 +67,9 @@ export function presenceReportPatch(
   if (!existing) return { last_seen: now, last_input_at: report.lastInputAt, focused: report.focused, updated_at: now };
   const patch: { last_seen?: number; last_input_at?: number; focused?: boolean; updated_at?: number } = {};
   if (report.lastInputAt - existing.last_input_at >= PRESENCE_INPUT_STEP_MS) patch.last_input_at = report.lastInputAt;
-  if (existing.focused !== report.focused) patch.focused = report.focused;
   if (now - existing.last_seen >= PRESENCE_SEEN_REFRESH_MS || Object.keys(patch).length > 0) patch.last_seen = now;
-  if (Object.keys(patch).length > 0) patch.updated_at = now;
+  if (Object.keys(patch).length === 0) return patch;
+  if (existing.focused !== report.focused) patch.focused = report.focused;
+  patch.updated_at = now;
   return patch;
 }

@@ -16,6 +16,9 @@
 //   hidden  the tab, window or app went out of sight
 //   blur    the window lost focus
 //   change  the client shows another session, or none
+// These three end at the report's own time of the change when it carries one
+// (`endedAt`: the phone stamps a hide, since iOS can hold the report until the
+// app resumes), kept between the row's start and the server's now.
 import type { Doc, Id } from "../_generated/dataModel";
 import { PRESENCE_IDLE_MAX_MS } from "../presenceState";
 import { canAccessConversation } from "./access";
@@ -41,8 +44,10 @@ export type ViewReport = {
   viewing: Id<"conversations"> | null;
   focused: boolean;
   hidden: boolean;
-  /** The last input on the client; absent when it does not track input (the phone). */
+  /** The last input on the client; absent when it does not track input. */
   lastInputAt?: number;
+  /** When the client says the change happened, if it says. */
+  endedAt?: number;
 };
 
 export type ViewStep = {
@@ -51,10 +56,18 @@ export type ViewStep = {
   open?: Id<"conversations">;
 };
 
+const isIdle = (report: ViewReport, now: number) => report.lastInputAt !== undefined && now - report.lastInputAt >= VIEW_IDLE_MS;
+
+/** The session the report counts as viewing: only a focused, visible client
+ *  with recent input views anything. */
+export function viewedBy(report: ViewReport, now: number): Id<"conversations"> | null {
+  return report.focused && !report.hidden && !isIdle(report, now) ? report.viewing : null;
+}
+
 /** What one report does to the client's open row. */
 export function viewStep(open: ViewRow | null, report: ViewReport, now: number): ViewStep {
-  const idle = report.lastInputAt !== undefined && now - report.lastInputAt >= VIEW_IDLE_MS;
-  const showing = report.focused && !report.hidden && !idle ? report.viewing : null;
+  const idle = isIdle(report, now);
+  const showing = viewedBy(report, now);
   if (open && now - open.seen_at >= VIEW_STALE_MS) {
     return { close: { until: open.seen_at, by: "stale" }, ...(showing ? { open: showing } : {}) };
   }
@@ -65,7 +78,10 @@ export function viewStep(open: ViewRow | null, report: ViewReport, now: number):
   if (!open) return step;
   const close: ViewStep["close"] = idle
     ? { until: Math.max(open.since, report.lastInputAt!), by: "idle" }
-    : { until: now, by: report.hidden ? "hidden" : !report.focused ? "blur" : "change" };
+    : {
+        until: Math.min(now, Math.max(open.since, report.endedAt ?? now)),
+        by: report.hidden ? "hidden" : !report.focused ? "blur" : "change",
+      };
   return { close, ...step };
 }
 
@@ -78,7 +94,8 @@ export function viewEnd(row: ViewRow & { closed_by?: ViewCloseReason }, now: num
 }
 
 /** Apply one report from a client to the log. A conversation the person cannot
- *  open is treated as nothing open. */
+ *  open is treated as nothing open; that is checked only when the report would
+ *  open a row, so an unfocused window's heartbeat reads no conversation. */
 export async function recordView(
   ctx: { db: any },
   userId: Id<"users">,
@@ -91,8 +108,9 @@ export async function recordView(
     .withIndex("by_user_client_open", (q: any) => q.eq("user_id", userId).eq("client_id", client.clientId).eq("until", undefined))
     .first();
   let viewing = report.viewing;
-  if (viewing && viewing !== open?.conversation_id) {
-    const conversation = await ctx.db.get(viewing);
+  const showing = viewedBy(report, now);
+  if (showing && showing !== open?.conversation_id) {
+    const conversation = await ctx.db.get(showing);
     if (!conversation || !(await canAccessConversation(ctx as any, userId, conversation))) viewing = null;
   }
   const step = viewStep(open, { ...report, viewing }, now);

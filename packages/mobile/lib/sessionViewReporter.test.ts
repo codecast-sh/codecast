@@ -1,16 +1,21 @@
 import { expect, test } from "bun:test";
-import { VIEW_HEARTBEAT_MS, createSessionViewReporter } from "./sessionViewReporter";
+import { VIEW_HEARTBEAT_MS, createSessionViewReporter, type SessionViewReport } from "./sessionViewReporter";
 
 function harness() {
   const sent: Array<string | null> = [];
   const hiddenFlags: boolean[] = [];
+  const reports: SessionViewReport[] = [];
+  const clock = { now: 1_000_000, idle: 0 };
   const intervals = new Map<number, () => void>();
   let next = 1;
   const reporter = createSessionViewReporter({
-    send: (v, hidden) => {
-      sent.push(v);
-      hiddenFlags.push(hidden);
+    send: (r) => {
+      sent.push(r.viewing);
+      hiddenFlags.push(r.hidden);
+      reports.push(r);
     },
+    now: () => clock.now,
+    idleMs: () => clock.idle,
     setInterval: (fn, ms) => {
       expect(ms).toBe(VIEW_HEARTBEAT_MS);
       intervals.set(next, fn);
@@ -19,7 +24,7 @@ function harness() {
     clearInterval: (h) => intervals.delete(h as number),
   });
   const beat = () => [...intervals.values()].forEach((fn) => fn());
-  return { reporter, sent, hiddenFlags, beat, intervals };
+  return { reporter, sent, hiddenFlags, reports, clock, beat, intervals };
 }
 
 const screenA = {};
@@ -71,4 +76,19 @@ test("a hide says whether the app went to the background", () => {
   h.reporter.hide(screenA);
   expect(h.sent).toEqual(["a", null, "a", null]);
   expect(h.hiddenFlags).toEqual([false, true, false, false]);
+});
+
+test("every report carries the time since the last touch and the phone's own time", () => {
+  const h = harness();
+  h.reporter.show(screenA, "a");
+  h.clock.now += 30_000;
+  h.clock.idle = 30_000;
+  h.beat();
+  h.clock.now += 5_000;
+  h.reporter.hide(screenA, true);
+  expect(h.reports).toEqual([
+    { viewing: "a", hidden: false, idleMs: 0, at: 1_000_000 },
+    { viewing: "a", hidden: false, idleMs: 30_000, at: 1_030_000 },
+    { viewing: null, hidden: true, idleMs: 30_000, at: 1_035_000 },
+  ]);
 });
