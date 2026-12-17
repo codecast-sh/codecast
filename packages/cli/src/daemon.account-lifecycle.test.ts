@@ -66,6 +66,7 @@ function harness() {
     },
     autoResumeSessionInner: () => { throw new Error("unexpected real launch"); },
     clearHibernationPark: (id: string) => { events.push(`clear:${id}`); },
+    clearResumeFailures: () => {},
     injectViaTmux: async (_target: string, content: string) => { events.push(`inject:${content}`); },
     switchFleetTo: async (profile: string) => {
       hooks.swap(profile);

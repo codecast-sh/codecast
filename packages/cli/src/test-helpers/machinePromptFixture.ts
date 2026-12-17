@@ -10,7 +10,7 @@ import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialo
 import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
 import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
-import { clearPromptHolds, holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
+import { clearPromptHolds, clearResumeFailures, holdConversationForPrompt, isForcedPastDialog, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
 import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END } from "../tmuxPaste";
@@ -187,7 +187,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     fs, os, path, randomUUID, CONFIG_DIR: directory, EXEC_TIMEOUT_MS: 1000,
     isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
-    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, typedPollAnswer, typedMenuReply, isForcedPastDialog, setForcedPastDialog,
+    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, typedPollAnswer, typedMenuReply, isForcedPastDialog, setForcedPastDialog,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel,
     clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END,
     tmuxExec, execAsync, redactSecrets, stepTimer,
@@ -293,7 +293,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     holdForInProcessSubagent: (file: unknown, conversationId: string) => hooks.promote(conversationId),
     // No session here last ran by hand in another terminal (handHostGrace.ts).
     waitForHandHost, deadClaims: new Map(), registryRegistrationFor: () => null, MACHINE_BOOTED_AT: 0,
-    resetSessionDeliveryFailures: () => {}, materializedSessions: new Set(), postDeliveryHealthCheck: async () => {},
+    resetSessionDeliveryFailures: () => {}, recordSessionDeliveryFailure: () => {}, unresumableConversations: new Set<string>(), materializedSessions: new Set(), postDeliveryHealthCheck: async () => {},
     autoResumeSession: (...args: unknown[]) => hooks.resume(...args), repairAndResumeSession: (...args: unknown[]) => hooks.repair(...args), conversationForbidsResurrection: async () => hooks.retired, RetiredConversationHoldError, materializeSession: fail("materialize"),
     claudeProfileLaunchFor: async () => null, resolveClaudeProfile: async () => null,
     // The delivery path's resume-then-repair step (daemon.ts resumeOrRepair), minus its transfer-cancel bookkeeping.

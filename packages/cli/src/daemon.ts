@@ -21,7 +21,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { isClosedSession, isLoopFresh, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures } from "./pendingPromptHold.js";
 import { typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
@@ -2581,6 +2581,7 @@ async function clearConversationDeliveryAndResumeState(
   if (!conversationId) return;
   conversationResumeFailures.delete(conversationId);
   repairAttempts.delete(conversationId);
+  clearResumeFailures(conversationId, logDelivery);
 
   if (syncServiceRef) {
     syncServiceRef.resetInjectedMessages(conversationId).catch(logConvexFailure);
@@ -26307,6 +26308,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     };
     const resumed = await (resumeInnerForTests ?? autoResumeSessionInner)(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, resumeOpts).catch((err) => claudeProfileRefused(err, logDelivery));
     if (resumed && resumeInFlight.get(sessionId) === promise) clearHibernationPark(sessionId, conversationId);
+    if (resumed && opts?.userInitiated && conversationId) clearResumeFailures(conversationId, logDelivery);
     return resumed;
   });
   resumeInFlight.set(sessionId, promise);
@@ -28837,7 +28839,11 @@ async function deliverMessageIntoSession(
       logDelivery(`Auto-resume failed for ${sessionId.slice(0, 8)}, attempting repair...`);
       return repairAndResumeSession(sessionId, content, titleCache, undefined, conversationId, agentTypeHint ?? detectedType, { delivery: { messageId, conversationId } });
     },
-  );
+  ).catch((err) => {
+    if (err instanceof ForeignWriterHoldError) noteResumeFailure(conversationId, err.holdReason, logDelivery);
+    throw err;
+  });
+  if (outcome === null) noteResumeFailure(conversationId, "resuming this session keeps failing", logDelivery);
   // A resume that delivered: the session is healthy again, and its new pane
   // gets the same prompt watch and health check a live delivery gets.
   const resumedDelivery = (via: string, sid: string): true => {
@@ -34431,6 +34437,8 @@ async function main(): Promise<void> {
         const msg = { ...pendingMsg, ...claimed };
         const forced = msg.delivery_force === true;
         setForcedPastDialog(msg._id, forced);
+        // Parked (noteResumeFailure): silent, the park was logged once.
+        if (!forced && resumeParkRemainingMs(msg.conversation_id) > 0) continue;
         // The terminal is waiting for a human answer: a paste would answer it,
         // so the conversation is skipped until the prompt closes or the hold
         // window lapses (see pendingPromptHold). Not a retry, not an attempt.
@@ -34626,6 +34634,7 @@ async function main(): Promise<void> {
             }),
           ]);
           if (delivered) {
+            clearResumeFailures(msg.conversation_id, logDelivery);
             logDelivery(`SUCCESS: msg=${msg._id.slice(0, 8)} injected${isCompactionRecovery ? " (compaction recovery)" : ""}`);
             // The daemon just put a prompt in front of the agent — report the
             // turn start itself instead of waiting for the session's
@@ -34692,7 +34701,9 @@ async function main(): Promise<void> {
             // block the retry it just scheduled (and abort the mark's background retry,
             // which is correct: an "injected" write for an undelivered message strands it).
             injectedMessageTs.delete(msg._id);
-            scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, messageContent);
+            // Parked: back to pending as a hold, with no timer of its own.
+            if (resumeParkRemainingMs(msg.conversation_id) > 0) rependAfterAttempt(syncService, msg._id, { holdReason: "resuming this session keeps failing" }).catch(logConvexFailure);
+            else scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, messageContent);
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
@@ -34712,6 +34723,8 @@ async function main(): Promise<void> {
             logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${hold.holdReason} in conv=${msg.conversation_id.slice(0, 12)}; retrying when the screen changes`);
             holdConversationForPrompt(msg.conversation_id);
             rependAfterAttempt(syncService, msg._id, hold).catch(logConvexFailure);
+          } else if (err instanceof ForeignWriterHoldError && resumeParkRemainingMs(msg.conversation_id) > 0) {
+            rependAfterAttempt(syncService, msg._id, { holdReason: err.holdReason, holdScreen: err.holdScreen }).catch(logConvexFailure);
           } else if (err instanceof CloudAgentHoldError || err instanceof SwapHeldError || err instanceof RunLimitHoldError || err instanceof ForeignWriterHoldError || err instanceof BlankStartHoldError || err instanceof PromotionHoldError || err instanceof TerminalHoldError || err instanceof BackendSwitchHoldError) {
             // A cloud agent that cannot take the message yet (its setup is
             // missing, or a turn is still running): held with its reason,
