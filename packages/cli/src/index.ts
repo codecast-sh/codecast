@@ -4619,7 +4619,7 @@ accountsCmd
   )
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
-  .option("--force", "with --continue: switch even when the account's meter shows no room (refused otherwise, naming accounts that have room)")
+  .option("--force", "with --continue: switch even onto an account with no room")
   .action(async (name: string, options: any) => {
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
