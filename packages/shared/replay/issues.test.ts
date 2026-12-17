@@ -84,6 +84,18 @@ describe("replayIssues", () => {
     expect(rage("https://app.example.com/a").fp).not.toBe(rage("https://app.example.com/b").fp);
   });
 
+  test("a Convex refusal the page shows files nothing; a plain server error still does (eg-6441)", () => {
+    const head = "[CONVEX M(accountSwitch:removeAccountProfile)] [Request ID: fca3fe58cb802e67] Server Error";
+    const refusal = `${head}\nUncaught ConvexError: {"message":"\\"ankit\\" is that machine's active login"}\n    at handler (../../convex/accountSwitch.ts:1035:12)`;
+    const crash = `${head}\nUncaught Error: "ankit" is that machine's active login\n    at handler (../../convex/accountSwitch.ts:1035:12)`;
+    const at = (message: string): ReplayEvent[] => [{ type: "nav", t: 0, url: page }, { type: "console", t: 5, level: "error", message }];
+    expect(replayIssues(at(refusal))).toEqual([]);
+    expect(replayIssues(at(`[CONVEX M(a:b)] ConvexError {\n  "message": "no"\n}`))).toEqual([]);
+    expect(replayIssues(at(crash))).toHaveLength(1);
+    // Thrown past the page, a ConvexError is an "error" event, not Convex's log line, and still files.
+    expect(replayIssues([{ type: "nav", t: 0, url: page }, { type: "error", t: 5, message: "Uncaught ConvexError: boom" }])).toHaveLength(1);
+  });
+
   test("repeated clicks on text, fields and choices are not rage, nor is Cloudflare's own traffic", () => {
     const burst = (target: { label: string; role?: string; selector: string }): ReplayEvent[] => [0, 200, 400].map((t) => ({ type: "click", t, ...target }));
     expect(replayIssues([{ type: "nav", t: 0, url: page }, ...burst({ label: "", selector: "p.lead" })])).toEqual([]);

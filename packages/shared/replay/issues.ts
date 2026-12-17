@@ -141,7 +141,18 @@ export function serviceOf(route: string): string {
 }
 
 type ErrorEvent = Extract<ReplayEvent, { type: "error" | "console" }>;
-const isErrorEvent = (e: ReplayEvent): e is ErrorEvent => e.type === "error" || (e.type === "console" && e.level === "error");
+const isErrorEvent = (e: ReplayEvent): e is ErrorEvent =>
+  e.type === "error" || (e.type === "console" && e.level === "error" && !isConvexRefusal(e.message));
+
+/**
+ * The line Convex's client logs when a mutation answers with a ConvexError:
+ * a refusal the server shaped for the person, which the page shows them. It
+ * is the product answering, not a wall, so it files no issue (eg-6441). A
+ * plain Error, or a ConvexError nobody caught (an "error" event), still does.
+ */
+function isConvexRefusal(message: string): boolean {
+  return /^\[CONVEX [A-Z]+\(/.test(message) && /(?:^|\n)\s*Uncaught ConvexError\b|^\[CONVEX [^\]]*\] ConvexError /.test(message);
+}
 
 /**
  * Each error event's failure: errors within ECHO_MS of the one before are one

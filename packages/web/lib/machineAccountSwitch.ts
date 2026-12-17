@@ -3,6 +3,9 @@
 // (or the heartbeat's active_email moves). Callers must not treat "command
 // inserted" as success — that is what made Switch look like a no-op.
 
+import { profileIsCurrentLogin } from "@codecast/convex/convex/ccAccountsShared";
+export { profileIsCurrentLogin };
+
 export const MACHINE_SWITCH_TIMEOUT_MS = 90_000;
 export const MACHINE_SWITCH_SLOW_MS = 12_000;
 
@@ -30,21 +33,6 @@ export function machineSwitchBlock(opts: {
     };
   }
   return null;
-}
-
-/** True when this saved profile is the machine's current Claude login.
- *  Email is the real identity; a snapshot that never stored one still
- *  matches when its name is the current email's local part — that is how
- *  the chip labels an unsaved login, and how a click on that row used
- *  to queue a switch to the account already in use. */
-export function profileIsCurrentLogin(
-  profile: { name: string; email?: string },
-  activeEmail?: string | null,
-): boolean {
-  if (!activeEmail) return false;
-  if (profile.email && profile.email === activeEmail) return true;
-  if (!profile.email && profile.name === activeEmail.split("@")[0]) return true;
-  return false;
 }
 
 /** True when this profile is the account the machine's sessions run on: the

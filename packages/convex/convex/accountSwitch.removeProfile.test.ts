@@ -37,6 +37,18 @@ describe("removing a saved profile", () => {
     expect(f.device.cc_accounts.profiles.map((p: any) => p.name)).toEqual(["ankit", "work"]);
   });
 
+  test("a profile saved without an email is the machine's login by its name, and is refused too", async () => {
+    const f = fixture();
+    f.device.cc_accounts.profiles[0] = { name: "ankit" };
+    await expect((removeAccountProfile as any)._handler(f.ctx, { name: "ankit", device_id: "mac" })).rejects.toBeInstanceOf(ConvexError);
+    expect(f.tables.daemon_commands).toHaveLength(0);
+  });
+
+  test("a bad profile name is refused with its sentence", async () => {
+    const f = fixture();
+    await expect((removeAccountProfile as any)._handler(f.ctx, { name: "../x", device_id: "mac" })).rejects.toBeInstanceOf(ConvexError);
+  });
+
   test("removing another saved profile still queues the removal", async () => {
     const f = fixture();
     await (removeAccountProfile as any)._handler(f.ctx, { name: "work", device_id: "mac" });
