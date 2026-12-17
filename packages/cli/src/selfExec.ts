@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { noEnvFileArgs } from "./castInvocation.js";
 import { entryArgv } from "./bunIsolation.js";
+export { commandOf } from "./bunIsolation.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // This module's own extension says whether it runs from source (.ts) or a bundle (.js). Guessing
@@ -36,4 +37,9 @@ export function selfExecArgv(...argv: string[]): string[] {
   if (args[0] === "--") return [executablePath, ...args];
   const entry = args.findIndex((a) => !a.startsWith("--"));
   return [...entryArgv(executablePath, args[entry]!), ...args.slice(entry + 1)];
+}
+
+/** This process's own argv, run again under the same checkout isolation (a daemon replacing itself). */
+export function selfArgv(): string[] {
+  return [...entryArgv(process.execPath, process.argv[1]!), ...process.argv.slice(2)];
 }
