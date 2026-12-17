@@ -9,7 +9,7 @@ import type { Fixture } from '../../adapters/resolver';
 import { CALL_MODEL } from '../../models';
 import { REPO_ROOT } from '../../paths';
 import type { CallResult, ReplayCtx, ReplayResult, SurfaceRequest } from '../../surface';
-import settle, { settleCapture, type SettleLabel, type SettleSnap } from './index';
+import settle, { doneClaimOf, settleCapture, type SettleLabel, type SettleSnap } from './index';
 import { meta } from './meta';
 
 // The 17 cases came out of packages/convex/scripts/settle-eval.ts (deleted
@@ -80,12 +80,38 @@ describe('settle fixtures', () => {
   test('each replay sends the request prod builds over the same tail, and nothing else', async () => {
     for (const { kase, fixture } of fixtures) {
       const tail = shapeSettleTail(fixture.snapshot.newestFirst);
+      const doneClaim = kase.startsWith('claimed-done-');
       const { sent } = await replayWith(fixture.snapshot, 'VERDICT: done\nSUMMARY: Did it.');
       expect(sent, kase).toHaveLength(1);
-      expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail));
-      expect(sent[0], kase).toEqual(settleRequest(tail));
+      expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail, { doneClaim }));
+      expect(sent[0], kase).toEqual(settleRequest(tail, { doneClaim }));
       expect(sent[0]!.model, kase).toBe(CALL_MODEL);
     }
+  });
+
+  test('every claimed-done fixture is its base fixture with the done claim set (ct-113546)', () => {
+    for (const { kase, fixture } of fixtures.filter((f) => f.kase.startsWith('claimed-done-'))) {
+      const base = fixtures.find((f) => f.kase === kase.replace('claimed-done-', ''))!.fixture;
+      expect(fixture.snapshot, kase).toEqual({ ...base.snapshot, doneClaim: true });
+    }
+  });
+});
+
+describe('settle done claim', () => {
+  const call = (command: string) => ({ id: 'c', name: 'Bash', input: JSON.stringify({ command }) });
+  const snap = (newestFirst: SettleSnap['newestFirst']): SettleSnap => ({ newestFirst });
+
+  test("reads the claim off the final turn's last pin, as the daemon reports it", () => {
+    expect(doneClaimOf(snap([{ role: 'assistant', content: 'Shipped.' }, { role: 'assistant', content: '', tool_calls: [call("cast state --status done - <<'EOF'\nShipped\nEOF")] }]))).toBe(true);
+    expect(doneClaimOf(snap([{ role: 'assistant', content: '', tool_calls: [call('cast state --status dormant "Waiting on CI"')] }]))).toBe(false);
+    // The last pin of the turn wins.
+    expect(doneClaimOf(snap([{ role: 'assistant', content: '', tool_calls: [call('cast state --status blocked "x"')] }, { role: 'assistant', content: '', tool_calls: [call('cast state --status done "y"')] }]))).toBe(false);
+  });
+
+  test('a pin from before the newest user message claims nothing; an explicit doneClaim wins', () => {
+    const earlier = [{ role: 'user', content: 'one more thing' }, { role: 'assistant', content: '', tool_calls: [call('cast state --status done "x"')] }];
+    expect(doneClaimOf(snap([{ role: 'assistant', content: 'Here it is.' }, ...earlier]))).toBe(false);
+    expect(doneClaimOf({ newestFirst: [{ role: 'assistant', content: 'ok' }], doneClaim: true })).toBe(true);
   });
 });
 

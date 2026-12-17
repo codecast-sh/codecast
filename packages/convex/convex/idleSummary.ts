@@ -241,7 +241,7 @@ export const getMessagesForSummary = internalQuery({
   args: {
     conversation_id: v.id("conversations"),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ messages: SettleTailMessage[]; doneClaim: boolean }> => {
     // 30, not 10: agentic tails are mostly tool-result carriers, and a window
     // that filters down to nothing produces no summary at all.
     const messages = await ctx.db
@@ -251,12 +251,28 @@ export const getMessagesForSummary = internalQuery({
       )
       .order("desc")
       .take(SETTLE_TAIL_MESSAGES);
-    return shapeSettleTail(messages as any[]);
+    // The daemon reports "done" while the agent's done pin answers its latest
+    // turn: the settle then checks that claim (classifySettle's gate).
+    const session = await ctx.db
+      .query("managed_sessions")
+      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", args.conversation_id))
+      .first();
+    return { messages: shapeSettleTail(messages as any[]), doneClaim: session?.agent_status === "done" };
   },
 });
 
+// The last line of the "how to decide" rules. On a settle the agent did not
+// declare, doubt goes to the person. On a done claim (the daemon reports the
+// agent's done pin) the check only refutes: an ask the delivered work still
+// depends on refutes it, a choice about what comes next does not, and doubt
+// leaves the claim standing (ct-113546: the cheap model filed optional "your
+// call" endings as asks, 0 of 25 replays done).
+const UNDECLARED_DOUBT = "When in doubt whether the work asked for is finished, choose needs_input: misfiling a blocked agent as done stalls its work silently, while misfiling a finished one as needs_input only costs the human a glance.";
+const DONE_CLAIM_FRAME = `The agent declared this work done. You are checking that claim, so the verdict is done or needs_input. First find the request the work answers (the person's message, or the task it was given), then ask one question: does the FINAL MESSAGE deliver it? If it does, the verdict is done, even when the message goes on to hand the person a decision, a "your call", a question or an offer about what to do NEXT (whether to build more, change a setting, run another check, file something): those are follow-ups the person picks up at leisure, however the message labels them. The verdict is needs_input only when the requested work itself is not delivered, or cannot finish, without something from the person (an answer it needs, an item only they can do, a block), or when the message says an earlier ask of the person is still open.`;
+const DONE_CLAIM_DOUBT = "When in doubt, the claim stands: done.";
+
 // The classifier prompt, pure so the settle eval grades the exact prod text.
-export function buildSettlePrompt(messages: SettleTailMessage[]): string {
+export function buildSettlePrompt(messages: SettleTailMessage[], opts: { doneClaim?: boolean } = {}): string {
   const messageText = messages
     .map((m) => {
       if (m.role === "note") return `Note: ${m.content}`;
@@ -266,7 +282,7 @@ export function buildSettlePrompt(messages: SettleTailMessage[]): string {
     .join("\n\n");
 
   return `An agent session just went quiet after its FINAL MESSAGE below. Decide who acts next, then describe the moment in one sentence.
-
+${opts.doneClaim ? `\n${DONE_CLAIM_FRAME}\n` : ""}
 Reply with exactly two lines:
 VERDICT: <needs_input | done | machine_wait>
 SUMMARY: <one sentence>
@@ -280,7 +296,7 @@ How to decide — read the FINAL MESSAGE first and let it decide; earlier messag
 Findings are not asks: an audit or report that lists problems it found, gaps or risks is a delivery (done) — the human reads it, along with any fixes it recommends or offers. It is needs_input only when the report itself cannot finish without the human ("confirm X before I continue", "which scope do you want me to audit").
 The test is whether the thing ASKED FOR is finished. An audit asked for as an audit is finished when the report lands (done). A fix, feature or change is finished only when it is built — a root cause found, a plan written, an approach proposed on the way to it leaves the work ahead (needs_input).
 A machine message after the final message that acknowledges or harvests it (a teammate shutdown_request, "report received") means the delivery landed: done.
-When in doubt whether the work asked for is finished, choose needs_input: misfiling a blocked agent as done stalls its work silently, while misfiling a finished one as needs_input only costs the human a glance.
+${opts.doneClaim ? DONE_CLAIM_DOUBT : UNDECLARED_DOUBT}
 
 SUMMARY rules — for needs_input write the imperative action the human should take, starting with a verb ("Confirm the exact UI change needed", "Choose between the two proposed approaches"); for machine_wait say what it waits on, starting with "Waiting on" ("Waiting on the scheduled check to confirm both deploys"); for done summarize what was last completed, starting with a verb ("Deployed auth fix and verified tests pass"). Never use "please", "the user", or "you". Be specific. One sentence. No quotes or JSON.
 
@@ -288,20 +304,20 @@ Conversation:
 ${messageText}`;
 }
 
-/** The settle classifier request prod posts for a shaped tail. */
-export function settleRequest(tail: SettleTailMessage[]): SurfaceRequest {
-  return { model: CHEAP_MODEL, max_tokens: 200, prompt: buildSettlePrompt(tail) };
+/** The settle classifier request prod posts for a shaped tail; `doneClaim` when it checks the agent's done pin. */
+export function settleRequest(tail: SettleTailMessage[], opts: { doneClaim?: boolean } = {}): SurfaceRequest {
+  return { model: CHEAP_MODEL, max_tokens: 200, prompt: buildSettlePrompt(tail, opts) };
 }
 
 async function classifySettledTail(ctx: any, conversationId: any): Promise<void> {
-  const messages: SettleTailMessage[] = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
+  const { messages, doneClaim }: { messages: SettleTailMessage[]; doneClaim: boolean } = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
     conversation_id: conversationId,
   });
 
   if (messages.length === 0) return;
 
   try {
-    const reply = await callModel({ ...settleRequest(messages), label: "Idle summary", gate: { ctx, scope: { conversationId } } });
+    const reply = await callModel({ ...settleRequest(messages, { doneClaim }), label: "Idle summary", gate: { ctx, scope: { conversationId } } });
     if (!reply) return;
     const { verdict, summary } = parseSettleReply(reply.text);
     const usableSummary = summary && isUsableIdleSummary(summary) ? summary : undefined;
@@ -361,7 +377,9 @@ export const classifySettle = internalMutation({
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || !conv.message_count) return { scheduled: false, reason: "no_content" };
-    if (conv.is_subagent || conv.is_workflow_sub) return { scheduled: false, reason: "subagent" };
+    // A nested row speaks through its lead; one adopted into the inbox stands
+    // as its own card, so it needs a verdict of its own (ct-113549).
+    if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return { scheduled: false, reason: "subagent" };
     if (conv.inbox_killed_at) return { scheduled: false, reason: "killed" };
     if (isClosedSession(conv)) return { scheduled: false, reason: "closed" };
     const session = await ctx.db
