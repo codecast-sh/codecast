@@ -73,7 +73,7 @@ import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
-import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels } from "@codecast/shared/contracts";
+import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
@@ -577,7 +577,6 @@ async function stampManualRecovery(
   }
 }
 
-const SWITCH_CONTINUE_WAIT_MS = 2 * 60_000;
 const SWITCH_CONTINUE_POLL_MS = 3_000;
 
 export const enqueueSwitchContinue = internalMutation({
@@ -594,9 +593,10 @@ export const enqueueSwitchContinue = internalMutation({
     // The daemon kills each session before it continues it. A continue that
     // lands first goes into the turn the kill interrupts and is lost, and the
     // daemon's own continue then dedupes against it (jx7e8bb, 2026-12-16), so
-    // the backup waits for the command to run, up to SWITCH_CONTINUE_WAIT_MS.
+    // the backup waits for the command to run, or to outlive its TTL, after
+    // which no daemon will run it.
     const command = await ctx.db.get(args.command_id);
-    if (command && !command.executed_at && Date.now() - command.created_at < SWITCH_CONTINUE_WAIT_MS) {
+    if (command && !command.executed_at && Date.now() - command.created_at < DAEMON_COMMAND_TTL_MS) {
       await ctx.scheduler.runAfter(SWITCH_CONTINUE_POLL_MS, internal.accountSwitch.enqueueSwitchContinue, args);
       return;
     }
