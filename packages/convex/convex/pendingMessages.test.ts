@@ -331,12 +331,20 @@ const createDeliverCtx = (rows: Array<Record<string, any>>, convs: Record<string
           // Matches every field the range names, whichever index it reads.
           withIndex(_indexName: string, builder: (q: any) => unknown) {
             const eqs: Record<string, any> = {};
-            const lts: Record<string, any> = {};
-            const q = { eq(field: string, value: any) { eqs[field] = value; return q; }, lt(field: string, value: any) { lts[field] = value; return q; } };
+            const bounds: Array<(r: Record<string, any>) => boolean> = [];
+            const bound = (field: string, test: (a: any) => boolean) => { bounds.push((r) => r[field] !== undefined && test(r[field])); return q; };
+            const q = {
+              eq(field: string, value: any) { eqs[field] = value; return q; },
+              lt: (field: string, value: any) => bound(field, (a) => a < value),
+              lte: (field: string, value: any) => bound(field, (a) => a <= value),
+              gt: (field: string, value: any) => bound(field, (a) => a > value),
+            };
             builder(q);
-            const matching = () => rows.filter((r) =>
-              Object.entries(eqs).every(([f, v]) => r[f] === v) && Object.entries(lts).every(([f, v]) => r[f] !== undefined && r[f] < v));
+            const matching = () => rows.filter((r) => Object.entries(eqs).every(([f, v]) => r[f] === v) && bounds.every((b) => b(r)));
             return {
+              async first() {
+                return matching().sort((a, b) => (a.conversation_id < b.conversation_id ? -1 : 1))[0] ?? null;
+              },
               async collect() {
                 return matching();
               },
@@ -413,7 +421,7 @@ describe("collectDeliverableForOwner", () => {
       createDeliverCtx(rows, Object.fromEntries(rows.map((r) => [r.conversation_id, { _id: r.conversation_id, user_id: "u1" }]))).ctx as any, "u1" as any, "dev1");
 
     const own = await read(backlog("dev1"));
-    expect(own.length).toBe(200);
+    expect(own.length).toBe(250);
     expect(own[0]._id).toBe("m0");
     const unstamped = await read(backlog());
     expect(unstamped.length).toBe(50);

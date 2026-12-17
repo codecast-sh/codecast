@@ -6,6 +6,7 @@ import type { DeliveryTarget, TargetAdapter } from "./targets.js";
 export type PendingRow = {
   _id: string;
   content: string;
+  spread_next?: string;
   session_id?: string;
   from_conversation_id?: string;
   delivery_target?: DeliveryTarget;
