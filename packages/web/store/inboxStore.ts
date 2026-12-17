@@ -411,6 +411,7 @@ import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
+import { dropFolderBoundTeamPick, paintReconfigure, paintSessionProject, yieldLaunchFields } from "./sessionRowPaint";
 import { createShareLinkSlice, type ShareLinkSliceActions } from "./shareLinkSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
 import { createComposeSlice, composeDraftContent, type ComposeInstance, type ComposeSliceState, type SessionStart } from "./composeSlice";
@@ -5765,16 +5766,6 @@ import { isForeignCard, teamMembersOf } from "../lib/activeTeam";
 import { escalationRole } from "../lib/decisions/escalationRole";
 import type { TeamShareMode } from "../lib/teamFeedRows";
 
-// A Team pick names the folder's team (the sharing menu offers Team only where
-// that team has Team sessions on), so a real folder change drops it and the new
-// folder's default applies: a pick made in one folder must never start a Team
-// session in another team. Share levels carry over against the new team.
-function dropFolderBoundTeamPick(draft: any, id: string, path: string) {
-  for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
-    if (row?._team === "team" && (row.git_root || row.project_path) !== path) delete row._team;
-  }
-}
-
 // Thin InboxSession synthesized from a `favorites` list entry (listFavorites) for
 // a kept session that isn't in the cache — an old favorite the inbox window never
 // loaded. Enough for the shelf row + navigation; clicking hydrates the rest.
@@ -9174,8 +9165,7 @@ function scheduleResolvedSessionContinuations(
         // parked, its frozen outbox args are stale. Reconfigure the still-blank
         // real session before releasing any first-message waiter.
         if (launchReconfigure) {
-          // A profile left behind because the machine lacks it is cleared on the row too.
-          if (launchReconfigure.claude_profile === null) useInboxStore.getState().setConversationClaudeProfile(convexId, null);
+          (useInboxStore.getState() as any)._yieldLaunchFields(convexId, created?._launchSnapshot, launchReconfigure);
           try {
             await useInboxStore.getState().convCommand(convexId, "reconfigureSession", launchReconfigure);
           } catch (error) {
@@ -12923,6 +12913,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         appendOptimisticMessage(this, convId, agentType === "codex" ? "<turn_aborted>" : "[Request interrupted by user]");
       }
     }
+    if (command === "reconfigureSession" && extraArgs) paintReconfigure(this, convId, extraArgs);
     if (optimistic && this.sessions[convId]) Object.assign(this.sessions[convId], optimistic);
   }),
 
@@ -13957,16 +13948,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   updateSessionProject: action(function (this: Draft, id: string, projectPath: string) {
-    dropFolderBoundTeamPick(this, id, projectPath);
-    if (this.sessions[id]) {
-      this.sessions[id].project_path = projectPath;
-      this.sessions[id].git_root = projectPath;
-    }
-    if (!this.conversations[id]) {
-      this.conversations[id] = { _id: id } as any;
-    }
-    this.conversations[id].project_path = projectPath;
-    this.conversations[id].git_root = projectPath;
+    paintSessionProject(this, id, projectPath);
   }),
 
   // The machine row's stamp. Local-only (`sync`): the conversations table has no
@@ -14485,6 +14467,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // =====================
   // SESSION ID RESOLUTION
   // =====================
+
+  _yieldLaunchFields: sync(function (this: Draft, id: string, created: Record<string, any> | undefined, sent: Record<string, any>) {
+    yieldLaunchFields(this, id, created, sent);
+  }),
 
   _rekeySession: sync(function (this: Draft, sessionId: string, convexId: string) {
     rekeyPending(this.pending, sessionId, convexId);
