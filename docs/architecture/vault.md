@@ -45,7 +45,9 @@ transcript, sent to a model provider. That changes what "best" means.
    (production database, live payment keys) needs a person's approval per
    session before any agent reads it: the read becomes a decision card
    ("jx7… wants live-stripe for: refund order 123", Approve for this session
-   / Deny), and the approval is the audit record. No per-agent ACL matrix.
+   / Deny), and the approval is the audit record. A few crown jewels are
+   also restricted to the groups and people who may use them (Access); the
+   rest stay open to the team, which is the default.
 4. **Every read is attributable.** Each read names the session, so "which
    agent used the prod key last Tuesday" is one click, and an agent's use of
    a secret shows up in its transcript as a card with the name, never the
@@ -213,11 +215,91 @@ named with its workspace and nothing is filed.
 
 ## Access
 
-A team secret is readable and usable by every member of the team and by their
-agents; that is the point. Writes are open to members; delete and changing a
-team secret's scope go through the consequential confirm. A personal secret is
-its owner's alone. Reads go through the workspace chokepoint like every work
-item; no path reads `team_id` for access.
+A personal secret is its owner's alone. A team secret carries an optional
+`access` (`shared/contracts/secretAccess.ts`): a role for everyone in the
+team (`manage`, `use` or `none`) and grants of `use` or `manage` to groups
+(`team_groups`, `team_group_members`) and people. Absent means everyone in the
+team manages it, so a team that restricts nothing sees no change. A secret is
+**restricted** when the team's role is not `manage`.
+
+A person's role is the highest of the team's, their own grant and the grants
+of the groups they are in; there are no deny rules. `none` sees a locked row
+(name, kind, short id, status `locked`, and who has access), never env, sites,
+note, fingerprint, guards, usage or request text. A requested row is never
+locked. `use` reads the value everywhere (reveal, `get`, `run`, `env`, `otp`,
+sign-in) and holds it in the redaction feed. `manage` adds rotate, fill,
+restore, edit, the guards, delete and access. Team admins hold no role by
+being admins: they read any restricted secret's activity and can always change
+its access (the override), which takes a passkey, notifies its managers and
+is recorded, so no secret is left unmanageable. The person who creates a
+secret, and the one who fills a request, keep manage.
+
+**The judge.** `lib/secretAccess.ts` `vaultAccessFor` reads the caller's
+memberships and groups once and answers a role per row, reading the team off
+`workspace`, never `team_id`. `findSecret` takes a required `need`; the value
+paths judge again inside `recordReads` and `storeValue`, so a change that lands
+mid-call takes effect. Every access, group and membership change moves the
+team's redaction version.
+
+**Who changes what.** Once a restricted secret exists, only a person signed in
+changes its value, name, env, sites or access, or deletes it
+(`heldForPerson`); a token sets access only where a value first lands (create,
+request, fill) and may switch a guard on. A widening goes through the
+consequential confirm, takes a passkey on a Touch ID secret, and is held in an
+agent-driven tab; a change that would leave nobody able to manage the secret
+is refused. A sign-in saved again from the person's own Chrome at their ask on
+the web counts as theirs (`captureAskedFor`). All of it ends in
+`lib/secretAccessWrites.ts` `afterAccessChange`: who lost use and who gained
+it, exposure, the losers' approvals ended, an `access_changed` event with a
+one-line detail, and a notice to the managers of a change they did not make.
+
+**Exposure.** Every member's daemon held every team value, so restricting an
+existing secret cannot take back the copies out. At a narrowing, the current
+value is marked `exposed_at` when someone losing use is recorded holding it
+(a read, a sign-in, a daemon copy, a reveal), and each live kept version by the
+same test before it was rotated away. Only a rotate or fill storing a value
+whose digest differs clears it; versions keep their digest and mark, so a
+restore brings both back. A sign-in has no digest, so any rotate or fill clears
+its mark (the panel says to sign out its other sessions first). The list and
+the Access section show "Old value out" with Rotate.
+
+**The redaction feed** holds a restricted secret's current value for every
+user with use, and for anyone whose agents read the current value, until the
+next value. A person who lost use and held only a daemon copy stops receiving
+it. `recordRedactionSync` judges every row again before a value leaves.
+
+**Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`
+records, once per session and person, everyone other than the session's runner
+(`conversation.user_id`) whose message entered it (`enqueuePendingMessage`). A
+session's outside input also counts the sessions it came from
+(`parent_conversation_id`, `forked_from`, `spawned_by_conversation_id`,
+`handed_off_from_conversation_id`, eight at most), their runners and what they
+recorded. A message from another session brings that session's people, copied
+into the receiving session at the send (`recordOutsideInput`), so a read walks
+only its own lineage. An agent read of a
+restricted secret from a session holding input from someone without use on it
+files the Ask first card ("… · holds input from Bob, without access"), and an
+approval covers only the people it named. Who approves any read card needs use
+on every secret it covers and is never a person it names. The boundary for a
+secret that must survive a hostile message is Ask first with Touch ID.
+
+**Asking for access.** A read of a secret its caller cannot use says who
+manages it and how to ask. `cast vault request <locked name> --why` (or Ask for
+access on the web) files an ask (`secret_access_asks`): from a session the
+asker runs, a decision on that session addressed to the secret's managers
+(`lib/secretAccessAsks.ts`), else a notice to them. Addressing only routes it:
+Give needs manage or the admin override, a person signed in, never the asker,
+a role, a policy or a session answering for them, with the `approve` passkey
+on a Touch ID secret or an override. **Give for this session** writes an
+approval (`via: "give"`) covering that session and the sessions it launches
+under the same account; **Give always** adds a use grant; **Decline** holds the
+asker's asks for that secret for a day. The Access section lists live session
+gives with their time left and ×.
+
+**Leaving.** `endMembership` removes the person's grants, group rows and asks
+in the team, settles each restricted secret as a narrowing, and tells the
+admins about any secret left without a manager; a team being deleted skips the
+events and notices.
 
 ## Surfaces
 
@@ -252,6 +334,15 @@ item; no path reads `team_id` for access.
   (a host like `expo.dev`, a URL) as links (`splitLinks`,
   `shared/contracts/textLinks.ts`), on the web, the transcript card and the
   phone.
+- **Access on the page.** A restricted row carries a chip (a group, one
+  person, or how many), "Old value out" when exposed; locked rows sort last,
+  dimmed, with "No access" and no env or sites. A lock chip in the header
+  filters to restricted secrets, and a person's or group's name in the search
+  finds the secrets naming them. The detail panel's Access section is shaped
+  like a sharing dialog; a locked secret's panel shows who has it and Ask for
+  access. The Add dialog restricts a new team secret to groups and people.
+  Settings > Vault groups lists each group's people and the secrets it opens;
+  admins edit it.
 - **Cmd+K.** A secret's name, env var, site or short id finds it in the
   palette (`components/secrets/PaletteSecrets.tsx`, `matchPaletteSecrets`):
   Enter opens it in the Vault, and Copy value, Copy password and Copy 2FA
@@ -651,6 +742,20 @@ use it.
   enrollment email and the passkey list are how that is noticed.
 - Approving an Ask first decision from the phone or the desktop app takes the
   hand-off through `/confirm`, a browser round trip per approval.
+
+- Access is a tripwire against a teammate's message, not a boundary: an
+  agent that unsets its session variable or names another of its person's
+  sessions reads without the outside-input card; a session started without its
+  parent link, a lineage longer than eight sessions, and system relays that
+  carry a teammate's words under the owner's id (`tellRole`, decision
+  handoffs) or what an agent reads by itself (a task, a doc, a PR comment) are
+  not counted. Ask first with Touch ID is the boundary.
+- People who never had use hold no known-value redaction for a restricted
+  secret: a value pasted from an old `.env` syncs with only credential-shape
+  redaction. A server-side known-value pass at ingest would close it.
+- Agents read with their person's access: an org role's standing session and
+  the hosted agent hold their host person's. Groups are set on the web only;
+  the CLI's `--only` names people.
 
 ## Not in this build
 
