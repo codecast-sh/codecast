@@ -19193,10 +19193,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     const menuSteps = pollMenuSteps(poll);
     for (const step of menuSteps) {
       // Enter takes whatever row is highlighted, and this answer names none.
-      if (liveMenu.unnumbered && step.key === "Enter") {
-        log(`Dropped a bare Enter for the "${liveMenu.question}" dialog in ${target}: it names no option`);
-        return;
-      }
+      if (liveMenu.unnumbered && step.key === "Enter") { log(`Dropped a bare Enter for the "${liveMenu.question}" dialog in ${target}: it names no option`); return; }
       if (liveMenu.unnumbered && /^\d+$/.test(step.key)) {
         const option = selectDialogOption(liveMenu.options, step.key, poll.display);
         if (!option && poll.display !== undefined) {
