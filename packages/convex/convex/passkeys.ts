@@ -42,6 +42,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { consumePresence, grantChallengeId, grantString } from "./lib/presence";
 import { pendingApprovals } from "./lib/secretApprovals";
 import { runPresenceLabel } from "./lib/commandRuns";
+import { atLeast } from "@codecast/shared/contracts/secretAccess";
+import { vaultAccessFor } from "./lib/secretAccess";
 import { heldKeysFor } from "./lib/accessKeys";
 import { sha256Hex } from "./lib/hash";
 import { passkeyOrigins, siteUrl } from "./lib/siteUrl";
@@ -186,7 +188,19 @@ async function presenceSubject(ctx: any, userId: Id<"users">, action: PresenceAc
   if (action === "reveal" || action === "ask_first_off" || action === "touch_id_off") {
     const id = ctx.db.normalizeId("secrets", target);
     const row = id ? await ctx.db.get(id) : null;
-    return row && (await heldKeysFor(ctx, userId)).has(row.workspace) ? { label: row.name } : missing;
+    if (!row || !(await heldKeysFor(ctx, userId)).has(row.workspace)) return missing;
+    // A reveal is for who uses it; switching a guard off for who manages it (lib/secretAccess.ts).
+    return atLeast((await vaultAccessFor(ctx, userId)).roleOf(row), action === "reveal" ? "use" : "manage") ? { label: row.name } : missing;
+  }
+  if (action === "access") {
+    // A secret's access: its managers, or an admin's override. A group: its team's admins.
+    const secretId = ctx.db.normalizeId("secrets", target);
+    const groupId = secretId ? null : ctx.db.normalizeId("team_groups", target);
+    const row = secretId ? await ctx.db.get(secretId) : groupId ? await ctx.db.get(groupId) : null;
+    if (!row) return missing;
+    const judge = await vaultAccessFor(ctx, userId);
+    if (secretId) return (await heldKeysFor(ctx, userId)).has(row.workspace) && (judge.roleOf(row) === "manage" || judge.isAdminOf(row)) ? { label: `Who can use ${row.name}` } : missing;
+    return judge.isAdminOf({ workspace: `team:${String(row.team_id)}` }) ? { label: `Who is in ${row.name}` } : missing;
   }
   if (action === "approve") {
     // An Ask first read's decision takes it. Its label is the Vault's words, never the question the asking agent may edit.
@@ -197,6 +211,14 @@ async function presenceSubject(ctx: any, userId: Id<"users">, action: PresenceAc
     if (row.run) {
       const label = await runPresenceLabel(ctx, row, userId);
       return label ? { label } : missing;
+    }
+    // An access ask: a give is confirmed by someone who manages the secret, or a team admin (lib/secretAccessAsks.ts).
+    const ask = await ctx.db.query("secret_access_asks").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first();
+    if (ask) {
+      const secret = await ctx.db.get(ask.secret_id);
+      const judge = await vaultAccessFor(ctx, userId);
+      const asker = await ctx.db.get(ask.user_id);
+      return secret && String(ask.user_id) !== String(userId) && (judge.roleOf(secret) === "manage" || judge.isAdminOf(secret)) ? { label: `Give ${(asker as any)?.name ?? "them"} ${secret.name}` } : missing;
     }
     if (String(row.user_id) !== String(userId)) return missing;
     const approvals = await pendingApprovals(ctx, row._id);

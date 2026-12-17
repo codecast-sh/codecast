@@ -164,15 +164,17 @@ export type Scope = "all" | "team" | "personal";
  * secrets whose health needs a look, then every query word against name, env
  * vars, sites and note. Requests first, then by name.
  */
-export function filterSecrets(rows: readonly SecretMeta[], opts: { query: string; scope: Scope; team: string | null; personal: string | null; attention?: boolean; now?: number }): SecretMeta[] {
+export function filterSecrets(rows: readonly SecretMeta[], opts: { query: string; scope: Scope; team: string | null; personal: string | null; attention?: boolean; restricted?: boolean; now?: number }): SecretMeta[] {
   const words = opts.query.toLowerCase().split(/\s+/).filter(Boolean);
   const now = opts.now ?? Date.now();
   return rows
     .filter((r) => opts.scope === "all" || r.workspace === (opts.scope === "team" ? opts.team : opts.personal))
-    .filter((r) => !opts.attention || r.status === "requested" || secretHealth(r, now) !== null)
+    .filter((r) => !opts.attention || r.status === "requested" || secretHealth(r, now) !== null || !!r.exposed)
+    .filter((r) => !opts.restricted || !!r.access)
     .filter((r) => {
       if (!words.length) return true;
-      const hay = [r.name, r.short_id, r.kind, ...(r.env ?? []), ...(r.sites ?? []), r.note ?? ""].join(" ").toLowerCase();
+      // Who it is open to is searchable too: a person's or a group's name finds the secrets naming them.
+      const hay = [r.name, r.short_id, r.kind, ...(r.env ?? []), ...(r.sites ?? []), r.note ?? "", ...(r.access?.grants ?? []).map((g) => g.name)].join(" ").toLowerCase();
       return words.every((w) => hay.includes(w));
     })
     .sort(compareSecrets);
@@ -231,6 +233,11 @@ export const EVENT_VERB: Record<SecretEventKind, string> = {
   withdrawn: "withdrew a read request",
   restored: "restored an earlier value",
   redaction_sync: "loaded it to redact transcripts",
+  access_changed: "changed who can use it",
+  access_requested: "asked for access",
+  access_given: "gave access",
+  access_declined: "declined an ask for access",
+  give_ended: "ended a session's access",
 };
 
 /** The sol accent of each event's dot, on the web panel and the phone; unlisted kinds stay dim. A read request closed without a read (denied, withdrawn) is orange. */
@@ -245,6 +252,10 @@ export const EVENT_TONE: Partial<Record<SecretEventKind, "blue" | "cyan" | "oran
   created: "green",
   approval_requested: "magenta",
   approved: "green",
+  access_changed: "yellow",
+  access_requested: "magenta",
+  access_given: "green",
+  access_declined: "orange",
   denied: "orange",
   withdrawn: "orange",
   restored: "yellow",
