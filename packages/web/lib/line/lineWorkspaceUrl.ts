@@ -18,7 +18,7 @@
 //   step     a station id; steptab, the step's open tab (its own key, so
 //            a host page's `tab`, the project page's, is never touched)
 //   show     a step page's one filter: waiting, failed or passed (LJ8.6)
-//   activity the Flows stage's run list filter: you, stalled, failed or check
+//   activity the Flows stage's run list, named: all, flight, you, stalled, failed or check
 //   run      a run id: Problems opens it under its problem, as the run page
 //   case     a problem's ref (ct-N), else its task id: Problems opens its page.
 //            The address carries the ref, so a copied link reads; the views
