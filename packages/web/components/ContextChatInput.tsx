@@ -10,6 +10,7 @@ import { usePinnedPickerOptions } from "../hooks/usePinnedAgents";
 import { agentAccent } from "../lib/agentColors";
 import { newConversationAgentType } from "../lib/defaultAgent";
 import { startHostedConversation } from "../lib/startHostedConversation";
+import { refuseSignedOutSend } from "../lib/signInToSend";
 import { fromConvexAgentType, isHostedAgentType, type AgentClientId } from "@codecast/shared/contracts";
 import { AskHeldLine, useHostedAskGate } from "./simple/useHostedAskGate";
 
@@ -96,6 +97,7 @@ export function ContextChatInput({
     const convexAgentType = agentOptions.find((a) => a.id === agentKey)?.convexType ?? currentAgent;
     const hosted = isHostedAgentType(convexAgentType);
     if (hosted && hold) return;
+    if (refuseSignedOutSend()) return;
     const body = getContextBody();
     const idAttr = linkedObjectId ? ` id="${escapeContext(linkedObjectId)}"` : "";
     let contextBody = body || "";

@@ -145,14 +145,19 @@ async function flushPendingInputJournal(): Promise<void> {
   }
 }
 
-// Keyed by owner as on web: the loaded user row, else the stored token's
-// principal; with no account at all the message stays in memory only.
+// Keyed by owner as on web (idbCache.ts pendingInputOwner): the loaded user
+// row, else the stored token's principal; with no account at all the message
+// stays in memory only.
+export function pendingInputOwner(currentUserId?: string | null): string | null {
+  return currentUserId ?? (principalSource ? readCachePrincipal().principal : null) ?? null;
+}
+
 export function persistPendingMessageChanges(before: PendingMessages, after: PendingMessages, ownerId?: string): void {
   if (before === after) return;
-  const owner = ownerId ?? (principalSource ? readCachePrincipal().principal : null);
-  if (!owner) return;
   const writes = pendingMessageWrites(before, after);
   if (!writes.length) return;
+  const owner = pendingInputOwner(ownerId);
+  if (!owner) return;
   if (!PendingStorage?.setItemSync) throw new Error("Update Codecast before sending so your messages can be saved safely.");
   writePendingMessageJournal(pendingJournalStorage, owner, writes);
   void flushPendingInputJournal().catch(error => captureException(error, { tags: { source: "pending-input-journal" } }));

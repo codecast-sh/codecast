@@ -225,15 +225,19 @@ function pendingInputKey(ownerId: string, id: string): string {
 
 // Pending input is keyed by its owner: the loaded user row, or before it
 // arrives (right after sign-up on /start) the stored token's principal, the
-// same key hydration reads it back under. A window with no account at all
-// keeps the message in memory only; there is no one to save it for, and the
-// boundary clears that memory when someone signs in.
+// same key hydration reads it back under. With neither, the window has no
+// account: the composers refuse the send before it starts (lib/signInToSend),
+// and anything else that reaches here stays in memory, saved under no one.
+export function pendingInputOwner(currentUserId?: string | null): string | null {
+  return currentUserId ?? authPrincipal.current() ?? null;
+}
+
 export function persistPendingMessageChanges(before: PendingMessages, after: PendingMessages, ownerId?: string): void {
   if (!PERSISTENCE_AVAILABLE || before === after) return;
-  const owner = ownerId ?? authPrincipal.current();
-  if (!owner) return;
   const writes = pendingMessageWrites(before, after);
   if (!writes.length) return;
+  const owner = pendingInputOwner(ownerId);
+  if (!owner) return;
   writePendingMessageJournal(localStorage, owner, writes);
   void flushPendingMessageJournal().catch(error => captureException(error, { tags: { source: "pending-input-journal" } }));
 }
