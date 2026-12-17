@@ -3348,6 +3348,7 @@ export default defineSchema({
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
+    .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).

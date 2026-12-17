@@ -34847,12 +34847,14 @@ async function main(): Promise<void> {
     };
   };
 
+  // A full read reaches 50 more sessions past spread_after; each poll moves it on, so held sessions keep no place for good.
+  let spreadAfter: string | undefined;
+  const pendingArgs = () => ({ api_token: config.auth_token, device_id: deviceId(), ...(spreadAfter ? { spread_after: spreadAfter } : {}) });
   const setupSubscription = () => {
+    if (unsubscribe) { try { unsubscribe(); } catch {} unsubscribe = null; }
     try {
       logDelivery("Setting up pending messages subscription");
-      unsubscribe = subscriptionClient.onUpdate(
-        "pendingMessages:getPendingMessagesForDaemon" as any,
-        { api_token: config.auth_token, device_id: deviceId() },
+      unsubscribe = subscriptionClient.onUpdate("pendingMessages:getPendingMessagesForDaemon" as any, pendingArgs(),
         (messages: any) => {
           // An update, even an empty one, is the proof the subscription works.
           if (reconnectAttempt > 0) {
@@ -34912,19 +34914,17 @@ async function main(): Promise<void> {
     if (pendingPollInFlight || readDaemonState().authExpired) return;
     pendingPollInFlight = true;
     (async () => {
-      const messages = await syncService.getClient().query(
-        "pendingMessages:getPendingMessagesForDaemon" as any,
-        { api_token: config.auth_token, device_id: deviceId() },
-      );
+      const messages = await syncService.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, pendingArgs());
+      const next = Array.isArray(messages) ? messages.find((m: any) => m.spread_next)?.spread_next : undefined;
+      if (next !== spreadAfter) { spreadAfter = next; setupSubscription(); }
       if (Array.isArray(messages) && messages.length > 0) {
         logDelivery(`Poll: ${messages.length} pending message(s) found by fallback scan`);
         await handlePendingMessagesUpdate(messages);
       }
     })().catch((err) => {
       log(`Pending poll fallback failed: ${err instanceof Error ? err.message : String(err)}`);
-    }).finally(() => {
-      pendingPollInFlight = false;
-    });
+      if (spreadAfter) { spreadAfter = undefined; setupSubscription(); }
+    }).finally(() => { pendingPollInFlight = false; });
   };
   setInterval(pollPendingNow, PENDING_POLL_INTERVAL_MS);
   // A closed human prompt re-drives held messages through the same scan.
