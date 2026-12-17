@@ -90,11 +90,14 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // priority's own session its priority holds asleep (set aside, snoozed, or
 // evaluating with a check ahead), is recomputed on every write to that sleep
 // and by the scheduled wake that ends it, so it is exact, as a blocker is.
+// "spawn", an armed `--spawn` trigger the session created, whose runs report to
+// it, is recomputed on every write to that trigger, so it is exact too.
 export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at">, epoch: number): boolean {
   const quiet = epoch - row.updated_at < PARKED_WAKE_TTL_MS;
   switch (row.parked_wake_kind) {
     case "blocker":
-    case "priority": return true;
+    case "priority":
+    case "spawn": return true;
     case "worker":
     case "wait":
     case "run": return quiet;
@@ -187,7 +190,7 @@ export function rowVerifiedWake(
 // (convex/workQueue.ts). Only the wake inputs read it.
 export type QueueRow = { start_queue_key?: number | null };
 
-export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued">;
+export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -215,6 +218,9 @@ export function rowWakeInputs(
     // Like every structural park, only while the machine delivered the last
     // turn: a person who spoke last reads the answer under Done.
     parkedWakeLive: rowParkedWakeLive(row, epoch) && rowLastTurnAllowsPark(row),
+    // The person put the session's priority to sleep: a snooze of their own,
+    // which a person's send ends as it ends a snooze.
+    prioritySleep: row.parked_wake_kind === "priority" && rowLastTurnAllowsPark(row),
     pinPredatesTurn,
     pinSpeaks,
     dormantClaimExpired: claim && !verifiedWake && epoch - row.updated_at >= DORMANT_CLAIM_TTL_MS,
