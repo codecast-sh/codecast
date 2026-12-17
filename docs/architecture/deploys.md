@@ -898,8 +898,10 @@ order it:
    the `rollback` command even with a deploy open: the pause cancels an
    open deploy whose Send has not begun, and a rollback queued behind one
    already sending names it (`waits_for`), so its own Send runs only once
-   that deploy is no longer requested or running (at most 4 hours, then
-   the rollback fails without running);
+   that deploy can no longer push: none of its Send, Gate or Roll out is
+   running, and it is closed or its Roll out has finished (its Live may go
+   on). The wait is at most 75 minutes, inside the Send station's 90; past
+   it the rollback fails without running and says to ask again;
 2. reads what it takes off production, the commits on main after the
    commit it puts back up to the live one, and whether any carries a
    migration (a path under `migrations/` or `drizzle/`);
