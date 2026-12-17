@@ -117,6 +117,39 @@ test("only evaluating priorities: the section draws, never the No priorities mat
   }
 }, 30_000);
 
+test("Evaluating and History fold under their headers as a Stashed fold does, drawn alike", async () => {
+  const page = await mount(view([
+    row(1, "Deploys", 1, [task("ct-101", "Auto-deploy", "open", "high")], run),
+    row(2, "Huddle", null, [], { ...run, status: "evaluating", check_at: NOW + DAY }),
+    row(4, "Fix laptop load", null, [task("ct-41", "Crash fix", "done", "high")], { status: "done", done_at: Date.now() - 3_600_000 }),
+  ]));
+  const c = page.container;
+  const click = (el: Element) => act(async () => { (el as HTMLElement).click(); });
+  try {
+    const evaluating = c.querySelector("[data-evaluating-header]") as HTMLButtonElement;
+    const history = c.querySelector("[data-timeline-header]") as HTMLButtonElement;
+    // Open at first, each a button inside its section's heading, the same classes as each other.
+    expect([evaluating.tagName, evaluating.getAttribute("aria-expanded"), history.getAttribute("aria-expanded")]).toEqual(["BUTTON", "true", "true"]);
+    expect(evaluating.parentElement!.getAttribute("role")).toBe("heading");
+    expect(evaluating.className).toBe(history.className);
+    expect(c.querySelector('[data-priority="pri-2"]')).not.toBeNull();
+    expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
+
+    await click(evaluating);
+    await click(history);
+    expect([evaluating.getAttribute("aria-expanded"), history.getAttribute("aria-expanded")]).toEqual(["false", "false"]);
+    expect(c.querySelector('[data-priority="pri-2"]')).toBeNull();
+    expect(c.querySelector('[data-timeline-entry="pri-4"]')).toBeNull();
+    // The headers stay, with Evaluating's count.
+    expect(evaluating.textContent).toBe("Evaluating1");
+
+    await click(evaluating);
+    expect(c.querySelector('[data-priority="pri-2"]')).not.toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 30_000);
+
 test("its owner's ⋯ on an evaluating row offers Mark done and Close, and no ranked moves", async () => {
   const page = await mount(view([
     row(1, "Deploys", 1, [task("ct-101", "Auto-deploy", "open", "high")], run),
