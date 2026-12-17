@@ -11,6 +11,7 @@ import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useAction } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
+import type { AccessInput } from "@codecast/shared/contracts/secretAccess";
 import { payloadFingerprint, type SecretMeta, type SecretPayload, type SecretVersionMeta } from "@codecast/shared/contracts/secrets";
 import { fillRequest, isStaged, stagedSwap, vaultFailure } from "../components/secrets/vaultModel";
 import { useSampleVault, type SampleVault } from "../components/secrets/sampleVault";
@@ -31,6 +32,14 @@ export function useSyncSecrets(enabled = true) {
   useWatchEffect(() => {
     if (ready) recordSyncMeta(SECRETS_FED, { backfilledAt: Date.now() });
   }, [ready]);
+  // A secret that became locked to this viewer leaves no activity or previous values behind in this browser.
+  const locked = useInboxStore((s) => Object.values((s as any).secrets ?? {}).filter((r: any) => r?.locked).map((r: any) => r._id).sort().join(","));
+  useWatchEffect(() => {
+    if (!locked) return;
+    const { stageSecretHistory } = useInboxStore.getState();
+    const history = ((useInboxStore.getState() as any).secretHistory ?? {}) as Record<string, unknown>;
+    for (const id of locked.split(",")) for (const key of [`events:${id}`, `versions:${id}`]) if (history[key]) stageSecretHistory(key, undefined);
+  }, [locked]);
 }
 
 const noSubscribe = () => () => {};
@@ -41,6 +50,23 @@ function useSampleRead<T>(read: (sample: SampleVault) => T): T | undefined {
   return useSyncExternalStore(sample?.subscribe ?? noSubscribe, () => (sample ? read(sample) : undefined), () => undefined);
 }
 
+/** A team's Vault groups (vaultAccess.listGroups) into the store; the team's groups the answer lacks are dropped. Mounted by the surfaces that show groups. */
+export function useSyncVaultGroups(teamId: string | null | undefined) {
+  const sample = useSampleVault();
+  const key = teamId ? `team:${teamId}` : null;
+  const dropAbsent = useCallback((row: any) => !!key && row?.workspace === key, [key]);
+  useSyncCollection("vaultGroups", api.vaultAccess.listGroups, teamId && !sample ? { team_id: teamId as any } : "skip", { dropAbsent });
+}
+
+export type VaultGroup = { _id: string; workspace: string; name: string; people: { _id: string; name: string }[]; secrets: { _id: string; short_id: string; name: string }[] };
+const groupSig = (g: VaultGroup) => `${g.name}|${g.people.map((p) => p._id).join(",")}|${g.secrets.map((x) => x._id).join(",")}`;
+
+/** A team's groups, by name. The sample Vault has none. */
+export function useVaultGroups(teamId: string | null | undefined): VaultGroup[] {
+  const rows = useWorkspacesCollection<VaultGroup>("vaultGroups", groupSig, [teamId ? `team:${teamId}` : null]);
+  return useMemo(() => rows.slice().sort((a, b) => a.name.localeCompare(b.name)), [rows]);
+}
+
 /** The server has answered for the Vault on this device, so an empty store means an empty Vault. */
 export function useSecretsLoaded(): boolean {
   const fed = useInboxStore((s) => !!s.syncMeta?.[SECRETS_FED]?.backfilledAt);
@@ -49,7 +75,13 @@ export function useSecretsLoaded(): boolean {
 
 /** Rows re-render on the fields the list and the detail panel show. */
 export const secretSig = (s: SecretMeta) =>
-  `${s.name}|${s.status}|${s.short_id ?? ""}|${(s.env ?? []).join(",")}|${(s.sites ?? []).join(",")}|${s.note ?? ""}|${s.updated_at}|${s.value_updated_at ?? 0}|${s.last_used_at ?? 0}|${s.use_count ?? 0}|${s.kind}|${s.ask_first ? 1 : 0}|${s.version_count ?? 0}|${s.fingerprint ?? ""}|${s.signin_expires_at ?? 0}|${s.has_otp ?? ""}|${s.updated_by_name ?? ""}|${s.touch_id ? 1 : 0}|${s.renewal ? `${s.renewal.at}:${s.renewal.why}` : ""}`;
+  `${s.name}|${s.status}|${s.short_id ?? ""}|${(s.env ?? []).join(",")}|${(s.sites ?? []).join(",")}|${s.note ?? ""}|${s.updated_at}|${s.value_updated_at ?? 0}|${s.last_used_at ?? 0}|${s.use_count ?? 0}|${s.kind}|${s.ask_first ? 1 : 0}|${s.version_count ?? 0}|${s.fingerprint ?? ""}|${s.signin_expires_at ?? 0}|${s.has_otp ?? ""}|${s.updated_by_name ?? ""}|${s.touch_id ? 1 : 0}|${s.renewal ? `${s.renewal.at}:${s.renewal.why}` : ""}|${s.role ?? ""}|${s.locked ? 1 : 0}|${s.exposed ? 1 : 0}|${accessSig(s)}`;
+
+/** Who a row is open to and who is asking, short: a change there repaints the row with no other field moving. */
+const accessSig = (s: SecretMeta) =>
+  s.access || s.access_asks
+    ? `${s.access?.team ?? ""}:${(s.access?.grants ?? []).map((g) => `${g.to.group ?? g.to.user}=${g.role}/${g.name}/${g.people ?? ""}`).join(",")}:${(s.access_asks ?? []).map((a) => `${a.by}@${a.at}`).join(",")}`
+    : "";
 
 /** Where a new secret can go: a team (the active one unless another is named) by key, id and name, and the viewer's own workspace. */
 export type VaultScope = { team: { key: string; id: string; name: string } | null; personal: string | null };
@@ -133,7 +165,7 @@ export function useFillRequest() {
   const fulfill = useAction(api.secrets.fulfill);
   const stage = useInboxStore((s) => s.stageSecret);
   const sample = useSampleVault();
-  return async (row: SecretMeta, payload: SecretPayload) => (sample ? sample.fill(row, payload) : fillRequest(row, payload, { stage, fulfill }));
+  return async (row: SecretMeta, payload: SecretPayload, access?: AccessInput) => (sample ? sample.fill(row, payload) : fillRequest(row, payload, { stage, fulfill }, access));
 }
 
 /** The value a swap shows, held over the list's pushes until the server's row carries it (a refusal holds the old one, which the next push retires). */

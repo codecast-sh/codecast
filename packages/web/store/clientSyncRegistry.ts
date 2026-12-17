@@ -953,6 +953,17 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { altKey: "short_id" },
     feeds: ["secrets.list"],
   },
+  // A team's Vault groups (vaultAccess.listGroups): each with its people and
+  // the secrets it reaches, filed by the team's workspace key. Snapshot per
+  // team; edits paint here first (createVaultGroup and its siblings).
+  vaultGroups: {
+    persistence: { kind: "collection", key: "vaultGroups" },
+    hydration: { phase: "deferred" },
+    localFirst: true,
+    // Delta: each answer is one team's; its feeder drops that team's groups the answer lacks (useSyncVaultGroups).
+    sync: { isDelta: true, deepFields: ["people", "secrets"] },
+    feeds: ["vaultAccess.listGroups"],
+  },
   // A secret's history in its detail panel: per secret opened, one row for its
   // activity (`events:<id>`) and one for its previous values (`versions:<id>`),
   // each holding the query's answer in `rows`. Metadata only, as in the list;
@@ -2561,6 +2572,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   agentChains: "shared",
   secrets: "shared",
   secretHistory: "shared",
+  vaultGroups: "shared",
   workflows: "shared",
   runGraphs: "shared",
   workflowRuns: "shared",
