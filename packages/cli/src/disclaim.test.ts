@@ -100,6 +100,20 @@ describe("runDisclaimed (subprocess)", () => {
     }
   });
 
+  // jx739g9v:37, 2026-12-17: the launcher's CODECAST_CALLER_CWD reached the agent, so `cd ~/src/mail && cast check` checked ~/src/whisk.
+  test("leaves the launcher's CODECAST_CALLER_CWD out of the command's environment", () => {
+    const r = Bun.spawnSync({
+      cmd: [
+        process.execPath,
+        "-e",
+        `import { runDisclaimed } from ${JSON.stringify(entry)}; runDisclaimed(["--", "/bin/sh", "-c", "echo caller=$CODECAST_CALLER_CWD carried=$DISCLAIM_TEST_VAR"]);`,
+      ],
+      env: { ...process.env, CODECAST_CALLER_CWD: os.tmpdir(), DISCLAIM_TEST_VAR: "carried" },
+      stdout: "pipe",
+    });
+    expect(r.stdout.toString().trim()).toBe("caller= carried=carried");
+  });
+
   test("takes the real disclaim path on macOS (not the fallback)", () => {
     if (process.platform !== "darwin") return;
     const r = Bun.spawnSync({

@@ -33,6 +33,8 @@
  * that preserves behavior (just without the disclaim).
  */
 
+import { CALLER_CWD_ENV } from "./bunIsolation.js";
+
 const POSIX_SPAWN_SETEXEC = 0x0040;
 
 /** Shell prefix that routes an agent launch through the disclaim wrapper.
@@ -58,6 +60,10 @@ export function buildDisclaimShellPrefix(
  *  there moves Claude off the subscription onto that key: on 2026-11-12, 38
  *  sessions at Union's repo root billed its key until it ran out of credit. */
 export function inheritedEnvStrings(): string[] | null {
+  return readEnviron()?.filter((s) => !s.startsWith(`${CALLER_CWD_ENV}=`)) ?? null; // ct-113627
+}
+
+function readEnviron(): string[] | null {
   try {
     if (process.platform === "linux") {
       return (require("fs") as typeof import("fs")).readFileSync("/proc/self/environ", "utf8").split("\0").filter(Boolean);

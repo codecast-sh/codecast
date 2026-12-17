@@ -239,6 +239,7 @@
     "./changes": "./changes/index.ts",
     "./contracts/mods": "./contracts/mods.ts",
     "./contracts/priorities": "./contracts/priorities.ts",
+    "./contracts/prioritiesContextText": "./contracts/prioritiesContextText.ts",
     "./contracts/priorityNewSession": "./contracts/priorityNewSession.ts",
     "./contracts/priorityDerive": "./contracts/priorityDerive.ts",
     "./contracts/priorityCard": "./contracts/priorityCard.ts",
