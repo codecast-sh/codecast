@@ -43,6 +43,14 @@ export function teamMembersOf(s: any): any[] {
   return out;
 }
 
+/** Whether the signed-in person is an admin of `teamId`, by that team's roster in the store (false while it is not held). */
+export function isAdminOfTeam(s: any, teamId: string | null | undefined): boolean {
+  const me = String(s?.currentUser?._id ?? "");
+  const list = s?.teamMembers as any[] | null | undefined;
+  if (!teamId || !me || !list) return false;
+  return list.some((m) => (m?.roster_team ?? activeTeamIdOf(s)) === teamId && String(m._id) === me && m.role === "admin");
+}
+
 /** Stamp a roster push with the team it answers for (see teamMembersOf). */
 export function stampRoster(rows: unknown, team: string): any[] {
   return Array.isArray(rows) ? rows.map((m) => (m && typeof m === "object" ? { ...m, roster_team: team } : m)) : [];
