@@ -12,7 +12,8 @@ setDefaultTimeout(30_000);
 // conversations.parked_wake_kind stays true across the writes it derives from
 // (lib/parkedWake.ts): runs a session spawned, its active task's blockers and
 // waits, its blockers closing, and its binding. Writes go through the wrapper
-// the way every wrapped mutation's do (functions.ts).
+// the way every wrapped mutation's do (functions.ts). Wakes that live on
+// another record (sleeping workers, --spawn triggers) are in parkedWake.sleepers.test.ts.
 
 const NOW = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -580,10 +581,10 @@ describe("parked_wake_kind backfill", () => {
       return total;
     };
     const dry = await walk(true);
-    expect(dry).toMatchObject({ calls: 5, candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
+    expect(dry).toMatchObject({ calls: 7, candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
     // A smaller page takes more calls and finds the same rows.
     const small = await walk(true, 1);
-    expect(small.calls).toBeGreaterThan(5);
+    expect(small.calls).toBeGreaterThan(7);
     expect(small).toMatchObject({ candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
     expect(await kindOf(s.conv)).toBe("none");
     expect(await kindOf(other)).toBe("none");
