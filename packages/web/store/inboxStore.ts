@@ -351,6 +351,7 @@ import {
   setBranchSizes as setStageBranchSizes,
   setLeafPath as setStageLeafPath,
   setLeafPinned as setStageLeafPinned,
+  tabShowsSession as stageShowsSession,
   MAX_STAGE_LEAVES,
   type SplitEdge,
   type SplitTarget,
@@ -9767,7 +9768,7 @@ function hideSessionInDraft(
     }
     writes[sid] = wrote;
   }
-  advanceSelection(draft, newSessionId);
+  if (newSessionId !== undefined) advanceSelection(draft, newSessionId);
   return { hidden, forgotten, writes, ts: now };
 }
 
@@ -9794,8 +9795,12 @@ function releaseCloseAdoptionsInDraft(draft: any, leadId: string) {
 
 // The session to show once `removedIds` leave the list: the current one if it
 // survives, else the next in the order the user is LOOKING at (active view
-// mode, same as j/k), not the default grouped layout's order.
-function sessionPastRemoved(draft: any, removedIds: string[]): string | null {
+// mode, same as j/k), not the default grouped layout's order. Undefined when a
+// pane shows a removed one by its own address (a conversation beside a pinned
+// Priorities): that pane keeps showing it, so nothing is selected in its place,
+// and the lists, which no longer hold it, light nothing.
+function sessionPastRemoved(draft: any, removedIds: string[]): string | null | undefined {
+  if (stageShowsSession(draft.tabs.find((t: AppTab) => t.id === draft.activeTabId), removedIds)) return undefined;
   if (!draft.currentSessionId || !removedIds.includes(draft.currentSessionId)) return draft.currentSessionId;
   const next = nextSessionPastRemoved(computeVisualOrder(draft), draft.currentSessionId, new Set(removedIds));
   return next?._id ?? null;
@@ -11696,7 +11701,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // session id so the daemon never recreates it. Owner-only; the menus offer it
   // only on the viewer's own rows.
   deleteSession: action(function (this: Draft, id: string) {
-    advanceSelection(this, sessionPastRemoved(this, [id]));
+    const next = sessionPastRemoved(this, [id]);
+    if (next !== undefined) advanceSelection(this, next);
     delete this.sessions[id];
     delete this.conversations[id];
     delete this.messages[id];
