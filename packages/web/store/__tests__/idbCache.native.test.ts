@@ -62,6 +62,8 @@ const {
   loadPaintCacheSync,
   enqueueDispatch,
   loadOutbox,
+  updateDispatch,
+  removeDispatch,
   setHydrating,
   isPersistedStoreKey,
   PERSISTENCE_AVAILABLE,
@@ -145,6 +147,15 @@ describe("idbCache.native", () => {
       a: { _id: "a", title: "Alpha" },
       b: { _id: "b", title: "Beta" },
     });
+  });
+
+  it("a loaded row shows the value of the field lock held on it (engine F31)", async () => {
+    const lock = { type: "field", value: "Mirrored", ts: 1, lock: "L97", mirror: true };
+    const state = { sessions: { a: { _id: "a", title: "Alpha" } }, pending: { "sessions:a:title": lock } };
+    writePatchesToIDB([{ op: "replace", path: ["sessions", "a"], value: {} } as any, { op: "replace", path: ["pending"], value: {} } as any], state);
+    await flushPersistence();
+    const cached = await loadCache();
+    expect(cached!.sessions.a.title).toBe("Mirrored");
   });
 
   it("round-trips a meta blob", async () => {
@@ -545,5 +556,15 @@ describe("idbCache.native cache ownership", () => {
     await purgeLocalCache();
     expect(ownedKeys()).toEqual([]);
     expect(kv.get("catchup:watermark")).toBe("{}");
+  });
+
+  it("updateDispatch rewrites a parked row and leaves a removed one removed (engine F26)", async () => {
+    enqueueDispatch({ id: "u1", action: "x", args: {}, patches: { t: { r: { a: 1, b: 2 } } }, result: null, ts: 1 });
+    enqueueDispatch({ id: "u2", action: "x", args: {}, patches: { t: { r: { a: 1 } } }, result: null, ts: 2 });
+    await updateDispatch("u1", (e) => ({ ...e, patches: { t: { r: { b: 2 } } } }));
+    removeDispatch("u2");
+    await updateDispatch("u2", (e) => e);
+    const outbox = await loadOutbox();
+    expect(outbox.map((e) => [e.id, e.patches])).toEqual([["u1", { t: { r: { b: 2 } } }]]);
   });
 });

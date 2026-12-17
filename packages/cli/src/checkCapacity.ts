@@ -156,7 +156,7 @@ export const HEAD_PATIENCE_MS = 90_000;
  * last: stopping one only to rebuild it on that run's next ask is pure waste.
  * A watcher asked within RECENT_ASK_MS is never stopped, unless the asker
  * has been in line since `queuedAt` for HEAD_PATIENCE_MS and the watcher was
- * last asked before that. Returns what was stopped, or null when it cannot
+ * last asked before that, or is one of the asker's own idle programs. Returns what was stopped, or null when it cannot
  * fit without stopping a wanted pass or a protected watcher (nothing is
  * stopped then). A watcher's state file goes with it, so a later ask for that
  * project starts a fresh one.
@@ -172,7 +172,10 @@ export function makeRoom(capacity: number | Capacity, kill: (pid: number) => voi
       ? rest.reduce((a, w) => a + holds.get(w.dir)!, 0) + (cap.needBytes ?? 0) <= cap.budgetBytes
       : fitsBudget(rest.map((w) => holds.get(w.dir)!), cap.needBytes ?? 0, cap.budgetBytes)));
   const patient = now - queuedAt >= HEAD_PATIENCE_MS;
-  const stale = live.filter((w) => now - askedAt(w) >= RECENT_ASK_MS || (patient && askedAt(w) < queuedAt));
+  // The asker's own idle programs give way once it is patient, whenever it asked them: its place in line outlives
+  // the asks that gave up, so each retry re-asks them after queuedAt, and the rule alone would keep them forever
+  // (a change's Check failed unjudged five times on one host while its own answered watchers held web's room).
+  const stale = live.filter((w) => now - askedAt(w) >= RECENT_ASK_MS || (patient && (askedAt(w) < queuedAt || (protect.has(w.dir) && !w.inProgress))));
   // Tiers in the order they give way; each is oldest ask first.
   const tiers = [
     (w: WatchState & { dir: string }) => !protect.has(w.dir) && !w.inProgress,
