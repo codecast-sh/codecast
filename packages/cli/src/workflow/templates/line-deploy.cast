@@ -44,7 +44,7 @@ digraph line_deploy {
   watch   [label="Watch",    shape=parallelogram, timeout=300,   script="cast line deploy watch $goal"]
 
   returned [label="Back to the line", shape=parallelogram, timeout=300,
-    script="cast line deploy return $goal --run $run_id --note $last_error"]
+    script="cast line deploy return $goal --run $run_id --note \"$last_error\""]
 
   start -> ci
   ci      -> send     [condition="outcome = success"]
