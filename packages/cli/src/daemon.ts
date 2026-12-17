@@ -1849,15 +1849,18 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
   try {
     // The pane runs no shell, so the PATH an interactive shell used to give the runner comes from here: the daemon's
     // (which its launcher starts with the login shell's, loginShellPath.ts) plus the agent bin dirs (git, bun, claude).
+    // No other rc-exported variable reaches the runner or its command steps (decision qd79rxm).
     await startRunPane((args) => tmuxExec(args, { timeout: 5000 }), {
       session: tmuxSession, cwd: projectPath, sizeArgs: TMUX_SIZE_ARGS, cast: [castCmd, ...castPrefix], runId, path: agentSpawnPath(), automatic: opts.automatic,
     });
     log(`[REMOTE] Started workflow run ${runId} in tmux: ${tmuxSession}`);
     // A runner that dies on start closes its pane at once; its launch log says why.
-    setTimeout(() => {
+    const logExit = () => {
       const ended = readRunnerExit(runId);
       if (ended) log(`[WORKFLOW] runner for ${runId} exited ${ended.code} after ${ended.seconds}s${ended.stderr.length ? `: ${ended.stderr.slice(0, 5).join(" | ")}` : ""}`);
-    }, 15_000).unref?.();
+      return !!ended;
+    };
+    if (!logExit()) setTimeout(logExit, 15_000).unref?.();
     return { tmux_session: tmuxSession };
   } catch (spawnErr) {
     return { error: `Failed to start workflow: ${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}` };

@@ -15,6 +15,7 @@ import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { LINE_DEPLOY_GRAPH } from "@codecast/shared/contracts/lineDeploy";
 import type { NodeOutcome, WorkflowGraph, WorkflowNode, WorkflowRunState } from "./types";
 import { stationNotRun } from "./commandStation";
+import { PANE_WRAPPER, RUNNER_EXIT_MARK, readPaneExit } from "../paneExit.js";
 
 // ─── The runner's claim on a run ──────────────────────────
 
@@ -30,11 +31,7 @@ export function runnerLaunchLog(runId: string): string {
   return codecastPath("workflow-runs", `${runId.replace(/[^\w-]/g, "")}.launch.log`);
 }
 
-/** The last line of a launch log once its runner has exited: `<mark> <exit code> <seconds>`. */
-export const RUNNER_EXIT_MARK = "codecast-runner-exit";
-
-/** The wrapper's $0, which its pane's start command names: a pane started with it ends with its command. */
-const PANE_WRAPPER = "codecast-run";
+export { RUNNER_EXIT_MARK, readPaneExit };
 
 // The pane's own command (a workflow runner, a line deploy's host): no shell rc runs and nothing is typed, so a shell
 // that asks something at startup (oh-my-zsh's update prompt) can no longer eat
@@ -77,22 +74,13 @@ export async function startRunPane(
 ): Promise<void> {
   const log = runnerLaunchLog(opts.runId);
   fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
+  fs.rmSync(log, { force: true });
   await tmux(["new-session", "-d", ...(opts.sizeArgs ?? []), "-s", opts.session, "-c", opts.cwd, ...runPaneCommand(opts.cast, opts.runId, { log, path: opts.path, automatic: opts.automatic })]);
 }
 
 /** How a run pane's runner ended, from its launch log; null while it runs, or when no pane logged one. */
 export function readRunnerExit(runId: string): { code: number; seconds: number; stderr: string[] } | null {
   return readPaneExit(runnerLaunchLog(runId));
-}
-
-/** How a pane's command ended, from the launch log paneCommand wrote; null while it runs, or when none was logged. */
-export function readPaneExit(log: string): { code: number; seconds: number; stderr: string[] } | null {
-  let lines: string[];
-  try { lines = fs.readFileSync(log, "utf-8").split("\n").filter(Boolean); } catch { return null; }
-  const last = lines[lines.length - 1] ?? "";
-  if (!last.startsWith(`${RUNNER_EXIT_MARK} `)) return null;
-  const [, code, seconds] = last.split(" ");
-  return { code: Number(code), seconds: Number(seconds), stderr: lines.slice(0, -1) };
 }
 
 const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);

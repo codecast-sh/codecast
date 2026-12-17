@@ -7,6 +7,7 @@ import { startLaunchdJob, startLaunchdJobAsync, stopLaunchdJob } from "./launchd
 import { tmuxSessionEnvUpdates } from "./processEnv.js";
 import { joinListings, ownServerSession, routeTmuxArgs, runRouted, runRoutedSync, sessionServerKey, sessionSocketName, splitServerFlags, tmuxCallWrites, tmuxSocketDir } from "./tmuxRoute.js";
 import { fleetInventory } from "./tmuxFleetInventory.js";
+import { paneLogOf, readPaneExit } from "./paneExit.js";
 
 const ENRICHED_PATH = TOOL_PATH;
 
@@ -428,6 +429,10 @@ export function startSessionServerSync(session: string, args: string[], env: Tmu
     }
   }
   fs.rmSync(plan.logPath, { force: true });
+  // A pane that runs its command through the wrapper (paneCommand) and exits within the first poll ends its session and
+  // server before has-session can see them: its launch log's exit line says it started, and why it ended.
+  const paneLog = paneLogOf(args);
+  if (paneLog) fs.rmSync(paneLog, { force: true });
   if (!startLaunchdJob({ label: plan.label, argv: plan.argv, plistPath: plan.plistPath, logPath: plan.logPath, env: plan.env, exportLabel: false })) {
     exec([...L, ...withoutGlobals(args)]);
     carrySessionIdsSync(L, exec);
@@ -439,6 +444,7 @@ export function startSessionServerSync(session: string, args: string[], env: Tmu
       exec([...L, "has-session", "-t", `=${session}`]);
       break;
     } catch {}
+    if (paneLog && readPaneExit(paneLog)) break;
     const failure = startFailure(plan);
     if (failure || Date.now() > deadline) {
       abandonSessionServer(plan, snapshotProcessTable());
@@ -466,6 +472,10 @@ export async function startSessionServer(session: string, args: string[], env: T
     }
   }
   fs.rmSync(plan.logPath, { force: true });
+  // A pane that runs its command through the wrapper (paneCommand) and exits within the first poll ends its session and
+  // server before has-session can see them: its launch log's exit line says it started, and why it ended.
+  const paneLog = paneLogOf(args);
+  if (paneLog) fs.rmSync(paneLog, { force: true });
   if (!await startLaunchdJobAsync({ label: plan.label, argv: plan.argv, plistPath: plan.plistPath, logPath: plan.logPath, env: plan.env, exportLabel: false })) {
     await exec([...L, ...withoutGlobals(args)]);
     await carrySessionIds(L, exec);
@@ -477,6 +487,7 @@ export async function startSessionServer(session: string, args: string[], env: T
       await exec([...L, "has-session", "-t", `=${session}`]);
       break;
     } catch {}
+    if (paneLog && readPaneExit(paneLog)) break;
     const failure = startFailure(plan);
     if (failure || Date.now() > deadline) {
       abandonSessionServer(plan, await snapshotProcessTableAsync());
