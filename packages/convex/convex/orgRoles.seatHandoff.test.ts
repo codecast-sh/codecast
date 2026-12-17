@@ -10,6 +10,8 @@
 //             old seat retires as restart --fresh retires one
 //   adopt     `cast role adopt` does the same move by hand, with the checks
 //             provision --adopt applies to a session
+//   held      a paused role or a fenced queued message leaves the role on the
+//             old seat, never failing the handoff; the continuation is told
 //   plain     a handoff from a session that is no seat leaves roles alone
 // Run: bun test convex/orgRoles.seatHandoff.test.ts
 import { expect, test } from "bun:test";
@@ -148,6 +150,46 @@ test("cast role adopt refuses a session in another team, another role's seat, an
   await w.t.mutation(anyApi.orgRoles.pause, { api_token: "ashot-token", role_id: String(w.role._id) });
   await expect(adopt("jxplain")).rejects.toThrow(/paused: resume it first/);
   // Nothing moved on any refusal.
+  expect(await seatOf(w.t, w.role._id)).toBe(String(w.seed.seat));
+}, 60_000);
+
+// A handoff is the agent getting out of a full context, so the seat never
+// fails it: where a fresh restart would refuse, the role stays on the old seat
+// and the continuation is told how to take it.
+async function heldHandoff(w: any, why: RegExp) {
+  const out = await w.t.action(anyApi.handoff.start, { api_token: "ashot-token", conversation_id: "jxseat1" });
+  const child = out.session.conversation_id;
+  expect(await seatOf(w.t, w.role._id)).toBe(String(w.seed.seat));
+  expect((await read(w.t, child)).standing_role_id).toBeUndefined();
+  expect(String((await read(w.t, w.seed.seat)).handed_off_to_conversation_id)).toBe(String(child));
+  const told = await w.t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => String(m.conversation_id) === String(child) && /cast role adopt @infra/.test(m.content)));
+  expect(told).toHaveLength(1);
+  expect(told[0].content).toMatch(why);
+}
+
+test("a paused role's seat still hands off: the role stays and the continuation is told", async () => {
+  const w = await world();
+  await w.t.mutation(anyApi.orgRoles.pause, { api_token: "ashot-token", role_id: String(w.role._id) });
+  await heldHandoff(w, /paused/);
+  expect((await read(w.t, w.role._id)).status).toBe("paused");
+}, 60_000);
+
+test("a seat with a message fenced to it still hands off: the role stays and the continuation is told", async () => {
+  const w = await world();
+  await w.t.run((ctx: any) => ctx.db.insert("pending_messages", {
+    conversation_id: w.seed.seat, from_user_id: w.seed.ashot, content: "queued wake", status: "pending",
+    created_at: Date.now(), retry_count: 0, delivery_protocol_version: 1,
+  } as any));
+  await heldHandoff(w, /queued message that cannot move/);
+}, 60_000);
+
+test("a stale seat pointer on a session that is not the role's seat moves nothing, and its continuation is gated like any hand", async () => {
+  const w = await world();
+  await w.t.run((ctx: any) => ctx.db.patch(w.seed.spare, { standing_role_id: w.role._id }));
+  const out = await w.t.action(anyApi.handoff.start, { api_token: "ashot-token", conversation_id: "jxspare" });
+  const child = await read(w.t, out.session.conversation_id);
+  expect(child.standing_role_id).toBeUndefined();
+  expect(String(child.org_role_id)).toBe(String(w.role._id));
   expect(await seatOf(w.t, w.role._id)).toBe(String(w.seed.seat));
 }, 60_000);
 

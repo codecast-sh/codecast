@@ -22,7 +22,7 @@ import { actingPersonOf } from "./lib/userSend";
 import { canAccessTask } from "./lib/access";
 import { addRoleHand, capsFor, roleHandsToday, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
-import { applyHandoffLink, findHandoffSource, handoffChildFields } from "./handoff";
+import { applyHandoffLink, findHandoffSource, handoffChildFields, liveSeatRole } from "./handoff";
 import { defaultDeviceFor } from "./newSessionDefaults";
 import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
 import { enqueuePendingMessage } from "./pendingMessages";
@@ -491,7 +491,7 @@ export const createSessionFromCli = mutation({
     const spawnerActs = !!spawner && actsForRole(spawner);
     // A seat handing off starts the role's next seat, not a hand: the role
     // moves to it (handoff.applyHandoffLink), so it is neither gated nor filed under the role.
-    const roleGate = (ownersModel && !spawnerActs) || handoffFrom?.standing_role_id ? null : await gateHandStart(ctx, spawner);
+    const roleGate = (ownersModel && !spawnerActs) || (handoffFrom && await liveSeatRole(ctx, handoffFrom)) ? null : await gateHandStart(ctx, spawner);
     const roleStarted = !!roleGate && spawnerActs;
     // A hand is a worker of the session that started it: nested under it, so
     // its settle wakes that session (workerSettle.tellParent) and the session

@@ -1920,7 +1920,7 @@ async function onlineDeviceOf(ctx: any, conv: any): Promise<string | undefined> 
 }
 
 /** The turns a session has not taken yet: sent and waiting, or parked. */
-async function queuedTurnsOf(ctx: any, conversationId: Id<"conversations">): Promise<any[]> {
+export async function queuedTurnsOf(ctx: any, conversationId: Id<"conversations">): Promise<any[]> {
   const rows: any[] = [];
   for (const status of ["pending", "held"] as const) {
     rows.push(...await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect());
