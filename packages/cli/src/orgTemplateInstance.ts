@@ -6,6 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { atomicJson, noSymlink, type OrgTemplate } from "./orgTemplateArtifact.js";
+import type { TemplateReceipt } from "./orgTemplateRun.js";
 
 export const DEFAULT_INSTANCE_FILE = (instance: string) => `.codecast/org-templates/${instance}.config.json`;
 
@@ -163,4 +164,26 @@ function deepMerge(base: Record<string, unknown>, over: Record<string, unknown>)
       ? deepMerge(prior as Record<string, unknown>, value as Record<string, unknown>) : value;
   }
   return out;
+}
+
+/**
+ * What the host step writes into the instance file: the answers, the secret
+ * paths bound in this run (paths, never contents) and the ledger ids, for the
+ * release's own scripts. The upgrade preview reads the same to name drift.
+ */
+export function instanceFileOf(manifest: OrgTemplate, receipt: TemplateReceipt, paths: Record<string, string> = {}) {
+  const ledgerInputs = Object.fromEntries(Object.entries(receipt.ledgers ?? {}).map(([id, l]) => [`ledgers.${id}`, l.shortId]));
+  return {
+    shape: { inputs: [...(manifest.inputs ?? []), ...Object.keys(ledgerInputs).map((key) => ({ key, label: key, kind: "string" as const }))], instance_file: manifest.instance_file },
+    config: { ...(receipt.config ?? {}), ...paths, ...ledgerInputs } as Record<string, string>,
+  };
+}
+
+/** The answers a value changed in the instance file can replace: plain inputs, never a secret's path or a ledger id. */
+function adoptableInputs(manifest: OrgTemplate): Set<string> {
+  return new Set((manifest.inputs ?? []).filter((i) => i.kind !== "secret").map((i) => i.key));
+}
+export function settleInstanceFile(manifest: OrgTemplate, receipt: TemplateReceipt, rendered: ReturnType<typeof instanceFileOf>) {
+  const adoptable = adoptableInputs(manifest);
+  return { ...reconcileInstanceFile(receipt.project.dir, receipt.instance, rendered.shape, rendered.config, receipt.instanceWritten, adoptable), adoptable };
 }
