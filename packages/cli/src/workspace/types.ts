@@ -353,10 +353,10 @@ export interface Workspace {
   purpose?: WorkspacePurpose;
 }
 
-/** A tool's own workspace (the Merge station's scratch tree): the process that made it and when. A workspace without
- *  one is a person's, whatever its name. */
+/** A tool's own workspace (the Merge station's scratch tree, a deploy target's kept tree): the process that made it and
+ *  when. A workspace without one is a person's, whatever its name. */
 export interface WorkspacePurpose {
-  kind: "merge-scratch";
+  kind: "merge-scratch" | "deploy-tree";
   pid: number;
   started_at: number;
 }
