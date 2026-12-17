@@ -9,6 +9,7 @@ import { CHROME_FONT_CAP, SolarizedLight as Theme } from "@/constants/Theme";
 import { FadeGradient } from "@/components/CollapsibleBody";
 import { participantName } from "@/components/calls/callNames";
 import { CAPTIONS_HEIGHT, CAPTION_LINES, ctlTone, styles } from "@/components/calls/callStageStyles";
+import { callControlSize } from "@/lib/calls/reactionMotion";
 
 // Attributed captions in a lane of their own under the stage (the web's
 // CaptionsLane): the speaker first, then the words, left-aligned the way a
@@ -80,8 +81,7 @@ export function ControlButton({
   a11y?: string;
 }) {
   const { width } = useWindowDimensions();
-  // Six slots across the narrowest phone: the circle gives way before the row overflows.
-  const size = Math.min(54, Math.floor((width - 24) / 6) - 8);
+  const size = callControlSize(width);
   const iconColor = tone === "leave" ? "#fff" : tone === "danger" ? Theme.red : tone === "on" ? Theme.cyan : Theme.bgAlt;
   return (
     <Pressable
@@ -101,7 +101,8 @@ export function ControlButton({
           <View style={styles.ctlDot} />
         ) : null}
       </View>
-      <Text style={[styles.ctlLabel, tone === "danger" && { color: Theme.red, opacity: 1 }]} numberOfLines={1} maxFontSizeMultiplier={1.1}>
+      {/* Seven across: the longest label shrinks a little before it is cut. */}
+      <Text style={[styles.ctlLabel, tone === "danger" && { color: Theme.red, opacity: 1 }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={1.1}>
         {label}
       </Text>
     </Pressable>
