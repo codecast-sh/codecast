@@ -86,7 +86,7 @@ export function CallNotesBlock({
           <TouchableOpacity onPress={() => setOpen((o) => !o)} activeOpacity={0.6} style={styles.fullHead}>
             <Text style={styles.fullTitle}>{open ? '▾' : '▸'} Full notes</Text>
             <Text style={styles.muted}>
-              {notes.topics.length} topics{notes.open_questions.length ? ` · ${notes.open_questions.length} open` : ''}
+              {notes.topics.length} topic{notes.topics.length === 1 ? '' : 's'}{notes.open_questions.length ? ` · ${notes.open_questions.length} open` : ''}
             </Text>
           </TouchableOpacity>
           {open ? (
