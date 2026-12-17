@@ -13,6 +13,7 @@ import {
   isRecRoomKey,
   sessionRoomConversationId,
   type CallAnchor,
+  type CallNotes,
 } from "@codecast/shared/contracts";
 import { useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { OWN_ROUTE_HELD, ownRouteHeldFrom } from "../../lib/calls/ownRoute";
@@ -98,6 +99,8 @@ export type RoomThreadCall = {
   summary: string | null;
   action_items: string[];
   summary_status?: string | null;
+  notes?: CallNotes | null;
+  notes_status?: string | null;
   routes: RoomThreadRoute[];
   team_id?: string;
 };
@@ -133,7 +136,7 @@ export const RoomThread = memo(function RoomThread({
   selection,
   sinceAt,
   people,
-  focus,
+  focus: linkedFocus,
   onOpenedSession,
   className,
 }: {
@@ -496,7 +499,16 @@ export const RoomThread = memo(function RoomThread({
   // A link into the call: open what holds the place (its passages, or the
   // recap through RecapCard's focus), then bring it into view once, and
   // stop following the tail so a live call does not scroll away from it.
-  const focusKey = focus ? callAnchorKey(focus) : null;
+  // A clock pressed in the recap lands like a link, without leaving the page.
+  const [jumped, setJumped] = useState<{ anchor: CallAnchor; n: number } | null>(null);
+  const linkedKey = linkedFocus ? callAnchorKey(linkedFocus) : null;
+  const [seenLinked, setSeenLinked] = useState(linkedKey);
+  if (seenLinked !== linkedKey) {
+    setSeenLinked(linkedKey);
+    setJumped(null);
+  }
+  const focus = jumped?.anchor ?? linkedFocus;
+  const focusKey = focus ? `${callAnchorKey(focus)}${jumped ? `#${jumped.n}` : ""}` : null;
   const landedRef = useRef<string | null>(null);
   const focusTurn =
     focus?.kind === "turns"
@@ -729,6 +741,10 @@ export const RoomThread = memo(function RoomThread({
             focus={focus && focus.kind !== "turns" ? focusKey : null}
             taskFor={surface === "page" ? (item) => taskForItem(item, callTasks) : undefined}
             onMakeTask={surface === "page" ? (item) => makeCallTask(call, item) : undefined}
+            notes={call.notes ?? null}
+            notesStatus={call.notes_status}
+            segments={call.segments}
+            onJump={(from_seq, to_seq) => setJumped((j) => ({ anchor: { kind: "turns", from_seq, to_seq }, n: (j?.n ?? 0) + 1 }))}
           />
         ) : ended && !recording && passages.length > 0 ? (
           // A call with no spoken words has nothing a summary would cover:

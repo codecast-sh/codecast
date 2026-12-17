@@ -9,11 +9,11 @@ import { allModules } from "../testModules.testkit";
 import { api, internal } from "../_generated/api";
 import { hmacSha256Hex } from "../lib/hmac";
 import { answerCore, askCore } from "../sessionDecisions";
-import { LINQ_OPENER, PAIR_CODE_BAD_REPLY, PAIRED_REPLY, STOP_REPLY, answerableByNumber, decisionText, splitForNewChat, verifyLinqSignature } from "../lib/linqProtocol";
+import { LINQ_OPENER, PAIR_CODE_BAD_REPLY, PAIRED_REPLY, REPLY_WINDOW_MS, STOP_REPLY, answerableByNumber, decisionText, splitForNewChat, verifyLinqSignature } from "../lib/linqProtocol";
 import { PERSONAL_DATA_BLOCK_WORDS } from "../lib/personalData";
 import { PAIR_CODES_PER_NUMBER_PER_HOUR, PAIR_CODES_PER_USER_PER_HOUR, issuePairCode } from "./linqInbound";
 import { openChat } from "./linq";
-import { TEXT_ME_PER_HOUR, releaseHeldTexts } from "./textRail";
+import { TEXT_ME_PER_HOUR, TEXT_TEAMMATE_PER_HOUR, releaseHeldTexts, textPersonCore } from "./textRail";
 import { purgeAccountPass } from "../accountDelete";
 
 setDefaultTimeout(120_000);
@@ -568,5 +568,156 @@ describe("what the line trusts", () => {
     });
     const after = await t.run((ctx: any) => ctx.db.get(line._id));
     expect(after.reconcile_chat_cursors).toEqual({ [CHAT]: "m-1", "read-chat": "m-3" });
+  });
+});
+
+describe("agents texting people, and replies back to the session", () => {
+  const JO_PHONE = "+14155559876";
+  const JO_CHAT = "chat-jo";
+
+  async function withJo(t: any, team: any) {
+    return t.run(async (ctx: any) => {
+      const jo = await ctx.db.insert("users", { name: "Jo", email: "jo@example.dev", github_username: "jo" });
+      await ctx.db.insert("team_memberships", { user_id: jo, team_id: team, role: "member", joined_at: 1, visibility: "full" });
+      return jo;
+    });
+  }
+
+  async function pairJo(t: any, jo: any) {
+    const { code } = await t.run((ctx: any) => issuePairCode(ctx, jo, JO_PHONE));
+    expect((await inbound(t, code, { from: JO_PHONE, chat: JO_CHAT })).body.outcome).toBe("paired");
+    calls = [];
+  }
+
+  const text = (t: any, from: any, to: string, body: string, conversation_id?: any) =>
+    t.run((ctx: any) => textPersonCore(ctx, from, { to, body, conversation_id })).then(async (r: any) => {
+      await drain(t);
+      return r;
+    });
+
+  const pendings = (t: any) => t.run((ctx: any) => ctx.db.query("pending_messages").collect());
+
+  test("an agent's text says whose agent and which session, and an iMessage reply to it goes back to that session", async () => {
+    const { t, ash, work, anchorConv } = await world();
+    await pair(t, ash);
+    expect(await text(t, ash, "me", "Drop the staging table? Reply yes or no.", work)).toMatchObject({ ok: true, to: "me" });
+    expect(sentText(sends()[0])).toBe("Your agent · Billing fix\n\nDrop the staging table? Reply yes or no.");
+    const asked = (await outbound(t)).find((r: any) => r.kind === "text")!;
+
+    const r = await inbound(t, "yes, drop it", { reply_to: asked.linq_message_id });
+    expect(r.body.outcome).toBe("delivered_to_session");
+    const [p] = await pendings(t);
+    expect(p.conversation_id).toBe(work);
+    expect(p.conversation_id).not.toBe(anchorConv);
+    expect(p.content).toContain("Ash (your person) replied by text");
+    expect(p.content).toContain("Drop the staging table? Reply yes or no.");
+    expect(p.content).not.toContain("Billing fix");
+    expect(p.content).toContain("cast text me");
+    expect(p.content.endsWith("yes, drop it")).toBe(true);
+    expect((await rows(t)).find((m: any) => m.linq_message_id === r.id)).toMatchObject({ status: "delivered_to_session", conversation_id: work, reply_to: asked.linq_message_id });
+  });
+
+  test("a plain text soon after an agent's text answers it, the next line keeps the thread, and after the window it goes to the personal agent", async () => {
+    const { t, ash, work, anchorConv } = await world();
+    await pair(t, ash);
+    await text(t, ash, "me", "Which region, us or eu?", work);
+    expect((await inbound(t, "eu")).body.outcome).toBe("delivered_to_session");
+    expect((await inbound(t, "and keep the old bucket")).body.outcome).toBe("delivered_to_session");
+    expect((await pendings(t)).map((p: any) => p.conversation_id)).toEqual([work, work]);
+
+    await t.run(async (ctx: any) => {
+      for (const r of await ctx.db.query("channel_messages").collect()) await ctx.db.patch(r._id, { created_at: r.created_at - REPLY_WINDOW_MS - 60_000 });
+    });
+    expect((await inbound(t, "what's on my plate today?")).body.outcome).toBe("delivered");
+    expect((await pendings(t)).at(-1).conversation_id).toBe(anchorConv);
+  });
+
+  test("an agent text with no session behind it is not a thread: the reply goes to the personal agent", async () => {
+    const { t, ash, anchorConv } = await world();
+    await pair(t, ash);
+    await text(t, ash, "me", "Deploy is green.");
+    expect(sentText(sends()[0])).toBe("Your agent\n\nDeploy is green.");
+    expect((await inbound(t, "thanks")).body.outcome).toBe("delivered");
+    expect((await pendings(t))[0].conversation_id).toBe(anchorConv);
+  });
+
+  test("an agent texts a teammate by handle, and the teammate's reply comes back into the sender's session", async () => {
+    const { t, ash, team, work } = await world();
+    const jo = await withJo(t, team);
+    await pairJo(t, jo);
+    expect(await text(t, ash, "@jo", "Your PR's checks are red on main. Fix or revert?", work)).toMatchObject({ ok: true, to: "@jo" });
+    const sent = sends()[0];
+    expect(sent.path).toBe(`/v3/chats/${JO_CHAT}/messages`);
+    expect(sentText(sent)).toBe("Ash's agent · Billing fix\n\nYour PR's checks are red on main. Fix or revert?");
+    const row = (await outbound(t)).find((r: any) => r.kind === "text")!;
+    expect(row).toMatchObject({ user_id: jo, from_user_id: ash, conversation_id: work });
+
+    const r = await inbound(t, "revert it", { from: JO_PHONE, chat: JO_CHAT });
+    expect(r.body.outcome).toBe("delivered_to_session");
+    const [p] = await pendings(t);
+    expect(p.conversation_id).toBe(work);
+    expect(p.content).toContain("Jo (@jo) replied by text");
+    expect(p.content).toContain("cast text @jo");
+  });
+
+  test("a teammate's thread ends when the agent's text leaves the window, however often they reply", async () => {
+    const { t, ash, team, work } = await world();
+    const jo = await withJo(t, team);
+    await pairJo(t, jo);
+    await text(t, ash, "@jo", "Fix or revert?", work);
+    const ageAll = (ms: number) =>
+      t.run(async (ctx: any) => {
+        for (const r of await ctx.db.query("channel_messages").collect()) await ctx.db.patch(r._id, { created_at: r.created_at - ms });
+      });
+    const outcomes: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      outcomes.push((await inbound(t, `line ${i}`, { from: JO_PHONE, chat: JO_CHAT })).body.outcome);
+      await ageAll(REPLY_WINDOW_MS / 2 + 60_000);
+    }
+    expect(outcomes.slice(0, 2)).toEqual(["delivered_to_session", "delivered_to_session"]);
+    expect(outcomes.slice(2)).not.toContain("delivered_to_session");
+    expect((await pendings(t)).filter((p: any) => p.conversation_id === work)).toHaveLength(2);
+  });
+
+  test("a bare number replying to an agent's text goes to that agent, not to an open decision", async () => {
+    const { t, ash, work } = await world();
+    await pair(t, ash);
+    const d = await t.run((ctx: any) =>
+      askCore(ctx, { userId: ash }, { session_id: "work-s", question: "Ship it?", options: [{ label: "Yes" }, { label: "No" }], context_md: "Why.", category: "approach" }),
+    );
+    await t.run((ctx: any) =>
+      ctx.db.insert("channel_messages", { direction: "outbound", kind: "decision", status: "sent", linq_message_id: "card", user_id: ash, decision_id: d.id, body: "Ship it?", created_at: Date.now() - 60_000, updated_at: 1 }),
+    );
+    await text(t, ash, "me", "Which of the two exports, 1 or 2?", work);
+    const asked = (await outbound(t)).find((r: any) => r.kind === "text")!;
+    expect((await inbound(t, "2", { reply_to: asked.linq_message_id })).body.outcome).toBe("delivered_to_session");
+    expect((await inbound(t, "1")).body.outcome).toBe("delivered_to_session");
+    expect((await t.run((ctx: any) => ctx.db.get(d.id))).status).toBe("pending");
+    expect((await pendings(t)).map((p: any) => p.conversation_id)).toEqual([work, work]);
+  });
+
+  test("refuses an unknown handle, a teammate who never paired, one who turned teammates off, and a seventh text from one teammate in an hour", async () => {
+    const { t, ash, team } = await world();
+    expect(await text(t, ash, "@nobody", "hi")).toMatchObject({ ok: false, error: expect.stringContaining("No one called @nobody") });
+    const jo = await withJo(t, team);
+    expect(await text(t, ash, "@jo", "hi")).toMatchObject({ ok: false, error: expect.stringContaining("has not paired a phone") });
+    await pairJo(t, jo);
+    for (let i = 0; i < TEXT_TEAMMATE_PER_HOUR; i++) expect(await text(t, ash, "@jo", `ping ${i}`)).toMatchObject({ ok: true });
+    expect(await text(t, ash, "@jo", "one more")).toMatchObject({ ok: false, error: expect.stringContaining("this hour") });
+    await t.run(async (ctx: any) => {
+      const l = await ctx.db.query("phone_links").withIndex("by_user", (q: any) => q.eq("user_id", jo)).first();
+      await ctx.db.patch(l._id, { text_from_team: false });
+    });
+    expect(await text(t, ash, "@jo", "hi")).toMatchObject({ ok: false, error: expect.stringContaining("turned off texts from teammates' agents") });
+  });
+
+  test("a person outside the sender's teams can't be texted, even by their exact handle", async () => {
+    const { t, ash } = await world();
+    await t.run(async (ctx: any) => {
+      const other = await ctx.db.insert("teams", { name: "Other", invite_code: "OTHER123", created_at: 1 });
+      const sam = await ctx.db.insert("users", { name: "Sam", email: "sam@example.dev", github_username: "sam" });
+      await ctx.db.insert("team_memberships", { user_id: sam, team_id: other, role: "member", joined_at: 1, visibility: "full" });
+    });
+    expect(await text(t, ash, "@sam", "hi")).toMatchObject({ ok: false, error: expect.stringContaining("No one called @sam") });
   });
 });
