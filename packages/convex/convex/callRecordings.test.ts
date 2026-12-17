@@ -399,6 +399,78 @@ describe("pressing Record", () => {
   });
 });
 
+describe("a team that records every huddle", () => {
+  const recordsHuddles = (t: any, team: unknown, on: boolean) => t.run(async (ctx: any) => await ctx.db.patch(team, { record_huddles: on }));
+  const emptyRoom = (t: any, room: string) =>
+    t.run(async (ctx: any) => {
+      for (const m of await ctx.db.query("call_members").withIndex("by_room", (q: any) => q.eq("room_key", room)).collect()) await ctx.db.delete(m._id);
+    });
+  const scheduledAuto = (t: any) =>
+    t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("autoRecordHuddle") && f.state.kind === "pending"));
+  const auto = (t: any, room: string, team: unknown, since: number) => t.action(internal.callRecordings.autoRecordHuddle, { room_key: room, team_id: team, since });
+
+  test("the first seat of a new huddle schedules it; a team that does not record schedules nothing", async () => {
+    const { t, team, ana, room, as } = await seed();
+    await emptyRoom(t, room);
+    await as(String(ana)).mutation(api.calls.joinRoom, { room_key: room });
+    expect(await scheduledAuto(t)).toHaveLength(0);
+
+    await as(String(ana)).mutation(api.calls.leaveRoom, { room_key: room });
+    await t.run(async (ctx: any) => {
+      for (const s of await ctx.db.query("call_room_state").collect()) await ctx.db.delete(s._id);
+      for (const r of await ctx.db.query("transcripts").collect()) await ctx.db.delete(r._id);
+    });
+    await recordsHuddles(t, team, true);
+    await emptyRoom(t, room);
+    await as(String(ana)).mutation(api.calls.joinRoom, { room_key: room });
+    const pending = await scheduledAuto(t);
+    expect(pending).toHaveLength(1);
+    expect(pending[0].args[0]).toMatchObject({ room_key: room, team_id: team });
+  });
+
+  test("starts once LiveKit has the person, filed under the huddle's first seat, and the room is told it was the team's default", async () => {
+    const { t, team, ana, room, as } = await seed();
+    await recordsHuddles(t, team, true);
+    const since = Date.now() - 1000;
+    // LiveKit's room is still empty: nothing starts, and it looks again.
+    world.setParticipants([]);
+    await auto(t, room, team, since);
+    expect(await rows(t)).toHaveLength(0);
+    expect(await scheduledAuto(t)).toHaveLength(1);
+
+    world.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
+    await auto(t, room, team, since);
+    await settle(t);
+    const [run] = (await rows(t)).filter((r: any) => r.kind === "composite");
+    expect(run).toMatchObject({ status: "starting", egress_id: "EG_1" });
+    expect(await events(t)).toEqual(["record_on:default"]);
+    expect(world.starts("room")).toBe(1);
+    expect((await liveRoom(as, ana, room))?.recording).toBe(true);
+
+    // A second look finds a run already there and starts nothing more.
+    await auto(t, room, team, since);
+    expect(world.starts("room")).toBe(1);
+  });
+
+  test("a stop is never undone, and a team that switched it off is not recorded", async () => {
+    const { t, team, ana, room, as } = await seed();
+    await recordsHuddles(t, team, true);
+    world.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
+    const since = Date.now() - 1000;
+    const { recording_id } = await as(String(ana)).mutation(api.callRecordings.startRecording, { room_key: room });
+    await settle(t);
+    await as(String(ana)).mutation(api.callRecordings.stopRecording, { room_key: room, run_id: String(recording_id) });
+    await auto(t, room, team, since);
+    expect(world.starts("room")).toBe(1);
+    expect(await events(t)).toEqual(["record_on", "record_off:pressed"]);
+
+    const later = await seed();
+    await recordsHuddles(later.t, later.team, false);
+    await auto(later.t, later.room, later.team, Date.now() - 1000);
+    expect(await rows(later.t)).toHaveLength(0);
+  });
+});
+
 describe("a session huddle with transcription off", () => {
   // Record films the room; it never feeds the session's agent. The room's own
   // route (which seats the agent, mirrors its replies and dispatches its face)
