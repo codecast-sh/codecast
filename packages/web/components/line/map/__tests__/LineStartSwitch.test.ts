@@ -14,16 +14,18 @@ describe("the line's start switch: what it costs", () => {
     expect(startsAtOnce(adm({ hands: 5 }))).toBe(1);
     expect(startsAtOnce(adm({ queued: 2 }))).toBe(2);
     expect(startsAtOnce(adm({ queued: null }))).toBeNull();
-    expect(lineStartLines(adm())).toEqual({ now: `Turning it on starts 3 problems right away. ${EACH}`, pace: "Then about 6 a day, so all 5 ready take about 2 days.", held: null, also: null });
-    expect(lineStartLines(adm({ queued: 1 }))).toMatchObject({ now: `Turning it on starts 1 problem right away. ${EACH}`, pace: null });
-    expect(lineStartLines(adm({ busy: 3 }))?.now).toBe(`Turning it on starts nothing yet: 5 ready wait for a free place. ${EACH}`);
+    expect(lineStartLines(adm())).toEqual({ now: "Turning it on starts 3 problems right away.", cost: EACH, pace: "Then about 6 a day, so all 5 ready take about 2 days.", held: null, also: null });
+    expect(lineStartLines(adm({ queued: 1 }))).toMatchObject({ now: "Turning it on starts 1 problem right away.", cost: EACH, pace: null });
+    expect(lineStartLines(adm({ busy: 3 }))?.now).toBe("Turning it on starts nothing yet: 5 ready wait for a free place.");
     expect(lineStartLines(adm({ queued: 0 }))?.now).toBe("Turning it on starts nothing yet: no problem is ready to start.");
+    expect(lineStartLines(adm({ queued: 0 }))?.cost).toBeNull();
   });
 
   test("the case people met: 64 waiting, 44 ready, 5 places, 6 sessions a day, and why 20 are held", () => {
     const l = lineStartLines(adm({ queued: 44, slots: 5 }), false, 64, [{ count: 12, words: "12 need a goal" }, { count: 8, words: "8 are not grounded yet" }]);
     expect(l).toEqual({
-      now: `Turning it on starts 5 problems right away. ${EACH}`,
+      now: "Turning it on starts 5 problems right away.",
+      cost: EACH,
       pace: "Then about 6 a day, so all 44 ready take about 8 days.",
       held: { count: 20, why: "12 need a goal, 8 are not grounded yet" },
       also: null,

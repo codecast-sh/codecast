@@ -1,0 +1,42 @@
+import { findConversationByAnyRef } from "../conversationSessionLookup";
+
+type Ctx = { db: any };
+
+// The machine a run is resumed on: the one whose runner drove it; else the one
+// its run_workflow command went to, for a run whose runner never claimed it (its
+// pane died before the runner started, and the run failed "No runner started
+// it"); else (a run from before runners named their machine) the one its last
+// station ran on, since an isolated station's worktree lives there.
+export async function runMachine(ctx: Ctx, run: any): Promise<string | undefined> {
+  if (run.runner_device) return run.runner_device;
+  const sent = await machineSentTo(ctx, run);
+  if (sent) return sent;
+  const withSession = [...(run.node_statuses ?? [])].reverse().find((n: any) => n.session_id);
+  if (!withSession) return undefined;
+  const conv = await findConversationByAnyRef(ctx, withSession.session_id, run.user_id);
+  return (conv as any)?.owner_device_id ?? undefined;
+}
+
+/**
+ * A run's run_workflow commands executed since `since`, newest first. The command rows are kept (users.ts); a run's
+ * command is queued with it, so it executes after the run was created (or after the resume that made a new attempt).
+ * failStrandedPendingRuns and machineSentTo read them through this one scan.
+ */
+export async function runWorkflowCommandsSince(ctx: Ctx, userId: unknown, runId: unknown, since: number): Promise<any[]> {
+  const commands = await ctx.db.query("daemon_commands")
+    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).gte("executed_at", since))
+    .take(500);
+  return commands.filter((c: any) => {
+    if (c.command !== "run_workflow" || !c.args) return false;
+    try { return String(JSON.parse(c.args).workflow_run_id) === String(runId); } catch { return false; }
+  }).sort((a: any, b: any) => b.created_at - a.created_at);
+}
+
+// The machine that took the run's latest run_workflow command (or that it was addressed to).
+async function machineSentTo(ctx: Ctx, run: any): Promise<string | undefined> {
+  for (const c of await runWorkflowCommandsSince(ctx, run.user_id, run._id, run.created_at)) {
+    const device = c.claimed_device ?? c.target_device_id;
+    if (device) return device;
+  }
+  return undefined;
+}

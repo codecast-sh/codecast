@@ -150,7 +150,7 @@ describe("codecast-status.sh on a PermissionRequest", () => {
 
   const runHook = (payload: object, env: Record<string, string> = {}) =>
     new Promise<string>((resolve, reject) => {
-      const child = execFile("bash", [hookFile], { env: { ...process.env, HOME: home, ...env } }, (err, stdout) =>
+      const child = execFile("bash", [hookFile], { env: { ...process.env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), ...env } }, (err, stdout) =>
         err ? reject(err) : resolve(stdout),
       );
       child.stdin!.end(JSON.stringify(payload));

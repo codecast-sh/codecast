@@ -26,8 +26,8 @@ export type ConvexHandle = {
   action: (fn: any, args: any) => Promise<any>;
 };
 
-// Silence long enough to count as a conversational gap. VAD closes an
-// utterance at 600ms; a gap is a real lull, not a breath.
+// Silence long enough to count as a conversational gap. The endpointer closes
+// a turn at ENDPOINT_SILENCE_MS (1.2 s); a gap is a real lull, not a pause.
 export const GAP_MS = 2_500;
 export const FLUSH_MIN_INTERVAL_MS = 8_000;
 // The hold limit: how long undelivered words may wait for a lull before the

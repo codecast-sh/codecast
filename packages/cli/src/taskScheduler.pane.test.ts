@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { FINISH_CONFIRM_MS, TaskScheduler } from "./taskScheduler.js";
-import { paneChildren, runPaneFinished } from "./triggerPane.js";
+import { paneChildren, runPaneFinished, runningTriggerRuns } from "./triggerPane.js";
 import type { SyncService } from "./syncService.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 
@@ -93,7 +93,9 @@ describe("ending a run on a finished pane", () => {
       return { status: 0, stdout: args[0] === "list-panes" ? `${panePid}\n` : "", stderr: "" } as any;
     });
     try {
-      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-abc123", startedAt: Date.now(), maxRuntimeMs: 600_000 });
+      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-abc123", startedAt: Date.now(), maxRuntimeMs: 600_000, runSessionUuid: "run-uuid-1" });
+      // The daemon reads this set before tearing down a pane or process it cannot type into (daemon.paneRebuildHold).
+      expect([runningTriggerRuns.has("ct-claude-abc123"), runningTriggerRuns.has("run-uuid-1")]).toEqual([true, true]);
       await scheduler.checkTaskCompletion("t1");
       expect([killed, completed]).toEqual([[], []]);
 
@@ -111,6 +113,7 @@ describe("ending a run on a finished pane", () => {
       scheduler.running.get("t1").finishedSeenAt -= FINISH_CONFIRM_MS;
       await scheduler.checkTaskCompletion("t1");
       expect([killed, completed]).toEqual([["ct-claude-abc123"], ["t1"]]);
+      expect([runningTriggerRuns.has("ct-claude-abc123"), runningTriggerRuns.has("run-uuid-1")]).toEqual([false, false]);
       expect(scheduler.running.has("t1")).toBe(false);
     } finally {
       probe.mockRestore();
@@ -118,7 +121,7 @@ describe("ending a run on a finished pane", () => {
       scheduler.stop?.();
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });
 
 // tr-1299 (2026-12-08): the laptop rebooted under a live run; codecast resumed its agent session in
@@ -235,4 +238,33 @@ describe("a run tmux lost while its agent runs", () => {
       done();
     }
   });
+});
+
+// A run launched without --session-id (codex, or agent_args pinning one) learns its id later; the daemon's hold must learn it too.
+describe("a trigger run's session id learned after launch", () => {
+  it("joins the daemon's hold the moment the scheduler learns it", async () => {
+    const tmux = await import("./tmux.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-backfill-"));
+    const syncService = { completeTaskRun: async () => {}, renewTaskLease: async () => true } as any;
+    const make = (name: string): any => new TaskScheduler({ syncService, config: {} as any, log: () => {}, runsFile: path.join(dir, name) });
+    const probe = spyOn(tmux, "tmuxRunAsync").mockResolvedValue({ status: 0, stdout: `${process.ppid}\n`, stderr: "" } as any);
+    const [stamp, scheduler] = [make("a.json"), make("b.json")];
+    try {
+      // The receipt a run leaves once its id is known, outliving that run.
+      stamp.track({ taskId: "t2", tmuxSession: "ct-claude-old", startedAt: Date.now(), maxRuntimeMs: 600_000, runSessionUuid: "late-run-uuid" });
+      stamp.cleanupTask("t2");
+      scheduler.track({ taskId: "t2", tmuxSession: "ct-codex-def456", startedAt: Date.now(), maxRuntimeMs: 600_000 });
+      expect(runningTriggerRuns.has("late-run-uuid")).toBe(false);
+      await scheduler.checkTaskCompletion("t2");
+      expect(scheduler.running.get("t2").runSessionUuid).toBe("late-run-uuid");
+      expect(runningTriggerRuns.has("late-run-uuid")).toBe(true);
+      scheduler.cleanupTask("t2");
+      expect(runningTriggerRuns.has("late-run-uuid")).toBe(false);
+    } finally {
+      probe.mockRestore();
+      stamp.stop?.();
+      scheduler.stop?.();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

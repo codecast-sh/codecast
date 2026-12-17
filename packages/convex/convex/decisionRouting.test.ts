@@ -11,6 +11,7 @@ import { passCore } from "./decisionHandoff";
 import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 import { shareOutCore, shareOutPreviewCore } from "./decisionShareOut";
 import { AREAS_RECHECK_MS, askForAreas } from "./decisionAreas";
+import { workspaceFallbackCardsCore } from "./decisionFallbackAudit";
 import { AREAS_CARD_QUESTION } from "@codecast/shared/contracts/decisionAreas";
 
 const HOST = "users_host" as any; // admin, covers nothing; the chain's person for agent-run sessions
@@ -361,6 +362,108 @@ describe("ask time: what keeps today's rules", () => {
     const { ctx, tables } = seed();
     const r = await ask(ctx, { session_id: "sess-private", task: "ct-1" });
     expect(askedOf(tables, r.id)).toEqual([HOST]);
+  });
+});
+
+describe("the whole workspace role on another area's decision", () => {
+  const HEAD = "org_roles_head";
+  const DESK_ROLE = "org_roles_desk";
+  function withHead() {
+    const s = seed();
+    const t = s.tables;
+    t.teams[0].features = { org: true };
+    t.org_roles.push({
+      _id: HEAD, short_id: "or-2", scope_type: "team", team_id: TEAM, host_user_id: HOST, name: "Head of People", handle: "head-of-people",
+      reports_to: { kind: "user", user_id: HOST }, status: "active", anchor_id: "anchors_head", created_by: HOST, created_at: NOW, updated_at: NOW,
+    });
+    t.org_roles.find((r: any) => r._id === DESK_ROLE).anchor_id = "anchors_desk";
+    t.anchors.push(
+      { _id: "anchors_head", team_id: TEAM, scope_type: "team", org_role_id: HEAD, conversation_id: "conversations_head", status: "active" },
+      { _id: "anchors_desk", team_id: TEAM, scope_type: "team", org_role_id: DESK_ROLE, conversation_id: "conversations_deskstand", status: "active" },
+    );
+    t.conversations.push(
+      { _id: "conversations_head", short_id: "jxhead1", session_id: "sess-head", user_id: HOST, team_id: TEAM, standing_role_id: HEAD, message_count: 1 },
+      { _id: "conversations_deskstand", short_id: "jxdesk1", session_id: "sess-deskstand", user_id: HOST, team_id: TEAM, standing_role_id: DESK_ROLE, message_count: 1 },
+      { _id: "conversations_agent", short_id: "jxagent", session_id: "sess-agent", user_id: BOT, team_id: TEAM, message_count: 1 },
+      { _id: "conversations_agent_desk", short_id: "jxagdsk", session_id: "sess-agent-desk", user_id: BOT, team_id: TEAM, org_role_id: DESK_ROLE, message_count: 1 },
+      { _id: "conversations_agent_head", short_id: "jxaghed", session_id: "sess-agent-head", user_id: BOT, team_id: TEAM, org_role_id: HEAD, message_count: 1 },
+    );
+    return s;
+  }
+  async function agentAsk(ctx: any, session_id: string, task: string) {
+    const r = await askCore(ctx, { userId: BOT }, { session_id, question: `Agent question ${++n}?`, options, context_md: "Why.", category: "approach", task });
+    expect(r.error).toBeUndefined();
+    return r;
+  }
+  const hopsOf = (tables: any, id: string) => (row(tables, id).hops ?? []).map((h: any) => String(h.role_id));
+  const toldRoles = (tables: any) => tables.pending_messages.map((m: any) => String(m.conversation_id));
+
+  test("an unowned agent session on a project only it covers goes to the area owner, unheard by it", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent", "ct-1");
+    expect(hopsOf(tables, r.id)).not.toContain(HEAD);
+    expect(hopsOf(tables, r.id)).toEqual([]);
+    expect([SAM, JAS]).toContain(askedOf(tables, r.id)[0]);
+    expect(askedOf(tables, r.id)).toHaveLength(1);
+    expect(toldRoles(tables)).not.toContain("conversations_head");
+    expect(row(tables, r.id).holder).toEqual({ kind: "user", id: askedOf(tables, r.id)[0] });
+  });
+
+  test("with no area covering it, the admins are asked", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent", "ct-3");
+    expect(hopsOf(tables, r.id)).toEqual([]);
+    expect(askedOf(tables, r.id)).toEqual([HOST]);
+    expect(toldRoles(tables)).not.toContain("conversations_head");
+  });
+
+  test("a rerouted card climbs no head of people line", async () => {
+    const { ctx, tables } = withHead();
+    tables.session_decisions.push({ _id: "session_decisions_old", short_id: "sd-9", conversation_id: "conversations_agent", session_id: "sess-agent", user_id: BOT, question: "Old?", options, kind: "single", category: "approach", status: "pending", task_id: "tasks_loose", team_id: TEAM, asked_user_ids: [BOT], hops: [], holder: { kind: "user", id: BOT }, created_at: NOW });
+    await reroutePendingDecisionsForConversation(ctx, "conversations_agent" as any, NOW);
+    expect(hopsOf(tables, "session_decisions_old")).toEqual([]);
+    expect(askedOf(tables, "session_decisions_old")).toEqual([HOST]);
+    expect(toldRoles(tables)).not.toContain("conversations_head");
+  });
+
+  test("a project whose named owner is the whole workspace role still climbs its line", async () => {
+    const { ctx, tables } = withHead();
+    tables.projects.find((p: any) => p._id === LOOSE).owner_role_id = HEAD;
+    const r = await agentAsk(ctx, "sess-agent", "ct-3");
+    expect(hopsOf(tables, r.id)).toEqual([HEAD]);
+    expect(toldRoles(tables)).toContain("conversations_head");
+  });
+
+  test("a session filed under a role climbs that role's line", async () => {
+    const { ctx, tables } = withHead();
+    const desk = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    expect(hopsOf(tables, desk.id)).toEqual([DESK_ROLE]);
+    expect(toldRoles(tables)).toContain("conversations_deskstand");
+    const head = await agentAsk(ctx, "sess-agent-head", "ct-3");
+    expect(hopsOf(tables, head.id)).toEqual([HEAD]);
+    expect(toldRoles(tables)).toContain("conversations_head");
+  });
+
+  test("the dry run lists open cards the fallback put on its ladder and where each goes now", async () => {
+    const { ctx, tables } = withHead();
+    const card = (id: string, conversation_id: string, task_id: string, hops: string[]) => ({
+      _id: id, short_id: id.replace("session_decisions_", "sd-"), conversation_id, session_id: "s", user_id: BOT, question: `${id}?\nmore`, options, kind: "single", category: "approach",
+      status: "pending", task_id, team_id: TEAM, asked_user_ids: [HOST], hops: hops.map((role_id) => ({ role_id, at: NOW - 1 })), holder: { kind: "role", id: HEAD }, created_at: NOW - 1,
+    });
+    tables.session_decisions.push(
+      card("session_decisions_1", "conversations_agent", "tasks_deals", [HEAD]),
+      card("session_decisions_2", "conversations_agent", "tasks_loose", [HEAD]),
+      card("session_decisions_3", "conversations_agent_head", "tasks_loose", [HEAD]),
+      card("session_decisions_4", "conversations_agent_desk", "tasks_loose", [DESK_ROLE, HEAD]),
+    );
+    const before = JSON.stringify(tables);
+    const { cards } = await workspaceFallbackCardsCore(ctx, { team_id: TEAM, now: NOW });
+    expect(JSON.stringify(tables)).toBe(before);
+    expect(cards.map((c) => c.short_id).sort()).toEqual(["sd-1", "sd-2"]);
+    const one = cards.find((c) => c.short_id === "sd-1")!;
+    expect(one).toMatchObject({ heard_by: "@head-of-people", goes_to: "area", ladder: [], hears: null, asked_now: ["Host"], question: "session_decisions_1?" });
+    expect(["Samvit", "Jason"]).toContain(one.people[0]);
+    expect(cards.find((c) => c.short_id === "sd-2")).toMatchObject({ goes_to: "admins", people: ["Host"], ladder: [], hears: null });
   });
 });
 

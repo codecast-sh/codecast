@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import * as path from "node:path";
 import {
   DEVICE_GIT_KEY_REL,
   deviceGitKeyPath,
@@ -11,6 +12,7 @@ import {
   recordIdentity,
   resetGitIdentityState,
 } from "./gitIdentity.js";
+import { defaultConfigDir } from "./config/configDir.js";
 
 afterEach(() => resetGitIdentityState());
 
@@ -65,7 +67,7 @@ describe("per-repo identity memory", () => {
 describe("device key path and comment", () => {
   test("the key lives at the same HOME-relative path on every machine", () => {
     expect(DEVICE_GIT_KEY_REL).toBe(".codecast/git/id_ed25519");
-    expect(deviceGitKeyPath().endsWith(`/${DEVICE_GIT_KEY_REL}`)).toBe(true);
+    expect(deviceGitKeyPath()).toBe(path.join(defaultConfigDir(), path.relative(".codecast", DEVICE_GIT_KEY_REL)));
   });
 
   test("deviceKeyComment sanitizes to [A-Za-z0-9._-] and caps at 60 chars, exactly as ensureDeviceGitKey did", () => {

@@ -1547,12 +1547,14 @@ export default defineSchema({
     // "blocker" (an open task in its active task's blocked_by), "run" (a live
     // routine run it spawned on its own work and machine), "worker" (a
     // `cast spawn --subagent` worker it launched holds its fleet slot, queued
-    // or running), or "wait" (only waits stand, on its active task or
+    // or running), "priority" (a priority's own session that its priority
+    // holds asleep: set aside, quiet, snoozed, or evaluating with a check
+    // ahead), or "wait" (only waits stand, on its active task or
     // set on another; lib/parkedWake.ts). Kept
     // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
     // projection counts it as a verified wake off the row alone. Absent =
     // "none". Semantic, so it rides the sync log.
-    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("wait"))),
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("priority"), v.literal("wait"))),
     // The tasks this session parked on by setting a wait while holding
     // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
     // at most PARKED_ON_CAP. A wait there that still owes this session a wake
@@ -8113,6 +8115,12 @@ export default defineSchema({
     // block of its declaration (docs/architecture/installed-apps.md). Absent:
     // the page declares none and installs with the defaults.
     app: v.optional(pageAppValidator),
+    // A stored copy of the page's workspace (lib/pageWorkspace.ts), stamped on
+    // every write that changes its links and when a linked session, task or
+    // plan changes workspace. The gallery reads teammates' pages by it so
+    // pages a viewer cannot see are never read; the live rule still decides.
+    // Absent on rows from before the backfill (teamScopeSweep).
+    workspace: v.optional(v.string()),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -8120,6 +8128,7 @@ export default defineSchema({
     .index("by_user", ["user_id"])
     // The gallery reads each owner's newest pages first (artifacts.listForWeb).
     .index("by_user_updated", ["user_id", "updated_at"])
+    .index("by_workspace_user_updated", ["workspace", "user_id", "updated_at"])
     .index("by_user_path", ["user_id", "source_path"])
     .index("by_task", ["task_id"])
     .index("by_plan", ["plan_id"])
@@ -8208,6 +8217,8 @@ export default defineSchema({
     created_at: v.number(),
   })
     .index("by_artifact", ["artifact_id", "created_at"])
+    // The gallery counts a page's open comments without reading the resolved ones.
+    .index("by_artifact_status", ["artifact_id", "status"])
     .index("by_artifact_client_id", ["artifact_id", "client_id"]),
 
   // Live data on a published page (cast-data.json): one row per declared
