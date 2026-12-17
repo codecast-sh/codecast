@@ -183,6 +183,13 @@ export function parseLabelFlags(raw: readonly string[] | undefined): string[] | 
   return labels.length ? labels : undefined;
 }
 
+/** `--labels` on an update replaces the whole set: "a, b" → ["a", "b"], and "", blanks or "none" → [] (clears). */
+export function parseLabelsReplacement(raw: string | undefined): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (raw.trim().toLowerCase() === "none") return [];
+  return parseLabelFlags([raw]) ?? [];
+}
+
 // Words for how work ended that are not a handoff status. A handoff always
 // moves the task to in_review, so in_review and review mean done.
 const HANDOFF_ALIASES: Record<string, HandoffStatus> = {
