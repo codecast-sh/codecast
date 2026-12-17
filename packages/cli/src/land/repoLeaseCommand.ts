@@ -25,7 +25,7 @@ import type { Command } from "commander";
 import { apiPost, type PublishDeps } from "../castApi.js";
 import { loadWorkspaceRoster, matchTeam, unknownTeamMessage } from "../resolveWorkspace.js";
 import { commandGroup } from "../commandGroupLookup.js";
-import { spawn } from "../proc.js";
+import { spawn, whichBin } from "../proc.js";
 import { LeaseLineWait, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type LeasePost } from "./repoLease.js";
 
 const SIGNALS = { SIGINT: 2, SIGTERM: 15 } as const;
@@ -44,7 +44,7 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
   // A command that names no program on PATH can never start: said now, before it waits its turn in the repository's
   // line and holds up every merge behind it (`cast repo lease status` once queued for an hour to run nothing).
   const program = o.cmd[0] ?? "";
-  if (!program.includes("/") && !program.includes("\0") && !Bun.which(program)) {
+  if (!program.includes("/") && !whichBin(program)) {
     o.log(`could not start ${program}: no such program on PATH, so the lease on ${o.repository} was not asked for. \`cast repo lease\` runs a command under the lease: cast repo lease --repo ${o.repository} -- <cmd>`);
     return 127;
   }
