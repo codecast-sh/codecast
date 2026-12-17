@@ -138,7 +138,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v28: the first row past the fold's gap folds with everything older. It used
 // to stay shown, so filing the oldest shown row surfaced the next older one.
 // v29: a server-seen wake (parked_wake_kind: a task blocker, exact; a wait,
-// for PARKED_WAKE_TTL_MS of quiet; a run, likewise since v40)
+// for PARKED_WAKE_TTL_MS of quiet; a run, likewise since v41)
 // is a verified wake, and a pinned dormant with no daemon status parks while
 // one stands, unless a turn opened after the pin; a fresh pin speaks over a
 // settled idle.
