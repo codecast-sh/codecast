@@ -7,7 +7,7 @@
 // decision beside the list: the one place a decision is read and answered,
 // whether it was opened from here, the inbox or a link. Team carries the
 // admins' area controls: Change areas and Share out (DecisionAreas).
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { BookOpen, LayoutList, Newspaper, Rows3 } from "lucide-react";
 import { DetailSplitLayout } from "../DetailSplitLayout";
@@ -24,7 +24,8 @@ import { LineDecision } from "../line/widgets/LineDecision";
 import { useDecisionView } from "../../hooks/useDecisionView";
 import { useDecisionRows } from "../../hooks/useDecisionRows";
 import { useSyncTeamDecisions, useSyncTeamLineDecisions } from "../../hooks/useSyncSessionDecisions";
-import { isFlowDecision } from "../../lib/decisions/decisionRows";
+import { isFlowDecision, isTerminalAsk, terminalAskRow } from "../../lib/decisions/decisionRows";
+import { useInboxStore } from "../../store/inboxStore";
 import { DECISION_SET_PARAM, decisionSetHref, parseDecisionSet, setPosition } from "../../lib/decisions/decisionSet";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import type { QueueItem } from "../../lib/decisionQueue";
@@ -54,11 +55,20 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   const params = useSearchParams();
   const router = useRouter();
   const state = useDecisionView();
-  const rows = useDecisionRows();
-  useDecisionFeeds(rows.workspaceKey);
+  const decisionRows = useDecisionRows();
+  useDecisionFeeds(decisionRows.workspaceKey);
+  // Mine holds everything the sidebar's Decisions count holds: that count is this same queue, whose sessions parked
+  // on a terminal question or permission prompt have no decision row, so they join Mine from it.
+  const queue = useDecisionQueue();
+  const me = useInboxStore((s) => s.currentUser?._id ?? null);
+  const rows = useMemo(() => {
+    const terminal = queue.filter((i) => i.source !== "decide").map((i) => terminalAskRow(i, me));
+    return terminal.length ? { ...decisionRows, mine: [...decisionRows.mine, ...terminal] } : decisionRows;
+  }, [decisionRows, queue, me]);
   // A row inside the set the address names opens with that set, so Next keeps walking it; any other row leaves it.
   const named = parseDecisionSet(params?.get(DECISION_SET_PARAM));
   const routeOf = (d: SessionDecisionItem) => {
+    if (isTerminalAsk(d)) return `/conversation/${d.conversation_id}`;
     const ref = d.short_id ?? d._id;
     return setPosition(named, [d.short_id, d._id]) ? decisionSetHref(ref, named) : `/decisions/${ref}`;
   };
@@ -92,7 +102,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
       state={state}
       rows={rows}
       routeOf={routeOf}
-      renderPreview={(d, onClose) => <DecisionPeek d={d} onClose={onClose} />}
+      renderPreview={(d, onClose) => (isTerminalAsk(d) ? null : <DecisionPeek d={d} onClose={onClose} />)}
       activeItemId={activeId ? rows.mine.find((d) => d.short_id === activeId || d._id === activeId)?._id : undefined}
       savedViews
       publishOrder={!cards}
