@@ -41,6 +41,7 @@ export const LAZY_ROUTE_GROUPS = {
     routes: [
       { path: "/whisk/events", method: "POST" },
       { path: "/linq/webhook", method: "POST" },
+      ...cli("/cli/text/send"),
       ...cli("/cli/text/me"),
       ...cli("/cli/alert"),
       ...["ls", "read", "search", "send", "reply", "draft", "archive"].flatMap((verb) => cli(`/cli/mail/${verb}`)),
