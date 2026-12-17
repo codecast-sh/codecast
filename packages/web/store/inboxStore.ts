@@ -7644,6 +7644,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   updateTeamTaskStatuses: (teamId: string, statuses: { id: string; name: string; category: string; color?: string }[]) => Promise<unknown>;
   setTeamDefaultFlow: (teamId: string, slug: string | null) => Promise<unknown>;
   setTeamAppsPolicy: (teamId: string, fields: { install?: boolean; full_access?: boolean }) => Promise<unknown>;
+  setTeamRecordHuddles: (teamId: string, on: boolean) => Promise<unknown>;
   /** Who answers for the team (anchors.workspaceAgentRoleOf): a role id, or null for the Head of People. */
   setTeamWorkspaceAgent: (teamId: string, roleId: string | null) => Promise<unknown>;
   setTeamMemberRole: (teamId: string, userId: string, role: "member" | "admin") => Promise<unknown>;
@@ -15419,6 +15420,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!team) return;
     if (fields.install !== undefined) team.apps_install = fields.install;
     if (fields.full_access !== undefined) team.apps_full_access = fields.full_access;
+  }),
+
+  // Every new huddle of the team's records by itself (teams.record_huddles).
+  setTeamRecordHuddles: asyncAction(function (this: Draft, teamId: string, on: boolean) {
+    const team = (this.teams ?? []).find((t: any) => t?._id === teamId);
+    if (team) team.record_huddles = on;
   }),
 
   // The root flag lives on the team's anchors rows; listAnchors echoes it.

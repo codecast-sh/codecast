@@ -595,6 +595,11 @@ export default defineSchema({
     // (unset: no). Read by the page route's ?app=1 (artifacts.appInfoFor).
     apps_install: v.optional(v.boolean()),
     apps_full_access: v.optional(v.boolean()),
+    // Every new huddle of the team's starts recording by itself, set by an
+    // admin in Team settings (teams.setRecordHuddles). Unset: off, and a
+    // huddle records only when somebody presses Record (callRecordings
+    // autoRecordHuddle). Anyone in the huddle can still stop it.
+    record_huddles: v.optional(v.boolean()),
     // The role that answers for the team: Slack, team chat, @anchor and
     // decision talk (anchors.workspaceAgentRoleOf). Set by an admin in Team
     // settings. Unset: the Head of People.
