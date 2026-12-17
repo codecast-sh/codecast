@@ -31,6 +31,7 @@ import { useInboxStore, hasSyncRegistryEntry, syncLogScopeMetaKey, SESSIONS_PRES
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
 import { followerPersistencePatches } from "./followerPersistence";
+import { beginTakeoverPacing } from "../lib/takeoverPacing";
 import { syncTransaction } from "./syncTransaction";
 import type { GestureMessage } from "./gestureBridge";
 import {
@@ -346,14 +347,33 @@ export function replicationFollowerFor(selfId: string, channel: ReplicationChann
 }
 
 /**
+ * What a window taking the host role starts from (ct-112518). A complete
+ * replica (the follower was synced) keeps the bootstrap floors it holds and
+ * paces the host feeders' first answers, which all arrive at once. Anything
+ * less (a snapshot cut off part way, a cold start, the solo fallback) may
+ * name floors whose rows it never received: it forgets that record, so every
+ * floor is cut again, and applies as it always has.
+ */
+export function beginHosting(heldReplica: boolean): void {
+  if (heldReplica) {
+    beginTakeoverPacing();
+    return;
+  }
+  const s = useInboxStore.getState();
+  if (Object.keys(s.syncLogFloorsLanded).length) s.setSyncLogFloorsLanded({});
+}
+
+/**
  * A follower taking the host role, in order: it stops following, takes the
  * host role, drops the follower's action tee, and starts the host runtime.
  * Run inside the promoted window.
  */
 export function promoteToHost(follower: ReplicationFollower | null, startHost: () => ReplicationHost): ReplicationHost {
+  const heldReplica = follower?.synced() ?? false;
   follower?.stop();
   setRole("host");
   setActionTee(null);
+  beginHosting(heldReplica);
   return startHost();
 }
 
@@ -412,7 +432,7 @@ function applyUpdatesToStoreInner(updates: MutUpdate[], opts?: { optimistic?: bo
       }
       if (u.key === "syncLogFloorsLanded") {
         // A whole value: the host's clear on an epoch bump must clear here too.
-        state.applyReplicatedFloorsLanded(u.value as any);
+        state.setSyncLogFloorsLanded(u.value as any);
         continue;
       }
 
@@ -576,6 +596,7 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
         setActionTee(null);
         internals._setIDBWrite(writePatchesToIDB);
         persistSkipped();
+        beginHosting(false);
         setRole("host");
       }
     }, SOLO_FALLBACK_MS);
