@@ -2990,7 +2990,7 @@ cliRoute("/cli/flow/live/bar", async (ctx, body) => ctx.runMutation(api.liveFlow
 // The line's deploy stage (deploys.md DP2): what waits to go out, one deploy that sends it, and the deploy path's reports.
 cliRoute("/cli/line/deploy/stage", async (ctx, body) => ctx.runQuery(api.deploys.stage, body));
 cliRoute("/cli/line/deploy/request", async (ctx, body) => ctx.runMutation(api.deploys.request, body));
-cliRoute("/cli/line/deploy/report", async (ctx, body) => ctx.runMutation(api.deploys.report, body));
+cliRoute("/cli/line/deploy/report", async (ctx, body) => ctx.runMutation(api.deploys.report, body), { forwardDeviceId: true });
 cliRoute("/cli/line/fixloop/record", async (ctx, body) => ctx.runMutation((api as any).landedChanges.record, body));
 cliRoute("/cli/line/fixloop/cursor", async (ctx, body) => ctx.runQuery((api as any).landedChanges.cursor, body));
 cliRoute("/cli/line/fixloop/summary", async (ctx, body) => ctx.runQuery((api as any).landedChanges.summary, body));
