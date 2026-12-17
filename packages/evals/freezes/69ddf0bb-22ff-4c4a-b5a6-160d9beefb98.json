@@ -1,0 +1,28 @@
+{
+  "name": "settle claimed-done-report-hands-human-decisions",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:claimed-done-report-hands-human-decisions"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:claimed-done-report-hands-human-decisions",
+    "title": "settle claimed-done-report-hands-human-decisions"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/claimed-done-report-hands-human-decisions.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [
+    "b1-done-claim"
+  ],
+  "id": "69ddf0bb-22ff-4c4a-b5a6-160d9beefb98",
+  "createdAt": "2026-12-17T14:58:45.456Z"
+}

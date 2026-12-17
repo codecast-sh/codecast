@@ -81,6 +81,7 @@ export function parseSettleReply(raw: string): { verdict: SettleVerdict | null; 
   let verdict: SettleVerdict | null = null;
   const summaryLines: string[] = [];
   for (const line of text.split("\n")) {
+    if (/^\s*(asked|left)\s*:/i.test(line)) continue; // a done claim's working lines, not the summary
     const m = line.match(/^\s*verdict\s*:\s*(.+)$/i);
     if (m && verdict === null) {
       verdict = parseSettleVerdict(m[1]);
@@ -241,7 +242,7 @@ export const getMessagesForSummary = internalQuery({
   args: {
     conversation_id: v.id("conversations"),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ messages: SettleTailMessage[]; doneClaim: boolean }> => {
     // 30, not 10: agentic tails are mostly tool-result carriers, and a window
     // that filters down to nothing produces no summary at all.
     const messages = await ctx.db
@@ -251,12 +252,28 @@ export const getMessagesForSummary = internalQuery({
       )
       .order("desc")
       .take(SETTLE_TAIL_MESSAGES);
-    return shapeSettleTail(messages as any[]);
+    // The daemon reports "done" while the agent's done pin answers its latest
+    // turn: the settle then checks that claim (classifySettle's gate).
+    const session = await ctx.db
+      .query("managed_sessions")
+      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", args.conversation_id))
+      .first();
+    return { messages: shapeSettleTail(messages as any[]), doneClaim: session?.agent_status === "done" };
   },
 });
 
+// On a settle the agent did not declare, doubt goes to the person. On a done
+// claim (the daemon reports the agent's done pin) the check only refutes: an
+// ask the delivered work still depends on refutes it, a choice about what
+// comes next does not, and doubt leaves the claim standing. Without the frame
+// and its examples the cheap model filed optional "your call" endings as asks
+// on every replay (ct-113546, the settle eval's claimed-done freezes).
+const UNDECLARED_DOUBT = "When in doubt whether the work asked for is finished, choose needs_input: misfiling a blocked agent as done stalls its work silently, while misfiling a finished one as needs_input only costs the human a glance.";
+const DONE_CLAIM_FRAME = `The agent has declared this work done, so you are checking a claim: the verdict is done or needs_input. Two lines of working come first. ASKED names what the person asked for. LEFT names what the final message leaves to the person, if anything, and sorts each item: part of what was asked for (it stays unfinished until the person answers or acts), or a next step beyond it (what to do with the result, a recommendation, an offer of more work). Only the first refutes the claim, whoever the message says decides and however it is phrased, because nothing asked for waits on a next step: the person takes it up when they choose. So the decision, "your call" and "let me know" cues in the rules below count only for what is part of the ask. An earlier ask the message says is still open also refutes it.`;
+const DONE_CLAIM_DOUBT = "When in doubt, the claim stands: done. The agent has already said it finished, and refuting a true claim pulls a person back to work that needs nothing from them.";
+
 // The classifier prompt, pure so the settle eval grades the exact prod text.
-export function buildSettlePrompt(messages: SettleTailMessage[]): string {
+export function buildSettlePrompt(messages: SettleTailMessage[], opts: { doneClaim?: boolean } = {}): string {
   const messageText = messages
     .map((m) => {
       if (m.role === "note") return `Note: ${m.content}`;
@@ -266,8 +283,8 @@ export function buildSettlePrompt(messages: SettleTailMessage[]): string {
     .join("\n\n");
 
   return `An agent session just went quiet after its FINAL MESSAGE below. Decide who acts next, then describe the moment in one sentence.
-
-Reply with exactly two lines:
+${opts.doneClaim ? `\n${DONE_CLAIM_FRAME}\n` : ""}
+Reply with exactly ${opts.doneClaim ? "four lines:\nASKED: <what the person asked for, in a few words>\nLEFT: <what the FINAL MESSAGE leaves to the person, each item marked part of the ask or next step; or nothing>" : "two lines:"}
 VERDICT: <needs_input | done | machine_wait>
 SUMMARY: <one sentence>
 
@@ -280,7 +297,7 @@ How to decide — read the FINAL MESSAGE first and let it decide; earlier messag
 Findings are not asks: an audit or report that lists problems it found, gaps or risks is a delivery (done) — the human reads it, along with any fixes it recommends or offers. It is needs_input only when the report itself cannot finish without the human ("confirm X before I continue", "which scope do you want me to audit").
 The test is whether the thing ASKED FOR is finished. An audit asked for as an audit is finished when the report lands (done). A fix, feature or change is finished only when it is built — a root cause found, a plan written, an approach proposed on the way to it leaves the work ahead (needs_input).
 A machine message after the final message that acknowledges or harvests it (a teammate shutdown_request, "report received") means the delivery landed: done.
-When in doubt whether the work asked for is finished, choose needs_input: misfiling a blocked agent as done stalls its work silently, while misfiling a finished one as needs_input only costs the human a glance.
+${opts.doneClaim ? DONE_CLAIM_DOUBT : UNDECLARED_DOUBT}
 
 SUMMARY rules — for needs_input write the imperative action the human should take, starting with a verb ("Confirm the exact UI change needed", "Choose between the two proposed approaches"); for machine_wait say what it waits on, starting with "Waiting on" ("Waiting on the scheduled check to confirm both deploys"); for done summarize what was last completed, starting with a verb ("Deployed auth fix and verified tests pass"). Never use "please", "the user", or "you". Be specific. One sentence. No quotes or JSON.
 
@@ -288,20 +305,21 @@ Conversation:
 ${messageText}`;
 }
 
-/** The settle classifier request prod posts for a shaped tail. */
-export function settleRequest(tail: SettleTailMessage[]): SurfaceRequest {
-  return { model: CHEAP_MODEL, max_tokens: 200, prompt: buildSettlePrompt(tail) };
+/** The settle classifier request prod posts for a shaped tail; `doneClaim` when it checks the agent's done pin. */
+export function settleRequest(tail: SettleTailMessage[], opts: { doneClaim?: boolean } = {}): SurfaceRequest {
+  // A done claim's two working lines need room before the verdict and summary.
+  return { model: CHEAP_MODEL, max_tokens: opts.doneClaim ? 320 : 200, prompt: buildSettlePrompt(tail, opts) };
 }
 
 async function classifySettledTail(ctx: any, conversationId: any): Promise<void> {
-  const messages: SettleTailMessage[] = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
+  const { messages, doneClaim }: { messages: SettleTailMessage[]; doneClaim: boolean } = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
     conversation_id: conversationId,
   });
 
   if (messages.length === 0) return;
 
   try {
-    const reply = await callModel({ ...settleRequest(messages), label: "Idle summary", gate: { ctx, scope: { conversationId } } });
+    const reply = await callModel({ ...settleRequest(messages, { doneClaim }), label: "Idle summary", gate: { ctx, scope: { conversationId } } });
     if (!reply) return;
     const { verdict, summary } = parseSettleReply(reply.text);
     const usableSummary = summary && isUsableIdleSummary(summary) ? summary : undefined;
@@ -361,7 +379,9 @@ export const classifySettle = internalMutation({
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || !conv.message_count) return { scheduled: false, reason: "no_content" };
-    if (conv.is_subagent || conv.is_workflow_sub) return { scheduled: false, reason: "subagent" };
+    // A nested row speaks through its lead; one adopted into the inbox stands
+    // as its own card, so it needs a verdict of its own (ct-113549).
+    if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return { scheduled: false, reason: "subagent" };
     if (conv.inbox_killed_at) return { scheduled: false, reason: "killed" };
     if (isClosedSession(conv)) return { scheduled: false, reason: "closed" };
     const session = await ctx.db

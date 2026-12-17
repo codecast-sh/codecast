@@ -76,6 +76,20 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(p).not.toMatch(/\bdormant\b/);
   });
 
+  test("a done claim is checked: doubt leaves the claim standing; an undeclared settle keeps doubt with the person (ct-113546)", () => {
+    const tail = shapeSettleTail([{ role: "assistant", content: "ok" }]);
+    const undeclared = buildSettlePrompt(tail);
+    const claimed = buildSettlePrompt(tail, { doneClaim: true });
+    expect(undeclared).toContain("When in doubt whether the work asked for is finished, choose needs_input");
+    expect(undeclared).not.toContain("The agent has declared this work done");
+    expect(claimed).toContain("The agent has declared this work done");
+    expect(claimed).toContain("When in doubt, the claim stands: done.");
+    expect(claimed).not.toContain("choose needs_input");
+    // The rest of the prompt is the same text: the claim adds its frame up top and swaps the doubt line.
+    const strip = (p: string) => p.replace(/\nThe agent has declared this work done[^\n]*\n/, "").replace(/When in doubt[^\n]*/, "");
+    expect(strip(claimed)).toBe(strip(undeclared));
+  });
+
   test("follow-ups offered beyond the asked-for work leave it done", () => {
     const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
     expect(p).toContain("An audit asked for as an audit is finished when the report lands (done).");
@@ -169,6 +183,27 @@ describe("settle request golden", () => {
     }
     expect(actual).toEqual(recordGolden("settle", actual));
   });
+
+  test("a session whose daemon reports done is classified as a done claim (ct-113546)", async () => {
+    const fx = settleFixtures[0]!;
+    const t = convexTest(schema, { "./_generated/server.ts": () => import("./_generated/server"),
+  "./syncOutbox.ts": () => import("./syncOutbox"), "./idleSummary.ts": () => import("./idleSummary"),
+  "./vendorCoverage.ts": () => import("./vendorCoverage") });
+    const conversation_id = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+      const id = await ctx.db.insert("conversations", {
+        user_id, agent_type: "claude_code", session_id: "s-claim", started_at: S0, updated_at: S0,
+        message_count: fx.rows.length, is_private: true, status: "active",
+      } as any);
+      for (const [i, row] of fx.rows.entries()) await ctx.db.insert("messages", { conversation_id: id, timestamp: S0 + i * 1000, ...row } as any);
+      await ctx.db.insert("managed_sessions", { session_id: "s-claim", user_id, pid: 1, started_at: S0, last_heartbeat: S0, conversation_id: id, agent_status: "done" } as any);
+      return id;
+    });
+    fetchStub.bodies.length = 0;
+    await t.action(internal.idleSummary.generateIdleSummary, { conversation_id });
+    expect(fetchStub.bodies.length).toBe(1);
+    expect(JSON.stringify(fetchStub.bodies[0])).toContain("The agent has declared this work done");
+  });
 });
 
 // The evals hold a tail, not a database: settleRequest over the same rows,
@@ -187,13 +222,13 @@ describe("settle request from rows", () => {
 // The classifier's gate: a declared park (dormant, waiting) outranks it, and a
 // done claim is checked, not trusted (shared doneClaimRefuted).
 describe("classifySettle gate", () => {
-  const run = async (agent_status: string) => {
+  const run = async (agent_status: string, extra: Record<string, unknown> = {}) => {
     const t = convexTest(schema, { "./_generated/server.ts": () => import("./_generated/server"), "./idleSummary.ts": () => import("./idleSummary") });
     const conversation_id = await t.run(async (ctx) => {
       const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
       const id = await ctx.db.insert("conversations", {
         user_id, agent_type: "claude_code", session_id: `s-${agent_status}`, started_at: S0, updated_at: S0,
-        message_count: 3, is_private: true, status: "active",
+        message_count: 3, is_private: true, status: "active", ...extra,
       } as any);
       await ctx.db.insert("managed_sessions", { session_id: `s-${agent_status}`, user_id, pid: 1, started_at: S0, last_heartbeat: S0, conversation_id: id, agent_status } as any);
       return id;
@@ -207,5 +242,10 @@ describe("classifySettle gate", () => {
     expect(await run("dormant")).toEqual({ scheduled: false, reason: "declared" });
     expect(await run("waiting")).toEqual({ scheduled: false, reason: "declared" });
     expect(await run("working")).toEqual({ scheduled: false, reason: "status_working" });
+  });
+
+  test("a nested worker is skipped unless its lead's close adopted it into the inbox (ct-113549)", async () => {
+    expect(await run("idle", { is_subagent: true })).toEqual({ scheduled: false, reason: "subagent" });
+    expect(await run("idle", { is_subagent: true, inbox_adopted_at: S0 })).toEqual({ scheduled: true });
   });
 });
