@@ -20,7 +20,7 @@
 // it canonical, and the terminal itself echoes typed keys then, so a check made
 // in that state would read the terminal's echo of keys nobody has consumed yet.
 
-import { execFile } from "node:child_process";
+import { execFile } from "./proc.js";
 import { tmuxLiteralArg } from "./tmuxPaste.js";
 import { TmuxDeliveryUncertainError } from "./tmuxDeliveryJournal.js";
 
