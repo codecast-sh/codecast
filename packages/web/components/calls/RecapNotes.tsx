@@ -6,7 +6,7 @@
 import { useMemo, useState } from "react";
 import { Check, ChevronRight, CircleHelp, FileText, Scale } from "lucide-react";
 import { formatCallTime } from "@codecast/shared/entities";
-import type { CallNotes } from "@codecast/shared/contracts";
+import type { CallNotes } from "@codecast/shared/contracts/callNotes";
 import { Fold } from "./RoomThreadRows";
 import { firstName } from "./speakers";
 import { seqClock, talkShare } from "./recapNotesModel";

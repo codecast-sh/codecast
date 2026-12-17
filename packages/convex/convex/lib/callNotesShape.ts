@@ -2,7 +2,7 @@
 // schema reads it without loading the model client.
 
 import { v, type Infer } from "convex/values";
-import { formatCallNotes, type CallNotes } from "@codecast/shared/contracts";
+import { formatCallNotes, type CallNotes } from "@codecast/shared/contracts/callNotes";
 
 export { formatCallNotes, type CallNotes };
 
