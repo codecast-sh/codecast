@@ -1,6 +1,7 @@
 // An item's hover actions on a priority's list, the priority row's cluster
-// (controls PriorityRowActions) for what an item is: a session snoozes,
-// stashes or closes (the inbox's own verbs); a task is done, dropped or moved
+// (controls PriorityRowActions) for what an item is: a session snoozes or
+// closes (the inbox's own verbs; no Stash, since a session that waits on
+// something should sleep by its own pin, not sit on a shelf); a task is done, dropped or moved
 // off the critical path ("Low priority": medium, the pass's own lowering); a
 // task off it, or a session standing for one, moves onto it ("High priority":
 // its task to high, a person's choice the pass then keeps); a
@@ -19,7 +20,7 @@ import { closeTaskWithGuard } from "../../lib/taskActions";
 import { finishedSessions, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { useInboxStore } from "../../store/inboxStore";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "../ui/dropdown-menu";
-import { LazyMenu, RowAct, SnoozeButton, StashGlyph } from "./controls";
+import { LazyMenu, RowAct, SnoozeButton } from "./controls";
 import { ICON, ROW_ACT, TOUCH_ITEMS } from "./hoverActions";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { cn } from "../../lib/utils";
@@ -45,7 +46,6 @@ export function ItemActions({ item }: { item: ItemLine }) {
     return (
       <>
         <SnoozeButton onPick={(until) => then(() => s().snoozeSession(id, until))} />
-        {sessionRowStatus(item).mark !== "stashed" && <RowAct label="Stash" act="stash" icon={<StashGlyph />} onClick={() => then(() => s().stashSession(id))} />}
         <RowAct label="Close" act="close" icon={<X className={ICON} />} onClick={() => then(() => s().closeSession(id))} />
         {high}
       </>
