@@ -71,6 +71,14 @@ describe("a send its machine cannot take moves to a standby", () => {
     expect(first).toMatchObject({ executed_at: expect.any(Number), error: "dp-1 moved to union-line-5" });
   });
 
+  test("a rollback moved to the standby keeps what it waits for, and drops the step the machine it left had entered", async () => {
+    const { t, ctx } = await world();
+    await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" });
+    Object.assign(t.deploys[0], { status: "running", action: "rollback", waits_for: "dp-0", entered: "send" });
+    expect(await fail(ctx, NO_ROOM)).toMatchObject({ status: "requested", moved_to: "union-line-5" });
+    expect(t.deploys[0]).toMatchObject({ status: "requested", device_id: STANDBY, waits_for: "dp-0", entered: undefined });
+  });
+
   test("the runner on the machine it left then exits non-zero and reports it: the deploy stays requested on the standby", async () => {
     // The real order: the Returned station's failed report moves it, then that machine's daemon sends its runner's exit.
     const exit = (ctx: any, extra: Record<string, unknown>) => (report as any)._handler(ctx, { api_token: TOKEN, deploy: "dp-1", exited: 1, output: "dp-1: requested\n", ...extra });
