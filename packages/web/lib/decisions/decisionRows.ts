@@ -7,10 +7,11 @@ import { decisionOwnerOf, type DecisionOwnerRef } from "@codecast/shared/contrac
 import { byImpact } from "@codecast/shared/contracts/decisionImpact";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import { isParkedDecision } from "@codecast/shared/contracts/decisionPark";
-import type { QueueItem } from "../decisionQueue";
+import { queuesDecision, type QueueItem } from "../decisionQueue";
 
 type Row = Pick<SessionDecisionItem, "_id" | "status" | "blocking" | "created_at" | "category" | "workflow_run_id" | "gate_node_id" | "task_id" | "trial" | "card"
-  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact" | "snoozed_until" | "parked_on">;
+  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact" | "snoozed_until" | "parked_on"
+  | "stack_id" | "in_queue">;
 
 export type DecisionOwner = DecisionOwnerRef;
 
@@ -23,10 +24,6 @@ export type DecisionOwner = DecisionOwnerRef;
 export const decisionOwner = (d: Row): DecisionOwner | null => decisionOwnerOf(d as Parameters<typeof decisionOwnerOf>[0]);
 
 export const ownerKey = (o: DecisionOwner | null): string => (o ? `${o.kind}:${o.id}` : "none");
-export const ownedBy = (d: Row, userId: string | null | undefined): boolean => {
-  const o = decisionOwner(d);
-  return !!userId && o?.kind === "user" && o.id === userId;
-};
 
 export const isOpen = (d: Pick<Row, "status">) => d.status === "pending";
 /** Escalated counts only while it is open: an answer leaves the flag on the resolved row. */
@@ -134,7 +131,9 @@ export function inTab(d: Row, tab: DecisionTab, me: string | null): boolean {
   if (!isOpen(d)) return false;
   // The viewer's park takes it out of Mine until it comes back; Parked holds it meanwhile.
   if (tab === "snoozed") return isParkedDecision(d);
-  if (tab === "mine") return ownedBy(d, me) && !isParkedDecision(d);
+  // Mine is the viewer's Decisions queue, by the one rule the sidebar's count reads (useDecisionQueue): a park takes a
+  // row out of the queue (in_queue false), and an advisory ask, which waits on nobody, lists under Team.
+  if (tab === "mine") return queuesDecision(d, me ?? undefined);
   if (tab === "unassigned") return !decisionOwner(d);
   if (tab === "escalated") return isEscalated(d);
   return true;

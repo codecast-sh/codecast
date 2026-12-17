@@ -14,18 +14,19 @@ import { inViewerQueue, isParkedDecision } from "../lib/decisionQueue";
 export const decisionRowSig = (d: SessionDecisionItem): string => [
   d.status, d.question, d.short_id, d.blocking ? 1 : 0, d.holder_key, d.passed_to ? `${d.passed_to.kind}:${d.passed_to.id}` : "",
   (d.asked_user_ids ?? []).join(","), d.escalated ? `${d.escalated.at}` : "", d.area_project_id, d.source_flow, d.problem_severity, d.problem_findings, d.problem_reach,
-  d.card ? 1 : 0, d.gate_node_id, d.category, d.created_at, d.resolved_at, d.in_queue ? 1 : 0, d.snoozed_until ?? 0, d.parked_on?.ref ?? "", d.park_note ?? "", d.team_workspace, d.line_workspace,
+  d.card ? 1 : 0, d.gate_node_id, d.category, d.created_at, d.resolved_at, `${d.in_queue}`, d.stack_id, d.snoozed_until ?? 0, d.parked_on?.ref ?? "", d.park_note ?? "", d.team_workspace, d.line_workspace,
   d.options.map((o) => o.label).join("\u0001"), d.session_title, d.kind,
 ].join("\u0002");
 
 export const inWorkspaceList = (d: SessionDecisionItem, key: string | null) => !!key && (d.team_workspace === key || d.line_workspace === key);
 
-/** Whether a row is listed at all: no trial ask. */
+/** Whether a row lists on the workspace's views: no trial ask. One in the viewer's own queue is theirs to answer, and
+ *  the sidebar counts it, so Mine lists it whatever it is. */
 const listed = (d: SessionDecisionItem) => !d.trial;
 
 export function useDecisionRows(): { workspace: SessionDecisionItem[]; mine: SessionDecisionItem[]; workspaceKey: string | null } {
   const key = useActiveWorkspaceKey();
-  const where = useMemo(() => (d: SessionDecisionItem) => listed(d) && (inWorkspaceList(d, key) || inViewerQueue(d) || isParkedDecision(d)), [key]);
+  const where = useMemo(() => (d: SessionDecisionItem) => inViewerQueue(d) || (listed(d) && (inWorkspaceList(d, key) || isParkedDecision(d))), [key]);
   const rows = useCollectionRows<SessionDecisionItem>("sessionDecisions", { where, sig: decisionRowSig });
-  return useMemo(() => ({ workspace: rows.filter((d) => inWorkspaceList(d, key)), mine: rows, workspaceKey: key }), [rows, key]);
+  return useMemo(() => ({ workspace: rows.filter((d) => listed(d) && inWorkspaceList(d, key)), mine: rows, workspaceKey: key }), [rows, key]);
 }
