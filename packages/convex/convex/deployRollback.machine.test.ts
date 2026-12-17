@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { publish } from "./deployTargets";
 import { recordDeployMarker, report } from "./deploys";
 import { rollback } from "./deployRollback";
+import { machineStoppedSend } from "./deploySenders";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
 
 // Union's production target as it runs on its own line host: no workflow, a rollback command the machine runs.
@@ -89,7 +90,10 @@ describe("rolling back a target a machine runs (DP19)", () => {
     t.workflow_runs.push({ _id: "run_open", status: "running", node_statuses: [{ node_id: "send", status: "running" }] });
     t.deploys.push({ _id: "dp_open", short_id: "dp-99", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "running", sha: sha(3), action: "deploy", run_id: "run_open", created_at: NOW, updated_at: NOW, carries: [], event_ids: [] });
     const r = await (rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
-    await expect((report as any)._handler(ctx, { api_token: TOKEN, deploy: r.deploy, status: "running", sha: sha(1) })).rejects.toThrow(/does not wait for it: update cast/);
+    const refused = await (report as any)._handler(ctx, { api_token: TOKEN, deploy: r.deploy, status: "running", sha: sha(1) }).then(() => "", (e: Error) => e.message);
+    expect(refused).toMatch(/does not wait for it: update cast/);
+    // The refused runner's failed Send is not a machine that stopped it, so it is never moved to a standby to run unwaited.
+    expect(machineStoppedSend(`Stopped at Send: ${refused}`)).toBeNull();
     expect(t.deploys.find((d: any) => d.short_id === r.deploy).status).toBe("requested");
     await (report as any)._handler(ctx, { api_token: TOKEN, deploy: r.deploy, status: "running", sha: sha(1), waits_honored: true });
     expect(t.deploys.find((d: any) => d.short_id === r.deploy).status).toBe("running");
