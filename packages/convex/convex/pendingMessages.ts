@@ -1865,15 +1865,37 @@ export const getPendingMessages = query({
 const DEVICE_READ_LIMIT = 200;
 const EXTRA_SESSION_LIMIT = 50;
 
-// Read the oldest pending messages for this device and for unowned sessions. Small account-wide
-// reads also cover moved sessions and messages missing an owner or device stamp.
-// When repeated sessions fill the device read, look up the oldest message in each of up to 50 more sessions.
+// The set of pending messages THIS daemon should deliver: every still-pending row whose target
+// conversation this user owns and this device may serve.
+//
+// We union two index scans rather than trusting owner_user_id to be set on every row:
+//   - by_owner_status (owner_user_id) — finds teammate sends, where owner != sender.
+//   - by_user_status (from_user_id)   — finds the user's OWN sends even if owner_user_id was never
+//                                        stamped (a self-send's owner is always its sender).
+// An index eq() can't match an unset optional field, so a self-send written by a path that forgot
+// owner_user_id would be invisible to the owner scan alone — silently undeliverable. The legacy
+// from_user_id scan is the safety net that makes delivery independent of that denormalization.
+// canDaemonSeePendingMessage (which falls back owner_user_id ?? conversation.user_id) is the final
+// gate on every candidate, so the union never delivers anything the owner shouldn't see.
 export async function collectDeliverableForOwner(
   ctx: { db: any },
   ownerUserId: Id<"users">,
   deviceId: string,
   canSee: (message: any, conversation: any, userId: Id<"users">, deviceId: string) => boolean = canDaemonSeePendingMessage,
 ): Promise<any[]> {
+  // Bounded scans, oldest first. Unbounded collects made this query's cost track
+  // the pending BACKLOG, so the exact moment delivery fell behind (backend
+  // brownout) was the moment the query grew heavy enough to time out — killing
+  // the subscription that would have drained the backlog. Delivering the oldest
+  // slice re-fires the reactive query as rows leave "pending", so a deep backlog
+  // drains in waves instead of wedging.
+  //
+  // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
+  // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
+  // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
+  //
+  // When repeated sessions fill the device read, the oldest message of each of up to 50 more sessions is read too,
+  // so one busy session does not hide the rest: at most 450 rows.
   const scan = (index: string, field: string, take: number, device?: string) => ctx.db
     .query("pending_messages")
     .withIndex(index, (q: any) => {
