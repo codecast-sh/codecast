@@ -44,6 +44,7 @@ import {
   parseFilesFlag,
   parseHandoffStatus,
   parseLabelFlags,
+  parseLabelsReplacement,
   parseReviewVerdict,
   verdictCommentText,
 } from "./taskClaim.js";
@@ -274,5 +275,18 @@ describe("a start that bound no session", () => {
   test("a bound start, or an older server that sends nothing, prints no line", () => {
     expect(unboundStartLine({}, "ct-7")).toBeNull();
     expect(unboundStartLine(null, "ct-7")).toBeNull();
+  });
+});
+
+// jx73fq81:8254, 2026-12-17: `--labels ''` changed nothing, `none` stored a label named "none", and " " stored one empty label.
+describe("parseLabelsReplacement", () => {
+  test("an absent flag leaves labels alone", () => {
+    expect(parseLabelsReplacement(undefined)).toBeUndefined();
+  });
+  test("empty, blank or none clears every label", () => {
+    for (const raw of ["", " ", " , ", "none", "None"]) expect(parseLabelsReplacement(raw)).toEqual([]);
+  });
+  test("a list replaces the labels, trimmed and each once", () => {
+    expect(parseLabelsReplacement("red-main, sales,,red-main")).toEqual(["red-main", "sales"]);
   });
 });
