@@ -2007,13 +2007,13 @@ export async function performRestartRole(ctx: any, userId: Id<"users">, args: { 
 
 // A role that is retired has no seat to move, and a paused one would start
 // its routines and opening on the new seat as if it ran.
-function refuseReseat(role: any, then: string): void {
+export function refuseReseat(role: any, then: string): void {
   if (role.status === "retired") throw new Error("That role is retired");
   if (role.status === "paused") throw new Error(`@${role.handle} is paused: resume it first (cast role resume @${role.handle}), then ${then}`);
 }
 
 // The one way a role's seat moves to another session, for a fresh restart,
-// `cast role adopt` and a handoff from the seat (moveSeatToContinuation).
+// `cast role adopt` and a handoff from the seat (handoff.ts moveSeatToContinuation).
 // The old seat retires: its anchor decommissioned, its seat markers cleared,
 // its thread kept as the role's previous standing session, and its session
 // killed once its work has moved. The new seat is either a fresh session
@@ -2027,7 +2027,7 @@ function refuseReseat(role: any, then: string): void {
 // history: the old session is already killed.
 type NewSeat = { fresh: true } | { adopt: any; via: "adopt" | "handoff" };
 
-async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv: any, to: NewSeat): Promise<any> {
+export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv: any, to: NewSeat): Promise<any> {
   const shortOf = (c: any) => c.short_id ?? String(c._id).slice(0, 7);
   // A message on the fenced delivery path holds a place in the old session's
   // own sequence, so it cannot move to another session.
@@ -2096,21 +2096,6 @@ export const adopt = mutation({
   args: { api_token: v.optional(v.string()), role_id: v.string(), session: v.string() },
   handler: async (ctx, { api_token, ...args }) => performAdoptRole(ctx, await requireCaller(ctx, api_token), args),
 });
-
-// A role's standing session handed off to a continuation (handoff.start, in
-// the mutation that created it): the role moves there. The caller already
-// runs or owns the seat (findHandoffSource), which is what lets it hand the
-// seat on, so no role admin check stands between a seat and its successor.
-// A session that is not a live role's seat changes nothing.
-export async function moveSeatToContinuation(ctx: any, userId: Id<"users">, source: any, childId: Id<"conversations">): Promise<void> {
-  if (!source.standing_role_id) return;
-  const role = await ctx.db.get(source.standing_role_id);
-  if (!role || role.status === "retired") return;
-  const seat = await standingConversationOf(ctx, role);
-  if (!seat || String(seat._id) !== String(source._id)) return;
-  refuseReseat(role, "hand it off");
-  await reseatRole(ctx, userId, role, seat, { adopt: await ctx.db.get(childId), via: "handoff" });
-}
 
 // move — run a role on the caller's machine: its standing session is pulled
 // onto the caller's device the way `cast pull` does it, and across accounts
