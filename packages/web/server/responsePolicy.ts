@@ -1,5 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 import { CONVEX_URL } from "./convexUrl";
+import { seoFor } from "../lib/seoRoutes";
 
 const CONVEX = new URL(CONVEX_URL);
 const CONVEX_HTTP = CONVEX.origin;
@@ -98,6 +99,24 @@ export function isUnindexedPath(pathname: string): boolean {
   return /^\/(meet|share\/call|r)(\/|$)/.test(pathname);
 }
 
+/** Pages a search engine may list: the marketing routes in sitemap.xml
+ *  (lib/seoRoutes.ts), shared objects (/share/...) and published pages (/a/...),
+ *  which are meant to travel as links. Every other page is the signed-in app,
+ *  a sign-in screen or a profile: the SPA shell, which says nothing until it
+ *  runs and was indexed by the tens of thousands as copies of the homepage. */
+export function isListablePage(pathname: string): boolean {
+  if (isUnindexedPath(pathname)) return false;
+  return seoFor(pathname) !== undefined || /^\/(share|a)\//.test(pathname);
+}
+
+/** The X-Robots-Tag a response carries, or null for a page search engines may list.
+ *  Only documents are judged: an asset, a script or an API reply has no page to list. */
+export function robotsDirective(pathname: string, isHtml: boolean): string | null {
+  if (isUnindexedPath(pathname)) return "noindex, nofollow";
+  if (isHtml && !isListablePage(pathname)) return "noindex";
+  return null;
+}
+
 export function createResponsePolicy(options: ResponsePolicyOptions = {}): MiddlewareHandler {
   const { sampleRate = 0.1, maxReportingPerHour = 120, random = Math.random, now = Date.now } = options;
   const endpoint = cspReportEndpoint(options.sentryDsn, options);
@@ -127,8 +146,11 @@ export function createResponsePolicy(options: ResponsePolicyOptions = {}): Middl
     // search result. A header, not a robots.txt
     // Disallow: unfurl bots honor robots.txt too, and the card is how the
     // link is meant to travel.
+    // App pages get noindex for the same reason the repo browser does: each
+    // one is the SPA shell under the homepage's title.
     const pathname = new URL(c.req.url).pathname;
-    if (isUnindexedPath(pathname)) c.header("X-Robots-Tag", "noindex, nofollow");
+    const robots = robotsDirective(pathname, !!c.res.headers.get("Content-Type")?.includes("text/html"));
+    if (robots) c.header("X-Robots-Tag", robots);
     if (isUnframeablePath(pathname)) {
       c.header("X-Frame-Options", "DENY");
       c.header("Content-Security-Policy", "frame-ancestors 'none'");

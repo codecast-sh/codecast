@@ -22,6 +22,7 @@ import { emitNotification } from "./notificationRouter";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { isHostKey, membersOf } from "./lib/teamHostBeat";
 
 type Ctx = { db: any };
 
@@ -31,11 +32,6 @@ function cleanName(name: string): string {
   const n = name.trim().replace(/\s+/g, " ").slice(0, NAME_MAX);
   if (!n) throw new Error("A team machine needs a name");
   return n;
-}
-
-/** A host key is the box's own random id: hex, long enough to be unguessable. */
-function isHostKey(key: string): boolean {
-  return /^[a-f0-9]{32,64}$/.test(key);
 }
 
 function randomHex(bytes: number): string {
@@ -48,10 +44,6 @@ async function hostOrThrow(ctx: Ctx, hostId: Id<"team_hosts">): Promise<Doc<"tea
   const host = await ctx.db.get(hostId);
   if (!host) throw new Error("That team machine no longer exists");
   return host;
-}
-
-async function membersOf(ctx: Ctx, hostId: Id<"team_hosts">): Promise<Doc<"team_host_members">[]> {
-  return ctx.db.query("team_host_members").withIndex("by_host", (q: any) => q.eq("host_id", hostId)).collect();
 }
 
 /** May this person change the machine for everyone (rename, remove members)? Its admin, or an admin of its team. */
@@ -329,47 +321,6 @@ async function revokeDeviceLogins(ctx: MutationCtx, userId: Id<"users">, deviceI
   const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
   if (device) await ctx.db.delete(device._id);
   await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, { user_id: userId, device_id: deviceId });
-}
-
-// ---------------------------------------------------------------------------
-// Every daemon on the box: the heartbeat link
-// ---------------------------------------------------------------------------
-
-/**
- * A daemon beat from a team machine (its marker's key, the Linux user it runs
- * as). The one way a member becomes ready: a joined member's new daemon and a
- * hand-made one on an older box converge on the same row. Returns the
- * machine's name, which the device takes as its label, or null when the key
- * names no machine or the person is not on its team. Writes only on change.
- */
-export async function linkTeamHostBeat(
-  ctx: MutationCtx,
-  userId: Id<"users">,
-  deviceId: string,
-  beat: { key: string; linux_user: string },
-): Promise<{ name: string } | null> {
-  if (!isHostKey(beat.key) || !isLinuxUserName(beat.linux_user)) return null;
-  const host = await ctx.db.query("team_hosts").withIndex("by_host_key", (q: any) => q.eq("host_key", beat.key)).first();
-  if (!host || !(await isTeamMember(ctx, userId, host.team_id))) return null;
-  const now = Date.now();
-  if (host.admin_user_id === userId && host.admin_linux_user === beat.linux_user && host.admin_device_id !== deviceId) {
-    await ctx.db.patch(host._id, { admin_device_id: deviceId });
-  }
-  const members = await membersOf(ctx, host._id);
-  const mine = members.find((m) => m.user_id === userId);
-  if (!mine) {
-    if (members.some((m) => m.linux_user === beat.linux_user)) return null;
-    await ctx.db.insert("team_host_members", {
-      host_id: host._id, user_id: userId, linux_user: beat.linux_user, device_id: deviceId,
-      status: "ready", requested_at: now, ready_at: now,
-    });
-  } else if (mine.status !== "removing" && (mine.status !== "ready" || mine.device_id !== deviceId || mine.linux_user !== beat.linux_user)) {
-    await ctx.db.patch(mine._id, {
-      status: "ready", device_id: deviceId, linux_user: beat.linux_user,
-      step: undefined, error: undefined, voucher: undefined, ready_at: mine.ready_at ?? now,
-    });
-  }
-  return { name: host.name };
 }
 
 /**

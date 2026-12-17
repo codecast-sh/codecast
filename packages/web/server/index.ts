@@ -6,7 +6,9 @@ import { readFile } from "fs/promises";
 import { join } from "path";
 import { createRequire } from "module";
 import { botMetaMiddleware, prerenderedRouteCount } from "./bot-meta";
-import { isMissingMarketingPage } from "../lib/seoRoutes";
+import { shellStatus } from "./routeStatus";
+import { cachedQuery, convex } from "./shareData";
+import { api } from "../../convex/convex/_generated/api.js";
 import { registerShareRoutes, getShellHtml, shareSsrReady } from "./share";
 import { registerWeekCardImage } from "./weekCardImage";
 import { registerHashedAssets, registerMissingArtifactGuard, registerStableEntryPoints } from "./staticAssets";
@@ -15,6 +17,7 @@ import { CONVEX_URL } from "./convexUrl";
 import { MCP_ROUTES } from "@codecast/shared/contracts/agentAccess";
 import { mcpForwardHeaders } from "./mcpForward";
 import { frameCheckResponse } from "./frameCheck";
+import { registerRepoPages } from "./repoPages";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json");
@@ -67,7 +70,7 @@ const BINARIES: Record<string, string> = {
 // constant bumped by the release lagged every release by a commit and a
 // Railway build (1.1.119 downloaded as 1.1.118, 2026-09-24). The constant is
 // only the fallback when the feed cannot be read.
-const MAC_DMG_VERSION = "1.1.142";
+const MAC_DMG_VERSION = "1.1.143";
 /** The latest version a desktop feed under desktop/ names, read at most once a
  * minute; `fallback` until the feed is read. latest-mac.yml is the Mac feed,
  * latest.yml the Windows one (electron-updater's names). */
@@ -251,16 +254,27 @@ app.get("/share/card/:token", (c, next) => {
 // middleware so crawlers keep getting their meta/prerender pages.
 registerShareRoutes(app);
 
+// The public repo browser names each page in its head, and the temporary
+// /sitemap-r.xml (server/repoPages.ts).
+registerRepoPages(app);
+
 registerStableEntryPoints(app);
 app.use("*", serveStatic({ root: DIST_DIR }));
 registerMissingArtifactGuard(app);
 
+async function publicProfileExists(username: string): Promise<boolean | null> {
+  const key = username.trim().toLowerCase();
+  const result = await cachedQuery(`profile:${key}`, () => convex.query(api.users.getPublicProfile, { username: key }));
+  return result ? result.value != null : null;
+}
+
 app.get("*", async (c) => {
   const html = (await getShellHtml()) ?? (await readFile(join(DIST_DIR, "index.html"), "utf-8"));
   c.header("Cache-Control", "no-cache");
-  // The page draws its own "No such post" (or guide, chapter, comparison);
-  // the status tells crawlers the same, so a mistyped or draft slug is no soft 404.
-  return c.html(html, isMissingMarketingPage(new URL(c.req.url).pathname) ? 404 : 200);
+  // An address no page answers goes out with a 404, so a mistyped slug or a
+  // stray path is no soft 404 (server/routeStatus.ts). The SPA still loads and
+  // draws its own "No such post" or empty profile.
+  return c.html(html, await shellStatus(new URL(c.req.url).pathname, publicProfileExists));
 });
 
 const port = parseInt(process.env.PORT || "3000", 10);

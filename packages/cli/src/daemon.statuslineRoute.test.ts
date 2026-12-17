@@ -14,6 +14,9 @@ import { fileURLToPath } from "node:url";
 import { handleStatusLinePost, sweepStatusLineStamps } from "./daemon.js";
 import { readUsageCache } from "./ccAccounts.js";
 import { STATUSLINE_STAMP_DIR } from "./statuslineHook.js";
+import { codecastDirFollowsHome } from "./test-helpers/codecastDir.js";
+
+codecastDirFollowsHome();
 
 const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "daemon.ts"), "utf8");
 

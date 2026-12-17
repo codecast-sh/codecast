@@ -12,7 +12,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { classifyWorkStates } from "./conversations";
-import { deriveConversationVerdict } from "./notifications";
+import { deriveConversationVerdict } from "./lib/conversationVerdict";
 
 const NOW = 1_800_000_000_000;
 const HOUR = 60 * 60 * 1000;
@@ -231,5 +231,36 @@ describe("a legacy pin agrees on every surface", () => {
       return { cli, server, push, replica };
     });
     expect(out).toEqual({ cli: want, server: want, push: want, replica: want });
+  });
+});
+
+// The jx7csbw shape (ct-112915): the agent pinned done, a background
+// command's <task-notification> opened a machine turn 84ms later, and the
+// turn ended with no new pin, so the daemon reported idle. Its clocks were in
+// sync and the carry already filed it done; why it showed Needs You is
+// unconfirmed. The clock-order case is hardening: the pin's time is the
+// server's clock and the turn's the machine's, so a machine clock a few
+// hundred ms behind must not undo the carry. A person's turn or an asking
+// verdict still files Needs You.
+describe("a done pin over a background task's notification, either clock order", () => {
+  const PIN = NOW - 2 * HOUR;
+  const base = (extra: Record<string, unknown>) => ({
+    _id: "conversations_notified", user_id: OWNER, status: "active", agent_type: "claude_code",
+    updated_at: PIN + 15_000, message_count: 175, last_message_role: "assistant",
+    thread_state_status: "done", thread_state_at: PIN, last_turn_origin: "machine", ...extra,
+  });
+  const idle = (conv: { _id: string; updated_at: number }) => ({
+    _id: "managed_notified", user_id: OWNER, conversation_id: conv._id, agent_status: "idle",
+    agent_status_updated_at: conv.updated_at, last_heartbeat: NOW - 5_000,
+  });
+  test.each([
+    ["the notification reads 84ms after the pin", { last_turn_at: PIN + 84 }, "done"],
+    ["the machine clock is behind: the notification reads 300ms before the pin", { last_turn_at: PIN - 300 }, "done"],
+    ["a person's turn after the pin", { last_turn_at: PIN + 84, last_turn_origin: "person" }, "needs_input"],
+    ["the turn's settle verdict asks", { last_turn_at: PIN + 84, settle_verdict: "needs_input", settle_verdict_at: PIN + 15_000 }, "needs_input"],
+  ])("%s", async (_name, extra, want) => {
+    const conv = base(extra);
+    expect(inboxState(conv, idle(conv))).toBe(want);
+    expect(await cliState(conv, idle(conv))).toBe(want);
   });
 });

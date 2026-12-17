@@ -53,7 +53,9 @@ import { sha256Hex } from "./lib/hash";
 import { authorizeRoom, isRoomTranscribeOff, liveMembers, liveSeat, readRoomState } from "./callRooms";
 import { liveTranscriptFor, postEvent } from "./callChat";
 import { guestBySecret } from "./callGuests";
-import { beginCallRecord, canReadCall, HUDDLE_GRACE_MS } from "./transcripts";
+import { beginCallRecord } from "./transcripts";
+import { canReadCall } from "./lib/callReadAccess";
+import { HUDDLE_GRACE_MS } from "./lib/huddleGrace";
 import { resolveCallRef } from "./callReads";
 
 /** A recording opens to the doors that outlast the call, never the live walk-in door (canReadCall). */
@@ -146,6 +148,7 @@ import {
   START_RETRY_LIMIT,
   STOP_RETRY_MS,
   stopRoomRecording,
+  stopTeamRecordings,
   syncCallVideo,
   runStarterName,
   teammateName,
@@ -966,6 +969,14 @@ export const deleteObjects = internalAction({
 const PURGE_ACTIVE_RETRY_MS = 60 * 60 * 1000;
 
 const PURGE_PAGE = 25;
+
+/** Stop every recording filming in the team's rooms, in the caller's
+ *  transaction. Teams and team features call it through ctx.runMutation so
+ *  their modules do not load the recording machinery on every call. */
+export const stopTeamRecordingsNow = internalMutation({
+  args: { team_id: v.id("teams"), reason: v.optional(callRecordingStopReasonValidator) },
+  handler: async (ctx, args): Promise<number> => stopTeamRecordings(ctx, args.team_id, args.reason),
+});
 
 /** The sweep teams.retireTeam schedules: every call record the team filed,
  *  a page at a time, each call's recordings purged. A team restored before

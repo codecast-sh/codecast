@@ -12,8 +12,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
-import { shellArg } from "./shellQuote.js";
-import { claimPidFile, paneReplaceable, pidFileClaim } from "./workflow/runResume.js";
+import { liveDeployCheckout } from "./deployCheckout.js";
+import { claimPidFile, paneCommand, paneReplaceable, parseRunPane, pidFileClaim, readPaneExit, RUN_PANE_FORMAT, type RunPane } from "./workflow/runResume.js";
 import { cliFetch } from "./cliHttp.js";
 import { redactSecrets } from "./redact.js";
 import { SECRET_PAYLOAD_MAX } from "@codecast/shared/contracts/secrets";
@@ -136,19 +136,23 @@ export const deployHostPidFile = (deploy: string): string => codecastPath("line-
 /** Where the process hosting a deploy's run writes what the daemon log used to get: the exit and the tail. */
 export const deployHostLogFile = (deploy: string): string => codecastPath("line-deploys", `${deploy}.log`);
 
+/** Where a deploy's pane records how its host ended, before the host's own log exists: its stderr head and exit (paneCommand). */
+export const deployLaunchLog = (deploy: string): string => codecastPath("line-deploys", `${deploy}.launch.log`);
+
 /**
- * The line typed into a deploy's pane. `exec`, so the pane's shell becomes the host and the tmux session ends with the
- * run (runPaneLaunchLine). `env` carries what the daemon's own spawn gave the run: the checkout and the agent PATH.
+ * The argv a deploy's pane runs: the host as the pane's own command (paneCommand), so nothing is typed into a shell
+ * whose rc may ask something at startup and eat the first key (ct-105890), and the tmux session ends with the run.
+ * `env` carries what the daemon's own spawn gave the run: the checkout and the agent PATH.
  */
-export function deployPaneLaunchLine(cast: string[], deploy: string, env: Record<string, string>): string {
-  const vars = Object.entries(env).map(([k, v]) => `${k}=${shellArg(v)}`);
-  return ["exec", "env", ...vars, ...cast.map(shellArg), "line", "deploy", "hosted", deploy].join(" ");
+export function deployPaneCommand(cast: string[], deploy: string, env: Record<string, string>): string[] {
+  const vars = Object.entries(env).map(([k, v]) => `${k}=${v}`);
+  return paneCommand(["/usr/bin/env", ...vars, ...cast, "line", "deploy", "hosted", deploy], { log: deployLaunchLog(deploy), path: env.PATH ?? process.env.PATH ?? "/usr/bin:/bin" });
 }
 
-/** The daemon's tmux, for a deploy's pane: the pane's command and when it was made, a new pane running `line`, a pane closed. */
+/** The daemon's tmux, for a deploy's pane: the pane's command and when it was made, a new pane running `argv`, a pane closed. */
 export interface DeployPanes {
-  pane: (name: string) => { command: string; createdS: number } | null;
-  start: (name: string, cwd: string, line: string) => Promise<void>;
+  pane: (name: string) => (RunPane & { createdS: number }) | null;
+  start: (name: string, cwd: string, argv: string[]) => Promise<void>;
   kill: (name: string) => void;
   /** How to invoke cast in the pane (resolveCastInvocation). */
   cast: string[];
@@ -158,22 +162,21 @@ export interface DeployPanes {
 
 /**
  * DeployPanes over a tmux client (`tmux` runs one command and returns its stdout, throwing on failure; `open`, when
- * given, runs the `new-session` without blocking, which on macOS may start the session's own server; `type` types a line
- * into a pane and presses Enter), as launchWorkflowRun drives a run's pane. The daemon hands over its own.
+ * given, runs the `new-session` without blocking, which on macOS may start the session's own server), as
+ * launchWorkflowRun drives a run's pane. The daemon hands over its own.
  */
-export function tmuxDeployPanes(t: { tmux: (args: string[]) => string; open?: (args: string[]) => Promise<unknown>; type: (target: string, line: string) => Promise<void>; sizeArgs?: string[]; cast: { cmd: string; prefixArgs: string[] }; env?: Record<string, string> }): DeployPanes {
+export function tmuxDeployPanes(t: { tmux: (args: string[]) => string; open?: (args: string[]) => Promise<unknown>; sizeArgs?: string[]; cast: { cmd: string; prefixArgs: string[] }; env?: Record<string, string> }): DeployPanes {
   return {
     pane: (name) => {
       try {
         // list-panes, not display-message (which answers a missing session with nothing and exit 0), and a printable separator (launchWorkflowRun).
-        const [command, created] = t.tmux(["list-panes", "-s", "-t", `=${name}`, "-F", "#{pane_current_command}|#{session_created}"]).trim().split("\n")[0].split("|");
-        return { command: command ?? "", createdS: Number(created) || 0 };
+        const [created, command, runner] = t.tmux(["list-panes", "-s", "-t", `=${name}`, "-F", `#{session_created}|${RUN_PANE_FORMAT}`]).trim().split("\n")[0].split("|");
+        return { ...parseRunPane(command ?? "", runner), createdS: Number(created) || 0 };
       } catch { return null; }
     },
-    start: async (name, cwd, line) => {
-      const args = ["new-session", "-d", ...(t.sizeArgs ?? []), "-s", name, "-c", cwd];
+    start: async (name, cwd, argv) => {
+      const args = ["new-session", "-d", ...(t.sizeArgs ?? []), "-s", name, "-c", cwd, ...argv];
       await (t.open ? t.open(args) : t.tmux(args));
-      await t.type(name, line);
     },
     kill: (name) => { try { t.tmux(["kill-session", "-t", `=${name}`]); } catch { /* none left */ } },
     cast: [t.cast.cmd, ...t.cast.prefixArgs],
@@ -264,12 +267,14 @@ export async function startLineDeploy(commandArgs: string | undefined, o: { site
   const deploy: string = args.deploy;
   const report = postExitReport(o.siteUrl, o.token);
   const settle = (p: Promise<unknown>) => void p.catch((err) => o.log(`[LINE] Deploy ${deploy}: ${err instanceof Error ? err.message : String(err)}`));
-  if (typeof args.root !== "string" || !fs.existsSync(args.root)) {
+  // The repository's main checkout, never the worktree the targets were published from, which goes once its work lands.
+  const root = typeof args.root === "string" ? liveDeployCheckout(args.root) : null;
+  if (!root) {
     const refusal = `No checkout at ${args.root} on this machine`;
     settle(runClaimedDeploy({ deploy, run: async (onOutput) => { onOutput(`${refusal}\n`); return 1; }, report, log: o.log }));
     throw new Error(refusal);
   }
-  const root: string = args.root;
+  if (root !== args.root) o.log(`[LINE] Deploy ${deploy}: runs in the main checkout ${root}, not ${args.root}`);
   const host = pidFileClaim(deployHostPidFile(deploy));
   if (host) {
     o.log(`[LINE] Deploy ${deploy} is already running here (pid ${host.pid}); not starting it twice`);
@@ -284,7 +289,17 @@ export async function startLineDeploy(commandArgs: string | undefined, o: { site
     }
     try {
       if (pane) o.panes.kill(name);
-      await o.panes.start(name, root, deployPaneLaunchLine(o.panes.cast, deploy, { CODECAST_CWD: root, ...o.panes.env }));
+      fs.mkdirSync(path.dirname(deployLaunchLog(deploy)), { recursive: true, mode: 0o700 });
+      fs.rmSync(deployLaunchLog(deploy), { force: true });
+      await o.panes.start(name, root, deployPaneCommand(o.panes.cast, deploy, { CODECAST_CWD: root, ...o.panes.env }));
+      // A host that ended within the start: one its shell could not run (126, 127) never claimed the deploy, so the daemon runs it.
+      const ended = readPaneExit(deployLaunchLog(deploy));
+      if (ended) {
+        const why = `its host exited ${ended.code} at once${ended.stderr.length ? `: ${ended.stderr.slice(0, 5).join(" | ")}` : ""}`;
+        if (ended.code === 126 || ended.code === 127) throw new Error(why);
+        o.log(`[LINE] Deploy ${deploy}: ${why}`);
+        return { accepted: deploy, pane: name };
+      }
       o.log(`[LINE] Started deploy ${deploy} in tmux: ${name} (its exit goes to ${deployHostLogFile(deploy)})`);
       return { accepted: deploy, pane: name };
     } catch (err) {

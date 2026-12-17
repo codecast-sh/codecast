@@ -18,6 +18,7 @@
 // The phone, which has no AudioContext, hands the engine its own opener for a
 // PCM session it feeds from the native mic tap (attachPcm).
 import { api } from "@codecast/convex/convex/_generated/api";
+import { SCRIBE_BEAT_MS } from "@codecast/shared/contracts";
 import { openAsrPipe, type AsrPipe, type AsrPipeEvents } from "./asrPipe";
 
 export type ConvexHandle = {
@@ -25,8 +26,8 @@ export type ConvexHandle = {
   action: (fn: any, args: any) => Promise<any>;
 };
 
-// Silence long enough to count as a conversational gap. VAD closes an
-// utterance at 600ms; a gap is a real lull, not a breath.
+// Silence long enough to count as a conversational gap. The endpointer closes
+// a turn at ENDPOINT_SILENCE_MS (1.2 s); a gap is a real lull, not a pause.
 export const GAP_MS = 2_500;
 export const FLUSH_MIN_INTERVAL_MS = 8_000;
 // The hold limit: how long undelivered words may wait for a lull before the
@@ -137,6 +138,11 @@ export type ScribeEngine = {
     routes?: ScribeRoute[];
     auto?: boolean;
     pacing?: ScribePacing;
+    /** Hold the room's scribe lease (transcriptLease.scribeBeat): beat every
+     *  SCRIBE_BEAT_MS while a recognizer is open. A run that stops beating
+     *  is adopted by another seated client. The huddle scribe sets it; a
+     *  recording holds its own lease instead. */
+    lease?: boolean;
   }): Promise<string | null>;
   /** Put a microphone on the run. `key` is the caller's handle for it and the
    *  only thing `detach` needs. A repeat attach with the same track is
@@ -188,6 +194,8 @@ export function createScribeEngine(): ScribeEngine {
   let lastFlushAt = 0;
   let gapTimer: ReturnType<typeof setInterval> | null = null;
   let pacing: ScribePacing | null = null;
+  let lease = false;
+  let lastBeatAt = 0;
   type Segment = { speaker_id: string; speaker_name: string; text: string; t0: number; t1: number };
   let failedAppends: FailedAppend<Segment>[] = [];
 
@@ -336,6 +344,8 @@ export function createScribeEngine(): ScribeEngine {
       firstUnflushedAt = 0;
       lastFlushAt = Date.now();
       pacing = opts.pacing ?? null;
+      lease = !!opts.lease;
+      lastBeatAt = startedAt;
       failedAppends = [];
       emit({ active: true, transcriptId, error: null, tail: [], startedAt });
 
@@ -349,8 +359,14 @@ export function createScribeEngine(): ScribeEngine {
         if (!status.active || !transcriptId || !convex) return;
         // Words a previous append lost go first, so the flush below has them.
         if (failedAppends.length) append(failedAppends.splice(0));
-        if (!anySegmentsSinceFlush) return;
         const now = Date.now();
+        // No open recognizer means no words, whatever the seat says: let
+        // the lease lapse so another client takes the room over.
+        if (lease && pipes.size > 0 && now - lastBeatAt >= SCRIBE_BEAT_MS) {
+          lastBeatAt = now;
+          convex.mutation(api.transcriptLease.scribeBeat, { transcript_id: transcriptId }).catch(() => {});
+        }
+        if (!anySegmentsSinceFlush) return;
         const due = flushDue({
           sinceFlushMs: now - lastFlushAt,
           anySpeaking: [...pipes.values()].some((p) => p.speaking),
@@ -403,6 +419,7 @@ export function createScribeEngine(): ScribeEngine {
       if (gapTimer) clearInterval(gapTimer);
       gapTimer = null;
       pacing = null;
+      lease = false;
       transcriptId = null;
       emit({ active: false, transcriptId: null, trackCount: 0, tail: [], startedAt: null });
       if (client && id && !opts?.keepLive) {

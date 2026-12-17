@@ -474,15 +474,17 @@ export const watchPRs = query({
 
 // ── the shepherd binding ─────────────────────────────────────────────────────
 
+const shepherdArgs = {
+  api_token: v.optional(v.string()),
+  ...locatorArgs,
+  action: v.union(v.literal("on"), v.literal("off"), v.literal("status")),
+  // The session to bind. A caller may point only their own agent at a pull
+  // request, never somebody else's.
+  bind_session: v.optional(v.string()),
+};
+
 export const shepherd = mutation({
-  args: {
-    api_token: v.optional(v.string()),
-    ...locatorArgs,
-    action: v.union(v.literal("on"), v.literal("off"), v.literal("status")),
-    // The session to bind. A caller may point only their own agent at a pull
-    // request, never somebody else's.
-    bind_session: v.optional(v.string()),
-  },
+  args: shepherdArgs,
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
     const pr = await resolvePullRequest(ctx, userId, args);
@@ -511,6 +513,22 @@ export const shepherd = mutation({
     }
 
     return { pull_request: await fullRow(ctx, (await ctx.db.get(pr._id)) as PR), changed: true };
+  },
+});
+
+// A pull request opened a moment ago has no row until its webhook lands, so
+// `on` reads that one from GitHub and tries once more.
+export const shepherdOn = action({
+  args: shepherdArgs,
+  handler: async (ctx, args): Promise<{ pull_request: Awaited<ReturnType<typeof fullRow>> | null; changed?: boolean }> => {
+    const result = await ctx.runMutation(api.prCli.shepherd, args);
+    const { api_token, repository, number } = args;
+    if (result.pull_request || args.action !== "on" || !repository || number == null) return result;
+    const fetched = await ctx.runAction(api.githubApp.fetchPull, { api_token, repository, number }).catch((error: unknown) => {
+      console.error(`Reading ${repository}#${number} for its shepherd failed:`, error);
+      return { ok: false };
+    });
+    return fetched.ok ? ctx.runMutation(api.prCli.shepherd, args) : result;
   },
 });
 

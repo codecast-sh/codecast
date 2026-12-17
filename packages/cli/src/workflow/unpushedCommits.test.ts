@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { recordSessionWrites } from "../land/writeLedger";
 import { freezeSessionChange, previewSessionChange } from "./flowChange";
-import { carriedFailureNote, unpushedBody, unpushedCommits, unpushedLines } from "./unpushedCommits";
+import { carriedFailureNote, othersCarriedRefusal, unpushedBody, unpushedCommits, unpushedLines } from "./unpushedCommits";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir";
 isolateCodecastDirEachTest("cast-unpushed-");
 
@@ -98,6 +98,22 @@ describe("the checkout's unpushed commits", () => {
     expect(lines[0]).toBe("also carries 206 unpushed commits of the checkout's that upstream lacks, which ship with this change:");
     expect(lines.at(-1)).toBe("  and 196 more");
     expect(unpushedBody(got).split("\n")[0]).toBe("This change also carries 206 commits the checkout it was made in had not pushed. They ship with this change:");
+  });
+
+  test("a session's change carrying commits it did not write is refused, naming them; its own commits are not", () => {
+    const mine = { sha: "a".repeat(40), subject: "Mine", session: "jx752v8", files: ["x.ts"] };
+    const theirs = { sha: "b".repeat(40), subject: "Theirs", session: "jx72am2", files: ["y.ts"] };
+    const unnamed = { sha: "c".repeat(40), subject: "By hand", files: ["z.ts"] };
+    expect(othersCarriedRefusal([], "jx752v8")).toBeNull();
+    expect(othersCarriedRefusal([mine], "jx752v8")).toBeNull();
+    const refusal = othersCarriedRefusal([mine, theirs, unnamed], "jx752v8")!;
+    expect(refusal.split("\n")[0]).toBe("Session jx752v8's change would carry 2 commits of the checkout's that this session did not write, landing them under its task:");
+    expect(refusal).toContain("bbbbbbbbb Theirs (session jx72am2, 1 file)");
+    expect(refusal).toContain("ccccccccc By hand (1 file)");
+    expect(refusal).not.toContain("Mine");
+    expect(refusal).toContain("--carry-unpushed");
+    expect(refusal).toContain("cast flow run --checkout");
+    expect(refusal).not.toContain("--commits-only");
   });
 
   test("a checkout with nothing unpushed names none", async () => {

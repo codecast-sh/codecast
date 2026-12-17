@@ -6,7 +6,7 @@
 // delete it. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
-import { performSetThreadState } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { doCreate } from "./priorityCreate";
 import { focusExplain } from "./lib/priorityFocus";
 import { deleteSessionAsOwner } from "./sessionDelete";

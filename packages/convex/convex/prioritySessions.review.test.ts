@@ -4,7 +4,8 @@
 // another priority's session. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
-import { killConversation, performSetThreadState } from "./conversations";
+import { killConversation } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { deleteSessionAsOwner } from "./sessionDelete";
 import { insertPriorityNote } from "./lib/priorityNotes";
 import { sessionFieldsFor } from "./prioritySessions";
@@ -97,37 +98,25 @@ describe("no spend cap holds a session start", () => {
     const res = await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: true, source_kind: "settle" });
     expect(res.session.state).toBe("spawned");
     expect((await w.get(w.p1)).session_id).toBeDefined();
-    expect(await w.scheduled("spawnCapHeld")).toEqual([]);
-  });
-
-  test("spawnCapHeld, a deploy alias for starts the old cap scheduled, just makes sure the session runs", async () => {
-    const w = await world();
-    expect(await w.t.mutation(ps.spawnCapHeld, { priority_id: w.p1 })).toBe("spawned");
-    expect(await w.t.mutation(ps.spawnCapHeld, { priority_id: w.p1 })).toBe("running");
   });
 });
 
-describe("a priority session starts hidden", () => {
-  /** Whether Ada's inbox hides `conv`: its own stash, or her triage row on a team-owned session. */
-  const hidden = (w: W, conv: any): Promise<boolean> => w.t.run(async (ctx: any) => {
+describe("a priority session files by its own pins", () => {
+  /** Whether `conv` sits on a shelf of Ada's: its own stash, or her triage row on a team-owned session. */
+  const shelved = (w: W, conv: any): Promise<boolean> => w.t.run(async (ctx: any) => {
     const c = await ctx.db.get(conv);
     const triage = await ctx.db.query("session_viewer_triage").withIndex("by_user_conversation", (q: any) => q.eq("user_id", w.ada).eq("conversation_id", conv)).first();
-    return !!((c.inbox_stashed_at && c.inbox_stash_hidden) || (triage?.inbox_stashed_at && triage?.inbox_stash_hidden));
+    return !!(c.inbox_stashed_at || c.inbox_dismissed_at || triage?.inbox_stashed_at || triage?.inbox_dismissed_at);
   });
 
-  test("a spawned session is stashed hidden, stays so through a machine wake, and a blocked pin brings it back", async () => {
+  test("a spawned session is stashed nowhere, through a machine wake and its dormant pin", async () => {
     const w = await world();
     await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "start", wake: true, source_kind: "settle" });
     const s = (await w.get(w.p1)).session_id;
-    expect(await hidden(w, s)).toBe(true);
-    // A machine wake (a server note) leaves it hidden.
+    expect(await shelved(w, s)).toBe(false);
     await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "the path moved", wake: true, source_kind: "settle" });
-    expect(await hidden(w, s)).toBe(true);
-    // A dormant pin leaves it hidden; a blocked one asks for Ada, and brings it back.
     await w.t.run(async (ctx: any) => performSetThreadState(ctx, await ctx.db.get(s), "Waiting on the beta's week of use", "dormant"));
-    expect(await hidden(w, s)).toBe(true);
-    await w.t.run(async (ctx: any) => performSetThreadState(ctx, await ctx.db.get(s), "Which ten teams count?", "blocked"));
-    expect(await hidden(w, s)).toBe(false);
+    expect(await shelved(w, s)).toBe(false);
   });
 });
 

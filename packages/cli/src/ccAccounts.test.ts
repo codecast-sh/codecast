@@ -62,7 +62,9 @@ import {
 } from "./ccAccounts.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
-import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
+import { codecastDirFollowsHome, isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
+
+codecastDirFollowsHome();
 
 const CRED = JSON.stringify({
   claudeAiOauth: {

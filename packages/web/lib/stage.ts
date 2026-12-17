@@ -28,7 +28,7 @@ import {
 import { tabNavigate } from "../src/compat/tabRouting";
 import { DEFAULT_TAB_PATH, isNonTabRoute } from "./tabRoutes";
 import { isInboxRoute } from "./inboxRouting";
-import { inboxTabSessionId, pathLabel, tabNeedsUrlRestore } from "./pathLabel";
+import { inboxTabSessionId, pathLabel, tabAddressPath, tabNeedsUrlRestore } from "./pathLabel";
 import { borrowsTabShell } from "./desktop";
 import { directConversationId } from "./desktopHandoff";
 import { formatMessageHash, parseMessageHash } from "./messageHash";
@@ -187,7 +187,7 @@ function syncUrl() {
   if (tab.path === live) return;
   if (isNonTabRoute(window.location.pathname)) return;
   if (!tabNeedsUrlRestore(window.location.pathname, tab.path)) return;
-  window.history.replaceState({ tabNav: true, tabId: tab.id }, "", tab.path);
+  window.history.replaceState({ tabNav: true, tabId: tab.id }, "", tabAddressPath(tab.path));
 }
 
 /**

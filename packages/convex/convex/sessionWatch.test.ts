@@ -9,7 +9,8 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
-import { noteWatchedActivity, sessionNotifyKey } from "./sessionWatch";
+import { sessionNotifyKey } from "./sessionWatch";
+import { noteWatchedActivity } from "./lib/sessionWatchers";
 
 setDefaultTimeout(120_000);
 

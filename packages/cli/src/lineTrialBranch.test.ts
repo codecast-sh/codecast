@@ -14,6 +14,22 @@ const sh = (cwd: string, ...args: string[]) => {
 };
 
 describe("freshRunBranch", () => {
+  test("a branch git refuses to create names git's own reason", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "trial-branch-")));
+    const origin = path.join(root, "origin.git");
+    const repo = path.join(root, "repo");
+    spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    spawnSync("git", ["clone", "-q", origin, repo]);
+    for (const [k, val] of [["user.email", "t@t"], ["user.name", "t"], ["commit.gpgsign", "false"]]) sh(repo, "config", k, val);
+    fs.writeFileSync(path.join(repo, "a.txt"), "x\n");
+    sh(repo, "add", "."); sh(repo, "commit", "-qm", "base"); sh(repo, "push", "-q", "origin", "main");
+    // A lock left by a git process that died mid-write blocks the ref.
+    fs.mkdirSync(path.join(repo, ".git/refs/heads/codecast"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git/refs/heads/codecast/onefix-ct-9.lock"), "");
+    await expect(freshRunBranch(repo, { name: "onefix" }, "ct-9")).rejects.toThrow(/Could not start codecast\/onefix-ct-9 from origin\/main: .*onefix-ct-9\.lock/);
+    fs.rmSync(root, { recursive: true, force: true });
+  }, 60_000);
+
   test("a rerun sets the earlier run's branch, its uncommitted work and its run files aside, and starts from origin/main", async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "trial-branch-")));
     const origin = path.join(root, "origin.git");

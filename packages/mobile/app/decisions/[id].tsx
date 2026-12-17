@@ -29,6 +29,8 @@ import { wakesLabel } from '@codecast/web/lib/priorities';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
+import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
+import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
 import { useDecisionAnswer } from '@/components/decisions/DecisionCard';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
@@ -57,6 +59,8 @@ export default function DecisionScreen() {
     if (!id) return undefined;
     return s.sessionDecisions[id] ?? Object.values(s.sessionDecisions).find((d) => d.short_id === id);
   }) ?? detail?.decision;
+  // Re-explain (ct-112021): the viewer's own rewrite reads in place of the asker's words, for them alone.
+  const reexplain = useViewerReexplain(row);
   // An advisory ask sits outside the stacked queue (isStackedAsk) but is still
   // answerable when a link opens it; read it as a queue item from its row.
   const session = useInboxStore((s) => (row ? s.sessions[row.conversation_id] : undefined));
@@ -101,7 +105,7 @@ export default function DecisionScreen() {
   const defaultOption = item ? item.defaultOption : row?.default_option;
   const contextMd = item ? item.contextMd : row?.context_md;
   const reportSlug = item ? item.reportSlug : row?.report_slug;
-  const words = decisionWords(contextMd, detail?.doc?.content);
+  const words = decisionWords(reexplain.text ?? contextMd, detail?.doc?.content);
   const otherText = draft.otherText ?? '';
   // A typed answer is the rare path: its box opens on request, or holds a saved draft.
   const writing = !!draft.otherOpen || !!otherText;
@@ -157,6 +161,7 @@ export default function DecisionScreen() {
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
+          {row && !row.card && !isPriorityCard(row) ? <DecisionReexplain row={row} state={reexplain} /> : null}
           {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} kicker="Report" height={360} /> : null}
 
           <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} />

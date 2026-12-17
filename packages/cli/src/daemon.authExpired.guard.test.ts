@@ -53,3 +53,16 @@ describe("refused sign-in quiets the daemon", () => {
     expect(afterRegister).not.toContain("resetReconnectDelay()");
   });
 });
+
+describe("the pending subscription and its spread_after", () => {
+  test("setting up the pending subscription closes the one it replaces before opening another", () => {
+    const setup = block("const setupSubscription = () => {", "} catch (err) {");
+    expect(setup.indexOf("unsubscribe()")).toBeGreaterThan(-1);
+    expect(setup.indexOf("unsubscribe()")).toBeLessThan(setup.indexOf("subscriptionClient.onUpdate("));
+  });
+
+  test("a failed pending poll drops spread_after and resubscribes without it", () => {
+    const poll = block("const pollPendingNow = () => {", "setInterval(pollPendingNow");
+    expect(poll.slice(poll.indexOf(".catch("))).toContain("if (spreadAfter) { spreadAfter = undefined; setupSubscription(); }");
+  });
+});

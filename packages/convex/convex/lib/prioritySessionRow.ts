@@ -4,6 +4,8 @@
 // sessionDelete and the pin path import it freely.
 
 import type { Doc } from "../_generated/dataModel";
+import { internal } from "../_generated/api";
+import { nestParentIdOf } from "../ccAccountsShared";
 
 /** The priority this conversation is the own session of, or null. A session filed under a priority it does not own is not one. */
 export async function priorityOfOwnSession(
@@ -59,4 +61,23 @@ export async function spendsForPrioritySession(ctx: { db: any }, conv: Doc<"conv
     c = c.parent_conversation_id ? await ctx.db.get(c.parent_conversation_id) : null;
   }
   return false;
+}
+
+/** The priority whose own session `conv` is, or is nested under (nestParentIdOf, up to MAX_NEST_DEPTH); null when none. */
+export async function priorityOfNest(ctx: any, conv: Doc<"conversations"> | null): Promise<Doc<"priorities"> | null> {
+  let c: Doc<"conversations"> | null = conv;
+  for (let depth = 0; c && depth <= MAX_NEST_DEPTH; depth++) {
+    const p = await priorityOfOwnSession(ctx, c);
+    if (p) return p;
+    const parent = nestParentIdOf(c);
+    c = parent ? await ctx.db.get(parent) : null;
+  }
+  return null;
+}
+
+/** A priority's own session ending a turn (a settled pin, conversations performSetThreadState) advances its owner's migration. */
+export async function schedulePrioritySessionPin(ctx: { db: any; scheduler?: any }, conv: Doc<"conversations">, status: string): Promise<void> {
+  if (status !== "working" && (await priorityOfOwnSession(ctx, conv))) {
+    await ctx.scheduler?.runAfter(0, internal.prioritySessions.onPrioritySessionPin, { conversation_id: conv._id });
+  }
 }

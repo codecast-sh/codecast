@@ -722,10 +722,17 @@ export function QueuePageClient() {
     // that happened to be open before. A peek at a hidden session names the
     // session it shows too, as opening its link does, or a reload or a tab
     // switch lands on the session behind it.
-    const targetId = heldTargetId ?? viewingDismissedId ?? useInboxStore.getState().getCurrentSession()?._id;
+    // The pane's own ?s= naming a session the store does not hold yet is
+    // such a target too. The path moves in lockstep with every in-pane select
+    // (syncActiveInboxTabPath), so it only names an absent session when a
+    // link brought the pane forward on it; the param effect's hold for it
+    // lands a render later, and in between the session the person LEFT is
+    // still current. Writing that one pushed it over the link (ct-97961).
+    const store = useInboxStore.getState();
+    const linkTarget = paramSessionId && isConvexId(paramSessionId) && !store.sessions[paramSessionId] ? paramSessionId : null;
+    const targetId = heldTargetId ?? linkTarget ?? viewingDismissedId ?? store.getCurrentSession()?._id;
     // A non-Convex id the store does not hold is a link still resolving (a short id, a UUID), not a
     // blank. Push, replace or step back, and a blank's spelling: lib/sessionHistoryEntry.
-    const store = useInboxStore.getState();
     if (!targetId || (!isConvexId(targetId) && !store.sessions[targetId])) return;
     const { pathname, search } = window.location;
     const shownId = urlSessionId(pathname, search);

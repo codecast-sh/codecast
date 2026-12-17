@@ -176,36 +176,6 @@ export const recordLocal = mutation({
 });
 
 /**
- * A transcript just printed a commit hash: the commit row and event that
- * arrived from the reflog before this line synced now learn their session.
- * Called from messages.materializeFileChanges with the short hash git printed.
- */
-export async function linkLocalCommitToConversation(
-  ctx: { db: any },
-  conversationId: Id<"conversations">,
-  shortSha: string,
-): Promise<void> {
-  const prefix = shortSha.toLowerCase();
-  const candidates = await ctx.db
-    .query("commits")
-    .withIndex("by_sha", (q: any) => q.gte("sha", prefix).lt("sha", prefix + "\uffff"))
-    .take(5);
-  const conversation = await ctx.db.get(conversationId);
-  for (const row of candidates) {
-    if (!row.sha.startsWith(prefix) || row.conversation_id || isHarnessScratch({ branch: row.branch })) continue;
-    // The session's own team is the row's team when both are known; a same
-    // prefix in another team's repository is someone else's commit.
-    if (conversation?.team_id && row.team_id && conversation.team_id !== row.team_id) continue;
-    await ctx.db.patch(row._id, { conversation_id: conversationId });
-    const evt = await ctx.db
-      .query("external_events")
-      .withIndex("by_dedupe_key", (q: any) => q.eq("dedupe_key", `commit:${row.sha}`))
-      .first();
-    if (evt && !evt.conversation_id) await ctx.db.patch(evt._id, { conversation_id: conversationId });
-  }
-}
-
-/**
  * Unlink a session's harness scratch commits (isHarnessScratch) linked before
  * upsertLocalCommit refused them, with their activity events. A row keeps no
  * checkout path, so `shas` names scratch commits whose branch alone does not

@@ -2,21 +2,21 @@ import { closeReturnsOnDone, isClosedSession, settleHideFields, waitReachedPeopl
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
-import { notifyNeedsInputWatchers } from "./sessionWatch";
+import { notifyNeedsInputWatchers } from "./lib/sessionWatchers";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
 import { focusHolds } from "./lib/priorityFocus";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
-import { routeUpHears, routeUpWaitingSession } from "./agentTasks";
-import { agentOwnerFor, agentOwnerHears, escalateWait, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
+import { routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
+import { agentOwnerFor, agentOwnerHears, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
+import { escalateWait } from "./lib/inboxOwners";
 import { ownersModelOnMemo, rerouteEscalatedWait } from "./lib/inboxOwners";
 import { sessionOwnerRow } from "./sessionOwners";
 import {
-  openTasksVouchForWaiting,
   IDLE_DIGEST_WINDOW_MS,
   summarizeIdleDigest,
   isHostedAgentType,
 } from "@codecast/shared/contracts";
-import { declaredBlocked, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { internal } from "./_generated/api";
@@ -32,19 +32,11 @@ import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessio
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { answersToParent, isAgentSpawnedConversation } from "./ccAccountsShared";
 import {
-  trustedAgentStatus,
-  deriveSessionActivity,
-  classifyWorkState,
-  type WorkState,
   needsInputKind,
-  childProducingNow,
-  userRestOf,
-  isSettleVerdictCurrent,
   HEARTBEAT_ALIVE_MS,
   restoreToInbox,
   ROUTE_UP_STALL_GRACE_MS,
 } from "./inboxFilters";
-import { loadArmedTriggerHomes, isArmedTriggerHome, isArmedLoopHome } from "./dormancy";
 import { displayNotificationActor, rewriteNotificationMessage } from "./lib/notificationActor";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clearPushTokenIfCurrent, reportPushFailures } from "./pushReceipts";
@@ -52,6 +44,8 @@ import { sessionLabel } from "./lib/sessionLabel";
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
 import { expoPushHeaders, expoWireLimit, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
 import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, serializeExpoPushMessage, utf8ByteLength } from "./lib/expoPushMessage";
+import { stashedAtWithRide } from "./lib/stashRide";
+import { deriveConversationVerdict } from "./lib/conversationVerdict";
 
 export const sendPushNotification = internalAction({
   args: {
@@ -562,102 +556,6 @@ export async function performDaemonSessionPush(
   return delivered ? { notified: true } : { skipped: true };
 }
 
-// ── The single-row verdict ───────────────────────────────────────────────────
-//
-// Single-row mirror of enrichInboxSessionRow's derivation: the trusted status,
-// the activity read, the open-poll and live-subagent checks, then the same
-// classifyWorkState the inbox buckets by. Two consumers read it — the
-// needs-input push below and the Lock Screen Live Activity (liveActivity.ts) —
-// so a rule added here reaches both, and the phone can never file a session
-// differently from the inbox.
-export interface ConversationVerdict {
-  state: WorkState;
-  agentStatus: string | undefined;
-  activity: ReturnType<typeof deriveSessionActivity>;
-  isIdle: boolean;
-  awaitingInput: boolean;
-  hasPending: boolean;
-  lastMsg: any;
-  boundary: boolean;
-}
-
-export async function deriveConversationVerdict(
-  ctx: any,
-  conv: any,
-  session: any,
-  now: number,
-): Promise<ConversationVerdict> {
-  const heartbeatFresh = !!session?.last_heartbeat && now - session.last_heartbeat < HEARTBEAT_ALIVE_MS;
-  const agentStatus = trustedAgentStatus(
-    session?.agent_status, conv.updated_at, now, heartbeatFresh,
-    openTasksVouchForWaiting(session?.open_tasks_at, session?.open_tasks?.length ?? 0, heartbeatFresh),
-  );
-  const daemonAlive = agentStatus === "stopped" ? false : heartbeatFresh;
-  const hasPending = !!conv.has_pending_messages;
-  // The settle's own fact, alongside the status: it came from a lifecycle
-  // event (a resume, a clear, a manual compact), not from a turn ending.
-  const boundary = session?.agent_status_boundary === true;
-
-  const lastMsg = await ctx.db
-    .query("messages")
-    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
-    .order("desc")
-    .first();
-
-  const activity = deriveSessionActivity({
-    agentStatus,
-    agentStatusUpdatedAt: session?.agent_status_updated_at,
-    lastMessageRole: lastMsg?.role ?? conv.last_message_role,
-    lastMessagePreview: lastMsg?.content ?? conv.last_message_preview,
-    hasPending,
-    status: conv.status,
-    updatedAt: conv.updated_at,
-    daemonAlive,
-    agentType: conv.agent_type,
-    now,
-  });
-  let isIdle = activity.isIdle;
-
-  // Open AskUserQuestion poll — same derivation as enrichInboxSessionRow: the
-  // chronologically-latest message being the poll's tool_use means it is
-  // unanswered (an answer would be a later tool_result), overriding the raced
-  // agent_status.
-  let awaitingInput = false;
-  if (!isIdle && lastMsg?.role === "assistant" &&
-      lastMsg.tool_calls?.some((tc: any) => tc.name === "AskUserQuestion")) {
-    awaitingInput = true;
-    isIdle = true;
-  }
-
-  // An idle parent whose subagent child is still producing is working on its
-  // behalf (classifyWorkState's childProducing): don't push mid-orchestration.
-  const childProducing = isIdle && !awaitingInput && (await childProducingNow(ctx, conv, now));
-
-  const armedHomes = await loadArmedTriggerHomes(ctx, conv.user_id);
-  const state = classifyWorkState({
-    agentStatus,
-    isIdle,
-    awaitingInput,
-    hasPending,
-    isUnresponsive: activity.isUnresponsive,
-    messageCount: conv.message_count || 0,
-    killed: !!conv.inbox_killed_at,
-    userRest: userRestOf(conv),
-    armedTriggerHome: isArmedTriggerHome(conv, armedHomes.standing),
-    armedLoopHome: isArmedLoopHome(conv, now),
-    armedOnceTriggerHome: isArmedTriggerHome(conv, armedHomes.once),
-    childProducing,
-    settleVerdict: isSettleVerdictCurrent(conv) ? conv.settle_verdict : null,
-    declaredStatus: conv.thread_state_status ?? null,
-    ...rowWakeInputs({
-      ...conv,
-      open_tasks: session?.open_tasks, open_tasks_at: session?.open_tasks_at, last_heartbeat: session?.last_heartbeat,
-    }, { trusted: agentStatus, raw: session?.agent_status }, now, childProducing),
-    sessionBoundary: boundary,
-  });
-  return { state, agentStatus, activity, isIdle, awaitingInput, hasPending, lastMsg, boundary };
-}
-
 // ── Needs-input push ─────────────────────────────────────────────────────────
 //
 // Pushes "this session is waiting on you" when a session TRANSITIONS into the
@@ -695,7 +593,7 @@ export async function performNeedsInputCheck(
   // push-etiquette guards (pinned, subagents, spawned fleets, schedule runs)
   // apply to the CHIME only and move below the stall block: a folded schedule
   // run stalled on a permission prompt is exactly the invisible-stall trap.
-  const hidden = !!(conv.inbox_dismissed_at || conv.inbox_stashed_at);
+  const hidden = !!(conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv)));
 
   const session = await ctx.db
     .query("managed_sessions")
@@ -1050,7 +948,7 @@ export async function performIdleDigestFlush(
   const titles: string[] = [], named = new Set<string>();
   for (const row of waiting) {
     const conv = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
-    if (!conv || conv.inbox_killed_at || conv.inbox_stashed_at || conv.inbox_dismissed_at) continue;
+    if (!conv || conv.inbox_killed_at || conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv))) continue;
     // Rows written before hosted conversations stood down above.
     if (isHostedAgentType(conv.agent_type)) continue;
     // Held by "only my top priorities": it stays in the bell, never in an alert.

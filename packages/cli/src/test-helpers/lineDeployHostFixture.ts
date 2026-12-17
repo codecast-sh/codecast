@@ -35,7 +35,6 @@ if (a === "line" && b === "deploy" && c === "hosted") {
   };
   const panes = tmuxDeployPanes({
     tmux,
-    type: async (target, line) => { tmux(["send-keys", "-t", `=${target}:`, "-l", line]); tmux(["send-keys", "-t", `=${target}:`, "Enter"]); },
     sizeArgs: ["-x", "200", "-y", "50"],
     cast: { cmd: self[0], prefixArgs: self.slice(1) },
     env: Object.fromEntries(["FIX_DIR", "FIX_SITE", "FIX_TOKEN", "FIX_EXIT", "FIX_RUN_ID", "CODECAST_DIR"].filter((k) => env[k] !== undefined).map((k) => [k, env[k]!])),

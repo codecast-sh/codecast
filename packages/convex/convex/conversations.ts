@@ -1,6 +1,5 @@
 import { refuseSeatKill } from "./lib/seatKill";
 import { hasDeliverableMessage } from "./lib/closeAside";
-import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
@@ -12,9 +11,9 @@ import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSess
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
-import { enqueueStartSession, resolveOwnerDevice } from "./devices";
-import { fleetRowFields, outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
-import { leaveStartQueue, startQueuedForResume } from "./workQueue";
+import { enqueueStartSession, resolveOwnerDevice } from "./lib/startQueue";
+import { fleetRowFields, subagentEnded } from "./subagentFleet";
+import { leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
@@ -27,13 +26,13 @@ import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, claudeProfileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
-import { onFreshApiErrorPark } from "./accountSwitch";
+import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
 import { applyHideTransition, cascadeHideToNestedChildren } from "./cleanup";
 import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import type { AgentStatus, ThreadStateStatus } from "@codecast/shared/contracts";
-import { PATCHABLE_CONVERSATION_FIELDS, forkSeedClientId, pinHideFields, closeReturnsOnDone, isCompactionSummaryMessage, openToolBlocker } from "@codecast/shared/contracts";
+import type { AgentStatus } from "@codecast/shared/contracts";
+import { PATCHABLE_CONVERSATION_FIELDS, forkSeedClientId, isCompactionSummaryMessage, openToolBlocker } from "@codecast/shared/contracts";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
 import { isHotRow, packLivenessResult, packWireMap, splitRows } from "@codecast/shared/contracts/inboxSplit";
@@ -92,10 +91,10 @@ import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, is
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
-import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession, resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
+import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
-import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
+import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
 import {
@@ -123,7 +122,7 @@ import {
 import { sharingRulesFor } from "./lib/sharingRules";
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
 import { activeTeamMembershipFor, canAccessConversation } from "./lib/access";
-import { resolveWaitingOn, writeWaitingOn, type WaitingOnTarget } from "./lib/waitingOn";
+import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
@@ -177,14 +176,13 @@ import {
   toggleFavoriteWithRevision,
 } from "./favoriteViewWrites";
 import { formatSlugAsTitle, generateShareToken, isNonEmptyMessage } from "./lib/conversationBasics";
-import { inheritLink } from "./lib/priorityLinks";
-import { askClassifier } from "./lib/priorityClassifierHook";
+import { inheritLink } from "./lib/priorityLinkWrite";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
-import { stageTextAlert } from "./lib/textRail";
-import { focusHolds } from "./lib/priorityFocus";
-import { prioritySessionHideRefusal, schedulePrioritySessionPin } from "./prioritySessions";
+import { priorityOfNest } from "./lib/prioritySessionRow";
 import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
+import { stashedAtWithRide } from "./lib/stashRide";
+import { performSetThreadState } from "./lib/threadStateWrite";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -8963,6 +8961,7 @@ async function enrichInboxSessionRow(
     inbox_killed_at: conv.inbox_killed_at ?? null,
     inbox_closed_at: conv.inbox_closed_at ?? null,
     inbox_adopted_at: conv.inbox_adopted_at ?? null,
+    inbox_stash_ride: conv.inbox_stash_ride ?? null,
     ...processRowFields(conv),
     // The daemon's own status: every reader derives what it means at its own
     // clock (trustedStatusAt), since a verdict does not replay (ct-56054).
@@ -9245,6 +9244,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     inbox_killed_at: child.inbox_killed_at ?? null,
     inbox_closed_at: child.inbox_closed_at ?? null,
     inbox_adopted_at: child.inbox_adopted_at ?? null,
+    inbox_stash_ride: child.inbox_stash_ride ?? null,
     ...processRowFields(child),
     // The child's own rest verdict, carried like every other stamp above (the
     // is_deferred/is_pinned twins over it are hardcoded because a child never
@@ -10960,6 +10960,30 @@ export async function classifyWorkStates(
   return out;
 }
 
+/** The work states a priority session may not stash or kill a session in: working, parked on a wake, or waiting on the person. */
+const PRIORITY_SESSION_KEEPS: ReadonlySet<string> = new Set(["working", "dormant", "needs_input"]);
+
+/**
+ * Why the caller, when it is a priority's own session or a worker nested
+ * under one, may not stash or kill `target`; null when it may. Prompt wording
+ * did not hold (the migration tried it in 2 of 4 runs), so the server refuses
+ * a session that is working, dormant or waiting on the person. Its own
+ * subagent workers, and a session that is done or idle, it may. Called by
+ * conversations cliSetSessionVisibility.
+ */
+export async function prioritySessionHideRefusal(ctx: any, userId: Id<"users">, fromRef: string, target: Doc<"conversations"> | null, action: "dismiss" | "kill"): Promise<string | null> {
+  if (!target) return null;
+  const caller = await findConversationByAnyRefWhere(ctx, fromRef, (c) => String(c.user_id) === String(userId));
+  const p = await priorityOfNest(ctx, caller);
+  if (!caller || !p || String(target._id) === String(caller._id) || nestParentIdOf(target) === String(caller._id)) return null;
+  const { state } = await classifyNamedWorkState(ctx, target, Date.now());
+  if (!PRIORITY_SESSION_KEEPS.has(state)) return null;
+  const name = target.short_id ?? String(target._id).slice(0, 7);
+  const why = state === "working" ? "working" : state === "dormant" ? "dormant, waiting on a wake" : "waiting on its person";
+  return `${p.short_id}'s session${String(p.session_id) === String(caller._id) ? "" : "'s worker"} cannot ${action === "kill" ? "kill" : "stash"} ${name}: it is ${why}. Send it what it needs instead (cast send), and leave it for its person to close.`;
+}
+
+
 // One session's work state and when its status last moved, for a surface
 // that names it (a published page's agent chip, close advice). Reads the
 // named liveness (buildNamedSessionMaps), not the runner's whole
@@ -11963,7 +11987,8 @@ export const getConversationLifecycle = query({
     return {
       status: conv.status,
       inbox_killed_at: conv.inbox_killed_at ?? null,
-      inbox_stashed_at: conv.inbox_stashed_at ?? null,
+      // Its lead's stash it rides counts (stashedAtWithRide): the reaper files it with the lead.
+      inbox_stashed_at: await stashedAtWithRide(ctx, conv),
       inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
       inbox_closed_at: conv.inbox_closed_at ?? null,
       inbox_pinned_at: conv.inbox_pinned_at ?? null,
@@ -12028,12 +12053,13 @@ async function resurfaceHiddenSession(
   conv: Doc<"conversations">,
   userId: Id<"users">,
 ): Promise<{ wasHidden: boolean; rearmed: number }> {
-  const wasHidden = !!(conv.inbox_dismissed_at || conv.inbox_stashed_at || conv.inbox_killed_at);
+  const wasHidden = !!(conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv)) || conv.inbox_killed_at);
   if (!wasHidden) return { wasHidden: false, rearmed: 0 };
 
   await ctx.db.patch(conv._id, {
     inbox_dismissed_at: undefined,
     inbox_stashed_at: undefined,
+    inbox_stash_ride: undefined,
     inbox_killed_at: undefined,
   });
   // The un-kill mirror (same as the web restore path in dispatch): bring back
@@ -12452,9 +12478,6 @@ export const cliRenameSession = mutation({
 // through the store's generic patchConversation rail instead, so the panel
 // disappears on click without waiting for a round-trip.
 // Access: the runner or the second-party owner — same rule as cliRenameSession.
-// The one write path for a pinned thread state (`cast state`, and the brief
-// edit that mirrors a role's first line, orgRoles.performBriefEdit). `text`
-// is already normalized by the caller.
 /** A station's json result as sent: kept only when it parses and fits. */
 function threadStateResultOf(result: string | undefined): string | null {
   const text = result?.trim();
@@ -12465,93 +12488,6 @@ function threadStateResultOf(result: string | undefined): string | null {
     return null;
   }
   return text;
-}
-
-export async function performSetThreadState(
-  ctx: MutationCtx,
-  conv: Doc<"conversations">,
-  text: string,
-  status: ThreadStateStatus,
-  result?: string | null,
-  serves?: string,
-  // What a dormant pin waits on (`--on`); every other pin clears the wait, since the words that declared it are gone.
-  waitingOn: WaitingOnTarget | null = null,
-): Promise<{ at: number; resurfaced: boolean }> {
-  const at = Date.now();
-  await writeWaitingOn(ctx, conv, waitingOn);
-  await ctx.db.patch(conv._id, {
-    thread_state: text,
-    thread_state_at: at,
-    thread_state_msg_count: conv.message_count ?? 0,
-    thread_state_status: status,
-    // Every write replaces the result, so a later state never carries an
-    // earlier station's report.
-    thread_state_result: result ?? undefined,
-    thread_state_result_at: result ? at : undefined,
-  });
-  // The pin keeps only the latest; this keeps the trail the priorities pass reads,
-  // one row per change of words, status or what it says it serves (an agent
-  // re-pinning the same ones adds nothing).
-  const changed = text !== conv.thread_state || status !== conv.thread_state_status;
-  const newServes = !changed && !!serves && (serves !== (await ctx.db.query("thread_state_events").withIndex("by_conversation_at", (q) => q.eq("conversation_id", conv._id)).order("desc").first())?.serves);
-  if (changed || newServes) {
-    await ctx.db.insert("thread_state_events", { conversation_id: conv._id, user_id: conv.user_id, at, text, status, ...(serves ? { serves } : {}) });
-    // A first pin places the session on a priority, or asks again after a "new" (lib/priorityClassifierHook).
-    await askClassifier(ctx, conv, "pin");
-  }
-  // A `blocked` declaration from a HIDDEN session is a claim on the user's
-  // eyes — the same claim `cast trigger complete --needs-attention` makes,
-  // cleared the same way (agentTasks.completeTaskRun). If the session is
-  // still stashed when the agent declares blocked, nobody is watching by
-  // definition (a human send un-stashes at enqueue), so the machine woke it
-  // and the human must now be shown. A closed ordinary session a machine woke
-  // (isClosedHidden) comes back on `done` too: it delivered something. A
-  // role's, anchor's or standing trigger's home does not (closeReturnsOnDone),
-  // since its routine runs end done. Otherwise `done` / `dormant` / `working`
-  // never resurface anything: stash fails quiet except for asks. Killed rows
-  // are exempt — kill tore the agent down; a straggling write must not resurrect.
-  // A team session's hides are each person's own: the same rule brings it
-  // back for each of them (resurfaceViewerTriageOnPin).
-  const returnsOnDone = closeReturnsOnDone(conv);
-  const back = pinHideFields(conv, status, returnsOnDone);
-  if (back) await ctx.db.patch(conv._id, back);
-  const viewersBack = !conv.inbox_killed_at && await resurfaceViewerTriageOnPin(ctx, conv, status, returnsOnDone);
-  if (status === "done") await scheduleClearOnSettle(ctx, conv._id);
-  const resurfaced = !!back || viewersBack;
-  // The pin is the strip's title, and a blocked / done declaration can move
-  // the row between Lock Screen statuses: those refresh at once, a reworded
-  // working line rides the next routine push.
-  await scheduleLiveActivityRefresh(ctx, conv.user_id, { urgent: status !== "working" });
-  // A session under a role that declares blocked reaches its role through
-  // the needs-input check (org-staffing.md S28), the one door for a waiting
-  // episode: a declaration made mid-turn is heard when the turn settles, and
-  // one made by a session already at rest is heard now.
-  if ((conv.org_role_id || conv.standing_role_id) && status === "blocked") {
-    await ctx.scheduler?.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
-  }
-  // A person's own session newly declaring blocked texts them, if they paired
-  // a phone with blocked sessions on (lib/textRail). A role's sessions reach
-  // the role first, as above, and a worker reaches its parent, so neither
-  // texts anybody from here.
-  else if (status === "blocked" && changed && !conv.inbox_killed_at && !conv.parent_conversation_id) {
-    const personId = (conv.owner_user_id ?? conv.user_id) as Id<"users">;
-    const person = await ctx.db.get(personId);
-    // "Only my top priorities" holds the text of a session outside the set.
-    if (person && !(await focusHolds(ctx, person, conv))) {
-      await stageTextAlert(ctx, personId, {
-        kind: "blocked",
-        body: `${conv.title?.trim() || "A session"} is blocked: ${text}`,
-        conversation_id: conv._id,
-      });
-    }
-  }
-  // A worker declaring done or blocked frees its fleet slot and settles its
-  // worktree (subagentFleet.ts).
-  const outcome = outcomeOfDeclaration(status);
-  if (outcome && conv.parent_conversation_id) await subagentEnded(ctx, conv, outcome);
-  // A priority's own session ending a turn (a settled pin) advances its owner's migration (prioritySessions).
-  await schedulePrioritySessionPin(ctx, conv, status);
-  return { at, resurfaced };
 }
 
 export const setThreadState = mutation({
@@ -12617,7 +12553,7 @@ export const setThreadState = mutation({
     return {
       ok: true as const, short_id: shortId, cleared: false as const, state: text, status, previous_state: previous, at, resurfaced,
       // Still stashed after this pin: the agent is told it runs out of sight (cast state).
-      ...(conv.inbox_stashed_at && !resurfaced && !conv.inbox_killed_at ? { stashed: true } : {}),
+      ...((await stashedAtWithRide(ctx, conv)) && !resurfaced && !conv.inbox_killed_at ? { stashed: true } : {}),
       ...(waitingOn ? { waiting_on: waitingOn } : {}),
       // A person's wait: the card that went to them (`cast decide` short id).
       ...(waitingOn?.decision_id ? { asked: { short_id: ((await ctx.db.get(waitingOn.decision_id)) as Doc<"session_decisions"> | null)?.short_id ?? null, person: waitingOn.ref } } : {}),
@@ -12670,7 +12606,7 @@ export const getThreadState = query({
       // wake into a stashed session tells the agent nobody is watching (see
       // taskScheduler's inject preamble). "stashed" | "killed" | null.
       visibility: conv.inbox_killed_at ? ("killed" as const)
-        : conv.inbox_stashed_at ? ("stashed" as const)
+        : (await stashedAtWithRide(ctx, conv)) ? ("stashed" as const)
         : null,
     };
   },

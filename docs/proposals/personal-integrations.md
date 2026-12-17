@@ -82,6 +82,27 @@ The pairing is a new row on the `users` side:
 A text from a number with no pairing gets one fixed reply with a sign-in link,
 and wakes nothing (Averil's `strangers.ts` behaviour).
 
+**Agents texting people** (added 2026-12-16). Any session can text a person
+who paired a phone: its own person (`cast text me`) or a teammate on one of
+the sender's teams (`cast text @handle`, matched like a chat mention, never by
+display name). Each text opens with whose agent sent it and the session's
+title, because one number carries every agent. A teammate can turn off
+"Teammates' agents" in Settings > Phone; a person gets at most 20 agent texts
+an hour, 6 from one teammate's agents (`channels/textRail.ts`).
+
+**A reply goes back to what texted.** An inbound text is routed, in order:
+STOP/START/HELP, a pairing code, a reply to an agent's text or a
+blocked-session text, which is queued into that session (status
+`delivered_to_session`), then a bare number answering a decision. A reply is
+an iMessage reply to that text, or any text while that text is under 30
+minutes old with nothing else said or asked (a decision text) in between. A
+thread never outlives those 30 minutes, however often the person replies, so a
+teammate's later texts reach their own agent and never stay in the sender's
+session; the agent texts again to keep talking.
+Everything else goes to the personal anchor as before (`replyTarget` in
+`channels/linqInbound.ts`). The note the receiving session reads and the
+transcript's "by text" row share one format, `shared/contracts/textArrival.ts`.
+
 **What a text does.**
 
 - *Inbound.* The text becomes a user message in the person's **personal

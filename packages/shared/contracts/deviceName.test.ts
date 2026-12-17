@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { compareMachineChips, deviceDisplayName, deviceKindLabel, distinctDeviceNames, listedDeviceNames, isCloudAssignedHostname, isRemoteHost } from "./deviceName";
+import { compareMachineChips, deviceDisplayName, deviceKindLabel, deviceOwnName, distinctDeviceNames, listedDeviceNames, isCloudAssignedHostname, isRemoteHost } from "./deviceName";
 
 describe("deviceDisplayName", () => {
   it("shows a laptop by its hostname without the OS prefix and .local", () => {
@@ -124,5 +124,20 @@ describe("listedDeviceNames", () => {
     const names = listedDeviceNames([mini("a1", "office-mini"), mini("b2", "Mac-mini"), { device_id: "c3", label: "Linux - union-team-armen", platform: "linux" }]);
     expect(names.get("a1")).toEqual({ name: "Mac-mini", host: "office-mini" });
     expect(names.get("c3")).toEqual({ name: "union-team-armen" });
+  });
+});
+
+describe("deviceOwnName", () => {
+  it("a name that is the machine's own comes back as shown", () => {
+    expect(deviceOwnName({ label: "macOS - Mac-mini", platform: "darwin", is_remote: true })).toBe("Mac-mini");
+    expect(deviceOwnName({ label: "macOS - mini.corp.internal", platform: "darwin", is_remote: true })).toBe("mini");
+    expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux", is_remote: true, cloud_host: { name: "union-line-1" } })).toBe("union-line-1");
+    expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux", display_name: "Work box" })).toBe("Work box");
+  });
+
+  it("a name generated from the machine's kind is not its own", () => {
+    expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux", is_remote: true })).toBeUndefined();
+    expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux" })).toBeUndefined();
+    expect(deviceOwnName({ label: "macOS - 6f1c2a3b-1234-5678-9abc-def012345678", platform: "darwin", is_remote: true })).toBeUndefined();
   });
 });

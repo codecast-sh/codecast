@@ -1251,6 +1251,10 @@ export default defineSchema({
     // inbox instead of riding a parent they never see (inboxProjection
     // isAdoptedChild). Only nested rows carry it. Read by the adopted window.
     inbox_adopted_at: v.optional(v.number()),
+    // Its lead's stash took it down: the lead's inbox_stashed_at, which this
+    // child rides while the lead holds that same stash (shared stashRideLeadOf).
+    // Written by the stash cascade in place of a stash of the child's own.
+    inbox_stash_ride: v.optional(v.number()),
     // The settle classifier's verdict for the settle it last inspected: "done"
     // (delivered, no ask present) or "needs_input" — never "dormant", which
     // needs a wake the system can verify. Written by idleSummary alongside idle_summary, from the
@@ -1543,12 +1547,14 @@ export default defineSchema({
     // "blocker" (an open task in its active task's blocked_by), "run" (a live
     // routine run it spawned on its own work and machine), "worker" (a
     // `cast spawn --subagent` worker it launched holds its fleet slot, queued
-    // or running), or "wait" (only waits stand, on its active task or
+    // or running), "priority" (a priority's own session that its priority
+    // holds asleep: set aside, quiet, snoozed, or evaluating with a check
+    // ahead), or "wait" (only waits stand, on its active task or
     // set on another; lib/parkedWake.ts). Kept
     // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
     // projection counts it as a verified wake off the row alone. Absent =
     // "none". Semantic, so it rides the sync log.
-    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("wait"))),
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("priority"), v.literal("wait"))),
     // The tasks this session parked on by setting a wait while holding
     // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
     // at most PARKED_ON_CAP. A wait there that still owes this session a wake
@@ -3342,6 +3348,7 @@ export default defineSchema({
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
+    .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).
@@ -6066,6 +6073,21 @@ export default defineSchema({
     // One session's open suggestions, without its closed history.
     .index("by_conversation_observer_state", ["conversation_id", "observer.state"]),
 
+  // Re-explain (decisionReexplain.ts): one reader's own rewrite of a decision
+  // card's explanation. The card itself never changes, and each viewer's feed
+  // joins in only their own entry (sessionDecisions decisionRowsForViewer).
+  decision_reexplains: defineTable({
+    decision_id: v.id("session_decisions"),
+    user_id: v.id("users"),
+    client_id: v.string(),
+    style: v.string(),
+    status: v.union(v.literal("pending"), v.literal("done"), v.literal("failed"), v.literal("cleared")),
+    at: v.number(),
+    text: v.optional(v.string()),
+    error: v.optional(v.string()),
+    source: v.optional(v.string()),
+  }).index("by_decision_user", ["decision_id", "user_id"]),
+
   // One row per person a decision is visible to (D2): the queue reads
   // (user, pending) here and joins the decision. `done` once the decision is
   // resolved, so "Handled without you" can list what a role answered.
@@ -8103,6 +8125,12 @@ export default defineSchema({
     // block of its declaration (docs/architecture/installed-apps.md). Absent:
     // the page declares none and installs with the defaults.
     app: v.optional(pageAppValidator),
+    // A stored copy of the page's workspace (lib/pageWorkspace.ts), stamped on
+    // every write that changes its links and when a linked session, task or
+    // plan changes workspace. The gallery reads teammates' pages by it so
+    // pages a viewer cannot see are never read; the live rule still decides.
+    // Absent on rows from before the backfill (teamScopeSweep).
+    workspace: v.optional(v.string()),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -8110,6 +8138,7 @@ export default defineSchema({
     .index("by_user", ["user_id"])
     // The gallery reads each owner's newest pages first (artifacts.listForWeb).
     .index("by_user_updated", ["user_id", "updated_at"])
+    .index("by_workspace_user_updated", ["workspace", "user_id", "updated_at"])
     .index("by_user_path", ["user_id", "source_path"])
     .index("by_task", ["task_id"])
     .index("by_plan", ["plan_id"])
@@ -8198,6 +8227,8 @@ export default defineSchema({
     created_at: v.number(),
   })
     .index("by_artifact", ["artifact_id", "created_at"])
+    // The gallery counts a page's open comments without reading the resolved ones.
+    .index("by_artifact_status", ["artifact_id", "status"])
     .index("by_artifact_client_id", ["artifact_id", "client_id"]),
 
   // Live data on a published page (cast-data.json): one row per declared
@@ -8858,6 +8889,7 @@ export default defineSchema({
     // transcripts.start hands the scribe seat to the first client that asks
     // and clears this. getLive reports no scribe while it is set.
     scribe_open: v.optional(v.boolean()),
+    scribe_beat_at: v.optional(v.number()), // the scribe's last beat: lib/scribeLease
     // "cl-N" from counters.nextShortId: the handle a call is quoted by in
     // prose (`cl-42`, `cl-42:15-25` for turns 15 to 25), like ct-/pl-.
     // Optional only for rows older than the backfill.

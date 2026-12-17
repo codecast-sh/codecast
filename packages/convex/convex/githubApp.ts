@@ -1,8 +1,7 @@
 import { v } from "convex/values";
 import { action, mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
-import { getAuthUserId } from "@convex-dev/auth/server";
 import type { MappedPull } from "./githubApi";
-import { syncPRCommits } from "./githubWebhooks";
+import { syncPRCommits } from "./lib/prCommitsSync";
 import type { QueryCtx } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
@@ -1066,15 +1065,16 @@ async function ingestPull(
 
 /**
  * Bring one pull request in on demand: a page opened for a pull request the
- * backfill window did not reach (an old closed one), in a repository one of
- * the caller's team installs covers. The row is stored for that install's
+ * backfill window did not reach (an old closed one), or `cast pr shepherd on`
+ * for one whose webhook is still on its way, in a repository one of the
+ * caller's team installs covers. The row is stored for that install's
  * team, so the page's own query answers on the next push. A personal install
  * routes nothing to a team, so it cannot bring a row in.
  */
 export const fetchPull = action({
-  args: { repository: v.string(), number: v.number() },
+  args: { repository: v.string(), number: v.number(), api_token: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ ok: boolean; reason?: string }> => {
-    const userId = await getAuthUserId(ctx);
+    const userId: Id<"users"> | null = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
     if (!userId) return { ok: false, reason: "unauthenticated" };
     const repository = normalizeRepository(args.repository);
     const installation = await ctx.runQuery(internal.githubApp.getInstallationForRepo, {

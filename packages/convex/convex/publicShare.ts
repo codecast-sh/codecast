@@ -17,7 +17,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id, TableNames } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { canAccessDoc, canAccessInitiative, canAccessPlan, canAccessProject, canAccessTask, isSameWorkspace, workspaceForResource } from "./lib/access";
-import { canReadCall } from "./transcripts";
+import { canReadCall } from "./lib/callReadAccess";
 import { sharedCallVideoKey, sharedCallVideos } from "./callRecordings";
 import { callTeamRetired, mayPublishCall, restampRunShare } from "./lib/callRecordingRuns";
 import { stampRoomWordsPublic } from "./callRooms";

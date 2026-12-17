@@ -85,11 +85,15 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // resumes, only for PARKED_WAKE_TTL_MS of quiet too. "worker", a fleet worker
 // still holding its slot, ends by its own declaration or a drain's at-rest
 // check, and a worker whose machine died is seen only at the next drain, so it
-// counts for PARKED_WAKE_TTL_MS of quiet, as a wait does.
+// counts for PARKED_WAKE_TTL_MS of quiet, as a wait does. "priority", a
+// priority's own session its priority holds asleep (set aside, snoozed, or
+// evaluating with a check ahead), is recomputed on every write to that sleep
+// and by the scheduled wake that ends it, so it is exact, as a blocker is.
 export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at" | "last_heartbeat">, epoch: number): boolean {
   const quiet = epoch - row.updated_at < PARKED_WAKE_TTL_MS;
   switch (row.parked_wake_kind) {
-    case "blocker": return true;
+    case "blocker":
+    case "priority": return true;
     case "worker":
     case "wait": return quiet;
     case "run": return quiet && rowHeartbeatAliveAt(row, epoch);
@@ -113,17 +117,19 @@ export function rowPinPredatesTurn(row: Pick<ProjectableInboxRow, "last_turn_at"
   return row.pin_predates_user_message ?? pinPredatesUserMessage(row);
 }
 
-// A turn a machine opened after a dormant or done pin (a worker's report, a
-// scheduled task, another session's message) that ended with no new pin
-// keeps that pin: it carries over that turn unless the turn's own settle
-// verdict says it asks the person. A person's message takes the pin down when
-// it lands (personTurnAnswersPinPatch), so only machine turns reach here. A
+// A turn a machine opened (a worker's report, a scheduled task, another
+// session's message, a background task's completion) that ended with no new
+// pin keeps the dormant or done pin: it carries over that turn unless the
+// turn's own settle verdict says it asks the person. A person's message takes
+// the pin down when it lands (personTurnAnswersPinPatch), so only machine
+// turns reach here. The pin's time is the server's clock and the turn's the
+// machine's, and a harness notice lands milliseconds after the pin (jx7csbw:
+// 84ms), so the carry holds in either order: pin before the turn or after it. A
 // legacy row with no last_turn_at carries nothing. A verdict with no stamp is
 // a replica row's, which the server ships only while current.
 export function rowPinCarried(row: Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status"> & { last_turn_origin?: string | null; settle_verdict?: string | null; settle_verdict_at?: number | null; updated_at?: number | null }): boolean {
   if (row.last_turn_origin !== "machine" || row.last_turn_at == null) return false;
   if (row.thread_state_status !== "dormant" && row.thread_state_status !== "done") return false;
-  if (!(row.last_turn_at > (row.thread_state_at ?? 0))) return false;
   const current = row.settle_verdict_at == null || isSettleVerdictCurrent({ settle_verdict_at: row.settle_verdict_at, updated_at: row.updated_at ?? 0 });
   return !(row.settle_verdict === "needs_input" && current);
 }

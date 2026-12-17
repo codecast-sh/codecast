@@ -1938,13 +1938,16 @@ describe("kill/stash cascade takes the whole nested group", () => {
     expect(activeIds).not.toContain(TEAMMATE);
   });
 
-  it("stashing a lead stamps its teammates; its Task subagents ride it unstamped", () => {
+  it("stashing a lead stamps no child: its teammates ride its stash, its Task subagents ride it unstamped", () => {
     useInboxStore.getState().stashSession(LEAD);
 
     const s = useInboxStore.getState();
     expect(isSessionStashed(s.sessions[LEAD])).toBe(true);
     expect(s.sessions[TASK_SUB].inbox_stashed_at ?? null).toBeNull();
-    expect(isSessionStashed(s.sessions[TEAMMATE])).toBe(true);
+    expect(s.sessions[TEAMMATE].inbox_stashed_at ?? null).toBeNull();
+    expect(s.sessions[TEAMMATE].inbox_stash_ride).toBe(s.sessions[LEAD].inbox_stashed_at);
+    expect(s.conversations[TEAMMATE]?.inbox_stash_ride ?? s.sessions[TEAMMATE].inbox_stash_ride).toBe(s.sessions[LEAD].inbox_stashed_at);
+    expect(placeSections(s.sessions, new Set()).placements.get(TEAMMATE)?.bucket).toBe("stashed");
     const stashed = placeSections(s.sessions, new Set()).stashed;
     expect(hiddenBucketTree(stashed).subsByTop.get(LEAD)?.map((x) => x._id)).toContain(TASK_SUB);
 
@@ -1953,6 +1956,9 @@ describe("kill/stash cascade takes the whole nested group", () => {
     const back = placeSections(useInboxStore.getState().sessions, new Set());
     expect(back.stashed.map((x) => x._id)).not.toContain(TASK_SUB);
     expect(back.subsByParent.get(LEAD)?.map((x) => x._id)).toContain(TASK_SUB);
+    // The teammate comes back with it: no Stashed card of its own.
+    expect(back.stashed.map((x) => x._id)).not.toContain(TEAMMATE);
+    expect(back.placements.get(TEAMMATE)?.bucket).toBe(back.placements.get(LEAD)?.bucket);
     expect(isSessionStashed(s.sessions[SPAWN_NO_TEAM])).toBe(false);
     expect(isSessionStashed(s.sessions[SPAWN_TEAM_LEAD])).toBe(false);
     expect(isSessionStashed(s.sessions[FORK])).toBe(false);

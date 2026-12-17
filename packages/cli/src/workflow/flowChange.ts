@@ -35,7 +35,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
-import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, heldDir, type FrozenChange } from "./flowChangeFile.js";
+import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, heldDir, leftOutWhy, type FrozenChange } from "./flowChangeFile.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originSupersedes, originTip } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
@@ -192,9 +192,13 @@ export async function previewSessionChange(root: string, session: string, only?:
   const { cuts, unchanged, shared } = lines.cut(kept);
   const paths = kept.filter((p) => !unchanged.has(p));
   const cut = cuts.size ? { ...frozen, changes: frozen.changes.map((c) => (cuts.has(c.path) ? { ...c, blob: cuts.get(c.path)! } : c)) } : frozen;
+  // Every changed file the session touched that is in none of the above is named with why (leftOutWhy).
+  const accounted = new Set([...paths, ...held.map((h) => h.path), ...unchanged]);
+  const leftOut = changed.filter((p) => mine.edits.has(p) && !accounted.has(p)).sort()
+    .map((p) => ({ path: p, why: leftOutWhy(named(mine, p), claimed.has(p) ? `${CLAIMED_BY} ${claimed.get(p)}` : null) }));
   const landed = await landedOn(root, cut, upstream, paths);
   const unpushed = await shippingUnpushed(root, frozen.base, upstream);
-  return { frozen: cut, upstream, session: idOf(mine), conversation: mine.conversationId ?? null, agentSession: mine.sessionId, paths, shared, held, landed, unmatched, unpushed };
+  return { frozen: cut, upstream, session: idOf(mine), conversation: mine.conversationId ?? null, agentSession: mine.sessionId, paths, shared, held, leftOut, landed, unmatched, unpushed };
 }
 
 /**
@@ -204,11 +208,11 @@ export async function previewSessionChange(root: string, session: string, only?:
  * session wrote nothing that is changed.
  */
 export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string> }): Promise<FrozenChange> {
-  const { frozen, upstream, session: id, conversation, paths, shared, held, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: opts.keep, claimed: opts.claimed });
-  if (!paths.length) throw new Error(`Session ${id} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}`);
+  const { frozen, upstream, session: id, conversation, paths, shared, held, leftOut, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: opts.keep, claimed: opts.claimed });
+  if (!paths.length) throw new Error(`Session ${id} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}${leftOut.length ? ` (left out: ${leftOut.map((l) => `${l.path}, ${l.why}`).join("; ")})` : ""}`);
   const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch);
   return {
-    source: "session", session: id, ...(conversation ? { conversation } : {}), ...cut, ...(landed ? { landed } : {}), branch: opts.branch, worktree: opts.worktree, paths, shared, held,
+    source: "session", session: id, ...(conversation ? { conversation } : {}), ...cut, ...(landed ? { landed } : {}), branch: opts.branch, worktree: opts.worktree, paths, shared, held, ...(leftOut.length ? { left_out: leftOut } : {}),
     // A file a fix round added joins the list, so a later round's refreeze keeps it too; one another run holds does not.
     ...(opts.only?.length ? { only: [...opts.only, ...[...paths, ...held.filter((h) => !h.why.startsWith(CLAIMED_BY)).map((h) => h.path)].filter((p) => !opts.only!.includes(p) && !opts.only!.some((e) => new Bun.Glob(e).match(p)))] } : {}),
     ...(opts.title ? { title: opts.title } : {}),
