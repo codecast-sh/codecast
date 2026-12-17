@@ -6,8 +6,9 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 
-async function setup(commandAgeMs: number) {
+async function setup(commandAgeMs: number, claimed = false) {
   const t = convexTest(schema, allModules);
   const now = Date.now();
   const ids = await t.run(async (ctx) => {
@@ -19,6 +20,7 @@ async function setup(commandAgeMs: number) {
     const command = await ctx.db.insert("daemon_commands", {
       user_id: user, command: "switch_account", args: JSON.stringify({ profile: "pool-b", conversation_ids: [conv] }),
       created_at: now - commandAgeMs, target_device_id: "dev-1",
+      ...(claimed ? { claimed_by: "proc-1", claimed_at: now - 1_000, claimed_device: "dev-1" } : {}),
     } as any);
     return { user, conv, command };
   });
@@ -47,8 +49,14 @@ describe("enqueueSwitchContinue", () => {
     expect(rows[0]).toMatchObject({ content: "continue", client_id: `acct-switch-${ids.command}-${ids.conv}` });
   });
 
-  test("sends it anyway when the daemon never runs the switch", async () => {
-    const { enqueue, continues } = await setup(3 * 60_000);
+  test("still holds it when a late daemon has claimed the switch but not run it", async () => {
+    const { enqueue, continues } = await setup(3 * 60_000, true);
+    await enqueue();
+    expect(await continues()).toHaveLength(0);
+  });
+
+  test("sends it anyway once the switch has outlived its TTL unrun", async () => {
+    const { enqueue, continues } = await setup(DAEMON_COMMAND_TTL_MS + 1_000);
     await enqueue();
     expect(await continues()).toHaveLength(1);
   });
