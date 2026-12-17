@@ -179,8 +179,9 @@ describe("cast repo lease", () => {
   test("a command spawn refuses outright is reported as one that could not start, and the lease goes back", async () => {
     const s = server();
     const said: string[] = [];
-    expect(await runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: (l) => said.push(l), cmd: ["bad\u0000name"] })).toBe(127);
-    expect(said.some((l) => l.startsWith("could not start bad"))).toBe(true);
+    // A path skips the PATH check, so the refusal comes from spawn itself, after the lease was taken.
+    expect(await runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: (l) => said.push(l), cmd: ["/no/such/dir/no-such-command"] })).toBe(127);
+    expect(said.some((l) => l.startsWith("could not start /no/such/dir/no-such-command"))).toBe(true);
     expect(s.ops).toEqual(["take", "release"]);
   });
 
