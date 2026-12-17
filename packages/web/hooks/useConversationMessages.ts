@@ -19,8 +19,6 @@ import { deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlder
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
 
-// The live tail's size: past TAIL_REANCHOR_ROWS rows the anchor moves up,
-// keeping the newest TAIL_KEEP_ROWS live (see the re-anchor effect).
 const TAIL_REANCHOR_ROWS = 40;
 const TAIL_KEEP_ROWS = 10;
 
@@ -594,15 +592,9 @@ export function useConversationMessages(
     [storeMessages, storePending, hosted],
   );
 
-  // Long-visit re-anchor: the tail range grows as messages land, and Convex
-  // re-ships a query's whole result on every change, so every insert and every
-  // in-place streaming patch re-sends every row past the anchor — decoded in
-  // the websocket's onmessage, on the main thread (ct-112555: a 300-row
-  // threshold froze a live page for up to 1.9 s). Once more than
-  // TAIL_REANCHOR_ROWS sit past the anchor, move it up so only the newest
-  // TAIL_KEEP_ROWS stay live (rows still streaming in place). The arg change
-  // swaps the subscription; the store already holds everything at or before
-  // the new anchor, and the watermark recovery below covers a late row.
+  // Long-visit re-anchor: Convex re-sends a query's whole result on every change,
+  // so past TAIL_REANCHOR_ROWS rows the anchor moves up, keeping the newest
+  // TAIL_KEEP_ROWS live (they may still stream in place); the store holds the rest.
   // eslint-disable-next-line no-restricted-syntax -- subscription-window management
   useEffect(() => {
     if (!useNormalMode || tailState.id !== conversationId || tailState.anchor === null) return;

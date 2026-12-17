@@ -9583,8 +9583,16 @@ function applyCargoIn(draft: Draft, { coll, id, fields, unset }: CargoItem): boo
   // per-view code with its own field shape (review) and never by the inbox
   // row shape a cargo patch carries.
   const collection = (draft as any)[coll] as Record<string, any> | undefined;
-  const existing = collection?.[id];
-  if (!existing) return false;
+  // Read the row from the collection as the action found it, never through
+  // the draft: reading a row through the draft makes mutative copy the whole
+  // collection, thousands of rows, even when the patch changes nothing. A
+  // streaming session's cargo mostly carries fields the strip list drops, so
+  // that copy ran inside a socket frame for no write at all (ct-112555). The
+  // draft row is taken only once a field really changes. A batch names each
+  // row once (planFeedApply keeps the last action per entity), so the row as
+  // the action found it is the row as it stands.
+  const held = (collection && isDraft(collection) ? original(collection) : collection)?.[id];
+  if (!held) return false;
   // An exclude (kill/prune) blocks the whole row; the log's own lifecycle
   // lifts it (clearFeedExcludes) before an authorized upsert, never here.
   if (draft.pending[`${coll}:${id}`]?.type === "exclude") return true;
@@ -9598,15 +9606,16 @@ function applyCargoIn(draft: Draft, { coll, id, fields, unset }: CargoItem): boo
   // until its value echoes (review blocker).
   const { fields: protectedFields, unset: keptUnset, pending } = applySyncPatch(coll, id, fields, unset, draft.pending);
   draft.pending = pending as any;
-  let changed = false;
-  for (const [k, v] of Object.entries(protectedFields)) {
-    if (stripSet?.has(k)) continue;
-    if (!Object.is(existing[k], v)) { existing[k] = v; changed = true; }
-  }
-  for (const k of keptUnset) {
-    if (stripSet?.has(k)) continue;
-    if (coll === "sessions") { if (existing[k] !== null) { existing[k] = null; changed = true; } }
-    else if (k in existing) { delete existing[k]; changed = true; }
+  const writes = Object.entries(protectedFields).filter(([k, v]) => !stripSet?.has(k) && !Object.is(held[k], v));
+  const drops = keptUnset.filter((k) => !stripSet?.has(k) && (coll === "sessions" ? held[k] !== null : k in held));
+  const changed = writes.length > 0 || drops.length > 0;
+  if (changed) {
+    const existing = collection![id];
+    for (const [k, v] of writes) existing[k] = v;
+    for (const k of drops) {
+      if (coll === "sessions") existing[k] = null;
+      else delete existing[k];
+    }
   }
   // The convergence compare's quiescence clock must see this apply like any
   // other row channel's (sync-convergence C6 gate 4).

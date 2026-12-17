@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle" | "live-stream";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -353,14 +353,14 @@ let host: HTMLElement;
 let root: ReturnType<typeof createRoot>;
 let render: (node: React.ReactNode) => Promise<void>;
 
-function mount() {
+function mount(client: any = convex) {
   host = w.document.createElement("div");
   w.document.body.appendChild(host);
   root = createRoot(host);
   render = async (node) => {
     await act(async () => {
       root.render(
-        <ConvexProviderWithAuth client={convex} useAuth={useAuth}>
+        <ConvexProviderWithAuth client={client} useAuth={useAuth}>
           <MemoryRouter>
             <Profiler id="perf" onRender={(_id, _phase, actualDuration) => { commits++; renderMs += actualDuration; commitMs.push(actualDuration); }}>{node}</Profiler>
           </MemoryRouter>
@@ -500,7 +500,6 @@ async function setupAppend(): Promise<Bench> {
 // cost that grows with the cache is the walk over every row.
 const INBOX_SESSIONS = 5000;
 const cards = () => host.querySelectorAll("[data-session-id]").length;
-
 
 async function inboxPanel(modern = false, owners = false) {
   if (owners) freezeCoarseClocks(w);
@@ -781,6 +780,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
+  "live-stream": async () => (await import("./liveStreamHarness")).setupLiveStream({ act, useInboxStore, ME, now, convId, messages, seed: seedStore, mount: (client) => { mount(client); return host; }, render: (node) => render(node), measure, settle, until }),
 };
 
 /** Builds the workload's world, once per process. */
