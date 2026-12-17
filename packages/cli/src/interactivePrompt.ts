@@ -396,6 +396,15 @@ export function parseSelectDialog(lines: string[]): InteractivePrompt | null {
   return { question, options, firstOptionIdx: start, unnumbered: true, ...(body.length ? { detail: body.join("\n\n") } : {}) };
 }
 
+/** The option rows of the select dialog asking `question`, and only those: none once the capture no longer shows it.
+ *  A transcript line above the dialog can repeat an option's label behind a cursor glyph. */
+export function liveSelectRows(text: string, question: string): string[] {
+  const lines = withoutFooterHint(text.split("\n"));
+  const list = parseSelectDialog(lines);
+  if (!list?.firstOptionIdx || list.question !== question) return [];
+  return lines.slice(list.firstOptionIdx, list.firstOptionIdx + list.options.length);
+}
+
 function withoutFooterHint(lines: string[]): string[] {
   let end = lines.length;
   while (end > 0 && !lines[end - 1].trim()) end--;

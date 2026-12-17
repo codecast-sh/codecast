@@ -15949,7 +15949,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
   return null;
 }
 
-import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
+import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -17977,11 +17977,12 @@ export function highlightFailureCount(target: string): number {
   return highlightFailures.get(highlightPane(target)) ?? 0;
 }
 
-export async function selectHighlightedOption(target: string, isTarget: (line: string) => boolean, dialog: string, exec: typeof tmuxExec = tmuxExec): Promise<boolean> {
+export async function selectHighlightedOption(target: string, isTarget: (line: string) => boolean, dialog: string, exec: typeof tmuxExec = tmuxExec, scope?: (text: string) => string[]): Promise<boolean> {
   let rows: string[] = [];
   const capture = async (): Promise<string[]> => {
     const { stdout } = await exec(["capture-pane", "-p", "-J", "-t", target, "-S", "-30"]);
-    return rows = stdout.split("\n");
+    rows = stdout.split("\n");
+    return scope?.(stdout) ?? rows;
   };
   const press = async (key: string, times = 1) => {
     for (let i = 0; i < times; i++) {
@@ -19188,8 +19189,8 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
           log(`Dropped poll answer for the "${liveMenu.question}" dialog in ${target}: no unique matching label`);
           return;
         }
-        const selected = !!option && await selectHighlightedOption(
-          target, (line) => selectRowHasLabel(line, option.label), `the "${liveMenu.question}" dialog`);
+        const selected = !!option && await selectHighlightedOption(target, (line) => selectRowHasLabel(line, option.label),
+          `the "${liveMenu.question}" dialog`, tmuxExec, (text) => liveSelectRows(text, liveMenu.question));
         if (!selected) throw new Error(`AGENT_STDIN_NOT_READY: could not select option ${step.key} of "${liveMenu.question}"`);
         continue;
       }
