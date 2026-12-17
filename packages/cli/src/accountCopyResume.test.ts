@@ -180,6 +180,19 @@ describe("following the copy", () => {
     const token = launchTokenLedger().issue(TMUX, original.sessionId);
     return { original, copy, token };
   }
+  // The original's messages were written by hand; Claude Code 2.1.348 wrote the copy. Ids and paths are replaced.
+  function recorded() {
+    const dir = fs.mkdtempSync(path.join(base, "proj-"));
+    const [original, copy] = ["original", "copy"].map((name) => {
+      const text = fs.readFileSync(new URL(`./__fixtures__/claude-account-copy/${name}.jsonl`, import.meta.url), "utf8");
+      const { sessionId } = JSON.parse(text.slice(0, text.indexOf("\n"))) as { sessionId: string };
+      const file = path.join(dir, `${sessionId}.jsonl`);
+      fs.writeFileSync(file, text);
+      return { sessionId, file, dir };
+    });
+    registerManagedStartedSession(CONV, original.sessionId, TMUX);
+    return { original, copy, token: launchTokenLedger().issue(TMUX, original.sessionId) };
+  }
   function claim(sessionId: string, launch_token: string) {
     const dir = path.join(defaultConfigDir(), "session-registry");
     fs.mkdirSync(dir, { recursive: true });
@@ -190,15 +203,18 @@ describe("following the copy", () => {
     const created: unknown[] = [];
     const titles: string[] = [];
     const sentTo = new Set<string>();
+    const ids = new Set<string | undefined>();
     const cache: Record<string, string> = { [originalId]: CONV };
     const titleCache: Record<string, string> = { [originalId]: "Fix the parser" };
     const sync = strictStub<SyncService>("SyncService", {
       createConversation: async (params) => { created.push(params); return "convNew"; },
       offloadImages: async () => {},
       noteFolderDrift: () => {},
+      markInteractive: async () => {},
       updateAgentTitle: async (_id: string, title: string) => { titles.push(title); },
-      addMessages: (async (params: { conversationId: string; messages: unknown[] }) => {
+      addMessages: (async (params: { conversationId: string; messages: { messageUuid?: string }[] }) => {
         sentTo.add(params.conversationId);
+        for (const message of params.messages) ids.add(message.messageUuid);
         return { inserted: params.messages.length, ids: [] };
       }) as unknown as SyncService["addMessages"],
     });
@@ -207,7 +223,7 @@ describe("following the copy", () => {
     await run();
     fs.appendFileSync(copy.file, JSON.stringify({ ...turn(copy.sessionId, "u2"), message: { role: "user", content: "next" } }) + "\n");
     await run();
-    return { created, titles, sentTo: [...sentTo], conversation: cache[copy.sessionId], title: titleCache[copy.sessionId] };
+    return { created, titles, sentTo: [...sentTo], ids: [...ids], conversation: cache[copy.sessionId], title: titleCache[copy.sessionId] };
   }
 
   afterEach(() => launchTokenLedger().retirePane(TMUX));
@@ -216,9 +232,18 @@ describe("following the copy", () => {
     const { original, copy, token } = copied();
     claim(copy.sessionId, token);
     const seen = await pass(copy, original.sessionId);
-    expect(seen).toEqual({ created: [], titles: [], sentTo: [CONV], conversation: CONV, title: "Fix the parser" });
+    expect(seen).toEqual({ created: [], titles: [], sentTo: [CONV], ids: ["u1", "u2"], conversation: CONV, title: "Fix the parser" });
     expect(isSessionPaneTracked(copy.sessionId)).toBe(true);
     expect(isSessionPaneTracked(original.sessionId)).toBe(false);
+  }, 90_000);
+
+  test("a copy Claude Code wrote sends its messages under the ids the thread already has", async () => {
+    const { original, copy, token } = recorded();
+    const before = await pass(original, original.sessionId);
+    expect(before.ids).toHaveLength(9);
+    claim(copy.sessionId, token);
+    const after = await pass(copy, original.sessionId);
+    expect(after).toMatchObject({ created: [], sentTo: [CONV], ids: before.ids });
   }, 90_000);
 
   test("a claim that lands after the transcript is waited for", async () => {
