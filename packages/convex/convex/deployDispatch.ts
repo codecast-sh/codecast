@@ -14,7 +14,8 @@ import { reachedRollout } from "@codecast/shared/contracts/deployPause";
 import { recordWorkflowRunDeploy } from "./deployTargetsCi";
 import { sameSha } from "./deployCarries";
 import { OPEN } from "./lib/deployRows";
-import { stopRunOfClosed } from "./deploySendHold";
+import { deployRunSteps, stopRunOfClosed } from "./deploySendHold";
+import { pauseMayCancel } from "@codecast/shared/contracts/lineDeploy";
 
 const GITHUB_API = "https://api.github.com";
 const MINUTE = 60_000;
@@ -226,8 +227,9 @@ export const send = internalAction({
 /**
  * Stop what a pause catches going out: a deploy still in the queue is cancelled at once, and a run that has not
  * reached rollout is cancelled on GitHub. Each carries codecast's cancel, the only cancel that counts as a pause.
- * On a target a machine runs, a deploy whose Send has not begun is closed as cancelled, which stops its line-deploy
- * run (stopRunOfClosed); one already sending is left to end, and a rollback queued behind it waits for it (waits_for).
+ * On a target a machine runs, a deploy with no Send or Roll out running and its Roll out not begun is closed as
+ * cancelled, which stops its line-deploy run (stopRunOfClosed; pauseMayCancel): the same line as GitHub's "not yet at
+ * rollout". One sending or rolling out is left to end, and a rollback queued behind it waits for it (waits_for).
  * `keep` is the rollback that paused.
  */
 export async function cancelForPause(ctx: any, workspace: string, repository: string, by: string, why: string, keep?: string): Promise<string[]> {
@@ -237,7 +239,7 @@ export async function cancelForPause(ctx: any, workspace: string, repository: st
   for (const t of targets.filter((x) => !sendsThroughGithub(x) && x.device_id)) {
     for (const d of await targetDeploys(ctx, workspace, t.name, 30)) {
       if (d.short_id === keep || d.action === "rollback" || (d.repository && d.repository !== repository)) continue;
-      if (d.status !== "requested" && !(d.status === "running" && !(await sendBegun(ctx, d)))) continue;
+      if (!pauseMayCancel({ status: d.status, steps: await deployRunSteps(ctx, d) })) continue;
       const closed = { status: "cancelled" as const, cancel: { by, at: now, why }, finished_at: now, updated_at: now };
       await ctx.db.patch(d._id, closed);
       await stopRunOfClosed(ctx, { ...d, ...closed }, now);
@@ -258,13 +260,6 @@ export async function cancelForPause(ctx: any, workspace: string, repository: st
     }
   }
   return out;
-}
-
-/** Whether a machine deploy's Send has begun: its command ran (sent_at), or its run reached the send station. */
-async function sendBegun(ctx: any, d: Doc<"deploys">): Promise<boolean> {
-  if (d.sent_at) return true;
-  const run = d.run_id ? await ctx.db.get(d.run_id) : null;
-  return (run?.node_statuses ?? []).some((n: { node_id: string; status: string }) => n.node_id === "send" && n.status !== "pending");
 }
 
 export const cancelJob = internalQuery({

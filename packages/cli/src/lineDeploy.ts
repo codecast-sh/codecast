@@ -236,7 +236,8 @@ export async function runDeployStep(opts: {
   if (!sha) return { code: 1, note: "Could not read the default branch's head on origin" };
   // Running, with the sha and the run, said once; a report never moves a deploy backwards.
   if (d.status === "requested" || !d.sha || (opts.runId && !d.run_id)) {
-    await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sha, ...(opts.runId ? { run_id: opts.runId } : {}) });
+    // waits_honored: this CLI waits for a rollback's waits_for (below), so the server lets its rollback start.
+    await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sha, waits_honored: true, ...(opts.runId ? { run_id: opts.runId } : {}) });
   }
   const command = deployStepCommand(opts.profile, opts.step);
   // Live passed, so the target runs the deploy: say so before Finish, which a failure then only notes.

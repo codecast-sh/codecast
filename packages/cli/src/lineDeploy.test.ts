@@ -117,8 +117,9 @@ describe("a deploy step", () => {
     expect(s.posts.some(([, b]) => /waiting for dp-2/.test(b.note ?? ""))).toBe(true);
   });
 
-  test("a deploy can push until its pushing steps are done: a Live still running does not hold a rollback", () => {
+  test("a deploy can push until its pushing steps are done: a Gate or Live still running does not hold a rollback once it is closed", () => {
     expect(cannotPush({ status: "running", steps: [{ id: "send", status: "completed" }, { id: "gate", status: "running" }] })).toBe(false);
+    expect(cannotPush({ status: "cancelled", steps: [{ id: "send", status: "completed" }, { id: "gate", status: "running" }] })).toBe(true);
     expect(cannotPush({ status: "running", steps: [{ id: "send", status: "completed" }, { id: "gate", status: "completed" }, { id: "rollout", status: "completed" }, { id: "live", status: "running" }] })).toBe(true);
     // Closed while its Send still runs: the command may still push.
     expect(cannotPush({ status: "cancelled", steps: [{ id: "send", status: "running" }] })).toBe(false);
@@ -131,7 +132,7 @@ describe("a deploy step", () => {
   test("a rollback still waiting when its wait runs out fails without running its command", async () => {
     let t = 0;
     const r = await waitForDeployEnd({ deploy: "dp-2", read: async () => ({ status: "running" }), say: () => {}, sleep: async () => { t += WAIT_FOR_DEPLOY_POLL_MS; }, now: () => t });
-    expect(r).toEqual({ ok: false, why: "dp-2 could still push a commit after 75 minutes; this rollback did not run, so ask for it again once dp-2 ends" });
+    expect(r).toEqual({ ok: false, why: "dp-2 was still sending or rolling out after 30 minutes; this rollback did not run, so ask for it again once dp-2 ends" });
   });
 
   test("the first step fixes the sha and names the run; the next reads that sha back", async () => {
