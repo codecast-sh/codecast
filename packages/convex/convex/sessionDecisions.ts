@@ -715,7 +715,7 @@ export async function rehearSilentCore(ctx: Ctx, decisionId: Id<"session_decisio
     }
     return next._id;
   }
-  await handUp(ctx, row, now);
+  await handUpLapsedCore(ctx, row._id, now);
   return null;
 }
 

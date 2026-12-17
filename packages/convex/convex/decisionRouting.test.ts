@@ -444,6 +444,15 @@ describe("the whole workspace role on another area's decision", () => {
     expect(tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(r.id)).map((i: any) => String(i.user_id))).toEqual([HOST]);
   });
 
+  test("a lead silent on a card a role holds through a live grant: it stays with the role, in nobody's queue", async () => {
+    const { ctx, tables } = withHead();
+    const r = await agentAsk(ctx, "sess-agent-desk", "ct-3");
+    const row = tables.session_decisions.find((d: any) => String(d._id) === String(r.id));
+    Object.assign(row, { holder: { kind: "role", id: DESK_ROLE }, holder_key: `role:${DESK_ROLE}` });
+    expect(await rehearSilentCore(ctx, r.id, DESK_ROLE as any, NOW + LEAD_ACT_DEADLINE_MS)).toBeNull();
+    expect(tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(r.id))).toEqual([]);
+  });
+
   test("a lead silent on a card in the head of people's own area: the head of people hears it next", async () => {
     const { ctx, tables } = withHead();
     tables.projects.find((p: any) => p._id === LOOSE).owner_role_id = HEAD;
