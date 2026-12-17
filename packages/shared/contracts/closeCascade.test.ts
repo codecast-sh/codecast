@@ -8,7 +8,7 @@ import { IN_FLIGHT_FACT_KEYS } from "./closedSession";
 const taskSub = { session_id: "agent-a009f4fcdcbf7ef81", is_subagent: true, parent_conversation_id: "lead" };
 const spawned = { session_id: "ca19ce3d-0000-4000-8000-000000000001", is_subagent: true, parent_conversation_id: "lead" };
 const teammate = { session_id: "5b1e0000-0000-4000-8000-000000000002", spawned_by_conversation_id: "lead", agent_team_name: "t", agent_name: "reviewer" };
-const nothing = Object.fromEntries([...IN_FLIGHT_FACT_KEYS, "processAlive", "triggerArmed"].map((k) => [k, false])) as HoldFacts;
+const nothing = Object.fromEntries([...IN_FLIGHT_FACT_KEYS, "triggerArmed"].map((k) => [k, false])) as HoldFacts;
 
 describe("goesDownWithLead", () => {
   test("a Task subagent, a teammate and a codex child go down; a spawned child and the team lead do not", () => {
@@ -106,9 +106,12 @@ describe("closeLeavesStanding", () => {
   test("it is adopted only while it still holds something", () => {
     expect(stillHolds(nothing)).toBe(false);
     expect(closeLeavesStanding(spawned, nothing)).toBe(false);
-    for (const k of ["processAlive", "triggerArmed", "turnLive", "queued", "loopFresh", "awaitingInput", "limitParked", "fleetQueued", "openBackgroundWork", "inProcessRun"] as const) {
+    for (const k of ["triggerArmed", "turnLive", "queued", "loopFresh", "awaitingInput", "limitParked", "fleetQueued", "openBackgroundWork", "inProcessRun"] as const) {
       expect([k, closeLeavesStanding(spawned, { ...nothing, [k]: true })]).toEqual([k, true]);
     }
-    expect(closeLeavesStanding(taskSub, { ...nothing, processAlive: true })).toBe(false);
+    expect(closeLeavesStanding(taskSub, { ...nothing, turnLive: true })).toBe(false);
+  });
+  test("a live process alone holds nothing: an idle worker that has reported is not adopted (ct-113549)", () => {
+    expect(closeLeavesStanding(spawned, { ...nothing, processAlive: true } as HoldFacts)).toBe(false);
   });
 });

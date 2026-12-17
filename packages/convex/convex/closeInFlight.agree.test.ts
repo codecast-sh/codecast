@@ -113,7 +113,7 @@ describe("the client and the server gather the same in-flight facts", () => {
       // What a spawned child left up by its lead's close still holds: the
       // shared stillHolds, over facts gathered on each side.
       expect(stillHolds(clientHold)).toBe(stillHolds(serverHold));
-      expect([clientHold.processAlive, clientHold.triggerArmed]).toEqual([serverHold.processAlive, serverHold.triggerArmed]);
+      expect(clientHold.triggerArmed).toBe(serverHold.triggerArmed);
       // The verdict agrees; so does every fact except how a turn is seen
       // (the row may count a queued message as producing, the database as queued).
       expect(closeInFlightReason(client) === null).toBe(closeInFlightReason(server) === null);
