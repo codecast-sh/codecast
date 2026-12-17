@@ -32,6 +32,7 @@ import { TeamTemplateLearning } from "../../../components/settings/TeamTemplateL
 import { TeamModelBudget } from "../../../components/settings/TeamModelBudget";
 import { TeamDomainAccess } from "../../../components/settings/TeamDomainAccess";
 import { TeamAppsPolicy } from "../../../components/installedApps/TeamAppsPolicy";
+import { TeamRecordHuddles } from "../../../components/settings/TeamRecordHuddles";
 import { CircleCheck, Github, Users } from "lucide-react";
 import { SelectBox } from "../../../components/ui/select-box";
 import {
@@ -561,6 +562,8 @@ export default function TeamPage() {
       {effectiveTeamId && <TeamModelBudget teamId={effectiveTeamId} isAdmin={isAdmin} />}
 
       {effectiveTeamId && <TeamAppsPolicy teamId={String(effectiveTeamId)} teamName={team.name} isAdmin={isAdmin} />}
+
+      {effectiveTeamId && <TeamRecordHuddles teamId={String(effectiveTeamId)} teamName={team.name} isAdmin={isAdmin} />}
 
       {effectiveTeamId && (
         <TeamTaskStatusEditor
