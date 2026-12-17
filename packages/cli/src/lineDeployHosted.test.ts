@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "./proc.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 import { isolateCodecastDir, realCodecastDir } from "./test-helpers/codecastDir.js";
-import { deployHostLogFile, deployHostPidFile, deployPaneLaunchLine, deployPaneName, startLineDeploy, type DeployPanes } from "./lineDeployRunner.js";
+import { deployHostLogFile, deployHostPidFile, deployLaunchLog, deployPaneCommand, deployPaneName, startLineDeploy, type DeployPanes } from "./lineDeployRunner.js";
 import { currentRunnerPid } from "./workflow/runResume.js";
 
 // ct-112276: the daemon ran a claimed deploy as its own child, so a daemon restart (launchd on every source edit on
@@ -97,22 +97,23 @@ describe.skipIf(!hasTmux)("a deploy the daemon started outlives the daemon (ct-1
 });
 
 describe("startLineDeploy with panes", () => {
-  const fakePanes = (pane: { command: string; createdS: number } | null) => {
-    const calls: string[][] = [];
-    const panes: DeployPanes = { pane: () => pane, start: async (n, cwd, line) => { calls.push(["start", n, cwd, line]); }, kill: (n) => { calls.push(["kill", n]); }, cast: ["/opt/cast"], env: { PATH: "/usr/bin:/bin" } };
+  const fakePanes = (pane: { command: string; runner?: boolean; createdS: number } | null) => {
+    const calls: unknown[][] = [];
+    const panes: DeployPanes = { pane: () => pane, start: async (n, cwd, argv) => { calls.push(["start", n, cwd, argv]); }, kill: (n) => { calls.push(["kill", n]); }, cast: ["/opt/cast"], env: { PATH: "/usr/bin:/bin" } };
     return { panes, calls };
   };
   const noRun = async () => { throw new Error("must not run under the daemon"); };
 
-  test("starts the run in its own pane, typed as an exec of the host with the checkout and PATH", async () => {
+  test("starts the run as its pane's own command, with the checkout and PATH, nothing typed", async () => {
     const { panes, calls } = fakePanes(null);
     const root = os.tmpdir();
     expect(await startLineDeploy(JSON.stringify({ deploy: "dp-12", root }), { siteUrl: "http://127.0.0.1:1", token: "t", log: () => {}, runCast: noRun, panes })).toEqual({ accepted: "dp-12", pane: "wf-dp-12" });
-    expect(calls).toEqual([["start", "wf-dp-12", root, `exec env CODECAST_CWD=${root} PATH=/usr/bin:/bin /opt/cast line deploy hosted dp-12`]]);
+    expect(calls).toEqual([["start", "wf-dp-12", root, deployPaneCommand(["/opt/cast"], "dp-12", { CODECAST_CWD: root, PATH: "/usr/bin:/bin" })]]);
+    expect((calls[0]![3] as string[]).slice(6)).toEqual(["/usr/bin/env", `CODECAST_CWD=${root}`, "PATH=/usr/bin:/bin", "/opt/cast", "line", "deploy", "hosted", "dp-12"]);
   });
 
   test("a pane still starting its host, or running it, is left alone", async () => {
-    for (const pane of [{ command: "bash", createdS: 1000 }, { command: "bun", createdS: 0 }]) {
+    for (const pane of [{ command: "bash", createdS: 1000 }, { command: "bun", createdS: 0 }, { command: "sh", runner: true, createdS: 0 }]) {
       const { panes, calls } = fakePanes(pane);
       expect(await startLineDeploy(JSON.stringify({ deploy: "dp-12", root: os.tmpdir() }), { siteUrl: "http://127.0.0.1:1", token: "t", log: () => {}, runCast: noRun, panes, nowS: () => 1010 })).toEqual({ accepted: "dp-12", pane: "wf-dp-12" });
       expect(calls).toEqual([]);
@@ -138,7 +139,10 @@ describe("startLineDeploy with panes", () => {
     }
   });
 
-  test("a launch line quotes a checkout path with spaces", () => {
-    expect(deployPaneLaunchLine(["/a b/bun", "/x/main.ts"], "dp-1", { CODECAST_CWD: "/Users/me/my repo" })).toBe("exec env CODECAST_CWD='/Users/me/my repo' '/a b/bun' /x/main.ts line deploy hosted dp-1");
+  test("a checkout path with spaces stays one argument, never quoted into shell text", () => {
+    const argv = deployPaneCommand(["/a b/bun", "/x/main.ts"], "dp-1", { CODECAST_CWD: "/Users/me/my repo", PATH: "/p" });
+    expect(argv.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+    expect(argv.slice(3, 6)).toEqual(["codecast-run", deployLaunchLog("dp-1"), "/p"]);
+    expect(argv.slice(6)).toEqual(["/usr/bin/env", "CODECAST_CWD=/Users/me/my repo", "PATH=/p", "/a b/bun", "/x/main.ts", "line", "deploy", "hosted", "dp-1"]);
   });
 });
