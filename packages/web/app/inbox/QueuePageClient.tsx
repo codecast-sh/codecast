@@ -683,13 +683,7 @@ export function QueuePageClient() {
       touchMru(currentSession._id);
     }
   }, [currentSession?._id, currentSession?.project_path, currentSession?.git_root, currentSession?.agent_type, setCurrentConversation, touchMru, isActiveTab]);
-  // `source: "inbox"` says the inbox is what the shell shows, so a
-  // /conversation/ path is read as the inbox's pointer (lib/inboxRouting
-  // sessionFocusKind). It holds only while this pane is the active one: left
-  // behind once the inbox unmounted or lost focus, a split stage's session pane
-  // was read as the inbox, and the sidebar and priorities lit the inbox's old
-  // session beside a pane showing another. The project context stays for new
-  // sessions; only the claim goes.
+  // The inbox claims a /conversation/ path (`source: "inbox"`, lib/inboxRouting) only while active: left behind, a split's session pane lit the inbox's old session.
   useWatchEffect(() => {
     if (!isActiveTab) return;
     return () => {
