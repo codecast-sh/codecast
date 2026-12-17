@@ -47,6 +47,7 @@ import { STORE_SHOTS } from '@/lib/storeShots/flag';
 import { bootMark } from '@/lib/bootProfile';
 import { BOOT_FONTS } from '@/lib/bootFonts';
 import { PERF_PROBE, probeTouchEnd, setProbeRoute } from '@/lib/perfProbe';
+import { noteTouch } from '@/lib/lastTouch';
 import { startForegroundSyncTrace } from '@/lib/foregroundSyncTrace';
 import { setForegroundRoute, startForegroundResume } from '@/lib/foregroundResume';
 import * as Font from 'expo-font';
@@ -321,7 +322,7 @@ function RootLayoutNav() {
   const [calls, setCalls] = useState(false);
   useEffect(() => { setCalls(true); }, []);
   return (
-    <GestureHandlerRootView style={{ flex: 1 }} onTouchEndCapture={PERF_PROBE ? probeTouchEnd : undefined}>
+    <GestureHandlerRootView style={{ flex: 1 }} onTouchStartCapture={noteTouch} onTouchEndCapture={PERF_PROBE ? probeTouchEnd : undefined}>
       <ConvexProvider client={convex}>
         <ConvexAuthProvider client={convex} storage={secureStorage}>
           <AuthProvider>

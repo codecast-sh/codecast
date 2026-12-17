@@ -16,22 +16,30 @@ import { VIEW_RETENTION_MS, VIEW_STALE_MS, recordView, viewEnd, type ViewCloseRe
 
 /** The phone app's report: the session its foregrounded session screen shows,
  *  or none once it leaves that screen (`hidden` when the app went to the
- *  background). The phone tracks no input, so its rows never close as idle. */
+ *  background). `idle_ms` is the time since the last touch, a duration so the
+ *  phone's clock cannot skew it. `ended_at` is the phone's own time of a hide:
+ *  iOS can hold a background report until the app resumes, and the row should
+ *  end when the app left, not when the report arrived. */
 export const reportView = mutation({
   args: {
     client_id: v.string(),
     surface: v.string(),
     viewing_conversation_id: v.optional(v.id("conversations")),
     hidden: v.optional(v.boolean()),
+    idle_ms: v.optional(v.number()),
+    ended_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return;
+    const now = Date.now();
     await recordView(ctx, userId, { surface: args.surface, clientId: args.client_id }, {
       viewing: args.viewing_conversation_id ?? null,
       focused: true,
       hidden: args.hidden === true,
-    }, Date.now());
+      ...(args.idle_ms !== undefined ? { lastInputAt: now - Math.max(0, args.idle_ms) } : {}),
+      ...(args.ended_at !== undefined ? { endedAt: args.ended_at } : {}),
+    }, now);
   },
 });
 

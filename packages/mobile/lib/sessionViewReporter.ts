@@ -12,12 +12,20 @@
 //
 // A change goes out at once; while a session stays on screen the report is
 // repeated every VIEW_HEARTBEAT_MS, so the server keeps the row open (it
-// closes a row whose client went quiet for 150s). A hide says whether the app
-// went to the background (`hidden`) or the screen left the session (change).
+// closes a row whose client went quiet for 150s). Every report carries the
+// time since the last touch, so the server closes a view nobody touched for 20
+// minutes, and the beat is what lets that land. A hide says whether the app
+// went to the background (`hidden`) or the screen left the session (change),
+// and when it happened by the phone's clock, since iOS may deliver it only
+// once the app resumes.
 export const VIEW_HEARTBEAT_MS = 30_000;
 
+export type SessionViewReport = { viewing: string | null; hidden: boolean; idleMs: number; at: number };
+
 export type SessionViewReporterDeps = {
-  send: (viewing: string | null, hidden: boolean) => void;
+  send: (report: SessionViewReport) => void;
+  now: () => number;
+  idleMs: () => number;
   setInterval: (fn: () => void, ms: number) => unknown;
   clearInterval: (handle: unknown) => void;
 };
@@ -31,8 +39,9 @@ export function createSessionViewReporter(deps: SessionViewReporterDeps) {
     current = viewing;
     if (beat !== null) deps.clearInterval(beat);
     beat = null;
-    deps.send(viewing, hidden);
-    if (viewing) beat = deps.setInterval(() => deps.send(viewing, false), VIEW_HEARTBEAT_MS);
+    const send = (hidden: boolean) => deps.send({ viewing, hidden, idleMs: deps.idleMs(), at: deps.now() });
+    send(hidden);
+    if (viewing) beat = deps.setInterval(() => send(false), VIEW_HEARTBEAT_MS);
   };
   return {
     /** `screen` shows `session` now. */
