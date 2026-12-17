@@ -259,7 +259,7 @@ import {
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { claudeMissingError } from "./stableClaudeBinary.js";
-import { deadStartedPaneShell, EXITED_AGENT_SHELLS, typeLineIntoShell } from "./paneLaunch.js";
+import { deadStartedPaneShell, EXITED_AGENT_SHELLS, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
 import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
@@ -23261,8 +23261,8 @@ export function paneAgentExited(p: ReapPaneFacts): boolean {
  * read, which blocks: a failed read answers nothing.
  */
 export function deadPaneReapBlock(p: ReapPaneFacts, facts: { now: number; children: number | null; deliveryActive: boolean }): string | null {
-  if (p.windows !== 1 || p.panes !== 1) return "multi-pane";
-  if (p.attached > 0) return "attached";
+  const kept = wholeSessionKillBlock(p);
+  if (kept) return kept;
   if (facts.children === null) return "children-unknown";
   if (facts.children > 0) return "shell-busy";
   if (facts.deliveryActive) return "delivery-active";
@@ -25046,11 +25046,11 @@ function deleteStartedSession(conversationId: string): void {
 /** After an inject into a started pane failed: retry into the same pane later, or fall through (a resume or a fresh start). */
 export async function settleStartedPaneFailure(conversationId: string, entry: StartedSessionInfo, err: unknown): Promise<"retry_same_pane" | "fall_through"> {
   if (err instanceof PendingDeliveryHeldError) return "retry_same_pane";
-  const shell = await deadStartedPaneShell(err, entry.tmuxSession, async (args) => (await tmuxExec(args, { timeout: 3000 })).stdout);
-  if (shell) {
-    logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} has no agent and is back at its ${shell}: closing it so a fresh session replaces it`);
+  const dead = await deadStartedPaneShell(err, entry.tmuxSession, async (args) => (await tmuxExec(args, { timeout: 3000 })).stdout);
+  if (dead) {
+    logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} has no agent and is back at its ${dead.shell}: ${dead.keep ? `left open (${dead.keep}); a fresh session replaces it` : "closing it so a fresh session replaces it"}`);
     if (startedSessionTmux.get(conversationId)?.tmuxSession === entry.tmuxSession) deleteStartedSession(conversationId);
-    await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-dead").catch(() => {});
+    if (!dead.keep) await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-dead").catch(() => {});
     return "fall_through";
   }
   // A deaf composer or an undelivered paste is a booting pane's condition: falling through would start a second agent.
