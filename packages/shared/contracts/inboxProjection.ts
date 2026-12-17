@@ -211,7 +211,7 @@ export interface WorkStateInput {
   settleVerdict?: string | null;
   /** conversations.thread_state_status — the agent's declaration ON THE ROW, for rows with no daemon status at all (see the fallback in classifyWorkState). */
   declaredStatus?: string | null;
-  /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait within PARKED_WAKE_TTL_MS, a run within it while its session's daemon reports). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
+  /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait or a run within PARKED_WAKE_TTL_MS of quiet). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
   verifiedWake?: boolean;
   /** A turn opened after the row's pin was written and the pin did not carry over it (rowPinStale): the pin is not the agent's word on that turn, so it carries no verdict. A machine-opened turn that ended with no new pin carries a dormant or done pin unless its settle verdict is needs_input (rowPinCarried). */
   pinPredatesTurn?: boolean;
@@ -314,8 +314,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // thread_state_status is the best remaining evidence. A `done` there was
   // the agent's last word and nothing can have moved since without a daemon.
   // A pinned `dormant` parks only while a verified wake stands (a trigger, a
-  // loop, a blocker or wait; a run only while its session's daemon reports,
-  // since only that daemon resumes its runner); a bare one
+  // loop, a blocker, or a wait or run within PARKED_WAKE_TTL_MS); a bare one
   // has no one to deliver its wake, so it stays needs_input (a human must
   // look). The wake counts raw, not through the last-turn park rule: a
   // person's last turn is one the agent answered by pinning dormant. A pin
