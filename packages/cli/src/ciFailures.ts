@@ -1,0 +1,267 @@
+// `cast ci failures` (ct-113778): every red verdict of our own CI runner in a window, each placed under the one cause
+// that made it red, so the reds a change did not cause (a flaky test, main already red, a broken host) can be counted
+// and driven down. The classifier is pure: it reads the runner's verdicts (ciFailures.runs) and a History of the
+// repository (the order of main's commits and the files between two commits), which the command reads from git.
+//
+// A red run's failures are its units: each failing test (file and name), or, for a job that failed with no test
+// parsed (a typecheck, a crash between tests), the job with the first error line of its excerpt. A unit's cause:
+//   infra     the run's verdict is infra (the host failed, not the code), or it is red with no failing job.
+//   flaky     the same commit's other verdict (its landing run, or its main run) passed the unit; or the unit passed on
+//             its base, failed here on a change that touched neither its file, and passed again at the next verdict
+//             with no change between to its file or to the files the change touched.
+//   main-red  the base already failed the unit: for a main run the nearest earlier main verdict whose job ran, for a
+//             landing run the nearest main verdict at or below the main commit it was built on.
+//   own       the unit passed on its base, and the change touched its file, or it still failed at the next verdict
+//             (a break that stayed until something fixed it), or the next verdict passed it after a change that
+//             touched its file or the change's files (fixed forward), or (a landing run with no retry) nothing else.
+//   ambiguous no base verdict to compare with, or no later verdict yet to tell a break from a flake.
+// A run's cause is own if any unit is own, else ambiguous if any is, else main-red, flaky, infra in that order.
+
+export type CiFailureRow = { job: string; test: string | null; file: string | null; assertion?: string | null; excerpt?: string };
+export type CiJobRow = { name: string; conclusion: string; counts: boolean; failing: CiFailureRow[] };
+export type CiRunRow = {
+  sha: string;
+  run_kind: "main" | "landing";
+  status: string;
+  conclusion: string | null;
+  started_at: number;
+  host: string | null;
+  run_id: string | null;
+  /** A landing run's branch, so a retry of the same change is found. */
+  landing: string | null;
+  jobs: CiJobRow[];
+};
+
+export type Cause = "own" | "flaky" | "main-red" | "infra" | "ambiguous";
+export const CAUSES: Cause[] = ["own", "flaky", "main-red", "infra", "ambiguous"];
+
+export interface History {
+  /** A commit's place along main's first-parent history (older is smaller), or null when it is not on main or unknown. */
+  mainIndex(sha: string): number | null;
+  /** The main commit a landing candidate was built on, or null when unknown. */
+  baseOf(sha: string): string | null;
+  /** The files that differ between two commits, or null when unknown. */
+  touched(from: string, to: string): string[] | null;
+}
+
+export type Unit = { key: string; job: string; family: string; test: string | null; file: string | null; cause: Cause; why: string };
+export type ClassifiedRun = { sha: string; run_kind: "main" | "landing"; run_id: string | null; host: string | null; started_at: number; landing: string | null; cause: Cause; units: Unit[] };
+
+/** A job's family: its name without a shard suffix (test-web.2-4 is test-web), since a test can move between shards. */
+export function jobFamily(name: string): string {
+  return name.replace(/\.\d+-\d+$/, "");
+}
+
+/** The aggregate job that fails whenever another does: a unit only when nothing else failed. */
+const AGGREGATE = new Set(["verify"]);
+
+function errorLine(excerpt: string | undefined): string {
+  const line = (excerpt ?? "").split("\n").map((l) => l.trim()).find((l) => /error|fail/i.test(l) && !/^#/.test(l));
+  return (line ?? "").replace(/\s+/g, " ").slice(0, 100);
+}
+
+/** A failing test's identity across runs: its file and name, or a job's first error line when no test was parsed. */
+export function unitKey(family: string, f: CiFailureRow | null): string {
+  if (f && (f.file || f.test)) return `${family}|${f.file ?? ""}|${f.test ?? ""}`;
+  return `${family}|${f ? errorLine(f.excerpt) : ""}|`;
+}
+
+type RawUnit = Omit<Unit, "cause" | "why">;
+
+/** A red run's units, one per distinct failing test (or failed job with none parsed). */
+export function unitsOf(run: CiRunRow): RawUnit[] {
+  const failed = run.jobs.filter((j) => j.counts && j.conclusion !== "success" && j.conclusion !== "skipped");
+  const real = failed.filter((j) => !AGGREGATE.has(j.name));
+  const out = new Map<string, RawUnit>();
+  for (const j of real.length ? real : failed) {
+    const family = jobFamily(j.name);
+    const fs = j.failing.length ? j.failing : [null];
+    for (const f of fs) {
+      const key = unitKey(family, f);
+      if (!out.has(key)) out.set(key, { key, job: j.name, family, test: f?.test ?? null, file: f?.file ?? null });
+    }
+  }
+  return [...out.values()];
+}
+
+const isRed = (r: CiRunRow) => r.status === "completed" && (r.conclusion === "failure" || r.conclusion === "infra");
+const judged = (r: CiRunRow) => r.status === "completed" && (r.conclusion === "success" || r.conclusion === "failure");
+
+/** Whether a run says anything about a unit: "fail", "pass" (its job ran and the unit is not among its failures) or null. */
+function verdictOn(run: CiRunRow, u: RawUnit, units: Map<CiRunRow, Set<string>>): "fail" | "pass" | null {
+  if (!judged(run)) return null;
+  if (units.get(run)?.has(u.key)) return "fail";
+  const ran = run.jobs.some((j) => jobFamily(j.name) === u.family && (j.conclusion === "success" || j.conclusion === "failure"));
+  return ran ? "pass" : null;
+}
+
+export function classify(runs: CiRunRow[], history: History): ClassifiedRun[] {
+  const unitSets = new Map<CiRunRow, Set<string>>();
+  const unitsByRun = new Map<CiRunRow, RawUnit[]>();
+  for (const r of runs) if (isRed(r)) {
+    const us = unitsOf(r);
+    unitsByRun.set(r, us);
+    unitSets.set(r, new Set(us.map((u) => u.key)));
+  }
+  // Main's verdicts along its history; a run whose commit git does not place falls back to its start time.
+  const mainRuns = runs.filter((r) => r.run_kind === "main");
+  const placed = mainRuns.map((r) => ({ r, at: history.mainIndex(r.sha) }));
+  const ordered = placed.every((p) => p.at !== null)
+    ? placed.sort((a, b) => a.at! - b.at! || a.r.started_at - b.r.started_at).map((p) => p.r)
+    : mainRuns.slice().sort((a, b) => a.started_at - b.started_at);
+  const position = new Map(ordered.map((r, i) => [r, i]));
+  const bySha = new Map<string, CiRunRow[]>();
+  for (const r of runs) bySha.set(r.sha, [...(bySha.get(r.sha) ?? []), r]);
+
+  /** The nearest main verdict at or before position i, walking down, that speaks about the unit. */
+  const below = (i: number, u: RawUnit) => {
+    for (let k = i; k >= 0; k--) { const v = verdictOn(ordered[k]!, u, unitSets); if (v) return { run: ordered[k]!, v }; }
+    return null;
+  };
+  /** Where a landing candidate's base sits in main's verdicts: the last main verdict at or below the commit it was built on. */
+  const landingBase = (r: CiRunRow): number | null => {
+    const base = history.baseOf(r.sha);
+    const at = base ? history.mainIndex(base) : null;
+    if (at === null) {
+      // No git: the last main verdict started before the landing run.
+      let k = -1;
+      for (let i = 0; i < ordered.length; i++) if (ordered[i]!.started_at <= r.started_at) k = i;
+      return k;
+    }
+    let k = -1;
+    for (let i = 0; i < ordered.length; i++) { const a = history.mainIndex(ordered[i]!.sha); if (a !== null && a <= at) k = i; }
+    return k;
+  };
+
+  const classifyUnit = (r: CiRunRow, u: RawUnit): { cause: Cause; why: string } => {
+    if (r.conclusion === "infra") return { cause: "infra", why: "the run's verdict is infra" };
+    if (u.family === "" ) return { cause: "infra", why: "red with no failing job" };
+    const twin = (bySha.get(r.sha) ?? []).find((o) => o !== r && verdictOn(o, u, unitSets) === "pass");
+    if (twin) return { cause: "flaky", why: `the same commit's ${twin.run_kind} run passed it` };
+    const baseAt = r.run_kind === "main" ? position.get(r)! - 1 : landingBase(r);
+    const base = baseAt !== null && baseAt >= 0 ? below(baseAt, u) : null;
+    if (!base) return { cause: "ambiguous", why: "no earlier main verdict ran its job" };
+    if (base.v === "fail") return { cause: "main-red", why: `main already failed it at ${base.run.sha.slice(0, 10)}` };
+    const change = history.touched(base.run.sha, r.sha);
+    if (u.file && change?.includes(u.file)) return { cause: "own", why: "the change touched its file" };
+    // The next verdict on the same change: main's next commit with the job, or the landing branch's next run.
+    let next: CiRunRow | null = null;
+    if (r.run_kind === "main") {
+      for (let k = position.get(r)! + 1; k < ordered.length && !next; k++) if (verdictOn(ordered[k]!, u, unitSets)) next = ordered[k]!;
+    } else if (r.landing) {
+      next = runs.filter((o) => o.run_kind === "landing" && o.landing === r.landing && o.started_at > r.started_at && verdictOn(o, u, unitSets))
+        .sort((a, b) => a.started_at - b.started_at)[0] ?? null;
+    }
+    if (!next) {
+      return r.run_kind === "landing"
+        ? { cause: "own", why: "its base passed it and no retry of the change says otherwise" }
+        : { cause: "ambiguous", why: "no later main verdict has run its job yet" };
+    }
+    if (verdictOn(next, u, unitSets) === "fail") return { cause: "own", why: `still failing at the next verdict ${next.sha.slice(0, 10)}` };
+    const fix = history.touched(r.sha, next.sha);
+    if (fix && ((u.file && fix.includes(u.file)) || (change ?? []).some((f) => fix.includes(f)))) {
+      return { cause: "own", why: `fixed forward by ${next.sha.slice(0, 10)}` };
+    }
+    return { cause: "flaky", why: `passed again at ${next.sha.slice(0, 10)} with no change to its file${fix ? " or the change's files" : " (files unknown)"}` };
+  };
+
+  const out: ClassifiedRun[] = [];
+  for (const r of runs) {
+    if (!isRed(r)) continue;
+    const raw = unitsByRun.get(r)!;
+    const units: Unit[] = (raw.length ? raw : [{ key: "|", job: "", family: "", test: null, file: null }]).map((u) => ({ ...u, ...classifyUnit(r, u) }));
+    const has = (c: Cause) => units.some((u) => u.cause === c);
+    const cause: Cause = has("own") ? "own" : has("ambiguous") ? "ambiguous" : has("main-red") ? "main-red" : has("flaky") ? "flaky" : "infra";
+    out.push({ sha: r.sha, run_kind: r.run_kind, run_id: r.run_id, host: r.host, started_at: r.started_at, landing: r.landing, cause, units });
+  }
+  return out;
+}
+
+export type Offender = { name: string; reds: number; examples: { sha: string; job: string; cause: Cause }[] };
+export type KindSummary = { runs: number; red: number; by_cause: Record<Cause, number> };
+export type FailureReport = {
+  since: number;
+  until: number;
+  kinds: Record<"main" | "landing", KindSummary>;
+  top_jobs: Offender[];
+  top_tests: Offender[];
+  ambiguous: { sha: string; run_kind: string; why: string }[];
+  runs: ClassifiedRun[];
+};
+
+/** The breakdown over runs started in [since, until): earlier and later runs serve only as bases and next verdicts. */
+export function failureReport(all: CiRunRow[], history: History, since: number, until = Infinity, top = 10): FailureReport {
+  const inWindow = (r: { started_at: number }) => r.started_at >= since && r.started_at < until;
+  const classified = classify(all, history).filter(inWindow);
+  const empty = (): KindSummary => ({ runs: 0, red: 0, by_cause: { own: 0, flaky: 0, "main-red": 0, infra: 0, ambiguous: 0 } });
+  const kinds = { main: empty(), landing: empty() };
+  for (const r of all) if (inWindow(r) && r.status === "completed" && r.conclusion) kinds[r.run_kind].runs++;
+  for (const r of classified) { kinds[r.run_kind].red++; kinds[r.run_kind].by_cause[r.cause]++; }
+  // Offenders: each non-own red run counts once for every job and test whose unit made it red.
+  const jobs = new Map<string, Offender>();
+  const tests = new Map<string, Offender>();
+  const bump = (m: Map<string, Offender>, name: string, r: ClassifiedRun, u: Unit) => {
+    const o = m.get(name) ?? { name, reds: 0, examples: [] };
+    if (!o.examples.some((e) => e.sha === r.sha)) { o.reds++; if (o.examples.length < 3) o.examples.push({ sha: r.sha, job: u.job, cause: u.cause }); }
+    m.set(name, o);
+  };
+  for (const r of classified) {
+    if (r.cause === "own" || r.cause === "ambiguous") continue;
+    for (const u of r.units.filter((x) => x.cause === r.cause)) {
+      if (u.family) bump(jobs, u.family, r, u);
+      if (u.family) bump(tests, u.file || u.test ? `${u.file ?? "?"} › ${u.test ?? "(file)"}` : `${u.family}: ${u.key.split("|")[1] || "(no test parsed)"}`, r, u);
+    }
+  }
+  const rank = (m: Map<string, Offender>) => [...m.values()].sort((a, b) => b.reds - a.reds || a.name.localeCompare(b.name)).slice(0, top);
+  return {
+    since, until: Number.isFinite(until) ? until : Date.now(), kinds, top_jobs: rank(jobs), top_tests: rank(tests),
+    ambiguous: classified.filter((r) => r.cause === "ambiguous").map((r) => ({ sha: r.sha, run_kind: r.run_kind, why: r.units.find((u) => u.cause === "ambiguous")!.why })),
+    runs: classified,
+  };
+}
+
+const pct = (n: number, d: number) => (d ? `${Math.round((100 * n) / d)}%` : "-");
+
+export function failureLines(rep: FailureReport, repository: string): string[] {
+  const out = [`${repository}: CI pool verdicts ${new Date(rep.since).toISOString().slice(0, 16)} to ${new Date(rep.until).toISOString().slice(0, 16)} UTC`, ""];
+  for (const kind of ["main", "landing"] as const) {
+    const k = rep.kinds[kind];
+    out.push(`${kind.padEnd(8)} ${k.red}/${k.runs} red (${pct(k.red, k.runs)})   ` + CAUSES.map((c) => `${c} ${k.by_cause[c]} (${pct(k.by_cause[c], k.red)})`).join("  "));
+  }
+  for (const [title, list] of [["Top jobs by reds a change did not cause", rep.top_jobs], ["Top tests by reds a change did not cause", rep.top_tests]] as const) {
+    out.push("", title + ":");
+    if (!list.length) out.push("  none");
+    for (const o of list) out.push(`  ${String(o.reds).padStart(4)}  ${o.name}   e.g. ${o.examples.map((e) => `${e.sha.slice(0, 10)} ${e.job} (${e.cause})`).join(", ")}`);
+  }
+  if (rep.ambiguous.length) {
+    out.push("", `Could not place ${rep.ambiguous.length}:`);
+    for (const a of rep.ambiguous.slice(0, 20)) out.push(`  ${a.sha.slice(0, 10)} ${a.run_kind}: ${a.why}`);
+  }
+  return out;
+}
+
+/** A History read from a checkout's git: main's first-parent order from `ref`, merge bases and diffs, each cached. */
+export function gitHistory(cwd: string, ref: string, run: (args: string[]) => string | null): History {
+  const order = new Map<string, number>();
+  const list = (run(["rev-list", "--first-parent", "--reverse", ref]) ?? "").split("\n").filter(Boolean);
+  list.forEach((sha, i) => order.set(sha, i));
+  const bases = new Map<string, string | null>();
+  const diffs = new Map<string, string[] | null>();
+  void cwd;
+  return {
+    mainIndex: (sha) => order.get(sha) ?? null,
+    baseOf(sha) {
+      if (!bases.has(sha)) {
+        // A candidate that landed is on main: its base is the commit below it there.
+        const at = order.get(sha);
+        bases.set(sha, at !== undefined ? (list[at - 1] ?? null) : (run(["merge-base", sha, ref])?.trim() || null));
+      }
+      return bases.get(sha)!;
+    },
+    touched(from, to) {
+      const k = `${from}..${to}`;
+      if (!diffs.has(k)) { const out = run(["diff", "--name-only", from, to]); diffs.set(k, out === null ? null : out.split("\n").filter(Boolean)); }
+      return diffs.get(k)!;
+    },
+  };
+}
