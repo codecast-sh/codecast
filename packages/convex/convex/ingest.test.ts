@@ -7,7 +7,9 @@ import { OVERFLOW_FP, SOURCE_CAPS } from "./lib/groupWrite";
 import { PROMOTE_RETRY_MS, PROMOTE_SPACING_MS, PROMOTE_TRIES, queuePromotions, settlePromotion } from "./ingestPromotions";
 import { promotionSignal } from "./lib/ingestPayloads";
 import { listForTask, listForTeam } from "./externalEvents";
-import { applyTaskUpdate, insertTask, nextArmingAfterRun } from "./agentTasks";
+import { applyTaskUpdate } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
+import { nextArmingAfterRun } from "./lib/roleRouteUp";
 import { h, world, armedWorld, TEAM, teamSource, NOW, err, batch, names, live, stats, refreshNow } from "./ingest.testkit";
 
 beforeEach(refreshNow);

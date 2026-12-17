@@ -32,7 +32,7 @@ import { originRead } from "./lib/ownersOrigin";
 export { OWNER_CANDIDATE_CAP, type OwnerCandidate } from "./lib/ownersChange";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { notifySessionAssigned, notifySessionOwnershipChanged } from "./sessionAssignmentNotifications";
-import { routeUpWaitingSession } from "./agentTasks";
+import { routeUpWaitingSession } from "./lib/roleRouteUp";
 import { requireRole, userCanAdminRole } from "./lib/orgAccess";
 import { holdChangeFor, type HoldChange } from "./lib/orgOwnership";
 import { resolveActor } from "./lib/actor";

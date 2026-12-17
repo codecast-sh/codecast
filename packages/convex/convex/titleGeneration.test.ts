@@ -6,13 +6,17 @@ import { captureFetch, goldenBody, recordGolden, loadGolden, type GoldenCase } f
 import {
   buildTitleMessageContext,
   buildTitlePrompt,
-  extractTitleJson,
-  isLowSignalPrompt,
-  maybeScheduleTitleGeneration,
   sampleEvenly,
-  shouldGenerateTitle, cleanShortTitle, buildShortTitlePrompt,
-  pickSpineRows, selectTitleInput, shortTitleRequest, titleRequest, firstPromptOf } from "./titleGeneration";
-import { isRefusalProse } from "./idleSummary";
+  cleanShortTitle,
+  buildShortTitlePrompt,
+  pickSpineRows,
+  selectTitleInput,
+  shortTitleRequest,
+  titleRequest,
+} from "./titleGeneration";
+import { maybeScheduleTitleGeneration, shouldGenerateTitle, firstPromptOf } from "./lib/titleSchedule";
+import { extractTitleJson, isLowSignalPrompt } from "./lib/titleText";
+import { isRefusalProse } from "./lib/summaryProse";
 
 describe("extractTitleJson", () => {
   test("parses bare JSON", () => {

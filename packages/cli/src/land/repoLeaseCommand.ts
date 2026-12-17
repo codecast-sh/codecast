@@ -25,7 +25,7 @@ import type { Command } from "commander";
 import { apiPost, type PublishDeps } from "../castApi.js";
 import { loadWorkspaceRoster, matchTeam, unknownTeamMessage } from "../resolveWorkspace.js";
 import { commandGroup } from "../commandGroupLookup.js";
-import { spawn } from "../proc.js";
+import { spawn, whichBin } from "../proc.js";
 import { LeaseLineWait, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type LeasePost } from "./repoLease.js";
 
 const SIGNALS = { SIGINT: 2, SIGTERM: 15 } as const;
@@ -41,6 +41,13 @@ export const LEASE_REFUSED_EXIT = 75;
  * group, and a Ctrl-C at the terminal reaches it already, so a second one would cut short its own handling of the first.
  */
 export async function runUnderLease(o: { post: LeasePost; repository: string; holder: string; note?: string; cmd: string[]; log: (line: string) => void; teamId?: string; runId?: string; waitMs?: number; tokenFile?: string; strict?: boolean; require?: boolean; forwardInt?: boolean; signals?: EventEmitter; pollMs?: number; renewMs?: number }): Promise<number> {
+  // A command that names no program on PATH can never start: said now, before it waits its turn in the repository's
+  // line and holds up every merge behind it (`cast repo lease status` once queued for an hour to run nothing).
+  const program = o.cmd[0] ?? "";
+  if (!program.includes("/") && !whichBin(program)) {
+    o.log(`could not start ${program}: no such program on PATH, so the lease on ${o.repository} was not asked for. \`cast repo lease\` runs a command under the lease: cast repo lease --repo ${o.repository} -- <cmd>`);
+    return 127;
+  }
   const signals = o.signals ?? process;
   const forwardInt = o.forwardInt ?? !process.stdin.isTTY;
   const waiting = new AbortController();

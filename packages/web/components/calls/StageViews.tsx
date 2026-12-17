@@ -6,6 +6,7 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useNaturalSize, useScreenCursorSender } from "../../hooks/useScreenCursorSender";
 import { useShareZoom } from "../../hooks/useShareZoom";
 import { ScreenCursors } from "./ScreenCursors";
+import { PersonReactions } from "./CallReactions";
 import { Avatar } from "./Avatar";
 import { firstName } from "./speakers";
 import { ParticipantTag, PersonName } from "./GuestTag";
@@ -288,10 +289,11 @@ function FocusFace({ m, speaking }: { m: any; speaking?: ReadonlySet<string> }) 
   const on = useIsSpeaking(String(m.user_id), speaking);
   return (
     <div
-      className={`flex h-full w-full flex-col items-center justify-center gap-4 rounded-xl bg-sol-text/[0.05] transition-shadow ${
+      className={`relative flex h-full w-full flex-col items-center justify-center gap-4 rounded-xl bg-sol-text/[0.05] transition-shadow ${
         on ? SPEAKING_RING : ""
       }`}
     >
+      <PersonReactions identity={String(m.user_id)} variant="tile" />
       <Avatar m={m} size={120} />
       <span className="flex items-center gap-2 font-mono text-[15px] text-sol-text">
         <PersonName identity={String(m.user_id)} name={m.user_name} />
@@ -315,6 +317,7 @@ function StripVoiceRow({ m, speaking, onPin }: { m: any; speaking?: ReadonlySet<
         <Avatar m={m} size={24} />
         <PersonName identity={String(m.user_id)} name={m.user_name} className="font-mono text-[12px] text-sol-text" />
         {m.muted && <MicOff className="h-3 w-3 shrink-0 text-sol-text-muted" />}
+        <PersonReactions identity={String(m.user_id)} variant="inline" />
       </button>
     </PersonMenuArea>
   );
@@ -369,10 +372,11 @@ function GridVoiceTile({ m, speaking }: { m: any; speaking?: ReadonlySet<string>
     <PersonMenuArea
       identity={String(m.user_id)}
       name={m.user_name}
-      className={`group flex min-h-0 flex-col items-center justify-center gap-2.5 rounded-xl bg-sol-text/[0.05] transition-shadow ${
+      className={`group relative flex min-h-0 flex-col items-center justify-center gap-2.5 rounded-xl bg-sol-text/[0.05] transition-shadow ${
         on ? SPEAKING_RING : ""
       }`}
     >
+      <PersonReactions identity={String(m.user_id)} variant="tile" />
       <Avatar m={m} size={64} />
       <div className="relative flex max-w-full items-center gap-1.5 px-2">
         <PersonName identity={String(m.user_id)} name={m.user_name} className="font-mono text-[12.5px] text-sol-text" />
@@ -514,6 +518,10 @@ function TrackVideo({ tile, speaking: speakingSet, muted, small, contain }: Stag
           {!small && <span className="font-mono text-[13px]">connecting to {firstName(tile.name)}'s screen</span>}
         </div>
       )}
+      {/* A reaction is drawn on the person. Over their camera it flies; on
+          their screen share, which may be the only tile they have, it is the
+          badge alone, and nothing crosses what they are showing. */}
+      <PersonReactions identity={tile.identity} variant={tile.kind === "camera" ? "tile" : "mark"} />
       <span className="absolute bottom-2 left-2 flex items-center gap-1.5">
         <span
           className={`flex items-center gap-1.5 rounded-full bg-black/45 font-mono text-white/90 backdrop-blur ${
@@ -611,6 +619,7 @@ function VoiceRow({ m, speaking, followed }: { m: any; speaking?: ReadonlySet<st
       <Avatar m={m} size={22} followed={followed} />
       <PersonName identity={String(m.user_id)} name={m.user_name} className="font-mono text-[12px] text-sol-text" />
       {m.muted && <MicOff className="h-3 w-3 shrink-0 text-sol-text-muted" />}
+      <PersonReactions identity={String(m.user_id)} variant="inline" />
       <span className="ml-auto flex shrink-0 items-center gap-1">
         <PersonActions identity={String(m.user_id)} name={m.user_name} variant="row" />
         {host.FollowChip && callParticipantKind(String(m.user_id)) === "person" && (
@@ -690,10 +699,11 @@ function AudioFace({ m, size, speaking }: { m: any; size: number; speaking?: Rea
   return (
     <PersonMenuArea identity={String(m.user_id)} name={m.user_name} className="group flex flex-col items-center gap-3">
       <div
-        className={`rounded-full transition-all duration-300 ${
+        className={`relative rounded-full transition-all duration-300 ${
           on ? "ring-2 ring-sol-cyan/80 ring-offset-4 ring-offset-sol-bg shadow-[0_0_0_8px_rgba(42,161,152,0.14)]" : ""
         }`}
       >
+        <PersonReactions identity={String(m.user_id)} variant="face" />
         <Avatar m={m} size={size} />
       </div>
       <div className="relative flex max-w-[160px] items-center gap-1.5">

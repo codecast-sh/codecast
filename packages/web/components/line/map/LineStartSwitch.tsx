@@ -28,7 +28,7 @@ export { startsAtOnce, type NotReady };
  *  numbers are the sweep's own queue (problems ready to start, which can be
  *  fewer than the problems waiting); the limit a long queue meets is the
  *  role's sessions a day, so the pace is said in it. */
-export type StartLines = { now: string; pace: string | null; held: { count: number; why: string } | null; also: string | null };
+export type StartLines = { now: string; cost: string | null; pace: string | null; held: { count: number; why: string } | null; also: string | null };
 
 export function lineStartLines(a: LineAdmission, roleOwnSwitchOff = false, waiting: number | null = null, notReady: NotReady = [], ready: number | null = null): StartLines | null {
   if (!a.role) return null;
@@ -44,20 +44,20 @@ export function lineStartLines(a: LineAdmission, roleOwnSwitchOff = false, waiti
   const perDay = a.handsCap != null ? `${who} starts at most ${plural(a.handsCap, "session")} a day.` : null;
   if (a.on) {
     const running = a.busy != null ? `${a.busy} of ${a.slots} running now` : `Up to ${a.slots} at a time`;
-    return { now: `${running}${queued ? `, ${queued} ready to start` : ""}. ${EACH}`, pace: perDay, held, also: null };
+    return { now: `${running}${queued ? `, ${queued} ready to start` : ""}.`, cost: EACH, pace: perDay, held, also: null };
   }
   const also = roleOwnSwitchOff ? `It also lets ${who} start other work in its area on its own.` : null;
   const n = startsAtOnce({ ...a, queued });
-  if (n == null) return { now: `On, ${who} starts the top problem whenever one of ${a.slots} places is free. ${EACH}`, pace: perDay, held, also };
+  if (n == null) return { now: `On, ${who} starts the top problem whenever one of ${a.slots} places is free.`, cost: EACH, pace: perDay, held, also };
   const q = queued ?? 0;
-  if (q === 0) return { now: "Turning it on starts nothing yet: no problem is ready to start.", pace: null, held, also };
+  if (q === 0) return { now: "Turning it on starts nothing yet: no problem is ready to start.", cost: null, pace: null, held, also };
   const rest = q - n;
-  const now = n === 0 ? `Turning it on starts nothing yet: ${q} ready wait${q === 1 ? "s" : ""} for a free place. ${EACH}` : `Turning it on starts ${plural(n, "problem")} right away. ${EACH}`;
+  const now = n === 0 ? `Turning it on starts nothing yet: ${q} ready wait${q === 1 ? "s" : ""} for a free place.` : `Turning it on starts ${plural(n, "problem")} right away.`;
   // The pace after today: the day's sessions, which is the limit a long queue meets.
   const pace = rest > 0 && a.handsCap
     ? `Then about ${a.handsCap} a day, so all ${q} ready take about ${plural(1 + Math.ceil(rest / a.handsCap), "day")}.`
     : rest > 0 ? `The other ${rest} start as places free up.` : null;
-  return { now, pace, held, also };
+  return { now, cost: EACH, pace, held, also };
 }
 
 const EACH = "Each is a session that spends model time until you decide on its fix.";
@@ -66,7 +66,7 @@ const EACH = "Each is a session that spends model time until you decide on its f
 export function lineStartCost(a: LineAdmission, roleOwnSwitchOff = false, waiting: number | null = null, notReady: NotReady = [], ready: number | null = null): string | null {
   const l = lineStartLines(a, roleOwnSwitchOff, waiting, notReady, ready);
   if (!l) return null;
-  return [l.now, l.pace, l.held && heldWords(l.held), l.also].filter(Boolean).join(" ");
+  return [l.now, l.cost, l.pace, l.held && heldWords(l.held), l.also].filter(Boolean).join(" ");
 }
 
 /** The ones not ready mostly wait on a person (a review, a question) or on a run that still holds them, so they are named for that. */
@@ -135,6 +135,7 @@ export function LineStartSwitch({ admit, compact, waiting = null, notReady = [],
       {lines && (
         <ul className="flex flex-col gap-0.5 text-meta leading-snug text-sol-text-dim break-words" data-line-start-cost>
           <li className="text-sol-text-muted" data-line-start-now>{lines.now}</li>
+          {lines.cost && <li data-line-start-each>{lines.cost}</li>}
           {lines.pace && <li data-line-start-pace>{lines.pace}</li>}
           {lines.held && (
             <li data-line-start-held>

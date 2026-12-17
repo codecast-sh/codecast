@@ -2,7 +2,7 @@ import { mutation } from "./functions";
 import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
 import { v } from "convex/values";
 import { boundSessionsOf } from "./lib/taskOwner";
-import { inheritLink } from "./lib/priorityLinks";
+import { inheritLink } from "./lib/priorityLinkWrite";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
@@ -28,7 +28,7 @@ import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { accountSpawnProblem } from "./ccAccountsShared";
 
 async function getAuthenticatedUserId(

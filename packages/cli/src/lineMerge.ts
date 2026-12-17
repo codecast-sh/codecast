@@ -63,7 +63,7 @@ export function checksGreen(rollup: unknown): { green: boolean; detail: string }
 export function mergeBranch(args: { cwd: string; branch: string; into: string; pr_url: string | null; title?: string; exec?: Exec; wait?: Wait }): MergeOutcome {
   const exec = args.exec ?? defaultExec;
   const { cwd, branch, into } = args;
-  const fetch = exec("git", ["fetch", "origin", branch, into], cwd);
+  const fetch = fetchOrigin(exec, cwd, [branch, into], args.wait);
   if (fetch.status !== 0) return { kind: "left", reason: `git fetch failed: ${(fetch.stderr || fetch.stdout).trim().split("\n")[0]}` };
   const headOf = exec("git", ["rev-parse", `origin/${branch}`], cwd);
   if (headOf.status !== 0) return { kind: "left", reason: `no branch ${branch} on origin` };
@@ -114,7 +114,7 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     // Another push reached the default branch after the fetch (a merge, a run's record commit): read it again.
     const said = (push.stderr || push.stdout).trim();
     if (attempt >= 3 || !/\[rejected\]|non-fast-forward|fetch first/i.test(said)) return { kind: "left", reason: `git push failed: ${said.split("\n")[0]}` };
-    exec("git", ["fetch", "origin", into], cwd);
+    fetchOrigin(exec, cwd, [into], args.wait);
   }
 }
 
@@ -154,6 +154,21 @@ function createPullRequest(exec: Exec, cwd: string, branch: string, into: string
 
 export type Wait = (ms: number) => void;
 export const sleepSync: Wait = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/** git's refusal when another process in the same repository holds the ref it is updating. */
+const REF_LOCK_BUSY = /cannot lock ref|\.lock': File exists/;
+
+/** `git fetch origin <refs>` in `cwd`. A merge tree is a worktree of a checkout where every session fetches origin,
+ *  and two fetches updating `refs/remotes/origin/<branch>` at once fail the loser on the ref's lock; that fetch is
+ *  asked again after a short pause, so a station never fails a landing on another process's fetch. */
+export function fetchOrigin(exec: Exec, cwd: string, refs: string[], wait: Wait = sleepSync, tries = 5): ReturnType<Exec> {
+  let r = exec("git", ["fetch", "origin", ...refs], cwd);
+  for (let i = 1; i < tries && r.status !== 0 && REF_LOCK_BUSY.test(r.stderr); i++) {
+    wait(250 * i);
+    r = exec("git", ["fetch", "origin", ...refs], cwd);
+  }
+  return r;
+}
 
 /** The squash commit's body: each of the branch's own commits whole, as a `* ` bullet, the shape GitHub gives a
  *  squash, so every Codecast-Session trailer stays in the trailer block that ends its commit's bullet, where
@@ -197,7 +212,7 @@ export function landedSha(exec: Exec, cwd: string, pr: string, into: string, wai
     try { sha = String(JSON.parse(exec("gh", ["pr", "view", pr, "--json", "mergeCommit"], cwd).stdout)?.mergeCommit?.oid ?? ""); } catch {}
     let reason = `gh says ${pr} is merged, but names no merge commit`;
     if (sha) {
-      const fetch = exec("git", ["fetch", "origin", into], cwd);
+      const fetch = fetchOrigin(exec, cwd, [into], wait);
       if (fetch.status !== 0) reason = `gh says ${pr} merged as ${sha.slice(0, 10)}, but origin/${into} could not be fetched to find it: ${firstLine(fetch)}`;
       else if (exec("git", ["merge-base", "--is-ancestor", sha, `origin/${into}`], cwd).status === 0) return { sha };
       else reason = `gh says ${pr} merged as ${sha.slice(0, 10)}, but origin/${into} does not hold that commit`;
@@ -367,7 +382,7 @@ async function beforeMergeSteps(exec: Exec, cwd: string, branch: string, into: s
   const os = await import("node:os");
   const path = await import("node:path");
   const { shipSpec, deploysFor } = await import("./land/shipCheckout.js");
-  const fetch = exec("git", ["fetch", "origin", branch, into], cwd);
+  const fetch = fetchOrigin(exec, cwd, [branch, into]);
   if (fetch.status !== 0) return `git fetch failed: ${firstLine(fetch)}`;
   const toml = exec("git", ["show", `origin/${into}:.codecast/workspace.toml`], cwd);
   if (toml.status !== 0) return null; // no workspace profile on the default branch: no before-merge steps

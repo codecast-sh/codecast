@@ -22,7 +22,7 @@
 // who may read the decision, never the author. A person whose thread is
 // already unread is not notified again: one notice per batch of news.
 
-import { mutation, query } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -411,6 +411,15 @@ export async function relayDecisionReply(
   }
 }
 
+/** relayDecisionReply behind an internal ref, for lib/decisionReplyRelay. */
+export const relayDecisionReplyFor = internalMutation({
+  args: { conversation_id: v.id("conversations"), message: v.object({ _id: v.id("messages"), content: v.optional(v.string()), timestamp: v.number() }) },
+  handler: async (ctx, args): Promise<null> => {
+    await relayDecisionReply(ctx, args.conversation_id, args.message);
+    return null;
+  },
+});
+
 // ── Hand-offs ────────────────────────────────────────────────────────────────
 
 /** A pass or an escalation, as an entry in the thread: who handed it to whom, with the note. */
@@ -665,4 +674,18 @@ export const decisionThreadKind = {
     const { row, comments } = await threadOf(ctx, read, cache);
     return row ? decisionThreadFacts(row, comments) : {};
   },
+};
+
+// The thread's outbox sends (dispatch.ts spreads these): comment, ask its session, edit or delete your own, resolve.
+// A refusal is returned, not thrown: the outbox would redrive a throw forever.
+export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<"users">, args: any) => Promise<unknown>> = {
+  askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askCore(ctx, userId, { decision: decisionId, client_id: clientId }),
+  editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editCore(ctx, userId, { comment_id: commentId, text }),
+  deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteCore(ctx, userId, { comment_id: commentId }),
+  resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveCore(ctx, userId, { decision: decisionId, resolved }),
+  commentOnDecision: async (ctx, userId, [decisionId, text, clientId, parentId]: [string, string, string, string | undefined]) =>
+    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId, ...(parentId ? { parent_id: parentId } : {}) }),
+  // The name bundles from before the thread send under.
+  discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
+    commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId }),
 };

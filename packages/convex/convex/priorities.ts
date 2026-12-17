@@ -31,7 +31,8 @@ import { passOn, prioritiesOn } from "./lib/priorityPassSchedule";
 import { doCreate, doWebCreate, typedOrigin } from "./priorityCreate";
 import { doPass, takersOf, type PriorityTakers } from "./priorityHandoff";
 import { createWorkContext } from "./data";
-import { canReadCall, fromCallWorkspace } from "./callReads";
+import { fromCallWorkspace } from "./callReads";
+import { canReadCall } from "./lib/callReadAccess";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { callWait, listenerReads, listenerRun } from "./priorityListener";
 import { passReadsCall } from "./priorityCallReads";
@@ -40,10 +41,10 @@ import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDo
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { markNotesSeen, priorityOfNest, sessionFieldsFor, tellPriority } from "./prioritySessions";
+import { markNotesSeen, sessionFieldsFor, tellPriority } from "./prioritySessions";
 import { inRollout, prioritySessionsOn } from "./lib/prioritySessionGate";
 import { actingPersonOf } from "./lib/userSend";
-import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { priorityOfNest, priorityOfOwnSession } from "./lib/prioritySessionRow";
 
 function orThrow<T>(res: Result<T>): T {
   if (res && typeof res === "object" && "error" in res) throw new Error(res.error);

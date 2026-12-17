@@ -5,7 +5,8 @@
 import { v } from "convex/values";
 import { query } from "./functions";
 import type { Id } from "./_generated/dataModel";
-import { insertTask, applyTaskUpdate } from "./agentTasks";
+import { applyTaskUpdate } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 import { collectOrgSessions, requireWorkspaceCaller } from "./org";
 import { looseSessionsOf } from "./lib/orgSessionFiling";
 import { HEAD_INBOX_EVERY_MS, HEAD_INBOX_PROMPT, HEAD_INBOX_TITLE, headInboxPrecheck, isLiveTrigger } from "./lib/orgRoutine";

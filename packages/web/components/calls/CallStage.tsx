@@ -43,6 +43,7 @@ import { RecordButton, RecordingNoticeBanner, StageRecordingBadge } from "./Room
 import { AddPeopleButton } from "./AddPeople";
 import { RoomKnocks } from "./RoomDoor";
 import { HangUpButton, MicButton } from "./CallControls";
+import { ReactionControl } from "./CallReactions";
 import { RoomThread, SegmentedRadio, type RoomThreadCall } from "./RoomThread";
 import { Avatar } from "./Avatar";
 export { Avatar };
@@ -1049,6 +1050,7 @@ function ControlBar({ call, live }: { call: any; live: NonNullable<ScribeLive> |
           {call.camera ? <Video className="h-[18px] w-[18px]" /> : <VideoOff className="h-[18px] w-[18px]" />}
         </button>
         <StageShareButton sharing={call.sharing} />
+        <ReactionControl disabled={call.phase !== "connected"} />
         {call.roomKey && call.phase === "connected" && (
           <AddPeopleButton
             roomKey={call.roomKey}

@@ -6,7 +6,8 @@
 // cancelled; one they paused by hand stays paused). The run reaches each
 // person as one card they answer in a line (`cast decide --to … --line`).
 
-import { applyPause, applyResume, applyTaskUpdate, insertTask } from "./agentTasks";
+import { applyPause, applyResume, applyTaskUpdate } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 import type { Id } from "./_generated/dataModel";
 import { rolePeopleIdsOf } from "./orgPeople";
 import { ROLE_AGENDA_EVERY_MS, ROLE_AGENDA_PROMPT, ROLE_AGENDA_TITLE, isLiveTrigger, nextMorningAt } from "./lib/orgRoutine";

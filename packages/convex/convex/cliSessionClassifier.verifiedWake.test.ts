@@ -12,7 +12,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { classifyWorkStates } from "./conversations";
-import { deriveConversationVerdict } from "./notifications";
+import { deriveConversationVerdict } from "./lib/conversationVerdict";
 
 const NOW = 1_800_000_000_000;
 const HOUR = 60 * 60 * 1000;

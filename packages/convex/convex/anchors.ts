@@ -4,7 +4,7 @@ import { Id } from "./_generated/dataModel";
 import { buildShareUpdate, isConversationTeamVisible, resolveCreationPrivacy } from "./privacy";
 import { activeTeamMembershipFor } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { fromConvexAgentType } from "@codecast/shared/contracts";
 import { killConversation } from "./conversations";
 import { enqueuePendingMessage, formatSessionMessage, getAuthenticatedUserId } from "./pendingMessages";

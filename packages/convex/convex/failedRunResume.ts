@@ -12,6 +12,7 @@ import { verifyApiToken } from "./apiTokens";
 import { trialProjectOf } from "./lineTrial";
 import { repinRunForResume } from "./flowVersions";
 import { canReadRun, ownsRun, resumeRunAt } from "./workflow_runs";
+import { runMachine } from "./lib/runMachine";
 import { resumableRun } from "./lib/runHold";
 
 type Ctx = { db: any };
@@ -35,7 +36,7 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
   if (!resumableRun(run)) throw new ConvexError(`The run is ${run.status}: only a failed run, or an approved one whose merge was left to a person, is resumed at a station (a run waiting on a decision is asked again with cast workflow reask)`);
   const node = at.trim();
   if (!node) throw new ConvexError("Name the station to resume at");
-  if (!run.runner_device) throw new ConvexError("The run names no machine to pick it up");
+  if (!(await runMachine(ctx, run))) throw new ConvexError("The run names no machine to pick it up");
   // A run reads the flow versions it started on, resume included; --current-flow moves it onto the current ones first
   // (a queued resume moves when it resumes, onto the versions current then).
   if (opts.currentFlow) await repinRunForResume(ctx, run, node, { check: opts.check || opts.queue });
@@ -62,7 +63,7 @@ export async function resumeQueuedRun(ctx: Ctx, runId: Id<"workflow_runs">, now 
   if (!run || !queued) return null;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   const drop = async () => { await ctx.db.patch(run._id, { resume_queued: undefined }); return null; };
-  if (!resumableRun(run) || !run.runner_device || (task && isTerminalTaskStatus(task.status))) return drop();
+  if (!resumableRun(run) || !(await runMachine(ctx, run)) || (task && isTerminalTaskStatus(task.status))) return drop();
   if (queued.current_flow) {
     try {
       await repinRunForResume(ctx, run, queued.at);

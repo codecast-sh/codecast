@@ -18,7 +18,7 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { HUDDLE_GRACE_MS } from "./transcripts";
+import { HUDDLE_GRACE_MS } from "./lib/huddleGrace";
 import { retireCallDigest } from "./chat";
 import { isRoomlessKey } from "@codecast/shared/contracts";
 

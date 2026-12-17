@@ -48,7 +48,7 @@ import { LINE_SIGNAL_CAP, LINE_SIGNAL_WINDOW_MS, lineProfileContentKey, lineProf
 import { lineFinderValidator, lineProfileFactsValidator } from "./lib/lineProfileValidator";
 import { isPlaced, placeSignal, scopeProject, type Placement } from "./lib/signalPlacement";
 import { resolveWorkspaceProject } from "./lib/projectRef";
-import { ownDevice } from "./devices";
+import { ownDevice } from "./lib/startQueue";
 import { regroundWhenRegrouped } from "./lineGround";
 import { GROUPING, absorbsFinding, askCandidates, closeRetireReason, evidenceAt, momentEvidence, nearCauses, judgedByCurrentVersion, keepSimilarity, recursAfterFix, retireOnClose, groupingVerdict, sampleFindings, standsAsEvidence, type ProbeInputs, type ScoredCandidate } from "./findingGroups";
 import { runModelCall } from "./modelCalls";

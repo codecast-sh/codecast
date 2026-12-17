@@ -18,7 +18,7 @@ import type { QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import type { SessionQuery } from "@codecast/shared/search";
-import { newResolveCaches, resolveCommitSessions, type CommitDescriptor } from "./blame";
+import { newResolveCaches, resolveCommitSessions, type CommitDescriptor } from "./lib/commitSessions";
 import { extractSessionTrailer } from "./lib/gitRefs";
 import { resolveLabelConvIds } from "./buckets";
 import {

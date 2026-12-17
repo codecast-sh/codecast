@@ -14,7 +14,7 @@
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
 import { lineFeedHoldsTask } from "./lib/lineFeed";
-import { fireRoleNeedsInput } from "./agentTasks";
+import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -35,12 +35,13 @@ import { sayIntoSession } from "./lib/sessionTell";
 import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
-import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
+import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
+import { clearReexplains, viewerReexplain } from "./decisionReexplain";
 import { withParks } from "./lib/decisionParkView";
 import { cliRowShape } from "./lib/decisionCliRow";
 import { settleDecisionWaiting } from "./lib/decisionRing";
@@ -365,7 +366,7 @@ async function routeForSession(ctx: Ctx, conversation: any, now: number, task?: 
       : ladder.people);
   const hears = first && (await reachableRole(ctx, first._id)) ? first : null;
   if (people.length > 0) return { role, ladder, people, hears };
-  const lead = await projectLeadRole(ctx, task);
+  const lead = await routingLeadRole(ctx, task);
   const leadLadder = lead ? await buildLadder(ctx, lead, now) : null;
   if (lead && leadLadder?.people.length) {
     return { role, ladder: leadLadder, people: leadLadder.people, hears: (await reachableRole(ctx, lead._id)) ? lead : null };
@@ -1313,6 +1314,8 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     const followed = await followOptions(ctx, existing as DecisionRow, args.options, now);
     const queue = !!given || (!hears && routed.trial !== "owner");
     const area = await areaHandoff(ctx, existing._id, given ? null : areaOwner, conversation.user_id);
+    // Readers' rewrites (decisionReexplain.ts) were of the old words.
+    await clearReexplains(ctx, existing._id);
     await ctx.db.patch(existing._id, {
       ...followed,
       // Asked again with readers: a new version, read again before anyone is asked.
@@ -1572,6 +1575,8 @@ export const edit = mutation({
     const followed = await followOptions(ctx, row, options, now);
     // A read card whose words change, or whose presenter answers its readers, is a new version read again (rereadOnEdit).
     const { reread, fields: readFields } = rereadOnEdit(row, args);
+    // Readers' rewrites (decisionReexplain.ts) were of the old question, options or words.
+    if (args.context_md !== undefined || args.question !== undefined || args.options !== undefined) await clearReexplains(ctx, row._id);
     await ctx.db.patch(row._id, {
       ...followed,
       ...readFields,
@@ -2486,7 +2491,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // and says what replaced it (line-versions.md LV3).
 async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: live, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2712,7 +2717,9 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
     const park = r.status === "pending" ? await viewerPark(ctx, r._id, viewerId, now) : { snoozed_until: null, parked_on: null, park_note: null };
     const queued = park.snoozed_until === null && park.parked_on === null && (await inQueue(r));
     const askerGone = queued && (await askerEnded(ctx, viewerId, r, ended));
-    out.push({ ...r, ...extra, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...park, problem_severity: worst });
+    // Re-explain (decisionReexplain.ts): the viewer's own rewrite, never another reader's.
+    const reexplain = r.status === "pending" ? await viewerReexplain(ctx, r, viewerId) : null;
+    out.push({ ...r, ...extra, reexplain, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...park, problem_severity: worst });
   }
   return out;
 }

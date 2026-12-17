@@ -15,7 +15,7 @@ import type { PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { refsOf } from "./priorityRefs";
 import { prioritySessionsOn } from "./prioritySessionGate";
 import type { Doc, Id } from "../_generated/dataModel";
-import { canReadCall } from "../callReads";
+import { canReadCall } from "./callReadAccess";
 
 export const FEATURE = "priorities" as const;
 

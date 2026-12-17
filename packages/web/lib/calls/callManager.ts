@@ -56,7 +56,7 @@ import {
 } from "../desktop";
 import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
-import { bindCallCursors } from "./callCursors";
+import { bindRoomChannels } from "./roomChannels";
 import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, roomBlocked, startAudioWatch } from "./remoteAudio";
 import { announceScreenShare } from "./shareBanner";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
@@ -586,8 +586,8 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
       if (self !== room || pub.source !== Track.Source.ScreenShare) return;
       announceScreenShare({ roomKey, identity: participant.identity, name: participant.name, trackSid: pub.trackSid });
     });
-    // Teammates' pointers over a screen share, on the data channel.
-    bindCallCursors(r);
+    // On the data channel: pointers over a screen share, emoji reactions.
+    bindRoomChannels(r);
     r.on(RoomEvent.TrackMuted, rebuildTiles);
     r.on(RoomEvent.TrackUnmuted, rebuildTiles);
     r.on(RoomEvent.LocalTrackPublished, (pub) => {

@@ -18,7 +18,7 @@ function scratchHome(): string {
 function runCli(home: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [processEntry, ...args], {
-      env: { ...process.env, HOME: home, NO_COLOR: "1" },
+      env: { ...process.env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
