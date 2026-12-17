@@ -17,18 +17,24 @@ export async function runMachine(ctx: Ctx, run: any): Promise<string | undefined
   return (conv as any)?.owner_device_id ?? undefined;
 }
 
-// The machine that took the run's latest run_workflow command (or that it was
-// addressed to). The command rows are kept (users.ts), and are read the way
-// failStrandedPendingRuns reads them: executed since the run was created.
-async function machineSentTo(ctx: Ctx, run: any): Promise<string | undefined> {
+/**
+ * A run's run_workflow commands executed since `since`, newest first. The command rows are kept (users.ts); a run's
+ * command is queued with it, so it executes after the run was created (or after the resume that made a new attempt).
+ * failStrandedPendingRuns and machineSentTo read them through this one scan.
+ */
+export async function runWorkflowCommandsSince(ctx: Ctx, userId: unknown, runId: unknown, since: number): Promise<any[]> {
   const commands = await ctx.db.query("daemon_commands")
-    .withIndex("by_user_pending", (q: any) => q.eq("user_id", run.user_id).gte("executed_at", run.created_at))
+    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).gte("executed_at", since))
     .take(500);
-  const forRun = commands.filter((c: any) => {
+  return commands.filter((c: any) => {
     if (c.command !== "run_workflow" || !c.args) return false;
-    try { return String(JSON.parse(c.args).workflow_run_id) === String(run._id); } catch { return false; }
+    try { return String(JSON.parse(c.args).workflow_run_id) === String(runId); } catch { return false; }
   }).sort((a: any, b: any) => b.created_at - a.created_at);
-  for (const c of forRun) {
+}
+
+// The machine that took the run's latest run_workflow command (or that it was addressed to).
+async function machineSentTo(ctx: Ctx, run: any): Promise<string | undefined> {
+  for (const c of await runWorkflowCommandsSince(ctx, run.user_id, run._id, run.created_at)) {
     const device = c.claimed_device ?? c.target_device_id;
     if (device) return device;
   }

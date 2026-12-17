@@ -6,7 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { runMachine } from "./lib/runMachine";
+import { runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { adoptedCategory } from "./lib/decisionCategory";
@@ -1811,14 +1811,7 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
   for (const run of stale) {
     // The run's command is queued with the run, so it executed after the run was created, or after the resume that
     // put it back to pending as a new attempt (resumeRunAt): a command its first launch took does not count again.
-    const commands = await ctx.db.query("daemon_commands")
-      .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).gte("executed_at", run.visits_reset_at ?? run.created_at))
-      .take(500);
-    const taken = commands.some((c: any) => {
-      if (c.command !== "run_workflow" || !c.args) return false;
-      try { return String(JSON.parse(c.args).workflow_run_id) === String(run._id); } catch { return false; }
-    });
-    if (!taken) continue;
+    if (!(await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at)).length) continue;
     await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - run.updated_at) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
     await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
     failed.push(String(run._id));
