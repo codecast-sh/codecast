@@ -80,8 +80,8 @@ describe("delivery into a conversation that cannot be resumed", () => {
       const { f, queued, resumes } = unresumable(resume);
       await f.scan(queued(0, 8));
       expect(resumes()).toBe(RESUME_PARK_AFTER);
-      // The message that hit the threshold goes back with its reason and no timer of its own.
-      expect(f.holds.at(-1)).toMatchObject({ id: "msg-4", holdReason: reason });
+      // The message that hit the threshold, and those skipped behind it, go back with the reason and no timer of their own.
+      expect(f.holds.filter((hold: { holdReason?: string }) => hold.holdReason === reason).map((hold: { id: string }) => hold.id)).toEqual(["msg-4", "msg-5", "msg-6", "msg-7"]);
       expect(f.deps.messageRetryTimers.has("msg-4")).toBe(false);
 
       await f.scan(queued(4, 8));
@@ -93,6 +93,33 @@ describe("delivery into a conversation that cannot be resumed", () => {
       expect(resumeParkRemainingMs("conv")).toBe(4 * 60_000);
     });
   }
+
+  test("a message queued during a park is given the cause, once", async () => {
+    const { f, queued, resumes } = unresumable(foreignWriter);
+    await f.scan(queued(0, RESUME_PARK_AFTER));
+    f.holds.length = 0;
+    const late = { _id: "late", content: "continue" };
+    await f.scan([late]);
+    await Bun.sleep(0);
+    expect(f.holds).toEqual([{ id: "late", holdReason: WRITER }]);
+
+    await f.scan([{ ...late, delivery_disposition_reason: WRITER }]);
+    await f.scan([{ _id: "explained", content: "continue", delivery_disposition_reason: "waiting for terminal input confirmation" }]);
+    await Bun.sleep(0);
+    expect(f.holds).toHaveLength(1);
+    expect(resumes()).toBe(RESUME_PARK_AFTER);
+  });
+
+  test("a row still being delivered is left to its own attempt", async () => {
+    const { f, queued } = unresumable(foreignWriter);
+    await f.scan(queued(0, RESUME_PARK_AFTER));
+    f.holds.length = 0;
+    f.deps.messagesInFlight.set("busy", { ts: clock, conversationId: "conv", owner: {} });
+    await f.scan([{ _id: "busy", content: "continue" }]);
+    await Bun.sleep(0);
+    f.deps.messagesInFlight.delete("busy");
+    expect(f.holds).toEqual([]);
+  });
 
   test("Send anyway goes through a parked conversation", async () => {
     const { f, queued, resumes } = unresumable(foreignWriter);
