@@ -19,18 +19,16 @@ import { HEARTBEAT_ALIVE_MS } from "../inboxFilters";
 export async function listLiveManagedSessions(
   ctx: { db: any },
   userId: Id<"users">,
-  opts?: { now?: number; aliveMs?: number; limit?: number },
+  opts?: { now?: number; aliveMs?: number },
 ): Promise<Doc<"managed_sessions">[]> {
   const now = opts?.now ?? Date.now();
   const aliveMs = opts?.aliveMs ?? HEARTBEAT_ALIVE_MS;
-  const range = (q: any) => q.eq("user_id", userId).gt("last_heartbeat", now - aliveMs);
-  if (opts?.limit === undefined) {
-    return ctx.db.query("managed_sessions").withIndex("by_user_heartbeat", range).collect();
-  }
-  // The freshest `limit` rows, returned oldest first like the uncapped read.
-  const newest = await ctx.db.query("managed_sessions").withIndex("by_user_heartbeat", range)
-    .order("desc").take(opts.limit);
-  return newest.reverse();
+  return ctx.db
+    .query("managed_sessions")
+    .withIndex("by_user_heartbeat", (q: any) =>
+      q.eq("user_id", userId).gt("last_heartbeat", now - aliveMs),
+    )
+    .collect();
 }
 
 // A row a daemon process stands behind. A hosted assistant conversation's
