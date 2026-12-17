@@ -69,3 +69,40 @@ test("a quote card reads moved, then outdated, as its block moves and goes", asy
     useInboxStore.setState({ reviewComments: {} });
   }
 });
+
+// A canvas (components/HtmlSnippet) draws its words into a shadow root, and a
+// quote taken from inside one is that shadow text (lib/quoteSelection). The
+// block's text the rail resolves against must include it, or a quote of words
+// still on screen reads OUTDATED the moment it is made (ct-112565, rp-39656).
+test("a quote of text inside a canvas is not outdated while that text is on screen", async () => {
+  const quote = "About 10 min, any time after 9am. California Advanced Imaging sent the 7/7 imaging bill here.";
+  const item = { id: "q2", messageId: "m1", blockIndex: 1, quote, body: "", createdAt: 1 };
+  useInboxStore.setState({ reviewComments: { c1: [item] } });
+
+  const canvas = (el: HTMLDivElement | null) => {
+    if (!el || el.shadowRoot) return;
+    el.attachShadow({ mode: "open" }).innerHTML = `<h3>1. California Advanced Imaging: $203.98</h3><p>${quote}</p>`;
+  };
+  const withCanvas = () => (
+    <>
+      <p>Two calls today pay off both medical bills.</p>
+      <div style={{ contain: "layout paint" }}><div ref={canvas} className="cc-canvas-host" /></div>
+      <p>When you're done, reply here with how each call went.</p>
+    </>
+  );
+
+  const host = document.createElement("div");
+  host.style.overflowY = "auto";
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const state = () => host.querySelector("[data-review-comment='q2'] [data-anchor-state]")?.getAttribute("data-anchor-state") ?? null;
+
+  try {
+    await act(() => root.render(<MessageReview conversationId="c1" messageId="m1" content="canvas message" renderBlock={withCanvas} />));
+    expect(host.querySelector("[data-review-comment='q2']")).not.toBeNull();
+    expect(state()).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    useInboxStore.setState({ reviewComments: {} });
+  }
+});
