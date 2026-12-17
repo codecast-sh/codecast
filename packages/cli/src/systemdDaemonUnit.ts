@@ -92,6 +92,7 @@ export function ensureKeepSessionsDropIn(home = process.env.HOME, run: UserSyste
   try {
     const unit = path.join(home, ".config", "systemd", "user", "codecast.service");
     const content = fs.readFileSync(unit, "utf8");
+    if (run(["show", "codecast.service", "-p", "KillMode", "--value"]).stdout?.toString().trim() === "process") return;
     let inService = false;
     let killMode: string | undefined;
     for (const raw of content.split("\n")) {
@@ -100,14 +101,13 @@ export function ensureKeepSessionsDropIn(home = process.env.HOME, run: UserSyste
       const setting = inService && /^KillMode\s*=\s*(.*)$/.exec(line);
       if (setting) killMode = setting[1];
     }
-    if (killMode === "process") return;
-
     const dir = `${unit}.d`;
     const dropIn = path.join(dir, "keep-sessions.conf");
     const desired = "[Service]\nKillMode=process\n";
-    if (fs.existsSync(dropIn) && fs.readFileSync(dropIn, "utf8") === desired) return;
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(dropIn, desired);
+    if (killMode !== "process" && !(fs.existsSync(dropIn) && fs.readFileSync(dropIn, "utf8") === desired)) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(dropIn, desired);
+    }
     run(["daemon-reload"]);
   } catch {} // Best effort, including when there is no user unit.
 }

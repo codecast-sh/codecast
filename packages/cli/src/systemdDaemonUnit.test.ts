@@ -119,12 +119,23 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     }
     return dir;
   };
-  const systemctl = (enabled: boolean, state: string) => {
+  const showKillMode = "show codecast.service -p KillMode --value";
+  // systemd keeps the KillMode it last loaded until a daemon-reload succeeds.
+  const systemctl = (enabled: boolean, state: string, { loaded = "control-group", failedReloads = 0 } = {}) => {
     const calls: string[] = [];
+    let reloadsToFail = failedReloads;
     const run = (args: string[]) => {
       calls.push(args.join(" "));
       if (args[0] === "is-enabled") return { status: enabled ? 0 : 1, stdout: "" };
       if (args[0] === "is-active") return { status: state === "active" ? 0 : 3, stdout: `${state}\n` };
+      if (args[0] === "show") return { status: 0, stdout: `${loaded}\n` };
+      if (args[0] === "daemon-reload") {
+        if (reloadsToFail > 0) {
+          reloadsToFail--;
+          return { status: 1, stdout: "" };
+        }
+        loaded = "process";
+      }
       return { status: 0, stdout: "" };
     };
     return { calls, run };
@@ -147,7 +158,7 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     expect(restartUserDaemonUnit(() => true, deps)).toBe(true);
     expect(fs.readFileSync(service)).toEqual(original);
     expect(fs.readFileSync(`${service}.d/keep-sessions.conf`, "utf8")).toBe("[Service]\nKillMode=process\n");
-    expect(deps.calls.filter(call => !call.startsWith("is-enabled"))).toEqual(["daemon-reload", "restart codecast.service"]);
+    expect(deps.calls.filter(call => !call.startsWith("is-enabled"))).toEqual([showKillMode, "daemon-reload", "restart codecast.service"]);
   });
 
   test.skipIf(process.platform !== "linux")("a second migration leaves the drop-in untouched and skips the reload", () => {
@@ -160,16 +171,39 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     fs.utimesSync(dropIn, 1, 1);
     ensureKeepSessionsDropIn(dir, run);
     expect(fs.statSync(dropIn).mtimeMs).toBe(1000);
-    expect(calls).toEqual(["daemon-reload"]);
+    expect(calls).toEqual([showKillMode, "daemon-reload", showKillMode]);
   });
 
-  test("a missing or already migrated unit needs no drop-in or reload", () => {
+  test.skipIf(process.platform !== "linux")("a reload that failed is retried until systemd has loaded KillMode=process", () => {
+    const dir = home(true);
+    const service = unitPath(dir);
+    fs.writeFileSync(service, "[Service]\nExecStart=cast _daemon\n");
+    const { run, calls } = systemctl(true, "active", { failedReloads: 1 });
+    ensureKeepSessionsDropIn(dir, run);
+    const dropIn = `${service}.d/keep-sessions.conf`;
+    fs.utimesSync(dropIn, 1, 1);
+    ensureKeepSessionsDropIn(dir, run);
+    ensureKeepSessionsDropIn(dir, run);
+    expect(fs.statSync(dropIn).mtimeMs).toBe(1000);
+    expect(calls).toEqual([showKillMode, "daemon-reload", showKillMode, "daemon-reload", showKillMode]);
+  });
+
+  test.skipIf(process.platform !== "linux")("a unit that already says KillMode=process is reloaded until systemd has loaded it", () => {
+    const dir = home(true);
     const { run, calls } = systemctl(true, "active");
+    ensureKeepSessionsDropIn(dir, run);
+    ensureKeepSessionsDropIn(dir, run);
+    expect(fs.existsSync(`${unitPath(dir)}.d`)).toBe(false);
+    expect(calls).toEqual([showKillMode, "daemon-reload", showKillMode]);
+  });
+
+  test("a missing or already loaded unit needs no drop-in or reload", () => {
+    const { run, calls } = systemctl(true, "active", { loaded: "process" });
     for (const dir of [home(false), home(true)]) {
       ensureKeepSessionsDropIn(dir, run);
       expect(fs.existsSync(`${unitPath(dir)}.d`)).toBe(false);
     }
-    expect(calls).toEqual([]);
+    expect(calls.filter(call => call !== showKillMode)).toEqual([]);
   });
 
   test.skipIf(process.platform !== "linux")("each signal spares the current main pid, including after the exit wait", () => {
