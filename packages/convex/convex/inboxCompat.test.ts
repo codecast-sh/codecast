@@ -115,7 +115,7 @@ describe("un-flagged listInboxSessions payload — golden shape", () => {
       "handed_off_from_conversation_id", "handed_off_from_details", "handed_off_to_conversation_id", "handed_off_to_details",
       "has_pending", "headless_launch", "hibernated_at", "hosted_stop", "icon", "icon_color", "idle_summary", "image_preview_url",
       "implementation_session", "inbox_adopted_at", "inbox_closed_at", "inbox_deferred_at", "inbox_dimmed_at", "inbox_dismissed_at", "inbox_killed_at",
-      "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_snoozed_until", "inbox_stash_hidden", "inbox_stashed_at", "is_anchor", "is_connected",
+      "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_snoozed_until", "inbox_stash_hidden", "inbox_stash_ride", "inbox_stashed_at", "is_anchor", "is_connected",
       "is_deferred", "is_favorite", "is_idle", "is_pinned", "is_private",
       "is_subagent", "is_unresponsive", "is_workflow_primary", "is_workflow_sub", "last_comment_at",
       "last_comment_author", "last_comment_author_id", "last_comment_excerpt", "last_heartbeat", "last_model_call_at",

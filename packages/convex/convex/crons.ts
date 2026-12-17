@@ -20,12 +20,16 @@ crons.interval("sign-in autofill", { minutes: 10 }, (internal as any).signinAuto
 // Meeting bots from connected calendars: read each a week ahead, schedule
 // the bots people switched on (meetingCalendar.ts).
 crons.interval("meeting bot calendars", { minutes: 10 }, (internal as any).meetingCalendar.syncAll, {});
+// Meeting bots whose Recall webhooks were missed: read them back from Recall
+// and end the calls they left open (meetingBotsSweep.ts).
+crons.interval("meeting bot recovery", { minutes: 10 }, (internal as any).meetingBotsSweep.sweep, {});
 
 // Rows that coalesce a burst of Kaneo deliveries, past their few-second window (kaneoWebhooks.ts).
 crons.interval("prune kaneo delivery rows", { minutes: 5 }, (internal as any).kaneoWebhooks.pruneDeliveries, {});
 
 // The session lifecycle trail keeps 60 days (conversationEvents.ts).
 crons.interval("prune conversation events", { hours: 6 }, (internal as any).conversationEvents.prune, {});
+crons.interval("prune shared mcp call log", { hours: 6 }, (internal as any).mcpGateway.prune, {});
 // Weekly card (weeklyCards.ts): once a person's local Monday begins, last
 // week's card is built and a quiet bell row says it is ready. Reads only the
 // people who turned it on.
@@ -167,6 +171,14 @@ crons.interval(
   "expire offline device permissions",
   { minutes: 5 },
   internal.permissions.expireOfflinePermissions
+);
+
+// A team machine's admin daemon down for an hour tells its admin. Its own
+// entry, like the two above, so a failure in one alert never stops the other.
+crons.interval(
+  "check team machine admin daemons",
+  { minutes: 5 },
+  internal.daemonLogs.checkTeamHostAdminDaemons
 );
 
 crons.interval(

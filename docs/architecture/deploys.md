@@ -383,9 +383,14 @@ line's own folder is republished by its run's Deploy station (`workflow/republis
 it checks out a clean detached worktree of the merged commit, runs `cast line
 profile --publish` there (`cast line deploy targets --publish` for a
 repository with no profile) with `CODECAST_PUBLISH_ROOT` naming the run's
-checkout, so the published root stays where the targets' deploys run, removes
-the worktree, and its last line says whether it did. The run's checkout need
-never hold the commit. A cast that does not read a key the files name would
+checkout, removes the worktree, and its last line says whether it did. The run's
+checkout need never hold the commit. Every publish names the repository's main
+checkout as the published root, whichever of its worktrees it ran in
+(`deployCheckout`): a run's worktree is destroyed once it lands, and dp-6357 was
+sent to one and failed before its first step (ct-113171). The daemon's
+`line_deploy` resolves the root the same way, and a root that is gone resolves
+through its nearest surviving directory to that repository's main checkout, so a
+target published before this still sends. A cast that does not read a key the files name would
 publish without it, so the publish runs with `--strict`: the cast that
 publishes checks the files, publishes nothing and exits 3 naming the keys, and
 the line names the cast that reads them (in codecast's own repository, the
@@ -455,6 +460,9 @@ one team publishing a checkout of it), and into the caller's own workspace
   only for that run's deploy: a second run queued behind the first is a deploy of its own, a
   rerun (attempt 2) another, and a run finishes an open deploy asked for from
   codecast only when it ships that deploy's sha or the deploy names none yet.
+  The one exception is a run codecast dispatched (DP18): a workflow_dispatch
+  run that starts with codecast's send finishes the deploy it sent even when
+  its delivery names only main's head, unless its run-name names another commit.
   A later report of the same sha (the target's live reader) finds the same
   deploy. A failure fires `deploy_failed` like any other.
 - **A release document.** `deployTargets.pollLiveReaders` (every five
@@ -822,8 +830,14 @@ first name as `actor`, and for a rollback the target's `rollback_inputs`
 needed (`deployDispatch.ts`). A rollback always goes this way; a deploy or
 redeploy goes this way when no machine publishes the target. The deploy row
 is the queue entry: `dispatch.state` is queued, sending (claimed by one
-send), then sent, and the run's webhook (DP11) finishes it by its sha, never
-by another commit.
+send), then sent. The run's webhook (DP11) finishes it by its send, not its
+sha: codecast dispatches only when no run of the workflow is going, so a
+workflow_dispatch run that starts within a minute of the send (or after it)
+is that deploy's run. GitHub's first delivery can come before the run-name
+that names the commit, carrying only main's head, so the sha is checked only
+once the run-name names one, and a run naming another commit is a deploy of
+its own (`deploys.ts` `sentRun`; rollback dp-6209's run was recorded as
+dp-6210 and its pause cancelled it, 2026-12-16).
 
 A deploy is sent only when nothing of its target is going out: no deploy
 running or sent without a run yet, and GitHub listing no run of the workflow
@@ -841,7 +855,10 @@ GitHub is asked to dispatch.
 A pause stops what it catches: a deploy still queued is cancelled at once,
 one claimed for sending is cancelled at that last read, and a run that has
 not reached rollout (no `deploy` or `rollout` job started) is cancelled on
-GitHub, including a run that starts after the pause (one sent before it). Each carries codecast's `cancel` (who, why,
+GitHub, including a run that starts after the pause (one sent before it). A
+run that ships the commit of the rollback the pause waits on, while that
+rollback is still open, is never cancelled by it, whichever deploy it was
+recorded on (`deployDispatch.ts` `shipsOpenRollback`). Each carries codecast's `cancel` (who, why,
 when), the only cancel that counts as a pause; a run cancelled anywhere
 else is neutral and is never retried.
 

@@ -185,6 +185,7 @@ import { focusHolds } from "./lib/priorityFocus";
 import { prioritySessionHideRefusal, schedulePrioritySessionPin } from "./prioritySessions";
 import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
+import { stashedAtWithRide } from "./lib/stashRide";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -8963,6 +8964,7 @@ async function enrichInboxSessionRow(
     inbox_killed_at: conv.inbox_killed_at ?? null,
     inbox_closed_at: conv.inbox_closed_at ?? null,
     inbox_adopted_at: conv.inbox_adopted_at ?? null,
+    inbox_stash_ride: conv.inbox_stash_ride ?? null,
     ...processRowFields(conv),
     // The daemon's own status: every reader derives what it means at its own
     // clock (trustedStatusAt), since a verdict does not replay (ct-56054).
@@ -9245,6 +9247,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     inbox_killed_at: child.inbox_killed_at ?? null,
     inbox_closed_at: child.inbox_closed_at ?? null,
     inbox_adopted_at: child.inbox_adopted_at ?? null,
+    inbox_stash_ride: child.inbox_stash_ride ?? null,
     ...processRowFields(child),
     // The child's own rest verdict, carried like every other stamp above (the
     // is_deferred/is_pinned twins over it are hardcoded because a child never
@@ -11963,7 +11966,8 @@ export const getConversationLifecycle = query({
     return {
       status: conv.status,
       inbox_killed_at: conv.inbox_killed_at ?? null,
-      inbox_stashed_at: conv.inbox_stashed_at ?? null,
+      // Its lead's stash it rides counts (stashedAtWithRide): the reaper files it with the lead.
+      inbox_stashed_at: await stashedAtWithRide(ctx, conv),
       inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
       inbox_closed_at: conv.inbox_closed_at ?? null,
       inbox_pinned_at: conv.inbox_pinned_at ?? null,
@@ -12028,12 +12032,13 @@ async function resurfaceHiddenSession(
   conv: Doc<"conversations">,
   userId: Id<"users">,
 ): Promise<{ wasHidden: boolean; rearmed: number }> {
-  const wasHidden = !!(conv.inbox_dismissed_at || conv.inbox_stashed_at || conv.inbox_killed_at);
+  const wasHidden = !!(conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv)) || conv.inbox_killed_at);
   if (!wasHidden) return { wasHidden: false, rearmed: 0 };
 
   await ctx.db.patch(conv._id, {
     inbox_dismissed_at: undefined,
     inbox_stashed_at: undefined,
+    inbox_stash_ride: undefined,
     inbox_killed_at: undefined,
   });
   // The un-kill mirror (same as the web restore path in dispatch): bring back
@@ -12617,7 +12622,7 @@ export const setThreadState = mutation({
     return {
       ok: true as const, short_id: shortId, cleared: false as const, state: text, status, previous_state: previous, at, resurfaced,
       // Still stashed after this pin: the agent is told it runs out of sight (cast state).
-      ...(conv.inbox_stashed_at && !resurfaced && !conv.inbox_killed_at ? { stashed: true } : {}),
+      ...((await stashedAtWithRide(ctx, conv)) && !resurfaced && !conv.inbox_killed_at ? { stashed: true } : {}),
       ...(waitingOn ? { waiting_on: waitingOn } : {}),
       // A person's wait: the card that went to them (`cast decide` short id).
       ...(waitingOn?.decision_id ? { asked: { short_id: ((await ctx.db.get(waitingOn.decision_id)) as Doc<"session_decisions"> | null)?.short_id ?? null, person: waitingOn.ref } } : {}),
@@ -12670,7 +12675,7 @@ export const getThreadState = query({
       // wake into a stashed session tells the agent nobody is watching (see
       // taskScheduler's inject preamble). "stashed" | "killed" | null.
       visibility: conv.inbox_killed_at ? ("killed" as const)
-        : conv.inbox_stashed_at ? ("stashed" as const)
+        : (await stashedAtWithRide(ctx, conv)) ? ("stashed" as const)
         : null,
     };
   },

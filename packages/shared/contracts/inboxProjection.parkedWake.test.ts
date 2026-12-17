@@ -400,7 +400,8 @@ describe("placeProjectableRow — a machine-opened turn keeps the pin before it"
   test("a blocked pin is never carried: the agent's next word clears it", () => {
     expect(rowPinCarried({ thread_state_status: "blocked", thread_state_at: PIN_AT, last_turn_at: TURN_AT, last_turn_origin: "machine" })).toBe(false);
     expect(rowPinCarried({ thread_state_status: "done", thread_state_at: PIN_AT, last_turn_at: null, last_turn_origin: "machine" })).toBe(false);
-    expect(rowPinCarried({ thread_state_status: "done", thread_state_at: PIN_AT, last_turn_at: PIN_AT, last_turn_origin: "machine" })).toBe(false);
+    // The pin's clock is the server's and the turn's the machine's, so their order is no test (ct-112915).
+    expect(rowPinCarried({ thread_state_status: "done", thread_state_at: PIN_AT, last_turn_at: PIN_AT - 300, last_turn_origin: "machine" })).toBe(true);
   });
 });
 

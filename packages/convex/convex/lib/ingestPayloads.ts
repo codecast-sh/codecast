@@ -2,7 +2,7 @@
 // group files on the line, and the marker a deploy item records. Pure, so
 // ingest.ts stays the writes and the tests read these directly.
 import type { Doc, Id } from "../_generated/dataModel";
-import type { DeployMarker } from "../deploys";
+import type { DeployMarker } from "./deployMarker";
 import { transitionSignalKind, type Transition } from "@codecast/shared/contracts/ingest";
 import type { ItemPlan } from "./ingestGroups";
 import { sourceFilingScope } from "./ingestScope";

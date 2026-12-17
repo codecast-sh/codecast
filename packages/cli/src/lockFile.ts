@@ -323,11 +323,24 @@ export async function acquireFileLock(lockFile: string, opts: FileLockOptions = 
 
 export type SlotEntry = { pid: number; at: number; what?: string };
 
-const liveEntries = (files: string[], read: (f: string) => unknown): SlotEntry[] =>
+/** A waiter refreshes its ticket on every try, so a ticket older than this was left by one that died. Its pid alone
+ *  cannot say so: the OS hands a dead waiter's pid to another process, and that ticket then stood ahead of every
+ *  newcomer for hours. */
+export const TICKET_STALE_MS = 30_000;
+
+const ticketFresh = (file: string, now = Date.now()): boolean => {
+  try {
+    return now - fs.statSync(file).mtimeMs < TICKET_STALE_MS;
+  } catch {
+    return false;
+  }
+};
+
+const liveEntries = (files: string[], read: (f: string) => unknown, fresh: (f: string) => boolean = () => true): SlotEntry[] =>
   files.flatMap((f) => {
     try {
       const e = read(f) as Partial<SlotEntry>;
-      return typeof e.pid === "number" && isPidAlive(e.pid) ? [{ pid: e.pid, at: Number(e.at) || 0, ...(e.what ? { what: String(e.what) } : {}) }] : [];
+      return typeof e.pid === "number" && isPidAlive(e.pid) && fresh(f) ? [{ pid: e.pid, at: Number(e.at) || 0, ...(e.what ? { what: String(e.what) } : {}) }] : [];
     } catch {
       return [];
     }
@@ -342,7 +355,7 @@ export function listFileSlots(dir: string): { holding: SlotEntry[]; waiting: Slo
   const byAge = (a: SlotEntry, b: SlotEntry) => a.at - b.at;
   return {
     holding: liveEntries(files(dir, /^slot-\d+\.lock$/), json).sort(byAge),
-    waiting: liveEntries(files(path.join(dir, "waiting"), /\.json$/), json).sort(byAge),
+    waiting: liveEntries(files(path.join(dir, "waiting"), /\.json$/), json, (f) => ticketFresh(f)).sort(byAge),
   };
 }
 
@@ -359,7 +372,7 @@ function waitersAhead(waitingDir: string, ticket: string, arrived: number): numb
     try {
       const e = JSON.parse(fs.readFileSync(path.join(waitingDir, name), "utf-8")) as Partial<SlotEntry> & { arrived?: number };
       const theirs = Number(e.arrived ?? e.at) || 0;
-      if (typeof e.pid === "number" && isPidAlive(e.pid) && (theirs < arrived || (theirs === arrived && name < mine))) ahead++;
+      if (typeof e.pid === "number" && isPidAlive(e.pid) && ticketFresh(path.join(waitingDir, name)) && (theirs < arrived || (theirs === arrived && name < mine))) ahead++;
     } catch {
       /* gone, or mid-write: a ticket is written before its owner's first try, so it is not ahead yet */
     }
@@ -402,6 +415,12 @@ export async function acquireFileSlot(
     process.once("exit", leave);
     for (;;) {
       if (opts.stop?.()) throw new Error(`the wait for ${opts.describe ?? "a slot"} was given up`);
+      try {
+        const now = new Date();
+        fs.utimesSync(ticket, now, now);
+      } catch {
+        /* a ticket that cannot be stamped reads as gone to others, never as ahead */
+      }
       const room = Math.min(slots, opts.room?.() ?? slots);
       const free = room - listFileSlots(dir).holding.length;
       const open = free > 0 && waitersAhead(waitingDir, ticket, arrived) < free ? room : 0;

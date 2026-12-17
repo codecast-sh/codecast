@@ -40,6 +40,8 @@ export type FakeServer = {
   seen: { url: string; headers: Record<string, string>; body?: any }[];
   /** Hosts whose DNS answer is a private address. */
   privateHosts: Set<string>;
+  /** What tools/call answers with: a JSON-RPC payload (`{ result }` or `{ error }`). Default: one text part naming the tool. */
+  onCall?: (params: any, headers: Record<string, string>) => any | Promise<any>;
 };
 
 const realFetch = globalThis.fetch;
@@ -72,6 +74,7 @@ export function installFakeInternet(initial: Partial<FakeServer> = {}): FakeServ
     if (body && body.id === undefined) return new Response(null, { status: 202 });
     const reply = (payload: any) => new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, ...payload }), { status: 200, headers: { "content-type": "application/json" } });
     if (world.echo) return reply({ error: { code: -32000, message: `rejected: ${world.echo}` } });
+    if (body.method === "tools/call") return reply(world.onCall ? await world.onCall(body.params, headers) : { result: { content: [{ type: "text", text: `ran ${body.params.name}` }] } });
     if (body.method === "initialize") return reply({ result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "azure", version: "1" } } });
     return reply({ result: { tools: world.tools } });
   }) as typeof fetch;

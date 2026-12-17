@@ -8,6 +8,7 @@
 //   cast mcp add <name> <url> [--header H] [--scheme S] [--team T | --personal]
 //   cast mcp key set <name> [--header H] [--scheme S]
 //   cast mcp enable <name> <tool...> | disable <name> <tool...|--all> | rm <name>
+//   cast mcp describe <name> [tool] | call <name> <tool> [--arg k=v] | calls <name>   (mcpGatewayCommand.ts)
 //
 // Routes: /cli/mcp/* in http.ts (convex/mcpServers.ts). Any member reads; only
 // the workspace's admins write, which the backend decides. A tool starts off,
@@ -23,6 +24,7 @@ import { JSON_OPTION, ago, emit, fail } from "./externalDataCli.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { lineDefaults } from "./lineScope.js";
 import { webBaseUrl } from "./config/readLocalConfig.js";
+import { registerMcpGatewayCommands } from "./mcpGatewayCommand.js";
 import { loadWorkspaceRoster, resolveWorkspaceForWrite, workspaceLabel } from "./resolveWorkspace.js";
 import { MCP_DEFAULT_AUTH_SCHEME, authHeaderProblem, authSchemeProblem, keyValueProblem, serverNameProblem, clipWellFormed, stripUnsafeText, type McpServerRow, type McpToolRow } from "@codecast/shared/contracts/mcpServers";
 
@@ -97,7 +99,7 @@ export function formatTools(server: McpServerRow, tools: McpToolRow[]): string {
   const width = Math.max(...tools.map((t) => t.name.length));
   const lines = tools.map((t) => {
     const state = t.enabled ? fmt.success("on ") : fmt.muted("off");
-    const hint = t.read_only_hint ? fmt.muted("  server says read only") : "";
+    const hint = t.read_only_hint ? fmt.muted("  server says read only") : fmt.muted("  not callable yet: only read-only tools can be called for now");
     const changed = t.changed_at && !t.enabled ? fmt.error(`  changed ${ago(t.changed_at)}, now off`) : "";
     const by = t.enabled && t.enabled_by_name ? fmt.muted(`  turned on by ${stripUnsafeText(t.enabled_by_name)} ${ago(t.enabled_at)}`) : "";
     return `${state} ${t.name.padEnd(width)}${hint}${changed}${by}${t.description ? `  ${fmt.muted(clipWellFormed(stripUnsafeText(t.description).split("\n")[0], 80))}` : ""}`;
@@ -190,6 +192,8 @@ export function registerMcpCommand(program: Command, deps: PublishDeps, io: McpI
         return lines.join("\n");
       });
     });
+
+  registerMcpGatewayCommands(mcp, deps, { where: (o) => readWhere(deps, o), ok, options: [TEAM_OPTION, PERSONAL_OPTION] });
 
   for (const on of [true, false]) {
     const verb = on ? "enable" : "disable";

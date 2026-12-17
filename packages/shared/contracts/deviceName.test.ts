@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { compareMachineChips, deviceDisplayName, deviceKindLabel, distinctDeviceNames, isCloudAssignedHostname, isRemoteHost } from "./deviceName";
+import { compareMachineChips, deviceDisplayName, deviceKindLabel, distinctDeviceNames, listedDeviceNames, isCloudAssignedHostname, isRemoteHost } from "./deviceName";
 
 describe("deviceDisplayName", () => {
   it("shows a laptop by its hostname without the OS prefix and .local", () => {
@@ -110,5 +110,19 @@ describe("distinctDeviceNames", () => {
     expect(names.get("a")!.name).toBe(names.get("b")!.name);
     expect(names.get("a")!.host).toBe("ip-172-31-34-114");
     expect(names.get("b")!.host).toBe("ip-172-31-40-243");
+  });
+});
+
+describe("listedDeviceNames", () => {
+  const mini = (device_id: string, hostname = "Mac-mini") => ({ device_id, label: "macOS - Mac-mini", hostname, platform: "darwin" });
+  it("rows that share a name and a hostname fall back to a short machine id", () => {
+    const names = listedDeviceNames([mini("6ebf36a73ebbd46f"), mini("965fa002dd353cd5")]);
+    expect(names.get("6ebf36a73ebbd46f")).toEqual({ name: "Mac-mini", host: "6ebf36" });
+    expect(names.get("965fa002dd353cd5")).toEqual({ name: "Mac-mini", host: "965fa0" });
+  });
+  it("a hostname that tells them apart is kept, and a lone name stays bare", () => {
+    const names = listedDeviceNames([mini("a1", "office-mini"), mini("b2", "Mac-mini"), { device_id: "c3", label: "Linux - union-team-armen", platform: "linux" }]);
+    expect(names.get("a1")).toEqual({ name: "Mac-mini", host: "office-mini" });
+    expect(names.get("c3")).toEqual({ name: "union-team-armen" });
   });
 });

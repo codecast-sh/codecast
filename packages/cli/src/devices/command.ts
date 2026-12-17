@@ -13,7 +13,7 @@ import {
   cloudAgentSetupSentence,
   cliErrorMessage,
   deviceDisplayName,
-  distinctDeviceNames,
+  listedDeviceNames,
   getProviderKeySpec,
   isMachineSetting,
   machineOutOfService,
@@ -28,6 +28,7 @@ import { deviceId as localDeviceId } from "../remote/device.js";
 import { requireDestructiveConfirm } from "../destructiveCommands.js";
 import { promptHiddenSecret } from "../hiddenSecret.js";
 import { encryptProviderKey } from "../providerKeyCrypto.js";
+import { deviceListView } from "./listView.js";
 import { deviceLine, pickDevice } from "./resolve.js";
 import { isCurrent, notCurrent, settle, summaryLine, unsettled, verdictLine, versionMark, type Verdict } from "./updateReport.js";
 
@@ -89,9 +90,9 @@ export function pickTeams(teams: Team[], names: string[]): Team[] {
 const visibleWidth = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "").length;
 const pad = (text: string, width: number) => text + " ".repeat(Math.max(1, width - visibleWidth(text)));
 
-/** Names for a list: the display name, plus the hostname where two machines would otherwise read the same. */
-function listNames(rows: any[]): Map<string, string> {
-  return new Map([...distinctDeviceNames(rows)].map(([id, n]) => [id, n.host ? `${n.name} ${fmt.muted(n.host)}` : n.name]));
+/** Names for a list: the display name, plus the hostname (or a short id) where two machines would otherwise read the same. */
+function listNames(names: Map<string, { name: string; host?: string }>): Map<string, string> {
+  return new Map([...names].map(([id, n]) => [id, n.host ? `${n.name} ${fmt.muted(n.host)}` : n.name]));
 }
 
 const seen = (d: any) => (d.online ? fmt.success("online") : fmt.muted(`${formatAgeShort(Date.now() - d.last_seen)} ago`));
@@ -158,15 +159,18 @@ export function registerDevicesCommand(program: Command): void {
     .command("ls", { isDefault: true })
     .alias("list")
     .description("Your machines and the team machines opened to you: state, version, sharing")
+    .option("--all", "Also list team machines out of service (offline a day or more, or a cloud host that is gone)")
     .option("--json", "Machine-readable")
-    .action(async (o: { json?: boolean }) => {
+    .action(async (o: { json?: boolean; all?: boolean }) => {
       const b = await backend();
-      const [own, team, teams, latest] = await Promise.all([ownDevices(b), teamMachines(b), myTeams(b), o.json ? null : latestRelease()]);
+      const [own, allTeam, teams, latest] = await Promise.all([ownDevices(b), teamMachines(b), myTeams(b), o.json ? null : latestRelease()]);
+      const now = Date.now();
+      const view = deviceListView(own, allTeam, { all: o.all, now });
+      const team = view.team;
       if (o.json) { console.log(JSON.stringify({ this_device: localDeviceId(), devices: own, team_machines: team, teams }, null, 2)); return; }
       const here = localDeviceId();
-      const now = Date.now();
       const sorted = [...own].sort((a, b2) => Number(b2.online) - Number(a.online) || b2.last_seen - a.last_seen);
-      const names = listNames([...own, ...team]);
+      const names = listNames(view.names);
       const line = (d: any, tail: string) =>
         console.log(`  ${fmt.id(d.device_id.slice(0, 8))}  ${pad(names.get(d.device_id)!, 44)}${pad(d.platform, 7)}${pad(version(d, latest), 19)}${pad(seen(d), 14)}${tail}`);
       console.log(fmt.highlight(`Your machines`) + fmt.muted(`  ${own.filter((d) => d.online).length} of ${own.length} online`));
@@ -190,6 +194,7 @@ export function registerDevicesCommand(program: Command): void {
       }
       const stale = own.filter((d) => !d.online && machineOutOfService(d, own, now));
       if (stale.length) console.log(fmt.muted(`\n${stale.length} inactive (not seen in ${STALE_MACHINE_MS / 3_600_000}h): cast devices rm --stale`));
+      if (view.hiddenTeam) console.log(fmt.muted(`${stale.length ? "" : "\n"}${view.hiddenTeam} team machine${view.hiddenTeam === 1 ? "" : "s"} out of service not shown: cast devices --all`));
     });
 
   devices
@@ -330,7 +335,7 @@ export function registerDevicesCommand(program: Command): void {
         ? own
         : needles.map((n) => { const r = pickDevice(own, n, "machine of yours"); if ("error" in r) die(r.error); return r.device; });
 
-      const names = listNames(targets);
+      const names = listNames(listedDeviceNames(targets));
       const nameOf = (d: any) => names.get(d.device_id) ?? deviceDisplayName(d);
       const verdicts = new Map<string, Verdict>();
       const asked = new Map<string, { at: number; from?: string }>();

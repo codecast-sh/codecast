@@ -186,12 +186,60 @@ describe("a flow in the library", () => {
     expect(await pinned()).toBe("Fix it.");
     await t.run((ctx) => resumeFailedRunCore(ctx as any, owner, outside.runId, "fix", { currentFlow: true }));
     expect(await pinned()).toBe("Fix it, plainly.");
-    // The row stands at another checkout's push: that is another flow's graph, so the run stays.
+    // The row stands at another checkout's push, and the run's own checkout has pushed nothing newer: it is current.
     await t.run((ctx) => ctx.db.patch(outside.runId, { status: "failed" } as any));
+    const ownPin = (await t.run((ctx) => ctx.db.get(outside.runId)) as any).graph_version_id;
     const other = push("plain", "abababababababab", "Another checkout's fix.");
     await upsert({ ...other, origin: { ...other.origin, root: "/elsewhere" } });
-    await expect(t.run((ctx) => resumeFailedRunCore(ctx as any, owner, outside.runId, "fix", { currentFlow: true }))).rejects.toThrow("another place");
+    await t.run((ctx) => resumeFailedRunCore(ctx as any, owner, outside.runId, "fix", { currentFlow: true }));
     expect(await pinned()).toBe("Fix it, plainly.");
+    expect((await t.run((ctx) => ctx.db.get(outside.runId)) as any).graph_version_id).toBe(ownPin);
+  });
+
+  test("a run of a flow outside the library moves onto its own checkout's newest push, whichever version the row stands at", async () => {
+    // Dec 15: Ashot's Union `change` row took 13 pushes from several checkouts in 40 minutes, and ct-110023's
+    // resume --current-flow was refused because the row stood at another checkout's push.
+    const { t, owner, upsert, run, row } = await setup();
+    const elsewhere = (hash: string, text: string) => {
+      const body = push("change", hash, text);
+      return { ...body, origin: { ...body.origin, root: "/elsewhere" } };
+    };
+    await upsert(push("change", "aaaaaaaaaaaaaaaa", "Land it."));
+    const failed = await run("change");
+    await upsert(push("change", "bbbbbbbbbbbbbbbb", "Land it, first fix."));
+    await upsert(push("change", "cccccccccccccccc", "Land it, second fix."));
+    await upsert(elsewhere("dddddddddddddddd", "Another checkout's Land."));
+    const flow = await row("change");
+    expect(flow.nodes[1].prompt).toBe("Another checkout's Land.");
+    await t.run((ctx) => ctx.db.patch(failed.runId, { status: "failed", current_node_id: "fix", workspace: flow.workspace, runner_device: "laptop" } as any));
+    const prompt = async () => (await t.mutation(api.workflow_runs.getForDaemon, { api_token: TOKEN, run_id: failed.runId })).workflow.nodes[1].prompt;
+    const { resumeFailedRunCore } = await import("./failedRunResume");
+    await expect(t.run((ctx) => resumeFailedRunCore(ctx as any, owner, failed.runId, "gone_station", { currentFlow: true }))).rejects.toThrow("no station gone_station");
+    await t.run((ctx) => resumeFailedRunCore(ctx as any, owner, failed.runId, "fix", { currentFlow: true }));
+    expect(await prompt()).toBe("Land it, second fix.");
+
+    // repinLiveRuns with the run named goes by the same rule.
+    const { internal } = await import("./_generated/api");
+    const repin = (extra: Record<string, any>) => t.mutation((internal as any).flowVersions.repinLiveRuns, { workflow_id: flow._id, ...extra });
+    await t.run((ctx) => ctx.db.patch(failed.runId, { status: "paused", current_node_id: "fix", graph_version_id: failed.got.run.graph_version_id } as any));
+    expect(await prompt()).toBe("Land it.");
+    const moved = await repin({ run_id: failed.runId });
+    expect(moved.moved).toEqual([`${String(failed.runId)}@fix`]);
+    expect(await prompt()).toBe("Land it, second fix.");
+    expect(moved.versions).not.toEqual([String(flow.version_id)]);
+    // Already on its line's newest: nothing moves.
+    expect(await repin({ run_id: failed.runId })).toEqual({ versions: moved.versions, moved: [], kept: [] });
+
+    // A pin from no file keeps the rule the row's version decides: the row stands at a file's push, so the run stays.
+    const noFile: Record<string, any> = push("change", "eeeeeeeeeeeeeeee", "Built-in Land.");
+    delete noFile.origin;
+    await upsert(noFile);
+    const builtin = await run("change");
+    await upsert(push("change", "ffffffffffffffff", "Land it, third fix."));
+    await t.run((ctx) => ctx.db.patch(builtin.runId, { status: "failed", current_node_id: "fix", runner_device: "laptop" } as any));
+    await expect(t.run((ctx) => resumeFailedRunCore(ctx as any, owner, builtin.runId, "fix", { currentFlow: true }))).rejects.toThrow("another place");
+    await t.run((ctx) => ctx.db.patch(builtin.runId, { status: "paused" } as any));
+    expect((await repin({ run_id: builtin.runId })).kept).toEqual([{ run: String(builtin.runId), why: expect.stringContaining("another place") }]);
   });
 
   test("a waiting run of a flow outside the library moves only when named, onto the version its row stands at, and is marked for a restart", async () => {

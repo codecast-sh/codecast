@@ -1,42 +1,40 @@
-// The Threads inbox's sync layer: threads.listMine, listMineRows and unreadByWorkspace in,
+// The Threads inbox's sync layer: threads.listMine and listMineRows in,
 // store collections out — the same feeder/reader split as useChatSync.
 //
 // Two feeders of the same rows: useThreadRowsSync (rows only, mounted
 // app-wide by the sync host) and useThreadsInboxSync (rows plus what the page
 // draws, mounted by the Threads page). Neither is chat-gated: comment and
-// task threads exist whether or not a team has chat on, and the personal
-// workspace (no active team) has its own threads. One list (useThreadsCards)
+// task threads exist whether or not a team has chat on. Neither is scoped to
+// the workspace on screen: Threads is one list of every workspace's threads,
+// like the decisions in the inbox, and each card names its own. One list (useThreadsCards)
 // is built from the rows: the page renders it and the sidebar badge counts
 // it, so the two never disagree.
 //
 // Readers subscribe to a wake SIGNATURE of the fields they render, never the
 // raw collection ref (store/wakeSig.ts).
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useConvex } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import {
   useInboxStore,
   useTrackedStore,
   type ChatMessageRow,
-  type ChatRailChannel,
   type ThreadInboxRow,
 } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
-import { useSyncCollection } from "./useSyncCollection";
-import { isConvexId } from "../lib/entityLinks";
 import { commentsFromReviewOn } from "../lib/commentSource";
 import { ingestTaskDetail } from "./useSyncTasks";
 import { withPageCommentStubs } from "../store/pageCommentStubs";
-import { threadRowInWorkspace } from "../store/threadTypes";
-import { dmCards, serverCards, unreadByChip, type ThreadCardModel } from "../lib/threadCards";
+import { channelCards, dmCards, serverCards, unreadByChip, type ThreadCardModel } from "../lib/threadCards";
 import { useTeamFeature } from "../lib/teamFeatures";
 import { GLOBAL_THREAD_KEY, fileThreadKey, parseCommentThreadRootKey, webThreadKeyFromAnchor, type Comment } from "../lib/commentThread";
 import { useChatMembers, useChatRail, useMessageViews } from "./useChatSync";
 import { messagesSig, reactionsSig } from "../store/chatWakeSigs";
-import type { ChatMessageView } from "../components/chat/chatTypes";
+import type { ChatChannelView, ChatMessageView } from "../components/chat/chatTypes";
+import { dmOtherIds } from "@codecast/shared/chat";
 
 const api = _api as any;
 
@@ -47,28 +45,28 @@ export const threadInboxSig = makeCollectionSig<ThreadInboxRow>(
   (e) =>
     `${e._id}|${e.kind}|${e.root_key}|${e.team_id ?? ""}|${e.channel_id ?? ""}` +
     `|${e.last_activity_at}|${e.last_read_at}|${e.unread}|${e.unread_capped ? 1 : 0}` +
-    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}|${e.page_teams?.join(",") ?? ""}`,
+    `|${e.last_reply?._id ?? ""}|${e.last_reply?.preview ?? ""}|${e.room?.name ?? ""}|${e.room?.kind ?? ""}`,
 );
 
-/** The active workspace, as the server args want it: an explicit team id, or
- *  nothing at all for the personal workspace. Never a guessed team — the
- *  server must not pick one (personal is a value, not a missing pointer). */
-function useThreadScope(): { teamId: string | undefined; args: { team_id?: string; comments_from_review?: true } } {
-  const teamId = useInboxStore((s) => s.clientState.ui?.active_team_id) as string | undefined;
-  const scoped = !!teamId && isConvexId(teamId);
-  // Comment threads read from their review_comments twins when the person
-  // turned that on (lib/commentSource); off, the args are what they were.
+/** A chat entry's room as the cards read it: the rail's live view when the
+ *  room's team is on screen, else the room the server named on the entry. */
+function roomOf(entry: ThreadInboxRow, railById: Map<string, ChatChannelView>, viewerId: string | undefined): ChatChannelView | undefined {
+  const id = String(entry.channel_id ?? "");
+  const live = railById.get(id);
+  if (live || !entry.room) return live;
+  const { name, kind, team_id, dm_key } = entry.room;
+  return {
+    id, name, kind, teamId: team_id, isPrivate: kind === "private",
+    dmMemberIds: kind === "dm" && dm_key && viewerId ? dmOtherIds(dm_key, viewerId) : undefined,
+  };
+}
+
+/** The page feed's args: no workspace, since the list holds every one.
+ *  Comment threads read from their review_comments twins when the person
+ *  turned that on (lib/commentSource); off, the args are what they were. */
+function useThreadArgs(): { comments_from_review?: true } {
   const fromReview = useInboxStore(commentsFromReviewOn);
-  return useMemo(
-    () => ({
-      teamId: scoped ? teamId : undefined,
-      args: {
-        ...(scoped ? { team_id: teamId } : {}),
-        ...(fromReview ? { comments_from_review: true as const } : {}),
-      },
-    }),
-    [teamId, scoped, fromReview],
-  );
+  return useMemo(() => (fromReview ? { comments_from_review: true as const } : {}), [fromReview]);
 }
 
 // ── The feeders ─────────────────────────────────────────────────────────────
@@ -85,7 +83,7 @@ const FEED_ANSWER_MS = 60_000;
  *  inside its window the server no longer returns was revoked (left room,
  *  lost team) and leaves the client, and a held unread row below it the
  *  server no longer names stops counting (pruneThreadInbox). */
-function ingestThreadRows(data: any, teamId: string | undefined, firstPage: boolean): void {
+function ingestThreadRows(data: any, firstPage: boolean): void {
   const st = useInboxStore.getState();
   const olderUnread: any[] = data.older_unread?.entries ?? [];
   st.syncTable("threadInbox", [...(data.entries ?? []), ...olderUnread]);
@@ -93,7 +91,6 @@ function ingestThreadRows(data: any, teamId: string | undefined, firstPage: bool
   const floor = data.has_more && data.entries.length > 0 ? data.entries[data.entries.length - 1].last_activity_at : 0;
   st.pruneThreadInbox(
     data.entries.map((e: any) => String(e._id)),
-    teamId,
     floor,
     data.older_unread ? { ids: olderUnread.map((e: any) => String(e._id)), floor: data.older_unread.floor } : undefined,
   );
@@ -104,13 +101,14 @@ function ingestThreadRows(data: any, teamId: string | undefined, firstPage: bool
  *  (DashboardLayout's HostFeeders), so the sidebar badge counts live rows on
  *  every page. */
 export function useThreadRowsSync(): void {
-  const { teamId } = useThreadScope();
-  const { data } = useQueryNoThrow(api.threads.listMineRows, teamId ? { team_id: teamId } : {});
-  useConvexSync(data, useCallback((d: any) => { if (d) ingestThreadRows(d, teamId, true); }, [teamId]));
+  const { data } = useQueryNoThrow(api.threads.listMineRows, {});
+  useConvexSync(data, useCallback((d: any) => { if (d) ingestThreadRows(d, true); }, []));
 }
 
 /** The newest page of the viewer's threads with what the page draws, live,
- *  plus backwards paging. Mounted by the Threads page.
+ *  plus every unread row in the newest THREAD_BADGE_SCAN (older_unread); below
+ *  that scan, "Show older unread" pages the unread rows (listMine
+ *  older_than). Mounted by the Threads page.
  *  Entries sync as deltas; the payload fans out to the collections every
  *  other surface already reads — chat roots and rollups, comments, task
  *  detail rows — so the kind renderers paint from the store. */
@@ -122,8 +120,12 @@ export function useThreadsInboxSync(): {
   hasMore: boolean;
   isLoadingOlder: boolean;
   loadOlder: () => void;
+  /** Where the first answer's scan stopped (older_unread.floor; 0 when it
+   *  saw every row, undefined before it answers): every older page lies
+   *  below it. */
+  floor: number | undefined;
 } {
-  const { teamId, args } = useThreadScope();
+  const args = useThreadArgs();
   const syncTable = useInboxStore((s) => s.syncTable);
   const convex = useConvex();
   // A slow backend can leave a new subscription unanswered for many seconds;
@@ -131,21 +133,18 @@ export function useThreadsInboxSync(): {
   // skeleton that waits forever.
   const { data: result, error, retry } = useQueryNoThrow(api.threads.listMine, args, { breakAfterMs: FEED_ANSWER_MS });
 
+  const floor: number | undefined = (result as any)?.older_unread?.floor;
+  // The older pages page one query: the boundary is fixed at the first click,
+  // so a scan floor that moves with news never changes the cursor's query.
+  const [olderThan, setOlderThan] = useState<number | null>(null);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [olderExhausted, setOlderExhausted] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
-  const teamRef = useRef(teamId);
-  if (teamRef.current !== teamId) {
-    teamRef.current = teamId;
-    if (olderCursor !== null) setOlderCursor(null);
-    if (olderExhausted) setOlderExhausted(false);
-    if (isLoadingOlder) setIsLoadingOlder(false);
-  }
 
   const ingest = useCallback(
     (data: any, opts?: { firstPage?: boolean }) => {
       if (!data) return;
-      ingestThreadRows(data, teamRef.current, !!opts?.firstPage);
+      ingestThreadRows(data, !!opts?.firstPage);
       const chat = data.payload?.chat;
       if (chat?.roots?.length) syncTable("chatMessages", chat.roots);
       if (chat?.threads?.length) {
@@ -168,22 +167,19 @@ export function useThreadsInboxSync(): {
   useConvexSync(
     result,
     useCallback(
-      (data: any) => {
-        ingest(data, { firstPage: true });
-        if (data) setOlderCursor((prev) => (prev === null ? (data.next_cursor ?? null) : prev));
-      },
+      (data: any) => ingest(data, { firstPage: true }),
       [ingest],
     ),
   );
 
+  const boundary = olderThan ?? (floor || null);
   const loadOlder = useCallback(() => {
-    if (!olderCursor || isLoadingOlder || olderExhausted) return;
-    const forTeam = teamId;
+    if (!boundary || isLoadingOlder || olderExhausted) return;
     setIsLoadingOlder(true);
+    setOlderThan(boundary);
     void convex
-      .query(api.threads.listMine, { ...args, cursor: olderCursor })
+      .query(api.threads.listMine, { ...args, older_than: boundary, ...(olderCursor ? { cursor: olderCursor } : {}) })
       .then((page: any) => {
-        if (teamRef.current !== forTeam) return;
         ingest(page);
         setOlderCursor(page?.next_cursor ?? null);
         if (!page?.has_more) setOlderExhausted(true);
@@ -191,59 +187,39 @@ export function useThreadsInboxSync(): {
       .catch(() => {
         // Leave the cursor: the affordance stays, the next click retries.
       })
-      .finally(() => {
-        if (teamRef.current === forTeam) setIsLoadingOlder(false);
-      });
-  }, [convex, teamId, args, olderCursor, isLoadingOlder, olderExhausted, ingest]);
+      .finally(() => setIsLoadingOlder(false));
+  }, [convex, args, boundary, olderCursor, isLoadingOlder, olderExhausted, ingest]);
 
   return {
     loading: result === undefined && !error,
     error,
     retry,
-    hasMore: !!olderCursor && !olderExhausted,
+    // Older unread threads may wait only below a scan that stopped short.
+    hasMore: !!boundary && !olderExhausted,
     isLoadingOlder,
     loadOlder,
+    floor,
   };
-}
-
-// ── The switcher feeder ─────────────────────────────────────────────────────
-
-/** The switcher's cross-workspace badges: unread thread counts for every
- *  workspace except the one on screen. App-wide beside the Threads badge. */
-export function useThreadUnreadByWorkspaceSync(): void {
-  const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
-  // A just-created team's stub id is no workspace the server knows yet.
-  const args = !activeTeamId ? { active: "personal" } : isConvexId(String(activeTeamId)) ? { active: activeTeamId } : "skip";
-  useSyncCollection("threadUnreadByWorkspace", api.threads.unreadByWorkspace, args);
 }
 
 // ── Readers ─────────────────────────────────────────────────────────────────
 
-/** The viewer's threads for the active workspace, newest activity first.
+/** The viewer's threads in every workspace, newest activity first.
  *  Reads the STORE (the feeder only fills it), so a revisit paints from cache. */
 export function useThreadInbox(): ThreadInboxRow[] {
-  const s = useTrackedStore([
-    (s: any) => threadInboxSig(s.threadInbox),
-    (s: any) => s.clientState?.ui?.active_team_id,
-  ]);
-  const teamId = s.clientState?.ui?.active_team_id;
+  const s = useTrackedStore([(s: any) => threadInboxSig(s.threadInbox)]);
   const sig = threadInboxSig(s.threadInbox);
   return useMemo(() => {
-    const out: ThreadInboxRow[] = [];
-    for (const id in s.threadInbox) {
-      const row = s.threadInbox[id] as ThreadInboxRow;
-      if (!threadRowInWorkspace(row, teamId)) continue;
-      out.push(row);
-    }
+    const out = Object.values(s.threadInbox as Record<string, ThreadInboxRow>);
     return out.sort((a, b) => b.last_activity_at - a.last_activity_at);
     // The signature is the real dep: the raw map ref flips on every push.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sig, teamId]);
+  }, [sig]);
 }
 
 /** The list the Threads page renders, before its chip, its visit and the
- *  opt-in session cards: the viewer's thread rows for the workspace on screen
- *  and, with chat on, their DMs. The page renders it and the sidebar badge
+ *  opt-in session cards: the viewer's thread rows in every workspace and,
+ *  with chat on, their DMs and unmuted channels. The page renders it and the sidebar badge
  *  counts it, so the badge, the page head and the new section cannot
  *  disagree. Woken by signatures, never the raw collections. */
 export function useThreadsCards(): ThreadCardModel[] {
@@ -269,8 +245,10 @@ export function useThreadsCards(): ThreadCardModel[] {
     const st = useInboxStore.getState();
     const tasks = st.tasks as Record<string, { short_id?: string }>;
     const pages = st.pageThreads as Record<string, { slug?: string }>;
-    const server = serverCards(rows, (id) => railById.get(id)?.kind, (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
-    return [...server, ...dmCards(chatOn ? rail : [])];
+    const roomKind = new Map(rows.filter((r) => r.kind === "chat").map((r) => [String(r.channel_id ?? ""), roomOf(r, railById, viewerId)?.kind]));
+    const server = serverCards(rows, (id) => roomKind.get(id), (id) => tasks[id]?.short_id, (id) => pages[id]?.slug, viewerId);
+    const rooms = chatOn ? rail : [];
+    return [...server, ...dmCards(rooms), ...channelCards(rooms)];
     // taskShortSig / pageSlugSig are the wakes for the id lookups.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, rail, chatOn, taskShortSig, pageSlugSig, viewerId]);
@@ -346,8 +324,8 @@ export type ThreadInboxCard = {
   entry: ThreadInboxRow;
   /** The root, ready to render — null while the cache is genuinely cold. */
   root: ChatMessageView | null;
-  /** The rail's view of the thread's room: display name, DM roster, team. */
-  channel: ChatRailChannel | undefined;
+  /** The thread's room: display name, DM roster, team (roomOf). */
+  channel: ChatChannelView | undefined;
 };
 
 /** The chat thread cards: entry + rendered root + room, assembled here so the
@@ -380,7 +358,7 @@ export function useThreadInboxCards(): ThreadInboxCard[] {
     return chatEntries.map((entry) => ({
       entry,
       root: viewById.get(entry.root_key) ?? null,
-      channel: railById.get(String(entry.channel_id ?? "")),
+      channel: roomOf(entry, railById, viewerId),
     }));
-  }, [chatEntries, views, rail]);
+  }, [chatEntries, views, rail, viewerId]);
 }

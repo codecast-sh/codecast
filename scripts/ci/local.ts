@@ -57,7 +57,7 @@ import { settledJobs, sortFlaky, suiteOf } from "./local-flaky";
 import { ADVISORY_JOBS, classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
 import { importClosure, jobTestFiles } from "./test-reach";
 import { shard as byTime } from "./test-shards";
-import { baseContext, condition, expandMatrix, ExprError, runnerOs, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
+import { baseContext, condition, expandMatrix, ExprError, interpolate, runnerOs, type ExprContext, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
 
 const ROOT = join(import.meta.dir, "..", "..");
 export const WORKFLOW = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8")) as any;
@@ -300,12 +300,17 @@ export function matrixOf(job: string, workflow = WORKFLOW): Matrix[] {
 
 /**
  * One ci.yml step for one matrix entry under GitHub's default bash, with `${{ runner.temp }}` and RUNNER_TEMP at a
- * directory of the entry's own (each runner has its own), and `${{ matrix.* }}` at the entry's values.
+ * directory of the entry's own (each runner has its own), `${{ matrix.* }}` at the entry's values, and an expression
+ * that reads only repository variables evaluated as GitHub's own CI evaluates it here: with none set (matrixOf).
  */
 function ciStep(job: string, step: any, temp: string, matrix: Matrix = {}): Step {
   const expand = (text: string) => {
     let out = text.replaceAll("${{ runner.temp }}", temp);
     for (const [key, value] of Object.entries(matrix)) out = out.replaceAll(`\${{ matrix.${key} }}`, String(value));
+    out = out.replace(/\$\{\{[^}]*\}\}/g, (expr) => {
+      const contexts = [...expr.replace(/'[^']*'/g, "").matchAll(/\b([A-Za-z_]\w*)\./g)].map((m) => m[1]);
+      return contexts.length && contexts.every((c) => c === "vars") ? interpolate(expr, { vars: {} } as ExprContext) : expr;
+    });
     const left = /\$\{\{[^}]*\}\}/.exec(out);
     if (left) throw new Error(`ci.yml ${job} › ${step.name}: no local value for ${left[0]}`);
     return out;

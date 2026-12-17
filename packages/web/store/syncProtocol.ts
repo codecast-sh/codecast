@@ -42,6 +42,7 @@ export const OPTIONAL_INBOX_TIMESTAMPS: ReadonlySet<string> = new Set([
   // A Close's marker: written by the close, cleared by its undo, unset by the server.
   "inbox_closed_at",
   "inbox_adopted_at",
+  "inbox_stash_ride",
   "thread_state",
   "thread_state_at",
   // An ack's clear (clearAssignedPing): the inbox feeds omit the ping when

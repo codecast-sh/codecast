@@ -113,17 +113,19 @@ export function rowPinPredatesTurn(row: Pick<ProjectableInboxRow, "last_turn_at"
   return row.pin_predates_user_message ?? pinPredatesUserMessage(row);
 }
 
-// A turn a machine opened after a dormant or done pin (a worker's report, a
-// scheduled task, another session's message) that ended with no new pin
-// keeps that pin: it carries over that turn unless the turn's own settle
-// verdict says it asks the person. A person's message takes the pin down when
-// it lands (personTurnAnswersPinPatch), so only machine turns reach here. A
+// A turn a machine opened (a worker's report, a scheduled task, another
+// session's message, a background task's completion) that ended with no new
+// pin keeps the dormant or done pin: it carries over that turn unless the
+// turn's own settle verdict says it asks the person. A person's message takes
+// the pin down when it lands (personTurnAnswersPinPatch), so only machine
+// turns reach here. The pin's time is the server's clock and the turn's the
+// machine's, and a harness notice lands milliseconds after the pin (jx7csbw:
+// 84ms), so the carry holds in either order: pin before the turn or after it. A
 // legacy row with no last_turn_at carries nothing. A verdict with no stamp is
 // a replica row's, which the server ships only while current.
 export function rowPinCarried(row: Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status"> & { last_turn_origin?: string | null; settle_verdict?: string | null; settle_verdict_at?: number | null; updated_at?: number | null }): boolean {
   if (row.last_turn_origin !== "machine" || row.last_turn_at == null) return false;
   if (row.thread_state_status !== "dormant" && row.thread_state_status !== "done") return false;
-  if (!(row.last_turn_at > (row.thread_state_at ?? 0))) return false;
   const current = row.settle_verdict_at == null || isSettleVerdictCurrent({ settle_verdict_at: row.settle_verdict_at, updated_at: row.updated_at ?? 0 });
   return !(row.settle_verdict === "needs_input" && current);
 }

@@ -13,3 +13,10 @@ export function sendBotToMeeting(url: string, onRefused?: () => void): void {
     toastWriteError(err, "the bot could not be sent");
   });
 }
+
+/** Where a surface away from the calls page sends a person who chose to send
+ *  a bot: the calls page, with the link in its field and the Send bot review
+ *  open, since a bot costs money and is never sent on one press. */
+export function meetingBotReviewHref(url: string): string {
+  return `/calls?bot=1&link=${encodeURIComponent(url)}`;
+}

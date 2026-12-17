@@ -6,8 +6,9 @@
 // Anything showing a value carries data-private, which keeps it out of the
 // error replay's page outline (platform analytics replay.ts).
 
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Check, ChevronRight, CircleHelp, Copy, Eye, EyeOff, Fingerprint, Loader2, Lock, RefreshCw, UserRound, Users, X } from "lucide-react";
+import { splitLinks } from "@codecast/shared/contracts/textLinks";
 import { totp, type EnvNameIssue, type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { formatFullTimestamp, formatRelativeTime } from "../../lib/conversationFormat";
@@ -413,17 +414,36 @@ export function ScopeTag({ row }: { row: SecretMeta }) {
  * column too short for one line: the env vars go, and the asker moves under
  * the head where its session pill reads whole.
  */
+/** A request's why with the pages it names (a host, a URL) as links that open in a new tab: where the key lives is one press away. */
+export function LinkedText({ text }: { text: string }) {
+  return (
+    <>
+      {splitLinks(text).map((p, i) =>
+        p.href ? (
+          <a key={i} href={p.href} target="_blank" rel="noopener noreferrer" className="text-sol-blue underline-offset-2 hover:underline" data-vault-why-link>
+            {p.text}
+          </a>
+        ) : (
+          <Fragment key={i}>{p.text}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
 export function RequestHead({ row, kind, name, fallback, compact = false }: { row?: SecretMeta; kind: SecretKind; name: ReactNode; fallback?: ReactNode; compact?: boolean }) {
   const asker = row && (
     <span className={`flex min-w-0 shrink items-center gap-1.5 text-meta text-sol-text-muted ${compact ? "mt-0.5 pl-[34px]" : "ml-auto"}`} data-vault-request-asker>
-      {row.requested_from_conversation ? (
+      {row.renewal ? (
+        <span className="truncate">{row.renewal.by_name ?? "Someone"}</span>
+      ) : row.requested_from_conversation ? (
         <span className="min-w-0 truncate">
           <EntityIdPill id={row.requested_from_conversation} type="session" wide />
         </span>
       ) : (
         <span className="truncate">{row.requested_by_name ?? "Someone"}</span>
       )}
-      <span className="shrink-0 tabular-nums text-sol-text-dim" title={formatFullTimestamp(row.updated_at)}>{formatRelativeTime(row.updated_at)}</span>
+      <span className="shrink-0 tabular-nums text-sol-text-dim" title={formatFullTimestamp(row.renewal?.at ?? row.updated_at)}>{formatRelativeTime(row.renewal?.at ?? row.updated_at)}</span>
     </span>
   );
   return (
@@ -434,6 +454,7 @@ export function RequestHead({ row, kind, name, fallback, compact = false }: { ro
           {name}
           <span className="flex min-w-0 flex-[1_1_15rem] items-center gap-2">
             <span className="shrink-0 text-meta text-sol-text-dim">{KIND[kind].short}</span>
+            {row?.renewal ? <span className="shrink-0 text-meta text-sol-orange" data-vault-renewal>new value</span> : null}
             {row ? (
               <>
                 <ScopeTag row={row} />

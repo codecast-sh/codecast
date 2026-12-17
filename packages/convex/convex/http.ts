@@ -4175,6 +4175,8 @@ for (const [path, kind, fn] of [
   ["list", "runQuery", "list"], ["tools", "runQuery", "tools"], ["add", "runAction", "add"], ["remove", "runMutation", "remove"],
   ["key", "runAction", "setKey"], ["refresh", "runAction", "refresh"], ["set-tools", "runMutation", "setTools"],
 ] as const) cliRoute(`/cli/mcp/${path}`, async (ctx, body) => ctx[kind]((api as any).mcpServers[fn], body));
+// The gateway (convex/mcpGateway.ts): `cast mcp call | describe | calls`.
+for (const [path, kind, fn] of [["call", "runAction", "call"], ["describe", "runQuery", "definitions"], ["calls", "runQuery", "calls"]] as const) cliRoute(`/cli/mcp/${path}`, async (ctx, body) => ctx[kind]((api as any).mcpGateway[fn], body));
 
 cliRoute("/cli/artifacts/list", async (ctx, body) => ctx.runQuery(api.artifacts.listFromCLI, body));
 cliRoute("/cli/artifacts/delete", async (ctx, body) => ctx.runMutation(api.artifacts.deleteFromCLI, body));

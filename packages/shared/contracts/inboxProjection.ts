@@ -7,12 +7,13 @@
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
 import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
+import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
 import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
 import { doneClaimRefuted, type WorkState } from "./workState";
-import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
+import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
 export * from "./inboxFields";
 // Membership identity (subagents, rollups, stacked asks).
@@ -152,7 +153,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 38 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385).
+export const INBOX_PROJECTION_VERSION = 39 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -784,7 +785,7 @@ export function settleRiders(
     if (settled.has(id)) return true;
     if (trail.has(id)) return false;
     const row = rowOf(id);
-    const leadId = row && !keepsOwn(id) ? rollupParentIdOf(row) ?? (isUnderRole(row) ? roleLeads.get(String(row.org_role_id)) ?? null : null) : null;
+    const leadId = row && !keepsOwn(id) ? rollupParentIdOf(row) ?? stashRideLeadOf(row, rowOf) ?? (isUnderRole(row) ? roleLeads.get(String(row.org_role_id)) ?? null : null) : null;
     if (leadId && leadId !== id && rowOf(leadId)) {
       trail.add(id);
       const acyclic = settle(leadId, trail);
@@ -875,7 +876,7 @@ export function rideLeadPlacements<P extends { bucket: InboxBucket }>(
       rider.bucket = lead.bucket;
       copy(rider, lead);
     },
-    (id) => RIDE_KEEPS_OWN.has(placements.get(id)!.bucket),
+    (id) => RIDE_KEEPS_OWN.has(placements.get(id)!.bucket) || (placements.get(id)!.bucket === "questions" && asksOffStashRide(rowOf(id))),
   );
 }
 
@@ -897,28 +898,27 @@ export function isStashHidden(
   return !!row.inbox_stashed_at && !!row.inbox_stash_hidden;
 }
 
-/** A send that wakes a session without anyone looking at it: a trigger firing,
- *  a quiet handover, or another session's message (`cast send`, a codecast
- *  notice in a session wrapper) that no person typed. Every other send counts
- *  as someone acting and shows the session. */
-export function isMachineWake(m: { origin?: string | null; quiet?: boolean | null; human?: boolean | null; content?: string | null }): boolean {
-  return m.origin === "scheduler" || !!m.quiet || (m.human !== true && isSessionMessage(m.content));
+/** A send that wakes a session unwatched: a trigger firing, a quiet handover, another session's
+ *  message no person typed (`cast send`, a session-wrapper notice), or account recovery's
+ *  "continue" after a switch. Every other send counts as someone acting and shows the session. */
+export function isMachineWake(m: { origin?: string | null; quiet?: boolean | null; human?: boolean | null; content?: string | null; client_id?: string | null }): boolean {
+  return m.origin === "scheduler" || !!m.quiet || (m.human !== true && isSessionMessage(m.content)) || isRecoveryContinueClientId(m.client_id);
 }
 
-/** The hide fields a send into a session writes (pendingMessages
- *  enqueuePendingMessage and its risk-resend twin in executionBindings). A
- *  dismissal and a kill always clear. A plain stash clears; a hidden one
- *  survives a machine wake (isMachineWake). A closed session becomes a hidden
- *  stash on such a wake, stamped with its close (isClosedHidden): the agent
- *  runs out of sight until its turn pins blocked, or done when it is an
- *  ordinary session (closeReturnsOnDone; conversations performSetThreadState). */
+/** The hide fields a send into a session writes (pendingMessages enqueuePendingMessage
+ *  and its risk-resend twin in executionBindings). A dismissal and a kill always clear.
+ *  A plain stash clears; a hidden one, and a ride on a lead's stash, survive a machine
+ *  wake (isMachineWake). A closed session becomes a hidden stash on such a wake, stamped
+ *  with its close (isClosedHidden): the agent runs out of sight until its turn pins blocked,
+ *  or done when it is an ordinary session (closeReturnsOnDone; conversations performSetThreadState). */
 export function wakeHideFields(
-  row: ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null },
+  row: ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null; inbox_stash_ride?: number | null },
   wake: { machine: boolean },
-): { inbox_dismissed_at?: undefined; inbox_killed_at?: undefined; inbox_stashed_at?: number | undefined; inbox_stash_hidden?: true | undefined } {
+): { inbox_dismissed_at?: undefined; inbox_killed_at?: undefined; inbox_stashed_at?: number | undefined; inbox_stash_hidden?: true | undefined; inbox_stash_ride?: undefined } {
   const out: ReturnType<typeof wakeHideFields> = {};
   if (row.inbox_dismissed_at) out.inbox_dismissed_at = undefined;
   if (row.inbox_killed_at) out.inbox_killed_at = undefined;
+  if (row.inbox_stash_ride != null && !wake.machine) out.inbox_stash_ride = undefined;
   const closed = wake.machine ? closeWakeFields(row) : null;
   if (closed) {
     out.inbox_stashed_at = closed.inbox_stashed_at;

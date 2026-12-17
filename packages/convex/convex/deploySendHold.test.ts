@@ -16,8 +16,9 @@ async function world() {
   const t = await seed();
   const ctx = ctxFor(t);
   await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [AUTO("production", ["api/**"]), AUTO("flows", ["flows/**"])], device_id: "ana-mac", root: "/repo" });
-  await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts", "flows/a.ts"] }], NOW - 90_000);
-  for (const target of ["production", "flows"]) await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target, sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
+  // Live an hour ago, so a deploy can be dated as stuck for a while after it.
+  await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts", "flows/a.ts"] }], NOW - 3_600_000 - 90_000);
+  for (const target of ["production", "flows"]) await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target, sha: sha(1), repository: REPO, source: "m", at: NOW - 3_600_000 - 80_000 });
   await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }], NOW - 60_000);
   passed(t, 2);
   return { t, ctx };
@@ -81,6 +82,8 @@ describe("one send at a time on a deploy machine", () => {
     const first = (await autoDeployTargetsCore(ctx)).find((o) => o.target === "production")!.deploy!;
     // The deploy records the machine it was asked of, so a send holds only that machine until its run names its own.
     expect(t.deploys.find((d) => d.short_id === first).device_id).toBe("ana-mac");
+    // Stuck in Send for half an hour before a person closes it: its send ran into nothing, so it goes again at once.
+    t.deploys.find((d) => d.short_id === first).created_at = Date.now() - 30 * 60_000;
     const run = inSend(t, first);
     await pushMain(t, ctx, [{ n: 7, files: ["api/e.ts"] }], NOW - 10_000);
     passed(t, 7);

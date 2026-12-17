@@ -18,6 +18,10 @@ mock.module('react-native', () => ({
   Keyboard: { addListener: (event: string, fn: () => void) => { keyboard.set(event, fn); return { remove: () => keyboard.delete(event) }; } },
   StyleSheet: { create: <T,>(s: T) => s, flatten: (s: unknown) => s, hairlineWidth: 1, absoluteFillObject: {} },
 }));
+// The owners sheet's candidate search subscribes to the server; with no
+// client the answer simply never arrives.
+const realConvex = await import('convex/react');
+mock.module('convex/react', () => ({ ...realConvex, useQuery: () => undefined, useQueries: () => ({}) }));
 mock.module('expo-haptics', () => ({ impactAsync: () => {}, ImpactFeedbackStyle: { Light: 'light' } }));
 // A focused screen: the effect runs on mount and its cleanup on unmount (blur).
 mock.module('expo-router', () => ({ router: { push: () => {} }, useFocusEffect: (fn: () => (() => void) | void) => React.useEffect(fn, [fn]) }));
@@ -48,6 +52,8 @@ let census: typeof import('@codecast/web/store/storeListenerCensus');
 let engine: typeof import('@platform/engine');
 let faces: typeof import('./OwnerFace');
 let anchor: typeof import('@/hooks/useUndoBarAnchor');
+let sheet: typeof import('./OwnersSheetBody');
+let ownersView: typeof import('@codecast/web/hooks/useSessionOwners');
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -63,6 +69,8 @@ beforeAll(async () => {
   engine = await import('@platform/engine');
   faces = await import('./OwnerFace');
   anchor = await import('@/hooks/useUndoBarAnchor');
+  sheet = await import('./OwnersSheetBody');
+  ownersView = await import('@codecast/web/hooks/useSessionOwners');
 }, 120_000);
 
 const S = 's'.repeat(32);
@@ -103,6 +111,15 @@ test('Take it over removes the role at once, shows Undo, and Undo brings the rol
   expect(bar()?.title).toBe('Webhooks lead removed');
   TestRenderer.act(() => { bar()!.onUndo!(); });
   expect(st().sessionOwners[S].role?.role_id).toBe(ROLE.role_id);
+});
+
+test("the owners sheet offers Add me to a teammate who may not edit, except on a role's own session, where the add would change the role's managers", () => {
+  const Sheet = () => <sheet.OwnersSheetBody conversationId={S} view={ownersView.useSessionOwners(S)} onClose={() => {}} />;
+  const addMe = (tree: import('react-test-renderer').ReactTestRenderer) => tree.root.findAll((n) => n.props.testID === 'owners-add-me').length;
+  read.applySessionOwnersRead(S, ownersRead(S, [person(ASHOT, 1)], { can_edit: false }));
+  expect(addMe(render(<Sheet />))).toBe(1);
+  store.useInboxStore.setState({ sessions: { [S]: row(S, { standing_role_id: ROLE.role_id }) } } as any);
+  expect(addMe(render(<Sheet />))).toBe(0);
 });
 
 const rowTree = (session: Record<string, unknown>) => render(

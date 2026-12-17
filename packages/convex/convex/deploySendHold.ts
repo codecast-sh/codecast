@@ -53,6 +53,49 @@ async function sending(ctx: any, d: Doc<"deploys">, device: string, now: number)
 }
 
 /**
+ * Whether a deploy ran, so its failure says something about its commit. A deploy codecast sent ran once its send
+ * dispatched what it sends: it named its deploy path's run (url, workflow_run), GitHub took its dispatch, its send's
+ * command ran to an exit (sent_at), or its Send passed and a later step (gate, rollout, Live) failed. One that failed
+ * before any of that (its runner died in Send, the machine was busy, its worktree timed out, the runner exited before
+ * its first step) never tried the commit: dp-6075 failed so on Dec 16 and held Union's green commit for 75 minutes. A
+ * deploy another path reported (a marker, a ship pass) is that path's own verdict, and ran.
+ */
+export async function deployRan(ctx: any, d: Doc<"deploys">): Promise<boolean> {
+  if (d.source !== "codecast") return true;
+  if (d.url || d.workflow_run || d.dispatch?.state === "sent" || d.sent_at) return true;
+  const run = d.run_id ? await ctx.db.get(d.run_id) : null;
+  return (run?.node_statuses ?? []).some((n: { node_id: string; status: string }) => n.node_id === "send" && n.status === "completed");
+}
+
+/** How long the automatic deploys leave a target after a failure that sent nothing; doubled for each one in a row. */
+export const UNTRIED_COOLOFF_MS = 10 * 60_000;
+export const UNTRIED_COOLOFF_MAX_MS = 60 * 60_000;
+
+type HistoryRow = { _id: string; short_id: string; status: string; created_at: number };
+
+/**
+ * A target's deploys (newest first) read for the automatic deploys. `last` is the newest that tried a commit: one that
+ * failed before it dispatched anything says nothing about its commit, so it neither holds the commit back nor hides an
+ * older failure that ran. Such failures still space the target's asks out (`cooling`): a machine that fails fast before
+ * it sends (short of memory, a busy device) would otherwise be asked again the moment each failure lands, and every
+ * failure tells the publisher. The next ask waits until UNTRIED_COOLOFF_MS after the failed one was asked, doubled for
+ * each one in a row, so a deploy that sat stuck that long before it failed (a person closing it) is sent again at once.
+ */
+export async function lastTriedDeploy<H extends HistoryRow>(ctx: any, history: H[], now = Date.now()): Promise<{ last?: H; cooling?: string }> {
+  const untried: H[] = [];
+  let last: H | undefined;
+  for (const h of history) {
+    const d = h.status === "failed" ? await ctx.db.get(h._id) : null;
+    if (!d || (await deployRan(ctx, d))) { last = h; break; }
+    untried.push(h);
+  }
+  const newest = untried[0];
+  const until = newest ? newest.created_at + Math.min(UNTRIED_COOLOFF_MAX_MS, UNTRIED_COOLOFF_MS * 2 ** (untried.length - 1)) : 0;
+  const cooling = until > now ? `${newest!.short_id} failed before it sent anything (${untried.length} in a row); sent again after ${new Date(until).toISOString().slice(11, 16)} UTC` : undefined;
+  return { last, ...(cooling ? { cooling } : {}) };
+}
+
+/**
  * A deploy closed as failed or cancelled by a report from outside its run (a person ending one stuck in Send) ends the
  * run too, through the run cancel `cast workflow cancel` uses: otherwise its Send still holds the machine
  * (sendOnDevice, above), and a runner that gets its worktree later sends a stale sha over newer deploys (dp-5774, Dec 15).

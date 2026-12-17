@@ -61,7 +61,7 @@ A backfill runs after the deploy, by hand, and passes keep running in the gap, s
 
 - **Code reads correctly before its backfill runs.** A new field is optional, and every reader falls back to what the old rows hold (a list keeps ordering by the old field while the backfill has not reached a row). Then the backfill's timing is never a correctness question.
 - **A backfill is idempotent:** a second run, or a run after people have edited rows, changes nothing that is already right. It defaults to a dry run, pages through the table (`auto: true` schedules the next page), and returns counts.
-- **Run it right after `deploy.sh`** with `packages/convex/run.sh <module>:run`: the dry run first, then the real one. Confirm by reading the rows (`env -u CONVEX_DEPLOYMENT npx convex data <table>`), not the return value. Name the command in the change's handoff, and when nothing reads the old field any more, delete the backfill and the field in a follow-up.
+- **Run it right after `deploy.sh`** with `packages/convex/run.sh <module>:run`: the dry run first, then the real one. Confirm by reading the rows (`packages/convex/run.sh data <table>`), not the return value. Name the command in the change's handoff, and when nothing reads the old field any more, delete the backfill and the field in a follow-up.
 
 ## Prompt dry runs
 
@@ -69,10 +69,12 @@ Run any headless `claude -p` that grades a prompt through `packages/cli/scripts/
 
 ## CLI releases
 
-Codecast's own machines cut CLI releases; GitHub Actions is not in the path. The `cli` target in `.codecast/deploy.toml` sends one when main has a commit with a green `codecast-ci` verdict, through `scripts/cut-cli-release.sh --runner codecast`, which runs `scripts/cli-release-codecast.ts`. That driver runs the same two release workflows with codecast's runner (`cast ci run --workflow`):
+Codecast's own machines cut CLI releases; GitHub Actions runs none of it, and its CI's verdict counts only as the fallback below. The `cli` target in `.codecast/deploy.toml` sends one when main has a commit with a green `codecast-ci` verdict, through `scripts/cut-cli-release.sh --runner codecast`, which runs `scripts/cli-release-codecast.ts`. That driver runs the same two release workflows with codecast's runner (`cast ci run --workflow`):
 
 - **Cut, on Ashot's Main Mac.** `cut-cli-release.yml` with `.codecast/release/cut.toml` builds all five binaries, signs the darwin ones with the Developer ID identity in that Mac's login keychain, verifies them and uploads the staging objects to R2. The certificate never leaves that keychain (sd-5228), so a release waits until that laptop is on. The target's `machine` key pins the send to it.
 - **Finalize, on the codecast Linux host i-06f5c4ea313ff3584** (reached with `cast run --host`). `finalize-cli-release.yml` with `.codecast/release/finalize.toml` gates on the codecast CI verdict, then verifies hashes, writes the immutable objects, commits the version bump, tags, creates the GitHub release and publishes `latest.json`, signed with the key in the Codecast vault (`cli-release-manifest-signing-key`).
+
+The release's CI gate (`scripts/ci/release-ci-verdict.ts`) reads the commit's verdict by the rule every deploy target uses: codecast's pool verdict (`runner:codecast-ci`), or, when the pool has not judged the commit 10 minutes after its push, GitHub's run of `ci.yml` (`runnerOrFallback` in `packages/shared/contracts/deployTargets.ts`). A slow or broken pool therefore never holds a release while GitHub's CI still runs; once Actions is off, the pool's verdict is the only one.
 
 `bun scripts/cli-release-codecast.ts --dry-run --mac local --linux host:i-06f5c4ea313ff3584` builds, signs and verifies everything and publishes nothing. The browser-branding test does not run on the Main Mac, because it swaps the account's default keychain for about a minute.
 

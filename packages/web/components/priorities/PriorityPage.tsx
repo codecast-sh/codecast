@@ -81,6 +81,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
   // Opened at a session (`?session=`, a card's priority chip): its line highlighted and in view.
   const params = useSearchParams();
   const focusSession = params?.get("session") ?? null;
+  // Opened from the /priorities call banner (`?call=`): that call's History entry is lit.
+  const focusCall = params?.get("call") ?? null;
   useMountEffect(() => {
     if (focusSession) document.querySelector("[data-priority-page] [data-item][data-focus]")?.scrollIntoView?.({ block: "center" });
   });
@@ -152,7 +154,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </section>
 
       <section data-items-section className="mt-4">
-        <ShellPathCtx.Provider value={shellPath}><ItemList model={model} focusSession={focusSession} page /></ShellPathCtx.Provider>
+        <ShellPathCtx.Provider value={shellPath}><ItemList model={model} focusSession={focusSession} page calls={row.calls} focusCall={focusCall} /></ShellPathCtx.Provider>
       </section>
 
       {corrections.length > 0 && (

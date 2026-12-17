@@ -1621,8 +1621,8 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   const unit = findSystemDaemonUnit();
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
-  stopDaemon();
-  startDaemon({ afterStop: true });
+  const log = console.log; console.log = console.error; stopDaemon(); // its notes on stderr: the command that auto-updated may have its stdout captured
+  startDaemon({ afterStop: true }); console.log = log;
   return true;
 }
 
@@ -5701,6 +5701,7 @@ at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
   cast check cli web                    two projects by name
   cast check cli --fresh                restart the watcher first (it reports errors not on disk)
   cast check --changed-since origin/main
+  cast check --elsewhere                on a machine with no room, check on a host that has it
   cast check-status                     the watchers on this machine and their learned sizes
 
 Exit codes: 0 clean, 1 type errors, 2 unknown project. The rest mean the tool failed and the
@@ -5712,7 +5713,8 @@ Whenever a failure has a next action, the last stderr line is "cast: hint: <next
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
-  .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean }) => {
+  .option("--elsewhere", "When this machine has no room for a project's typecheck, check it on a host that has (cast run hosts) and answer with that verdict; exit 2 names every machine tried when none has")
+  .action(async (projects: string[], o: { fresh?: boolean; json?: boolean; changedSince?: string; all?: boolean; elsewhere?: boolean }) => {
     const { runCheckCommand } = await import("./checkCommand.js");
     await runCheckCommand(projects, o);
   });
@@ -23042,7 +23044,7 @@ workflow
   .description("Try a failed line run again from a station of its graph, on its own branch, once what failed it is fixed; an approved run whose merge was left to a person resumes the same way, at its merge station. A resume is a new attempt: each station's visits count again. A trial problem resumes with cast line trial rerun <task> --at <station>. To stop a run instead: cast workflow cancel <task>")
   .requiredOption("--at <station>", "The station to resume at, by id or label (verify, to check and evaluate the branch again; cast workflow show <task> lists them)")
   .option("--onto-main", "First put the run's branch on the default branch as the remote has it, by the graph's rebase (a conflict resumes at the station the graph sends it to, where a hand resolves it). Run it on the machine that holds the run")
-  .option("--current-flow", "Move the run onto its flow's current library version first: a run reads the version it started on, so a fix saved since reaches it only this way")
+  .option("--current-flow", "Move the run onto its flow's current version first (a library flow's current version, else the newest push from the checkout the run's version came from): a run reads the version it started on, so a fix saved since reaches it only this way")
   .option("--queue", "Wait for a free run slot on the run's own machine: the line's sweep resumes it there before it starts new problems")
   .option("--json", "Machine-readable output")
   .action(async (task: string, options: { at: string; ontoMain?: boolean; currentFlow?: boolean; queue?: boolean; json?: boolean }) => {

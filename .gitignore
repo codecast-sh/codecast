@@ -100,6 +100,7 @@ TESTING_PERMISSIONS.md
 # Watchman transient cookies
 .watchman-cookie-*
 .env.local.deployhold*
+.env.local.runhold*
 
 # Local demo/marketing video renders (large media, never committed)
 videos/

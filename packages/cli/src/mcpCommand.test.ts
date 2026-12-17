@@ -50,7 +50,8 @@ describe("lines", () => {
   test("a tool is on or off, and the server's claim is only said as a claim", () => {
     const text = formatTools(row(), [tool({ read_only_hint: true }), tool({ name: "delete_group", enabled: true, enabled_by_name: "Ana", enabled_at: Date.now() })]);
     expect(text).toMatch(/off list_groups\s+server says read only/);
-    expect(text).toMatch(/on\s+delete_group\s+turned on by Ana/);
+    expect(text).toMatch(/on\s+delete_group\s+not callable yet: only read-only tools can be called for now\s+turned on by Ana/);
+    expect(text.split("\n").find((l) => l.includes("list_groups"))).not.toContain("not callable yet");
     expect(text).toContain("A person turns tools on, in the app");
     expect(text).toContain("/settings/mcp-servers");
     expect(formatTools(row(), [tool({ name: "delete_group", changed_at: Date.now() })])).toMatch(/changed .*, now off/);

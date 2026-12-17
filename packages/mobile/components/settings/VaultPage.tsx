@@ -14,6 +14,26 @@ import { EntityPill } from '@/components/EntityPill';
 import { formatRelativeTime } from '@/components/sessionFormat';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { SettingsScroll, SettingsGroup, settingsStyles } from './SettingsUI';
+import { splitLinks } from '@codecast/shared/contracts/textLinks';
+import { openInBrowser } from '@/lib/links';
+
+/** A request's why with the outside pages it names (a host, a URL) pressable: where the key lives opens in the browser. */
+function WhyText({ text }: { text: string }) {
+  const Theme = useTheme();
+  return (
+    <>
+      {splitLinks(text).map((p, i) =>
+        p.href ? (
+          <RNText key={i} style={{ color: Theme.blue, textDecorationLine: 'underline' }} onPress={() => void openInBrowser(p.href!)}>
+            {p.text}
+          </RNText>
+        ) : (
+          <React.Fragment key={i}>{p.text}</React.Fragment>
+        ),
+      )}
+    </>
+  );
+}
 
 const KIND_ICON: Record<SecretKind, React.ComponentProps<typeof Feather>['name']> = { key: 'key', login: 'user', file: 'file-text', signin: 'globe' };
 
@@ -45,8 +65,9 @@ export function VaultPage() {
   // draft) stays until fulfill answers, so a refusal can be shown and retried.
   const [filling, setFilling] = useState<string | null>(null);
   const held = (r: SecretMeta) => r._id === filling;
-  const requests = rows.filter((r) => r.status === 'requested' || held(r));
-  const ready = rows.filter((r) => r.status !== 'requested' && !held(r));
+  // A stored secret an agent asked to have replaced waits on the person too: its fill replaces the value in place.
+  const requests = rows.filter((r) => r.status === 'requested' || !!r.renewal || held(r));
+  const ready = rows.filter((r) => r.status !== 'requested' && !r.renewal && !held(r));
   const teamRows = ready.filter((r) => r.workspace === team);
   const mine = ready.filter((r) => r.workspace === personal);
   const openRow = (r: SecretMeta) => setOpenRef(r.short_id || r._id);
@@ -133,10 +154,14 @@ function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpen: () =
         <RNText style={[settingsStyles.label, { flex: 1 }]} numberOfLines={1}>{row.name}</RNText>
         <RNText style={styles.when}>{row.requested_by_name ?? ''}{row.requested_by_name ? ' · ' : ''}{formatRelativeTime(row.updated_at)}</RNText>
       </TouchableOpacity>
-      {row.requested_from_conversation || row.request_why ? (
+      {row.renewal ? (
+        <RNView style={styles.why}>
+          <RNText style={[styles.whyText, { color: Theme.orange }]}>New value · <WhyText text={row.renewal.why} /></RNText>
+        </RNView>
+      ) : row.requested_from_conversation || row.request_why ? (
         <RNView style={styles.why}>
           {row.requested_from_conversation ? <EntityPill id={row.requested_from_conversation} type="session" /> : null}
-          {row.request_why ? <RNText style={styles.whyText}>{row.request_why}</RNText> : null}
+          {row.request_why ? <RNText style={styles.whyText}><WhyText text={row.request_why} /></RNText> : null}
         </RNView>
       ) : null}
       {row.kind === 'signin' ? (

@@ -86,4 +86,39 @@ export const mcpServerTables = {
   })
     .index("by_tool", ["tool_id"])
     .index("by_server", ["server_id"]),
+
+  /**
+   * The log of every call the gateway ran or refused (mcpGateway.ts): who, which
+   * server and tool, when, how long, how big, and the outcome. Never the
+   * arguments and never the answer. `workspace` is access: only the workspace's
+   * admins read it, by workspace and `server_name`, so it outlives its server
+   * (removed, or removed and added again) and ages out with retention
+   * (MCP_CALL_RETENTION_DAYS).
+   */
+  mcp_calls: defineTable({
+    workspace: v.string(),
+    team_id: v.optional(v.id("teams")),
+    server_id: v.id("mcp_servers"),
+    /** The server's name when the call was made: the log is read by workspace and name, so it outlives the server row and a re-add under the same name. */
+    server_name: v.string(),
+    tool: v.string(),
+    user_id: v.id("users"),
+    via: v.union(v.literal("person"), v.literal("token")),
+    conversation_id: v.optional(v.id("conversations")),
+    status: v.union(v.literal("started"), v.literal("ok"), v.literal("error"), v.literal("denied"), v.literal("limited")),
+    /** A sentence the backend wrote: a refusal, or what failed. Never the server's own words. */
+    error: v.optional(v.string()),
+    ms: v.number(),
+    bytes: v.number(),
+    arg_bytes: v.number(),
+    /** Further attempts held back in the same minute, counted here rather than as rows. */
+    repeats: v.optional(v.number()),
+    created_at: v.number(),
+  })
+    .index("by_workspace_server_created", ["workspace", "server_name", "created_at"])
+    // The minute's counts read one status at a time, bounded, so a refused row is never in a range it does not belong to.
+    .index("by_workspace_status_created", ["workspace", "status", "created_at"])
+    .index("by_user_status_created", ["user_id", "status", "created_at"])
+    .index("by_user_server_status_created", ["user_id", "server_id", "status", "created_at"])
+    .index("by_created", ["created_at"]),
 };

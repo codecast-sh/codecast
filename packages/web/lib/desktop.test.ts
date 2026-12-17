@@ -122,6 +122,8 @@ describe("isHandoffEligiblePath", () => {
     expect(isHandoffEligiblePath("/community")).toBe(false);
     expect(isHandoffEligiblePath("/community/abc")).toBe(false);
     expect(isHandoffEligiblePath("/a/wbYnhK4Qv9zw")).toBe(false);
+    expect(isHandoffEligiblePath("/pages/auth?slug=2SEIzfh7bDdz&back=https%3A%2F%2Fcodecast.sh%2Fa%2F2SEIzfh7bDdz&go=1")).toBe(false);
+    expect(isHandoffEligiblePath("/pages")).toBe(true);
     expect(isHandoffEligiblePath("/r")).toBe(false);
     expect(isHandoffEligiblePath("/r/union-ai/union-mobile/commits/HEAD")).toBe(false);
     expect(isHandoffEligiblePath("/r/acme/demo/commit/abc123")).toBe(false);

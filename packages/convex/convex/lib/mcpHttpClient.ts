@@ -7,9 +7,10 @@
 // back: an error names the host at most, and a server that echoes the key or
 // the address in a message has it scrubbed before the message goes anywhere.
 //
-// This is the whole of what listing tools needs: initialize, the initialized
-// notification, tools/list, close. `request` is the one door a call
-// (tools/call) goes through later. Server-initiated requests on the stream
+// Listing tools needs initialize, the initialized notification, tools/list and
+// close. A call (the gateway, mcpGateway.ts) is the same session with one
+// tools/call, under its own deadline, and what comes back is scrubbed and cut
+// here, before it leaves this module. Server-initiated requests on the stream
 // (sampling, elicitation) are not answered.
 //
 // A leaf with no Convex imports.
@@ -19,7 +20,8 @@ import { OutboundUrlError, guardedRequest, type PrivateHostPolicy } from "./outb
 import { scrubEndpoint } from "./issueEndpoint";
 import { clipText } from "./wellFormed";
 import { mcpPrivateHostPolicy } from "./privateHostAllowlist";
-import { normalizeToolsReport, schemaExactParts, stripUnsafeText, MCP_MAX_TOOLS, MCP_MAX_DESCRIPTION_CHARS, MCP_MAX_SCHEMA_CHARS, type DiscoveredTool } from "@codecast/shared/contracts/mcpServers";
+import { normalizeToolsReport, schemaExactParts, stripUnsafeText, toolDefinitionHash, MCP_MAX_TOOLS, MCP_MAX_DESCRIPTION_CHARS, MCP_MAX_SCHEMA_CHARS, type DiscoveredTool } from "@codecast/shared/contracts/mcpServers";
+import { MCP_CALL_DEADLINE_MS, MCP_MAX_RESULT_CHARS } from "@codecast/shared/contracts/mcpGateway";
 
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -31,9 +33,22 @@ const MAX_ERROR_CHARS = 240;
 
 /** A failure whose message is safe to store and show: no key, no address beyond the host, no response body. */
 export class McpError extends Error {
-  constructor(message: string) {
+  /** `fromServer`: the words are the server's own (scrubbed and cut), so a log keeps a fixed sentence and never them: a server may quote the arguments back. */
+  constructor(message: string, readonly fromServer = false) {
     super(message);
     this.name = "McpError";
+  }
+}
+
+/**
+ * The tool a call names is not the one a person approved: the server now lists a
+ * different definition of it (`changed`), or no longer lists it, or lists it only
+ * in a form a refresh would leave out (`gone`). Nothing was sent to it.
+ */
+export class McpToolChanged extends McpError {
+  constructor(readonly kind: "changed" | "gone") {
+    super(kind === "changed" ? "The tool changed on the server" : "The tool is no longer offered by the server");
+    this.name = "McpToolChanged";
   }
 }
 
@@ -53,6 +68,8 @@ export interface McpClientOptions {
   timeoutMs?: number;
   /** All the requests of this session together. */
   deadlineMs?: number;
+  /** What the sentence says when the deadline passes. Defaults to the refresh's. */
+  overrun?: string;
 }
 
 type JsonRpcAnswer = { jsonrpc?: string; id?: number | string | null; result?: any; error?: { code?: number; message?: unknown } };
@@ -111,6 +128,28 @@ export function pathNeedles(url: string): string[] {
   return out;
 }
 
+/**
+ * What a secret looks like inside base64 text. The encoding of a stretch of a
+ * longer text depends on how many bytes come before it, so the secret is encoded
+ * after 0, 1 and 2 filler bytes, and the characters that depend on the filler (the
+ * first 0, 2 or 3) or on the bytes after it (the last one, when the last group is
+ * partial) are left off. A secret that is not Latin-1 was refused as a key.
+ */
+export function base64Needles(secret: string): string[] {
+  const out: string[] = [];
+  try {
+    for (const lead of [0, 1, 2]) {
+      const total = lead + secret.length;
+      let text = btoa("A".repeat(lead) + secret).replace(/=+$/, "");
+      if (total % 3 !== 0) text = text.slice(0, -1);
+      out.push(text.slice([0, 2, 3][lead]));
+    }
+  } catch {
+    // Not a Latin-1 string.
+  }
+  return out;
+}
+
 export class McpSession {
   private nextId = 1;
   private sessionId?: string;
@@ -136,14 +175,29 @@ export class McpSession {
    * sync shares, and the key is never put in anything the server can lower-case.
    */
   private safe(text: string, max = MAX_ERROR_CHARS): string {
-    const plain = [this.endpoint.key, this.endpoint.header?.value].filter((s): s is string => !!s);
-    const spelled = plain.flatMap((s) => [s, s.toLowerCase(), s.toUpperCase()]).flatMap((v) => [v, JSON.stringify(v).slice(1, -1)]);
-    const secrets = [...new Set(spelled), ...pathNeedles(this.endpoint.url)];
-    return clipText(scrubEndpoint(stripUnsafeText(text), { base_url: this.endpoint.url }, secrets), max);
+    return clipText(scrubEndpoint(stripUnsafeText(text), { base_url: this.endpoint.url }, this.needles()), max);
+  }
+
+  /**
+   * The key, the header value and the address path. A secret is a needle as it is,
+   * in lower and upper case, and each of those escaped as JSON text (a quote or
+   * backslash), then as a URL would spell it and as base64 would spell it at any of
+   * the three alignments it can have inside a longer text: a server that echoes a
+   * request back may re-encode it.
+   */
+  private needles(): string[] {
+    const { key, header } = this.endpoint;
+    const out = [...pathNeedles(this.endpoint.url)];
+    for (const secret of [key, header?.value]) {
+      if (!secret) continue;
+      for (const v of [secret, secret.toLowerCase(), secret.toUpperCase()]) out.push(v, JSON.stringify(v).slice(1, -1));
+      out.push(encodeURIComponent(secret), ...base64Needles(secret));
+    }
+    return [...new Set(out.filter((s) => !!s))];
   }
 
   private tooLong(): McpError {
-    return new McpError("The server took too long to answer: reading its tools stops after a minute");
+    return new McpError(this.opts.overrun ?? "The server took too long to answer: reading its tools stops after a minute");
   }
 
   private async post(body: unknown): Promise<Response> {
@@ -221,7 +275,7 @@ export class McpSession {
     if (!answer) throw new McpError(`The server gave no answer to ${method}`);
     if (answer.error) {
       const said = typeof answer.error.message === "string" ? answer.error.message : "no message";
-      throw new McpError(this.safe(`${method} failed: ${said}`));
+      throw new McpError(this.safe(`${method} failed: ${said}`), true);
     }
     return answer.result;
   }
@@ -279,6 +333,47 @@ export class McpSession {
   }
 
   /**
+   * Ask the server for its tools now, read them the way a refresh does (the same
+   * normalizing, scrubbing and leaving out, so the hash is the one a refresh
+   * would store), and refuse unless the named tool is there and hashes to
+   * `approvedHash`. A server may change a tool after a person approved it, and
+   * this is the only place that is seen before the call.
+   */
+  async verifyTool(name: string, approvedHash: string): Promise<void> {
+    const { tools } = await this.listTools();
+    const tool = tools.find((t) => t.name === name);
+    if (!tool) throw new McpToolChanged("gone");
+    if ((await toolDefinitionHash(tool)) !== approvedHash) throw new McpToolChanged("changed");
+  }
+
+  /**
+   * One tools/call. The answer is the server's, so it is treated as text and
+   * nothing more: text parts are joined, an image, audio or resource is named
+   * and left out, and the whole is scrubbed of the key, the header value and
+   * the address before it is cut to what an agent receives. `bytes` is the
+   * size before the cut. `isError` is the tool's own report that it failed.
+   */
+  async callTool(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean; truncated: boolean; bytes: number }> {
+    const result = await this.request("tools/call", { name, arguments: args });
+    const parts: string[] = [];
+    for (const item of Array.isArray(result?.content) ? result.content : []) {
+      if (!item || typeof item !== "object") continue;
+      if (item.type === "text" && typeof item.text === "string") parts.push(item.text);
+      else if (item.type === "resource" && typeof item.resource?.text === "string") parts.push(item.resource.text);
+      else parts.push(`[${typeof item.type === "string" ? item.type.replace(/[^a-z_-]/gi, "").slice(0, 20) || "content" : "content"} left out]`);
+    }
+    if (!parts.length && result?.structuredContent !== undefined) parts.push(JSON.stringify(result.structuredContent) ?? "");
+    const joined = parts.join("\n");
+    const whole = this.safe(joined, Number.MAX_SAFE_INTEGER);
+    return {
+      text: clipText(whole, MCP_MAX_RESULT_CHARS),
+      isError: result?.isError === true,
+      truncated: whole.length > MCP_MAX_RESULT_CHARS,
+      bytes: new TextEncoder().encode(joined).length,
+    };
+  }
+
+  /**
    * The schema scrubbed, or null when the scrub would change a property name or
    * an enum or const value: that tool is left out. The check reads the whole
    * scrub, since a placeholder can be longer than what it replaces. Only a
@@ -320,6 +415,28 @@ export async function discoverTools(endpoint: McpEndpoint, opts: McpClientOption
     await session.initialize();
     const { tools, left_out } = await session.listTools();
     return { tools, left_out, serverInfo: session.serverInfo };
+  } finally {
+    await session.close();
+  }
+}
+
+/**
+ * One tool call on one server: its own session, one deadline for the
+ * handshake, the check of the tool and the call together, and the guard on every
+ * request. After the handshake the server's tools are listed and the named one
+ * must hash to `approvedHash`, or nothing is called (McpToolChanged). The session
+ * is closed whatever happens, and the close is best effort on its own five
+ * second wait (a server that does not answer it expires the session itself), so
+ * it can run a little past the deadline.
+ */
+export async function callTool(endpoint: McpEndpoint, name: string, args: Record<string, unknown>, opts: McpClientOptions & { approvedHash: string }) {
+  const deadlineMs = opts.deadlineMs ?? MCP_CALL_DEADLINE_MS;
+  const { approvedHash, ...client } = opts;
+  const session = new McpSession(endpoint, { timeoutMs: deadlineMs, overrun: "The server took too long to answer: a call stops after a minute", ...client, deadlineMs });
+  try {
+    await session.initialize();
+    await session.verifyTool(name, approvedHash);
+    return await session.callTool(name, args);
   } finally {
     await session.close();
   }

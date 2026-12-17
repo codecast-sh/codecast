@@ -23,7 +23,7 @@
  * Kept pure, and out of the component, so the ladder is testable.
  */
 
-import { cloudHostBootable, deviceServesPath, deviceWakesOnUse, isReservedDevice, machineGoneQuiet, machineOutOfService, platformCanOpenPath, THIS_DEVICE, type CloudHostReport } from "@codecast/shared/contracts";
+import { cloudHostBootable, deviceServesPath, deviceWakesOnUse, isReservedDevice, listedMachines, machineGoneQuiet, platformCanOpenPath, THIS_DEVICE, type CloudHostReport } from "@codecast/shared/contracts";
 
 export type MachineCandidate = {
   device_id: string;
@@ -48,21 +48,8 @@ export type MachineCandidate = {
  */
 export const wakesOnUse = deviceWakesOnUse;
 
-/**
- * The machines a picker or a move menu lists: every one still in service, plus
- * the ones the session already runs on, has picked or is moving to, so their
- * rows still say where it is. A dead VM, a laptop's old install that has not
- * reported in a day, or a cloud host whose instance is gone stays out of the
- * list; Settings → Devices shows it as inactive and removes it.
- */
-export function listedMachines<T extends MachineCandidate>(
-  machines: readonly T[],
-  keep?: string | null | ReadonlyArray<string | null | undefined>,
-  now = Date.now(),
-): T[] {
-  const kept = new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
-  return machines.filter((d) => kept.has(d.device_id) || !machineOutOfService(d, machines as T[], now));
-}
+/** The machines a picker or move menu lists (shared with the CLI's machine list). */
+export { listedMachines };
 
 /**
  * Deterministic tiebreak. device_id is a stable machine fingerprint, so the same

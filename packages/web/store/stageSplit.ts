@@ -73,6 +73,18 @@ export function findLeaf(root: StageNode | null | undefined, id: string): StageL
   return null;
 }
 
+/** Move a split tab's focus to `leafId`, remembering the pane it left so a
+ *  close can hand focus back to it (inboxStore stageCloseLeaf). */
+export function focusStageLeaf(
+  tab: { focusedLeafId?: string; focusTrail?: string[] },
+  leafId: string,
+): { focusedLeafId: string; focusTrail?: string[] } {
+  const from = tab.focusedLeafId;
+  if (!from || from === leafId) return { focusedLeafId: leafId, focusTrail: tab.focusTrail };
+  const rest = (tab.focusTrail ?? []).filter((id) => id !== from && id !== leafId);
+  return { focusedLeafId: leafId, focusTrail: [from, ...rest].slice(0, MAX_STAGE_LEAVES * 2) };
+}
+
 /** A navigation to `id` (a notification, a link) with a session pane focused
  *  (`/conversation/<x>`, an unpinned split leaf) moves focus to where `id`
  *  shows: left alone, the store and the URL moved while the pane kept its old
@@ -84,7 +96,7 @@ export function findLeaf(root: StageNode | null | undefined, id: string): StageL
  *  focused pane re-points, taking the inbox spelling for a session the store
  *  lacks (only the inbox loads one by id, through pendingNavigateId). Returns
  *  `tabs` itself when nothing moves, so the caller's write is a no-op. */
-export function followSessionPane<T extends { id: string; path: string; layout?: StageNode; focusedLeafId?: string }>(
+export function followSessionPane<T extends { id: string; path: string; layout?: StageNode; focusedLeafId?: string; focusTrail?: string[] }>(
   tabs: T[],
   activeTabId: string | null,
   id: string,
@@ -100,7 +112,7 @@ export function followSessionPane<T extends { id: string; path: string; layout?:
   const leafId = (existing ?? inbox)?.id ?? tab.focusedLeafId;
   const path = existing?.path ?? sessionLeafPath(id, cached && !inbox);
   const layout = existing ? tab.layout : setLeafPath(tab.layout, leafId, path);
-  return tabs.map((t) => (t === tab ? { ...tab, path, layout, focusedLeafId: leafId } : t));
+  return tabs.map((t) => (t === tab ? { ...tab, path, layout, ...focusStageLeaf(tab, leafId) } : t));
 }
 
 /** A session opened from inside the focused session pane (its fork) takes

@@ -11,6 +11,14 @@ import { isPerson } from "../team/memberKind";
 export const CALL_HEARTBEAT_MS = 15_000;
 export const CALL_MEMBER_STALE_MS = 45_000;
 export const CALL_INVITE_TTL_MS = 45_000;
+// The scribe's own lease, apart from its seat. One user's seat can outlive the
+// device that was transcribing (the call moved to their phone, which never
+// scribes; every recognizer failed), and a live seat with no words froze the
+// room's transcript for 19 minutes (cl-286). The transcribing client beats
+// every SCRIBE_BEAT_MS while it has a recognizer open; a scribe silent past
+// SCRIBE_LEASE_MS is an orphan any seated client may adopt.
+export const SCRIBE_BEAT_MS = 10_000;
+export const SCRIBE_LEASE_MS = 30_000;
 // A knock at a locked room: the same 45s as a ring, and for the same reason —
 // it is a live gesture, not a queued request. Whoever is inside sees it while
 // the knocker is still standing there, or not at all.

@@ -26,7 +26,7 @@ import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "./proc.js";
 import { memoryDeath, oomKillCount } from "./repoNeed.js";
-import { CheckFailure, deathKind } from "./checkOutcome.js";
+import { CheckFailure, deathKind, isMemoryDeath } from "./checkOutcome.js";
 import { peakOfPids, recordPeak } from "./watcherMemory.js";
 import { unloadOwnLaunchdJob } from "./launchdJob.js";
 import { isPidAlive } from "./workspace/chrome.js";
@@ -397,7 +397,7 @@ async function waitForRun(target: CheckProject, root: string, runId: string, sta
   for (;;) {
     const result = readBunResult(dir, runId);
     if (result) {
-      if (result.failure !== undefined) throw new CheckFailure(`the ${project} typecheck (bun check) failed: ${result.failure} (${logPath(dir)})`, /out-of-memory killer|most likely for memory/.test(result.failure) ? "oom" : "died", { log: logPath(dir) });
+      if (result.failure !== undefined) throw new CheckFailure(`the ${project} typecheck (bun check) failed: ${result.failure} (${logPath(dir)})`, isMemoryDeath(result.failure) ? "no-room" : "died", { log: logPath(dir) });
       return {
         project, errors: result.errors ?? 0, diagnostics: result.diagnostics ?? "", passAgeMs: Date.now() - result.finishedAt, started, firstPass: true,
         phantom: 0, phantomExamples: [], globalTsc: false, checker: "bun", runMs: result.finishedAt - result.startedAt,

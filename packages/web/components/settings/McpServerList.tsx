@@ -7,11 +7,13 @@
 // what it showed. Turning one off is one press. An admin also sets or replaces
 // a server's key and removes a server here (McpServerManage): a held key is
 // changed by a person only. Adding a server stays on the CLI, and the empty
-// state says which command does it. The key is never on this page: no row of
-// either collection holds it.
+// state says which command does it. An admin also opens a server's call log
+// (McpCallLog). The key is never on this page: no row of either collection
+// holds it.
 import { useState } from "react";
 import { useT } from "../../hooks/useI18n";
 import { formatRelative } from "../../lib/utils";
+import { McpCallLog } from "./McpCallLog";
 import { McpServerManage, type ManageServer } from "./McpServerManage";
 import { McpToolReview } from "./McpToolReview";
 
@@ -64,6 +66,7 @@ function ServerRow({ server, tools, setTool, manage, toolsReady }: { server: any
         </ul>
       )}
       {server.can_manage && <McpServerManage server={server} toolsOn={onCount} toolsKnown={toolsReady} manage={manage} />}
+      {server.can_manage && <McpCallLog server={server} />}
       {server.can_manage && <code className="mt-2 block text-xs text-sol-text-dim">cast mcp refresh {server.name}</code>}
     </li>
   );
@@ -78,7 +81,11 @@ function ToolRow({ tool, host, canManage, setTool }: { tool: any; host: string; 
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <span className="font-mono text-xs text-sol-text">{tool.name}</span>
-          {tool.read_only_hint === true && <span className="text-xs text-sol-text-dim" title={t("The server's own claim")}>{t("Server says read only")}</span>}
+          {tool.read_only_hint === true ? (
+            <span className="text-xs text-sol-text-dim" title={t("The server's own claim")}>{t("Server says read only")}</span>
+          ) : (
+            <span className="text-xs text-sol-orange" title={t("Only read-only tools can be called for now")} data-mcp-not-callable>{t("Not callable yet")}</span>
+          )}
           {changed && <span className="text-xs text-sol-orange" data-mcp-changed>{t("Changed, now off")}</span>}
         </div>
         {tool.description && <div className="truncate text-xs text-sol-text-muted" title={tool.description}>{tool.description.split("\n")[0]}</div>}
