@@ -117,6 +117,9 @@ describe("resolveDeviceSelector — cast spawn --device", () => {
     expect(resolveDeviceSelector(mine, "Mac-mini", boxes)).toBe("6ebf36a7-box");
     expect(resolveDeviceSelector(mine, "mac-mini", boxes)).toBe("6ebf36a7-box");
     expect(resolveDeviceSelector(mine, "union-line-1", boxes)).toBe("dev-box-10");
+    // The name it is shown by, with the domain suffix the list drops.
+    const internal = [{ device_id: "dev-box-11", label: "macOS - mini.corp.internal", platform: "darwin", is_remote: true }];
+    expect(resolveDeviceSelector(mine, "mini", internal)).toBe("dev-box-11");
     expect(() => resolveDeviceSelector(mine, "Cloud Linux", boxes)).toThrow('Unknown device "Cloud Linux"');
     // The user's own machine of that name still wins.
     const ownMini = [...mine, { device_id: "dev-mini-5", label: "macOS - Mac-mini", platform: "darwin" }];
