@@ -3967,6 +3967,9 @@ export default defineSchema({
     // cap (managedSessionsList.ts): parked rows are never reaped, so the set
     // only grows.
     .index("by_user_status_hibernated", ["user_id", "agent_status", "hibernated_at"])
+    // /sessions reads each non-hibernated status's freshest heartbeats, so
+    // parked rows (which keep heartbeating) never fill its live cap.
+    .index("by_user_status_heartbeat", ["user_id", "agent_status", "last_heartbeat"])
     // addMessages asks whether its session is idle or blocked here: while the
     // session works the range is empty, so heartbeats never conflict with it.
     .index("by_conversation_status", ["conversation_id", "agent_status"])

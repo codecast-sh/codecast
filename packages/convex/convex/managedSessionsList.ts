@@ -1,23 +1,42 @@
 import type { QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
+import { isDaemonManagedRow } from "./lib/liveSessions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
+import { AGENT_STATUSES } from "@codecast/shared/contracts";
 
 // The row set behind the /sessions page, which managedSessions.listActiveSessions
 // serves. Split from the query wrapper (like performRegisterManagedSession) so
 // the projection is testable without auth.
 //
-// One execution may read 4096 documents. Each listed row costs four (itself,
-// its conversation, insight and latest metric), so both reads are capped:
-// 600 live + 301 hibernated rows, plus three reads for each, stays near 3600
+// One execution may make 4096 reads (db.get and db.query calls). Each listed
+// row costs three (its conversation, insight and latest metric), so both row
+// sets are capped: 600 live + 300 hibernated rows stays near 2700 reads
 // however many sessions the person has. Hibernated rows are never reaped, so
 // without the cap an account with ~1000 of them could not open /sessions
 // (eg-6531, ct-113163).
 export const LIVE_SESSIONS_CAP = 600;
 export const HIBERNATED_SESSIONS_CAP = 300;
+const LIVE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+// Every status but hibernated, and rows that never reported one. A parked
+// session keeps heartbeating (the daemon holds it on its heartbeat list), so
+// the live read leaves hibernated rows out by index rather than by heartbeat:
+// otherwise a thousand parked rows would take the live cap's slots from
+// sessions that are working. Parked rows come only from the read below it.
+const LIVE_STATUSES = [undefined, ...AGENT_STATUSES.filter(s => s !== "hibernated")];
 
 export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, userId: Id<"users">) {
-  const recent = await listLiveManagedSessions(ctx, userId, { aliveMs: 24 * 60 * 60 * 1000, limit: LIVE_SESSIONS_CAP });
+  const now = Date.now();
+  // The freshest LIVE_SESSIONS_CAP non-hibernated rows beating in the last
+  // 24h, listed oldest heartbeat first as the uncapped read listed them.
+  const perStatus = await Promise.all(LIVE_STATUSES.map(status => ctx.db.query("managed_sessions")
+    .withIndex("by_user_status_heartbeat", q => q.eq("user_id", userId).eq("agent_status", status).gt("last_heartbeat", now - LIVE_WINDOW_MS))
+    .order("desc")
+    .take(LIVE_SESSIONS_CAP)));
+  const recent = perStatus.flat()
+    .sort((a, b) => b.last_heartbeat - a.last_heartbeat)
+    .slice(0, LIVE_SESSIONS_CAP)
+    .reverse();
   // The most recently hibernated first; one past the cap says whether older
   // ones were left out.
   const newestParked = await ctx.db.query("managed_sessions")
@@ -28,7 +47,7 @@ export async function performListActiveSessions(ctx: { db: QueryCtx["db"] }, use
   // Listed in creation order, as the uncapped read listed them.
   const parked = newestParked.slice(0, HIBERNATED_SESSIONS_CAP).sort((a, b) => a._creationTime - b._creationTime);
   // The process monitor: a hosted row has no process to show or kill.
-  const sessions = [...new Map([...recent, ...parked].map(s => [s._id, s])).values()].filter(isDaemonManagedRow);
+  const sessions = [...recent, ...parked].filter(isDaemonManagedRow);
   // The oldest hibernated row listed carries the mark that older ones exist,
   // so the page can say its Hibernated list is not the whole set.
   const edge = olderParkedOmitted

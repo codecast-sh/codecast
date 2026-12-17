@@ -15,12 +15,17 @@ const USER = "users_me" as any;
 const NOW = Date.now();
 const PARKED = 1500;
 const LIVE = 20;
+// Convex allows 4096 reads (db.get and db.query calls) in one execution, and
+// 32,000 documents (128,000 on codecast.sh).
 const CONVEX_READ_LIMIT = 4096;
+const CONVEX_DOCUMENT_LIMIT = 32_000;
 
-// Counts every document a read hands back, as Convex does.
+// Counts every read that hands back a result, and the documents in it.
 function countingDb(db: any) {
   let docs = 0;
+  let calls = 0;
   const count = (v: any) => {
+    calls++;
     if (Array.isArray(v)) docs += v.length;
     else if (v && typeof v === "object") docs += Array.isArray(v.page) ? v.page.length : 1;
     return v;
@@ -36,14 +41,16 @@ function countingDb(db: any) {
       };
     },
   });
-  return { db: wrap(db), reads: () => docs };
+  return { db: wrap(db), reads: () => calls, docs: () => docs };
 }
 
 // `live` rows heartbeating now, `parked` hibernated rows hibernated 5 days ago
 // (row i later than row i+1, so lower index = more recently hibernated). A
 // parked row is created in the reverse order of its hibernation, so creation
-// order and hibernation order disagree, as they do in real accounts.
-function fixture(live: number, parked: number) {
+// order and hibernation order disagree, as they do in real accounts. With
+// `parkedBeating`, parked rows heartbeat now as well, as they do while the
+// daemon runs: it keeps every parked session on its heartbeat list.
+function fixture(live: number, parked: number, parkedBeating = false) {
   const managed_sessions: any[] = [];
   const conversations: any[] = [];
   const session_insights: any[] = [];
@@ -53,7 +60,7 @@ function fixture(live: number, parked: number) {
     managed_sessions.push({
       _id: `managed_sessions_${i}`, session_id: `sess${i}`, conversation_id: conv, user_id: USER,
       pid: 100 + i, started_at: NOW - 10 * 86_400_000,
-      last_heartbeat: isParked ? NOW - 5 * 86_400_000 - i : NOW - i,
+      last_heartbeat: isParked && !parkedBeating ? NOW - 5 * 86_400_000 - i : NOW - i,
       ...(isParked ? { agent_status: "hibernated", hibernated_at: NOW - 5 * 86_400_000 - i } : { agent_status: "working" }),
     });
     conversations.push({ _id: conv, user_id: USER, title: `Session ${i}`, updated_at: NOW - i, ...(i % 7 === 0 ? { inbox_killed_at: NOW - 1 } : {}) });
@@ -65,10 +72,10 @@ function fixture(live: number, parked: number) {
   return { managed_sessions, conversations, session_insights, session_metrics };
 }
 
-async function list(live: number, parked: number) {
-  const { db, reads } = countingDb(makeFakeDb(fixture(live, parked), { indexes: schemaIndexes(schema as any) }));
+async function list(live: number, parked: number, parkedBeating = false) {
+  const { db, reads, docs } = countingDb(makeFakeDb(fixture(live, parked, parkedBeating), { indexes: schemaIndexes(schema as any) }));
   const rows = await performListActiveSessions({ db } as any, USER);
-  return { rows, reads: reads() };
+  return { rows, reads: reads(), docs: docs() };
 }
 
 describe("listActiveSessions reads", () => {
@@ -78,6 +85,24 @@ describe("listActiveSessions reads", () => {
     const ids = new Set(rows.map((r: any) => r.session_id));
     for (let i = 0; i < LIVE; i++) expect(ids.has(`sess${i}`)).toBe(true);
     expect(reads).toBeLessThan(CONVEX_READ_LIMIT);
+  });
+
+  test("parked sessions that still heartbeat never push a working session off the page", async () => {
+    const { rows, reads, docs } = await list(LIVE, 1000, true);
+    const ids = new Set(rows.map((r: any) => r.session_id));
+    for (let i = 0; i < LIVE; i++) expect(ids.has(`sess${i}`)).toBe(true);
+    // Parked rows come only from the hibernated read, so its cap and its mark hold.
+    expect(rows.filter((r: any) => r.agent_status === "hibernated").length).toBe(HIBERNATED_SESSIONS_CAP);
+    expect(rows.filter((r: any) => r.older_hibernated_omitted).length).toBe(1);
+    expect(reads).toBeLessThan(CONVEX_READ_LIMIT);
+    expect(docs).toBeLessThan(CONVEX_DOCUMENT_LIMIT);
+  });
+
+  test("a live session that never reported a status is still listed", async () => {
+    const data = fixture(3, 0);
+    delete data.managed_sessions[1].agent_status;
+    const rows = await performListActiveSessions({ db: makeFakeDb(data, { indexes: schemaIndexes(schema as any) }) } as any, USER);
+    expect(rows.map((r: any) => r.session_id).sort()).toEqual(["sess0", "sess1", "sess2"]);
   });
 
   test("3000 hibernated and 600 live: every live row listed whole, reads under the limit", async () => {
@@ -96,6 +121,7 @@ describe("listActiveSessions reads", () => {
     const atCap = await list(LIVE_SESSIONS_CAP, HIBERNATED_SESSIONS_CAP + 1);
     const tenTimes = await list(10 * LIVE_SESSIONS_CAP, 10 * HIBERNATED_SESSIONS_CAP);
     expect(tenTimes.reads).toBe(atCap.reads);
+    expect(tenTimes.docs).toBe(atCap.docs);
     expect(tenTimes.reads).toBeLessThan(CONVEX_READ_LIMIT);
     expect(tenTimes.rows.length).toBe(LIVE_SESSIONS_CAP + HIBERNATED_SESSIONS_CAP);
   });
