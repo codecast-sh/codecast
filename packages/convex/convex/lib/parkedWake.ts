@@ -134,8 +134,10 @@ export async function restampParkedWake(ctx: { db: any }, convId: Id<"conversati
 }
 
 /** A worker this session launched still holds a fleet slot, queued or running
- *  (subagentFleet.ts). */
+ *  (subagentFleet.ts). A running slot is a subagent_slots row; "running" on a
+ *  conversation is only on workers that took theirs before that table. */
 async function hasHeldWorker(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
+  if (await ctx.db.query("subagent_slots").withIndex("by_parent", (q: any) => q.eq("parent_conversation_id", convId)).first()) return true;
   for (const slot of ["running", "queued"] as const) {
     const worker = await ctx.db
       .query("conversations")
@@ -290,7 +292,9 @@ const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids"
 // What makes a session stop holding its task (holdsTask): leaving it, being
 // killed, or turning to review it. Completing does not: a wake resumes it.
 const HOLDER_FIELDS = ["active_task_id", "inbox_killed_at", "review_of_task_id"] as const;
-// A worker's fleet slot, which its parent's "worker" stamp reads.
+// A worker's fleet slot, which its parent's "worker" stamp reads: a queued
+// (or legacy running) one on its row; a running one is a subagent_slots row,
+// followed on its insert and delete.
 const SLOT_FIELDS = ["subagent_slot", "parent_conversation_id"] as const;
 // A priority's sleep, which its own session's "priority" stamp reads (priorityHoldsAsleep).
 const PRIORITY_FIELDS = ["status", "snoozed_until", "check_at", "session_id"] as const;
@@ -397,6 +401,7 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
         if (doc?.active_task_id || doc?.parked_on_task_ids?.length) await restampIds([id]);
         if ((doc?.subagent_slot || workerParksLead(doc)) && doc?.parent_conversation_id) await restampIds([doc.parent_conversation_id]);
       } else if (table === "agent_tasks" && isArmedSpawnTrigger(doc)) await restampIds([doc.created_by_conversation_id]);
+      else if (table === "subagent_slots") await restampIds([doc?.parent_conversation_id]);
       // A new task has no bound session yet. A dependent already naming its
       // short id is not found here (no index holds blocked_by refs).
       return id;
@@ -439,9 +444,10 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       return res;
     },
     async delete(id: any) {
-      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("agent_tasks", id) ? "trigger" : null;
+      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("agent_tasks", id) ? "trigger" : is("subagent_slots", id) ? "slot" : null;
       const before = watched ? await rawDb.get(id) : null;
       const res = await db.delete(id);
+      if (before && watched === "slot") await restampIds([before.parent_conversation_id]);
       if (before && watched === "run") await runChanged(before, null);
       else if (before && watched === "task") await taskChanged(before, null);
       else if (before && watched === "trigger" && isArmedSpawnTrigger(before)) await restampIds([before.created_by_conversation_id]);
