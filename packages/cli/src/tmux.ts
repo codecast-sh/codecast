@@ -5,9 +5,8 @@ import * as path from "node:path";
 import { defaultConfigDir } from "./config/configDir.js";
 import { startLaunchdJob, startLaunchdJobAsync, stopLaunchdJob } from "./launchdJob.js";
 import { tmuxSessionEnvUpdates } from "./processEnv.js";
-import { joinListings, ownServerSession, routeTmuxArgs, runRouted, runRoutedSync, sessionServerKey, sessionSocketName, splitServerFlags, tmuxCallWrites, tmuxSocketDir } from "./tmuxRoute.js";
+import { joinListings, ownServerSession, paneLogOf, readPaneExit, routeTmuxArgs, runRouted, runRoutedSync, sessionServerKey, sessionSocketName, splitServerFlags, tmuxCallWrites, tmuxSocketDir } from "./tmuxRoute.js";
 import { fleetInventory } from "./tmuxFleetInventory.js";
-import { paneLogOf, readPaneExit } from "./paneExit.js";
 
 const ENRICHED_PATH = TOOL_PATH;
 

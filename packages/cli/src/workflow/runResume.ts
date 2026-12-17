@@ -15,7 +15,7 @@ import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { LINE_DEPLOY_GRAPH } from "@codecast/shared/contracts/lineDeploy";
 import type { NodeOutcome, WorkflowGraph, WorkflowNode, WorkflowRunState } from "./types";
 import { stationNotRun } from "./commandStation";
-import { PANE_WRAPPER, RUNNER_EXIT_MARK, readPaneExit } from "../paneExit.js";
+import { PANE_WRAPPER, RUNNER_EXIT_MARK, readPaneExit } from "../tmuxRoute.js";
 
 // ─── The runner's claim on a run ──────────────────────────
 

@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { paneCommand } from "./workflow/runResume.js";
-import { readPaneExit, RUNNER_EXIT_MARK } from "./paneExit.js";
+import { readPaneExit, RUNNER_EXIT_MARK } from "./tmuxRoute.js";
 import { spawnSync } from "./proc.js";
 import { tmuxRun, tmuxRunAsync } from "./tmux.js";
 import { sessionServerSockets, tmuxSocketDir, withTmuxSession } from "./tmuxRoute.js";
