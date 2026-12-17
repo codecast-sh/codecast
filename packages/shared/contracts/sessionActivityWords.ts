@@ -34,6 +34,7 @@ export function sessionActivityWords<T extends DormantTriggerRow>(a: SessionActi
     case "waiting":
       if (a.on) return `waiting on ${waitTarget(a.on)}`;
       if (a.wake?.kind === "blocker") return "waiting on a blocker landing";
+      if (a.wake?.kind === "priority") return "its priority is asleep";
       return a.wake?.kind === "worker" ? "waiting on a worker it started" : "waiting on a task";
     case "scheduled": {
       const w = a.wake;
