@@ -1,4 +1,6 @@
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
 
@@ -43,7 +45,9 @@ export const MIRROR_LIVE_SLACK_MS = 30 * 60_000;
 // anyway — cap what we mirror per message.
 const MAX_CONTENT_CHARS = 32_000;
 // Stay well under the per-mutation write budget even if every row is at cap.
-const MAX_BATCH_CONTENT_CHARS = 4_000_000;
+// The plan crosses from a query to a mutation as a function argument, so this
+// also keeps it well under the argument size limit (3 bytes a char at worst).
+const MAX_BATCH_CONTENT_CHARS = 2_000_000;
 // Each mirrored row costs ~2 system ops (dedup .first() + insert/patch) plus
 // at most one conversation get (cached per batch — messages cluster by
 // conversation) on top of the scan reads, against a ~4096 ops/transaction
@@ -57,23 +61,49 @@ const MAX_BATCH_ROWS = 1200;
 const GC_BATCH = 200;
 
 type MirrorDb = Pick<import("./_generated/server").MutationCtx["db"], "query" | "insert" | "patch" | "delete" | "get">;
+type MirrorReadDb = Pick<MirrorDb, "query" | "get">;
 type MirrorBudget = { copied: number; content: number; broke: boolean };
+type MirrorDoc = {
+  message_id: Id<"messages">;
+  conversation_id: Id<"conversations">;
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  timestamp: number;
+  tool_calls_count?: number;
+  tool_results_count?: number;
+  source_created_at: number;
+  user_id?: Id<"users">;
+  team_id?: Id<"teams">;
+};
+
+// What one tick will write, read from a snapshot. `base_cursor` is the
+// settle cursor the plan started from (null when the state row did not exist
+// yet), so applying it after another tick moved the cursor is refused.
+export type MirrorPlan = {
+  now: number;
+  base_cursor: number | null;
+  docs: MirrorDoc[];
+  cursor: number;
+  fresh_cursor: number;
+  scanned: number;
+  fresh_scanned: number;
+  caught_up: boolean;
+};
 
 const sameMirrorRow = (existing: Record<string, unknown>, doc: Record<string, unknown>) =>
   Object.keys(doc).every((k) => existing[k] === doc[k]);
 
-// Copy messages created in (from, ceiling) into the mirror, oldest first.
-// Upserts by message_id and skips rows whose mirrored fields are unchanged, so
-// a second walk over the same span writes only what changed since the first.
+// Read messages created in (from, ceiling), oldest first, into mirror docs.
 // Returns where the walk stopped: the ceiling once drained, or just before the
 // first row a spent budget skipped (the next run re-reads it).
 async function walkMessages(
-  db: MirrorDb,
+  db: MirrorReadDb,
   from: number,
   ceiling: number,
   limit: number,
   budget: MirrorBudget,
-  convScope: Map<string, { user_id?: any; team_id?: any }>,
+  convScope: Map<string, { user_id?: Id<"users">; team_id?: Id<"teams"> }>,
+  out: MirrorDoc[],
 ): Promise<{ cursor: number; scanned: number }> {
   const rows = await db
     .query("messages")
@@ -91,10 +121,6 @@ async function walkMessages(
     }
     budget.content -= content.length;
     budget.copied++;
-    const existing = await db
-      .query("message_search_recent")
-      .withIndex("by_message_id", (q) => q.eq("message_id", msg._id))
-      .first();
     const convKey = msg.conversation_id.toString();
     let scope = convScope.get(convKey);
     if (!scope) {
@@ -102,7 +128,7 @@ async function walkMessages(
       scope = { user_id: conv?.user_id, team_id: conv?.team_id };
       convScope.set(convKey, scope);
     }
-    const doc = {
+    out.push({
       message_id: msg._id,
       conversation_id: msg.conversation_id,
       role: msg.role,
@@ -113,9 +139,7 @@ async function walkMessages(
       source_created_at: msg._creationTime,
       user_id: scope.user_id,
       team_id: scope.team_id,
-    };
-    if (!existing) await db.insert("message_search_recent", doc);
-    else if (!sameMirrorRow(existing, doc)) await db.patch(existing._id, doc);
+    });
   }
   // Drained below the limit = nothing else exists before the ceiling, so the
   // ceiling IS the watermark. Without this, a quiet fleet leaves the cursor
@@ -125,95 +149,137 @@ async function walkMessages(
   return { cursor, scanned: rows.length };
 }
 
-// Handler body as a plain exported function so bun tests can drive it with a
-// fake ctx (same pattern as performNeedsInputCheck / teamSend tests). `now` is
-// injectable for tests; the mutation always passes the real clock.
-//
 // Two walks per tick. The fresh walk copies messages seconds after they land,
 // so the session you were just in is searchable right away. The settle walk
 // trails by SWEEP_LAG_MS and re-copies the same rows once post-insert patches
-// (streamed text, dedup) have landed; it writes only rows whose text changed,
-// and it owns the backfill and the liveness cursor.
+// (streamed text, dedup) have landed; it owns the backfill and the liveness
+// cursor.
+//
+// Planning is read-only and runs as a query. The walks read the conversation
+// of every message they copy, and those are exactly the conversations
+// addMessages is patching: inside a mutation each such read put the tick in
+// an OCC loop (up to 21 retries a firing on 2026-12-10, a minute per firing,
+// so the cron skipped ~200 runs an hour). A query reads a snapshot and never
+// conflicts; the mutation that applies the plan touches only mirror tables.
+export async function planMirrorAdvance(
+  ctx: { db: MirrorReadDb },
+  args: { batch?: number; now: number },
+): Promise<MirrorPlan> {
+  const now = args.now;
+  const state = await ctx.db.query("search_mirror_state").first();
+  const baseCursor = state?.cursor ?? now - MIRROR_WINDOW_MS;
+
+  // Read budget bounds the batch: message docs are read whole (tool_results
+  // and all), so thousands of maximal docs approach the transaction read
+  // ceiling well before the write-side content budget trips.
+  const limit = Math.min(Math.max(args.batch ?? 400, 1), MAX_BATCH_ROWS);
+  const ceiling = now - SWEEP_LAG_MS;
+  const budget: MirrorBudget = { copied: 0, content: MAX_BATCH_CONTENT_CHARS, broke: false };
+  // Conversation owner/team stamps, cached per tick — a batch's messages
+  // cluster into few conversations, so this is ~1 get per conversation,
+  // not per row.
+  const convScope = new Map<string, { user_id?: Id<"users">; team_id?: Id<"teams"> }>();
+  const docs: MirrorDoc[] = [];
+
+  // The settle walk covers everything below its ceiling, so the fresh walk
+  // never starts below it, even after an outage.
+  const freshFrom = Math.max(state?.fresh_cursor ?? 0, ceiling - 1);
+  const fresh = await walkMessages(ctx.db, freshFrom, now - FRESH_LAG_MS, MAX_FRESH_ROWS, budget, convScope, docs);
+  const settle = budget.broke
+    ? { cursor: baseCursor, scanned: 0 }
+    : await walkMessages(ctx.db, baseCursor, ceiling, limit, budget, convScope, docs);
+
+  return {
+    now,
+    base_cursor: state?.cursor ?? null,
+    docs,
+    cursor: settle.cursor,
+    fresh_cursor: fresh.cursor,
+    scanned: settle.scanned,
+    fresh_scanned: fresh.scanned,
+    // A budget break leaves unprocessed rows behind the cursor — never
+    // report that as caught up, or supervisors stop driving the catch-up.
+    caught_up: settle.scanned < limit && !budget.broke,
+  };
+}
+
+// Upserts by message_id and skips rows whose mirrored fields are unchanged, so
+// a second walk over the same span writes only what changed since the first.
+export async function applyMirrorPlan(ctx: { db: MirrorDb }, plan: MirrorPlan) {
+  const now = plan.now;
+  const state = await ctx.db.query("search_mirror_state").first();
+  if ((state?.cursor ?? null) !== plan.base_cursor) {
+    return { skipped: "cursor moved since the plan was read" as const };
+  }
+
+  let written = 0;
+  for (const doc of plan.docs) {
+    const existing = await ctx.db
+      .query("message_search_recent")
+      .withIndex("by_message_id", (q) => q.eq("message_id", doc.message_id))
+      .first();
+    if (!existing) await ctx.db.insert("message_search_recent", doc);
+    else if (!sameMirrorRow(existing, doc)) await ctx.db.patch(existing._id, doc);
+    else continue;
+    written++;
+  }
+
+  // Age out rows that left the window. During backfill the mirror is young
+  // and this finds nothing.
+  const expired = await ctx.db
+    .query("message_search_recent")
+    .withIndex("by_source_created_at", (q) =>
+      q.lt("source_created_at", now - MIRROR_WINDOW_MS),
+    )
+    .take(GC_BATCH);
+  for (const row of expired) {
+    await ctx.db.delete(row._id);
+  }
+
+  if (state) {
+    await ctx.db.patch(state._id, { cursor: plan.cursor, fresh_cursor: plan.fresh_cursor, updated_at: now });
+  } else {
+    await ctx.db.insert("search_mirror_state", { cursor: plan.cursor, fresh_cursor: plan.fresh_cursor, updated_at: now });
+  }
+
+  // Liveness flag lives in its OWN row and is written only on transitions —
+  // searches subscribe to it, and a per-tick patch here would re-run every
+  // open search each cron cycle. Hysteresis: go live only when clearly
+  // caught up (half the slack); go dead only when clearly beyond it.
+  const lagMs = Math.max(0, now - plan.cursor);
+  const liveRow = await ctx.db.query("search_mirror_live").first();
+  const isLive = liveRow?.live ?? false;
+  const shouldLive = isLive
+    ? lagMs < MIRROR_LIVE_SLACK_MS
+    : lagMs < MIRROR_LIVE_SLACK_MS / 2;
+  if (!liveRow) {
+    await ctx.db.insert("search_mirror_live", { live: shouldLive });
+  } else if (liveRow.live !== shouldLive) {
+    await ctx.db.patch(liveRow._id, { live: shouldLive });
+  }
+
+  return {
+    scanned: plan.scanned,
+    fresh_scanned: plan.fresh_scanned,
+    copied: plan.docs.length,
+    written,
+    expired: expired.length,
+    cursor: plan.cursor,
+    fresh_cursor: plan.fresh_cursor,
+    lag_ms: lagMs,
+    live: shouldLive,
+    caught_up: plan.caught_up,
+  };
+}
+
+// Plan and apply against one ctx: what the action does across a query and a
+// mutation, in one call, so bun tests drive the real walker with a fake ctx.
 export async function performMirrorAdvance(
   ctx: { db: MirrorDb },
   args: { batch?: number; now?: number },
 ) {
-  {
-    const now = args.now ?? Date.now();
-    let state = await ctx.db.query("search_mirror_state").first();
-    if (!state) {
-      const id = await ctx.db.insert("search_mirror_state", {
-        cursor: now - MIRROR_WINDOW_MS,
-        updated_at: now,
-      });
-      state = (await ctx.db.get(id))!;
-    }
-
-    // Read budget bounds the batch: message docs are read whole (tool_results
-    // and all), so thousands of maximal docs approach the transaction read
-    // ceiling well before the write-side content budget trips.
-    const limit = Math.min(Math.max(args.batch ?? 400, 1), MAX_BATCH_ROWS);
-    const ceiling = now - SWEEP_LAG_MS;
-    const budget: MirrorBudget = { copied: 0, content: MAX_BATCH_CONTENT_CHARS, broke: false };
-    // Conversation owner/team stamps, cached per tick — a batch's messages
-    // cluster into few conversations, so this is ~1 get per conversation,
-    // not per row.
-    const convScope = new Map<string, { user_id?: any; team_id?: any }>();
-
-    // The settle walk covers everything below its ceiling, so the fresh walk
-    // never starts below it, even after an outage.
-    const freshFrom = Math.max(state.fresh_cursor ?? 0, ceiling - 1);
-    const fresh = await walkMessages(ctx.db, freshFrom, now - FRESH_LAG_MS, MAX_FRESH_ROWS, budget, convScope);
-    const settle = budget.broke
-      ? { cursor: state.cursor, scanned: 0 }
-      : await walkMessages(ctx.db, state.cursor, ceiling, limit, budget, convScope);
-    const newCursor = settle.cursor;
-    const caughtUp = settle.scanned < limit && !budget.broke;
-
-    // Age out rows that left the window. During backfill the mirror is young
-    // and this finds nothing.
-    const expired = await ctx.db
-      .query("message_search_recent")
-      .withIndex("by_source_created_at", (q) =>
-        q.lt("source_created_at", now - MIRROR_WINDOW_MS),
-      )
-      .take(GC_BATCH);
-    for (const row of expired) {
-      await ctx.db.delete(row._id);
-    }
-
-    await ctx.db.patch(state._id, { cursor: newCursor, fresh_cursor: fresh.cursor, updated_at: now });
-
-    // Liveness flag lives in its OWN row and is written only on transitions —
-    // searches subscribe to it, and a per-tick patch here would re-run every
-    // open search each cron cycle. Hysteresis: go live only when clearly
-    // caught up (half the slack); go dead only when clearly beyond it.
-    const lagMs = Math.max(0, now - newCursor);
-    const liveRow = await ctx.db.query("search_mirror_live").first();
-    const isLive = liveRow?.live ?? false;
-    const shouldLive = isLive
-      ? lagMs < MIRROR_LIVE_SLACK_MS
-      : lagMs < MIRROR_LIVE_SLACK_MS / 2;
-    if (!liveRow) {
-      await ctx.db.insert("search_mirror_live", { live: shouldLive });
-    } else if (liveRow.live !== shouldLive) {
-      await ctx.db.patch(liveRow._id, { live: shouldLive });
-    }
-
-    return {
-      scanned: settle.scanned,
-      fresh_scanned: fresh.scanned,
-      copied: budget.copied,
-      expired: expired.length,
-      cursor: newCursor,
-      fresh_cursor: fresh.cursor,
-      lag_ms: lagMs,
-      live: shouldLive,
-      // A budget break leaves unprocessed rows behind the cursor — never
-      // report that as caught up, or supervisors stop driving the catch-up.
-      caught_up: caughtUp,
-    };
-  }
+  const plan = await planMirrorAdvance(ctx, { batch: args.batch, now: args.now ?? Date.now() });
+  return applyMirrorPlan(ctx, plan);
 }
 
 // A deleted message leaves the mirror with it, or search keeps matching text
@@ -229,9 +295,46 @@ export async function dropMirroredMessage(
   if (row) await ctx.db.delete(row._id);
 }
 
-export const advance = internalMutation({
+export const planAdvance = internalQuery({
+  args: { batch: v.optional(v.number()), now: v.number() },
+  handler: async (ctx, args): Promise<MirrorPlan> => planMirrorAdvance(ctx, args),
+});
+
+const mirrorDocValidator = v.object({
+  message_id: v.id("messages"),
+  conversation_id: v.id("conversations"),
+  role: v.union(v.literal("user"), v.literal("assistant"), v.literal("system"), v.literal("tool")),
+  content: v.string(),
+  timestamp: v.number(),
+  tool_calls_count: v.optional(v.number()),
+  tool_results_count: v.optional(v.number()),
+  source_created_at: v.number(),
+  user_id: v.optional(v.id("users")),
+  team_id: v.optional(v.id("teams")),
+});
+
+export const applyAdvance = internalMutation({
+  args: {
+    plan: v.object({
+      now: v.number(),
+      base_cursor: v.union(v.number(), v.null()),
+      docs: v.array(mirrorDocValidator),
+      cursor: v.number(),
+      fresh_cursor: v.number(),
+      scanned: v.number(),
+      fresh_scanned: v.number(),
+      caught_up: v.boolean(),
+    }),
+  },
+  handler: async (ctx, args) => applyMirrorPlan(ctx, args.plan),
+});
+
+export const advance = internalAction({
   args: { batch: v.optional(v.number()) },
-  handler: async (ctx, args) => performMirrorAdvance(ctx, args),
+  handler: async (ctx, args): Promise<Awaited<ReturnType<typeof applyMirrorPlan>>> => {
+    const plan: MirrorPlan = await ctx.runQuery(internal.searchMirror.planAdvance, { batch: args.batch, now: Date.now() });
+    return ctx.runMutation(internal.searchMirror.applyAdvance, { plan });
+  },
 });
 
 // One-shot migration: stamp user_id/team_id onto mirror rows written before
