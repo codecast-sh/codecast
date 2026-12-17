@@ -117,6 +117,7 @@ export function projectPrincipalTeam(team: Record<string, any>, membership: Reco
     // Installed apps policy (teams.setAppsPolicy); unset reads as the default (pageApp teamAppsPolicy).
     ...(team.apps_install !== undefined ? { apps_install: team.apps_install } : {}),
     ...(team.apps_full_access !== undefined ? { apps_full_access: team.apps_full_access } : {}),
+    ...(team.record_huddles !== undefined ? { record_huddles: team.record_huddles } : {}),
     role: membership.role,
     joined_at: membership.joined_at,
     visibility: currentMembershipVisibility(membership),
