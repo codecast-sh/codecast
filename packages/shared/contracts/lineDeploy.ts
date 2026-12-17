@@ -126,12 +126,15 @@ export function deployCannotPush(d: { status?: string | null; steps?: ReadonlyAr
 
 /**
  * Whether a pause may cancel a deploy a machine runs: one still requested, or running with no pushing step running
- * and its Roll out not begun. Cancelling closes the row and stops its run, so nothing it has not pushed goes out.
+ * or entered (its CLI said it was about to run that step's command before the runner marked the step running), and
+ * its Roll out not begun. Cancelling closes the row and stops its run, so nothing it has not pushed goes out. A deploy
+ * that is past this point when the pause lands is cancelled as it enters its next step (deploys.report `entering`).
  */
-export function pauseMayCancel(d: { status?: string | null; steps?: ReadonlyArray<{ id: string; status: string }> | null }): boolean {
+export function pauseMayCancel(d: { status?: string | null; entered?: string | null; steps?: ReadonlyArray<{ id: string; status: string }> | null }): boolean {
   if (d.status === "requested") return true;
   if (d.status !== "running") return false;
   const steps = d.steps ?? [];
   if (steps.some((s) => PUSHING_STEPS.has(s.id) && s.status === "running")) return false;
+  if (d.entered && PUSHING_STEPS.has(d.entered) && !steps.some((s) => s.id === d.entered && (s.status === "completed" || s.status === "failed"))) return false;
   return !steps.some((s) => s.id === "rollout" && s.status !== "pending");
 }

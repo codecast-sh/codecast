@@ -239,7 +239,7 @@ export async function cancelForPause(ctx: any, workspace: string, repository: st
   for (const t of targets.filter((x) => !sendsThroughGithub(x) && x.device_id)) {
     for (const d of await targetDeploys(ctx, workspace, t.name, 30)) {
       if (d.short_id === keep || d.action === "rollback" || (d.repository && d.repository !== repository)) continue;
-      if (!pauseMayCancel({ status: d.status, steps: await deployRunSteps(ctx, d) })) continue;
+      if (!pauseMayCancel({ status: d.status, entered: d.entered, steps: await deployRunSteps(ctx, d) })) continue;
       const closed = { status: "cancelled" as const, cancel: { by, at: now, why }, finished_at: now, updated_at: now };
       await ctx.db.patch(d._id, closed);
       await stopRunOfClosed(ctx, { ...d, ...closed }, now);
