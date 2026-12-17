@@ -27,7 +27,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, sessionMessageIntentOf, trustedAgentStatus, restoreFrameTags, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -147,7 +147,7 @@ const HOLD_SCREEN_MAX_CHARS = 6000;
 
 async function rependPendingMessage(
   ctx: { db: any },
-  message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string; retry_count: number },
+  message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string; retry_count: number } & PendingRowFields,
   retryCount: number,
   hold?: { reason: string; screen?: string },
   force?: boolean,
@@ -156,6 +156,7 @@ async function rependPendingMessage(
   if (isTerminalPendingStatus(message.status)) return false;
   const conversation = await ctx.db.get(message.conversation_id);
   if (conversation && isConversationSafetyBlocked(conversation)) return false;
+  if (isAlreadyRepended(message, retryCount, hold, force)) return true;
   await ctx.db.patch(message._id, {
     status: "pending" as const,
     retry_count: retryCount,
@@ -170,13 +171,22 @@ async function rependPendingMessage(
 
 export async function patchPendingMessageStatus(
   ctx: { db: any },
-  message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string; delivery_disposition_reason?: string },
+  message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string } & PendingRowFields,
   patch: { status: PendingStatus; delivered_at?: number; paste_verified_at?: number }
 ): Promise<boolean> {
   if (isFencedPendingMessage(message)) return false;
   if (isTerminalPendingStatus(message.status)) return false;
   // Leaving the unconfirmed state (a late echo, a cancel) drops the reason with it.
   const leavesUnconfirmed = isUnconfirmedRow(message) && patch.status !== "failed";
+  // A repeated status report (the daemon's dedup pass re-marks "injected" on
+  // every scan) changes nothing: same status, same delivered_at, and a paste
+  // already stamped keeps its first stamp, which is when the ack grace began.
+  if (
+    !leavesUnconfirmed
+    && message.status === patch.status
+    && message.delivered_at === patch.delivered_at
+    && (patch.paste_verified_at === undefined || message.paste_verified_at !== undefined)
+  ) return true;
   await ctx.db.patch(message._id, leavesUnconfirmed ? { ...patch, delivery_disposition_reason: undefined } : patch);
   if (patch.status === "delivered") await clearPaneRefused(ctx, message.conversation_id);
   if (patch.status === "delivered" || patch.status === "cancelled") {
