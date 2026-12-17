@@ -83,6 +83,22 @@ test("nothing in it for your priorities, when the listener took nothing from it"
   expect(banner()?.textContent).toContain("Nothing in it for your priorities");
 });
 
+test("under the page's filters: only the changed priorities they keep, and gone when they keep none", async () => {
+  answer = { call, ended_at: Date.now() - H, until: null, heard: { noted: ["pri-3", "pri-5"], started: ["pri-7"] } };
+  const renderWith = (keeps: (id: string) => boolean) =>
+    act(async () => root.render(<MemoryRouter initialEntries={["/priorities"]}><CallLiveLine keeps={keeps} /></MemoryRouter>));
+  await renderWith((id) => id === "pri-5");
+  const rows = [...banner()!.querySelectorAll("[data-call-changed-priority]")];
+  expect(rows.map((r) => r.getAttribute("data-call-changed-priority"))).toEqual(["pri-5"]);
+  expect(banner()?.textContent).toContain("changed 1 priority");
+  await renderWith(() => false);
+  expect(banner()).toBeNull();
+  // Still reading the call: nothing to filter yet, so it stays.
+  answer = { call, ended_at: Date.now() - H, until: Date.now() + H, heard: null };
+  await renderWith(() => false);
+  expect(banner()?.getAttribute("data-call-live-line")).toBe("listening");
+});
+
 test("closing it keeps that call gone, and a later call shows", async () => {
   const ended = Date.now() - H;
   answer = { call, ended_at: ended, until: null, heard: { noted: ["pri-3"], started: [] } };
