@@ -18,6 +18,8 @@ export type { PriorityRow };
  * background-coloured digits stay legible in every theme (cream on the classic light cyan alone is about 2.9:1).
  */
 export const RANK_FILL = "bg-[color-mix(in_srgb,var(--sol-cyan)_70%,var(--sol-text))] text-sol-bg";
+/** The rank's cyan as ink, for a mark that stands beside the ranks without being one: an evaluating priority's ring and filled goal flag. */
+export const RANK_INK = "text-[color:color-mix(in_srgb,var(--sol-cyan)_70%,var(--sol-text))]";
 
 /** When the viewer's pass here runs, beside the list's rows (shared/contracts PriorityList). */
 export type PriorityListMeta = Pick<PriorityList, "next_pass_at" | "behind_by_ms">;
