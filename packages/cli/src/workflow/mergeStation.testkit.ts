@@ -186,8 +186,16 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
     ".codecast/workspace.toml": `[[ship.deploy]]\nname = "${name}"\nwhen = ["api/**"]\nrun = ${JSON.stringify(run)}\nstage = "before_push"\n`,
     ".codecast/deploy.toml": `[[target]]\nname = "backend"\nship = "${name}"\nlive = "marker"\npolicy = "release"\n`,
   });
+  /** Whether `landed` is `head` with the run's Codecast-Run trailer on its message (landBatch.ts withRunTrailer): the
+   *  same tree on the same parent, which is how a direct landing of an unmoved head reaches main. */
+  const marked = (landed: string, head: string, runId = "run_1") => {
+    git(work, "fetch", "-q", "origin");
+    const at = (rev: string) => git(work, "rev-parse", rev);
+    return landed !== head && at(`${landed}^{tree}`) === at(`${head}^{tree}`) && at(`${landed}^`) === at(`${head}^`)
+      && git(work, "log", "-1", "--format=%B", landed) === `${git(work, "log", "-1", "--format=%B", head)}\n\nCodecast-Run: ${runId}`;
+  };
   /** The station with no pull request: `cast ship land` landing `head` straight onto main. */
   const land = (head: string, extra: Partial<MergeStationArgs> = {}) => run({ pr: null, head, ...extra });
-  return { root, work, runDir, origin, git, write, commit, numbered, branch, advanceMain, onMain, profile, ci, proof, answers, posts, logged, run, land, gh, merged, originMain, originBranch, trees, scratch, exec,
+  return { root, work, runDir, origin, git, write, commit, numbered, branch, advanceMain, onMain, profile, ci, proof, answers, posts, logged, run, land, marked, gh, merged, originMain, originBranch, trees, scratch, exec,
     main: () => mainSha, done: () => rmSync(root, { recursive: true, force: true }) };
 }

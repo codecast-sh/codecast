@@ -14,12 +14,13 @@ describe("cast ship land", () => {
     try {
       const head = s.branch("feature.txt", "new\n");
       const r = await s.land(head);
-      expect(r).toEqual({ code: 0, line: head });
-      expect(s.originMain()).toBe(head);
+      expect(r.code).toBe(0);
+      expect(s.marked(r.line, head)).toBe(true);
+      expect(s.originMain()).toBe(r.line);
       expect(s.gh().calls).toEqual([]);
-      expect(JSON.parse(readFileSync(join(s.runDir, "merge.json"), "utf-8"))).toEqual({ sha: head, pr: null, url: `https://github.com/o/r/commit/${head}` });
+      expect(JSON.parse(readFileSync(join(s.runDir, "merge.json"), "utf-8"))).toEqual({ sha: r.line, pr: null, url: `https://github.com/o/r/commit/${r.line}` });
       expect(s.posts.map((p) => p.path)).not.toContain("/cli/line/merge/check");
-      expect(s.posts.find((p) => p.path === "/cli/line/merge/record")!.body).toMatchObject({ sha: head, into: "main" });
+      expect(s.posts.find((p) => p.path === "/cli/line/merge/record")!.body).toMatchObject({ sha: r.line, into: "main" });
     } finally { s.done(); }
   }, T);
 
@@ -33,8 +34,9 @@ describe("cast ship land", () => {
         return { observed: true };
       };
       const r = await s.land(head);
-      expect(r).toEqual({ code: 0, line: head });
-      expect(s.posts.find((p) => p.path === "/cli/line/merge/record")!.body).toMatchObject({ sha: head, into: "main", observed: true });
+      expect(r.code).toBe(0);
+      expect(s.marked(r.line, head)).toBe(true);
+      expect(s.posts.find((p) => p.path === "/cli/line/merge/record")!.body).toMatchObject({ sha: r.line, into: "main", observed: true });
       expect(s.logged.filter((l) => l.includes("could not be recorded"))).toEqual([]);
     } finally { s.done(); }
   }, T);

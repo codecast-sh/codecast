@@ -83,7 +83,8 @@ describe("cast ship land with the landing gate on", () => {
       pool(s, ["failure", "success"]);
       const head = s.branch("feature.txt", "new\n");
       const r = await s.land(head, fast);
-      expect(r).toEqual({ code: 0, line: head });
+      expect(r.code).toBe(0);
+      expect(s.marked(r.line, head)).toBe(true);
       expect(s.logged.some((l) => l.includes("flaky") && l.includes("src/sum.test.ts"))).toBe(true);
     } finally { s.done(); }
   }, T);
@@ -93,7 +94,9 @@ describe("cast ship land with the landing gate on", () => {
     try {
       const p = pool(s, ["infra", "refused", "success"]);
       const head = s.branch("feature.txt", "new\n");
-      expect(await s.land(head, fast)).toEqual({ code: 0, line: head });
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(s.marked(r.line, head)).toBe(true);
       expect(p.asks.length).toBe(3);
     } finally { s.done(); }
   }, T);
@@ -132,7 +135,9 @@ describe("cast ship land with the landing gate on", () => {
       const p = pool(s, []);
       const head = s.branch("feature.txt", "new\n");
       s.answers["/cli/ci/show"] = () => ({ requests: [], runs: [{ kind: "runner", run_kind: "main", name: "acme-ci", status: "completed", conclusion: "success" }] });
-      expect(await s.land(head, fast)).toEqual({ code: 0, line: head });
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(s.marked(r.line, head)).toBe(true);
       expect(p.asks).toEqual([]);
     } finally { s.done(); }
   }, T);
@@ -155,7 +160,9 @@ describe("cast ship land with the landing gate on", () => {
     try {
       const head = s.branch("feature.txt", "new\n");
       s.answers["/cli/ci/gate"] = () => { throw new Error("The server has no /cli/ci/gate route; update it"); };
-      expect(await s.land(head, fast)).toEqual({ code: 0, line: head });
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(s.marked(r.line, head)).toBe(true);
       expect(s.posts.some((x) => x.path === "/cli/ci/request")).toBe(false);
     } finally { s.done(); }
   }, T);
