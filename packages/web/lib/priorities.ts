@@ -13,12 +13,6 @@ import { isOpen, isSleeping } from "./priorityFilters";
 
 export type { PriorityRow };
 
-/**
- * A rank badge's fill and digits: cyan, every priority surface's colour, taken 30% toward the theme's text so the
- * background-coloured digits stay legible in every theme (cream on the classic light cyan alone is about 2.9:1).
- */
-export const RANK_FILL = "bg-[color-mix(in_srgb,var(--sol-cyan)_70%,var(--sol-text))] text-sol-bg";
-
 /** When the viewer's pass here runs, beside the list's rows (shared/contracts PriorityList). */
 export type PriorityListMeta = Pick<PriorityList, "next_pass_at" | "behind_by_ms">;
 
@@ -511,6 +505,8 @@ export type PriorityWrites = {
   snooze: (shortId: string, until: number | null) => void;
   /** Hide a done or closed priority from the Completed timeline, or show it again. */
   archive: (shortId: string, archived: boolean) => void;
+  /** To the bottom of its owner's open priorities. */
+  defer: (shortId: string) => void;
   /** The person's title for one of their priorities: the pass keeps it. */
   renamePriority: (shortId: string, title: string) => void;
   markDone: (shortId: string) => void;
