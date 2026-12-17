@@ -834,7 +834,12 @@ on a workflow target, a deploy still queued and a run not yet at rollout
 (DP18); on a target a machine runs, a deploy with no Send or Roll out
 running and its Roll out not begun, closed as cancelled, which stops its
 line-deploy run (`contracts/lineDeploy` pauseMayCancel). One sending or
-rolling out is left to end.
+rolling out is left to end, and so is one whose CLI said it was entering
+Send or Roll out before the runner marked the step running (`entered`).
+While the pause stands, the CLI says so before each Send, Gate and Roll
+out command (`deploys.report` `entering`), and a deploy that is not a
+rollback is cancelled there instead of running it, so one that was
+sending when the pause landed stops as it reaches its Gate.
 
 Pausing, lifting and rolling back are a permission of their own, separate
 from any deploy grant: team admins (founders) hold it, a member holds it

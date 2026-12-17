@@ -288,6 +288,14 @@ export async function runDeployStep(opts: {
     } });
     if (!ended.ok) return { code: 1, note: ended.why };
   }
+  // Said before the command runs: a deploy entering a step under a standing pause comes back cancelled and stops here.
+  if (opts.step === "send" || opts.step === "gate" || opts.step === "rollout") {
+    const entered = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", entering: opts.step });
+    if (entered?.status === "cancelled") {
+      log(`${opts.deploy} was cancelled by the pause; ${LINE_DEPLOY_STEP_LABELS[opts.step]} does not run\n`);
+      return { code: 0, note: null };
+    }
+  }
   // What went out is named by the time Finish runs (a release's latest.json version); read it fresh.
   const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
   if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };

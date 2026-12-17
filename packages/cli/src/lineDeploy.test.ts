@@ -117,6 +117,17 @@ describe("a deploy step", () => {
     expect(s.posts.some(([, b]) => /waiting for dp-2/.test(b.note ?? ""))).toBe(true);
   });
 
+  test("a deploy entering its Gate under a pause comes back cancelled and runs no gate command", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running" });
+    const post = async (p: string, b: any) => { await s.post(p, b); return b.entering ? { short_id: "dp-3", status: "cancelled" } : {}; };
+    let ran = false;
+    const exec = async () => { ran = true; return 0; };
+    const r = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x", gate: "./gate.sh" }, read: s.read, post, log: () => {}, exec, checkout: async (root: string) => ({ cwd: root, said: null, release: async () => {} }) } as any);
+    expect(r.code).toBe(0);
+    expect(ran).toBe(false);
+    expect(s.posts.find(([, b]) => b.entering)?.[1]).toMatchObject({ entering: "gate" });
+  });
+
   test("a deploy can push until its pushing steps are done: a Gate or Live still running does not hold a rollback once it is closed", () => {
     expect(cannotPush({ status: "running", steps: [{ id: "send", status: "completed" }, { id: "gate", status: "running" }] })).toBe(false);
     expect(cannotPush({ status: "cancelled", steps: [{ id: "send", status: "completed" }, { id: "gate", status: "running" }] })).toBe(true);

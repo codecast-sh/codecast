@@ -39,7 +39,9 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
-import { devPushedOver } from "./deployTargetsState";
+import { devPushedOver, targetRows } from "./deployTargetsState";
+import { activePauseOf } from "./deployPause";
+import { sendsThroughGithub } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
 import { exitFromMachineLeft, machineStoppedSend, moveSend } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
@@ -608,6 +610,9 @@ export const report = mutation({
     device_id: v.optional(v.string()),
     // The reporting CLI waits for a rollback's waits_for before its command runs (lineDeployWait.ts).
     waits_honored: v.optional(v.boolean()),
+    // A machine's CLI is about to run this step's command. Under a standing pause a deploy (not a rollback) entering a
+    // step is cancelled here instead, so one that was sending when the pause landed never goes on to roll out.
+    entering: v.optional(v.union(v.literal("send"), v.literal("gate"), v.literal("rollout"))),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
@@ -654,6 +659,11 @@ export const report = mutation({
       }
       if (d.superseded_by) patch.superseded_by = undefined;
     }
+    if (args.entering) {
+      patch.entered = args.entering;
+      const pause = (patch.status ?? d.status) === "running" && d.action !== "rollback" ? await pauseOfMachineTarget(ctx, d) : null;
+      if (pause) Object.assign(patch, { status: "cancelled", cancel: { by: pause.by.name, at: now, why: `production paused: ${pause.reason}` }, finished_at: now });
+    }
     await ctx.db.patch(d._id, patch);
     if (patch.status && patch.status !== d.status) await onDeployStatus(ctx, d._id);
     if ((patch.status === "failed" || patch.status === "cancelled") && patch.status !== d.status) await stopRunOfClosed(ctx, { ...d, ...patch }, now);
@@ -664,6 +674,14 @@ export const report = mutation({
     return { short_id: d.short_id, status: patch.status ?? d.status };
   },
 });
+
+/** The standing pause over a deploy whose target a machine runs (GitHub targets are cancelled on GitHub, DP18). */
+async function pauseOfMachineTarget(ctx: any, d: Doc<"deploys">): Promise<Doc<"deploy_pauses"> | null> {
+  if (!d.repository) return null;
+  const t = (await targetRows(ctx, d.workspace, d.repository)).find((r: Doc<"deploy_targets">) => r.name === d.target);
+  if (!t || sendsThroughGithub(t) || !t.device_id) return null;
+  return await activePauseOf(ctx, d.workspace, d.repository);
+}
 
 /**
  * A fix is in production only once its deploy is live, so its watch (LE12)
