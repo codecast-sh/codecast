@@ -30,6 +30,7 @@
 // Pure, so the assembler, the vendor import and a regroup pass all read a
 // stream the same way.
 import type { ReplayEvent } from "../contracts/replay";
+import { REFUSED_CODE } from "../contracts/convexErrors";
 import { dropRequestIds, normalizeErrorMessage, replayIssueFingerprint } from "../contracts/signalFingerprint";
 import { isFailedRequest } from "./events";
 
@@ -145,14 +146,18 @@ const isErrorEvent = (e: ReplayEvent): e is ErrorEvent =>
   e.type === "error" || (e.type === "console" && e.level === "error" && !isConvexRefusal(e.message));
 
 /**
- * The line Convex's client logs when a mutation answers with a ConvexError:
- * a refusal the server shaped for the person, which the page shows them. It
- * is the product answering, not a wall, so it files no issue (eg-6441). A
- * plain Error, or a ConvexError nobody caught (an "error" event), still does.
+ * The line Convex's client logs when a call answers with a ConvexError marked
+ * REFUSED_CODE: the server turning the person down with a sentence the page
+ * shows them. That is the product answering, not a failure, so it files no
+ * issue (eg-6441). Any other ConvexError, a plain Error, or a refusal nobody
+ * caught (an "error" event) still files.
  */
 function isConvexRefusal(message: string): boolean {
-  return /^\[CONVEX [A-Z]+\(/.test(message) && /(?:^|\n)\s*Uncaught ConvexError\b|^\[CONVEX [^\]]*\] ConvexError /.test(message);
+  return /^\[CONVEX [A-Z]+\(/.test(message)
+    && /(?:^|\n)\s*Uncaught ConvexError\b|^\[CONVEX [^\]]*\] ConvexError /.test(message)
+    && REFUSED_DATA.test(message);
 }
+const REFUSED_DATA = new RegExp(`"code":\\s*"${REFUSED_CODE}"`);
 
 /**
  * Each error event's failure: errors within ECHO_MS of the one before are one

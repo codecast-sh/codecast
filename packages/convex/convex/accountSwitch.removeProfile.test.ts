@@ -4,6 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { ConvexError } from "convex/values";
+import { REFUSED_CODE } from "@codecast/shared/contracts";
 import { removeAccountProfile } from "./accountSwitch";
 import { makeFakeDb } from "./testDb";
 
@@ -32,7 +33,9 @@ describe("removing a saved profile", () => {
       thrown = e;
     }
     expect(thrown).toBeInstanceOf(ConvexError);
-    expect(JSON.stringify((thrown as ConvexError<any>).data)).toContain("active login");
+    expect((thrown as ConvexError<any>).data.message).toContain("active login");
+    // Marked as a refusal, so the console line Convex's client logs for it files no replay issue.
+    expect((thrown as ConvexError<any>).data.code).toBe(REFUSED_CODE);
     expect(f.tables.daemon_commands).toHaveLength(0);
     expect(f.device.cc_accounts.profiles.map((p: any) => p.name)).toEqual(["ankit", "work"]);
   });
