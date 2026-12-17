@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, formatAnsweredList, formatCalibration, answeredVerdict, printPreview, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, notOpenMessage, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, formatAnsweredList, formatCalibration, answeredVerdict, printPreview, type DecideOption, type DecisionRow } from "./decideCommand.js";
 import { parseAnsweredSince } from "./decideStale.js";
 
 describe("cast decide option parsing", () => {
@@ -118,6 +118,14 @@ describe("cast decide ls formatting", () => {
   it("describes a free-text answer and a withdrawal", () => {
     expect(describeResolution(row({ status: "answered", answer_text: "neither, merge them" }))).toBe("answered: neither, merge them");
     expect(describeResolution(row({ status: "withdrawn" }))).toBe("withdrawn");
+  });
+
+  it("refuses an answer to a card still with its readers without telling the agent to act on an answer", () => {
+    const text = notOpenMessage(row({ status: "checking" }));
+    expect(text).toContain("still with its readers");
+    expect(text).toContain("nothing was recorded");
+    expect(text).not.toContain("Act on that answer");
+    expect(notOpenMessage(row({ status: "answered", answer_text: "ship" }))).toContain("Act on that answer");
   });
 
   it("shows how far the session has run past an open ask", () => {

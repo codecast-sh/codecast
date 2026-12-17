@@ -43,8 +43,11 @@ describe("AuthServer", () => {
     const server = new AuthServer({ port: base, timeout: 1000 });
     servers.push(server);
 
+    // base + 1 is usually the answer, but another process on a busy host can
+    // hold it too, so the server may bump further. What matters is that it moved
+    // off the taken port and reports the one it really bound.
     const port = await server.listen();
-    expect(port).toBe(base + 1);
+    expect(port).toBeGreaterThan(base);
 
     // The browser, told `port`, must reach a live listener there.
     const result = server.waitForCallback();

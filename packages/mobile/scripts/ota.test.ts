@@ -8,6 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 const OTA = path.join(import.meta.dir, 'ota.sh');
+// Each case runs real git (init, clone, push, worktree) and bash: about 1.3s on a laptop, past
+// bun's 5s default on a loaded CI runner.
+const SLOW_MS = 30_000;
 let dir: string;
 let clone: string;
 let calls: string;
@@ -75,20 +78,20 @@ describe('ota.sh signs in to Expo', () => {
       'eas token=from-vault channel:list --json --non-interactive',
       'eas token=from-vault update --channel production --platform ios --message Ship it --non-interactive',
     ]);
-  });
+  }, SLOW_MS);
 
   test('with EXPO_TOKEN from the environment, reading no Vault', () => {
     const r = ota({ EXPO_TOKEN: 'from-env', VAULT_HAS: '1' });
     expect(r.code).toBe(0);
     expect(r.log.some((l) => l.startsWith('cast '))).toBe(false);
     expect(r.log.filter((l) => l.startsWith('eas ')).every((l) => l.startsWith('eas token=from-env '))).toBe(true);
-  });
+  }, SLOW_MS);
 
   test("with the machine's own eas login when the Vault has no token", () => {
     const r = ota({});
     expect(r.code).toBe(0);
     expect(r.log.filter((l) => l.startsWith('eas ')).map((l) => l.split(' ')[2])).toEqual(['whoami', 'channel:list', 'update']);
-  });
+  }, SLOW_MS);
 
   test('stops before any worktree or upload, naming the machine, when nothing signs it in', () => {
     const r = ota({ WHOAMI_EXIT: '1' });
@@ -96,12 +99,12 @@ describe('ota.sh signs in to Expo', () => {
     expect(r.stderr).toBe(`Expo sign-in required on ${spawnSync('hostname', ['-s'], { encoding: 'utf-8' }).stdout.trim()}: no EXPO_TOKEN here, the Vault's expo-publish-token could not be used (Error: expo-publish-token has no value yet), and no eas login on this machine`);
     expect(r.log.filter((l) => l.startsWith('eas ')).map((l) => l.split(' ')[2])).toEqual(['whoami']);
     expect(git(clone, 'worktree', 'list').split('\n')).toHaveLength(1);
-  });
+  }, SLOW_MS);
 
   test("ends on eas's own error when channel:list fails, not a JSON parse of it", () => {
     const r = ota({ VAULT_HAS: '1', LIST_FAILS: '1' });
     expect(r.code).toBe(1);
     expect(r.stderr.split('\n').pop()).toBe('An Expo user account is required to proceed.');
     expect(r.log.some((l) => l.includes(' update '))).toBe(false);
-  });
+  }, SLOW_MS);
 });
