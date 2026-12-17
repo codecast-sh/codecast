@@ -10,6 +10,7 @@ import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { PRIORITY_SESSION_BRIEF } from "./lib/prioritySessionBrief";
 import { settleStatus } from "./lib/priorityLinks";
+import { placeConversationRow } from "./conversations";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(60_000);
@@ -639,6 +640,18 @@ describe("evaluating: the check and the done", () => {
     expect((await w.check(NOW - DAY)).error).toContain("in the future");
   });
 
+  test("a check ahead is its session's wake: setting it stamps the priority's hold, and its firing after the priority left evaluating takes it off", async () => {
+    const w = await evalWorld();
+    const kind = async () => (await w.t.run((ctx: any) => ctx.db.get(w.session))).parked_wake_kind ?? "none";
+    expect(await kind()).toBe("none");
+    await w.check(NOW + 2 * DAY);
+    expect(await kind()).toBe("priority");
+    const [job] = await w.checks();
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "active", check_at: undefined }));
+    expect(await w.fire(job)).toEqual({ woke: false });
+    expect(await kind()).toBe("none");
+  });
+
   test("done clears check_at", async () => {
     const w = await evalWorld();
     await w.check(NOW + DAY);
@@ -716,5 +729,42 @@ describe("cast priorities set --goal", () => {
     expect(await set({ goal_brief: "" })).toEqual({ short_id: "pri-1", goal_brief: null });
     expect(((r) => [r.goal_brief, r.done_when])(await w.row())).toEqual([undefined, "ten teams use the beta weekly for a month"]);
     expect((await set({})).error).toContain("nothing to set");
+  });
+});
+
+describe("a priority asleep holds its session asleep", () => {
+  // Review of ct-112911: a snoozed or set-aside priority cancels its session's
+  // looks, and its wake (the snooze's end, a restore) is a scheduled job or a
+  // person's act that no row field showed, so the session's dormant pin fell
+  // into Needs You after two hours.
+  const HOUR = 3_600_000;
+  async function asleepWorld() {
+    const w = await world();
+    const pinnedAt = NOW - 3 * HOUR;
+    const session = await w.seatSession({ thread_state_status: "dormant", thread_state_at: pinnedAt, updated_at: pinnedAt, last_turn_origin: "machine" });
+    const conv = (): Promise<any> => w.t.run((ctx: any) => ctx.db.get(session));
+    const files = async () => placeConversationRow(await conv(), { agent_status: "dormant", is_idle: true }, false, null, NOW).bucket;
+    const cli = (fn: any, args: Record<string, unknown> = {}) => w.t.mutation(fn, { api_token: ADA, short_id: "pri-1", ...args });
+    return { ...w, session, conv, files, cli };
+  }
+
+  test("set aside files its dormant session under Sleeping, and a restore lets it fall back to its own pin", async () => {
+    const w = await asleepWorld();
+    expect(await w.files()).toBe("needs_input");
+    expect((await w.cli(pri.cliSetAside)).error).toBeUndefined();
+    expect((await w.conv()).parked_wake_kind).toBe("priority");
+    expect(await w.files()).toBe("dormant");
+    expect((await w.cli(pri.cliRestore)).error).toBeUndefined();
+    expect((await w.conv()).parked_wake_kind ?? "none").toBe("none");
+  });
+
+  test("a snooze holds it until the snooze ends, and the end's wake takes the hold off", async () => {
+    const w = await asleepWorld();
+    const until = NOW + 2 * DAY;
+    expect((await w.cli(pri.cliSnooze, { until })).error).toBeUndefined();
+    expect((await w.conv()).parked_wake_kind).toBe("priority");
+    expect(await w.files()).toBe("dormant");
+    await w.t.mutation((internal as any).prioritySessions.wakeFromSnooze, { priority_id: w.p1, snoozed_until: until });
+    expect((await w.conv()).parked_wake_kind ?? "none").toBe("none");
   });
 });

@@ -8,9 +8,6 @@
 // never interleave their convex deploys from here. It lives beside convex's
 // own deploy lock, under the repository's common git dir, so every worktree
 // of the checkout shares it.
-//
-// A deploy step whose checkout does not hold the commit it sends runs in one
-// of these trees too, at that commit (deployAtCommit.ts).
 
 import type { ChildProcess } from "../proc.js";
 import { watchSteps } from "../land/stepProgress.js";
@@ -210,7 +207,7 @@ export async function treeWithRetries(make: () => Promise<ScratchTree>, why: str
 
 /** A worktree acquired the way a run's is (`cast ws`), marked as the station's own, without its setup until `setup`
  *  asks for it. Released on SIGTERM or SIGINT once its step has stopped; a SIGKILL leaves it to the sweep. The Merge
- *  station's trees, and a deploy step's when its checkout does not hold the commit it sends. */
+ *  station's trees. */
 export async function acquiredTree(repo: string, at: string): Promise<ScratchTree> {
   const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("../workspace/lifecycle.js");
   const name = `${SCRATCH_PREFIX}${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;

@@ -150,6 +150,10 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   38: "b8ae09b78290c5b3",
   // v39 (ct-112915): the carry no longer compares the pin's server time with the turn's machine time; no fixture moved.
   39: "b8ae09b78290c5b3",
+  // v40 (ct-112911): a priority's own session its priority holds asleep is an
+  // exact server-seen wake (parked_wake_kind "priority"), so its dormant pin
+  // keeps Sleeping past 72h (pinned_dormant_priority_asleep_4d). No older fixture moved.
+  40: "4bf8f2dd7ef43303",
 };
 
 type Expected = {
