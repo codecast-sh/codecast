@@ -32,8 +32,7 @@ import { batchStatements, createWriteBehind } from "./idbCacheWriteBehind.native
 export { readPlan, readPlanSql };
 import { diffCollection, durableDeletes } from "./idbCollectionDiff";
 import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
-// A loaded row shows the value of the field lock held on it (engine F31).
-import { overlayHeldLocks } from "@platform/engine";
+import { overlayHeldLocks } from "@platform/engine"; // a loaded row shows the value of the field lock held on it (engine F31)
 
 let Storage: any = null;
 // Send writes the pending-input journal with setItemSync. That used to hit the
@@ -719,11 +718,8 @@ export function writeConversationMessages(convId: string, messages: any[], pagin
   });
 }
 
-// -- Dispatch outbox: persist server-bound mutations until acknowledged --
-// Stored as a single JSON array. Each mutation is a read-modify-write on that
-// blob, so concurrent enqueue/remove calls must be serialized — otherwise two
-// in-flight calls read the same stale array and the second clobbers the first.
-// We chain every mutation onto a single tail promise to enforce ordering.
+// -- Dispatch outbox: server-bound mutations kept until acknowledged, in one JSON array. Every enqueue/update/remove
+// (a read-modify-write of it) chains onto one tail promise, or two in-flight calls read one stale array and the second clobbers the first.
 
 async function readOutbox(): Promise<OutboxEntry[]> {
   if (!Storage) return [];
@@ -746,9 +742,7 @@ export function enqueueDispatch(entry: OutboxEntry) {
   mutateOutbox((entries) => [...entries.filter((e) => e.id !== entry.id), entry]);
 }
 
-// The phone has one window on its outbox, so nothing removes a row between the
-// engine's read and its rewrite; the serialized queue keeps the same contract
-// as web's (a removed row stays removed).
+// One window on the phone's outbox, and a serialized queue: a removed row stays removed, as on web.
 export async function updateDispatch(id: string, edit: (entry: OutboxEntry) => OutboxEntry | undefined): Promise<void> {
   mutateOutbox((entries) => entries.map((e) => (e.id === id ? edit(e) ?? e : e)));
   await _outboxQueue;
