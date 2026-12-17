@@ -360,6 +360,7 @@ import {
 import { SubagentFinishTracker } from "./subagentFinish.js";
 import { holdForInProcessSubagent } from "./subagentPromotionGate.js";
 import { TEST_SCRATCH_DIRNAME, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
+import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
 import { TaskScheduler, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
@@ -25844,6 +25845,9 @@ export async function reconcileSessionLiveness(): Promise<void> {
 
   const catalog = await syncServiceRef.listManagedSessions();
   if (!catalog || catalog.length === 0) return;
+  const cache = readConversationCache();
+  const restored = restoreMissingConversations(catalog, cache, (id) => resumeSessionCache.has(id), conversationCacheRef);
+  if (restored > 0) { saveConversationCache(cache); log(`[LIVENESS] Restored ${restored} live session(s) missing from conversations.json`); }
 
   // session_name -> pane_pid for every live pane, in one call.
   const paneByTmux = new Map<string, { pid: number; tty: string }>();
