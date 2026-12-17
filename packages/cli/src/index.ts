@@ -504,6 +504,7 @@ async function autoBindFromEnv(): Promise<void> {
   const taskShortId = process.env.CODECAST_TASK_ID;
   const planShortId = process.env.CODECAST_PLAN_ID;
   if (!taskShortId && !planShortId) return;
+  if (process.argv.slice(2).filter((a) => !a.startsWith("-")).slice(0, 2).join(" ") === "mcp connect") return; // a stand-in an agent config runs posts only what the agent asked
 
   const sessionId = detectCurrentSessionId();
   if (!sessionId) return;
@@ -23421,6 +23422,8 @@ program.hook('preAction', (thisCommand, actionCommand) => {
   if (process.env.DEBUG_CLI) {
     console.error(`[DEBUG] preAction hook: cmd=${cmdName} args=${args}`);
   }
+  // `mcp connect` is an agent's MCP server: it posts to the backend itself and starts nothing beside it.
+  if (cmdName === 'connect' && actionCommand.parent?.name() === 'mcp') return;
   const internalCmds = ['start', 'stop', 'status', 'daemon', 'codecast', '_daemon', '_watchdog', 'auth', 'login', 'update', 'agent-context', 'config', 'register', 'unregister', 'relay'];
   if (!internalCmds.includes(cmdName)) {
     logCliCommand(cmdName, args);
