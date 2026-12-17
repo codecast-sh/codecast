@@ -8,6 +8,7 @@ import { track } from "../lib/analytics";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { onSyncWake } from "./syncWake";
 import { beginSyncInflight } from "../store/syncActivity";
+import { syncTransaction } from "../store/syncTransaction";
 
 // Sync-log client applier — the single catch-up path.
 // Design: docs/architecture/sync-log-migration.md (pl-399, D7).
@@ -200,28 +201,32 @@ export async function applyEntityIds(
     if (!ids?.length) continue;
     // Lift any prior exclude so a re-shared / restored entity isn't skipped by
     // the delta merge, THEN overlay current state.
-    store.clearFeedExcludes(coll, ids);
+    syncTransaction(() => store.clearFeedExcludes(coll, ids));
     const rows = await batchGet(convex, coll, ids);
-    const state = useInboxStore.getState();
-    let admitted = rows;
-    if (coll === "sessions" && opts.fromLog) {
-      const unheld = rows.filter((r: any) => heldRow(state, coll, String(r._id)) === undefined);
-      if (unheld.length) {
-        const ok = new Set(admitUnheldSessions(unheld, Object.values(state.sessions), state.liveInboxIdList, state.currentSessionId, Date.now()));
-        admitted = rows.filter((r: any) => !unheld.includes(r) || ok.has(r));
+    // The answer lands inside a socket frame: its writes join one sync
+    // transaction (see applyLogPage).
+    syncTransaction(() => {
+      const state = useInboxStore.getState();
+      let admitted = rows;
+      if (coll === "sessions" && opts.fromLog) {
+        const unheld = rows.filter((r: any) => heldRow(state, coll, String(r._id)) === undefined);
+        if (unheld.length) {
+          const ok = new Set(admitUnheldSessions(unheld, Object.values(state.sessions), state.liveInboxIdList, state.currentSessionId, Date.now()));
+          admitted = rows.filter((r: any) => !unheld.includes(r) || ok.has(r));
+        }
       }
-    }
-    if (admitted.length) store.syncTable(coll, admitted as any, { isDelta: true } as any);
-    const present = new Set(rows.map((r: any) => String(r._id)));
-    for (const id of ids) {
-      if (present.has(id)) applied.add(`${coll}:${id}`);
-    }
-    noteShadowApplied(ids.map((id) => `${coll}:${id}`));
-    // An id the authorized query did NOT return is gone or no longer visible —
-    // prune it (durable exclude). This is the ONLY deletion path: a log
-    // `delete` action never prunes by itself (it is scope-local).
-    const missing = ids.filter((id) => !present.has(id));
-    if (missing.length) store.pruneFeedEntities(coll, missing);
+      if (admitted.length) store.syncTable(coll, admitted as any, { isDelta: true } as any);
+      const present = new Set(rows.map((r: any) => String(r._id)));
+      for (const id of ids) {
+        if (present.has(id)) applied.add(`${coll}:${id}`);
+      }
+      noteShadowApplied(ids.map((id) => `${coll}:${id}`));
+      // An id the authorized query did NOT return is gone or no longer visible —
+      // prune it (durable exclude). This is the ONLY deletion path: a log
+      // `delete` action never prunes by itself (it is scope-local).
+      const missing = ids.filter((id) => !present.has(id));
+      if (missing.length) store.pruneFeedEntities(coll, missing);
+    });
   }
   return applied;
 }
@@ -262,6 +267,27 @@ async function applyLogPage(
   purgedTeams: Set<string>,
 ): Promise<void> {
   const store = useInboxStore.getState();
+  // A page arrives as the answer to a one-shot read, so this runs inside the
+  // socket frame that carried it. Each store write outside a sync transaction
+  // visits every subscriber at once and renders what changed right there; a
+  // page made four or more of them, and on a large account each visit held
+  // the main thread inside that frame (ct-112555). Inside one transaction the
+  // page's writes commit at once and visit the subscribers once, in the
+  // store's incoming-data window, like every other incoming apply.
+  const byIds = syncTransaction(() => stageLogPage(store, scopeKey, actions, upTo, purgedTeams));
+  if (byIds.length) await applyEntityIds(convex, planFeedApply(byIds), { fromLog: true });
+  syncTransaction(() => store.recordSyncMeta(scopeMetaKey(scopeKey), { cursor: upTo }));
+}
+
+// The synchronous part of applyLogPage: scope lifecycle, acked-pending
+// retirement and the cargo merges. Returns what still needs a byIds fetch.
+function stageLogPage(
+  store: ReturnType<typeof useInboxStore.getState>,
+  scopeKey: string,
+  actions: LogAction[],
+  upTo: number,
+  purgedTeams: Set<string>,
+): FeedChange[] {
   const entityActions: LogAction[] = [];
   for (const a of actions) {
     if (a.entity_type === "scope") {
@@ -362,8 +388,7 @@ async function applyLogPage(
   }
   state.noteSyncLogApply(direct, byIds.length);
   tallyApply(direct, byIds.length);
-  if (byIds.length) await applyEntityIds(convex, planFeedApply(byIds), { fromLog: true });
-  store.recordSyncMeta(scopeMetaKey(scopeKey), { cursor: upTo });
+  return byIds;
 }
 
 // synclog_apply telemetry (E6/E10 acceptance signal): the direct-vs-refetch
@@ -426,10 +451,10 @@ export async function catchUpScope(
   const store = useInboxStore.getState();
   const metaKey = scopeMetaKey(head.scope_key);
   const meta = store.syncMeta[metaKey];
-  const resetForResync = () => resetScopeForResync(head);
+  const resetForResync = () => syncTransaction(() => resetScopeForResync(head));
 
   if (meta?.cursor === undefined) {
-    store.recordSyncMeta(metaKey, { cursor: head.position });
+    syncTransaction(() => store.recordSyncMeta(metaKey, { cursor: head.position }));
     return;
   }
   if (head.floor > meta.cursor) {
@@ -453,8 +478,10 @@ export async function catchUpScope(
       // already retention-pruned): treat as scope drop, not a retryable error.
       if (head.scope_key.startsWith("team:")) {
         const teamId = head.scope_key.slice(5);
-        store.purgeTeamScopeRows(teamId);
-        store.clearSyncMeta(metaKey);
+        syncTransaction(() => {
+          store.purgeTeamScopeRows(teamId);
+          store.clearSyncMeta(metaKey);
+        });
         purgedTeams.add(teamId);
       }
       return;
@@ -466,7 +493,7 @@ export async function catchUpScope(
     if (res.actions?.length) {
       await applyLogPage(convex, head.scope_key, res.actions, res.nextFrom, purgedTeams);
     } else if (typeof res.nextFrom === "number" && res.nextFrom > from) {
-      useInboxStore.getState().recordSyncMeta(scopeMetaKey(head.scope_key), { cursor: res.nextFrom });
+      syncTransaction(() => useInboxStore.getState().recordSyncMeta(scopeMetaKey(head.scope_key), { cursor: res.nextFrom }));
     } else if (!res.hasMore) {
       // Empty range below a moving head (coalescing moved rows past us):
       // nothing left to apply — the head subscription will wake us again.
@@ -544,10 +571,12 @@ export async function catchUp(convex: any): Promise<void> {
   // Publish how far behind each scope is BEFORE replaying, so the header pill
   // can show a real catch-up (cursor < head) and nothing else on a warm cache.
   // A cold scope (no cursor) stamps at head and is therefore never "behind".
-  for (const head of heads) {
-    const cursor = store.syncMeta[scopeMetaKey(head.scope_key)]?.cursor;
-    store.setSyncLogLag(head.scope_key, cursor === undefined || legacyStale ? 0 : Math.max(0, head.position - cursor));
-  }
+  syncTransaction(() => {
+    for (const head of heads) {
+      const cursor = store.syncMeta[scopeMetaKey(head.scope_key)]?.cursor;
+      store.setSyncLogLag(head.scope_key, cursor === undefined || legacyStale ? 0 : Math.max(0, head.position - cursor));
+    }
+  });
   // Each scope is isolated (review): one scope whose replay fails every run
   // (a range page the server cannot serve, a poisoned byIds row) must not stop
   // the others from replaying, and must not hold every floor closed. Its own
@@ -563,7 +592,7 @@ export async function catchUp(convex: any): Promise<void> {
       console.warn("[syncLog] scope catch-up failed", head.scope_key, e);
     } finally {
       // A failed scope must not leave the pill lit forever; the next wake retries.
-      useInboxStore.getState().setSyncLogLag(head.scope_key, 0);
+      syncTransaction(() => useInboxStore.getState().setSyncLogLag(head.scope_key, 0));
     }
     // The scope's cursor is stamped at a captured head: from here a bootstrap
     // floor on it (useBootstrapCollection) can be cut without a hole — a write
@@ -571,7 +600,7 @@ export async function catchUp(convex: any): Promise<void> {
     // and is replayed; one before it is in the floor. A revoked scope has no
     // cursor (the purge dropped it) and is not stamped.
     const s = useInboxStore.getState();
-    if (s.syncMeta[scopeMetaKey(head.scope_key)]?.cursor !== undefined) s.stampSyncLogScope(head.scope_key);
+    if (s.syncMeta[scopeMetaKey(head.scope_key)]?.cursor !== undefined) syncTransaction(() => s.stampSyncLogScope(head.scope_key));
   }
   // Heads-absence sweep (design D5 backstop): a persisted team cursor whose
   // scope getHeads no longer lists is a revoked membership whose scope_removed
