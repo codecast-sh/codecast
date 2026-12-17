@@ -78,10 +78,10 @@ describe("a deploy step's tree", () => {
     shortOfMemory();
     await someoneMaking();
     let tries = 0;
-    // The tree as acquiredTree makes it: through the materialize slot.
+    // The tree as keptTree makes it the first time: through the materialize slot.
     const tree = () => { tries++; return materializing("worktree merge-scratch-t", async () => { throw new Error("made a tree"); }); };
     const started = Date.now();
-    const at = await stepCheckout(checkout, landed, "sh send.sh $sha", { tree, wait: () => {}, makeWaitMs: 1_500 });
+    const at = await stepCheckout(checkout, landed, "sh send.sh $sha", { target: "cli", tree, wait: () => {}, makeWaitMs: 1_500 });
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(tries).toBe(1);
     expect(at).toEqual({ error: `device short of memory: could not make worktree merge-scratch-t in time (the machine stayed short of memory). This checkout (at ${old.slice(0, 7)}) is behind ${landed.slice(0, 7)}.` });

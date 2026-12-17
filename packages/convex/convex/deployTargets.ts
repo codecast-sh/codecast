@@ -73,22 +73,11 @@ const targetValidator = v.object({
   rollback_inputs: v.optional(v.record(v.string(), v.string())),
   ci_workflow: v.optional(v.string()),
   machine: v.optional(v.string()),
+  standby: v.optional(v.array(v.string())),
 });
 
-/**
- * Where a published target runs. Every checkout's publish carries all of a repository's targets from its own machine,
- * so a target pinned to one machine (`machine`, as a device id or its prefix) moves only with a publish from that
- * machine. A publish from anywhere else keeps the pin, even one by an older cast that drops the key, and keeps the
- * target where it is only when it already runs on its machine (`kept`); otherwise nothing runs it until its machine
- * publishes. A publish from the pinned machine sets the pin as its file says, so dropping the key there unpins the target.
- */
-export function placeTarget(declared: string | undefined, row: { machine?: string; device_id?: string; root?: string } | undefined, publisher: { device_id?: string; root?: string }): { machine?: string; device_id?: string; root?: string; kept?: true } {
-  const pin = declared ?? row?.machine;
-  const on = (device: string | undefined) => !!pin && !!device && device.startsWith(pin);
-  if (!pin || on(publisher.device_id)) return { machine: declared, device_id: publisher.device_id, root: publisher.root };
-  return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root, kept: true } : { machine: pin };
-}
-
+// Where a published target runs, and which machines take a send it cannot.
+import { placeStandby, placeTarget } from "./deploySenders";
 import { teamFor } from "./lib/repoTeam";
 export { teamFor };
 
@@ -132,7 +121,8 @@ export const publish = mutation({
       const readerRefusal = t.live.kind === "json" ? liveReaderUrlRefusal(t.live.url) : null;
       if (readerRefusal) throw new Error(`target ${name}: ${readerRefusal}`);
       const row = existing.find((r) => r.name === name);
-      const placed = t.runs === "here" ? placeTarget(t.machine, row, { device_id: args.device_id, root: args.root }) : { device_id: args.device_id, root: args.root };
+      const from = { device_id: args.device_id, root: args.root };
+      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, row, from) : from;
       const fields = {
         command: t.command,
         runs: t.runs,
@@ -148,6 +138,7 @@ export const publish = mutation({
         machine: placed.machine,
         device_id: placed.device_id,
         root: placed.root,
+        standby: t.runs === "here" ? placeStandby(t.standby, row?.standby, from, placed) : undefined,
       };
       if (row) {
         const changed = JSON.stringify(Object.entries(fields).map(([k, val]) => [k, (row as any)[k]])) !== JSON.stringify(Object.entries(fields).map(([k, val]) => [k, val])) || !!row.retired_at;
