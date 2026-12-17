@@ -99,6 +99,8 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
 async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts): Promise<string | null> {
   const { listStates } = await import("./workspace/contract.js");
   const state = listStates(repo).find((s) => path.resolve(s.path) === wt);
+  // Kept between a target's deploys so a send needs no checkout and install (deployAtCommit.ts keptTree).
+  if (state?.purpose?.kind === "deploy-tree") return "a deploy target's kept tree";
   if (state?.sessions?.some((s) => opts.liveSessionIds?.has(s))) return "a live session acquired it";
   const cwds = await opts.processCwds?.();
   if (cwds === null) return "could not read which processes sit in it";
