@@ -13,7 +13,9 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { entryArgv } from "./bunIsolation.js";
+import { entryArgv, isBunRuntime } from "./bunIsolation.js";
+
+export { isBunRuntime };
 
 /**
  * The entry that sits beside THIS module, which is where it actually is:
@@ -36,10 +38,6 @@ export function isCompiledEntry(argv1: string): boolean {
   return argv1.startsWith("/$bunfs/") || argv1.includes("~BUN/");
 }
 
-/** Whether `runtime` (argv[0]) is bun, whose `.env` autoload needs turning off; node, the npm dist's runtime, has none. */
-export function isBunRuntime(runtime: string): boolean {
-  return /^bun(-debug)?(\.exe)?$/i.test(path.basename(runtime));
-}
 
 /** The flag that keeps a bun child from loading its cwd's `.env`, for a spawn that runs a cast entry under `runtime`; none under node. */
 export function noEnvFileArgs(runtime: string = process.execPath): string[] {
@@ -58,7 +56,7 @@ export function resolveCastInvocation(argv: readonly string[] = process.argv, ex
     // Bun loads `.env` and `bunfig.toml` from the working directory unless told not to, and a self-spawn runs in a
     // checkout whose `.env` is that product's, not cast's: a stale GITHUB_TOKEN there outranked gh's own login in
     // every deploy step (dp-5500, dp-5502), and its bunfig preload ran as the user (ct-95521). entryArgv passes
-    // --no-env-file and --cwd under bun; node never loads either, and exits 9 on `--no-env-file` (the npm dist runs on node).
+    // --no-env-file under any bun, and --cwd too off Windows; node never loads either, and exits 9 on `--no-env-file` (the npm dist runs on node).
     const [cmd, ...prefixArgs] = entryArgv(argv[0]!, entry);
     return { cmd: cmd!, prefixArgs };
   }

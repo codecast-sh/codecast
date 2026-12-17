@@ -9,8 +9,14 @@ if (callerCwd !== undefined) {
 const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const execLine = (bunWord: string, dirWord: string, ...entryWord: string[]) => [`${CALLER_CWD_ENV}="$PWD"`, "exec", bunWord, "--no-env-file", "--cwd", dirWord, ...entryWord, '"$@"'].join(" ");
 
+/** Whether `runtime` (argv[0]) is bun, whose `.env` and bunfig autoload need turning off; node, the npm dist's runtime, has neither. */
+export function isBunRuntime(runtime: string): boolean {
+  return /^bun(-debug)?(\.exe)?$/i.test(runtime.split(/[\\/]/).pop() ?? "");
+}
+
 export function entryArgv(runtime: string, entry: string, platform: NodeJS.Platform = process.platform): string[] {
-  if (platform === "win32" || !/(^|\/)bun$/.test(runtime)) return [runtime, entry];
+  if (!isBunRuntime(runtime)) return [runtime, entry];
+  if (platform === "win32") return [runtime, "--no-env-file", entry];
   return ["/bin/sh", "-c", execLine('"$0"', '"${1%/*}"'), runtime, entry];
 }
 
