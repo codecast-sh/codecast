@@ -1,0 +1,46 @@
+// Removing the saved profile that is a machine's own login is refused. That
+// refusal is an expected answer, so it must reach the person as its sentence:
+// a plain Error is replaced by "Server Error" in production (eg-6441, ct-112708).
+
+import { describe, expect, test } from "bun:test";
+import { ConvexError } from "convex/values";
+import { removeAccountProfile } from "./accountSwitch";
+import { makeFakeDb } from "./testDb";
+
+function fixture() {
+  const now = Date.now();
+  const device: any = {
+    _id: "devices_mac", user_id: "users_owner", device_id: "mac", last_seen: now,
+    // After a token switch sessions run on "work"; the machine's own login is still "ankit".
+    cc_accounts: {
+      active_email: "ankit@example.com", launch_profile: "work",
+      profiles: [{ name: "ankit", email: "ankit@example.com" }, { name: "work", email: "work@example.com" }],
+    },
+  };
+  const tables = { devices: [device], daemon_commands: [] as any[] };
+  const ctx = { db: makeFakeDb(tables), auth: { getUserIdentity: async () => ({ subject: "users_owner|session" }) } };
+  return { device, tables, ctx };
+}
+
+describe("removing a saved profile", () => {
+  test("refusing the machine's own login is a ConvexError carrying its sentence, and changes nothing", async () => {
+    const f = fixture();
+    let thrown: unknown;
+    try {
+      await (removeAccountProfile as any)._handler(f.ctx, { name: "ankit", device_id: "mac" });
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(ConvexError);
+    expect(JSON.stringify((thrown as ConvexError<any>).data)).toContain("active login");
+    expect(f.tables.daemon_commands).toHaveLength(0);
+    expect(f.device.cc_accounts.profiles.map((p: any) => p.name)).toEqual(["ankit", "work"]);
+  });
+
+  test("removing another saved profile still queues the removal", async () => {
+    const f = fixture();
+    await (removeAccountProfile as any)._handler(f.ctx, { name: "work", device_id: "mac" });
+    expect(f.tables.daemon_commands).toHaveLength(1);
+    expect(f.device.cc_accounts.profiles.map((p: any) => p.name)).toEqual(["ankit"]);
+  });
+});
