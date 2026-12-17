@@ -6727,8 +6727,7 @@ program
     "Your teams, their people, and which directories share with them\n\n" +
     "Examples:\n" +
     "  cast teams                      # List your teams\n" +
-    "  cast teams members [team]       # The team's people and their @handles (message one: cast chat dm)\n  cast team focus \"<words>\"      # Who decides for which areas: \"Sam: deals, intros; Jo: desk\" (--dry-run previews)\n  cast team focus --days \"Jo=mon,tue\"  # The days someone works; off them, their decisions go to their cover\n" +
-    "  cast teams mappings             # Show directory-to-team mappings\n" +
+    "  cast teams members [team]       # The team's people and their @handles (message one: cast chat dm)\n  cast team focus \"<words>\"      # Who decides for which areas: \"Sam: deals, intros; Jo: desk\" (--dry-run previews)\n  cast team focus --days \"Jo=mon,tue\"  # The days someone works; off them, their decisions go to their cover\n  cast teams mappings             # Show directory-to-team mappings\n" +
     "  cast teams map <path> <team>    # Share a directory with a team (asks about past sessions)\n" +
     "  cast teams map <path> <team> --new-only   # Share sessions from today on\n" +
     "  cast teams lock <path>          # Never share: no rule can share the folder\n" +
