@@ -112,22 +112,16 @@ export async function hasDeliverableMessage(ctx: { db: any }, convId: any): Prom
 }
 
 /** What a child its lead's close leaves up still holds (shared HoldFacts),
- *  from the database: its in-flight facts, its managed session's heartbeat,
- *  and its armed trigger. The web reads the same off the row (holdFactsOfRow).
+ *  from the database: its in-flight facts and its armed trigger. The web reads the same off the row (holdFactsOfRow).
  *  A finished child (completed) whose row says nothing waits for it costs no
  *  reads: the daemon marked its process gone, as closeSetsAsideOnServer assumes. */
 export async function holdFactsOnServer(ctx: { db: any }, conv: any, now: number): Promise<HoldFacts> {
   const row = rowInFlightFacts(conv, now);
   const triggerArmed = (conv.armed_trigger_kind ?? "none") !== "none";
   if (finishedByRow(conv, now)) {
-    return { ...row, inProcessRun: false, turnLive: false, awaitingInput: false, openBackgroundWork: false, processAlive: false, triggerArmed };
+    return { ...row, inProcessRun: false, turnLive: false, awaitingInput: false, openBackgroundWork: false, triggerArmed };
   }
-  const managed = await managedOf(ctx, conv);
-  return {
-    ...(await inFlightFactsOnServer(ctx, conv, now, conv.message_count ? managed : null)),
-    processAlive: !!managed && rowHeartbeatAliveAt(managed, now),
-    triggerArmed,
-  };
+  return { ...(await inFlightFactsOnServer(ctx, conv, now)), triggerArmed };
 }
 
 /** A finished child whose row says nothing waits for it: it holds nothing,

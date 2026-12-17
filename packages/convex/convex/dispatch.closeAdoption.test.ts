@@ -22,12 +22,13 @@ describe("a close takes down only what goes down with the lead", () => {
     const s = await setup();
     const kids = await s.t.run(async (ctx) => {
       const t = Date.now();
-      const kid = (sessionId: string, busy: boolean) => ctx.db.insert("conversations", {
+      const kid = (sessionId: string, busy: boolean, extra: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
         user_id: s.ids.user, agent_type: "claude_code", started_at: t, updated_at: busy ? t : t - 3_600_000, status: "active", session_id: sessionId, message_count: 4,
-        is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant",
+        is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant", ...extra,
       } as any);
       const agent = await kid("agent-a009f4fcdcbf7ef81", false);
-      const spawned = await kid("ca19ce3d-0000-4000-8000-000000000001", !!o.spawnedBusy);
+      // Between turns, it holds an armed trigger: a live process alone holds nothing.
+      const spawned = await kid("ca19ce3d-0000-4000-8000-000000000001", !!o.spawnedBusy, { armed_trigger_kind: "once" });
       await ctx.db.insert("managed_sessions", { session_id: "ca19ce3d-0000-4000-8000-000000000001", conversation_id: spawned, user_id: s.ids.user, pid: 2, started_at: t, last_heartbeat: t, agent_status: o.spawnedBusy ? "working" : "idle", agent_status_updated_at: o.spawnedBusy ? t : t - 3_600_000 } as any);
       return { agent, spawned };
     });
@@ -72,12 +73,15 @@ describe("a close takes down only what goes down with the lead", () => {
         user_id: s.ids.user, agent_type: "claude_code", started_at: t - 7_200_000, updated_at: t - 3_600_000, status: "completed", session_id: sessionId, message_count: 4,
         is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant", ...extra,
       } as any);
-      const live = await kid("ca19ce3d-live", { status: "active" });
+      const live = await kid("ca19ce3d-live", { status: "active", armed_trigger_kind: "once" });
       await ctx.db.insert("managed_sessions", { session_id: "ca19ce3d-live", conversation_id: live, user_id: s.ids.user, pid: 2, started_at: t, last_heartbeat: t, agent_status: "idle", agent_status_updated_at: t - 3_600_000 } as any);
+      // Its process is up, but it reported and sits idle: it holds nothing (ct-113549).
+      const reported = await kid("ca19ce3d-reported", { status: "active" });
+      await ctx.db.insert("managed_sessions", { session_id: "ca19ce3d-reported", conversation_id: reported, user_id: s.ids.user, pid: 5, started_at: t, last_heartbeat: t, agent_status: "idle", agent_status_updated_at: t - 3_600_000 } as any);
       const finished = [await kid("ca19ce3d-done1"), await kid("ca19ce3d-done2"), await kid("ca19ce3d-done3")];
       // One finished long ago whose daemon stopped heartbeating its session.
       await ctx.db.insert("managed_sessions", { session_id: "ca19ce3d-done3", conversation_id: finished[2], user_id: s.ids.user, pid: 3, started_at: t - 7_200_000, last_heartbeat: t - 3_600_000, agent_status: "stopped", agent_status_updated_at: t - 3_600_000 } as any);
-      return { live, finished };
+      return { live, finished: [...finished, reported] };
     });
     await s.send("closeSession", [String(s.ids.conv)]);
     const live = (await s.t.run((ctx) => ctx.db.get(ids.live))) as any;
@@ -202,7 +206,7 @@ describe("a close takes down only what goes down with the lead", () => {
     const t = Date.now();
     const c = await ctx.db.insert("conversations", {
       user_id: s.ids.user, agent_type: "codex", started_at: t, updated_at: busy ? t : t - 3_600_000, status: "active", session_id: "019a0000-codex-thread", message_count: 4,
-      is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant", ...(cliFlags ? { cli_flags: cliFlags } : {}),
+      is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant", armed_trigger_kind: "once", ...(cliFlags ? { cli_flags: cliFlags } : {}),
     } as any);
     await ctx.db.insert("managed_sessions", { session_id: "019a0000-codex-thread", conversation_id: c, user_id: s.ids.user, pid: 1, started_at: t, last_heartbeat: t, agent_status: busy ? "working" : "idle", agent_status_updated_at: busy ? t : t - 3_600_000 } as any);
     return c;
@@ -262,7 +266,7 @@ describe("a close takes down only what goes down with the lead", () => {
       const out: any[] = [];
       for (let i = 0; i < 30; i++) {
         const sid = `ca19ce3d-live${i}`;
-        const c = await ctx.db.insert("conversations", { user_id: s.ids.user, agent_type: "claude_code", started_at: t, updated_at: t - 3_600_000, status: "active", session_id: sid, message_count: 4, is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant" } as any);
+        const c = await ctx.db.insert("conversations", { user_id: s.ids.user, agent_type: "claude_code", started_at: t, updated_at: t - 3_600_000, status: "active", session_id: sid, message_count: 4, is_subagent: true, parent_conversation_id: s.ids.conv, last_message_role: "assistant", armed_trigger_kind: "once" } as any);
         await ctx.db.insert("managed_sessions", { session_id: sid, conversation_id: c, user_id: s.ids.user, pid: 10 + i, started_at: t, last_heartbeat: t, agent_status: "idle", agent_status_updated_at: t - 3_600_000 } as any);
         out.push(c);
       }
@@ -295,7 +299,7 @@ describe("a close takes down only what goes down with the lead", () => {
       const t = Date.now();
       const c = await ctx.db.insert("conversations", {
         user_id: s.ids.user, agent_type: "codex", started_at: t, updated_at: t - 3_600_000, status: "active", session_id: "019a0000-codex-worker", message_count: 4,
-        is_subagent: true, parent_conversation_id: s.ids.conv, spawned_by_conversation_id: s.ids.conv, last_message_role: "assistant",
+        is_subagent: true, parent_conversation_id: s.ids.conv, spawned_by_conversation_id: s.ids.conv, last_message_role: "assistant", armed_trigger_kind: "once",
       } as any);
       await ctx.db.insert("managed_sessions", { session_id: "019a0000-codex-worker", conversation_id: c, user_id: s.ids.user, pid: 1, started_at: t, last_heartbeat: t, agent_status: "idle", agent_status_updated_at: t - 3_600_000 } as any);
       return c;
@@ -422,7 +426,7 @@ describe("a close takes down only what goes down with the lead", () => {
         const out: any[] = [];
         for (let i = 0; i < n; i++) {
           const sid = `ca19ce3d-${prefix}${i}`;
-          const c = await ctx.db.insert("conversations", { user_id: s.ids.user, agent_type: "claude_code", started_at: t, updated_at: t - 3_600_000, status: "active", session_id: sid, message_count: 4, is_subagent: true, parent_conversation_id: lead, last_message_role: "assistant" } as any);
+          const c = await ctx.db.insert("conversations", { user_id: s.ids.user, agent_type: "claude_code", started_at: t, updated_at: t - 3_600_000, status: "active", session_id: sid, message_count: 4, is_subagent: true, parent_conversation_id: lead, last_message_role: "assistant", armed_trigger_kind: "once" } as any);
           await ctx.db.insert("managed_sessions", { session_id: sid, conversation_id: c, user_id: s.ids.user, pid: 100 + i, started_at: t, last_heartbeat: t, agent_status: "idle", agent_status_updated_at: t - 3_600_000 } as any);
           out.push(c);
         }

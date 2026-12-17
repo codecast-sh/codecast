@@ -46,14 +46,15 @@ export function standsApartFromLead(child: ClosedFields & {
 }
 
 /** What a child left up by its lead's close still holds: anything in flight
- *  (closeInFlightReason), a live process (its heartbeat, rowHeartbeatAliveAt),
- *  or an armed trigger. The web gathers these from the row (lib/sessionClose
- *  holdFactsOfRow), the server from its database (convex lib/closeAside
- *  holdFactsOnServer). */
-export type HoldFacts = InFlightFacts & { processAlive: boolean; triggerArmed: boolean };
+ *  (closeInFlightReason: a turn, background work, a queued message…) or an
+ *  armed trigger. A live process alone holds nothing: an idle pane that has
+ *  sent its report stays nested under the closed lead and comes back with it.
+ *  The web gathers these from the row (lib/sessionClose holdFactsOfRow), the
+ *  server from its database (convex lib/closeAside holdFactsOnServer). */
+export type HoldFacts = InFlightFacts & { triggerArmed: boolean };
 
 export function stillHolds(f: HoldFacts): boolean {
-  return f.processAlive || f.triggerArmed || closeInFlightReason(f) !== null;
+  return f.triggerArmed || closeInFlightReason(f) !== null;
 }
 
 /** The close of its lead adopts this child, so it stands in the inbox as its
