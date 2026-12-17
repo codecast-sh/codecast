@@ -27,7 +27,7 @@ import { addConversationToWorkItem } from "./conversationLinks";
 import { enqueueKillAndResume, launchModelKeyOf } from "./conversations";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { briefingFor } from "./anchors";
-import { moveSeatToContinuation } from "./orgRoles";
+import { refuseReseat, reseatRole, standingConversationOf } from "./orgRoles";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { enqueueStartSession } from "./lib/startQueue";
 import { claudeProfileRestartRefusal } from "./sessionLaunch";
@@ -629,3 +629,18 @@ export const applyContextRecovery = internalMutation({
     return { recovered: true, mode };
   },
 });
+
+// A role's standing session handed off to a continuation (handoff.start, in
+// the mutation that created it): the role moves there. The caller already
+// runs or owns the seat (findHandoffSource), which is what lets it hand the
+// seat on, so no role admin check stands between a seat and its successor.
+// A session that is not a live role's seat changes nothing.
+export async function moveSeatToContinuation(ctx: any, userId: Id<"users">, source: any, childId: Id<"conversations">): Promise<void> {
+  if (!source.standing_role_id) return;
+  const role = await ctx.db.get(source.standing_role_id);
+  if (!role || role.status === "retired") return;
+  const seat = await standingConversationOf(ctx, role);
+  if (!seat || String(seat._id) !== String(source._id)) return;
+  refuseReseat(role, "hand it off");
+  await reseatRole(ctx, userId, role, seat, { adopt: await ctx.db.get(childId), via: "handoff" });
+}
