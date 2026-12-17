@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle" | "live-stream";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -353,14 +353,14 @@ let host: HTMLElement;
 let root: ReturnType<typeof createRoot>;
 let render: (node: React.ReactNode) => Promise<void>;
 
-function mount() {
+function mount(client: any = convex) {
   host = w.document.createElement("div");
   w.document.body.appendChild(host);
   root = createRoot(host);
   render = async (node) => {
     await act(async () => {
       root.render(
-        <ConvexProviderWithAuth client={convex} useAuth={useAuth}>
+        <ConvexProviderWithAuth client={client} useAuth={useAuth}>
           <MemoryRouter>
             <Profiler id="perf" onRender={(_id, _phase, actualDuration) => { commits++; renderMs += actualDuration; commitMs.push(actualDuration); }}>{node}</Profiler>
           </MemoryRouter>
@@ -758,6 +758,140 @@ async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
     : { run: () => measure(open), reset: async () => { await close(); await churn(); } };
 }
 
+// A live session streaming into the open conversation, through the real
+// Convex client (perf/convexServer): a conversation of LIVE_HISTORY messages
+// on screen beside the inbox over LIVE_SESSIONS sessions, while the agent
+// writes. Each run is LIVE_PUSHES pushes as the answer grows: most patch the
+// streaming row in place (its text grows), every fifth appends a new row, and
+// every push moves the transcript watermark and the sync log's head, the way a
+// streamed write does; the log's pages carry the moving rows of the streaming
+// session and of five other live sessions.
+// A run reports the longest single hold of the main thread by one socket frame
+// (`detail.holdMs`) and the total across the stream (`detail.holdTotalMs`).
+const LIVE_SESSIONS = Number(process.env.LIVE_SESSIONS ?? 3000);
+const LIVE_HISTORY = 600;
+const LIVE_PUSHES = Number(process.env.LIVE_PUSHES ?? 40);
+const LIVE_GAP_MS = Number(process.env.LIVE_GAP_MS ?? 100);
+const LIVE_TEAM_AGENTS = 5;
+async function setupLiveStream(): Promise<Bench> {
+  const [{ ConvexReactClient }, { recoveringWebSocket }, { fakeConvex }, { InboxConversation }, { SessionListPanel }] = await Promise.all([
+    import("convex/react"), import("@codecast/shared/network"), import("./convexServer"),
+    import("../app/inbox/QueuePageClient"), import("../components/GlobalSessionPanel"),
+  ]);
+  const { useSyncChangeFeed } = await import("../hooks/useSyncChangeFeed");
+  function ChangeFeed() { useSyncChangeFeed(); return null; }
+  await seedStore(LIVE_SESSIONS);
+  const a = convId(1);
+  // The server's transcript: the cached history plus what the agent writes.
+  const rows = messages(a, LIVE_HISTORY);
+  let logPosition = 1000;
+  useInboxStore.getState().setMessages(a, rows.map((r) => ({ ...r })), { hasMoreAbove: true, initialized: true });
+  const answer = (path: string, args: any) => {
+    switch (path) {
+      case "conversations:listMessagesTail": {
+        const after = rows.filter((r) => r.timestamp > args.after_timestamp);
+        const page = after.slice(0, 500);
+        return { messages: page, last_timestamp: page.length ? page[page.length - 1].timestamp : null, has_more: after.length > 500 };
+      }
+      case "conversations:getTranscriptWatermark":
+        return { message_count: rows.length, transcript_revision: 0 };
+      // The sync log: one scope (the viewer's), whose head moves with each
+      // write. A range read returns, as cargo, the newest fields of the
+      // streaming session and of LIVE_TEAM_AGENTS other sessions whose agents
+      // are writing too, as on a team where several agents run at once.
+      case "syncLog:getHeads":
+        return { heads: [{ scope_key: `user:${ME}`, position: logPosition, floor: 0 }] };
+      case "syncLog:getRange": {
+        if (args.from >= logPosition) return { actions: [], nextFrom: args.from, hasMore: false };
+        const live = [a, ...Array.from({ length: LIVE_TEAM_AGENTS }, (_, k) => convId(2 + k * 7))];
+        return {
+          actions: live.map((id, k) => ({
+            position: logPosition - live.length + k + 1, entity_type: "conversations", entity_id: id, op: "upsert",
+            patch: { updated_at: now + logPosition * 1000 + k, message_count: rows.length + logPosition + k, agent_status: "working", is_idle: false, status: "active" },
+          })),
+          nextFrom: logPosition, hasMore: false,
+        };
+      }
+      case "conversations:listMessages": {
+        const page = rows.slice(-Number(args.paginationOpts?.numItems ?? 100)).reverse();
+        return { page, isDone: false, continueCursor: "c" };
+      }
+      default:
+        return undefined;
+    }
+  };
+  const server = fakeConvex(answer);
+  const client = new ConvexReactClient("https://perf.convex.cloud", {
+    webSocketConstructor: recoveringWebSocket({ Native: server.WebSocket }),
+    unsavedChangesWarning: false,
+  });
+  mount(client);
+  await render(
+    <div>
+      <ChangeFeed />
+      <SessionListPanel activeSessionId={a} onSessionSelect={() => {}} />
+      <InboxConversation sessionId={a} isIdle={false} autoFocusInput={false} />
+    </div>,
+  );
+  await until(() => host.textContent!.includes(`Last line of answer ${LIVE_HISTORY - 1} in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await act(async () => { await server.idle(); });
+  await settle();
+  if (process.env.PERF_DEBUG) console.log("subscribed:", server.subscribed().join(" "));
+  let n = LIVE_HISTORY;
+  let streaming: any = null;
+  const step = async (i: number) => {
+    if (!streaming || i % 5 === 0) {
+      streaming = { _id: `${a.slice(0, 20)}m${String(n).padStart(11, "0")}`, conversation_id: a, role: "assistant", timestamp: now + n * 1000, content: `Streamed answer ${n}:` };
+      n++;
+      rows.push(streaming);
+    } else {
+      streaming = { ...streaming, content: `${streaming.content} and the sync layer folds write ${i} into one apply.` };
+      rows[rows.length - 1] = streaming;
+    }
+    logPosition++;
+    return server.push(["conversations:listMessagesTail", "conversations:getTranscriptWatermark", "syncLog:getHeads"]);
+  };
+  return {
+    run: async () => {
+      const holds: number[] = [];
+      const firstFrame = server.frames.length;
+      let bytes = 0;
+      let last = "";
+      const report = await measure(async () => {
+        // Outside act(): act holds React's work until its scope ends, where a
+        // browser renders a store write's subscribers in the same task.
+        (globalThis as any).IS_REACT_ACT_ENVIRONMENT = false;
+        try {
+          for (let i = 0; i < LIVE_PUSHES; i++) {
+            const out = await step(i);
+            if (out) { holds.push(out.ms); bytes += out.bytes; }
+            // The gap between two socket frames, in which the work the push
+            // scheduled (React's scheduler, timers) runs, as in a browser.
+            await new Promise((r) => setTimeout(r, LIVE_GAP_MS));
+          }
+          last = streaming.content;
+          await server.idle();
+        } finally {
+          (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+        }
+        await until(() => host.textContent!.includes(last.slice(-60)), "the streamed text to paint");
+        await settle();
+      });
+      // Every frame of the stream: the pushes and the answers to the reads
+      // they caused.
+      const frames = server.frames.slice(firstFrame);
+      const total = frames.reduce((x, f) => x + f.ms, 0);
+      report.detail.holdMs = [Math.max(...frames.map((f) => f.ms)).toFixed(1)];
+      report.detail.frames = frames.filter((f) => f.ms > 5).map((f) => `${f.kind}:${f.ms.toFixed(1)}`);
+      report.detail.holdTotalMs = [total.toFixed(1)];
+      report.detail.holds = holds.map((h) => h.toFixed(1));
+      report.detail.pushKB = [(bytes / 1024).toFixed(0)];
+      return report;
+    },
+    reset: async () => { await settle(); },
+  };
+}
+
 // What the /priorities workloads (perf/prioritiesHarness) build their world with.
 const lent: Lent = {
   w, act, useInboxStore, ME, convId, sessionRows: (n: number) => sessionRows(n, PRIORITIES_SESSIONS_AT), measure, settle, until, inboxPanel,
@@ -781,6 +915,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "inbox-owners-push": setupInboxOwnersPush,
   "inbox-priorities-pref": () => setupInboxPrioritiesPref(lent),
   diff: setupDiff,
+  "live-stream": setupLiveStream,
 };
 
 /** Builds the workload's world, once per process. */

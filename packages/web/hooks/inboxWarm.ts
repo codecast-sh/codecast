@@ -3,6 +3,7 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore, isConvexId, ensureHydrated, visualOrderViewSig, inboxMemberRows, placeInboxRows, sessionRowFromConversation, sessionStructuralSig, type InboxSession } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
 import { whenInputQuiet } from "../lib/inputQuiet";
+import { syncTransaction } from "../store/syncTransaction";
 import { windowDrawsTranscripts } from "../lib/windowRole";
 import { windowOrgTree } from "../store/orgSlice";
 import { shareTokenArg } from "../lib/shareTokenScope";
@@ -146,7 +147,10 @@ export async function readForward(convex: ConvexClient, conversationId: string, 
     });
     if (result === null) return fetched > 0 ? fetched : null;
     if (!result.messages?.length) break;
-    useInboxStore.getState().mergeMessages(conversationId, result.messages, "append", { initialized: true });
+    // Each answer lands inside the socket frame that carried it: one sync
+    // transaction visits the subscribers once, in the store's incoming-data
+    // window, rather than at once inside the frame (ct-112555).
+    syncTransaction(() => useInboxStore.getState().mergeMessages(conversationId, result.messages, "append", { initialized: true }));
     fetched += result.messages.length;
     if (!result.has_more || result.last_timestamp == null) break;
     cursor = result.last_timestamp;
@@ -261,10 +265,10 @@ function runCold(convex: ConvexClient, action: Extract<WarmAction, { kind: "cold
       // the live tail owns it from that point on.
       if (Array.isArray(page) && page.length > 0 && (useInboxStore.getState().messages[id]?.length ?? 0) === 0) {
         // listMessages is DESC (newest-first); the store holds ASC.
-        useInboxStore.getState().setMessages(id, [...page].reverse(), {
+        syncTransaction(() => useInboxStore.getState().setMessages(id, [...page].reverse(), {
           hasMoreAbove: !res.isDone,
           initialized: true,
-        });
+        }));
         syncedCount.set(id, serverCount);
       }
     })
@@ -277,7 +281,7 @@ function runRow(convex: ConvexClient, id: string) {
   rowTried.add(id);
   convex.query(api.conversations.getConversation, { conversation_id: id as Id<"conversations">, limit: 1 })
     .then((data: any) => {
-      if (data) useInboxStore.getState().seedSession(sessionRowFromConversation(id, data));
+      if (data) syncTransaction(() => useInboxStore.getState().seedSession(sessionRowFromConversation(id, data)));
     })
     .catch((err: unknown) => { console.warn("[inboxWarm] row warm failed", { id, err }); })
     .finally(() => inFlight.delete(id));
