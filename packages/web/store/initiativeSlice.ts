@@ -11,6 +11,7 @@
 // write against a stub id makes the side effect answer null and wait, so an
 // edit made in the second after a create is kept locally and is not an error.
 import { action } from "./mutativeMiddleware";
+import { seenValue } from "@platform/engine";
 import { writeAsServerShape } from "./serverShape";
 import { pushRoleFieldsIntent, type OrgSliceData } from "./orgSlice";
 import { settleRecordOp, type InitiativeRecordOp } from "./initiativeRecord";
@@ -110,7 +111,7 @@ export function moveProjectInLocks(pending: ProjectLocks, from: string, next: st
     if (entry.type !== "field" || !key.startsWith("initiatives:") || !key.endsWith(":project_ids")) continue;
     if (!Array.isArray(entry.value) || !entry.value.includes(from)) continue;
     const value = swapProject(entry.value, from, next);
-    const last = entry.seen?.[entry.seen.length - 1];
+    const last = entry.seen?.length ? seenValue(entry.seen[entry.seen.length - 1]) : undefined;
     if (last !== undefined && JSON.stringify(last) === JSON.stringify(value)) delete pending[key];
     else pending[key] = { ...entry, value };
   }
