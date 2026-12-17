@@ -2042,6 +2042,7 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // sidebar's shape is a per-device layout preference like the rest.
   nav_sections?: Record<string, boolean>;
   layout_order?: string[]; // the rail's saved layouts as dragged, by client key or id; unlisted ones go last (lib/workbenchSwitch.ts)
+  hidden_layouts?: string[]; // teammates' shared layouts this person removed from their own rail, by id (lib/workbenchSwitch.ts)
   /** Teammates' shared mods this person runs (lib/mods/host): mod ids. Their own mods run by their own switch. */
   mods_installed?: string[];
   zen_mode?: boolean;
