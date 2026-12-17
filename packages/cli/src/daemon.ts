@@ -495,7 +495,7 @@ import { planGatedSnippets } from "./gatedSnippets";
 import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { jsonlMessageText, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
-import { supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
+import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
@@ -31582,6 +31582,8 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  if (process.platform === "linux" && !findSystemDaemonUnit()) ensureKeepSessionsDropIn();
+
   // Nobody watches the daemon: a locked keychain fails its calls instead of prompting (proc.ts).
   refuseKeychainCallsWhileLocked();
   await collectClaudeProviderProfileDirs().catch(() => {}); // logs are uploaded: learn which dirs to redact first
@@ -31615,8 +31617,8 @@ async function main(): Promise<void> {
   assertClaudePersistencePin();
 
   // Exit guard: respawn with backoff if crash looping.
-  // Skip self-respawn when running under launchd (KeepAlive handles restarts).
-  const underLaunchd = isManagedByLaunchd();
+  // Skip self-respawn when launchd or a systemd unit handles restarts.
+  const supervised = isManagedByLaunchd() || supervisedBySystemdUnit();
   process.on("exit", (code) => {
     closeDaemonWorkers();
     // Reap the opencode serve sidecar on EVERY exit path (crash, self-update respawn,
@@ -31626,7 +31628,7 @@ async function main(): Promise<void> {
     try { opencodeServerInstance?.stop(); } catch {}
     flushLogBuffer();
     persistLogQueue();
-    if (skipRespawn || underLaunchd) return;
+    if (skipRespawn || supervised) return;
     // A terminal config exit must not be respawned by the daemon either: its own
     // crash-backoff loop would relaunch into the same failure and count it as a
     // crash loop (see exitDoNotRestart).

@@ -156,7 +156,7 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { autostartDisabledByEnv, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag } from "./systemdDaemonUnit.js";
+import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -1073,7 +1073,7 @@ function ensureDaemonRunning(): void {
           if (daemonBuildUnchanged(readRunningBuildId(), DAEMON_BUILD_ID)) return;
           if (!ownsDaemonInstallation()) return;
           const pid = getDaemonPid();
-          if (pid) {
+          if (pid && !restartUserDaemonUnit(waitForPidExit, { noBlock: true })) {
             try { process.kill(pid, "SIGTERM"); } catch { return; }
             try { fs.unlinkSync(PID_FILE); } catch {}
             startDaemonQuiet();
@@ -1095,6 +1095,7 @@ function startDaemonQuiet(): void {
   if (systemdDaemon("start")) return;
   // Never beside this user's unit, even when it could not be started from here.
   if (findSystemDaemonUnit()) return;
+  if (userUnit("start")) return;
 
   if (kickstartManagedDaemon()) {
     return;
@@ -1500,7 +1501,7 @@ function stopDaemon(): void {
   let killedAny = false;
   const pidsToWait = new Set<number>();
   // The unit stops first, or Restart=always brings its daemon back mid-stop.
-  if (systemdDaemon("stop")) killedAny = true;
+  if (systemdDaemon("stop") || userUnit("stop")) killedAny = true;
 
   // If launchd is managing the daemon, bootout the plist first so KeepAlive
   // can't respawn it during the kill window. The plist file stays on disk so
@@ -1621,6 +1622,7 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   const unit = findSystemDaemonUnit();
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
+  if (restartUserDaemonUnit(waitForPidExit)) return true;
   const log = console.log; console.log = console.error; stopDaemon(); // its notes on stderr: the command that auto-updated may have its stdout captured
   startDaemon({ afterStop: true }); console.log = log;
   return true;
@@ -1662,6 +1664,11 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   if (unit) {
     console.error(`This user's daemon runs under the system unit ${unit}, which could not be started from here. Start it with: sudo systemctl enable --now ${unit}`);
     process.exitCode = 1;
+    return;
+  }
+
+  if (userUnit("start")) {
+    console.log(`Daemon ${opts.afterStop ? "restarted" : "started"} (codecast.service)`);
     return;
   }
 
@@ -5134,7 +5141,9 @@ program
     }
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
-    stopDaemon();
+    // Under the user unit nothing stops first: see restartUserDaemonUnit.
+    const viaUnit = userUnitRestarts();
+    if (!viaUnit) stopDaemon();
     const available = await checkForUpdates(true);
     if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
@@ -5145,12 +5154,17 @@ program
         console.log(`Updated to v${available}`);
         // A daemon started while the update ran (another cast command's
         // auto-start) runs the old code: stop it so the new one starts.
-        if (getDaemonPid()) stopDaemon();
+        if (!viaUnit && getDaemonPid()) stopDaemon();
       } else {
         console.log(error === UPDATE_IN_PROGRESS ? "another update of this install is in progress; restarting without updating" : `Update failed${error ? ` (${error})` : ""}, restarting with current version`);
       }
     }
-    startDaemon({ afterStop: true });
+    if (viaUnit && restartUserDaemonUnit(waitForPidExit)) {
+      console.log("Daemon restarted (codecast.service)");
+    } else {
+      if (viaUnit) stopDaemon();
+      startDaemon({ afterStop: true });
+    }
     ensureAutostart();
     if (options.wait) {
       await finishWithHealthWait(startedAt, Number.parseInt(options.timeout, 10) || 45);
@@ -5174,8 +5188,10 @@ daemonCmd
     const { rotateIdentityToken, identityFile } = await import("./loopbackIdentity.js");
     const rotated = rotateIdentityToken(CONFIG_DIR);
     console.log(`New terminal token ${rotated.token.slice(0, 8)}... written to ${identityFile(CONFIG_DIR)}`);
-    stopDaemon();
-    startDaemon({ afterStop: true });
+    if (!restartUserDaemonUnit(waitForPidExit)) {
+      stopDaemon();
+      startDaemon({ afterStop: true });
+    }
     if (process.exitCode) return;
     console.log("Daemon restarted. Open terminal panels reconnect on their next probe.");
   });
@@ -9519,23 +9535,7 @@ function setupLinux(disable: boolean): void {
   const { executablePath, args } = getExecutableInfo();
   const execStart = [executablePath, ...args].join(" ");
 
-  const serviceContent = `[Unit]
-Description=Codecast Sync Daemon
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=${execStart}
-Restart=always
-RestartSec=10
-Environment=HOME=${home}
-
-[Install]
-WantedBy=default.target
-`;
-
-  fs.writeFileSync(servicePath, serviceContent, { mode: 0o644 });
+  fs.writeFileSync(servicePath, userDaemonUnit(execStart, home), { mode: 0o644 });
   console.log("Auto-start enabled");
   console.log(`Systemd service created: ${servicePath}`);
   console.log(`Command: ${execStart}`);
@@ -9661,7 +9661,10 @@ function ensureAutostart(): boolean {
       const home = process.env.HOME;
       if (!home) return false;
       const servicePath = path.join(home, ".config", "systemd", "user", "codecast.service");
-      if (fs.existsSync(servicePath)) return true; // Already set up
+      if (fs.existsSync(servicePath)) {
+        ensureKeepSessionsDropIn(home);
+        return true;
+      }
 
       const systemdUserDir = path.join(home, ".config", "systemd", "user");
       if (!fs.existsSync(systemdUserDir)) {
@@ -9670,20 +9673,7 @@ function ensureAutostart(): boolean {
 
       const { executablePath, args } = getExecutableInfo();
       const execStart = [executablePath, ...args].join(" ");
-      const serviceContent = `[Unit]
-Description=Codecast Daemon
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=${execStart}
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=default.target
-`;
-      fs.writeFileSync(servicePath, serviceContent, { mode: 0o644 });
+      fs.writeFileSync(servicePath, userDaemonUnit(execStart, home), { mode: 0o644 });
       spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" });
       spawnSync("systemctl", ["--user", "enable", "codecast.service"], { stdio: "ignore" });
       return true;
