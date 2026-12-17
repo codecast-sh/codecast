@@ -181,6 +181,7 @@ export function ModernSidebar({
     org: orgOn || (orgOffer ? "offer" : false), line: flowsOn || (flowsOffer ? "offer" : false),
   };
   // Saving the first layout is the palette's; the rail lists them once there is one.
+  // Hidden ones count: the section holds the row that brings them back.
   const layoutCount = useInboxStore((s) => sortedWorkbenches({ savedViews: s.savedViews ?? {}, clientState: { ui: { active_team_id: s.clientState.ui?.active_team_id } } }).length);
 
   // Chat, Tasks and More are levels of the rail (SidebarDrill), open while the
