@@ -301,7 +301,7 @@ export type OrgSliceActions = DecisionAreasSliceActions & AskObserverSliceAction
    *  loaded through org.sessionsUnder); the slice cannot find it otherwise.
    *  Resolves to the reparent result (told counts + the new parent) so the
    *  caller can toast both things once the server echoes. */
-  reparentOrgSession: (conversationId: string, target: OrgReparentSessionTarget, opts?: { row?: OrgSession | null; note?: string; from_session?: string }) => Promise<ReparentResult | undefined>;
+  reparentOrgSession: (conversationId: string, target: OrgReparentSessionTarget, opts?: { row?: OrgSession | null; note?: string; handoff?: string; from_session?: string }) => Promise<ReparentResult | undefined>;
   /** Change a role's reports_to. Resolves to the reparent result (told counts). */
   reparentOrgRole: (roleId: string, reportsTo: OrgParentRef, note?: string) => Promise<ReparentResult | undefined>;
   /** Change who a team member reports to (null: nobody). Dispatch runs orgPeople.reparentPerson. */
@@ -420,7 +420,7 @@ export type OrgSliceState = OrgSliceData & OrgSliceActions;
 type OrgSliceImpl = OrgSliceData &
   Omit<OrgSliceActions, "reparentOrgSession" | "reparentOrgRole" | "staffHeadOfPeople" | "hireExecutiveAssistant" | keyof OrgServerVerbs<unknown>> & OrgServerVerbs<void> & {
     hireExecutiveAssistant: (input: OrgHireAssistantInput) => void;
-    reparentOrgSession: (conversationId: string, target: OrgReparentSessionTarget, opts?: { row?: OrgSession | null; note?: string; from_session?: string }) => void;
+    reparentOrgSession: (conversationId: string, target: OrgReparentSessionTarget, opts?: { row?: OrgSession | null; note?: string; handoff?: string; from_session?: string }) => void;
     reparentOrgRole: (roleId: string, reportsTo: OrgParentRef, note?: string) => void;
     staffHeadOfPeople: (input: OrgStaffInput) => void;
   };
@@ -1336,7 +1336,7 @@ export function createOrgSlice(): OrgSliceImpl {
     // things. `opts.row` is the session when the page holds it outside the
     // tree's top N (loaded through org.sessionsUnder); `opts.note` rides the
     // reparent into the line the session is told.
-    reparentOrgSession: asyncAction(function (this: OrgDraft, conversationId: string, target: OrgReparentSessionTarget, _opts?: { row?: OrgSession | null; note?: string; from_session?: string }) {
+    reparentOrgSession: asyncAction(function (this: OrgDraft, conversationId: string, target: OrgReparentSessionTarget, _opts?: { row?: OrgSession | null; note?: string; handoff?: string; from_session?: string }) {
       const tree = this.orgTree;
       const parent = reparentTreeParent(target);
       const row = _opts?.row;

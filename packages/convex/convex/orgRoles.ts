@@ -1189,6 +1189,9 @@ export const reparentSession = mutation({
       v.object({ kind: v.literal("role"), role_id: v.string() }),
     ),
     note: v.optional(v.string()),
+    // Words for the new owner (the owners menu's handoff note): the line
+    // quotes them as handed over, where `note` is the move's own instruction.
+    handoff: v.optional(v.string()),
     from_session: v.optional(v.string()),
   },
   handler: async (ctx, { api_token, conversation_id, ...args }) => {
@@ -1203,7 +1206,7 @@ export const reparentSession = mutation({
     // did: the "assigned to you" push and inbox row, and the ownership-changed
     // notice. Without these an owner added from the chart or the menu would
     // hear nothing. notifySessionAssigned skips the actor and an empty set.
-    await notifySessionAssigned(ctx, result.conversation_id, [...result.added, ...result.shared_with], authUserId, args.note?.trim());
+    await notifySessionAssigned(ctx, result.conversation_id, [...result.added, ...result.shared_with], authUserId, (args.handoff ?? args.note)?.trim());
     await notifySessionOwnershipChanged(ctx, result.conversation_id, result, authUserId);
     return result;
   },

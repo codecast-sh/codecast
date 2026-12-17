@@ -784,11 +784,12 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     ctx.runMutation!((api as any).sessionOwnership.ackSessionAssignment, { session_id: conversationId }),
   applySessionOwners: async (ctx, _userId, [conversationId, change]: [string, unknown]) =>
     ctx.runMutation!((api as any).sessionOwnership.applyOwnersChange, ownersChangeArgs(conversationId, change)),
-  reparentOrgSession: async (ctx, _userId, [conversationId, target, opts]: [string, any, { note?: string; from_session?: string } | undefined]) => {
+  reparentOrgSession: async (ctx, _userId, [conversationId, target, opts]: [string, any, { note?: string; handoff?: string; from_session?: string } | undefined]) => {
     return await ctx.runMutation!((api as any).orgRoles.reparentSession, {
       conversation_id: conversationId,
       target,
       ...(opts?.note ? { note: opts.note } : {}),
+      ...(opts?.handoff ? { handoff: opts.handoff } : {}),
       ...(opts?.from_session ? { from_session: opts.from_session } : {}),
     });
   },

@@ -81,4 +81,21 @@ test("a handoff note written in the owners menu reaches the new owner in their o
   const toCat = await t.run((ctx) => ctx.db.query("notifications").filter((q) => q.eq(q.field("recipient_user_id"), cat)).collect());
   expect(toCat).toHaveLength(1);
   expect(toCat[0].message).toContain(note);
+  // The owner row keeps it too: the inbox card's assigned ping and the owners
+  // badge read the note from there.
+  const row = await t.run((ctx) => ctx.db.query("session_owners").filter((q) => q.and(q.eq(q.field("conversation_id"), s), q.eq(q.field("user_id"), cat))).first());
+  expect(row?.note).toBe(note);
+});
+
+test("a team session handed to people carries the note to the agent as a handoff, not as its instruction", async () => {
+  const { t, ana, cat, s, dispatch } = await seed();
+  // Team sessions belong to the owner model before session_owners.
+  await t.run(async (ctx) => { const team = (await ctx.db.query("teams").first())!; await ctx.db.patch(team._id, { features: { team_sessions: true } } as any); });
+  await dispatch(String(ana), "reparentOrgSession", [String(s), { kind: "user", owners: ["everyone"], mode: "set" }]);
+  const note = "Read the last two turns first";
+  await dispatch(String(ana), "reparentOrgSession", [String(s), { kind: "user", owners: [String(cat)], mode: "set" }, { handoff: note }]);
+  const told = await t.run((ctx) => ctx.db.query("pending_messages").filter((q) => q.eq(q.field("conversation_id"), s)).collect());
+  expect(told.at(-1)?.content).toContain(`Note handed to Cat with this session: "${note}"`);
+  const toCat = await t.run((ctx) => ctx.db.query("notifications").filter((q) => q.eq(q.field("recipient_user_id"), cat)).collect());
+  expect(toCat.filter((n: any) => n.message?.includes(note))).toHaveLength(1);
 });

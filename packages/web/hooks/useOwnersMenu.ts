@@ -181,7 +181,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
     return setOwners(owned ? ["everyone"] : [meId!]);
   };
   /** Replaces every owner, the team included, with these. */
-  const setOwners = (owners: string[], handoff?: string) => useInboxStore.getState().reparentOrgSession(conversationId, { kind: "user", owners, mode: "set" }, handoff ? { note: handoff } : undefined);
+  const setOwners = (owners: string[], handoff?: string) => useInboxStore.getState().reparentOrgSession(conversationId, { kind: "user", owners, mode: "set" }, handoff ? { handoff } : undefined);
 
   // Only the people who hold an owner row (people_ids); people_info is detail.
   const snapshots: OwnerRestoreRow[] = (view.read?.people_ids ?? []).map((id) => view.read!.people_info[id])
