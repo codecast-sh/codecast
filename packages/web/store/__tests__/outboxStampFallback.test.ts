@@ -49,9 +49,10 @@ describe("an outbox whose database lacks the stamp store", () => {
   it("keeps the rows on disk, gains the stamp store, and stamps the write past the row on disk", async () => {
     const theirs = (await loadOutbox()).find((e) => e.id === "theirs")!;
     expect(theirs).toBeDefined();
-    const ts = await enqueueDispatch(entry("mine", Date.now()));
+    // Written as if before the row on disk, so the stamp past it is minted however long the setup took.
+    const ts = await enqueueDispatch(entry("mine", theirs.ts - 10));
     expect(ts).toBe(theirs.ts + 1);
-    const ts2 = await enqueueDispatch(entry("mine2", Date.now()));
+    const ts2 = await enqueueDispatch(entry("mine2", theirs.ts - 5));
     expect(ts2).toBe(theirs.ts + 2);
     expect((await loadOutbox()).map((e) => e.id)).toEqual(["theirs", "mine", "mine2"]);
     const after = await raw();
