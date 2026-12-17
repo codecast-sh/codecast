@@ -5,7 +5,8 @@
  * the owner rows, the candidates (where it came from first: the session it
  * worked for or that started it, the role it had, that session's role; then
  * teammates, suggested roles with a reason, the rest of the roles), the staged change and its chips, the keyboard's
- * highlight, and Save, which sends the whole change in one store action
+ * highlight, the handoff note for the people it hands the session to, and
+ * Save, which sends the whole change, note included, in one store action
  * (applySessionOwners). Until the first edit the menu follows the live
  * owners; the first edit freezes what it started from, which Save diffs
  * against (lib/ownersDraft).
@@ -92,6 +93,9 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   const [teamStaged, setTeamStaged] = useState(false);
   // A team session handed to people: they replace the team on Save.
   const [handTo, setHandTo] = useState<string[]>([]);
+  // What the people it is handed to should know: it rides the change into
+  // their one assignment notification.
+  const [note, setNote] = useState("");
   const meId = view.meId;
   const readOnly = !view.canEdit;
 
@@ -177,7 +181,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
     return setOwners(owned ? ["everyone"] : [meId!]);
   };
   /** Replaces every owner, the team included, with these. */
-  const setOwners = (owners: string[]) => useInboxStore.getState().reparentOrgSession(conversationId, { kind: "user", owners, mode: "set" });
+  const setOwners = (owners: string[], handoff?: string) => useInboxStore.getState().reparentOrgSession(conversationId, { kind: "user", owners, mode: "set" }, handoff ? { note: handoff } : undefined);
 
   // Only the people who hold an owner row (people_ids); people_info is detail.
   const snapshots: OwnerRestoreRow[] = (view.read?.people_ids ?? []).map((id) => view.read!.people_info[id])
@@ -235,6 +239,10 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
     });
   }
 
+  /** Offered while Save would hand it to someone other than you. */
+  const offerNote = !readOnly && !teamStaged && (teamSession ? handTo : diff.added).some((id) => id !== meId);
+  const handoff = offerNote ? note.trim() : "";
+
   const short = (id: string) => (id === meId ? "You" : personOf(id).name.split(/\s+/)[0]);
   const chips: Array<{ key: string; label: string; face: { person?: OwnerPerson; role?: OwnerRoleFace; session?: boolean; team?: boolean }; gone?: boolean }> = teamStaged ? [{ key: "+team", label: `+ Everyone on ${teamName}`, face: { team: true } }]
     : teamSession ? (handTo.length ? [
@@ -253,17 +261,17 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
    *  shared rule refuses stays staged, with the reason. A staged team session
    *  goes through `sendTeam`, and a team session handed to people through
    *  `sendPeople`, since each replaces the owners wholesale. */
-  const save = (send: (change: SessionOwnersChange, inverse: SessionOwnersChange | null) => void, sendTeam: () => void, sendPeople: (ids: string[]) => void) => {
+  const save = (send: (change: SessionOwnersChange, inverse: SessionOwnersChange | null) => void, sendTeam: () => void, sendPeople: (ids: string[], note?: string) => void) => {
     if (teamStaged) { sendTeam(); return true; }
     if (teamSession) {
       if (!handTo.length) return false;
-      sendPeople(handTo);
+      sendPeople(handTo, handoff || undefined);
       return true;
     }
     if (!diff.dirty) return false;
     const refusal = ownersChangeRefusalIn(useInboxStore.getState() as never, conversationId, diff.change);
     if (refusal) { setNotice(refusal); return false; }
-    send(diff.change, diff.inverse);
+    send(handoff ? { ...diff.change, note: handoff } : diff.change, diff.inverse);
     return true;
   };
 
@@ -288,7 +296,7 @@ export function useOwnersMenu(conversationId: string, view: SessionOwnersView, o
   return {
     meId, readOnly, rows, candidates, shownRoles, restRoles, teammates, moreRoles, setMoreRoles,
     query, setQuery, q, reasonOf, add, highlighted, setHighlighted: setHi, move, activate,
-    diff, dirty: diff.dirty || teamStaged || handTo.length > 0, chips, notice, save, isStandingThread, isSeat: !!seatRoleId,
+    diff, dirty: diff.dirty || teamStaged || handTo.length > 0, chips, notice, note, setNote, offerNote, save, isStandingThread, isSeat: !!seatRoleId,
     teamSession, teamStaged, teamName, offerTeam, stageTeam, setTeamOwned, setOwners,
   };
 }
