@@ -151,7 +151,7 @@ import {
   type ParsedTerms,
 } from "./searchCore";
 import { MIRROR_WINDOW_MS } from "./searchMirror";
-import { READ_PAGE_SIZE, READ_STEP_BYTES, isCompactionRow, messageHasFindTerms, type ScanCursor } from "./lib/conversationRead";
+import { READ_PAGE_SIZE, READ_STEP_BYTES, comparePosition, isCompactionRow, messageHasFindTerms, scanCursorValidator, scanResumePosition, type ScanCursor, type ScanPosition } from "./lib/conversationRead";
 import { addEvidence, emptyEvidence, parseSearchTerms as parseFindTerms, parseSessionQuery, relevanceTier, snippetAround, stripWrapperTags, type SessionQuery } from "@codecast/shared/search";
 import { narrowByOperators, type OperatorCandidate, type OperatorScope } from "./sessionQuerySearch";
 import { requireUser } from "./lib/auth";
@@ -714,7 +714,7 @@ async function resolveFirstMessageTitles(ctx: QueryCtx, convs: Doc<"conversation
       if (conv.title) return;
       const firstMessages = await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
         .order("asc")
         .take(10);
       for (const msg of firstMessages) {
@@ -1233,7 +1233,7 @@ async function findChildConversations(
   await Promise.all(previewChildren.map(async (child: any) => {
     const firstMsg = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", child._id))
+      .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", child._id))
       .first();
     if (firstMsg?.content) {
       const content = typeof firstMsg.content === "string" ? firstMsg.content : "";
@@ -2046,7 +2046,7 @@ export const getConversation = query({
     // Fetch most recent messages (descending), then reverse for display
     const messages = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) =>
+      .withIndex("by_conversation_timestamp", (q) =>
         q.eq("conversation_id", conversationId)
       )
       .order("desc")
@@ -3285,7 +3285,7 @@ export const listConversations = query({
         const msgLimit = 3;
         const messages = await ctx.db
           .query("messages")
-          .withIndex("by_conversation_id", (q) =>
+          .withIndex("by_conversation_timestamp", (q) =>
             q.eq("conversation_id", c._id)
           )
           .order("asc")
@@ -5183,28 +5183,39 @@ export async function streamMessageRows(
   order: "asc" | "desc",
   visit: (m: Doc<"messages">) => boolean | void,
 ): Promise<ScanCursor | undefined> {
-  const rows = ctx.db
-    .query("messages")
-    .withIndex("by_conversation_id", (q) => {
-      const conv = q.eq("conversation_id", conversationId);
-      if (!after) return conv;
-      return order === "asc" ? conv.gte("_creationTime", after.creation_time) : conv.lte("_creationTime", after.creation_time);
-    })
-    .order(order);
+  const from = after && (await scanResumePosition(ctx, conversationId, after));
+  const asc = order === "asc";
+  const range = (bound: (q: any) => any) =>
+    ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => bound(q.eq("conversation_id", conversationId))).order(order);
+  // by_conversation_timestamp orders by (timestamp, _creationTime): a resume
+  // reads the rest of the cursor's timestamp from its creation time on, then
+  // every later (or, newest first, earlier) timestamp.
+  const segments = !from
+    ? [range((q) => q)]
+    : [
+        range((q) => {
+          const at = q.eq("timestamp", from.timestamp);
+          return asc ? at.gte("_creationTime", from.creation_time) : at.lte("_creationTime", from.creation_time);
+        }),
+        range((q) => (asc ? q.gt("timestamp", from.timestamp) : q.lt("timestamp", from.timestamp))),
+      ];
   let bytes = 0;
-  let lastTime = after?.creation_time;
-  let sameTime = after?.skip ?? 0;
+  let last: ScanPosition | undefined = from;
+  let samePosition = after?.skip ?? 0;
   let toSkip = after?.skip ?? 0;
-  for await (const m of rows) {
-    if (toSkip > 0 && m._creationTime === after?.creation_time) {
-      toSkip--;
-      continue;
+  for (const rows of segments) {
+    for await (const m of rows) {
+      const at: ScanPosition = { timestamp: m.timestamp, creation_time: m._creationTime };
+      if (toSkip > 0 && from && comparePosition(at, from) === 0) {
+        toSkip--;
+        continue;
+      }
+      toSkip = 0;
+      samePosition = last && comparePosition(at, last) === 0 ? samePosition + 1 : 1;
+      last = at;
+      bytes += approxMessageBytes(m as any);
+      if (visit(m) === true || bytes >= READ_STEP_BYTES) return { ...at, skip: samePosition };
     }
-    toSkip = 0;
-    sameTime = m._creationTime === lastTime ? sameTime + 1 : 1;
-    lastTime = m._creationTime;
-    bytes += approxMessageBytes(m as any);
-    if (visit(m) === true || bytes >= READ_STEP_BYTES) return { creation_time: m._creationTime, skip: sameTime };
   }
   return undefined;
 }
@@ -5257,9 +5268,7 @@ export const scanConversationLines = internalQuery({
   args: {
     api_token: v.string(),
     conversation_id: v.string(),
-    // Resume point: rows with this creation time, of which `skip` were already
-    // scanned. Two rows can share a creation time, so the time alone is not enough.
-    after: v.optional(v.object({ creation_time: v.number(), skip: v.number() })),
+    after: v.optional(scanCursorValidator), // streamMessageRows' resume point
     newest_first: v.optional(v.boolean()),
     // Anchor on a message (its Convex _id, as in the web's `#msg-<id>` links).
     around_message_id: v.optional(v.string()),
@@ -5341,7 +5350,7 @@ export const scanLinesForViewer = internalQuery({
     user_id: v.id("users"),
     session: v.string(),
     lines: v.array(v.number()),
-    after: v.optional(v.object({ creation_time: v.number(), skip: v.number() })),
+    after: v.optional(scanCursorValidator),
     next_line: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -5434,7 +5443,9 @@ export const exportConversationMessagesPage = query({
       try {
         const parsed = JSON.parse(args.cursor);
         if (typeof parsed?.creation_time !== "number" || typeof parsed?.skip !== "number") throw new Error();
-        after = { creation_time: parsed.creation_time, skip: parsed.skip };
+        if (parsed.timestamp !== undefined && typeof parsed.timestamp !== "number") throw new Error();
+        // A cursor without a timestamp is from an older release (scanResumePosition).
+        after = { ...(parsed.timestamp !== undefined ? { timestamp: parsed.timestamp } : {}), creation_time: parsed.creation_time, skip: parsed.skip };
       } catch {
         return { error: "Invalid cursor" };
       }
@@ -5722,7 +5733,7 @@ export const listPrivateConversations = query({
       conversations.map(async (c) => {
         const messages = await ctx.db
           .query("messages")
-          .withIndex("by_conversation_id", (q) => q.eq("conversation_id", c._id))
+          .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id))
           .order("asc")
           .take(20);
 
@@ -5804,7 +5815,7 @@ export const publishToDirectory = mutation({
 
     const messages = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", args.conversation_id))
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id))
       .order("asc")
       .take(10);
 
@@ -7578,7 +7589,7 @@ export const feedForCLI = query({
       const messages = readsContent
         ? await ctx.db
             .query("messages")
-            .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
+            .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
             .order("asc")
             .take(6)
         : [];
@@ -7647,7 +7658,7 @@ export const feedForCLI = query({
       const recentMsgs = readsContent
         ? await ctx.db
             .query("messages")
-            .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
+            .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
             .order("desc")
             .take(12)
         : [];
@@ -7789,14 +7800,14 @@ export const deleteByProjectHash = mutation({
 
     const msgs = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", convId))
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", convId))
       .take(50);
 
     for (const m of msgs) await ctx.db.delete(m._id);
 
     const hasMoreMsgs = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", convId))
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", convId))
       .first();
 
     if (!hasMoreMsgs) {
@@ -8240,7 +8251,7 @@ export const getConversationsBySessionIds = query({
       let preview: string | null = null;
       const msgs = await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
         .take(3);
       const firstUser = msgs.find((m) => m.role === "user" && m.content);
       if (firstUser) {

@@ -200,6 +200,7 @@ import { bindConvexConnectionState } from "./convexConnectionState.js";
 import { commandPollState, shouldPollCommands } from "./commandPoll.js";
 import { CursorWatcher, type CursorSessionEvent, cursorWatcherDecision, probeCursorAccess, defaultCursorPath } from "./cursorWatcher.js";
 import { buildDisclaimShellPrefix } from "./disclaim.js";
+import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
@@ -6271,7 +6272,7 @@ async function sendHeartbeat(): Promise<void> {
  *  CODECAST_NO_DISCLAIM=1. */
 function disclaimPrefix(): string {
   const { cmd, prefixArgs } = resolveCastInvocation();
-  return buildDisclaimShellPrefix([cmd, ...prefixArgs].join(" "));
+  return buildDisclaimShellPrefix(shellWords([cmd, ...prefixArgs]));
 }
 
 /** disclaimPrefix as argv, for a launch that execs without a shell (the Claude SDK host's claude). */

@@ -30,7 +30,7 @@ import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
-import { autoRecoveryEnabled, listOnlineDevices } from "./ccAccountsShared";
+import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import {
   messagesCommandCoverageTarget,
@@ -1679,7 +1679,7 @@ export const cancelPendingMessage = mutation({
     }
 
     const updated = await patchPendingMessageStatus(ctx, message, { status: "cancelled" as const });
-
+    if (updated) await releaseUnreachableWorkerPark(ctx, message.conversation_id);
     return { success: true, skipped: !updated };
   },
 });

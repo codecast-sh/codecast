@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { retryPendingMessageForUser, cancelPendingMessageForUser, claimPendingMessageForDaemon, updatePendingMessageStatusForDaemon } from "./pendingMessages";
+import { retryPendingMessageForUser, cancelPendingMessageForUser, cancelPendingMessage, claimPendingMessageForDaemon, updatePendingMessageStatusForDaemon } from "./pendingMessages";
 import { makeFakeDb } from "./testDb";
 import { dispatch } from "./dispatch";
 
@@ -113,5 +113,28 @@ describe("explicit message cancel", () => {
     const ctx = world("pending", { delivery_protocol_version: 2, delivery_status: "delivery-started" });
     await expect(cancelPendingMessageForUser(ctx, "owner" as any, "conv" as any, { messageId: "msg" })).rejects.toThrow("already being delivered");
     expect(ctx.db._patched).toHaveLength(0);
+  });
+});
+
+describe("a refused send to a parked in-process worker", () => {
+  const parked = { session_id: "agent-aec1b4dd6a907d093", agent_type: "claude_code", parent_conversation_id: "parent", is_subagent: true, pending_api_error: true, pending_api_error_kind: "rate_limit", pending_api_error_at: 1 };
+  const asDaemon = (ctx: any) => ({ ...ctx, auth: { getUserIdentity: async () => ({ subject: "owner|session" }) } });
+
+  test("releases the worker's limit park so no later revive continues it again", async () => {
+    const ctx = world("pending", { content: "continue" }, parked);
+    expect(await (cancelPendingMessage as any)._handler(asDaemon(ctx), { message_id: "msg" })).toMatchObject({ success: true, skipped: false });
+    expect(await ctx.db.get("conv")).toMatchObject({ pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined });
+  });
+
+  test("leaves a session with its own process parked: its continue can still land later", async () => {
+    const ctx = world("pending", { content: "continue" }, { ...parked, session_id: "4dc48367-d606-4f42-ad8f-59d4b834fc43", parent_conversation_id: undefined, is_subagent: undefined, runs_in_parent: false });
+    await (cancelPendingMessage as any)._handler(asDaemon(ctx), { message_id: "msg" });
+    expect(await ctx.db.get("conv")).toMatchObject({ pending_api_error: true, pending_api_error_kind: "rate_limit" });
+  });
+
+  test("a second cancel of the same row changes nothing", async () => {
+    const ctx = world("cancelled", { content: "continue" }, parked);
+    await (cancelPendingMessage as any)._handler(asDaemon(ctx), { message_id: "msg" });
+    expect(await ctx.db.get("conv")).toMatchObject({ pending_api_error: true });
   });
 });

@@ -134,7 +134,7 @@ export async function conversationHasNoWork(
   if (!isGcableEmptyConversation(conv)) return false;
   const hasMsg = await ctx.db
     .query("messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .first();
   if (hasMsg) return false;
   const hasPending = await ctx.db
@@ -647,7 +647,7 @@ export const gcEmptyConversations = internalMutation({
       // Authoritative checks — the denormalized flags can lag reality.
       const hasMsg = await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", c._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id))
         .first();
       if (hasMsg) continue;
       const hasPending = await ctx.db
@@ -733,7 +733,7 @@ export async function deleteConversationBySessionIdCore(
   if (!conv) return { found: false, deleted: 0, done: true };
   const msgs = await ctx.db
     .query("messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .take(500);
   for (const m of msgs) await ctx.db.delete(m._id);
   // Drop the conversation only once its messages are drained, so a caller
@@ -783,7 +783,7 @@ export const deleteCursorConversationsWithMessages = mutation({
     for (const conv of convos) {
       const msgs = await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
         .take(1000);
 
       for (const msg of msgs) {
