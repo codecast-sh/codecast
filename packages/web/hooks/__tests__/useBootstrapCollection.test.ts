@@ -1,5 +1,6 @@
 import { describe, expect, test, beforeEach } from "bun:test";
-import { loadFloorOnce, bootstrapKey, floorScopeKeys, resetBootstrapFloors } from "../useBootstrapCollection";
+import { loadFloorOnce, bootstrapKey, floorScopeKeys, resetBootstrapFloors, startBootstrapFloor } from "../useBootstrapCollection";
+import { useInboxStore } from "../../store/inboxStore";
 
 // The bootstrap floor (sync-log-cargo E8) is a one-shot per (collection, args)
 // per page session: the rows land in the store exactly once, however many
@@ -68,5 +69,31 @@ describe("floorScopeKeys", () => {
   test("unresolvable until there is a principal and args", () => {
     expect(floorScopeKeys("skip", "u1")).toBeNull();
     expect(floorScopeKeys({ workspace: "personal" }, null)).toBeNull();
+  });
+});
+
+// A window promoted to sync host (ct-112518) keeps the floors its replica
+// already holds, until the floor contract is voided: an epoch bump clears the
+// landed record, and the next floor is cut again.
+describe("startBootstrapFloor over a replica's landed floors", () => {
+  const args = { workspace: "personal" };
+  const run = (convex: { query: () => Promise<any> }) => new Promise<void>((resolve) => {
+    const s = useInboxStore.getState();
+    startBootstrapFloor({ convex, key: "tasks", query: "tasks:webList", args, principal: "u1", epoch: s.syncLogFloorEpoch, opts: () => ({}), onReady: resolve });
+  });
+
+  test("a landed floor is not fetched; after an epoch bump it is", async () => {
+    useInboxStore.setState({ currentUser: { _id: "u1" } } as any);
+    useInboxStore.getState().applyReplicatedFloorsLanded({ [bootstrapKey("tasks", args)]: true });
+    let queries = 0;
+    const convex = { query: async () => { queries++; return []; } };
+    await run(convex);
+    expect(queries).toBe(0);
+
+    useInboxStore.getState().bumpSyncLogFloorEpoch();
+    expect(useInboxStore.getState().syncLogFloorsLanded).toEqual({});
+    await run(convex);
+    expect(queries).toBe(1);
+    expect(useInboxStore.getState().syncLogFloorsLanded).toEqual({ [bootstrapKey("tasks", args)]: true });
   });
 });
