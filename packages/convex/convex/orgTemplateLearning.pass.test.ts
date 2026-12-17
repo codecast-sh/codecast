@@ -1,5 +1,9 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import * as real from "./lib/anthropic";
+import * as anthropic from "./lib/anthropic";
+
+// A copy taken before the mock: the namespace is live, so once mocked it reads the mock, and restoring it would leave
+// callModelMetered stubbed for every file after this one in the process (GitHub runs convex's tests as one).
+const real = { ...anthropic };
 
 // The pass action calls the model once per due instance. A failed call's reason, in the API's
 // own words, must reach the publisher's answer: the CLI prints it in place of a guess.
