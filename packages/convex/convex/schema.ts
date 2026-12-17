@@ -4763,6 +4763,10 @@ export default defineSchema({
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
+    // The line_deploy command that asked device_id for it, and each move of a send its machine could not take to the
+    // target's next machine (deploySenders.ts).
+    send_command: v.optional(v.id("daemon_commands")),
+    moves: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), why: v.string() }))),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),
     // A deploy codecast sends through its GitHub app (deploys.md DP17): queued until nothing runs or waits for the
