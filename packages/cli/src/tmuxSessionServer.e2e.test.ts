@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { paneCommand } from "./workflow/runResume.js";
 import { readPaneExit, RUNNER_EXIT_MARK } from "./tmuxRoute.js";
 import { spawnSync } from "./proc.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { tmuxRun, tmuxRunAsync } from "./tmux.js";
 import { sessionServerSockets, tmuxSocketDir, withTmuxSession } from "./tmuxRoute.js";
 
@@ -174,6 +175,9 @@ describe("one tmux server per agent session", () => {
         const r = i === 1 ? await tmuxRunAsync(cmd, on) : tmuxRun(cmd, on);
         expect(r.status).toBe(0);
         expect(Date.now() - t0).toBeLessThan(SERVER_START_WAIT_MS);
+        // new-session can return before the wrapper writes the exit line (Linux CI, run 50108887739); the seeded
+        // `0` line is cleared by the wrapper's awk on start, so wait for this command's code.
+        await pollUntil(() => readPaneExit(log)?.code === code, `pane ${i}'s exit line`).catch(() => {});
         expect(readPaneExit(log)?.code).toBe(code);
         if (i === 1) expect(readPaneExit(log)?.stderr).toEqual(["boom"]);
       }
