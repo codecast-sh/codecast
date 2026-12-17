@@ -43,6 +43,17 @@ function unwrap(value: unknown, seen?: Set<object>): unknown {
 // wrapper), and nothing inside it is a field write the watcher reports.
 const opaque = (v: object) => v instanceof Map || v instanceof Set || v instanceof Date;
 
+// A Proxy must answer a read of a non-writable, non-configurable property with
+// the target's own value, or the read throws ("'get' on proxy: property … is a
+// read-only and non-configurable data property", eg-6576). Every property of a
+// frozen object is one, and what the store commits is frozen, so a value an
+// action assigns from committed state reaches the wrappers frozen. Such a
+// value passes through as it is: nothing can be written into it anyway.
+function pinned(t: object, p: PropertyKey): boolean {
+  const d = Reflect.getOwnPropertyDescriptor(t, p);
+  return d !== undefined && !d.configurable && d.writable === false;
+}
+
 function plain(target: object, cache: WeakMap<object, object>): object {
   if (opaque(target)) return target;
   const known = cache.get(target);
@@ -51,7 +62,7 @@ function plain(target: object, cache: WeakMap<object, object>): object {
   const proxy = new Proxy(target, {
     get(t, p, r) {
       const v = Reflect.get(t, p, r);
-      return v !== null && typeof v === "object" && typeof p === "string" ? plain(v, cache) : v;
+      return v !== null && typeof v === "object" && typeof p === "string" && !pinned(t, p) ? plain(v, cache) : v;
     },
     set(t, p, v) { return Reflect.set(t, p, unwrap(v)); },
     defineProperty(t, p, d) { return Reflect.defineProperty(t, p, "value" in d ? { ...d, value: unwrap(d.value) } : d); },
@@ -94,7 +105,7 @@ export function watchFieldWrites(draft: any, collections: ReadonlySet<string>, o
     const proxy = new Proxy(target, {
       get(t, p, r) {
         const v = Reflect.get(t, p, r);
-        if (typeof p !== "string" || v === null || typeof v !== "object" || Array.isArray(t) || opaque(v)) return v;
+        if (typeof p !== "string" || v === null || typeof v !== "object" || Array.isArray(t) || opaque(v) || pinned(t, p)) return v;
         // Shard (a shard key at the top), then bucket (any key below it), then records.
         if ((sharded && isShardKey(p)) || depth === 1) return collection(storeKey, v, depth + 1);
         return record(storeKey, p, v);
@@ -109,7 +120,7 @@ export function watchFieldWrites(draft: any, collections: ReadonlySet<string>, o
   const top = new Proxy(draft, {
     get(t, p, r) {
       const v = Reflect.get(t, p, r);
-      if (typeof p !== "string" || v === null || typeof v !== "object" || opaque(v)) return v;
+      if (typeof p !== "string" || v === null || typeof v !== "object" || opaque(v) || pinned(t, p)) return v;
       return collections.has(p) ? collection(p, v) : plain(v, cache);
     },
     set(t, p, v) { return Reflect.set(t, p, unwrap(v)); },
