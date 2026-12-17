@@ -266,10 +266,15 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: faces }), [sections, controls.showSectionHeadings, faces]);
   // The Evaluating section, between the sections and the timeline: every facet but status applies, as to the timeline.
   const evaluating = useMemo(() => evaluatingRows(rows, filters, hidden, sectionKinds), [rows, filters, hidden, sectionKinds]);
-  // Its rows are focus stops after the sections' (usePriorityFocus), as rows under no heading.
+  // The Evaluating section and the History timeline unfolded under their headers, as a Stashed fold opens.
+  const [evaluatingOpen, setEvaluatingOpen] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const toggleEvaluating = useCallback(() => setEvaluatingOpen((o) => !o), []);
+  const toggleHistory = useCallback(() => setHistoryOpen((o) => !o), []);
+  // Its rows, while unfolded, are focus stops after the sections' (usePriorityFocus), as rows under no heading.
   const focusItems = useMemo<SectionItem[]>(
-    () => (evaluating.length ? [...items, ...evaluating.map((row): SectionItem => ({ kind: "row", key: row.short_id, row, under: [] }))] : items),
-    [items, evaluating],
+    () => (evaluatingOpen && evaluating.length ? [...items, ...evaluating.map((row): SectionItem => ({ kind: "row", key: row.short_id, row, under: [] }))] : items),
+    [items, evaluating, evaluatingOpen],
   );
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
   const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
@@ -305,7 +310,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     compact: view.compact,
     models: byId,
     openPast,
-    timeline: showCompleted ? timelineRows : NO_ROWS,
+    timeline: showCompleted && historyOpen ? timelineRows : NO_ROWS,
     openCompleted,
     active: useTabActive(),
     root,
@@ -447,7 +452,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
                   onTogglePast={togglePast}
                   focused={focused}
                 />}
-                <EvaluatingSection rows={evaluating} block={block} layout={layout} face={faces} workspaces={controls.showSectionHeadings} />
+                <EvaluatingSection rows={evaluating} block={block} layout={layout} face={faces} workspaces={controls.showSectionHeadings} open={evaluatingOpen} onToggle={toggleEvaluating} />
               </DayCardHost>
             )}
             {showCompleted && (
@@ -462,6 +467,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
                 compact={view.compact}
                 open={openCompleted}
                 onToggle={toggleCompleted}
+                shown={historyOpen}
+                onFold={toggleHistory}
               />
             )}
           </>

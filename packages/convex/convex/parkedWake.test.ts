@@ -580,10 +580,10 @@ describe("parked_wake_kind backfill", () => {
       return total;
     };
     const dry = await walk(true);
-    expect(dry).toMatchObject({ calls: 4, candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
+    expect(dry).toMatchObject({ calls: 5, candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
     // A smaller page takes more calls and finds the same rows.
     const small = await walk(true, 1);
-    expect(small.calls).toBeGreaterThan(4);
+    expect(small.calls).toBeGreaterThan(5);
     expect(small).toMatchObject({ candidates: 2, stamped: { run: 1, blocker: 0, wait: 1, none: 0 } });
     expect(await kindOf(s.conv)).toBe("none");
     expect(await kindOf(other)).toBe("none");
@@ -594,5 +594,34 @@ describe("parked_wake_kind backfill", () => {
     expect(await kindOf(other)).toBe("wait");
 
     expect((await walk(false)).stamped).toEqual({ run: 0, blocker: 0, wait: 0, none: 0 });
+  });
+
+  // jx798gj (ct-113365): its priority went evaluating with a check ahead before
+  // the "priority" stamp existed, so nothing restamped it, and its dormant pin
+  // expired into Needs You as an unverified claim.
+  test("a priority asleep before the stamp existed gets its session stamped", async () => {
+    const s = await setup();
+    await s.t.run(async (ctx: any) => {
+      const p = await ctx.db.insert("priorities", {
+        user_id: s.user, workspace: `user:${s.user}`, short_id: "pri-1", title: "asleep", summary: "",
+        status: "evaluating", check_at: NOW + 2 * 86_400_000, session_id: s.conv,
+      } as any);
+      await ctx.db.patch(s.conv, { persistent: true, priority_id: p });
+    });
+    const walk = async (dry: boolean) => {
+      let priority = 0;
+      let args: any = { dry };
+      while (args) {
+        const r: any = await s.t.mutation(internal.parkedWakeBackfill.backfill, args);
+        priority += r.stamped.priority;
+        args = r.next ? { dry, ...r.next } : null;
+      }
+      return priority;
+    };
+    expect(await walk(true)).toBe(1);
+    expect(await s.kind()).toBe("none");
+    expect(await walk(false)).toBe(1);
+    expect(await s.kind()).toBe("priority");
+    expect(await walk(false)).toBe(0);
   });
 });
