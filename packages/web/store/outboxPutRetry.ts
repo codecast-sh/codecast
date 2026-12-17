@@ -10,13 +10,13 @@ function isTransientIdbTimeout(e: unknown): boolean {
   return err?.name === "TimeoutError" || err?.inner?.name === "TimeoutError";
 }
 
-/** Run the dispatch outbox's put, retrying it past a transient IndexedDB TimeoutError. */
-export function retryOutboxPut(put: () => Promise<unknown>, retriesLeft = OUTBOX_TIMEOUT_RETRIES): Promise<void> {
-  return put().then(
-    () => {},
+/** Run the dispatch outbox's put, retrying it past a transient IndexedDB TimeoutError; resolves with the put's result. `attempt` is 0 on the first try. */
+export function retryOutboxPut<T>(put: (attempt: number) => Promise<T>, retriesLeft = OUTBOX_TIMEOUT_RETRIES, attempt = 0): Promise<T> {
+  return put(attempt).then(
+    (v) => v,
     (e) => {
       if (retriesLeft <= 0 || !isTransientIdbTimeout(e)) throw e;
-      return new Promise<void>((r) => setTimeout(r, OUTBOX_RETRY_DELAY_MS)).then(() => retryOutboxPut(put, retriesLeft - 1));
+      return new Promise<void>((r) => setTimeout(r, OUTBOX_RETRY_DELAY_MS)).then(() => retryOutboxPut(put, retriesLeft - 1, attempt + 1));
     },
   );
 }

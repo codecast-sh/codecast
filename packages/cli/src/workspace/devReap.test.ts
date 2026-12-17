@@ -11,7 +11,7 @@ import type { WorkspaceManifest } from "./types.js";
 import { freePort } from "../browser/instance.js";
 import {
   IDLE_STOP_MS, SWEEP_GAP_MS, awakeSince, clientCount, devServerExit, inCodecastWorktree, logSaysCrashed, looksLikeDevServer, orphanExit, orphanTreeGone,
-  parseLsofTcp, parseProcNetClients, parsePs, readLogEnd, reapDevServers, sweepFile, treeClients,
+  parseLsofTcp, parseProcNetRows, parsePs, procNetClients, readLogEnd, reapDevServers, sweepFile, treeClients,
 } from "./devReap.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 
@@ -98,9 +98,10 @@ describe("parsing", () => {
     ]);
   });
 
-  test("/proc/net/tcp connected rows as local ports, a not-yet-accepted client included", () => {
-    // Read on Linux from a Bun.serve on 47500 with one client that has sent nothing: the
-    // server side sits in SYN_RECV (03) under TCP_DEFER_ACCEPT; the client's own row is 01.
+  test("/proc/net/tcp clients of our listener only, a not-yet-accepted client included", () => {
+    // Read on Linux from a Bun.serve on 47500 (inode 112) with one client that has sent nothing: the
+    // server side sits in SYN_RECV (03) under TCP_DEFER_ACCEPT; the client's own row is 01. Another
+    // process listens on [::1]:47500 (inode 113) with a client of its own, which is not ours.
     const tcp = [
       "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
       "   0: 0100007F:8128 0100007F:B98C 01 00000000:00000000 00:00000000 00000000  1000        0 111",
@@ -110,9 +111,22 @@ describe("parsing", () => {
       "   0: 00000000000000000000000000000000:B98C 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 112",
       "   1: 0000000000000000FFFF00000100007F:B98C 0000000000000000FFFF00000100007F:8128 03 00000000:00000000 00:00000000 00000000  1000        0 0",
     ].join("\n");
-    const ports = [...parseProcNetClients(tcp), ...parseProcNetClients(tcp6)];
-    expect(ports).toEqual([0x8128, 47500]);
-    expect(ports.filter((p) => p === 47500)).toHaveLength(1);
+    const owned = new Set(["112"]);
+    expect(procNetClients(parseProcNetRows(tcp), owned) + procNetClients(parseProcNetRows(tcp6), owned)).toBe(1);
+    // Ours listens on 0.0.0.0:47500 (v4 only) and theirs on [::1]:47500 with a client.
+    const v4 = [
+      "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+      "   0: 00000000:B98C 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 112",
+      "   1: 0100007F:B98C 0100007F:8128 01 00000000:00000000 00:00000000 00000000  1000        0 114",
+      "   2: 0100007F:8128 0100007F:B98C 01 00000000:00000000 00:00000000 00000000  1000        0 115",
+    ].join("\n");
+    const v6 = [
+      "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+      "   0: 00000000000000000000000001000000:B98C 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 113",
+      "   1: 00000000000000000000000001000000:B98C 00000000000000000000000001000000:9000 01 00000000:00000000 00:00000000 00000000  1000        0 116",
+    ].join("\n");
+    expect(procNetClients(parseProcNetRows(v4), owned) + procNetClients(parseProcNetRows(v6), owned)).toBe(1);
+    expect(procNetClients(parseProcNetRows(v6), new Set(["113"]))).toBe(1);
   });
 
   test("ps rows carry their age", () => {
@@ -227,7 +241,8 @@ describe("reapDevServers on real servers", () => {
     try {
       expect(treeClients([{ pid: record.pid, pgid: record.pid }])).toBe(0);
       const clients = treeClients([{ pid: record.pid, pgid: record.pid }, { pid: child, pgid: record.pid }]);
-      expect(clients).toBe(1);
+      // At least ours: on a shared CI host another test process can connect to this OS-assigned port too.
+      expect(clients).toBeGreaterThanOrEqual(1);
       expect(orphanExit({ treeGone: true, castDev: true, inWorktree: true, upMs: 48 * HOUR, clients })).toBeNull();
     } finally {
       socket.destroy();
@@ -241,7 +256,8 @@ describe("reapDevServers on real servers", () => {
     const socket = net.connect({ host: "127.0.0.1", port: record.port });
     await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
     try {
-      expect(clientCount(record.pid)).toBe(1);
+      // At least ours: on a shared CI host another test process probing a port it thinks is dead can land on this one too.
+      expect(clientCount(record.pid)).toBeGreaterThanOrEqual(1);
       expect(await reapDevServers({ orphans: false })).toEqual([expect.stringContaining("its runner crashed")]);
       await pollUntil(() => !groupAlive(record.pid), "the crashed server's group to exit");
     } finally {
@@ -320,7 +336,8 @@ describe("reapDevServers on real servers", () => {
     try {
       // The first pass sees the connection and stamps it; nothing is old enough yet.
       expect(clientCount(idle.record.pid)).toBe(0);
-      expect(clientCount(held.record.pid)).toBe(1);
+      // At least ours: on a shared CI host another test process can connect to this OS-assigned port too.
+      expect(clientCount(held.record.pid)).toBeGreaterThanOrEqual(1);
       expect(await reapDevServers({ orphans: false })).toEqual([]);
       expect(readRecord(held.checkout, "web")?.lastUsedAt).toBeDefined();
       // Awake the whole time: sweeps ran without a gap since before both started.
