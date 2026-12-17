@@ -11,7 +11,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { trialProjectOf } from "./lineTrial";
 import { repinRunForResume } from "./flowVersions";
-import { canReadRun, ownsRun, resumeRunAt, runMachine } from "./workflow_runs";
+import { canReadRun, ownsRun, resumeRunAt } from "./workflow_runs";
+import { runMachine } from "./lib/runMachine";
 import { resumableRun } from "./lib/runHold";
 
 type Ctx = { db: any };
