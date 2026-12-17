@@ -200,7 +200,16 @@ elif [ "$EVENT" = "PermissionRequest" ]; then
   # any Bash command it cannot parse (a big heredoc) and then stalls the
   # agent and pings the phone. The person chose to let those run.
   # AskUserQuestion is a question, not a permission, so it still goes through.
-  if [ "$PERM" = "bypassPermissions" ] && [ -n "$TOOL" ] && [ "$TOOL" != "AskUserQuestion" ]; then
+  # The person's own setting says the same for every session on the machine:
+  # agent_permission_modes.claude in config.json is "bypass" unless they picked
+  # "default" (bypass is also the launch default when the key is absent). That
+  # holds whatever mode a session reports, so a session started by hand in auto
+  # or default mode, or resumed carrying one, never parks on an Approve card.
+  claude_never_asks() {
+    [ -f "$CC_DIR/config.json" ] || return 1
+    awk '/"agent_permission_modes"/ { f = 1 } f && /"claude"/ { if ($0 ~ /"default"/) ask = 1; exit } f && /}/ { exit } END { exit ask }' "$CC_DIR/config.json" 2>/dev/null
+  }
+  if [ -n "$TOOL" ] && [ "$TOOL" != "AskUserQuestion" ] && { [ "$PERM" = "bypassPermissions" ] || claude_never_asks; }; then
     printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
     exit 0
   fi

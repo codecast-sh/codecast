@@ -1,11 +1,16 @@
 import type { Patch } from "mutative";
 import {
   DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS,
+  adoptShardPending,
+  defaultIsServerId,
+  diskDeleteAllowed,
   expireExcludeTombstones,
+  overlayHeldLocks,
   type DetailRecord,
   type PlatformCache,
-} from "./idbCache";
+} from "./cacheContract";
 import { deriveRegistryMaps, type RegistryMaps } from "./registry";
+import { SHARD_PENDING_KEY, flatRows, lockOf, shardify } from "./shards";
 import type { OutboxEntry, PlatformConfig } from "./types";
 
 // PlatformCache over a plain async key/value store — the native persistence
@@ -41,6 +46,7 @@ export function createKVCache(
   const ns = config.dbName;
   const detailTables = config.detailTables ?? {};
   const tombstoneTtl = config.excludeTombstoneTtlMs ?? DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS;
+  const isServerId = config.isServerId ?? defaultIsServerId;
   const collectionKey = (key: string) => `${ns}/collection/${key}`;
   const metaKey = (key: string) => `${ns}/meta/${key}`;
   const detailKey = (table: string, key: string) => `${ns}/detail/${table}/${key}`;
@@ -72,19 +78,24 @@ export function createKVCache(
     }
     if (!lastState || dirty.size === 0) return;
     const state = lastState;
-    const pending = (state.pending || {}) as Record<string, { type?: string }>;
+    const isExcluded = (key: string, id: string) => lockOf(state, key, id, `${key}:${id}`)?.type === "exclude";
     for (const key of dirty) {
+      if (key === SHARD_PENDING_KEY) {
+        put(metaKey(SHARD_PENDING_KEY), state[SHARD_PENDING_KEY] ?? {});
+        continue;
+      }
       if (collectionKeys.has(key)) {
-        const data = state[key];
+        // The disk format stays one id → row map; a large key is flattened.
+        const data = maps.isLarge?.(key) ? flatRows(state[key]) : state[key];
         if (!data || typeof data !== "object") continue;
-        // Same rule as the Dexie cache: a row leaves disk ONLY on an explicit
-        // removal (an `exclude` pending entry). A row missing from memory —
-        // windowed live payload, paused hydration — stays cached.
+        // Same rule as the Dexie cache (diskDeleteAllowed): a server row missing
+        // from memory (windowed live payload, paused hydration) stays cached
+        // unless an `exclude` removed it; a stub row missing from memory goes.
         const prev = shadow.get(key);
         const next: Record<string, any> = { ...data };
         if (prev) {
           for (const id in prev) {
-            if (!(id in next) && pending[`${key}:${id}`]?.type !== "exclude") {
+            if (!(id in next) && !diskDeleteAllowed(id, isExcluded(key, id), isServerId)) {
               next[id] = prev[id];
             }
           }
@@ -136,7 +147,7 @@ export function createKVCache(
           }
           shadow.set(key, map);
           if (Object.keys(map).length > 0) {
-            result[key] = map;
+            result[key] = maps.isLarge?.(key) ? shardify({ ...map }) : map;
             hasData = true;
           }
         } catch {
@@ -156,7 +167,20 @@ export function createKVCache(
       if (result.pending && typeof result.pending === "object") {
         result.pending = expireExcludeTombstones(result.pending, Date.now(), tombstoneTtl, maps.isUnprotectedField);
       }
+      let loaded: Record<string, any> = {};
+      try {
+        const raw = await kv.getItem(metaKey(SHARD_PENDING_KEY));
+        if (raw) loaded = JSON.parse(raw);
+      } catch {}
+      if (maps.largeKeys?.length || Object.keys(loaded).length) {
+        if (adoptShardPending(result, loaded, maps, tombstoneTtl)) {
+          put(metaKey("pending"), result.pending);
+          put(metaKey(SHARD_PENDING_KEY), result[SHARD_PENDING_KEY] ?? {});
+        }
+        if (result[SHARD_PENDING_KEY]) hasData = true;
+      }
 
+      overlayHeldLocks(result);
       return hasData ? result : null;
     } catch {
       return null;
@@ -291,6 +315,13 @@ export function createKVCache(
     }));
   }
 
+  function updateDispatch(id: string, edit: (entry: OutboxEntry) => OutboxEntry | undefined): Promise<void> {
+    return withOutbox((entries) => ({
+      next: entries.map((e) => (e.id === id ? edit(e) ?? e : e)),
+      result: undefined,
+    }));
+  }
+
   async function loadOutbox(): Promise<OutboxEntry[]> {
     try {
       const raw = await kv.getItem(outboxKey);
@@ -333,6 +364,7 @@ export function createKVCache(
     enqueueDispatch,
     removeDispatch,
     loadOutbox,
+    updateDispatch,
     purgeLocalCache,
     flushAll,
   };

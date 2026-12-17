@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, readyCountLine, startedLines, taskClaimant, taskHintBody, unclaimedLine } from "./taskClaim.js";
+import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, readyCountLine, startedLines, taskClaimant, taskHintBody, unboundStartLine, unclaimedLine } from "./taskClaim.js";
 import { readTaskPulseFor, recordTaskStart } from "./taskPulse.js";
 import { resolveTaskModelFull } from "./agents/prompts.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
@@ -262,5 +262,17 @@ describe("cast task ready --claim and the execution hints (task-graph.md TG7-TG9
     expect(resolveTaskModelFull(plan, { effort: "max" })).toMatchObject({ model: "sonnet", reasoning_effort: "max" });
     expect(resolveTaskModelFull(plan, {})).toMatchObject({ model: "sonnet", reasoning_effort: "low" });
     expect(resolveTaskModelFull({}, { model: "opus", effort: "high" })).toMatchObject({ model: "opus", reasoning_effort: "high" });
+  });
+});
+
+describe("a start that bound no session", () => {
+  test("says the task moved without this session, so the start does not read as a claim", () => {
+    expect(unboundStartLine({ unbound: "workspace" }, "ct-7")).toBe(
+      "ct-7 is in progress but not bound to this session: the session and ct-7 are in different workspaces, so the task shows no session on it",
+    );
+  });
+  test("a bound start, or an older server that sends nothing, prints no line", () => {
+    expect(unboundStartLine({}, "ct-7")).toBeNull();
+    expect(unboundStartLine(null, "ct-7")).toBeNull();
   });
 });
