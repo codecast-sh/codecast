@@ -66,6 +66,7 @@ import {
   listOnlineDevices,
   findFlowDevice,
   runsOwnFleet,
+  profileIsCurrentLogin,
 } from "./ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
@@ -989,13 +990,12 @@ export const removeAccountProfile = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
-    if (!isValidProfileName(args.name)) {
-      throw new Error("Profile names: letters/digits/dot/dash/underscore, max 41 chars");
-    }
-
     // Each refusal below is an answer the person meets from Settings, so it is
     // a ConvexError: production replaces a plain Error's text with "Server
     // Error" (eg-6441).
+    if (!isValidProfileName(args.name)) {
+      throw new ConvexError({ message: "Profile names: letters/digits/dot/dash/underscore, max 41 chars" });
+    }
     const { online } = await listOnlineDevices(ctx, userId, Date.now());
     const target = online.find((d) => d.device_id === args.device_id);
     if (!target) throw new ConvexError({ message: "That device's daemon is offline" });
@@ -1004,7 +1004,7 @@ export const removeAccountProfile = mutation({
     if (!accounts || !profile) {
       throw new ConvexError({ message: `No saved profile "${args.name}" on that device` });
     }
-    if (profile.email && profile.email === accounts.active_email) {
+    if (profileIsCurrentLogin(profile, accounts.active_email)) {
       throw new ConvexError({
         message: `"${args.name}" is that machine's active login — switch to another account first`,
       });

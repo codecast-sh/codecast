@@ -286,8 +286,21 @@ export function isFleetProfile(
 ): boolean {
   const fleet = fleetAccount(accounts, now);
   if (fleet.profile) return profile.name === fleet.profile;
-  if (!fleet.email) return false;
-  return profile.email ? profile.email === fleet.email : profile.name === fleet.email.split("@")[0];
+  return profileIsCurrentLogin(profile, fleet.email);
+}
+
+/** True when this saved profile is the machine's current Claude login.
+ *  Email is the real identity; a snapshot that never stored one still
+ *  matches when its name is the current email's local part — that is how
+ *  the chip labels an unsaved login. Settings hides Remove on these rows and
+ *  removeAccountProfile refuses them, by this one rule. */
+export function profileIsCurrentLogin(
+  profile: { name: string; email?: string | null },
+  activeEmail?: string | null,
+): boolean {
+  if (!activeEmail) return false;
+  if (profile.email) return profile.email === activeEmail;
+  return profile.name === activeEmail.split("@")[0];
 }
 
 /** The pin for a NEW session: the profile covering the account the fleet
