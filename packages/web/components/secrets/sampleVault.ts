@@ -59,9 +59,33 @@ function seeds(now: number): Seed[] {
       versions: 2,
     },
     {
-      meta: { name: "stripe-live", kind: "key", status: "ready", env: ["STRIPE_SECRET_KEY"], note: "Live payments", ask_first: true, created_at: now - 60 * DAY_MS, last_used_at: now - 3 * DAY_MS, last_used_by_conversation: SESSIONS[2].id, use_count: 4 },
+      meta: {
+        name: "stripe-live", kind: "key", status: "ready", env: ["STRIPE_SECRET_KEY"], note: "Live payments", ask_first: true, created_at: now - 60 * DAY_MS, last_used_at: now - 3 * DAY_MS, last_used_by_conversation: SESSIONS[2].id, use_count: 4,
+        // Restricted to a group, managed by the sample person, with a teammate's ask waiting.
+        role: "manage",
+        access: { team: "none", grants: [{ to: { group: "sample-group-payments" }, role: "use", name: "Payments", people: 3 }, { to: { user: "sample-user" }, role: "manage", name: ME }] },
+        access_asks: [{ by: "sample-teammate", by_name: "Sample teammate", why: "Refund order 123 for a customer", at: now - 25 * 60_000, mine: false }],
+      },
       payload: { value: "sample-stripe-live-not-a-real-key" },
       events: [["read", 3 * DAY_MS, 2, "refund a test order"], ["approved", 3 * DAY_MS + 60_000, 2], ["approval_requested", 3 * DAY_MS + 120_000, 2], ["ask_first_on", 50 * DAY_MS], ["created", 60 * DAY_MS]],
+    },
+    {
+      // Restricted after its value was written, and someone who lost it held it: rotate.
+      meta: {
+        name: "prod-db", kind: "key", status: "ready", env: ["DATABASE_URL"], note: "Production database", created_at: now - 90 * DAY_MS, last_used_at: now - 6 * HOUR, use_count: 57,
+        role: "manage", exposed: true,
+        access: { team: "none", grants: [{ to: { group: "sample-group-infra" }, role: "manage", name: "Infra", people: 2 }] },
+      },
+      payload: { value: "sample-prod-db-url-not-real" },
+      events: [["access_changed", 2 * HOUR], ["read", 6 * HOUR, 1, "cast vault run"], ["created", 90 * DAY_MS]],
+    },
+    {
+      // A secret the sample person cannot use: its name and who has it, nothing else.
+      meta: {
+        name: "payroll-bank", kind: "login", status: "locked", created_at: now - 20 * DAY_MS, role: "none", locked: true,
+        access: { team: "none", grants: [{ to: { group: "sample-group-finance" }, role: "use", name: "Finance", people: 2 }, { to: { user: "sample-dana" }, role: "manage", name: "Dana" }] },
+      },
+      events: [],
     },
     {
       meta: { name: "github-bot", kind: "login", status: "ready", sites: ["github.com"], has_otp: true, created_at: now - 30 * DAY_MS, last_used_at: now - 5 * HOUR, last_used_by_conversation: SESSIONS[1].id, use_count: 12 },

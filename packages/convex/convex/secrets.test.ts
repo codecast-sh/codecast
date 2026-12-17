@@ -348,7 +348,7 @@ test("two partial login rotates at once keep both edits, and two fills at once f
   expect((await as(ana).query(api.secrets.show, { ref: "late-key" })).version_count ?? 0).toBe(0);
 });
 
-test("Save sign-in from my Chrome queues one command for an online laptop of the person's, carrying only site, name and workspace", async () => {
+test("Save sign-in from my Chrome queues one command for an online laptop of the person's, carrying only site, name, workspace and its own id", async () => {
   const { t, as, ana, cat, acme, beta } = await seed();
   const now = Date.now();
   await t.run(async (ctx: any) => {
@@ -372,7 +372,8 @@ test("Save sign-in from my Chrome queues one command for an online laptop of the
   expect(await capture({ personal: true, check: true })).toMatchObject({ device_id: "ana-laptop" });
   const commands = await t.run(async (ctx: any) => ctx.db.query("daemon_commands").collect());
   expect(commands.map((c: any) => [c.command, c.target_device_id, c.user_id, JSON.parse(c.args)])).toEqual([
-    ["vault_capture_signin", "ana-laptop", ana, { site: "github.com", name: "gh-ana", team_id: acme }],
+    // A capture names itself (`vouch`): the laptop's write spends it once, as the person's (secrets.ts vouchFor).
+    ["vault_capture_signin", "ana-laptop", ana, { site: "github.com", name: "gh-ana", team_id: acme, vouch: String(commands[0]._id) }],
     ["vault_check_signin", "ana-laptop", ana, { site: "github.com", personal: true }],
   ]);
 });

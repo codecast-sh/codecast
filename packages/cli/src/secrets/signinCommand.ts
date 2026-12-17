@@ -140,7 +140,7 @@ export function checkChromeSignin(site: string): CheckedSignin {
 export async function saveSignin(
   deps: PublishDeps,
   site: string,
-  o: { name?: string; where: { team_id: string } | { personal: true }; fromChrome?: boolean },
+  o: { name?: string; where: { team_id: string } | { personal: true }; fromChrome?: boolean; vouch?: string; access?: unknown },
 ): Promise<SavedSignin> {
   const host = o.fromChrome ? chromeHost(site) : signinHost(site);
   const name = o.name ?? signinName(host);
@@ -161,8 +161,8 @@ export async function saveSignin(
   if (target.row && !target.row.sites?.length) await call("/cli/vault/update", { ref: target.row.short_id, sites: [host] });
   const res =
     target.action === "created"
-      ? await call("/cli/vault/create", { name, kind: "signin", payload, sites: [host], ...o.where })
-      : await call(target.action === "filled" ? "/cli/vault/fulfill" : "/cli/vault/rotate", { ref: target.row!.short_id, payload });
+      ? await call("/cli/vault/create", { name, kind: "signin", payload, sites: [host], ...o.where, ...(o.access ? { access: o.access } : {}) })
+      : await call(target.action === "filled" ? "/cli/vault/fulfill" : "/cli/vault/rotate", { ref: target.row!.short_id, payload, ...(o.vouch ? { vouch: o.vouch } : {}), ...(o.access && target.action === "filled" ? { access: o.access } : {}) });
 
   // The agent browser that captured it is signed in with exactly this jar:
   // remember it, so its next `open` writes back newer cookies instead of re-injecting.
