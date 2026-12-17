@@ -24,12 +24,12 @@ import { requireUserOrToken } from "./lib/auth";
 import { resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
-import { deployRan, stopRunOfClosed } from "./deploySendHold";
+import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
 import { normalizeRepository } from "./lib/gitRefs";
 import { personName, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
-import { deployNoteHeadline, normalizeRoleHandle } from "@codecast/shared/contracts/lineDeploy";
+import { deployCannotPush, deployNoteHeadline, normalizeRoleHandle } from "@codecast/shared/contracts/lineDeploy";
 import { emitNotification } from "./notificationRouter";
 import { deployAllowance, deployGrantOf, type DeployAllowance } from "./lib/deployAllowance";
 import { countersFor } from "./lib/orgCaps";
@@ -606,11 +606,21 @@ export const report = mutation({
     sent: v.optional(v.boolean()),
     // The reporting machine: an exit from one the Send moved off is not the deploy's (deploySenders.ts).
     device_id: v.optional(v.string()),
+    // The reporting CLI waits for a rollback's waits_for before its command runs (lineDeployWait.ts).
+    waits_honored: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
     const d = await deployByRef(ctx, args.deploy);
     if (!d || !(await workspaceGrantsAccess(ctx, userId, d.workspace))) throw new Error(`No deploy ${args.deploy} you can read`);
+    // A CLI that does not wait for waits_for would run the rollback's command at once, and the deploy before it could
+    // then go live after the rollback: its first report is refused while that deploy can still push.
+    if (args.status === "running" && d.status === "requested" && d.action === "rollback" && d.waits_for && !args.waits_honored) {
+      const other = await deployByRef(ctx, d.waits_for);
+      if (other && !deployCannotPush({ status: other.status, steps: await deployRunSteps(ctx, other) })) {
+        throw new Error(`${d.short_id} waits for ${other.short_id}, which is still going out, and this machine's cast does not wait for it: update cast there (cast update), then roll back again`);
+      }
+    }
     if (args.status === undefined) {
       // The runner on a machine the Send moved off says nothing about the deploy now.
       if (await exitFromMachineLeft(ctx, d, args)) return { short_id: d.short_id, status: d.status };

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { publish } from "./deployTargets";
-import { recordDeployMarker } from "./deploys";
+import { recordDeployMarker, report } from "./deploys";
 import { rollback } from "./deployRollback";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
 
@@ -42,11 +42,32 @@ describe("rolling back a target a machine runs (DP19)", () => {
 
   test("queues behind a deploy already sending: the deploy goes on, and the rollback's Send waits for it", async () => {
     const { t, ctx } = await liveAtTwo();
-    t.deploys.push({ _id: "dp_open", short_id: "dp-99", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "running", sha: sha(3), action: "deploy", sent_at: NOW, created_at: NOW, updated_at: NOW, carries: [], event_ids: [] });
+    t.workflow_runs.push({ _id: "run_open", status: "running", node_statuses: [{ node_id: "send", status: "running" }] });
+    t.deploys.push({ _id: "dp_open", short_id: "dp-99", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "running", sha: sha(3), action: "deploy", run_id: "run_open", created_at: NOW, updated_at: NOW, carries: [], event_ids: [] });
     const r = await (rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
     expect(t.deploys.find((d: any) => d.short_id === r.deploy)).toMatchObject({ status: "requested", action: "rollback", sha: sha(1), waits_for: "dp-99" });
     expect(t.deploys.find((d: any) => d.short_id === "dp-99").status).toBe("running");
     expect(r.cancelled).toEqual([]);
+  });
+
+  test("cancels a deploy waiting in its Gate (sent, not rolling out), so a rollback is not held behind the gate", async () => {
+    const { t, ctx } = await liveAtTwo();
+    t.workflow_runs.push({ _id: "run_open", status: "running", node_statuses: [{ node_id: "ci", status: "completed" }, { node_id: "send", status: "completed" }, { node_id: "gate", status: "running" }, { node_id: "rollout", status: "pending" }] });
+    t.deploys.push({ _id: "dp_open", short_id: "dp-99", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "running", sha: sha(3), action: "deploy", sent_at: NOW, run_id: "run_open", created_at: NOW, updated_at: NOW, carries: [], event_ids: [] });
+    const r = await (rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
+    expect(r.cancelled).toEqual(["dp-99"]);
+    expect(t.deploys.find((d: any) => d.short_id === "dp-99").status).toBe("cancelled");
+  });
+
+  test("a CLI that does not wait is refused at its first report while the deploy before it can still push", async () => {
+    const { t, ctx } = await liveAtTwo();
+    t.workflow_runs.push({ _id: "run_open", status: "running", node_statuses: [{ node_id: "send", status: "running" }] });
+    t.deploys.push({ _id: "dp_open", short_id: "dp-99", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "running", sha: sha(3), action: "deploy", run_id: "run_open", created_at: NOW, updated_at: NOW, carries: [], event_ids: [] });
+    const r = await (rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
+    await expect((report as any)._handler(ctx, { api_token: TOKEN, deploy: r.deploy, status: "running", sha: sha(1) })).rejects.toThrow(/does not wait for it: update cast/);
+    expect(t.deploys.find((d: any) => d.short_id === r.deploy).status).toBe("requested");
+    await (report as any)._handler(ctx, { api_token: TOKEN, deploy: r.deploy, status: "running", sha: sha(1), waits_honored: true });
+    expect(t.deploys.find((d: any) => d.short_id === r.deploy).status).toBe("running");
   });
 
   test("cancels a deploy that has not begun sending, so it never goes out after the rollback", async () => {

@@ -106,3 +106,32 @@ export function deployNoteHeadline(note: string | null | undefined): string | nu
   const cause = deployCauseLine(rest.join("\n"));
   return cause ? `${stop[1]}: ${cause}` : `${stop[1]}.`;
 }
+
+/** The steps of a deploy that push a commit out. Gate reads a verdict and Live a health check; neither pushes. */
+export const PUSHING_STEPS: ReadonlySet<string> = new Set(["send", "rollout"]);
+
+/**
+ * Whether a deploy can no longer push a commit, so a rollback queued behind it (waits_for) may run: none of its
+ * pushing steps is running, and it is closed (live, failed, cancelled, or gone) or its Roll out has finished. A step
+ * the runner has not started stays pending, and a cancelled run starts none, so a deploy cancelled before its Send
+ * began, or between its Send and its Roll out, reads as done at once. Shared by the CLI's wait and the server's check.
+ */
+export function deployCannotPush(d: { status?: string | null; steps?: ReadonlyArray<{ id: string; status: string }> | null } | null | undefined): boolean {
+  if (!d) return true;
+  const steps = d.steps ?? [];
+  if (steps.some((s) => PUSHING_STEPS.has(s.id) && s.status === "running")) return false;
+  if (d.status !== "requested" && d.status !== "running") return true;
+  return steps.some((s) => s.id === "rollout" && (s.status === "completed" || s.status === "failed"));
+}
+
+/**
+ * Whether a pause may cancel a deploy a machine runs: one still requested, or running with no pushing step running
+ * and its Roll out not begun. Cancelling closes the row and stops its run, so nothing it has not pushed goes out.
+ */
+export function pauseMayCancel(d: { status?: string | null; steps?: ReadonlyArray<{ id: string; status: string }> | null }): boolean {
+  if (d.status === "requested") return true;
+  if (d.status !== "running") return false;
+  const steps = d.steps ?? [];
+  if (steps.some((s) => PUSHING_STEPS.has(s.id) && s.status === "running")) return false;
+  return !steps.some((s) => s.id === "rollout" && s.status !== "pending");
+}

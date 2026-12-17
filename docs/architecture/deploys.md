@@ -829,6 +829,13 @@ and when, and what ends it: nothing, when the person who paused or the
 Release Captain lifts it, or a commit green on main (a rollback's, DP18).
 A lifted pause is kept as the record (`lifted_at`, `lifted_by`).
 
+A pause also stops what it catches going out (`deployDispatch.cancelForPause`):
+on a workflow target, a deploy still queued and a run not yet at rollout
+(DP18); on a target a machine runs, a deploy with no Send or Roll out
+running and its Roll out not begun, closed as cancelled, which stops its
+line-deploy run (`contracts/lineDeploy` pauseMayCancel). One sending or
+rolling out is left to end.
+
 Pausing, lifting and rolling back are a permission of their own, separate
 from any deploy grant: team admins (founders) hold it, a member holds it
 once an admin grants it (`team_memberships.production_pause`, `cast line
@@ -849,8 +856,10 @@ dispatches the workflow through its GitHub app (the installation needs
 `actions: write`) on the default branch with an exact `sha`, the asker's
 first name as `actor`, and for a rollback the target's `rollback_inputs`
 (Union's `{ components = "backend-web" }`), so no publishing machine is
-needed (`deployDispatch.ts`). A rollback always goes this way; a deploy or
-redeploy goes this way when no machine publishes the target. The deploy row
+needed (`deployDispatch.ts`). A rollback of a workflow target always goes this
+way (a target a machine runs with a `rollback` command rolls back on that
+machine, DP19); a deploy or redeploy goes this way when no machine publishes
+the target. The deploy row
 is the queue entry: `dispatch.state` is queued, sending (claimed by one
 send), then sent. The run's webhook (DP11) finishes it by its send, not its
 sha: codecast dispatches only when no run of the workflow is going, so a
@@ -896,12 +905,15 @@ order it:
 1. queues the rollback (DP18) with the target's `rollback_inputs`, behind
    whatever is going out; on a machine target it asks that machine to run
    the `rollback` command even with a deploy open: the pause cancels an
-   open deploy whose Send has not begun, and a rollback queued behind one
-   already sending names it (`waits_for`), so its own Send runs only once
-   that deploy can no longer push: none of its Send, Gate or Roll out is
-   running, and it is closed or its Roll out has finished (its Live may go
-   on). The wait is at most 75 minutes, inside the Send station's 90; past
-   it the rollback fails without running and says to ask again;
+   open deploy not sending or rolling out (DP17), a deploy in its Gate
+   included, and a rollback queued behind one still sending or rolling out
+   names it (`waits_for`), so its own Send runs only once that deploy can
+   no longer push (`contracts/lineDeploy` deployCannotPush). The wait takes
+   at most 30 minutes of the Send station's 90, leaving the rollback
+   command the hour a send gets; past it the rollback fails without running
+   and says to ask again. A CLI too old to wait has its rollback's first
+   report refused while the earlier deploy can still push (`deploys.report`,
+   `waits_honored`), so it never runs the command early;
 2. reads what it takes off production, the commits on main after the
    commit it puts back up to the live one, and whether any carries a
    migration (a path under `migrations/` or `drizzle/`);
