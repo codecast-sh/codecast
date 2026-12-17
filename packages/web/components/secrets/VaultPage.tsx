@@ -10,7 +10,7 @@
 
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, FileUp, Globe, Plus, Search, ShieldCheck, UserRound, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, FileUp, Globe, Lock, Plus, Search, ShieldCheck, UserRound, X } from "lucide-react";
 import { type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
 import { useLinkedSecret, useSecrets, useSecretsLoaded, useVaultScope } from "../../hooks/useSyncSecrets";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -32,6 +32,7 @@ import { DeclineRequest, ValueEditor } from "./ValueForm";
 import { CommandDisclosure, KindGlyph, LinkedText, RequestHead, ScopeMark } from "./parts";
 import { KIND } from "../../lib/secretLook";
 import { Button } from "../ui/button";
+import { AccessChip } from "./AccessSection";
 import { HEALTH, envPairLabel, filterSecrets, formatIn, isOlderAsk, isOpenAsk, isStub, secretHealth, whereUsed, type Scope } from "./vaultModel";
 import { useSampleVault } from "./sampleVault";
 import { VaultSource } from "./VaultSource";
@@ -119,6 +120,24 @@ function AttentionFilter({ on, count, onChange }: { on: boolean; count: number; 
     >
       <span className="size-1.5 rounded-full bg-sol-orange" />
       Needs attention
+      <span className="tabular-nums text-sol-text-dim">{count}</span>
+    </button>
+  );
+}
+
+/** Show only the secrets that are not open to the whole team: the ones access decides. */
+function RestrictedFilter({ on, count, onChange }: { on: boolean; count: number; onChange: (on: boolean) => void }) {
+  if (!count && !on) return null;
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={() => onChange(!on)}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-[3px] text-[12px] transition-colors ${on ? "border-sol-blue/60 bg-sol-blue/10 text-sol-text" : "border-sol-border/60 text-sol-text-muted hover:text-sol-text"} ${modernChip({ active: on })}`}
+      data-vault-restricted={on ? "on" : "off"}
+    >
+      <Lock size={11} />
+      Restricted
       <span className="tabular-nums text-sol-text-dim">{count}</span>
     </button>
   );
@@ -336,7 +355,8 @@ function SecretRow({ row, teamName, showScope, onlyMe, cols, detailOpen, active,
       <button
         type="button"
         onClick={onOpen}
-        className={`relative grid h-11 w-full items-center gap-3 border-b border-sol-border/30 px-5 text-left outline-none transition-colors focus-visible:shadow-[inset_2px_0_0_var(--sol-yellow)] ${fit === "narrow" ? "grid-cols-[24px_minmax(0,1fr)_auto]" : ""} ${active ? "bg-sol-bg-highlight" : cursor ? "bg-sol-bg-alt/70" : "hover:bg-sol-bg-alt/50 focus-visible:bg-sol-bg-alt/70"} ${isStub(row) ? "opacity-60" : ""}`}
+        className={`relative grid h-11 w-full items-center gap-3 border-b border-sol-border/30 px-5 text-left outline-none transition-colors focus-visible:shadow-[inset_2px_0_0_var(--sol-yellow)] ${fit === "narrow" ? "grid-cols-[24px_minmax(0,1fr)_auto]" : ""} ${active ? "bg-sol-bg-highlight" : cursor ? "bg-sol-bg-alt/70" : "hover:bg-sol-bg-alt/50 focus-visible:bg-sol-bg-alt/70"} ${isStub(row) ? "opacity-60" : ""} ${row.locked ? "text-sol-text-dim" : ""}`}
+        data-vault-locked-row={row.locked || undefined}
         style={fit === "narrow" ? undefined : { gridTemplateColumns: cols }}
         data-vault-row={row.name}
         data-cursor={cursor || undefined}
@@ -345,7 +365,14 @@ function SecretRow({ row, teamName, showScope, onlyMe, cols, detailOpen, active,
         <KindGlyph kind={row.kind} />
         {/* The note takes only what is left; narrow, the name gives way next, so its marks never run into the last column. */}
         <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-          <span className={`max-w-[60%] truncate font-mono text-[13px] text-sol-text ${fit === "narrow" ? "min-w-[4ch]" : "shrink-0"}`}>{row.name}</span>
+          <span className={`max-w-[60%] truncate font-mono text-[13px] ${row.locked ? "text-sol-text-muted" : "text-sol-text"} ${fit === "narrow" ? "min-w-[4ch]" : "shrink-0"}`}>{row.name}</span>
+          {row.access ? <AccessChip row={row} /> : null}
+          {row.exposed ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-meta text-sol-orange" title="People who lost access still hold this value: rotate it" data-vault-exposed-mark>
+              <span className="size-1.5 rounded-full bg-sol-orange" />
+              Old value out
+            </span>
+          ) : null}
           {onlyMe ? (
             <span className="shrink-0 text-sol-text-dim" title="Only me" data-vault-scope-mark="personal">
               <UserRound size={12} />
@@ -371,7 +398,7 @@ function SecretRow({ row, teamName, showScope, onlyMe, cols, detailOpen, active,
         {fit !== "narrow" && <RowChips chips={chips} cols={cols} />}
         {showScope && <ScopeMark row={row} teamName={teamName} quietTeam />}
         <span className="flex min-w-0 items-center justify-end gap-1.5 text-meta text-sol-text-dim">
-          <UsedCell row={row} fit={fit} now={now} detailOpen={detailOpen} />
+          {row.locked ? <span className="truncate" data-vault-locked-cell>No access</span> : <UsedCell row={row} fit={fit} now={now} detailOpen={detailOpen} />}
         </span>
       </button>
     </li>
@@ -500,7 +527,9 @@ function VaultBody({ fit }: { fit: Fit }) {
   const [filled, setFilled] = useState<Filled | null>(null);
   const [flashId, setFlashId] = useState<string | null>(null);
 
-  const shown = useMemo(() => filterSecrets(rows, { query, scope, team: keys.team, personal: keys.personal, attention, now }), [rows, query, scope, keys.team, keys.personal, attention, now]);
+  const [restricted, setRestricted] = useState(false);
+  const shown = useMemo(() => filterSecrets(rows, { query, scope, team: keys.team, personal: keys.personal, attention, restricted, now }), [rows, query, scope, keys.team, keys.personal, attention, restricted, now]);
+  const restrictedCount = useMemo(() => rows.filter((r) => !!r.access && r.status !== "requested").length, [rows]);
   const attentionCount = useMemo(
     () => filterSecrets(rows, { query: "", scope, team: keys.team, personal: keys.personal, attention: true, now }).filter((r) => r.status === "ready").length,
     [rows, scope, keys.team, keys.personal, now],
@@ -518,11 +547,12 @@ function VaultBody({ fit }: { fit: Fit }) {
   // The requests the page opened with appear in place; any after them grow in.
   const openedWith = useRef<Set<string> | null>(null);
   if (!openedWith.current && (loaded || rows.length)) openedWith.current = new Set(rows.filter(isOpenAsk).map((r) => r._id));
-  const ready = shown.filter((r) => r.status === "ready" && !held(r) && !asks.includes(r));
+  // Secrets you can use, then the locked ones (shown so you know they exist and whom to ask).
+  const ready = shown.filter((r) => (r.status === "ready" || r.status === "locked") && !held(r) && !asks.includes(r));
   const order = [...requests, ...ready];
   const mixedScopes = new Set(ready.map((r) => r.workspace)).size > 1;
   // Counts are of stored secrets; open requests count under Asked for.
-  const stored = useMemo(() => rows.filter((r) => r.status === "ready"), [rows]);
+  const stored = useMemo(() => rows.filter((r) => r.status === "ready" || r.status === "locked"), [rows]);
   const counts = useMemo(
     () => ({ all: stored.length, team: stored.filter((r) => r.workspace === keys.team).length, personal: stored.filter((r) => r.workspace === keys.personal).length }),
     [stored, keys.team, keys.personal],
@@ -622,6 +652,7 @@ function VaultBody({ fit }: { fit: Fit }) {
   const filterBody = (
         <>
           <AttentionFilter on={attention} count={attentionCount} onChange={setAttention} />
+          <RestrictedFilter on={restricted} count={restrictedCount} onChange={setRestricted} />
           {scopeFilterUseful && <ScopeFilter value={scope} onChange={setScope} counts={counts} />}
           <label className={`relative ${searchShut ? "w-7 shrink-0 cursor-pointer" : fit === "narrow" ? "min-w-[12rem] flex-1" : listFit === "narrow" ? "min-w-0 flex-1" : "w-56"}`} title={searchShut ? "Search" : undefined}>
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-sol-text-dim" />

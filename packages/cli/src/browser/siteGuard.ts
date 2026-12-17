@@ -74,9 +74,11 @@ function codecastHosts(): Set<string> {
 /**
  * codecast's Vault page is a person's: from it an agent driving their signed-in
  * browser could reveal an Ask first value, approve its own read or switch Ask
- * first off, and the backend cannot tell those clicks from theirs. The rest of
- * the app stays open for agents to verify, and so does the dev server's Vault
- * page, which shows an agent's tab a sample Vault.
+ * first off, and the backend cannot tell those clicks from theirs. The team's
+ * groups page (Settings > Team > Groups) is a person's too, on every codecast
+ * host: a membership edit gives people restricted secrets. The rest of the app
+ * stays open for agents to verify, and so does the dev server's Vault page,
+ * which shows an agent's tab a sample Vault.
  */
 export function vaultPageRefusal(url: string): { message: string; hint: string } | null {
   let u: URL;
@@ -86,7 +88,15 @@ export function vaultPageRefusal(url: string): { message: string; hint: string }
     return null;
   }
   const host = u.host.toLowerCase();
-  if (!/^\/vault(\/|$)/i.test(u.pathname) || DEV_WEB_HOSTS.has(host) || !codecastHosts().has(host)) return null;
+  if (!codecastHosts().has(host)) return null;
+  // Groups decide who reaches restricted secrets, so a membership edit is an access change. The dev server has no sample of it.
+  if (/^\/settings\/team\/groups(\/|$)/i.test(u.pathname)) {
+    return {
+      message: `refusing to open ${u.origin}/settings/team/groups: only a person edits the groups that decide who uses restricted secrets`,
+      hint: "A secret your task needs and cannot use is asked for with cast vault request <name> --why; its managers decide.",
+    };
+  }
+  if (!/^\/vault(\/|$)/i.test(u.pathname) || DEV_WEB_HOSTS.has(host)) return null;
   return {
     message: `refusing to open ${u.origin}/vault: only a person uses the Vault page`,
     hint: "Read a secret with cast vault get or run, and ask for a missing one with cast vault request. To check the Vault page itself, open http://localhost:3200/vault: the dev server shows an agent's tab a sample Vault. An old /vault?f= Files link opens as /files.",
