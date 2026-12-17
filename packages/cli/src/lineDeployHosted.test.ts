@@ -7,7 +7,7 @@ import { pollUntil } from "./test-helpers/pollUntil.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 import { isolateCodecastDir, realCodecastDir } from "./test-helpers/codecastDir.js";
 import { deployHostLogFile, deployHostPidFile, deployLaunchLog, deployPaneCommand, deployPaneName, startLineDeploy, type DeployPanes } from "./lineDeployRunner.js";
-import { currentRunnerPid } from "./workflow/runResume.js";
+import { currentRunnerPid, RUNNER_EXIT_MARK } from "./workflow/runResume.js";
 
 // ct-112276: the daemon ran a claimed deploy as its own child, so a daemon restart (launchd on every source edit on
 // Ashot's Main Mac) killed the release mid-Send twice on Dec 15 (dp-5944, dp-5962), and the resume then found no runner
@@ -134,6 +134,29 @@ describe("startLineDeploy with panes", () => {
       await startLineDeploy(JSON.stringify({ deploy: "dp-15", root: os.tmpdir() }), { siteUrl: `http://127.0.0.1:${server.port}`, token: "t", log: () => {}, runCast: async (_a, o) => { o.onOutput("Error: deploy.sh failed\n"); return { code: 1, stderr: "" }; }, panes });
       await pollUntil(() => bodies.length > 0, "the daemon's exit report");
       expect(bodies[0]).toMatchObject({ deploy: "dp-15", exited: 1, output: "Error: deploy.sh failed\n" });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a host its pane could not run (exit 127) leaves the run to the daemon; one that ran and ended is left reported", async () => {
+    const bodies: any[] = [];
+    const server = Bun.serve({ port: 0, async fetch(req) { bodies.push(structuredClone(await req.json())); return new Response("{}"); } });
+    try {
+      for (const [code, deploy] of [[127, "dp-16"], [1, "dp-17"]] as const) {
+        const ran: string[] = [];
+        const lines: string[] = [];
+        const panes: DeployPanes = { pane: () => null, start: async () => { fs.writeFileSync(deployLaunchLog(deploy), `env: cast: No such file or directory\n${RUNNER_EXIT_MARK} ${code} 0\n`); }, kill: () => {}, cast: ["cast"] };
+        const r = await startLineDeploy(JSON.stringify({ deploy, root: os.tmpdir() }), { siteUrl: `http://127.0.0.1:${server.port}`, token: "t", log: (l) => lines.push(l), runCast: async () => { ran.push(deploy); return { code: 0, stderr: "" }; }, panes });
+        if (code === 127) {
+          await pollUntil(() => ran.length > 0, "the daemon's run of the deploy");
+          expect(lines.join("\n")).toContain("exited 127 at once: env: cast: No such file or directory");
+        } else {
+          expect(r).toEqual({ accepted: deploy, pane: "wf-dp-17" });
+          expect(ran).toEqual([]);
+          expect(lines.join("\n")).toContain("its host exited 1 at once");
+        }
+      }
     } finally {
       server.stop(true);
     }

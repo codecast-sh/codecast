@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { liveDeployCheckout } from "./deployCheckout.js";
-import { claimPidFile, paneCommand, paneReplaceable, parseRunPane, pidFileClaim, RUN_PANE_FORMAT, type RunPane } from "./workflow/runResume.js";
+import { claimPidFile, paneCommand, paneReplaceable, parseRunPane, pidFileClaim, readPaneExit, RUN_PANE_FORMAT, type RunPane } from "./workflow/runResume.js";
 import { cliFetch } from "./cliHttp.js";
 import { redactSecrets } from "./redact.js";
 import { SECRET_PAYLOAD_MAX } from "@codecast/shared/contracts/secrets";
@@ -290,7 +290,16 @@ export async function startLineDeploy(commandArgs: string | undefined, o: { site
     try {
       if (pane) o.panes.kill(name);
       fs.mkdirSync(path.dirname(deployLaunchLog(deploy)), { recursive: true, mode: 0o700 });
+      fs.rmSync(deployLaunchLog(deploy), { force: true });
       await o.panes.start(name, root, deployPaneCommand(o.panes.cast, deploy, { CODECAST_CWD: root, ...o.panes.env }));
+      // A host that ended within the start: one its shell could not run (126, 127) never claimed the deploy, so the daemon runs it.
+      const ended = readPaneExit(deployLaunchLog(deploy));
+      if (ended) {
+        const why = `its host exited ${ended.code} at once${ended.stderr.length ? `: ${ended.stderr.slice(0, 5).join(" | ")}` : ""}`;
+        if (ended.code === 126 || ended.code === 127) throw new Error(why);
+        o.log(`[LINE] Deploy ${deploy}: ${why}`);
+        return { accepted: deploy, pane: name };
+      }
       o.log(`[LINE] Started deploy ${deploy} in tmux: ${name} (its exit goes to ${deployHostLogFile(deploy)})`);
       return { accepted: deploy, pane: name };
     } catch (err) {
