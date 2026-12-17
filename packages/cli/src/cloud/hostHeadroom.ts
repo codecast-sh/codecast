@@ -16,7 +16,7 @@ import { readRepoNeed, tooSmallFor, type RepoNeed } from "../repoNeed.js";
 import { hostState, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import { ssh } from "../remote/session-move.js";
 import type { HostFacts } from "../hosts/providers/types.js";
-import { CLOUD_HOST_SIZES, RUN_LIMIT_HOLD_MINUTES, runEndsAt, runMinutesLeft } from "@codecast/shared/contracts";
+import { CLOUD_HOST_OFFERED_SIZES, RUN_LIMIT_HOLD_MINUTES, runEndsAt, runMinutesLeft } from "@codecast/shared/contracts";
 
 export { readRepoNeed, tooSmallFor, type RepoNeed };
 
@@ -131,12 +131,14 @@ export interface HostChoice {
   small?: string;
 }
 
-/** The smallest offered size whose memory covers the need, never below the one asked for. */
+/** The smallest offered size whose memory covers the need, never below the one asked for. A policy
+ *  stored before the memory floor names a size no longer offered, and gets the smallest offered. */
 export function sizeFor(need: RepoNeed | undefined, atLeast: string): string {
-  const fits = CLOUD_HOST_SIZES.filter((s) => s.memory_gb * GiB * 0.9 >= (need?.memoryBytes ?? 0));
-  const floor = CLOUD_HOST_SIZES.find((s) => s.type === atLeast);
+  const fits = CLOUD_HOST_OFFERED_SIZES.filter((s) => s.memory_gb * GiB * 0.9 >= (need?.memoryBytes ?? 0));
+  const floor = CLOUD_HOST_OFFERED_SIZES.find((s) => s.type === atLeast);
   const pick = fits.find((s) => !floor || s.memory_gb >= floor.memory_gb);
-  return pick?.type ?? atLeast;
+  // Nothing offered covers the need: the largest offered, never a size below the floor.
+  return pick?.type ?? CLOUD_HOST_OFFERED_SIZES[CLOUD_HOST_OFFERED_SIZES.length - 1]!.type;
 }
 
 /**

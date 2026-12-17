@@ -30,10 +30,10 @@ test("a failure marks the step it stopped in and freezes the clock there", () =>
 });
 
 test("the launch review prices the picked size and refuses with the laptop offline", () => {
-  const l = cloneHostLedger({ like: "Cloud Linux", region: "us-west-2", laptop: "MacBook", laptopOnline: true, size: "t3.xlarge" });
-  expect(l.figures.map((f) => f.value)).toEqual(["$0.17/h", "$120/mo", "16 GB"]);
-  expect(l.pick).toEqual({ k: "Size", options: ["8 GB", "16 GB", "32 GB"], value: "16 GB" });
-  expect(l.confirm).toBe("Launch t3.xlarge");
+  const l = cloneHostLedger({ like: "Cloud Linux", region: "us-west-2", laptop: "MacBook", laptopOnline: true, size: "t3.2xlarge" });
+  expect(l.figures.map((f) => f.value)).toEqual(["$0.33/h", "$240/mo", "32 GB"]);
+  expect(l.pick).toEqual({ k: "Size", options: ["32 GB", "64 GB"], value: "32 GB" });
+  expect(l.confirm).toBe("Launch t3.2xlarge");
   expect(l.blocked).toBeUndefined();
   expect(cloneHostLedger({ like: "x", laptop: "MacBook", laptopOnline: false, size: "t3.large" }).blocked).toBe("MacBook is offline");
 });

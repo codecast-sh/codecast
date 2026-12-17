@@ -91,7 +91,7 @@ test("autoscale wakes a sleeping host before it launches one", () => {
   const nap = host("nap", { autoscaled: true });
   const d = deps([host("a"), nap], { a: full }, ["nap"]);
   const said: string[] = [];
-  const r = chooseCloudHost("a", (m) => said.push(m), { fallback: true, autoscale: { template: host("a"), maxExtra: 2, size: "t3.xlarge" } }, d);
+  const r = chooseCloudHost("a", (m) => said.push(m), { fallback: true, autoscale: { template: host("a"), maxExtra: 2, size: "t3.2xlarge" } }, d);
   expect(r).toEqual({ host: nap, moved: true, from: host("a"), why: "swap 1.9 of 2.0 GB used" });
   expect(said[0]).toBe("a has no room for another session (swap 1.9 of 2.0 GB used): waking nap (autoscale)");
   // Without autoscale the sleeping host is left asleep.
@@ -99,9 +99,9 @@ test("autoscale wakes a sleeping host before it launches one", () => {
 });
 
 test("autoscale launches like the template under its cap, and says when the cap is reached", () => {
-  const plan = { template: host("a"), maxExtra: 1, size: "t3.xlarge" };
+  const plan = { template: host("a"), maxExtra: 1, size: "t3.2xlarge" };
   const r = chooseCloudHost("a", () => {}, { fallback: true, autoscale: plan }, deps([host("a")], { a: full }));
-  expect(r.launch).toEqual({ like: host("a"), size: "t3.xlarge" });
+  expect(r.launch).toEqual({ like: host("a"), size: "t3.2xlarge" });
   const added = host("auto1", { autoscaled: true });
   const busy = deps([host("a"), added], { a: full, auto1: full });
   expect(() => chooseCloudHost("a", () => {}, { fallback: true, autoscale: plan }, busy)).toThrow("autoscale already added 1 of 1 hosts");
@@ -109,7 +109,7 @@ test("autoscale launches like the template under its cap, and says when the cap 
 
 test("a tight host that still fits keeps the session rather than waiting on a launch", () => {
   const d = deps([host("a")], { a: { fit: true, memoryAvailable: 2 * GB } });
-  expect(chooseCloudHost("a", () => {}, { fallback: true, autoscale: { template: host("a"), maxExtra: 3, size: "t3.xlarge" } }, d)).toEqual({ host: host("a"), moved: false });
+  expect(chooseCloudHost("a", () => {}, { fallback: true, autoscale: { template: host("a"), maxExtra: 3, size: "t3.2xlarge" } }, d)).toEqual({ host: host("a"), moved: false });
 });
 
 const GiB = 1024 ** 3;
@@ -126,11 +126,15 @@ test("a host is measured against the memory the repo declares", () => {
 });
 
 test("new hosts are sized to the need, never below the size asked for", () => {
-  expect(sizeFor(need, "t3.large")).toBe("t3.xlarge");
-  expect(sizeFor({ memoryBytes: 8 * GiB }, "t3.large")).toBe("t3.xlarge");
-  expect(sizeFor(undefined, "t3.large")).toBe("t3.large");
   expect(sizeFor(need, "t3.2xlarge")).toBe("t3.2xlarge");
-  expect(sizeFor({ memoryBytes: 64 * GiB }, "t3.large")).toBe("t3.large");
+  expect(sizeFor({ memoryBytes: 40 * GiB }, "t3.2xlarge")).toBe("r7i.2xlarge");
+  expect(sizeFor(undefined, "r7i.2xlarge")).toBe("r7i.2xlarge");
+  // A policy saved before the memory floor names a size no longer offered: it gets the smallest offered.
+  expect(sizeFor(undefined, "t3.large")).toBe("t3.2xlarge");
+  expect(sizeFor(need, "t3.xlarge")).toBe("t3.2xlarge");
+  // A need past every offered size gets the largest offered, never a size below the floor.
+  expect(sizeFor({ memoryBytes: 128 * GiB }, "t3.2xlarge")).toBe("r7i.2xlarge");
+  expect(sizeFor({ memoryBytes: 128 * GiB }, "t3.large")).toBe("r7i.2xlarge");
 });
 
 test("a host too small for the repo yields to one that fits, even with room of its own", () => {
@@ -156,7 +160,7 @@ test("a host too small for the repo yields to one that fits, even with room of i
 test("autoscale launches a host big enough for the repo; a shared checkout lands with the reason", () => {
   const rooms = { small: { fit: true, memoryAvailable: 2 * GiB, memoryTotal: 3.7 * GiB } };
   const r = chooseCloudHost("small", () => {}, { fallback: true, need, autoscale: { template: host("small"), maxExtra: 1, size: "t3.large" } }, deps([host("small")], rooms));
-  expect(r.launch?.size).toBe("t3.xlarge");
+  expect(r.launch?.size).toBe("t3.2xlarge");
   const shared = chooseCloudHost("small", () => {}, { fallback: false, need }, deps([host("small")], rooms));
   expect(shared).toMatchObject({ host: host("small"), moved: false });
   expect(shared.small).toContain("needs 12.0 GB");
