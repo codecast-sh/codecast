@@ -21,9 +21,7 @@ import {
   hibernateSessionNow,
   inProcessWorkRefusal,
   noteSubagentActivity,
-  parkIdleSessionsOnRequest,
   resetHibernationRefusalsForTests,
-  resetIdleParkRequestForTests,
   resetSubagentActivityForTests,
   runHibernationPass,
   subagentActiveAgoMs,
@@ -34,106 +32,15 @@ import {
   wakeStatusAfterPark,
   type HibernationPassIo,
 } from "./daemon.js";
-import { HIBERNATE_SUBAGENT_QUIET_MS, HIBERNATE_RESUME_GRACE_MS, MACHINE_STRAIN_FRESH_MS, STRAIN_HIBERNATE_IDLE_MS, hibernationPolicyFor, type MachineStrain } from "./hibernation.js";
-import { IDLE_PARK_REQUEST_FRESH_MS } from "@codecast/shared/contracts";
+import { HIBERNATE_SUBAGENT_QUIET_MS, HIBERNATE_RESUME_GRACE_MS } from "./hibernation.js";
+import { NOW, armedLoop, fixture, lifecycleOf, releaseTrackedSessions, tracked } from "./test-helpers/hibernationPassFixture.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import type { ConversationLifecycle } from "./syncService.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-const NOW = 1_000_000_000_000;
-
-type Fixture = {
-  io: HibernationPassIo;
-  parked: string[];
-  sessions: string[];
-  /** The command path, on the same io the pass runs on. */
-  hibernate(sessionId: string): Promise<{ result?: string; error?: string }>;
-};
-
-const tracked: string[] = [];
-
-type FixtureOpts = {
-  count: number;
-  maxLive?: number;
-  idleMs?: number;
-  maxPerPass?: number;
-  attached?: (i: number) => number;
-  awakeIdleMs?: (i: number) => number;
-  subagentActiveAgoMs?: (id: string) => number;
-  sidecarMtimeMs?: (id: string) => number | null;
-  transcriptLastRealMs?: (id: string) => number | null;
-  lifecycle?: (id: string) => ConversationLifecycle | null;
-  canReapPidTree?: (id: string) => boolean;
-  deliveryActive?: (id: string) => boolean;
-  /** Per-session daemon memory: the status the daemon last sent, and the resume clock. */
-  facts?: (i: number) => { status?: AgentStatus; resumedAt?: number };
-  /** Same tmux name for every session: a parent running a subagent in its pane. */
-  onePane?: boolean;
-  /** The machine's last strain reading, as the resource tick records it. */
-  strain?: MachineStrain | null;
-  /** Config's hibernate_strain_idle_ms. */
-  strainIdleMs?: number;
-  /** Since each session's transcript last held a real message. */
-  transcriptIdleMs?: (i: number) => number;
-};
-
-function fixture(opts: FixtureOpts): Fixture {
-  const sessions = Array.from({ length: opts.count }, (_, i) => `hib-test-${String(i).padStart(3, "0")}`);
-  const tmuxOf = (id: string) => (opts.onePane ? "cc-resume-shared" : `cc-resume-${id}`);
-  const conversationIds: Record<string, string> = {};
-  sessions.forEach((id, i) => {
-    trackSessionPaneForTests(id, tmuxOf(id), { status: "idle", ...(opts.facts ? opts.facts(i) : {}) });
-    tracked.push(id);
-    conversationIds[id] = `conv-${i}`;
-  });
-  const parked: string[] = [];
-  const io: HibernationPassIo = {
-    terminal: async () => ({ stdout: "" }),
-    // The daemon's own derivation, so strain is read the way production reads it.
-    policy: () => ({
-      ...hibernationPolicyFor({ max_live_sessions: opts.maxLive ?? 0, hibernate_idle_ms: opts.idleMs ?? 0, hibernate_strain_idle_ms: opts.strainIdleMs }, opts.strain ?? null, NOW),
-      maxPerPass: opts.maxPerPass ?? 5,
-    }),
-    tmuxSessions: async () => {
-      const m = new Map<string, number>();
-      sessions.forEach((id, i) => m.set(tmuxOf(id), opts.attached ? opts.attached(i) : 0));
-      return m;
-    },
-    awakeIdleMs: (id) => (opts.awakeIdleMs ? opts.awakeIdleMs(sessions.indexOf(id)) : 0),
-    subagentActiveAgoMs: (id) => (opts.subagentActiveAgoMs ? opts.subagentActiveAgoMs(id) : Infinity),
-    conversationIds: () => conversationIds,
-    askSidecarMtimeMs: async (id) => (opts.sidecarMtimeMs ? opts.sidecarMtimeMs(id) : null),
-    transcriptLastRealMs: async (id) => (opts.transcriptLastRealMs ? opts.transcriptLastRealMs(id) : null),
-    transcriptIdleMs: async (id) => (opts.transcriptIdleMs ? opts.transcriptIdleMs(sessions.indexOf(id)) : NaN),
-    lifecycle: async (_conv, id) => (opts.lifecycle ? opts.lifecycle(id) : lifecycleOf({})),
-    canReapPidTree: (id) => (opts.canReapPidTree ? opts.canReapPidTree(id) : true),
-    deliveryActive: (id) => (opts.deliveryActive ? opts.deliveryActive(id) : false),
-    inspectTarget: async (id) => ({ session: "$1", pane: "%1", pid: 100, agentPid: 100, start: "start", stamp: id, conversationStamp: "" }),
-    park: async (id) => { parked.push(id); return true; },
-    now: () => NOW,
-  };
-  return { io, parked, sessions, hibernate: (id) => hibernateSessionNow(id, undefined, io) };
-}
-
-const lifecycleOf = (over: Partial<ConversationLifecycle>): ConversationLifecycle => ({
-  status: "active",
-  inboxKilledAt: null,
-  inboxStashedAt: null,
-  inboxDismissedAt: null,
-  inboxPinnedAt: null,
-  hideStateKnown: true,
-  hasPendingMessages: false,
-  loopState: null,
-  source: "lifecycle",
-  ...over,
-});
-const armedLoop = (wakeupAt: number) => ({ status: "armed" as const, wakeup_at: wakeupAt, armed_at: wakeupAt - 600_000, event_at: wakeupAt - 600_000 });
-
-afterEach(() => {
-  for (const id of tracked.splice(0)) trackSessionPaneForTests(id, null);
-});
+afterEach(releaseTrackedSessions);
 
 describe("runHibernationPass", () => {
   test("both knobs off parks nothing and never asks tmux", async () => {
@@ -213,132 +120,6 @@ describe("runHibernationPass", () => {
 // sessions whose transcripts have been silent for hours, with no knob turned
 // on. The lifecycle every fixture session has is inbox-visible (no kill, stash
 // or dismiss), which is what the reaper refuses and strain parking must not.
-describe("strain parking", () => {
-  const HOUR = 3600_000;
-  const DAYS = 24 * HOUR;
-  const pressure: MachineStrain = { pressure: "elevated", onBattery: false, at: NOW };
-  const battery: MachineStrain = { pressure: "normal", onBattery: true, at: NOW };
-  // Silent for days but spinning: its CPU holds the awake idle clock at zero,
-  // which is why the strain bar reads the transcript instead.
-  const spinning = { awakeIdleMs: () => 0, transcriptIdleMs: (i: number) => 5 * DAYS + i };
-
-  beforeEach(() => resetHibernationRefusalsForTests());
-
-  test("an idle session on an overloaded Mac is parked, though it is in the inbox and its CPU never rests", async () => {
-    const f = fixture({ count: 3, strain: pressure, ...spinning });
-    expect(await runHibernationPass(f.io)).toBe(3);
-    expect(f.parked).toEqual([f.sessions[2], f.sessions[1], f.sessions[0]]);
-  });
-
-  test("an idle session on a Mac running on battery is parked", async () => {
-    const f = fixture({ count: 2, strain: battery, ...spinning });
-    expect(await runHibernationPass(f.io)).toBe(2);
-  });
-
-  test("a machine at ease, on mains, parks nothing and never asks tmux", async () => {
-    let asked = false;
-    const f = fixture({ count: 5, strain: { pressure: "normal", onBattery: false, at: NOW }, ...spinning });
-    const io = { ...f.io, tmuxSessions: async () => { asked = true; return new Map(); } };
-    expect(await runHibernationPass(io)).toBe(0);
-    expect(asked).toBe(false);
-  });
-
-  test("a stale strain reading parks nothing", async () => {
-    const f = fixture({ count: 3, strain: { ...pressure, at: NOW - MACHINE_STRAIN_FRESH_MS }, ...spinning });
-    expect(await runHibernationPass(f.io)).toBe(0);
-  });
-
-  test("a transcript silent for less than the bar stays live", async () => {
-    const f = fixture({ count: 2, strain: pressure, transcriptIdleMs: (i) => (i === 0 ? STRAIN_HIBERNATE_IDLE_MS - 60_000 : STRAIN_HIBERNATE_IDLE_MS) });
-    expect(await runHibernationPass(f.io)).toBe(1);
-    expect(f.parked).toEqual([f.sessions[1]]);
-  });
-
-  test("a transcript the daemon cannot read never parks", async () => {
-    const f = fixture({ count: 2, strain: pressure, transcriptIdleMs: () => NaN });
-    expect(await runHibernationPass(f.io)).toBe(0);
-  });
-
-  test("hibernate_strain_idle_ms 0 turns strain parking off", async () => {
-    const f = fixture({ count: 2, strain: pressure, strainIdleMs: 0, ...spinning });
-    expect(await runHibernationPass(f.io)).toBe(0);
-  });
-
-  test("a session with live work is never parked under strain, by the same evidence #169 uses", async () => {
-    // Nine sessions silent for days on a strained Mac. Session 0 is the only
-    // one with nothing going on; each other holds one kind of live work.
-    const f = fixture({
-      count: 9,
-      maxPerPass: 9,
-      strain: pressure,
-      ...spinning,
-      facts: (i) => (i === 1 ? { status: "working" } : i === 2 ? { status: "waiting" } : i === 3 ? { status: "permission_blocked" } : {}),
-      subagentActiveAgoMs: (id) => (id.endsWith("004") ? 60_000 : Infinity),
-      attached: (i) => (i === 5 ? 1 : 0),
-      lifecycle: (id) => lifecycleOf(id.endsWith("006") ? { hasPendingMessages: true } : id.endsWith("007") ? { loopState: armedLoop(NOW + 600_000) } : {}),
-      deliveryActive: (id) => id.endsWith("008"),
-    });
-    expect(await runHibernationPass(f.io)).toBe(1);
-    expect(f.parked).toEqual([f.sessions[0]]);
-  });
-
-  test("a process the agent started (a dev server, a background shell) refuses the park", async () => {
-    const f = fixture({ count: 1, strain: battery, ...spinning });
-    const io = { ...f.io, canReapPidTree: () => false };
-    expect(await runHibernationPass(io)).toBe(0);
-    expect(f.parked).toEqual([]);
-  });
-});
-
-// The overload alert's "Park idle sessions": the report answer carries when it
-// was pressed, and the daemon parks what strain parking would park, now.
-describe("park request from the overload alert", () => {
-  const HOUR = 3600_000;
-  beforeEach(() => { resetHibernationRefusalsForTests(); resetIdleParkRequestForTests(); });
-  afterEach(() => resetIdleParkRequestForTests());
-
-  // A real park takes the pane down, so tmux stops listing it and the next
-  // pass does not see it again. The stub park only records.
-  const forgetOnPark = (f: Fixture): HibernationPassIo => ({
-    ...f.io,
-    tmuxSessions: async () => {
-      const listed = await f.io.tmuxSessions();
-      for (const id of f.parked) listed.delete(`cc-resume-${id}`);
-      return listed;
-    },
-  });
-
-  test("the action parks every idle session, pass after pass, with no strain and no knob on", async () => {
-    // Twelve silent sessions: more than one pass may take.
-    const f = fixture({ count: 12, transcriptIdleMs: (i) => 5 * HOUR + i });
-    expect(await runHibernationPass(forgetOnPark(f))).toBe(0);
-    expect(await parkIdleSessionsOnRequest(Date.now(), forgetOnPark(f))).toBe(12);
-    expect([...f.parked].sort()).toEqual([...f.sessions].sort());
-  });
-
-  test("the action parks no session with live work and none silent for less than the bar", async () => {
-    const f = fixture({
-      count: 4,
-      transcriptIdleMs: (i) => (i === 3 ? HOUR : 5 * HOUR),
-      facts: (i) => (i === 1 ? { status: "working" } : {}),
-      lifecycle: (id) => lifecycleOf(id.endsWith("002") ? { hasPendingMessages: true } : {}),
-    });
-    expect(await parkIdleSessionsOnRequest(Date.now(), forgetOnPark(f))).toBe(1);
-    expect(f.parked).toEqual([f.sessions[0]]);
-  });
-
-  test("one press is acted on once, and an old one not at all", async () => {
-    const f = fixture({ count: 2, transcriptIdleMs: () => 5 * HOUR });
-    const io = forgetOnPark(f);
-    const stale = Date.now() - IDLE_PARK_REQUEST_FRESH_MS - 1;
-    expect(await parkIdleSessionsOnRequest(stale, io)).toBeNull();
-    expect(f.parked).toEqual([]);
-    const pressed = Date.now();
-    expect(await parkIdleSessionsOnRequest(pressed, io)).toBe(2);
-    expect(await parkIdleSessionsOnRequest(pressed, io)).toBeNull();
-  });
-});
-
 describe("cast hibernate", () => {
   test("parks the session it names, whatever the fleet size", async () => {
     // No cap and no idle bar: the pass would park nobody, and the command still
