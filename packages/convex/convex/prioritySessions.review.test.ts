@@ -4,7 +4,8 @@
 // another priority's session. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
-import { killConversation, performSetThreadState } from "./conversations";
+import { killConversation } from "./conversations";
+import { performSetThreadState } from "./lib/threadStateWrite";
 import { deleteSessionAsOwner } from "./sessionDelete";
 import { insertPriorityNote } from "./lib/priorityNotes";
 import { sessionFieldsFor } from "./prioritySessions";

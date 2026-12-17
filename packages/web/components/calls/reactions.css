@@ -1,0 +1,210 @@
+/* Emoji reactions on the call stage (CallReactions.tsx).
+ *
+ * Everything here moves by transform and opacity only, runs once and ends:
+ * no layout property is animated and nothing loops, so a room applauding
+ * costs the compositor a few short-lived layers and React nothing per frame.
+ */
+
+/* ── where a person's reactions are drawn ─────────────────────────────────
+ * A layer laid over whatever stands for the person. `tile` is a video or a
+ * voice cell: the emoji rises inside it and is clipped by it. `face` is a
+ * round avatar: the emoji rises out of the top of it. Sizes come from the
+ * layer's own box (container units), so one rule fits a hero tile, a strip
+ * thumbnail and a 48px face. */
+.call-rx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  container-type: size;
+  z-index: 2;
+}
+.call-rx--tile {
+  overflow: hidden;
+  border-radius: inherit;
+  --rx-size: clamp(20px, 15cqmin, 56px);
+  --rx-rise: clamp(36px, 58cqh, 260px);
+  --rx-from: 16%;
+  --rx-spread: 34cqw;
+}
+/* Over video an emoji needs an edge of its own to read against any picture. */
+.call-rx--tile .call-rx-float {
+  text-shadow: 0 2px 10px rgb(0 0 0 / 0.4);
+}
+.call-rx--face {
+  --rx-size: clamp(20px, 46cqmin, 40px);
+  /* A little over the face's own height: faces wrap onto rows, and an emoji
+     must be gone before it reaches the row above. */
+  --rx-rise: clamp(48px, 120cqh, 104px);
+  --rx-from: 72%;
+  --rx-spread: 30cqw;
+}
+
+/* One emoji, rising. `--rx-x`, `--rx-sway` and `--rx-tilt` are set per
+ * reaction from its id, so two that land together do not stack. */
+.call-rx-float {
+  position: absolute;
+  left: calc(50% + var(--rx-x, 0) * var(--rx-spread, 0px));
+  bottom: var(--rx-from, 16%);
+  font-size: var(--rx-size, 28px);
+  line-height: 1;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: call-rx-rise var(--rx-ms, 2600ms) cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+}
+
+@keyframes call-rx-rise {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 0) scale(0.3) rotate(0deg);
+  }
+  9% {
+    opacity: 1;
+    transform: translate(-50%, calc(var(--rx-rise) * -0.1)) scale(1.3) rotate(var(--rx-tilt, 0deg));
+  }
+  18% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--rx-sway, 0px) * 0.3), calc(var(--rx-rise) * -0.24)) scale(1) rotate(0deg);
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--rx-sway, 0px)), calc(var(--rx-rise) * -1)) scale(0.86)
+      rotate(calc(var(--rx-tilt, 0deg) * -1));
+  }
+}
+
+/* ── what stays pinned to them ────────────────────────────────────────────
+ * Their latest reaction, for as long as it is on the list: a glance a moment
+ * late still says who reacted. Re-keyed on each new reaction, so the pop
+ * replays and the fade restarts from the newest one. */
+.call-rx-badge {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  line-height: 1;
+  border-radius: 9999px;
+  transform-origin: center;
+  animation:
+    call-rx-pop 320ms cubic-bezier(0.3, 1.6, 0.5, 1) calc(-1 * var(--rx-age, 0ms)) both,
+    call-rx-out 360ms ease-in calc(var(--rx-hold, 4000ms) - 360ms - var(--rx-age, 0ms)) forwards;
+}
+.call-rx--tile .call-rx-badge {
+  top: clamp(4px, 5cqmin, 10px);
+  right: clamp(4px, 5cqmin, 10px);
+  padding: 3px 7px;
+  font-size: clamp(13px, 9cqmin, 20px);
+  color: rgb(255 255 255 / 0.92);
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(8px);
+}
+.call-rx--face .call-rx-badge {
+  right: -6%;
+  bottom: -6%;
+  padding: 2px 5px;
+  font-size: clamp(12px, 30cqmin, 22px);
+  color: var(--sol-text);
+  background: var(--sol-bg);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sol-text) 12%, transparent), 0 2px 8px rgb(0 0 0 / 0.18);
+}
+.call-rx-count {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.62em;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+/* In a row of names there is no box to rise in, and a line above for an
+ * emoji to land on: the badge sits in the line beside the name and pops. */
+.call-rx-inline {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  font-size: 13px;
+  line-height: 1;
+  pointer-events: none;
+}
+.call-rx-inline > .call-rx-badge {
+  position: static;
+}
+
+@keyframes call-rx-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes call-rx-out {
+  to {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+/* ── the tray ─────────────────────────────────────────────────────────────
+ * Opens over the control bar; each emoji lifts under the pointer and dips
+ * when pressed, which is the whole of the send feedback the tray needs: the
+ * reaction itself lands on your own face a frame later. */
+.call-rx-tray {
+  left: 50%;
+  max-width: calc(100vw - 16px);
+  /* --rx-shift: how far the control slid it to keep it on screen. */
+  transform: translateX(calc(-50% + var(--rx-shift, 0px)));
+  animation: call-rx-tray-in 140ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  transform-origin: 50% 100%;
+}
+@keyframes call-rx-tray-in {
+  from {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--rx-shift, 0px)), 6px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--rx-shift, 0px)), 0) scale(1);
+  }
+}
+.call-rx-pick {
+  transition: transform 120ms cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+/* A finger has no number keys. */
+@media (pointer: coarse) {
+  .call-rx-pick kbd {
+    display: none;
+  }
+}
+.call-rx-pick:hover,
+.call-rx-pick:focus-visible {
+  transform: translateY(-3px) scale(1.28);
+}
+.call-rx-pick:active {
+  transform: translateY(0) scale(0.9);
+  transition-duration: 40ms;
+}
+
+/* Reduced motion: nothing flies. The badge still says who reacted, and
+ * simply appears and goes. */
+@media (prefers-reduced-motion: reduce) {
+  .call-rx-float {
+    display: none;
+  }
+  .call-rx-badge {
+    animation: call-rx-out 1ms linear calc(var(--rx-hold, 4000ms) - var(--rx-age, 0ms)) forwards;
+  }
+  .call-rx-tray {
+    animation: none;
+  }
+  .call-rx-pick {
+    transition: none;
+  }
+  .call-rx-pick:hover,
+  .call-rx-pick:focus-visible,
+  .call-rx-pick:active {
+    transform: none;
+  }
+}

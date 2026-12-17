@@ -55,11 +55,12 @@ import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resolveLabelConvIds } from "./buckets";
 import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
-import { DAEMON_COMMAND_TTL_MS, isClosedSession } from "@codecast/shared/contracts";
+import { isClosedSession } from "@codecast/shared/contracts";
 import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
   type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
+import { enqueueRunner, batchRowsOf } from "./lib/migrationReissue";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
 export { planMigration };
 
@@ -81,49 +82,6 @@ function newBatchId(): string {
 }
 
 // ── Batch creation ───────────────────────────────────────────────────────────
-
-/** Wake one executor to run its rows of a batch (`cast migrate run`). */
-async function enqueueRunner(ctx: { db: any }, userId: Id<"users">, batchId: string, executor: string, now: number): Promise<string> {
-  const id = await ctx.db.insert("daemon_commands", {
-    user_id: userId,
-    command: "migrate_sessions" as const,
-    args: JSON.stringify({ batch_id: batchId }),
-    created_at: now,
-    target_device_id: executor,
-  });
-  return id.toString();
-}
-
-/** How far back a machine coming online looks for rows still waiting for it. */
-export const WAITING_MIGRATION_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * A machine's offline→online transition (users.heartbeat): its queued rows
- * whose runner command expired while it was away get a fresh one. Rows are
- * planned onto an offline executor on purpose (planMigration `waits_for`), so
- * this is what makes them run, however long the machine was gone.
- */
-export async function reissueWaitingMigrations(ctx: { db: any }, userId: Id<"users">, deviceId: string, now = Date.now()): Promise<string[]> {
-  const batches = await ctx.db
-    .query("migration_batches")
-    .withIndex("by_user_created", (q: any) => q.eq("user_id", userId).gte("created_at", now - WAITING_MIGRATION_LOOKBACK_MS))
-    .collect();
-  const pending = await ctx.db
-    .query("daemon_commands")
-    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
-    .collect();
-  const queuedFor = new Set(pending
-    .filter((c: any) => c.command === "migrate_sessions" && c.target_device_id === deviceId && now - (c.created_at ?? c._creationTime) < DAEMON_COMMAND_TTL_MS)
-    .map((c: any) => { try { return JSON.parse(c.args).batch_id; } catch { return null; } }));
-  const issued: string[] = [];
-  for (const batch of batches) {
-    if (batch.cancelled_at || !batch.executor_device_ids?.includes(deviceId) || queuedFor.has(batch.batch_id)) continue;
-    const rows = await batchRowsOf(ctx, batch.batch_id);
-    if (!rows.some((r: any) => r.status === "queued" && r.executor_device_id === deviceId)) continue;
-    issued.push(await enqueueRunner(ctx, userId, batch.batch_id, deviceId, now));
-  }
-  return issued;
-}
 
 /**
  * What decides whether a subagent moves on its own. A subagent with a live
@@ -429,13 +387,6 @@ async function loadBatch(ctx: { db: any }, userId: Id<"users">, batchId: string)
     .first();
   if (!batch || batch.user_id.toString() !== userId.toString()) return null;
   return batch;
-}
-
-async function batchRowsOf(ctx: { db: any }, batchId: string): Promise<any[]> {
-  return await ctx.db
-    .query("session_migrations")
-    .withIndex("by_batch", (q: any) => q.eq("batch_id", batchId))
-    .collect();
 }
 
 /** Lift the fence, but only the one THIS migration put there. */
@@ -941,26 +892,6 @@ export const confirmSession = mutation({
     return { ok: true, status: args.ok ? "done" : "failed" };
   },
 });
-
-/**
- * The destination's resume reported after the runner stopped waiting for it
- * (a loaded machine can take longer than RESUME_CONFIRM_TIMEOUT_MS): the move
- * landed, so its row says done rather than the "not confirmed" failure.
- */
-export async function settleLateResume(ctx: { db: any }, command: { _id: any; user_id: any; args?: string }, now = Date.now()) {
-  let conversationId: string | undefined;
-  try { conversationId = JSON.parse(command.args ?? "{}").conversation_id; } catch { return; }
-  if (!conversationId) return;
-  const rows = await ctx.db
-    .query("session_migrations")
-    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
-    .collect();
-  for (const row of rows) {
-    if (row.resume_command_id?.toString() !== command._id.toString() || row.status === "done") continue;
-    if (row.user_id.toString() !== command.user_id.toString()) continue;
-    await ctx.db.patch(row._id, { status: "done" as const, stage: "running on the destination", error: undefined, finished_at: now, updated_at: now });
-  }
-}
 
 /** Any step failed: lift the fence, record why. The session stays where it was. */
 export async function performFailSession(

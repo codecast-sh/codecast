@@ -7,6 +7,8 @@ import { ArrowUpRight, Layers, LayoutTemplate, ShieldCheck, Workflow } from "luc
 import { useInboxStore, useTrackedStore, getProjectName, type SessionDecisionItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { DecisionAnswerControls, DecisionRecordedAnswer } from "./DecisionAnswerControls";
 import { DecisionDiscussion } from "./DecisionDiscussion";
+import { DecisionReexplain } from "./DecisionReexplain";
+import { useViewerReexplain } from "../../lib/decisionReexplain";
 import { DecisionThreadUnread } from "./DecisionThreadUnread";
 import { askingSessionName, decisionHref, gateRunLabel, ladderRecommendation, runHref } from "../../lib/decisionLinks";
 import { optionPageSlugs } from "../../lib/decisionQueue";
@@ -182,7 +184,9 @@ export function DecisionCompactCardView({
   // A card's Ship / Revise / Drop ride its one row as chips.
   const chipsInRow = answersHere && !!cardAnswerIndexes(decision);
   const asked = `asked ${formatTimeAgo(decision.created_at, now)}`;
-  const words = decisionWords(decision.context_md, docContent);
+  // Re-explain (ct-112021): the viewer's own rewrite reads in place of the asker's words, for them alone.
+  const rewrite = useViewerReexplain(decision).text;
+  const words = decisionWords(!decision.card && pending ? rewrite ?? decision.context_md : decision.context_md, docContent);
   const taskRef = task?.short_id ?? decision.card?.cause.task;
   // A change card draws the head every surface does (ChangeCardHeadline):
   // the change, then one dim line with its cause and this row's facts, so the
@@ -331,6 +335,8 @@ export function DecisionCompactCardView({
             canvas is the exception, since the visual is what the reader came
             for. A change card's own line says what the context would. */}
         {words && !decision.card && <DecisionWordsPreview words={words} />}
+        {/* Re-explain (ct-112021): ask for the explanation in other words; the rewrite is marked and Original is beside it. */}
+        {pending && !decision.card && !decision.priority_card && <DecisionReexplain decision={decision} />}
         {/* An attached report is the evidence the question rests on, so it
             renders here rather than living one click away on the document
             page. Clipped like the context: a page is taller than a card. */}

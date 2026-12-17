@@ -49,7 +49,7 @@ import os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
-import { defaultExec, landedSha, mergePullRequest, undoneChanges, type Exec, type Wait } from "../lineMerge.js";
+import { defaultExec, fetchOrigin, landedSha, mergePullRequest, undoneChanges, type Exec, type Wait } from "../lineMerge.js";
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
 import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
@@ -244,8 +244,10 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     const at = work.path;
     const runStep = args.runStep ?? runShell;
     const latest = () => {
-      const r = git(at, "fetch", "origin", into);
-      return r.status === 0 ? git(at, "rev-parse", `origin/${into}`).stdout.trim() : null;
+      const r = fetchOrigin(exec, at, [into], args.wait);
+      if (r.status === 0) return git(at, "rev-parse", `origin/${into}`).stdout.trim();
+      log(`git fetch origin ${into} failed: ${tail(r.stderr)}`);
+      return null;
     };
     let setUpFrom = "";
     /** Send `steps` from the default branch as it is now (a superset of anything landed), setting the tree up again
@@ -551,7 +553,7 @@ async function clearPullRequest(args: MergeStationArgs, exec: Exec, pr: number):
   if (proof.review.verdict !== "ship") return refuse(`the reviewer recorded ${proof.review.verdict} on the run, so nothing clears the merge`);
   const reviewed = proof.review.head_sha;
   if (!merged) {
-    const fetch = git(args.cwd, "fetch", "origin", into, branch);
+    const fetch = fetchOrigin(exec, args.cwd, [into, branch], args.wait);
     if (fetch.status !== 0) return refuse(`git fetch origin ${into} ${branch} failed: ${tail(fetch.stderr)}`);
     const pushed = git(args.cwd, "rev-parse", `origin/${branch}`).stdout.trim();
     if (pushed !== head) return { code: 3, line: `origin/${branch} is at ${short(pushed) || "nothing"}, but CI tested ${short(head)}; test the new head` };
@@ -587,7 +589,7 @@ async function clearPullRequest(args: MergeStationArgs, exec: Exec, pr: number):
 function clearDirect(args: MergeStationArgs, exec: Exec): Cleared | MergeStationResult {
   const head = args.head?.trim() ?? "";
   if (!/^[0-9a-f]{40}$/.test(head)) return { code: 2, line: `no commit to land: ${head ? `${head} is not a full sha` : "pass the checked commit"}` };
-  const fetch = exec("git", ["fetch", "origin", args.into], args.cwd);
+  const fetch = fetchOrigin(exec, args.cwd, [args.into], args.wait);
   if (fetch.status !== 0) return { code: 2, line: `git fetch origin ${args.into} failed: ${tail(fetch.stderr)}` };
   if (exec("git", ["cat-file", "-e", `${head}^{commit}`], args.cwd).status !== 0) return { code: 2, line: `${short(head)} is not in ${args.cwd}` };
   const merged = exec("git", ["merge-base", "--is-ancestor", head, `origin/${args.into}`], args.cwd).status === 0;

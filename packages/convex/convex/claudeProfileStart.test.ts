@@ -10,7 +10,7 @@ import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { claudeProfileCarry } from "./sessionLaunch";
 import { performBeginSession } from "./sessionMigrations";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 
 const TOKEN = "claude-profile-start-token";
 const PATH = "/Users/me/app";

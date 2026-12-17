@@ -8,7 +8,7 @@ import { isTeamMachineFor } from "../sessionLaunch";
 import { runnerDeviceOf } from "./runnerDevice";
 import { syncPrimaryOwnerCache } from "../sessionOwners";
 import { withdrawMember } from "./changesDirty";
-import { purgeChatMembership } from "../chat";
+import { purgeChatMembership } from "./chatMembershipPurge";
 import { removeFromTeamHosts } from "../teamHosts";
 import { scheduleSeatSync } from "./teamSeats";
 import { rerouteEscalatedWait } from "./inboxOwners";

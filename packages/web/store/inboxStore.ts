@@ -402,6 +402,8 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
+import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type ReexplainRowFields } from "./decisionReexplainSlice";
+import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
@@ -1671,7 +1673,7 @@ export type SessionDecisionItem = {
   // Who asked, as a snapshot (see schema); the live session row wins at render.
   session_title?: string;
   project_path?: string;
-} & DecisionRowStamps & ParkFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
+} & DecisionRowStamps & ParkFields & ReexplainRowFields; // and the viewer's park (convex decisionSnooze, shared decisionPark)
 
 // What the stack page hands setStackPolicy: the mutation's own argument names.
 export type StackPolicyPatch = {
@@ -6560,7 +6562,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -16919,6 +16921,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createAgentConnectionsSlice(),
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
+  ...createDecisionReexplainSlice(),
   ...createClaudeProfileSlice(),
   ...createShareLinkSlice(patchConversationRows),
 
@@ -17007,32 +17010,12 @@ function patchMyProfileInDraft(draft: any, patch: MyProfilePatch) {
   if (me) Object.assign(me, patch);
 }
 
-/**
- * Anyone the server let read the decision may answer it (sessionDecisions
- * userMayRead); when it is held by somebody else, the page warns and the
- * server tells its people who answered for them.
- */
-export function mayAnswerFromDocument(detail: DecisionDetailItem, meId: string): boolean {
-  return !!meId && !!detail;
-}
-
-/** Answering would act for somebody else: a role holds it, or the viewer is not one of its people. */
-export function answersForOthers(detail: DecisionDetailItem, meId: string): boolean {
-  return detail.decision.holder?.kind === "role" || !detail.asked_users.some((u) => u._id === meId);
-}
 
 /**
  * A decision answered on the draft: the row flips and, for a decision not
  * bound to a run, the answer goes into the session as a message. The
  * answerDecision action and a Ship press on a change card both answer here.
  */
-/** A decision's document copy becomes its row when the viewer may answer it and holds no queue row (adoptDecision). */
-function adoptDecisionDraft(draft: Draft, decisionId: string): void {
-  const detail = draft.decisionDetails[decisionId];
-  if (draft.sessionDecisions[decisionId] || !detail || !mayAnswerFromDocument(detail, String(draft.currentUser?._id ?? ""))) return;
-  draft.sessionDecisions[decisionId] = { ...detail.decision };
-}
-
 function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionAnswerInput): void {
   const row = draft.sessionDecisions[decisionId];
   // Pending, or an answer on record a person is changing (answerOpenToChange):

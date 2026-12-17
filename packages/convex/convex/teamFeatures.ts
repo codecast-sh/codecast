@@ -13,7 +13,6 @@ import type { Id } from "./_generated/dataModel";
 import { applyFeatureChange } from "@platform/flags";
 import { TEAM_FEATURE_CATALOG } from "./lib/teamFeatureGuard";
 import { changesFlagChanged } from "./lib/changesDirty";
-import { stopTeamRecordings } from "./lib/callRecordingRuns";
 
 export {
   TEAM_FEATURE_CATALOG,
@@ -42,7 +41,7 @@ async function afterFeatureChange(ctx: any, teamId: Id<"teams">, before: TeamFea
     await ctx.scheduler.runAfter(0, (internal as any).priorityPassSweep.sweepTeam, { team_id: teamId });
   }
   if (teamFeatureEnabled({ features: before }, "calls") && !teamFeatureEnabled({ features: after }, "calls")) {
-    await stopTeamRecordings(ctx, teamId, "calls_off");
+    await ctx.runMutation(internal.callRecordings.stopTeamRecordingsNow, { team_id: teamId, reason: "calls_off" });
   }
 }
 

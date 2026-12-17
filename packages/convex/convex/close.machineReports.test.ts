@@ -11,7 +11,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { routeUpWaitingSession } from "./agentTasks";
+import { routeUpWaitingSession } from "./lib/roleRouteUp";
 import { enqueuePendingMessage, notifyStuckSend } from "./pendingMessages";
 import { planPaneRefusal } from "./lib/paneRefusal";
 import { tellSession } from "./lib/sessionTell";

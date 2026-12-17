@@ -21,6 +21,7 @@ import { AgentPeek } from "@/components/calls/AgentPeek";
 import { Captions, ControlButton } from "@/components/calls/CallControls";
 import { RecordingBadge, RecordingEndNotice, useRoomTranscribing } from "@/components/calls/CallRecording";
 import { Stage } from "@/components/calls/CallStage";
+import { ReactionAnnouncer, ReactionTray } from "@/components/calls/CallReactions";
 import { ThreadSheet } from "@/components/calls/CallThreadSheet";
 import { useAddPeople, useMoreSheet } from "@/components/calls/callMoreSheet";
 import { styles } from "@/components/calls/callStageStyles";
@@ -65,6 +66,7 @@ export default function CallScreen() {
 
   const connected = call.phase === "connected";
   const [threadOpen, setThreadOpen] = useState(false);
+  const [reacting, setReacting] = useState(false);
   const thread = useCallThreadUnread(connected ? call.roomKey : null, threadOpen);
   const transcribing = useRoomTranscribing(call.roomKey);
   // Typing in the thread: the faces fold away so the lines get the room.
@@ -73,6 +75,8 @@ export default function CallScreen() {
   const more = useMoreSheet(call, transcribing.on, addPeople);
   const toggleThread = () => {
     void Haptics.selectionAsync();
+    // The thread takes the controls' place: the tray does not wait behind it.
+    setReacting(false);
     setThreadOpen((o) => !o);
   };
   // Android's back closes the open thread before it folds the call away.
@@ -129,6 +133,7 @@ export default function CallScreen() {
       {/* The stage is always dark, so the clock and battery are light on any phone scheme. */}
       <StatusBar style="light" />
       <RingBanner ring={ring} top={insets.top + 6} onJoin={onJoinRing} onDecline={onDeclineRing} switching />
+      <ReactionAnnouncer />
       <StageHeader call={call} transcribing={transcribing} onCollapse={() => router.back()} />
       <RecordingNotice roomKey={call.roomKey} />
       <RecordingEndNotice roomKey={call.roomKey} />
@@ -156,6 +161,7 @@ export default function CallScreen() {
               <Text style={styles.errorBarText} maxFontSizeMultiplier={CHROME_FONT_CAP}>{call.error}</Text>
             </View>
           )}
+          {reacting && connected && <ReactionTray />}
           <View style={[styles.controls, { paddingBottom: Math.max(insets.bottom, 12) }]}>
             <ControlButton
               icon={call.muted ? "mic-off" : "mic"}
@@ -184,6 +190,17 @@ export default function CallScreen() {
               onPress={() => {
                 void Haptics.selectionAsync();
                 void setSpeaker(!call.speakerOn);
+              }}
+            />
+            <ControlButton
+              icon={reacting && connected ? "happy" : "happy-outline"}
+              tone={reacting && connected ? "on" : "idle"}
+              disabled={!connected}
+              label="react"
+              a11y={reacting ? "Close reactions" : "React with an emoji"}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setReacting((on) => !on);
               }}
             />
             <ControlButton

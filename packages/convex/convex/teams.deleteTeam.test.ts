@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import {
   createTeam,
@@ -57,11 +58,17 @@ function seed() {
 }
 
 function ctxFor(db: any, user: string | null) {
-  return {
+  const ctx: any = {
     db,
     auth: { async getUserIdentity() { return user ? { subject: `${user}|session` } : null; } },
     scheduler: { async runAfter() { return undefined; } },
-  } as any;
+    // A nested mutation runs in the caller's transaction: the same db.
+    async runMutation(ref: any, args: any) {
+      const [file, name] = getFunctionName(ref).split(":");
+      return (await import(`./${file}`))[name]._handler(ctx, args);
+    },
+  };
+  return ctx;
 }
 
 const rowsOf = (db: any, table: string) => db._tables?.[table] ?? db.tables?.[table] ?? [];

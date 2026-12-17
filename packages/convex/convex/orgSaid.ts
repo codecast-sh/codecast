@@ -6,7 +6,7 @@ import { userMayRead } from "./lib/decisionAccess";
 import { callModel } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
 import { pickStatedGoals, type AskModel, type GoalCandidate, type StatedGoals } from "./lib/statedGoals";
-import { canReadCall } from "./transcripts";
+import { canReadCall } from "./lib/callReadAccess";
 import { isRoomlessKey } from "@codecast/shared/contracts";
 import { ANALYSIS_CAPS, ANALYSIS_WINDOW_MS } from "./lib/orgAnalysisCaps";
 import { lineSpeakerNames } from "./lib/callSpeakers";

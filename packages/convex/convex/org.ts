@@ -30,7 +30,7 @@ import { type IntentSource } from "@codecast/shared/contracts/initiative";
 import { parseCallRef } from "@codecast/shared/entities";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { findInitiative } from "./lib/initiativeRef";
-import { canReadCall } from "./transcripts";
+import { canReadCall } from "./lib/callReadAccess";
 import { docLiveState, docRevision } from "./lib/docBody";
 import { roleCharterOf } from "./lib/roleCharter";
 import { isPriorityCard } from "./lib/priorityCardAccess";

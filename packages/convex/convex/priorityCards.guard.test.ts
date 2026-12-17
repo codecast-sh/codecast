@@ -33,7 +33,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "sessionDecisions.ts:reroutePendingDecisionsForConversation": { handles: "rerouteRow skips it", via: "rerouteRow" },
   "sessionDecisions.ts:findByAnswer": { handles: "a card's row is never anyone's but its person's to find" },
   "sessionDecisions.ts:carriedHops": { ignores: "reads withdrawn rows of one task; a card has no task" },
-  "agentTasks.ts:routeUpWaitingSession": { handles: "a card in the session does not count as its open question" },
+  "lib/roleRouteUp.ts:routeUpWaitingSession": { handles: "a card in the session does not count as its open question" },
   "lib/agentOwnerWaits.ts:routeWaitToAgentOwner": { handles: "a card in the session does not count as its open question" },
   "sessionOwnership.ts:rehomeSessions": { handles: "a card in the session does not keep it in front" },
   "workflow_runs.ts:openDecisionOf": { handles: "a run's station card is never the priority card" },

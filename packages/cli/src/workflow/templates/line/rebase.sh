@@ -11,8 +11,13 @@
 #           index), or the check failed on the rebased
 #           branch; what happened goes on the task and the run goes back to
 #           implement, or stops where the flow has no implement
-#   exit 2: no worktree here, the default branch could not be fetched, or the
-#           rebased branch could not be pushed; ship decides on the branch as it is
+#   exit 2: no worktree here, the default branch could not be fetched, the
+#           rebased branch could not be pushed, or no machine could run the
+#           check (its exit 2, LP4) and nothing else judges it; ship decides on
+#           the branch as it is
+# A check no machine could run is not a failed check. Where the repository
+# lands only what its CI pool passed (`cast ci gate` on), the rebased branch
+# goes on with exit 0 and the landing CI judges it.
 target=$default_branch
 br=$branch
 dir=$run_dir
@@ -111,7 +116,22 @@ fi
 if [ "$(git rev-parse HEAD)" != "$was" ]; then
   # The base moved: the approved change is checked again on what it now sits on.
   cmd=$line.commands.check
-  if [ -n "$cmd" ] && ! bash -c "$cmd" > "$dir/rebase-check.log" 2>&1; then
+  checked=0
+  [ -n "$cmd" ] && { bash -c "$cmd" > "$dir/rebase-check.log" 2>&1; checked=$?; }
+  unjudged=""
+  if [ "${checked}" = 2 ]; then
+    said="$(grep -v '^[[:space:]]*$' "$dir/rebase-check.log" | tail -n 1)"
+    if cast ci gate --json 2>/dev/null | grep -Eq '"on": *true'; then
+      cast task comment $task_id "After rebasing $br onto $upstream no machine could run the project's check, so the landing CI judges the rebased branch before it reaches $target. The check said: ${said}" -t progress > /dev/null
+      unjudged=", not checked here: the landing CI judges it"
+    else
+      git reset -q --keep "$was"
+      restore
+      cast task comment $task_id "After rebasing $br onto $upstream no machine could run the project's check, and nothing else judges it before it lands, so ship decides on the branch as it was. The check said: ${said}" -t progress > /dev/null
+      answer false false "no machine could run the check on the branch rebased onto $upstream: ${said}"
+      exit 2
+    fi
+  elif [ "${checked}" != 0 ]; then
     said="$(tail -n 30 "$dir/rebase-check.log")"
     git reset -q --keep "$was"
     restore
@@ -131,5 +151,5 @@ $said" -t review > /dev/null
     exit 2
   fi
 fi
-answer true false "on $upstream at $(git rev-parse --short HEAD)"
+answer true false "on $upstream at $(git rev-parse --short HEAD)${unjudged}"
 exit 0

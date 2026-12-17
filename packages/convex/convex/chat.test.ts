@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb, schemaIndexes, type FakeDbOptions } from "./testDb";
+import { purgeChatMembership } from "./lib/chatMembershipPurge";
 import {
   addChannelMembers,
   appendVoiceTranscript,
@@ -30,7 +31,6 @@ import {
   removeChannelMember,
   patchChat,
   postCallDigest,
-  purgeChatMembership,
   replyAsAnchor,
   repairMissingOriginSession,
   searchMessages,
