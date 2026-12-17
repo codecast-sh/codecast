@@ -7,6 +7,7 @@ import { decisionOwnerOf, type DecisionOwnerRef } from "@codecast/shared/contrac
 import { byImpact } from "@codecast/shared/contracts/decisionImpact";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import { isParkedDecision } from "@codecast/shared/contracts/decisionPark";
+import type { QueueItem } from "../decisionQueue";
 
 type Row = Pick<SessionDecisionItem, "_id" | "status" | "blocking" | "created_at" | "category" | "workflow_run_id" | "gate_node_id" | "task_id" | "trial" | "card"
   | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact" | "snoozed_until" | "parked_on">;
@@ -32,6 +33,20 @@ export const isOpen = (d: Pick<Row, "status">) => d.status === "pending";
 export const isEscalated = (d: Pick<Row, "status" | "escalated">) => isOpen(d) && !!d.escalated;
 /** A decision a flow's run asked about a problem: what Flows' For you lists. */
 export const isFlowDecision = (d: Pick<Row, "workflow_run_id" | "task_id">) => !!d.workflow_run_id && !!d.task_id;
+
+/** A session parked on a terminal question or permission prompt, as a row of Mine: the Decisions queue
+ *  (hooks/useDecisionQueue, the sidebar's count) holds it with no `cast decide` row behind it, so Mine draws it from
+ *  that queue item, or the page would say "Nothing waits on you" beside the sidebar's 1. It opens its session, where
+ *  it is answered; nothing else acts on it (no peek, selection, owner change or pager). */
+export type TerminalAskRow = SessionDecisionItem & { terminal: "ask" | "permission" };
+export const isTerminalAsk = (d: object): d is TerminalAskRow => "terminal" in d;
+export function terminalAskRow(item: QueueItem, me: string | null | undefined): TerminalAskRow {
+  return {
+    _id: item.key, conversation_id: item.conversationId, session_id: item.session?.session_id ?? "", user_id: me ?? undefined,
+    asked_user_ids: me ? [me] : undefined, question: item.question, session_title: item.session?.title, options: [],
+    blocking: true, status: "pending", created_at: item.createdAt, terminal: item.source === "permission" ? "permission" : "ask",
+  };
+}
 
 export type DecisionKind = "question" | "step" | "fix";
 export const DECISION_KINDS: readonly DecisionKind[] = ["question", "step", "fix"];

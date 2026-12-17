@@ -29,9 +29,10 @@ dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
 let search = new URLSearchParams("tab=mine");
+const pushed: string[] = [];
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
 mock.module("next/navigation", () => ({
-  useRouter: () => ({ push: () => {}, replace: (u: string) => { search = new URLSearchParams(u.split("?")[1] ?? ""); } }),
+  useRouter: () => ({ push: (u: string) => { pushed.push(u); }, replace: (u: string) => { search = new URLSearchParams(u.split("?")[1] ?? ""); } }),
   useSearchParams: () => search, usePathname: () => "/decisions", useShellPathname: () => "/decisions", useParams: () => ({}),
 }));
 const convexReact = await import("convex/react");
@@ -81,5 +82,38 @@ test("Mine shows the terminal ask the sidebar counts, instead of 'Nothing waits 
   // One reading of what the person saw: the sidebar's count, Mine's own count, and whether Mine called itself empty.
   expect({ sidebar, mineTab, saysNothingWaits: list.includes("Nothing waits on you"), listsTheSession: list.includes(asking.title) })
     .toEqual({ sidebar: 1, mineTab: "Mine1", saysNothingWaits: false, listsTheSession: true });
+  await act(async () => root.unmount());
+});
+
+// An authored `cast decide` ask of the viewer, blocking, in their queue: what both lists held before.
+const authored = {
+  _id: "d1", short_id: "sd-1", conversation_id: "c1", session_id: "s1", user_id: ME, asked_user_ids: [ME], in_queue: true,
+  question: "Ship the migration tonight?", options: [{ label: "Yes" }, { label: "No" }], blocking: true, status: "pending", created_at: NOW - 120_000,
+};
+const fixtures: Array<[string, Record<string, any>, Record<string, any>]> = [
+  ["one authored decision only", { [authored._id]: authored }, {}],
+  ["one terminal ask only", {}, { [asking._id]: asking }],
+  ["one of each", { [authored._id]: authored }, { [asking._id]: asking }],
+];
+for (const [name, sessionDecisions, sessions] of fixtures) {
+  test(`the sidebar's count equals Mine's count: ${name}`, async () => {
+    useInboxStore.setState({ sessionDecisions, sessions } as any);
+    const root = createRoot(host);
+    await act(async () => { root.render(<><SidebarCount /><DecisionsList /></>); });
+    const sidebar = Number(host.querySelector("[data-sidebar-decisions]")?.textContent);
+    const mineTab = [...host.querySelectorAll("[data-list-tabs] button")].find((b) => b.textContent?.startsWith("Mine"))?.textContent;
+    expect({ mineTab, rows: host.querySelectorAll("[data-decision-row]").length }).toEqual({ mineTab: `Mine${sidebar}`, rows: sidebar });
+    await act(async () => root.unmount());
+  });
+}
+
+test("the terminal ask's row opens its waiting session", async () => {
+  pushed.length = 0;
+  const root = createRoot(host);
+  await act(async () => { root.render(<DecisionsList />); });
+  const row = host.querySelector("[data-decision-terminal]")?.closest("[data-decision-row]") as HTMLElement | null;
+  expect(row).not.toBeNull();
+  await act(async () => { row!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
+  expect(pushed).toEqual([`/conversation/${asking._id}`]);
   await act(async () => root.unmount());
 });
