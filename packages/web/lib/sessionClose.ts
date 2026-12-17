@@ -67,12 +67,11 @@ export function inFlightFactsOfRow(row: CloseRow, now: number, pendingSend = fal
 }
 
 /** What a child its lead's close leaves up still holds (shared HoldFacts),
- *  from the row: its in-flight facts, a live heartbeat, an armed trigger. The
+ *  from the row: its in-flight facts and an armed trigger. The
  *  server gathers the same from its database (convex lib/closeAside holdFactsOnServer). */
 export function holdFactsOfRow(row: CloseRow, now: number): HoldFacts {
   return {
     ...inFlightFactsOfRow(row, now),
-    processAlive: rowHeartbeatAliveAt(row, now),
     triggerArmed: (row.armed_trigger_kind ?? "none") !== "none",
   };
 }
