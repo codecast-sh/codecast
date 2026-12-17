@@ -81,6 +81,7 @@ export function parseSettleReply(raw: string): { verdict: SettleVerdict | null; 
   let verdict: SettleVerdict | null = null;
   const summaryLines: string[] = [];
   for (const line of text.split("\n")) {
+    if (/^\s*(asked|left)\s*:/i.test(line)) continue; // a done claim's working lines, not the summary
     const m = line.match(/^\s*verdict\s*:\s*(.+)$/i);
     if (m && verdict === null) {
       verdict = parseSettleVerdict(m[1]);
@@ -264,13 +265,13 @@ export const getMessagesForSummary = internalQuery({
 // On a settle the agent did not declare, doubt goes to the person. On a done
 // claim (the daemon reports the agent's done pin) the check only refutes: an
 // ask the delivered work still depends on refutes it, a choice about what
-// comes next does not, and doubt leaves the claim standing. Without the frame
-// and its examples the cheap model filed optional "your call" endings as asks
-// on every replay (ct-113546, the settle eval's claimed-done freezes).
+// comes next does not, and doubt leaves the claim standing. The shared rules
+// below treat "your call" as an ask, so the cheap model needs its working
+// (ASKED, LEFT) to tell a next step from a part of the ask; the settle eval's
+// claimed-done freezes measure that line (ct-113546).
 const UNDECLARED_DOUBT = "When in doubt whether the work asked for is finished, choose needs_input: misfiling a blocked agent as done stalls its work silently, while misfiling a finished one as needs_input only costs the human a glance.";
-const DONE_CLAIM_FRAME = `The agent declared this work done. You are checking that claim, so the verdict is done or needs_input. First find the request the work answers (the person's message, or the task it was given), then ask one question: does the FINAL MESSAGE deliver it? If it does, the verdict is done, even when the message goes on to hand the person a decision, a "your call", a question or an offer about what to do NEXT (whether to build more, change a setting, run another check, file something): those are follow-ups the person picks up at leisure, however the message labels them. The verdict is needs_input only when the requested work itself is not delivered, or cannot finish, without something from the person (an answer it needs, an item only they can do, a block), or when the message says an earlier ask of the person is still open.
-The line, by example. Follow-ups (done): "Decision for you: do you want me to also build the report page?"; "If you want the gate back sooner, that's your call; otherwise nothing is needed from you"; "Want me to run that count next?"; "Two calls are yours: raise the cap, delete the leftovers"; "Would a wider range change what you do? If not, a single number may serve better." Still the person's (needs_input): "One gap is left: nothing resets it after Monday, so for now snooze it yourself each week"; "Step one needs you: book the appointment"; "Until the tracker ships, write the number in your notes daily"; "The two questions from before are still open: may I ship it?"; "The team meeting decides which option we build" (about the work asked for); a yes/no the work waits on, wherever it sits in the message.`;
-const DONE_CLAIM_DOUBT = "When in doubt, the claim stands: done.";
+const DONE_CLAIM_FRAME = `The agent has declared this work done, so you are checking a claim: the verdict is done or needs_input. Two lines of working come first. ASKED names what the person asked for. LEFT names what the final message leaves to the person, if anything, and sorts each item: part of what was asked for (it stays unfinished until the person answers or acts), or a next step beyond it (what to do with the result, a recommendation, an offer of more work). Only the first refutes the claim, whoever the message says decides and however it is phrased, because nothing asked for waits on a next step: the person takes it up when they choose. So the decision, "your call" and "let me know" cues in the rules below count only for what is part of the ask. An earlier ask the message says is still open also refutes it.`;
+const DONE_CLAIM_DOUBT = "When in doubt, the claim stands: done. The agent has already said it finished, and refuting a true claim pulls a person back to work that needs nothing from them.";
 
 // The classifier prompt, pure so the settle eval grades the exact prod text.
 export function buildSettlePrompt(messages: SettleTailMessage[], opts: { doneClaim?: boolean } = {}): string {
@@ -284,7 +285,7 @@ export function buildSettlePrompt(messages: SettleTailMessage[], opts: { doneCla
 
   return `An agent session just went quiet after its FINAL MESSAGE below. Decide who acts next, then describe the moment in one sentence.
 ${opts.doneClaim ? `\n${DONE_CLAIM_FRAME}\n` : ""}
-Reply with exactly two lines:
+Reply with exactly ${opts.doneClaim ? "four lines:\nASKED: <what the person asked for, in a few words>\nLEFT: <what the FINAL MESSAGE leaves to the person, each item marked part of the ask or next step; or nothing>" : "two lines:"}
 VERDICT: <needs_input | done | machine_wait>
 SUMMARY: <one sentence>
 
@@ -307,7 +308,8 @@ ${messageText}`;
 
 /** The settle classifier request prod posts for a shaped tail; `doneClaim` when it checks the agent's done pin. */
 export function settleRequest(tail: SettleTailMessage[], opts: { doneClaim?: boolean } = {}): SurfaceRequest {
-  return { model: CHEAP_MODEL, max_tokens: 200, prompt: buildSettlePrompt(tail, opts) };
+  // A done claim's two working lines need room before the verdict and summary.
+  return { model: CHEAP_MODEL, max_tokens: opts.doneClaim ? 320 : 200, prompt: buildSettlePrompt(tail, opts) };
 }
 
 async function classifySettledTail(ctx: any, conversationId: any): Promise<void> {

@@ -81,13 +81,23 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     const undeclared = buildSettlePrompt(tail);
     const claimed = buildSettlePrompt(tail, { doneClaim: true });
     expect(undeclared).toContain("When in doubt whether the work asked for is finished, choose needs_input");
-    expect(undeclared).not.toContain("The agent declared this work done.");
-    expect(claimed).toContain("The agent declared this work done.");
+    expect(undeclared).not.toContain("The agent has declared this work done");
+    expect(claimed).toContain("The agent has declared this work done");
     expect(claimed).toContain("When in doubt, the claim stands: done.");
     expect(claimed).not.toContain("choose needs_input");
-    // The rest of the prompt is the same text: the claim adds its frame up top and swaps the doubt line.
-    const strip = (p: string) => p.replace(/\nThe agent declared this work done\.[^\n]*\nThe line, by example\.[^\n]*\n/, "").replace(/When in doubt[^\n]*/, "");
+    // The rest of the prompt is the same text: the claim adds its frame up top, its working lines to the reply, and swaps the doubt line.
+    const strip = (p: string) =>
+      p.replace(/\nThe agent has declared this work done[^\n]*\n/, "").replace(/Reply with exactly[\s\S]*?\nVERDICT/, "VERDICT").replace(/When in doubt[^\n]*/, "");
     expect(strip(claimed)).toBe(strip(undeclared));
+    expect(claimed).toContain("Reply with exactly four lines:\nASKED:");
+    expect(settleRequest(tail, { doneClaim: true }).max_tokens).toBeGreaterThan(settleRequest(tail).max_tokens);
+  });
+
+  test("a done claim's working lines stay out of the summary (ct-113546)", () => {
+    expect(parseSettleReply("ASKED: audit the inbox\nLEFT: whether to file fixes, next step\nVERDICT: done\nSUMMARY: Audited the inbox")).toEqual({
+      verdict: "done",
+      summary: "Audited the inbox",
+    });
   });
 
   test("follow-ups offered beyond the asked-for work leave it done", () => {
@@ -202,7 +212,7 @@ describe("settle request golden", () => {
     fetchStub.bodies.length = 0;
     await t.action(internal.idleSummary.generateIdleSummary, { conversation_id });
     expect(fetchStub.bodies.length).toBe(1);
-    expect(JSON.stringify(fetchStub.bodies[0])).toContain("The agent declared this work done.");
+    expect(JSON.stringify(fetchStub.bodies[0])).toContain("The agent has declared this work done");
   });
 });
 
