@@ -52,12 +52,17 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const results = [];
   const outcomes: import("./checkOutcome.js").ProjectOutcome[] = [];
   const phantomExamples: string[] = [];
+  // A wait that lasts says so every few minutes, so a long one is never taken for a hang (checkHeartbeat.ts).
+  const { quietHeartbeat } = await import("./checkHeartbeat.js");
+  const muted = (line: string) => console.error(fmt.muted(`  ${line}`));
+  const beat = o.json ? null : quietHeartbeat(muted);
+  const note = (line: string) => { beat?.said(line); if (!o.json) muted(line); };
   // This run needs all of these programs: making room for one never stops another.
   const protect = new Set(wanted.map((t) => watchDir(root, t.name)));
   for (const target of wanted) {
     const project = target.name;
     try {
-      const r = await askCheck(target, root, { fresh: o.fresh, protect, note: (line) => { if (!o.json) console.error(fmt.muted(`  ${line}`)); } });
+      const r = await askCheck(target, root, { fresh: o.fresh, protect, note });
       results.push(r);
       // A watcher's first pass (whoever started it) was built from the tree as it is, so errors
       // that look phantom there are real: suggesting --fresh again would only restart it in a loop.
@@ -69,13 +74,14 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
         const age = r.passAgeMs < 60_000 ? `${Math.round(r.passAgeMs / 1000)}s` : `${Math.round(r.passAgeMs / 60_000)}m`;
         const phantom = phantomCount ? `, ${phantomCount} name${phantomCount === 1 ? "s" : ""} what exists on disk` : "";
         const how = r.checker ? `bun check ${(r.runMs! / 1000).toFixed(1)}s${r.started ? "" : ", shared"}` : `pass ${age} old${r.started ? ", watcher started by this call" : ""}${phantom}`;
+        beat?.said(`${project} checked`);
         console.log(`${r.errors === 0 ? fmt.success("✓") : fmt.error("✗")} ${project}: ${r.errors} error${r.errors === 1 ? "" : "s"} ${fmt.muted(`(${how})`)}`);
       }
     } catch (err) {
       const failure = err instanceof CheckFailure ? err : new CheckFailure((err as Error).message, "infra");
       outcomes.push({ project, failure });
       if (o.json) results.push({ project, error: failure.message, kind: failure.kind });
-      else console.error(`${fmt.error("✗")} ${project}: ${failure.message}`);
+      else { beat?.said(`${project}: ${failure.message}`); console.error(`${fmt.error("✗")} ${project}: ${failure.message}`); }
     }
   }
   // --elsewhere: what this machine's admission refused goes to a machine with room, and its verdict is the answer.
@@ -84,9 +90,9 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   if (o.elsewhere && !o.json) {
     const { checkRefusedElsewhere, realDeps } = await import("./checkElsewhere.js");
     const { learnedP95, repoOf } = await import("./checkCapacity.js");
-    const note = (line: string) => console.error(fmt.muted(`  ${line}`));
     nowhere = await checkRefusedElsewhere(root, outcomes, realDeps(root, note), (project) => learnedP95(repoOf(root), project));
   }
+  beat?.stop();
   const { exit, hint } = summarize(outcomes, phantomExamples);
   if (o.json) console.log(JSON.stringify(results, null, 2));
   // No machine gave a verdict: its one hint names every machine tried, and its exit says whether asking again could help.
