@@ -272,7 +272,8 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // ct-111166: the last week's Completed entries start open, drawing what they left open (was 12,015).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,207).
       // ct-112439: the toolbar's Filter, Group and Sort faces draw no chevron (was 11,799).
-      domNodes: 11793,
+      // ct-113396: History's header folds as Stashed's does: a button, a rule and a chevron (was 11,793).
+      domNodes: 11797,
       // Radix roots mounted: the toolbar's four (Filter, Sort and Group by
       // are three; was two before Filter and Sort). Every strip shares one
       // day card (parts DayCardHost) and each ⋯, its Correct… and the
@@ -306,7 +307,8 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // ct-111166: the last week's Completed entries start open (was 8,665).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 8,801).
       // ct-112439: the toolbar's faces draw no chevron (was 8,441).
-      priorities: 80, domNodes: 8437,
+      // ct-113396: History's header folds: a button, a rule and a chevron (was 8,437).
+      priorities: 80, domNodes: 8441,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -336,7 +338,8 @@ await test("priorities-groupby", "switching Group by to person moves every prior
       // ct-111166: the last week's Completed entries start open (was 12,049).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,241).
       // ct-112439: the toolbar's faces draw no chevron (was 11,833).
-      priorities: 112, domNodes: 11827,
+      // ct-113396: History's header folds: a button, a rule and a chevron (was 11,827).
+      priorities: 112, domNodes: 11831,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -373,7 +376,8 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // ct-111166: the last week's Completed entries start open; compact keeps what they left open mounted, hidden (was 12,086 and 12,015).
         // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,278 and 12,207).
         // ct-112439: the toolbar's faces draw no chevron (was 11,870 and 11,799).
-        priorities: 112, domNodes: workload === "priorities-compact" ? 11864 : 11793,
+        // ct-113396: History's header folds: a button, a rule and a chevron (was 11,864 and 11,793).
+        priorities: 112, domNodes: workload === "priorities-compact" ? 11868 : 11797,
         // Every block's shape changes; its items and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -463,7 +467,8 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // ct-110204: Mate 1's Completed entry starts folded (was 949).
       // ct-111166: it completed in the last week, so it starts open again (was 939).
       // ct-112439: Group and Sort draw no chevron; a picked Filter never drew one (was 952).
-      priorities: 8, domNodes: 948,
+      // ct-113396: History's header folds: a button, a rule and a chevron (was 948).
+      priorities: 8, domNodes: 952,
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -491,7 +496,8 @@ await test("priorities-sort", "a sort change moves every priority without mounti
       // ct-111166: the last week's Completed entries start open (was 12,015).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,207).
       // ct-112439: the toolbar's faces draw no chevron (was 11,799).
-      priorities: 112, domNodes: 11793,
+      // ct-113396: History's header folds: a button, a rule and a chevron (was 11,793).
+      priorities: 112, domNodes: 11797,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their item lines are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
