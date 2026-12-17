@@ -1547,12 +1547,14 @@ export default defineSchema({
     // "blocker" (an open task in its active task's blocked_by), "run" (a live
     // routine run it spawned on its own work and machine), "worker" (a
     // `cast spawn --subagent` worker it launched holds its fleet slot, queued
-    // or running), or "wait" (only waits stand, on its active task or
+    // or running), "priority" (a priority's own session that its priority
+    // holds asleep: set aside, quiet, snoozed, or evaluating with a check
+    // ahead), or "wait" (only waits stand, on its active task or
     // set on another; lib/parkedWake.ts). Kept
     // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
     // projection counts it as a verified wake off the row alone. Absent =
     // "none". Semantic, so it rides the sync log.
-    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("wait"))),
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("priority"), v.literal("wait"))),
     // The tasks this session parked on by setting a wait while holding
     // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
     // at most PARKED_ON_CAP. A wait there that still owes this session a wake
@@ -4761,6 +4763,10 @@ export default defineSchema({
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
+    // The line_deploy command that asked device_id for it, and each move of a send its machine could not take to the
+    // target's next machine (deploySenders.ts).
+    send_command: v.optional(v.id("daemon_commands")),
+    moves: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), why: v.string() }))),
     // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
     ship_run: v.optional(v.id("workflow_runs")),
     // A deploy codecast sends through its GitHub app (deploys.md DP17): queued until nothing runs or waits for the

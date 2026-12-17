@@ -471,6 +471,33 @@ test("the page: a top line of ← Priorities, New session and ⋯; its title bel
   }
 });
 
+test("a priority its session runs: Go to orchestrator session under the goal opens that session; none when no session runs it", async () => {
+  const SESSION = fixtureId("orchestr");
+  answers["priorities:show"] = withItems(ITEMS, { session_run: true, session_id: SESSION, done_when: "Your queue holds no settled card", status: "evaluating", rank: null, check_at: NOW + 2 * DAY });
+  let page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
+  try {
+    await page.waitFor(() => !!page.container.querySelector("[data-orchestrator-session]"));
+    const go = page.container.querySelector("[data-orchestrator-session]")!;
+    expect(go.textContent).toBe("Go to orchestrator session");
+    expect(go.getAttribute("href")).toBe(`/conversation/${SESSION}`);
+    expect(go.querySelector("[data-session-status], svg, span")).not.toBeNull();
+    // Right under the goal, before the ten days.
+    const goal = page.container.querySelector("[data-priority-goal]")!;
+    expect(goal.nextElementSibling).toBe(go);
+  } finally {
+    await page.unmount();
+    answers["priorities:show"] = DETAIL;
+    useInboxStore.setState({ priorityDetails: {} } as any);
+  }
+  page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
+  try {
+    await page.waitFor(() => !!page.container.querySelector("[data-priority-page]"));
+    expect(page.container.querySelector("[data-orchestrator-session]")).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+});
+
 test("the page's strip, with no typing yet, is its baseline: no counts, no hover cards", async () => {
   delete answers["priorities:history"];
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
