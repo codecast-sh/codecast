@@ -52,6 +52,23 @@ function collectUnits(container: HTMLElement, units: HTMLElement[]) {
   }
 }
 
+// The words a reader sees in a unit: what a quote of it is matched against.
+// A canvas draws its words into a shadow root, which innerText leaves out, so a
+// unit holding one reads each canvas's own rendered text too (its <style> is
+// not words); without it a quote taken inside a canvas never matches.
+export function quoteUnitText(unit: HTMLElement): string {
+  const text = unit.innerText ?? unit.textContent ?? "";
+  const hosts = unit.classList.contains(CANVAS_HOST_CLASS)
+    ? [unit]
+    : Array.from(unit.querySelectorAll<HTMLElement>(`.${CANVAS_HOST_CLASS}`));
+  const canvasTexts = hosts.flatMap((h) =>
+    Array.from(h.shadowRoot?.children ?? [])
+      .filter((c) => c.tagName !== "STYLE" && c.tagName !== "SCRIPT")
+      .map((c) => (c as HTMLElement).innerText ?? c.textContent ?? ""),
+  );
+  return [text, ...canvasTexts].filter((t) => t.trim()).join("\n");
+}
+
 // The quote unit containing `target` (a hovered node or a selection anchor), and
 // its index — found by walking up to the first ancestor that is itself a unit.
 // Null when the target is outside the content column.
