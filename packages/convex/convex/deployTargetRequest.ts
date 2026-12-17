@@ -136,7 +136,9 @@ export async function requestTargetDeployCore(
   if (viaGithub) await kickDispatch(ctx, workspace, name);
   else if (!args.here) {
     try {
-      await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
+      // Named on the deploy, so a send no daemon picks up can move to a standby machine (deploySenders.ts).
+      const command = await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
+      await ctx.db.patch(id, { send_command: command });
     } catch (err) {
       throw notYours(err instanceof Error ? err.message : String(err));
     }
