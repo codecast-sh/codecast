@@ -4148,6 +4148,8 @@ cliRoute("/cli/sources/remove", async (ctx, body) => ctx.runMutation(api.ingest.
 cliRoute("/cli/timeline", async (ctx, body) => ctx.runQuery(api.workTimeline.since, body));
 // When the token's person typed, from the per-send log (userSends.typedSince): `cast typed`.
 cliRoute("/cli/typed", async (ctx, body) => ctx.runQuery(api.userSends.typedSince, body));
+// Which session each of the token's person's devices had open (sessionViews.viewedSince): `cast viewed`.
+cliRoute("/cli/viewed", async (ctx, body) => ctx.runQuery(api.sessionViews.viewedSince, body));
 cliRoute("/cli/events/list", async (ctx, body) => ctx.runQuery(api.ingest.listEvents, body));
 cliRoute("/cli/events/groups", async (ctx, body) => ctx.runQuery(api.ingest.listGroups, body));
 cliRoute("/cli/events/group", async (ctx, body) => ctx.runQuery(api.ingest.getGroup, body));
