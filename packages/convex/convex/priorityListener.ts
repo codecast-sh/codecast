@@ -34,6 +34,7 @@ import { callSegments, listenerReadsCall, passReadsCall } from "./priorityCallRe
 import { PASS_TIMEOUT_MS, PRIORITY_PASS_DAILY_USD, callScope, runsOfDay } from "./priorityPassRun";
 import { declinedMergesFor, openCards, postPriorityCard } from "./priorityCardPost";
 import { tellPriority } from "./prioritySessions";
+import { insertPriorityNote } from "./lib/priorityNotes";
 import { doCreate } from "./priorityCreate";
 import { fromCallWorkspace } from "./callReads";
 import { doMove } from "./priorityWrite";
@@ -236,6 +237,10 @@ export const applyListen = internalMutation({
     for (const s of output.start) {
       const res = await doCreate(ctx, user_id, { workspace: startIn, title: s.title, from_call: input.call.id, passages: `${header}\n\n${passagesOf(s.lines, input)}` });
       if ("error" in res) { dropped.push(`start "${s.title}": ${res.error}`); continue; }
+      // The call's note on the new priority, so its page's History quotes the call. Seen already: its session's brief holds the same passages.
+      const made = await mine(ctx, user_id, startIn, res.short_id);
+      const noteId = made && await insertPriorityNote(ctx, { priority_id: made._id, text: `${header}\n\n${passagesOf(s.lines, input)}`, wake: false, source: { kind: "listener", call_line: callLineOf(s.lines), transcript_id: args.transcript_id }, now });
+      if (made && noteId) await ctx.db.patch(made._id, { notes_seen_at: now });
       started.set(s.title.toLowerCase(), res.short_id);
       counts.created++;
     }

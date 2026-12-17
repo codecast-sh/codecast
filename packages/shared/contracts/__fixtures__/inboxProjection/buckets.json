@@ -628,6 +628,16 @@
       "parked_wake_kind": "blocker"
     },
     {
+      "_id": "pinned_dormant_priority_asleep_4d",
+      "status": "active",
+      "updated_at": "E-96h",
+      "message_count": 5,
+      "is_idle": true,
+      "persistent": true,
+      "thread_state_status": "dormant",
+      "parked_wake_kind": "priority"
+    },
+    {
       "_id": "dormant_claim_expired",
       "status": "active",
       "updated_at": "E-3h",
@@ -715,7 +725,7 @@
         "new": 0,
         "needs_input": 1,
         "done": 0,
-        "dormant": 1,
+        "dormant": 2,
         "working": 0,
         "idle": 0,
         "snoozed": 0,
@@ -724,7 +734,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "aa5cd7258e59e275",
+    "set_digest": "250b6228adea247e",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -941,6 +951,11 @@
         "dormant",
         true
       ],
+      "pinneddormantpriorityasleep4dz29": [
+        "dormant",
+        "dormant",
+        true
+      ],
       "pinneddormantstalez1800000000000": [
         "needs_input",
         "needs_input",
@@ -1106,6 +1121,7 @@
       "pinneddoneoveridlez1800000000000": -10800000,
       "pinneddormantbarez17000000000000": -10800000,
       "pinneddormantblocker4dz220000000": -345600000,
+      "pinneddormantpriorityasleep4dz29": -345600000,
       "pinneddormantstalez1800000000000": -10800000,
       "pinneddormanttriggerz20000000000": -10800000,
       "pinnedneedsz11000000000000000000": -1740000,
@@ -1142,6 +1158,7 @@
       ],
       "dormant": [
         "pinneddormantblocker4dz220000000",
+        "pinneddormantpriorityasleep4dz29",
         "dormantclaimrunz1500000000000000",
         "pinneddormanttriggerz20000000000",
         "machinewaitoncetriggerz220000000",
