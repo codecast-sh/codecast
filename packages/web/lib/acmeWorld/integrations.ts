@@ -64,6 +64,7 @@ export const INTEGRATIONS_PART: AcmePart = {
       text_decisions: true,
       text_blocked: true,
       text_deploy_failed: false,
+      text_from_team: true,
       agent_id: cid("acmeanchorconv"),
       agent_block: null,
     }),
