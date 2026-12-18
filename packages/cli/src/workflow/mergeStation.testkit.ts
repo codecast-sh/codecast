@@ -3,7 +3,7 @@
 // the PR head onto main, refusing a head that is not the one named), and a
 // scripted server.
 import { spawnSync } from "../proc.js";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultExec, type Exec } from "../lineMerge";
@@ -138,6 +138,14 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
   writeFileSync(join(root, "fake-gh.js"), FAKE_GH);
   writeFileSync(join(bin, "gh"), `#!/bin/bash\nexec bun ${JSON.stringify(join(root, "fake-gh.js"))} ${JSON.stringify(stateFile)} ${JSON.stringify(origin)} "$@"\n`);
   chmodSync(join(bin, "gh"), 0o755);
+  // `cast task …` (a red verdict's blocker comment) is recorded, never sent to a real task; anything else goes on to
+  // the cast on PATH, as it did before.
+  const castLog = join(root, "cast-calls.log");
+  const realCast = spawnSync("bash", ["-c", "command -v cast"], { encoding: "utf-8" }).stdout.trim();
+  writeFileSync(join(bin, "cast"), `#!/bin/bash\nif [ "$1" = task ]; then printf '%s\\x1f' "$@" >> ${JSON.stringify(castLog)}; printf '\\x1e' >> ${JSON.stringify(castLog)}; exit 0; fi\n${realCast ? `exec ${JSON.stringify(realCast)} "$@"` : "exit 127"}\n`);
+  chmodSync(join(bin, "cast"), 0o755);
+  /** The `cast task …` calls the station made, each as its arguments. */
+  const casts = () => (existsSync(castLog) ? readFileSync(castLog, "utf-8").split("\x1e").filter(Boolean).map((l) => l.split("\x1f").slice(0, -1)) : []);
   const exec: Exec = (cmd, args, cwd, env) => defaultExec(cmd, args, cwd, { ...env, PATH: `${bin}:${process.env.PATH}` });
   const gh = () => JSON.parse(readFileSync(stateFile, "utf-8")) as { calls: string[][]; state: string; mergeCommit?: string };
 
@@ -196,6 +204,6 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
   };
   /** The station with no pull request: `cast ship land` landing `head` straight onto main. */
   const land = (head: string, extra: Partial<MergeStationArgs> = {}) => run({ pr: null, head, ...extra });
-  return { root, work, runDir, origin, git, write, commit, numbered, branch, advanceMain, onMain, profile, ci, proof, answers, posts, logged, run, land, marked, gh, merged, originMain, originBranch, trees, scratch, exec,
+  return { root, work, runDir, origin, casts, git, write, commit, numbered, branch, advanceMain, onMain, profile, ci, proof, answers, posts, logged, run, land, marked, gh, merged, originMain, originBranch, trees, scratch, exec,
     main: () => mainSha, done: () => rmSync(root, { recursive: true, force: true }) };
 }
