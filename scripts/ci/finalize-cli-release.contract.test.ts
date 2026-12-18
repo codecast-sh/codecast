@@ -148,7 +148,7 @@ describe("step order", () => {
   });
 });
 
-async function runPublicRelease(options: { corruptImmutable?: boolean; failAliasCopy?: boolean } = {}) {
+async function runPublicRelease(options: { corruptImmutable?: boolean; failAliasCopy?: boolean; publicVersion?: string; publicPredecessor?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), "cli-publication-"));
   const source = "a".repeat(40);
   const prefix = `cli/releases/v1.2.4/${source}`;
@@ -166,7 +166,7 @@ async function runPublicRelease(options: { corruptImmutable?: boolean; failAlias
   writeFileSync(join(root, "release-expected.json"), expected);
   writeFileSync(join(local, "release.json"), expected);
   writeFileSync(join(root, "cli-release-prefix"), prefix);
-  writeFileSync(authoritative, JSON.stringify({ version: "1.2.3" }));
+  writeFileSync(authoritative, JSON.stringify({ version: options.publicVersion ?? "1.2.3" }));
   writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(bin, "aws"), `#!/bin/bash
 set -euo pipefail
@@ -224,6 +224,7 @@ fi
           GITHUB_STEP_SUMMARY: join(root, "summary"),
           AUTHORITATIVE_MANIFEST: authoritative,
           ALIAS_COPY_FAIL: options.failAliasCopy ? "1" : "0",
+          ...(options.publicPredecessor ? { PUBLIC_PREDECESSOR: options.publicPredecessor } : {}),
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -263,6 +264,23 @@ describe("the build it made (ct-102056)", () => {
     expect(run).not.toMatch(/release_sha=\$\(git rev-parse HEAD\)/);
   });
 
+  test("a predecessor is skipped only when it is one patch past public and its release is still a draft", () => {
+    const identity = step("Validate immutable release identity and source");
+    expect(identity.env.GH_TOKEN).toBe("${{ github.token }}");
+    expect(identity.run).toContain('gh release view "v$PREVIOUS_VERSION" --json isDraft --jq .isDraft');
+    expect(identity.run).toContain('"$public_version" == "$previous_major.$previous_minor.$((previous_patch - 1))" &&');
+    expect(identity.run).toContain('"$unpublished" == "true" ]]; then');
+    expect(identity.run).toContain('echo "PUBLIC_PREDECESSOR=$public_predecessor" >> "$GITHUB_ENV"');
+  });
+
+  test("a new draft is read back until GitHub serves it by its tag", () => {
+    const create = step("Create or verify GitHub release").run;
+    const made = create.indexOf("created_draft=true");
+    const wait = create.indexOf('gh release view "$tag" >/dev/null 2>&1 && break');
+    expect(made).toBeGreaterThan(-1);
+    expect(wait).toBeGreaterThan(made);
+  });
+
   test("a version already public from another source commit is refused", () => {
     expect(step("Validate immutable release identity and source").run).toContain('"$public_version" == "$RELEASE_VERSION" && "$public_source" != "$SOURCE_COMMIT"');
   });
@@ -286,6 +304,19 @@ describe("public release publication", () => {
     expect(result.failed).toBe(true);
     expect(result.manifest.version).toBe("1.2.3");
     expect(result.results.at(-1)?.stdout).toContain("immutable public checksum did not converge");
+  }, 30_000);
+
+  test("goes out over a predecessor that was tagged but never published (dp-6847)", async () => {
+    const result = await runPublicRelease({ publicVersion: "1.2.2", publicPredecessor: "1.2.2" });
+    expect(result.failed, JSON.stringify(result.results)).toBe(false);
+    expect(result.manifest.version).toBe("1.2.4");
+  }, 30_000);
+
+  test("refuses a public version that is neither the predecessor nor an accepted skip", async () => {
+    const result = await runPublicRelease({ publicVersion: "1.2.2" });
+    expect(result.failed).toBe(true);
+    expect(result.manifest.version).toBe("1.2.2");
+    expect(result.results.at(-1)?.stdout).toContain("refusing to overwrite unexpected public version 1.2.2");
   }, 30_000);
 
   test("a legacy alias copy failure cannot undo a verified publication", async () => {
