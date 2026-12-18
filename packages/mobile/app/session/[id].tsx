@@ -5,6 +5,7 @@ import { MOVE_VERBS, moveAgentOptions, sessionMoveVerbs } from '@codecast/web/li
 import { forkSessionAsAgent, sessionRowFor, switchSessionAgent } from '@codecast/web/lib/sessionAgentActions';
 import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
+import { TagRequests } from '@/components/session/TagRequests';
 import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/ConversationSlideOut';
 import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Modal, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
 import { TextInput, Text as RNText } from '@/components/Themed';
@@ -2571,6 +2572,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
   return (
     <RNView style={[styles.inputContainer, { paddingBottom: insets.bottom || 12 }]}>
       {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
+      {conversationId ? <TagRequests conversationId={conversationId} /> : null}
       <MessageComposer
         field={field}
         images={images}

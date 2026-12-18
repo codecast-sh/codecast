@@ -112,7 +112,10 @@ describe("tagging a teammate into a session", () => {
     await send(t, dee, session, "@[Cy Ray @cyray] look");
     const [note] = await told(t, ada);
     expect(note).toMatchObject({ message: 'Dee tagged Cy Ray into "Fix the cart", who can\'t see it yet', conversation_id: session });
-    expect(await requests(t, ada, session)).toMatchObject([{ grantee_user_id: cy, tagged_by: String(dee), tagged_by_name: "Dee" }]);
+    expect(await requests(t, ada, session)).toMatchObject([{ grantee_user_id: cy, tagged_by: String(dee), tagged_by_name: "Dee", can_bring_in: true }]);
+    // Whoever tagged them sees, where they sent it, that it waits on the runner; nobody else sees the request.
+    expect(await requests(t, dee, session)).toMatchObject([{ grantee_user_id: cy, can_bring_in: false, runner_name: "Ada" }]);
+    expect(await requests(t, cy, session)).toEqual([]);
     const refused = await bring(t, dee, session, [String(cy)]);
     expect(refused.result ?? refused).toMatchObject({ error: "Only the person running this session can bring people in" });
     expect(await typeable(t, cy, session)).toBe(false);
