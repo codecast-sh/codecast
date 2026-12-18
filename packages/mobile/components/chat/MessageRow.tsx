@@ -16,7 +16,7 @@ import { SlackLogo } from '@/components/SlackLogo';
 import { MobileIdentityFace, MobileSessionIdentityLine } from '@/components/identity';
 import type { IdentityRow } from '@codecast/web/lib/sessionIdentity';
 import { serverImageSource } from '@/lib/serverSources';
-import { parseHuddleDigestContent } from '@codecast/shared/contracts';
+import { describeClockSpans, parseHuddleDigestContent } from '@codecast/shared/contracts';
 
 // One chat message on mobile. The same rules as the web row, in RN idiom:
 // a fixed avatar gutter that keeps its width when a message is grouped under
@@ -365,6 +365,14 @@ export const MessageRow = memo(function MessageRow({
               <RNText style={styles.time}>{clock(message.createdAt)}</RNText>
             </RNView>
             {!!callHead?.lead && <RNText style={styles.callLead}>{callHead.lead}</RNText>}
+            {!!callHead?.video?.length && (
+              // The filmed stretches, which the parser lifts out of the body
+              // (web's CallVideoStretchChip): the call screen plays them.
+              <RNView style={styles.callVideo}>
+                <FontAwesome name="video-camera" size={10} color={Theme.red} />
+                <RNText style={styles.callVideoText}>video {describeClockSpans(callHead.video)}</RNText>
+              </RNView>
+            )}
           </TouchableOpacity>
         ) : !grouped && (
           <RNView style={styles.head}>
@@ -593,6 +601,18 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   },
   callKicker: { fontSize: 10, fontWeight: '700', letterSpacing: 0.8, color: Theme.green },
   callLead: { fontSize: 12, color: Theme.textMuted, marginBottom: 4 },
+  callVideo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    marginBottom: 4,
+    backgroundColor: Theme.red + '12',
+  },
+  callVideoText: { fontSize: 11, color: Theme.textMuted },
   body: { flex: 1, minWidth: 0 },
   // Wraps rather than truncates: a long session title keeps its words and the
   // chip, via and time drop to a second line.
