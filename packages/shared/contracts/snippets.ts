@@ -855,7 +855,7 @@ export const VAULT_SNIPPET_END = "<!-- /codecast-vault -->";
 export const VAULT_SNIPPET = `
 ## Vault
 
-Credentials: \`cast guide vault\`. Never print one or put it in argv. One you lack or cannot use: \`cast vault request\`, never a workaround; a new account's password is yours to generate.
+Credentials: \`cast guide vault\`. Never print one or put it in argv. One you lack comes from \`cast vault request\`, whose card a person fills; a new account's password is yours to generate.
 ${VAULT_SNIPPET_END}
 `;
 

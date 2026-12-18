@@ -109,7 +109,7 @@ export function chromeReadIsAgents(env: NodeJS.ProcessEnv = process.env, underAg
 export function chromeSigninAsk(site: string, o: { name?: string; personal?: boolean; team?: string } = {}, remote: boolean = isRemoteDevice()): { question: string; command: string; on?: string } {
   const flags = [o.name ? `--name ${shellArg(o.name)}` : "", o.personal ? "--personal" : o.team ? `--team ${shellArg(o.team)}` : ""].filter(Boolean).join(" ");
   return {
-    question: `Save your ${site} sign-in from Chrome to the Vault${o.personal ? " for you" : ""}, so agents start signed in? Click Always Allow if your Mac asks for Keychain access.`,
+    question: `Save your ${site} sign-in from Chrome to the Vault${o.personal ? " for you" : " for the team"}, so agents start signed in? Click Always Allow if your Mac asks for Keychain access.`,
     command: `cast vault save-signin ${shellArg(site)} --from-chrome${flags ? ` ${flags}` : ""}`,
     ...(remote ? { on: RUN_ON_LAPTOP } : {}),
   };
