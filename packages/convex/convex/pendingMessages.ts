@@ -894,7 +894,8 @@ export const sendMessageV2 = mutation({
         conversation,
         userId,
         {
-          content: existing.content === args.content ? args.content : content,
+          // A task session's first message was stored with the task's brief under it (withTaskBrief).
+          content: existing.content === args.content || taskSpawnLead(existing.content) === content.trim() ? existing.content : content,
           imageStorageIds,
           clientId: args.client_id,
         },
@@ -927,7 +928,7 @@ export const sendMessageV2 = mutation({
       if (!existing) {
         // Session login only (requireUser).
         await enqueuePendingMessage(ctx, conversation, userId, {
-          content,
+          content: await withTaskBrief(ctx, conversation, content, args.client_id),
           image_storage_ids: imageStorageIds,
           client_id: args.client_id,
           human: true,

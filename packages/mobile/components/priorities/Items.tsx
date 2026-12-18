@@ -26,7 +26,7 @@ import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivity';
-import { onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { closedFinished, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { itemsTimeline } from '@codecast/web/lib/priorityTimeline';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
@@ -105,7 +105,7 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false, 
   );
 });
 
-/** A finished item that ended without its work done (a dropped task, a session closed before it shipped): its node is the ✕, as on web. */
+/** A finished item that ended without its work done (a dropped task, a session closed before it was done or shipped): its node is the ✕, as on web. */
 const closedUnfinished = (item: ItemLine) => (item.kind === 'task' ? item.status === 'dropped' : item.kind === 'session' && sessionRowStatus(item).mark === 'killed');
 
 /** A screen's completed items as the Completed timeline draws them (timelineParts): its header, then each local day's items on the spine, newest first. */
@@ -217,7 +217,9 @@ function useShipping(item: ItemLine, now: number): ShippingActivity | null {
 /** An item's mark: a session's inbox mark, a task's status disc, the plan glyph. */
 export function ItemMark({ item }: { item: ItemLine }) {
   const Theme = useTheme();
-  if (item.kind === 'session') return <SessionStatusMark status={sessionRowStatus(item).mark} size={12} />;
+  if (item.kind === 'session') return closedFinished(item)
+    ? <SessionStatusMark status="done" color="var(--sol-class-green)" size={12} />
+    : <SessionStatusMark status={sessionRowStatus(item).mark} size={12} />;
   if (item.kind === 'plan') return <Feather name="map" size={13} color={item.state === 'done' ? Theme.textDim : Theme.violet} />;
   return <TaskStatusMark status={item.status} size={13} />;
 }
