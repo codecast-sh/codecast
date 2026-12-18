@@ -120,9 +120,11 @@ test("edit and remove sit only on your own comment, and resolve stamps the threa
   await unmount();
 });
 
-test("opening the thread reads it", async () => {
+test("the box to talk to the session is always open, and moving into it reads the thread", async () => {
   const { container, unmount } = await mount(<DecisionCompactCard decision={decision} />);
-  await click(container.querySelector("[data-discuss-button]"));
+  const box = container.querySelector<HTMLTextAreaElement>("[data-decision-thread] .cc-cmt-composer textarea");
+  expect(box).not.toBeNull();
+  await act(async () => { box!.focus(); box!.dispatchEvent(new dom.window.FocusEvent("focusin", { bubbles: true })); });
   expect(marked).toEqual([["decision", "decision:d1"]]);
   await unmount();
 });

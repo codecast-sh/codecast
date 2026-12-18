@@ -648,8 +648,8 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
       {!cardBar && ladderBlock && <div className="mt-6">{ladderBlock}</div>}
     </div>
   );
-  // Off a run, the thread shows once something was asked in it. It reads under the reasoning, at its measure, with the options in view beside it (decisions.css): in the options' own column a long reply was a ribbon.
-  const threadBlock = threaded && !gateOnly ? <div className="decision-sheet-thread min-w-0"><DecisionDiscussion decisionId={decideId!} compact bare /></div> : null;
+  // Off a run, the box to talk to the session is always there, with the thread above it. It reads under the reasoning, at its measure, with the options in view beside it (decisions.css): in the options' own column a long reply was a ribbon.
+  const threadBlock = threaded && !gateOnly ? <div className="decision-sheet-thread min-w-0"><DecisionDiscussion decisionId={decideId!} compact /></div> : null;
 
   if (full) {
     return (

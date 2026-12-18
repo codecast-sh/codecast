@@ -38,13 +38,15 @@ const restoreGlobals = replaceGlobals({
   cancelAnimationFrame: (id: number) => clearTimeout(id),
   // The real canvas fence measures itself.
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  // The talk box's composer watches its own editor.
+  MutationObserver: dom.window.MutationObserver,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 // react-dom/client decides at load whether a DOM exists, so it is loaded
 // here — after the globals above — not as a static import.
 const {createRoot} = await import("react-dom/client");
 
-afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
+afterAll(() => { void convex.close(); closeDomWindow(dom); restoreGlobals(); });
 
 const decision: any = {
   _id: "d1",
@@ -64,11 +66,15 @@ const decision: any = {
 };
 
 const { MemoryRouter } = await import("react-router");
+// Every card holds an open box to talk to the session, whose composer needs a Convex client.
+const { ConvexProvider } = await import("convex/react");
+const { offlineConvexClient } = await import("../../../test-helpers/offlineConvex");
+const convex = offlineConvexClient("https://example.convex.cloud");
 async function mount(ui: React.ReactNode) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(() => root.render(<MemoryRouter>{ui}</MemoryRouter>));
+  await act(() => root.render(<ConvexProvider client={convex}><MemoryRouter>{ui}</MemoryRouter></ConvexProvider>));
   return { container, unmount: () => act(() => root.unmount()) };
 }
 

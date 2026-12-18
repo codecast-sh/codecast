@@ -1,18 +1,20 @@
 "use client";
-// A decision's team thread (ct-74449, convex decisionThread.ts), drawn by the
-// shared comment components (components/comments): replies, @mentions of
-// people, roles and sessions, edit and delete your own, markdown with pills
-// and pasted images, drafts that survive navigation, resolve, and the reader's
-// unread line. Comments are for people. The line page's Talk panel opens the
-// block in ask mode, where the words reach the decision's session and its
-// answer fills a placeholder here. The same block sits on the decision page,
-// the queue card, the change card and the Threads page.
+// A decision's thread with the session that owns it (ct-74449, convex
+// decisionThread.ts), drawn by the shared comment components
+// (components/comments): replies, @mentions of people, roles and sessions,
+// edit and delete your own, markdown with pills and pasted images, drafts that
+// survive navigation, resolve, and the reader's unread line. Talking to the
+// session is a primary way to answer any decision, so the box is always open
+// on every surface that shows one: the decision page, the queue card, the
+// change card, a run's page, the line's Talk panel and the Threads page. Every
+// message reaches the session, and its reply fills a placeholder under it.
 import { Suspense, useMemo, useRef, useState, type ComponentType } from "react";
-import { MessageSquare } from "lucide-react";
+import { MessagesSquare } from "lucide-react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useT } from "../../hooks/useI18n";
 import { useInboxStore } from "../../store/inboxStore";
 import { useDecisionComments, useDecisionThreadFeed, useDecisionThreadReadAt, useDecisionThreadUnread } from "../../hooks/useDecisionThread";
-import { askDecisionSession, decisionThreadComments, discussDecision, markDecisionThreadRead, newDecisionCommentId, sendDecisionComment } from "../../lib/decisionThread";
+import { askDecisionSession, decisionThreadComments, discussDecision, markDecisionThreadRead } from "../../lib/decisionThread";
 import { isThreadResolved, type CommentThread as ThreadModel } from "../../lib/commentThread";
 import { cn } from "../../lib/utils";
 import { toast } from "sonner";
@@ -30,22 +32,19 @@ let LoadedThread: ThreadComponent | null = null;
 const threadModule = import("../comments/CommentThread").then((m) => { LoadedThread = m?.CommentThread ?? null; return m; });
 const LazyThread = lazyNamed(() => threadModule as Promise<{ CommentThread: ComponentType<any> }>, "CommentThread");
 
-/** `open`/`onOpenChange` let a page own the trigger (the decision page's
- *  button by its status); `bare` then drops the block's own trigger.
- *  `askerName` names the session when it is the one that asked, where the
- *  surface calls it by what it is (a line run's session is titled after its
- *  pipeline step). `compact` (a card) leaves the thread unread until the
- *  person opens it; elsewhere showing it reads it. `askFirst` sends every
- *  comment to the session as well (a surface whose point is talking to it). */
-export function DecisionDiscussion({ decisionId, compact = false, className, open: openProp, onOpenChange, bare = false, askerName, askFirst = false }: { decisionId: string; compact?: boolean; className?: string; open?: boolean; onOpenChange?: (open: boolean) => void; bare?: boolean; askerName?: string; askFirst?: boolean }) {
-  const [openOwn, setOpenOwn] = useState(false);
-  const open = openProp ?? openOwn;
-  const setOpen = (o: boolean) => { setOpenOwn(o); onOpenChange?.(o); };
-
+/** `open` focuses the box (a surface the person opened to talk). `askerName`
+ *  names the session when it is the one that asked, where the surface calls it
+ *  by what it is (a line run's session is titled after its pipeline step).
+ *  `compact` (a card) leaves the thread unread until the person moves into
+ *  its box; elsewhere showing it reads it. `title: false` drops the "Talk to" line
+ *  where the surface heads the block itself. */
+export function DecisionDiscussion({ decisionId, compact = false, className, open = false, askerName, title = true }: { decisionId: string; compact?: boolean; className?: string; open?: boolean; askerName?: string; title?: boolean }) {
+  const t = useT();
+  const [engaged, setEngaged] = useState(false);
   const unread = useDecisionThreadUnread(decisionId);
   const rows = useDecisionComments(decisionId);
-  // A card whose thread holds nothing subscribes nothing until it is opened.
-  useDecisionThreadFeed(decisionId, open || rows.length > 0 || unread > 0 || !compact);
+  // A card whose thread holds nothing subscribes nothing until the person moves into it.
+  useDecisionThreadFeed(decisionId, open || engaged || rows.length > 0 || unread > 0 || !compact);
   const owner = useInboxStore((s) => s.decisionThreads[decisionId]?.owner ?? null);
   const askingConversation = useInboxStore((s) => (s.sessionDecisions[decisionId] as { conversation_id?: string } | undefined)?.conversation_id);
   const sessionId = owner?.conversation_id ?? askingConversation ?? "";
@@ -64,43 +63,38 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
   const readAt = useDecisionThreadReadAt(decisionId);
   const frozenReadAt = useRef<number | undefined>(undefined);
   if (frozenReadAt.current === undefined && (rows.length > 0 || unread > 0)) frozenReadAt.current = unread > 0 ? readAt : Number.MAX_SAFE_INTEGER;
-  const reading = open || !compact;
+  const reading = open || engaged || !compact;
   useWatchEffect(() => { if (reading && unread > 0 && rows.length > 0) markDecisionThreadRead(decisionId); }, [reading, unread, rows.length, decisionId]);
 
   const name = (owner?.via === "asker" && askerName) || owner?.name || "the session that asked";
-  const ask = askFirst ? () => { void askDecisionSession(decisionId).then(refusedToast); } : undefined;
-
-  const shown = open || comments.length > 0;
+  const ask = () => { void askDecisionSession(decisionId).then(refusedToast); };
   const Thread = (LoadedThread ?? LazyThread) as ThreadComponent;
-  if (!shown) {
-    if (bare) return null;
-    return (
-      <div className={cn("flex flex-wrap items-center gap-2", className)} data-decision-discussion onClick={(e) => e.stopPropagation()}>
-        <button type="button" onClick={() => setOpen(true)} className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12.5px] text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text transition-colors" data-discuss-button>
-          <MessageSquare className="h-3.5 w-3.5" />Comment
-        </button>
-      </div>
-    );
-  }
 
   return (
-    <section className={cn("decision-discussion", className)} data-decision-discussion data-decision-thread onClick={(e) => e.stopPropagation()}>
+    <section className={cn("decision-discussion", className)} data-decision-discussion data-decision-thread onClick={(e) => e.stopPropagation()} onFocusCapture={() => { if (!engaged) setEngaged(true); }}>
+      {title && (
+        <div className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-sol-text" data-decision-talk-title>
+          <MessagesSquare className="h-3.5 w-3.5 text-sol-blue" />{t("Talk to {name}", { name })}
+        </div>
+      )}
       <Suspense fallback={null}>
         <Thread
           thread={thread}
           conversationId={sessionId}
           variant="global"
           authed={!!me}
-          canWrite={open || !compact}
+          canWrite
           currentUserId={me}
           composerAutoFocus={open}
+          // A card's box announces presence once someone is in it or the thread has words, as its feed does.
+          composerPresence={open || engaged || rows.length > 0 || !compact}
           scopeKey={`decision:${decisionId}`}
           mentionTeamId={teamId}
-          placeholder={askFirst ? `Ask ${name}…` : "Comment for the team"}
+          placeholder={t("Message {name}…", { name })}
           readAt={frozenReadAt.current}
           onAdd={async ({ content, parentCommentId }) => {
             const parent = parentCommentId?.startsWith("dcstub-") ? undefined : parentCommentId;
-            refusedToast(askFirst ? await discussDecision(decisionId, content, parent) : await sendDecisionComment(decisionId, content, newDecisionCommentId(), parent));
+            refusedToast(await discussDecision(decisionId, content, parent));
           }}
           onEdit={(commentId, content) => { void useInboxStore.getState().editDecisionComment(commentId, content).then((r: any) => refusedToast(r?.error ?? null)); }}
           onDelete={(commentId) => { void useInboxStore.getState().deleteDecisionComment(commentId).then((r: any) => refusedToast(r?.error ?? null)); }}
@@ -109,11 +103,6 @@ export function DecisionDiscussion({ decisionId, compact = false, className, ope
           onResolve={(resolved) => useInboxStore.getState().resolveDecisionThread(decisionId, resolved)}
         />
       </Suspense>
-      {compact && !open && (
-        <button type="button" onClick={() => setOpen(true)} className="mt-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12.5px] text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text transition-colors" data-discuss-button>
-          <MessageSquare className="h-3.5 w-3.5" />Comment
-        </button>
-      )}
     </section>
   );
 }

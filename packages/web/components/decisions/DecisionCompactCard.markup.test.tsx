@@ -27,6 +27,8 @@ const readState = mockInboxStore(() => ({
 });
 
 const { DecisionCompactCard, DecisionCompactCardView } = await import("./DecisionCompactCard");
+// The talk box draws its thread from a lazily loaded module; load it first so every card renders it the same way.
+await import("../comments/CommentThread");
 
 const convex = offlineConvexClient("https://example.convex.cloud");
 
@@ -173,7 +175,8 @@ describe("DecisionCompactCardView body", () => {
     expect(html).toContain("data-decision-context");
     expect(html).toContain("• Seen here: the rebase changed nothing.");
     expect(html).not.toContain("work_state");
-    expect(html).not.toContain("thread");
+    // The talk box below the card is the decision's own thread, not the session's thread state.
+    expect(html.replace(/<section class="decision-discussion"[\s\S]*?<\/section>/, "")).not.toContain("thread");
     expect(html).not.toContain("Df6nLauldgsL");
     // The fence and the page are left out of the preview, so the toggle shows though the lines fit.
     expect(html).toContain("Read the whole decision");
