@@ -153,7 +153,11 @@ if [ "$(git rev-list --count "$upstream..HEAD")" = 0 ]; then
   exit 0
 fi
 
-if [ "$(git rev-parse HEAD)" != "$was" ]; then
+# Where a rebase skipped the check because the landing gate was on, it leaves $dir/rebase-unchecked naming the
+# repository whose gate it read (landSplit.ts UNCHECKED_FILE): Land, finding the gate off by then, sends the change
+# back here, and the check runs even when the base has not moved again. Only a check that passes takes it away.
+unchecked="$dir/rebase-unchecked"
+if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
   # The base moved: the approved change is checked again on what it now sits on.
   # A tree installed on the old base is stale when the rebase changed what an
   # install reads (the lockfiles, or a file: dependency's folder, which bun
@@ -164,17 +168,22 @@ if [ "$(git rev-parse HEAD)" != "$was" ]; then
   checked=0
   : > "$dir/rebase-check.log"
   gate=0
-  cast ci gate --json 2>/dev/null | grep -Eq '"on": *true' && gate=1
+  gate_json="$(cast ci gate --json 2>/dev/null)"
+  printf '%s' "$gate_json" | grep -Eq '"on": *true' && gate=1
   unjudged=""
+  # The install runs either way: the run's worktree is where an agent fixes a red landing CI, on this new base.
+  if ! install_since "$fork" "$dir/rebase-install.log"; then
+    echo "the workspace's install failed after the rebase changed what it reads: $(grep -v '^[[:space:]]*$' "$dir/rebase-install.log" | tail -n 1)" > "$dir/rebase-check.log"
+    checked=2
+    cmd=""
+  fi
   if [ "$gate" = 1 ]; then
     # The landing CI typechecks and tests the exact tree that lands, this change with whatever main and the batch
     # hold, so a check of the rebased branch alone here would only repeat it on Land's critical path.
     cmd=""
+    checked=0
     unjudged=", not checked here: the landing CI judges it"
-  elif ! install_since "$fork" "$dir/rebase-install.log"; then
-    echo "the workspace's install failed after the rebase changed what it reads: $(grep -v '^[[:space:]]*$' "$dir/rebase-install.log" | tail -n 1)" > "$dir/rebase-check.log"
-    checked=2
-    cmd=""
+    printf '%s' "$gate_json" | sed -n 's/.*"repository": *"\([^"]*\)".*/\1/p' | head -n 1 > "$unchecked"
   fi
   [ -n "$cmd" ] && { bash -c "$cmd" > "$dir/rebase-check.log" 2>&1; checked=$?; }
   if [ "${checked}" = 2 ]; then
@@ -206,6 +215,7 @@ $said" -t review > /dev/null
     answer false false "push of the rebased branch failed: $said"
     exit 2
   fi
+  [ "$gate" = 1 ] || rm -f "$unchecked"
 fi
 answer true false "on $upstream at $(git rev-parse --short HEAD)${unjudged}"
 exit 0

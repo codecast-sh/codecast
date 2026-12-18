@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { BRANCH, T, setup } from "./mergeStation.testkit";
 import { GENERATED_FILE } from "./generatedFiles";
+import { UNCHECKED_FILE } from "./landSplit";
 
 // The landing gate as Land's switch (ct-112403 step 4, design §2): with `cast ci gate` on, CI on the exact tree that
 // lands judges what the station judged by other means before. A direct landing no longer asks a model whether main's
@@ -143,6 +146,62 @@ describe("cast ship land with the landing gate as the switch", () => {
       const r = await s.land(head, { runStep: async (cmd) => { ran.push(cmd); return { code: 0, output: "" }; } });
       expect(r.code).toBe(0);
       expect(ran).toEqual(["typing-guard", "convex"]);
+    } finally { s.done(); }
+  }, T);
+  /** The Rebase station skipped its check under `repo`'s gate (templates/line/rebase.sh). */
+  const leftUnchecked = (s: Setup, repo = "o/r") => writeFileSync(join(s.runDir, UNCHECKED_FILE), `${repo}\n`);
+
+  test("a change the Rebase station left unchecked under the gate, with the gate off now, goes back to be checked (exit 3), nothing landed", async () => {
+    const s = setup();
+    try {
+      const main = s.main();
+      const head = s.branch("feature.txt", "new\n");
+      leftUnchecked(s);
+      const r = await s.land(head);
+      expect(r.code).toBe(3);
+      expect(r.line).toContain("did not check this change because o/r's landing gate was on, and the gate is off now");
+      expect(s.originMain()).toBe(main);
+    } finally { s.done(); }
+  }, T);
+
+  test("a change left unchecked under the gate, with the gate still on, lands on CI's pass", async () => {
+    const s = setup();
+    try {
+      const asks = gateOn(s);
+      const head = s.branch("feature.txt", "new\n");
+      leftUnchecked(s);
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(asks).toEqual([r.line]);
+    } finally { s.done(); }
+  }, T);
+
+  test("a change left unchecked under another repository's gate, or one Land reads no repository for, is refused rather than sent round again", async () => {
+    for (const [mark, repository] of [["x/y", "o/r"], ["o/r", null]] as const) {
+      const s = setup();
+      try {
+        const main = s.main();
+        const head = s.branch("feature.txt", "new\n");
+        leftUnchecked(s, mark);
+        const r = await s.land(head, { repository });
+        expect(r.code).toBe(2);
+        expect(r.line).toContain(`left this change unchecked under ${mark}'s landing gate, but Land reads ${repository ? `${repository}'s gate` : "no repository here"}`);
+        expect(s.originMain()).toBe(main);
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("the gate coming on during a round that read it off: the round goes again, and CI judges the tree before it lands", async () => {
+    const s = setup();
+    try {
+      const asks = gateOn(s);
+      let reads = 0;
+      s.answers["/cli/ci/gate"] = () => (++reads === 1 ? { on: false, name: null } : { on: true, name: "acme-ci" });
+      const head = s.branch("feature.txt", "new\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(asks).toEqual([r.line]);
+      expect(s.logged).toContain("o/r's landing gate came on during this round; onto main again, for CI to judge");
     } finally { s.done(); }
   }, T);
 });

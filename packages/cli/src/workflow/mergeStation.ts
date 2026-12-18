@@ -66,8 +66,8 @@ import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
 import { rebaseOnto } from "./rebaseOnto";
 import { diffsInteract } from "./diffsInteract";
-import { readGate, type LandingCiArgs } from "./landingCi";
-import { judgeLanding } from "./landSplit";
+import type { LandingCiArgs } from "./landingCi";
+import { gateCameOn, judgeLanding, landingRound } from "./landSplit";
 import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7; line: string };
@@ -349,9 +349,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
       // With the landing gate on, CI on the tree that lands replaces the judge, the regenerated recheck and checks.
-      const gate = pr === null && args.repository ? await readGate(args.post, args.repository) : null;
-      if (gate && "refused" in gate) return await fail(2, gate.refused);
-      const gated = gate?.on === true;
+      const turn = await landingRound({ pr, post: args.post, repository: args.repository, runDir });
+      if ("code" in turn) return await fail(turn.code, turn.line);
+      const { gate } = turn, gated = gate?.on === true;
       if (!onto) return await fail(2, `git fetch origin ${into} failed`);
       // A before-merge step of an earlier round may have rewritten tracked files it never commits (a deploy's
       // codegen): the change is its committed tip, and this tree is the station's own, so they are put back before
@@ -463,6 +463,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if ("code" in judged) return await fail(judged.code, judged.line);
         ({ top, stacked: batch, names } = judged);
         if (latest() !== onto) { log(`${into} moved while CI ran on ${short(top)}; onto it again`); continue; }
+        if (!gated && (await gateCameOn({ post: args.post, repository: args.repository, into, log }))) continue;
       }
       // The before-merge steps the change's files call for, run from the rebased tree: the client lands on the
       // default branch the moment the merge does, so a backend it calls goes out first.
@@ -499,7 +500,6 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         // because the default branch moved is another round onto it.
         if (!(await leaseHeld())) return await fail(2, lostLease("the landing"));
         if (unleased) log(`warning: landing without the repository's turn: ${unleased}`);
-        // A mate whose run stopped waiting after it was stacked goes out: the next round stacks again and CI runs on that top.
         const withdrawn = batchWithdrawn(exec, at, batch);
         if (withdrawn) { log(withdrawn); continue; }
         const push = pushDefaultBranch(exec, at, { tip: top, into, repository: args.repository, tokenCommand: args.pushTokenCommand });

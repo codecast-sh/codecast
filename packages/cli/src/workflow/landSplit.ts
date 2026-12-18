@@ -12,10 +12,37 @@ import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
 import { undoneChanges, type Exec } from "../lineMerge.js";
-import { failingJobs, failureLabels, landingCi, redBrief, type Gate, type LandingCiArgs, type Probe, type Show } from "./landingCi";
+import { failingJobs, failureLabels, landingCi, readGate, redBrief, type Gate, type LandingCiArgs, type Probe, type Show } from "./landingCi";
 import { batchNames, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
 
 type Kept = { top: string; stacked: StackedMate[]; names: string };
+type Post = (path: string, body: Record<string, unknown>) => Promise<any>;
+
+/** What the Rebase station (templates/line/rebase.sh) leaves in the run's directory when it skipped the project check
+ *  because the landing gate was on: the repository whose gate it read. A passing check there takes it away. */
+export const UNCHECKED_FILE = "rebase-unchecked";
+
+/** A direct landing's gate for the round, read once (a pull request's merge reads none). A change the Rebase station
+ *  left unchecked under a gate that is now off goes back to be checked (exit 3); when Land cannot read the gate the
+ *  Rebase station read (no repository here, or another one), it is refused (exit 2) rather than sent round again. */
+export async function landingRound(o: { pr: number | null; post: Post; repository: string | null | undefined; runDir: string }): Promise<{ gate: Gate | null } | { code: 2 | 3; line: string }> {
+  if (o.pr !== null) return { gate: null };
+  const read = o.repository ? await readGate(o.post, o.repository) : null;
+  if (read && "refused" in read) return { code: 2, line: read.refused };
+  let marked: string | null = null;
+  try { marked = fs.readFileSync(path.join(o.runDir, UNCHECKED_FILE), "utf-8").trim(); } catch { marked = null; }
+  if (marked === null || read?.on) return { gate: read };
+  if (!o.repository || marked !== o.repository) return { code: 2, line: `the Rebase station left this change unchecked under ${marked ? `${marked}'s` : "a"} landing gate, but Land reads ${o.repository ? `${o.repository}'s gate` : "no repository here"}, so nothing judges it; nothing landed` };
+  return { code: 3, line: `the Rebase station did not check this change because ${marked}'s landing gate was on, and the gate is off now; the change goes back to be checked` };
+}
+
+/** Whether the landing gate came on during a round that read it off: the round goes again, for CI to judge. */
+export async function gateCameOn(o: { post: Post; repository: string | null | undefined; into: string; log: (line: string) => void }): Promise<boolean> {
+  const read = o.repository ? await readGate(o.post, o.repository) : null;
+  if (!read || "refused" in read || !read.on) return false;
+  o.log(`${o.repository}'s landing gate came on during this round; onto ${o.into} again, for CI to judge`);
+  return true;
+}
 
 /** A direct landing's turn at CI: with the `gate` on (read once a round by the station), the batch made behind its
  *  tip (landBatch.ts makeBatch) when `batching`, judged by landingCi.ts, split when it is red twice (blameBatch). What
