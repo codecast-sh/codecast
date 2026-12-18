@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { VIEW_HEARTBEAT_MS, createSessionViewReporter, type SessionViewReport } from "./sessionViewReporter";
+import { VIEW_HEARTBEAT_MS, createReportTracker, createSessionViewReporter, type SessionViewReport } from "./sessionViewReporter";
 
 function harness() {
   const sent: Array<string | null> = [];
@@ -91,4 +91,29 @@ test("every report carries the time since the last touch and the phone's own tim
     { viewing: "a", hidden: false, idleMs: 30_000, at: 1_030_000 },
     { viewing: null, hidden: true, idleMs: 30_000, at: 1_035_000 },
   ]);
+});
+
+test("a read after a return waits for the reports still in flight, a failed one included, and never past the limit", async () => {
+  let fire: (() => void) | null = null;
+  const never = () => new Promise<void>(() => {});
+  const tracker = createReportTracker(3_000, never);
+  let land!: () => void;
+  tracker.track(new Promise<void>((resolve) => { land = resolve; }));
+  let settled = false;
+  const waiting = tracker.settled().then(() => { settled = true; });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  land();
+  await waiting;
+  expect(settled).toBe(true);
+
+  const failing = createReportTracker(3_000, never);
+  failing.track(Promise.reject(new Error("offline"))).catch(() => {});
+  await failing.settled();
+
+  const stuck = createReportTracker(3_000, (ms) => new Promise<void>((resolve) => { expect(ms).toBe(3_000); fire = resolve; }));
+  stuck.track(new Promise(() => {}));
+  const late = stuck.settled();
+  fire!();
+  await late;
 });
