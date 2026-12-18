@@ -17,33 +17,38 @@ export class RetiredConversationHoldError extends PendingDeliveryHeldError {
   }
 }
 
+type ClaimService = { claimPendingMessageForDelivery(messageId: string, conversationId?: string, use?: "scan" | "paste"): Promise<unknown> };
+
 export async function requirePendingDeliveryAdmission(
-  syncService: { claimPendingMessageForDelivery(messageId: string, conversationId?: string): Promise<unknown> },
+  syncService: ClaimService,
   messageId: string,
   conversationId: string,
+  use?: "paste",
 ): Promise<void> {
-  if (!await syncService.claimPendingMessageForDelivery(messageId, conversationId)) throw new PendingDeliveryHeldError();
+  if (!await syncService.claimPendingMessageForDelivery(messageId, conversationId, use)) throw new PendingDeliveryHeldError();
 }
 
 /**
- * One admission per delivery attempt. The claim admits only a row still
- * "pending", and every injection path marks the row "injected" before it
- * pastes; so a path that fails after its own mark (a terminal with no
- * reachable tty, then the auto-resume fallback) was refused by its own fallback
- * and the message sat until the stale-injected healer re-pended it — the
- * human's decision reply to a session looped that way for hours on
- * 2026-09-07. A successful claim stands for the whole attempt; a refused one is
- * asked again, so a genuine cancellation is still honored.
+ * One admission per delivery attempt, then a re-check before each paste. The
+ * claim admits only a row still "pending", and every injection path marks the
+ * row "injected" before it pastes; so a path that fails after its own mark (a
+ * terminal with no reachable tty, then the auto-resume fallback) was refused
+ * by its own fallback and the message sat until the stale-injected healer
+ * re-pended it — the human's decision reply to a session looped that way for
+ * hours on 2026-09-07. The re-check ("paste") passes a row this device already
+ * marked injected, and refuses one `cast send --cancel` took while the attempt
+ * ran: the claim holds a cancel off for minutes, not for an attempt that
+ * outlasts it (a laptop asleep mid-attempt, a long chunked paste). A refused
+ * admission is asked again, so a genuine cancellation is still honored.
  */
 export function createDeliveryAdmission(
-  syncService: { claimPendingMessageForDelivery(messageId: string, conversationId?: string): Promise<unknown> },
+  syncService: ClaimService,
   messageId: string,
   conversationId: string,
 ): () => Promise<void> {
   let admitted = false;
   return async () => {
-    if (admitted) return;
-    await requirePendingDeliveryAdmission(syncService, messageId, conversationId);
+    await requirePendingDeliveryAdmission(syncService, messageId, conversationId, admitted ? "paste" : undefined);
     admitted = true;
   };
 }

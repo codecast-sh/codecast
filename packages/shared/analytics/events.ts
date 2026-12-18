@@ -175,6 +175,26 @@ export const CODECAST_EVENTS = defineCatalog({
   // long the person sat without the room.
   call_media_lost: { reason: { type: "string", max: 32 }, rejoin: { type: "boolean" } },
   call_audio_fault: { fault: { type: "string", max: 16 }, arriving: { type: "boolean" } },
+  // What a call sounded like, once, when it ends (web lib/calls/callQuality).
+  // `mic` is the KIND of microphone this side talked through, never its name;
+  // `bluetooth` means the headphones spent the call in their hands-free mode.
+  // `filter` is what cleaned that microphone at the end, and `filter_stalls`
+  // how many times Krisp fell behind on the way. Of `heard_s` seconds of other
+  // people's voices, `concealed_ms` were made up by the decoder over missing
+  // packets, and `rough_beats` of `voice_beats` three-second stretches lost a
+  // word or more that way.
+  call_audio_quality: {
+    seconds: COUNT,
+    mic: { type: "string", values: ["bluetooth", "builtin", "other", "none"] },
+    filter: { type: "string", values: ["krisp", "browser", "fell_behind"] },
+    filter_stalls: COUNT,
+    heard_s: COUNT,
+    concealed_ms: COUNT,
+    rough_beats: COUNT,
+    voice_beats: COUNT,
+    lost_pct: COUNT,
+    jitter_ms: COUNT,
+  },
   call_rejoined: { attempts: COUNT, ms: COUNT },
   call_rejoin_failed: { attempts: COUNT, ms: COUNT },
 });

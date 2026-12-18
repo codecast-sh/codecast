@@ -12,7 +12,7 @@
 // lifecycle, process ownership) stay in the daemon, applied only to the handful
 // this module picks. Everything cheap enough to hold in memory lives here.
 
-import { MID_TURN_AGENT_STATUSES, type AgentStatus } from "@codecast/shared/contracts";
+import { IDLE_PARK_REQUEST_FRESH_MS, MID_TURN_AGENT_STATUSES, type AgentStatus } from "@codecast/shared/contracts";
 import { descendantRows, type ProcRow } from "./processTable.js";
 
 // Absent config = hibernation does nothing. 0 means "no cap" for the fleet size
@@ -31,6 +31,44 @@ import { descendantRows, type ProcRow } from "./processTable.js";
 // not a default; do not raise these numbers until it is settled.
 export const DEFAULT_MAX_LIVE_SESSIONS = 0;
 export const DEFAULT_HIBERNATE_IDLE_MS = 0;
+
+// A machine under strain parks idle sessions without anyone turning the knobs
+// above on: memory pressure the kernel calls elevated or critical, or a laptop
+// running on its battery. Every resident agent costs such a machine memory it
+// is swapping for and wakeups it pays for in charge, and a parked session
+// costs nothing until someone opens it (ct-107595: one Mac held 26 Claude
+// panes silent for days, in 40 GB of swap, its battery flat in two hours).
+//
+// The bar is three hours since the transcript's last real message. Three times
+// the prompt cache's hour, so a session in a normal working rhythm (an hour or
+// two between turns, a meeting, lunch) keeps its pane, and the ones that cost
+// the most, silent for days, go on the first passes. A resume after three
+// hours pays the cold cache it would have paid anyway.
+//
+// The clock is the transcript, not the awake idle clock the bar above reads.
+// That clock pauses on any tick at 2% CPU or more (nextAwakeIdleMs), so an
+// agent that spins while it waits never banks a minute of idle there: exactly
+// the session strain parking exists for. What keeps a session with live work
+// alive is every gate the park applies, unchanged.
+export const STRAIN_HIBERNATE_IDLE_MS = 3 * 3600_000;
+
+// A strain reading older than this says nothing about the machine now: the
+// resource tick that took it has stopped, so strain parking stops with it.
+export const MACHINE_STRAIN_FRESH_MS = 10 * 60_000;
+
+export type MachineStrain = {
+  pressure: "normal" | "elevated" | "critical" | "unknown";
+  /** True on battery, false on mains, null when the machine cannot say. */
+  onBattery: boolean | null;
+  at: number;
+};
+
+/** Why the machine is under strain, or null when it is not or the reading is stale. */
+export function machineStrainReason(strain: MachineStrain | null | undefined, now: number): "memory-pressure" | "battery" | null {
+  if (!strain || !(now - strain.at < MACHINE_STRAIN_FRESH_MS)) return null;
+  if (strain.pressure === "elevated" || strain.pressure === "critical") return "memory-pressure";
+  return strain.onBattery === true ? "battery" : null;
+}
 
 // The reaper's gentle drain, for the same reason: the first kills of any pass
 // stay small enough to read in reaper.log, and each pick costs a lifecycle
@@ -81,6 +119,11 @@ export type HibernationCandidate = {
   status?: AgentStatus;
   /** Idle time that excludes machine sleep (getSessionAwakeIdleMs). */
   awakeIdleMs: number;
+  /**
+   * Since the transcript's last real message, read only while the strain bar
+   * is on. Absent or NaN is unknown, which never clears the bar.
+   */
+  transcriptIdleMs?: number;
   /** How long the session has held its current status. Breaks idle ties. */
   statusDwellMs: number;
   /** tmux clients attached to this session — a human is watching. */
@@ -105,12 +148,49 @@ export type HibernationPolicy = {
   idleMs: number;
   maxPerPass: number;
   /**
+   * Transcript idle that parks a session while the machine is under strain
+   * (STRAIN_HIBERNATE_IDLE_MS). 0 or absent = off, the normal state.
+   */
+  strainIdleMs?: number;
+  /** Why the strain bar is on, for the pass line. */
+  strainReason?: string;
+  /**
    * Report what this policy WOULD park and park nothing. The way to turn
    * hibernation on: run the real knobs against the real fleet, read the pass
    * line for a day, then clear the flag.
    */
   dryRun?: boolean;
 };
+
+/** The knobs a person may set in config.json (config/types.ts). */
+export type HibernationKnobs = {
+  max_live_sessions?: number;
+  hibernate_idle_ms?: number;
+  hibernate_dry_run?: boolean;
+  hibernate_strain_idle_ms?: number;
+};
+
+/**
+ * The policy a pass runs under: the person's knobs, plus the strain bar while
+ * the machine is under strain (machineStrainReason). A strain bar of 0 in the
+ * config turns strain parking off.
+ */
+export function hibernationPolicyFor(knobs: HibernationKnobs | null | undefined, strain: MachineStrain | null | undefined, now: number): HibernationPolicy {
+  const strainReason = machineStrainReason(strain, now);
+  const strainIdleMs = knobs?.hibernate_strain_idle_ms ?? STRAIN_HIBERNATE_IDLE_MS;
+  return {
+    maxLive: knobs?.max_live_sessions ?? DEFAULT_MAX_LIVE_SESSIONS,
+    idleMs: knobs?.hibernate_idle_ms ?? DEFAULT_HIBERNATE_IDLE_MS,
+    maxPerPass: HIBERNATE_MAX_PER_PASS,
+    dryRun: knobs?.hibernate_dry_run === true,
+    ...(strainReason && strainIdleMs > 0 ? { strainIdleMs, strainReason } : {}),
+  };
+}
+
+/** The bar a person's "Park idle sessions" parks at: the strain bar, or its default when strain parking is off. */
+export function requestedParkIdleMs(knobs: HibernationKnobs | null | undefined): number {
+  return knobs?.hibernate_strain_idle_ms || STRAIN_HIBERNATE_IDLE_MS;
+}
 
 /**
  * Why this session must stay live, or null when it may be parked. One stable
@@ -159,9 +239,11 @@ export function refusedRecentlySkip(reason: string): string {
 /**
  * Pick the sessions to park this pass.
  *
- * Two independent reasons to park, both bounded by maxPerPass: the fleet is
- * over its cap (park the longest idle down toward the cap), and a session has
- * been awake and idle past the bar (park it whatever the fleet size). Ordering
+ * Three independent reasons to park, all bounded by maxPerPass: the fleet is
+ * over its cap (park the longest idle down toward the cap), a session has
+ * been awake and idle past the bar (park it whatever the fleet size), and the
+ * machine is under strain with the session's transcript silent past the
+ * strain bar. Ordering
  * is longest awake idle first, then longest time in its current status, then
  * session id, so a shuffled input always yields the same picks.
  *
@@ -188,8 +270,13 @@ export function selectHibernationCandidates(
     else eligible.push(c);
   }
 
+  // Under strain the transcript clock ranks too, so the session silent for
+  // days goes before one that crossed the bar this pass.
+  const strainBar = policy.strainIdleMs ?? 0;
+  const idleKey = (c: HibernationCandidate) =>
+    strainBar > 0 && Number.isFinite(c.transcriptIdleMs) ? Math.max(c.awakeIdleMs, c.transcriptIdleMs!) : c.awakeIdleMs;
   eligible.sort((a, b) =>
-    b.awakeIdleMs - a.awakeIdleMs ||
+    idleKey(b) - idleKey(a) ||
     b.statusDwellMs - a.statusDwellMs ||
     (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0)
   );
@@ -198,7 +285,8 @@ export function selectHibernationCandidates(
   const picked: HibernationCandidate[] = [];
   for (let i = 0; i < eligible.length; i++) {
     const c = eligible[i];
-    const pastBar = policy.idleMs > 0 && c.awakeIdleMs >= policy.idleMs;
+    const pastBar = (policy.idleMs > 0 && c.awakeIdleMs >= policy.idleMs) ||
+      (strainBar > 0 && (c.transcriptIdleMs ?? NaN) >= strainBar);
     if (i >= over && !pastBar) continue;
     if (picked.length >= policy.maxPerPass) { skips.push("pass-cap"); continue; }
     picked.push(c);
@@ -297,3 +385,97 @@ export function parkTargetsBeyondAgent(
   });
 }
 
+// Collapse a skip reason into a stable bucket for the per-pass summary — the raw
+// reasons embed the exact idle age ("active-37min"), which would give every pane
+// its own tally line.
+export function reapSkipBucket(reason: string): string {
+  return reason.startsWith("active-") ? "active" : reason;
+}
+
+// "pane=busy×3, no-transcript×8" — commonest first, so the reason the reaper is
+// doing nothing is the first thing on the line.
+export function summarizeReapSkips(reasons: string[]): string {
+  if (reasons.length === 0) return "none";
+  const counts = new Map<string, number>();
+  for (const r of reasons) {
+    const bucket = reapSkipBucket(r);
+    counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([bucket, n]) => `${bucket}×${n}`)
+    .join(", ");
+}
+
+
+// When and why the gates last refused each session, so the next passes offer
+// their picks to someone else (HIBERNATE_REFUSAL_BACKOFF_MS) and the pass line
+// can say why those sessions stay awake. Memory only: a restart costs one pass
+// of repeated refusals, which is what every pass cost before.
+export const hibernationRefusals = new Map<string, { at: number; reason: string }>();
+
+/** Session id to refusal reason for every refusal still inside the backoff. */
+export function liveHibernationRefusals(now: number): Map<string, string> {
+  const live = new Map<string, string>();
+  for (const [sessionId, refusal] of hibernationRefusals) {
+    if (now - refusal.at >= HIBERNATE_REFUSAL_BACKOFF_MS) hibernationRefusals.delete(sessionId);
+    else live.set(sessionId, refusal.reason);
+  }
+  return live;
+}
+
+
+/** Test seam: forget every recorded refusal. */
+export function resetHibernationRefusalsForTests(): void {
+  hibernationRefusals.clear();
+}
+
+
+// One pass at a time. The maintenance tick and a person's request to park
+// both run passes, and two passes picking the same session at once would see
+// each other's reservation as a message in flight and back the session off
+// for an hour.
+let hibernationQueue: Promise<unknown> = Promise.resolve();
+export function serialHibernation<T>(run: () => Promise<T>): Promise<T> {
+  const next = hibernationQueue.then(run, run);
+  hibernationQueue = next.catch(() => {});
+  return next;
+}
+
+
+// A request to park older than IDLE_PARK_REQUEST_FRESH_MS (shared with the
+// button) is history: the overload it answered is over or has rung again.
+// Passes one request may run back to back, each bounded by
+// HIBERNATE_MAX_PER_PASS: up to fifty sessions, the size of a loaded laptop.
+export const IDLE_PARK_REQUEST_MAX_PASSES = 10;
+let lastIdleParkRequestAt = 0;
+
+/**
+ * Run one park request's passes (runPass parks under the requested bar) until
+ * one parks nothing. Each request runs once: null when it is one already
+ * handled or too old to act on, else the number parked.
+ */
+export async function parkOnRequest(requestedAt: number, now: number, runPass: () => Promise<number>): Promise<number | null> {
+  if (!(requestedAt > lastIdleParkRequestAt)) return null;
+  lastIdleParkRequestAt = requestedAt;
+  if (now - requestedAt > IDLE_PARK_REQUEST_FRESH_MS) return null;
+  let parked = 0;
+  for (let pass = 0; pass < IDLE_PARK_REQUEST_MAX_PASSES; pass++) {
+    const n = await runPass();
+    parked += n;
+    if (n === 0) break;
+  }
+  return parked;
+}
+
+/** Test seam: forget which park request was handled last. */
+export function resetIdleParkRequestForTests(): void {
+  lastIdleParkRequestAt = 0;
+}
+
+/** The log line for a change in the machine's strain, under strain bar `bar` (0: strain parking off). */
+export function strainChangeLine(strained: string | null, bar: number): string {
+  return strained && bar > 0
+    ? `[HIBERNATE] machine under strain (${strained}): parking sessions silent for ${(bar / 3600_000).toFixed(1)}h or more`
+    : `[HIBERNATE] machine strain ${strained ? `(${strained}) ignored: hibernate_strain_idle_ms is 0` : "cleared: strain parking off"}`;
+}

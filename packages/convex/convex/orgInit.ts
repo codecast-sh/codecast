@@ -519,7 +519,7 @@ async function longRunningSessions(ctx: Ctx, scan: OrgScanResult, now: number, w
   for (const { session, raw } of old.slice(0, ANALYSIS_CAPS.long_running)) {
     const startedAt = raw.started_at ?? raw._creationTime;
     const routines: any[] = routinesBySession.get(String(raw._id)) ?? [];
-    const opening: any[] = await ctx.db.query("messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", raw._id)).order("asc").take(8);
+    const opening: any[] = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", raw._id)).order("asc").take(8);
     const first = opening.find((m) => m.role === "user" && typeof m.content === "string" && m.content.trim());
     // Its work share by project (org-eval, 2026-09-23): the tasks it touched
     // in each (filed there, or bound to), joined below with the commits and

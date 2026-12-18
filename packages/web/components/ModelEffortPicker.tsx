@@ -420,7 +420,7 @@ function useLaunchClaudeProfile(conversationId: string, agentType: string, live:
     profiles: claudeProfilesWithLooks(device),
     ...current,
     ...(scope === "locked" ? { locked: true } : {}),
-    onPick: (next) => { void commitClaudeProfilePick({ conversationId, prev: current, next, notify: notifyToast }); },
+    onPick: (next) => { void commitClaudeProfilePick({ conversationId, next, notify: notifyToast }); },
   };
 }
 

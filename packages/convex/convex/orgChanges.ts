@@ -241,10 +241,13 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   for (const row of orderedRows) {
     if (row.undone_by) continue;
     if (!(await mayChangeRow(ctx, userId, row))) { preview.refused = "You can only undo changes you could make yourself"; continue; }
-    if (row.effects?.restarted_fresh) {
+    if (row.effects?.restarted_fresh || row.effects?.reseated) {
+      const what = row.effects.restarted_fresh ? "fresh restart" : "move of the seat to another session";
       preview.refused = String(row.batch) === String(target._id)
-        ? "A fresh restart cannot be undone: the old session was retired. Restart the role fresh again for a new session"
-        : "This cannot be undone: a later fresh restart depends on it, and that restart retired the old session";
+        ? (row.effects.restarted_fresh
+          ? "A fresh restart cannot be undone: the old session was retired. Restart the role fresh again for a new session"
+          : "Moving the seat cannot be undone: the old session was retired. Adopt another session with cast role adopt")
+        : `This cannot be undone: a later ${what} depends on it, and it retired the old session`;
       continue;
     }
     const writes: OrgWrite[] = [];

@@ -1,0 +1,20 @@
+
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  Opus 5.5 with high effort · Claude Ultra
+ ▝▝   ▝▝   ~/project
+
+❯ hello from a scratch test
+
+● hello
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  This session belongs to another account
+
+  Started as    another account
+  Logged in as  your current account
+
+  ❯ Exit Claude Code
+    Change login
+    Copy to your current account and continue
+
+  enter to confirm · esc to exit

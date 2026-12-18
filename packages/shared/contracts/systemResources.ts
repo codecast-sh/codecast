@@ -84,6 +84,13 @@ export const WAITING_JOBS_LIMIT = 32;
 
 export const RESOURCE_PROCESS_LIMIT = 256;
 export const RESOURCE_HISTORY_LIMIT = 120;
+
+/**
+ * How long a press of "Park idle sessions" on an overload alert stays live.
+ * The daemon acts on a request no older than this (it hears it in a report
+ * answer, within a minute), and the button reads as requested for as long.
+ */
+export const IDLE_PARK_REQUEST_FRESH_MS = 30 * 60_000;
 export const RESOURCE_STALE_MS = 120_000;
 
 /** CPU use at which a machine counts as busy: the overload alert's bar, and what a machine chip warns at. */

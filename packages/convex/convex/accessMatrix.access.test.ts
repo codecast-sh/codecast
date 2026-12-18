@@ -132,6 +132,8 @@ const FEED_CASES: Record<string, (ids: Ids) => Record<string, unknown>[]> = {
   // One standing per env a goal names, keyed workspace|env.
   "envs.workspaceStandings": listArgs,
   // Every workspace a placement names and each identity's own, then all of the viewer's at once.
+  // One workspace's waiting sessions: each team, and the personal one when no team is named.
+  "orgWaiting.list": (ids) => [{}, { team_id: ids.T }, { team_id: ids.O }],
   "priorities.list": (ids) => [{}, ...[`team:${ids.T}`, `team:${ids.O}`, ...WHO.map((w) => `user:${ids[w]}`)].map((workspace) => ({ workspace }))],
 };
 
@@ -194,7 +196,7 @@ async function seed(t: ReturnType<typeof convexTest>) {
     };
     let n = 0;
     const base = (place: string) => ({ title: `${place} row`, created_at: now, updated_at: now });
-    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {}, mcpServers: {}, mcpServerTools: {} };
+    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {}, mcpServers: {}, mcpServerTools: {}, orgWaiting: {} };
     const groupRefs: Record<string, string> = {};
     const runSessions: Record<string, string> = {};
     for (const [place, p] of Object.entries(placements)) {
@@ -239,6 +241,14 @@ async function seed(t: ReturnType<typeof convexTest>) {
         agent_type: "claude_code", session_id: `s-${place}`, started_at: now, updated_at: now, message_count: 1, status: "active",
       } as any);
       rows.messageFeed[place] = await db.insert("messages", { conversation_id, message_uuid: `m-${place}`, role: "user", content: `${place} prompt`, timestamp: now } as any);
+    }
+    // A session per placement that waits on a person (orgWaiting.list).
+    for (const [place, p] of Object.entries(placements)) {
+      rows.orgWaiting[place] = await db.insert("conversations", {
+        user_id: p.user_id, ...(p.team_id ? { team_id: p.team_id } : {}), is_private: place === "private" || place === "personal",
+        agent_type: "claude_code", session_id: `w-${place}`, title: `${place} waiting`, started_at: now - 86_400_000, updated_at: now - 7_200_000,
+        message_count: 4, last_message_role: "assistant", status: "active",
+      } as any);
     }
     // Ops rows carry only a workspace key, so the private placement is a second personal row.
     for (const [place, p] of Object.entries(placements)) {

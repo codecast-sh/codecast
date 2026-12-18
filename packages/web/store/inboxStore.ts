@@ -29,6 +29,7 @@ import { addWaitDraft, removeBlockerEdge, removeBlocksEdge, removeWaitDraft, rol
 import { carryRingStubs, dropSettledRings } from "../lib/calls/ringStubs";
 import { carryNodeSessions } from "../lib/workflowRun";
 import { runFilesOf } from "../lib/calls/callVideo";
+import { withAgentMuted } from "../lib/calls/agentMute";
 import { nextMembershipVisibility, type TeamVisibilityLevel, type VisibilityChangeMode } from "@codecast/convex/convex/teamVisibility";
 import { queuedMessagesFromPending } from "./pendingMessageJournal";
 import { carryReleasedQueueRows, mergeQueueRows, rehold, reorderQueueRows } from "../lib/sharedQueue";
@@ -53,7 +54,9 @@ import {
   bindUndoStore,
   type DurableCreateContinuation,
 } from "./mutativeMiddleware";
-import { afterCommit, freezeTable, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
+import { holdEarlySettle, noteRetiredAck, sameLockValue, takeEarlySettle } from "./replicatedFieldPolicy";
+import { shadowSyncTable, withLiveShadow } from "./liveShadow";
+import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, sameShape, seenValue, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureStage, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
@@ -62,10 +65,11 @@ import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteA
 import { syncTransaction } from "./syncTransaction";
 import { installStoreListenerCensus } from "./storeListenerCensus";
 import { current, isDraft, original } from "mutative";
+import { currentDraft } from "./currentDraft";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
-import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
+import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
 import {
   DISPATCH_TABLE_MAP,
   HYDRATION_CRITICAL_READ_KEYS,
@@ -74,7 +78,6 @@ import {
   HYDRATION_DEFERRED_KEYS,
   REGISTRY_SYNC_OPTS,
   REPLICATION_CLASSIFICATION,
-  actionLocksField,
   collectionInitialState,
   hydrationMergeStrategy,
   type RegisteredCollectionSlots,
@@ -350,6 +353,7 @@ import {
   setBranchSizes as setStageBranchSizes,
   setLeafPath as setStageLeafPath,
   setLeafPinned as setStageLeafPinned,
+  tabShowsSession as stageShowsSession,
   MAX_STAGE_LEAVES,
   type SplitEdge,
   type SplitTarget,
@@ -408,6 +412,7 @@ import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
+import { dropFolderBoundTeamPick, paintReconfigure, paintSessionProject, yieldLaunchFields } from "./sessionRowPaint";
 import { createShareLinkSlice, type ShareLinkSliceActions } from "./shareLinkSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
 import { createComposeSlice, composeDraftContent, type ComposeInstance, type ComposeSliceState, type SessionStart } from "./composeSlice";
@@ -4548,7 +4553,8 @@ export function placeInboxRows(
   // selection), and the memo below outlives it: a row kept from the draft is a
   // proxy revoked when the action ends, and the next reader throws. current()
   // shares every untouched subtree, so the rows stay the store's own.
-  if (isDraft(state)) state = current(state);
+  // currentDraft, because an action's `this` is the engine's watched draft.
+  if (isDraft(state)) state = currentDraft(state);
   // While the liveness facts are held (livenessHeldAt), every time-driven term
   // is read at the moment they were last known current, never past it.
   const now = Math.min(opts.now ?? Date.now(), state.livenessHeldAt ?? Infinity);
@@ -5762,16 +5768,6 @@ import { isForeignCard, teamMembersOf } from "../lib/activeTeam";
 import { escalationRole } from "../lib/decisions/escalationRole";
 import type { TeamShareMode } from "../lib/teamFeedRows";
 
-// A Team pick names the folder's team (the sharing menu offers Team only where
-// that team has Team sessions on), so a real folder change drops it and the new
-// folder's default applies: a pick made in one folder must never start a Team
-// session in another team. Share levels carry over against the new team.
-function dropFolderBoundTeamPick(draft: any, id: string, path: string) {
-  for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
-    if (row?._team === "team" && (row.git_root || row.project_path) !== path) delete row._team;
-  }
-}
-
 // Thin InboxSession synthesized from a `favorites` list entry (listFavorites) for
 // a kept session that isn't in the cache — an old favorite the inbox window never
 // loaded. Enough for the shelf row + navigation; clicking hydrates the rest.
@@ -6679,11 +6675,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // undo the write on the host before the server echoes it — the follower's
   // dispatch is the one server write; the host only mirrors its intent.
   protectReplicatedWrite: (key: string, entries: Array<{ id: string; field: string; value: unknown; ts?: number; ack?: unknown }>) => void;
-  // A follower window's field writes (its action's exact patches), applied on
-  // the host: the value lands on the row this window holds, under the same
-  // field lock the follower holds, until the server echoes it. Rows this
-  // window does not hold are skipped (the mut ships those whole).
-  applyReplicatedFields: (key: string, fields: Record<string, Record<string, unknown>>, ts?: number, release?: Record<string, Record<string, unknown>>) => void;
   // Team-mode active set: the ids the team board is currently showing (own +
   // teammates' team-visible), fed by the listTeamInboxSessions subscription.
   // The analogue of liveInboxIds for inbox_scope "team" — the panel gates the
@@ -7013,6 +7004,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   cancelResourceOffload: (batchId: string) => Promise<any>;
   retryMigrationBatch: (batchId: string) => Promise<any>;
   setSessionBackground: (deviceId: string, sessionId: string, background: boolean) => Promise<any>;
+  requestIdlePark: (deviceId: string) => Promise<any>;
   hibernateSession: (requestId: string, convId: string, sessionId: string, ownerDeviceId: string) => Promise<any>;
   /** Move a Claude conversation between tmux and the Agent SDK (lib/sessionCommands requestBackendSwitch). */
   switchClaudeBackend: (requestId: string, convId: string, backend: "sdk" | "tmux", interrupt?: boolean) => Promise<any>;
@@ -7071,6 +7063,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   stampSyncAck: (patches: any, ack: Array<{ scope_key: string; position: number }>, sentAt: number, opts?: { local?: boolean; lockIds?: ReadonlySet<string> | readonly string[] }) => void;
   /** An owners change's or a priority control's dispatch was acknowledged: mark the locks it planted (by lock id) acked, so the next server value for each field lands (store/ackSettledLocks). */
   settleAckedLocks: (lockIds: readonly string[]) => void;
+  /** Mirrors just planted by a follower's mut (the engine's _applyReplicatedFields): a settle that came first marks them acked (replicatedFieldPolicy). */
+  settleEarlyMirrors: (keys: readonly string[]) => void;
   retireAckedPending: (scopeKey: string, upTo: number, opts?: { restore?: boolean }) => void;
   /** A follower's own write echoed by the host: its locks on these cells (and on every field of these rows) forget the host rows they recorded before. */
   forgetLockSeen: (keys: string[], rowPrefixes?: string[]) => void;
@@ -7643,6 +7637,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   updateTeamTaskStatuses: (teamId: string, statuses: { id: string; name: string; category: string; color?: string }[]) => Promise<unknown>;
   setTeamDefaultFlow: (teamId: string, slug: string | null) => Promise<unknown>;
   setTeamAppsPolicy: (teamId: string, fields: { install?: boolean; full_access?: boolean }) => Promise<unknown>;
+  setTeamRecordHuddles: (teamId: string, on: boolean) => Promise<unknown>;
   /** Who answers for the team (anchors.workspaceAgentRoleOf): a role id, or null for the Head of People. */
   setTeamWorkspaceAgent: (teamId: string, roleId: string | null) => Promise<unknown>;
   setTeamMemberRole: (teamId: string, userId: string, role: "member" | "admin") => Promise<unknown>;
@@ -7999,6 +7994,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Move line `seq` to voice `key`, an existing one or nextSpeakerKey(speakers)
    *  for a new voice (transcripts.moveLineSpeaker). */
   moveCallLineSpeaker: (transcriptId: string, seq: number, key: string) => Promise<unknown>;
+  setCallAgentMuted: (roomKey: string, conversationId: string, muted: boolean) => Promise<unknown>;
   // Ephemeral media-plane state, written only by lib/calls/callManager. The
   // dock renders from THIS synchronously (local-first: joining paints
   // "connecting" before any server or SFU round-trip).
@@ -9172,8 +9168,7 @@ function scheduleResolvedSessionContinuations(
         // parked, its frozen outbox args are stale. Reconfigure the still-blank
         // real session before releasing any first-message waiter.
         if (launchReconfigure) {
-          // A profile left behind because the machine lacks it is cleared on the row too.
-          if (launchReconfigure.claude_profile === null) useInboxStore.getState().setConversationClaudeProfile(convexId, null);
+          (useInboxStore.getState() as any)._yieldLaunchFields(convexId, created?._launchSnapshot, launchReconfigure);
           try {
             await useInboxStore.getState().convCommand(convexId, "reconfigureSession", launchReconfigure);
           } catch (error) {
@@ -9769,7 +9764,7 @@ function hideSessionInDraft(
     }
     writes[sid] = wrote;
   }
-  advanceSelection(draft, newSessionId);
+  if (newSessionId !== undefined) advanceSelection(draft, newSessionId);
   return { hidden, forgotten, writes, ts: now };
 }
 
@@ -9796,8 +9791,12 @@ function releaseCloseAdoptionsInDraft(draft: any, leadId: string) {
 
 // The session to show once `removedIds` leave the list: the current one if it
 // survives, else the next in the order the user is LOOKING at (active view
-// mode, same as j/k), not the default grouped layout's order.
-function sessionPastRemoved(draft: any, removedIds: string[]): string | null {
+// mode, same as j/k), not the default grouped layout's order. Undefined when a
+// pane shows a removed one by its own address (a conversation beside a pinned
+// Priorities): that pane keeps showing it, so nothing is selected in its place,
+// and the lists, which no longer hold it, light nothing.
+function sessionPastRemoved(draft: any, removedIds: string[]): string | null | undefined {
+  if (stageShowsSession(draft.tabs.find((t: AppTab) => t.id === draft.activeTabId), removedIds)) return undefined;
   if (!draft.currentSessionId || !removedIds.includes(draft.currentSessionId)) return draft.currentSessionId;
   const next = nextSessionPastRemoved(computeVisualOrder(draft), draft.currentSessionId, new Set(removedIds));
   return next?._id ?? null;
@@ -9977,26 +9976,17 @@ const ACK_DERIVED_TWINS: Record<string, string> = CONVERSATION_FIELD_TWINS;
 // from the lock's own value. The host's log applier retires before it applies
 // a range and passes `restore: false`: that range's rows land unblocked.
 //
-// The lock's time is remembered per field (retiredAckTs): the same write can
-// still reach this window late, as a sibling's replicated mut that waited in
-// the channel, and it must not put its value back over what the server has
-// delivered since, under a lock no acknowledgement covers any more.
-const RETIRED_ACK_LIMIT = 2000;
-const retiredAckTs = new Map<string, number>();
-function noteRetiredAck(key: string, ts: unknown): void {
-  if (typeof ts !== "number") return;
-  if (ts <= (retiredAckTs.get(key) ?? -Infinity)) return;
-  retiredAckTs.delete(key);
-  retiredAckTs.set(key, ts);
-  while (retiredAckTs.size > RETIRED_ACK_LIMIT) retiredAckTs.delete(retiredAckTs.keys().next().value!);
-}
+// The lock's time is remembered per field (noteRetiredAck): a sibling's
+// replicated mut of the same write that arrives late is dropped
+// (replicatedFieldPolicy.ts).
 
 function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   const entry = draft.pending[key] as any;
   delete draft.pending[key];
   noteRetiredAck(key, entry?.ts);
   if (!restore || entry?.type !== "field" || !entry.seen?.length) return;
-  const newest = entry.seen[entry.seen.length - 1];
+  // An absent field is recorded as a sentinel that survives JSON (engine F35).
+  const newest = seenValue(entry.seen[entry.seen.length - 1]);
   if (sameShape(newest, entry.value)) return;
   const fieldAt = key.lastIndexOf(":");
   const storeAt = key.indexOf(":");
@@ -10006,25 +9996,6 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   if (!row || typeof row !== "object" || !sameShape(row[field], entry.value)) return;
   if (newest === undefined) delete row[field];
   else row[field] = newest;
-}
-
-// A sibling's settle that reached this window before the mut it settles (the
-// two ride different channels): held here a minute, by key and value, and
-// applied when that mut plants its lock (applyReplicatedFields).
-const EARLY_SETTLE_MS = 60_000;
-const earlySettles = new Map<string, { value: unknown; sentAt: number; at: number }>();
-
-/** A mirrored lock just planted by a sibling's mut: marked acked when its settle came first. */
-function takeEarlySettle(draft: any, key: string): void {
-  const early = earlySettles.get(key);
-  if (!early) return;
-  earlySettles.delete(key);
-  const entry = draft.pending[key] as any;
-  if (Date.now() - early.at > EARLY_SETTLE_MS || entry?.type !== "field" || entry.lock !== undefined) return;
-  if (sameShape(entry.value, early.value) && (entry.ts ?? 0) <= early.sentAt) {
-    draft.pending[key] = { ...entry, acked: true };
-    noteAckedLock();
-  }
 }
 
 /** Marks acked the ack-settled locks a send planted: by lock id, or (a sibling's
@@ -10037,7 +10008,7 @@ function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?
     const entry = draft.pending[key] as any;
     if (entry?.type !== "field") {
       const value = sent?.find((s) => s.key === key)?.value;
-      if (sent) earlySettles.set(key, { value, sentAt, at: Date.now() });
+      if (sent) holdEarlySettle(key, value, sentAt, [...lockIds]);
       continue;
     }
     const ours = entry.lock !== undefined
@@ -10452,11 +10423,6 @@ function applyGestureInDraft(draft: any, msg: GestureMessage) {
   });
 }
 
-// Whether a lock's value and a row value are the same write. Objects compare
-// by JSON: both sides may have crossed a structured-clone boundary.
-function sameLockValue(a: unknown, b: unknown): boolean {
-  return a === b || (a !== null && b !== null && typeof a === "object" && typeof b === "object" && JSON.stringify(a) === JSON.stringify(b));
-}
 
 // When this window last wrote a field it still holds a lock on (0 for none):
 // the ordering clock every cross-window write of the field is judged by.
@@ -10631,70 +10597,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.sessionsProjection[scopeKey] = { ...slot, receivedAtMono };
     }
   }),
-  applyReplicatedFields: sync(function (this: Draft, key: string, fields: Record<string, Record<string, unknown>>, ts: number = Date.now(), release?: Record<string, Record<string, unknown>>) {
-    const rows = (this as any)[key] as Record<string, any> | undefined;
-    if (!rows) return;
-    for (const id in fields) {
-      const row = rows[id];
-      if (!row) continue;
-      for (const [field, value] of Object.entries(fields[id])) {
-        // A sibling's refused write, rolled back there: the server never took
-        // `refused`, so no echo will retire the lock this window mirrored on
-        // it. Release that lock and take the rolled-back value without a new
-        // lock. A field holding anything else has moved on since; leave it.
-        if (release?.[id] && field in release[id]) {
-          const refused = release[id][field];
-          const rk = `${key}:${id}:${field}`;
-          const held = this.pending[rk] as any;
-          const mirrored = held?.type === "field" && sameLockValue(held.value, refused);
-          if (!mirrored && (held?.type === "field" || !sameLockValue(row[field], refused))) continue;
-          if (mirrored) delete this.pending[rk];
-          if (value === undefined) delete row[field];
-          else row[field] = value;
-          continue;
-        }
-        // The same write can reach this window twice (the gesture bridge and
-        // the follower's replicated mut), in either order with its server
-        // acknowledgement. A row already holding the value with no lock on it
-        // has had it acknowledged and echoed: a fresh lock there would wait
-        // for an echo that already came. A lock already holding the value
-        // keeps the acknowledgement the bridge stamped on it.
-        //
-        // A write older than this window's own lock on the field is stale: a
-        // mut that waited in the channel while this window wrote the field
-        // again would put back the value the newer write replaced, under a
-        // lock the server, holding the newer write, never echoes.
-        const k = `${key}:${id}:${field}`;
-        const prev = this.pending[k] as any;
-        const locked = prev?.type === "field";
-        if (locked && fieldLockTs(this, k) > ts) continue;
-        // The same write, or an older one, already landed here and was
-        // acknowledged: the row holds the server's state since.
-        if (!locked && (retiredAckTs.get(k) ?? -Infinity) >= ts) continue;
-        // Only the server's kill transition writes inbox_killed_at, so the stamp
-        // a row holds is the newest kill: a sibling's clear made before it (an
-        // undone kill's mut, late behind a redo) is stale, and its lock would
-        // wait for a null echo that kill never sends. A tie is dropped too:
-        // skipping a mirror plants nothing, so the server's own row heals it,
-        // where a stale clear held under a lock never would.
-        if (field === "inbox_killed_at" && value == null && typeof row[field] === "number" && row[field] >= ts) continue;
-        if (!locked && value !== undefined && sameLockValue(row[field], value)) continue;
-        if (value === undefined) delete row[field];
-        else row[field] = value;
-        // The lock mirrors the one the sibling's action holds, and an action
-        // holds one only on a local-first field. Elsewhere (a chat read mark,
-        // which the server stamps with its own clock) the sibling holds none,
-        // no acknowledgement would ever reach this one, and it kept a read
-        // mark twelve hours stale over every later push and every later read.
-        if (!actionLocksField(key, field)) {
-          if (locked) delete this.pending[k];
-          continue;
-        }
-        const ack = locked && prev.ack && sameLockValue(prev.value, value) ? prev.ack : undefined;
-        this.pending[k] = fieldLockEntry(value, ts, ack);
-        takeEarlySettle(this, k);
-      }
-    }
+  // A follower's edited fields land through the engine (_applyReplicatedFields,
+  // store/syncReplication's host); a settle that reached this window before
+  // the mut that plants a mirror is applied right after it (replicatedFieldPolicy).
+  settleEarlyMirrors: sync(function (this: Draft, keys: readonly string[]) {
+    for (const k of keys) if (takeEarlySettle(this.pending as any, k)) noteAckedLock();
   }),
   protectReplicatedWrite: sync(function (this: Draft, key: string, entries: Array<{ id: string; field: string; value: unknown; ts?: number; ack?: unknown }>) {
     const rows = (this as any)[key] as Record<string, any> | undefined;
@@ -11253,7 +11160,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   dropRows: sync(function (this: Draft, key: string, ids: string[]) {
     const coll = (this as any)[key];
     if (!coll) return;
-    for (const id of ids) if (id in coll) delete coll[id];
+    for (const id of ids) if (hasRow(coll, id)) deleteRow(coll, id);
   }),
   activeProjectPath: null,
   activeProjectFilter: null,
@@ -11790,7 +11697,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // session id so the daemon never recreates it. Owner-only; the menus offer it
   // only on the viewer's own rows.
   deleteSession: action(function (this: Draft, id: string) {
-    advanceSelection(this, sessionPastRemoved(this, [id]));
+    const next = sessionPastRemoved(this, [id]);
+    if (next !== undefined) advanceSelection(this, next);
     delete this.sessions[id];
     delete this.conversations[id];
     delete this.messages[id];
@@ -12251,6 +12159,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const next = nextSessionPastRemoved(computeVisualOrder(this), id, new Set(ids));
     if (!setSessionSnoozeInDraft(this, id, until)) return;
     for (const sid of ids.slice(1)) setSessionSnoozeInDraft(this, sid, until);
+    // A pane showing it keeps it (sessionPastRemoved), so no pointer moves.
+    if (stageShowsSession(this.tabs.find((t) => t.id === this.activeTabId), ids)) return;
     if (ids.includes(this.currentSessionId ?? "")) {
       declareViewNav("gesture");
       this.currentSessionId = next?._id ?? null;
@@ -12913,6 +12823,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     row.background_sessions = background ? [...rest, sessionId] : rest;
   }),
 
+  // "Park idle sessions" on an overload alert: the daemon hears the stamp in its next report answer.
+  requestIdlePark: asyncAction(function (this: Draft, deviceId: string) {
+    const row = Object.values(this.machineResources ?? {}).find((r: any) => r.device_id === deviceId) as any;
+    if (row) row.idle_park_requested_at = Date.now();
+  }),
+
   hibernateSession: asyncAction(function (this: Draft, requestId: string, convId: string, _sessionId: string, _ownerDeviceId: string) {
     stampSessionCommand(this, { _id: requestId, conversation_id: convId, command: "hibernate_session" });
   }),
@@ -13000,6 +12916,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         appendOptimisticMessage(this, convId, agentType === "codex" ? "<turn_aborted>" : "[Request interrupted by user]");
       }
     }
+    if (command === "reconfigureSession" && extraArgs) paintReconfigure(this, convId, extraArgs);
     if (optimistic && this.sessions[convId]) Object.assign(this.sessions[convId], optimistic);
   }),
 
@@ -13571,19 +13488,18 @@ const inboxStoreConfig = (set: any, get: any) => ({
         return out;
       });
     }
-    let { table, pending } = applySyncTable(
-      field, incoming, base.pending, prevCollection,
-      (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
-        ? {
-            isDelta: config.isDelta,
-            ignoreFields: config.ignoreFields,
-            deepFields: config.deepFields as string[] | undefined,
-            preserveFields: config.preserveFields,
-            pruneAbsentScope: config.pruneAbsentScope,
-            incomingLiftsExcludes: config.incomingLiftsExcludes,
-          }
-        : undefined,
-    );
+    const syncOpts = (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
+      ? {
+          isDelta: config.isDelta,
+          ignoreFields: config.ignoreFields,
+          deepFields: config.deepFields as string[] | undefined,
+          preserveFields: config.preserveFields as string[] | undefined,
+          pruneAbsentScope: config.pruneAbsentScope,
+          incomingLiftsExcludes: config.incomingLiftsExcludes,
+        }
+      : undefined;
+    let { table, pending } = applySyncTable(field, incoming, base.pending, prevCollection, syncOpts);
+    if (field === "liveElements") shadowSyncTable(field, incoming as any[], syncOpts, table as any, pending as any);
 
     if (config.altKey) {
       // applySyncTable hands back the BASE table/pending objects when a push
@@ -14035,16 +13951,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   updateSessionProject: action(function (this: Draft, id: string, projectPath: string) {
-    dropFolderBoundTeamPick(this, id, projectPath);
-    if (this.sessions[id]) {
-      this.sessions[id].project_path = projectPath;
-      this.sessions[id].git_root = projectPath;
-    }
-    if (!this.conversations[id]) {
-      this.conversations[id] = { _id: id } as any;
-    }
-    this.conversations[id].project_path = projectPath;
-    this.conversations[id].git_root = projectPath;
+    paintSessionProject(this, id, projectPath);
   }),
 
   // The machine row's stamp. Local-only (`sync`): the conversations table has no
@@ -14167,24 +14074,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   markKilling: action(function (this: Draft, id: string) {
-    let newSessionId = this.currentSessionId;
-    if (this.currentSessionId === id) {
-      const next = nextSessionPastRemoved(computeVisualOrder(this), id, new Set([id]));
-      newSessionId = next?._id ?? null;
-    }
+    const newSessionId = sessionPastRemoved(this, [id]);
     delete this.sessions[id];
     // Killing an already-dismissed session HARD-REMOVES its inbox row, so a
     // sibling window still holding that row would re-put it and the killed card
     // would come back (gestureBridge.ts). Scoped to the session row because
     // that is all this action drops — the conversation stays cached.
     broadcastGesture({ kind: "forget", ids: [id], scope: "session-row", ts: Date.now() }, bridgeUserId(this));
-    declareViewNav("gesture");
-    this.currentSessionId = newSessionId;
-    recordCurrentConversationPointer(this, newSessionId ?? undefined);
-    // Same lockstep as commitCurrentSession / hideSessionInDraft: advancing the
-    // selection must rewrite the active inbox tab's `?s=`, or the re-assert effect
-    // snaps the view back onto the just-removed session.
-    syncActiveInboxTabPath(this, newSessionId);
+    if (newSessionId !== undefined) advanceSelection(this, newSessionId);
   }),
 
 
@@ -14573,6 +14470,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // =====================
   // SESSION ID RESOLUTION
   // =====================
+
+  _yieldLaunchFields: sync(function (this: Draft, id: string, created: Record<string, any> | undefined, sent: Record<string, any>) {
+    yieldLaunchFields(this, id, created, sent);
+  }),
 
   _rekeySession: sync(function (this: Draft, sessionId: string, convexId: string) {
     rekeyPending(this.pending, sessionId, convexId);
@@ -15507,6 +15408,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!team) return;
     if (fields.install !== undefined) team.apps_install = fields.install;
     if (fields.full_access !== undefined) team.apps_full_access = fields.full_access;
+  }),
+
+  // Every new huddle of the team's records by itself (teams.record_huddles).
+  setTeamRecordHuddles: asyncAction(function (this: Draft, teamId: string, on: boolean) {
+    const team = (this.teams ?? []).find((t: any) => t?._id === teamId);
+    if (team) team.record_huddles = on;
   }),
 
   // The root flag lives on the team's anchors rows; listAnchors echoes it.
@@ -16843,6 +16750,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (row) row.video_shared = include;
     return { transcriptId, include };
   }),
+  // An agent's voice muted for the whole room in this frame; dispatch runs callFace.setAgentMuted (callRooms is localFirst).
+  setCallAgentMuted: asyncAction(function (this: Draft, roomKey: string, conversationId: string, muted: boolean) {
+    const row = (this.callRooms[roomKey] ??= { _id: roomKey, locked: false, transcribe_off: false, transcribe_off_at: null });
+    row.agents_muted = withAgentMuted(row.agents_muted, conversationId, muted); return { roomKey, conversationId, muted };
+  }),
   // The avatar toggle moves on the press: the call's route for the agent
   // gains or drops `face: false` on the draft, as the server writes it.
   setCallAgentFace: asyncAction(function (this: Draft, transcriptId: string, target: string, face: boolean) {
@@ -17577,8 +17489,8 @@ async function hydrateInboxCacheFromIDB(): Promise<boolean> {
   const epoch = hydrationEpoch;
   const superseded = () => epoch !== hydrationEpoch;
 
-  (useInboxStore.getState() as any)._setIDBWrite(writePatchesToIDB);
-  (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox);
+  (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(writePatchesToIDB));
+  (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox, updateDispatch);
   const setStorageDegraded = (next: InboxStoreState["storageDegraded"]) => {
     if (useInboxStore.getState().storageDegraded === next) return;
     useInboxStore.setState({ storageDegraded: next });
@@ -17932,7 +17844,7 @@ if (!survivingInboxStore) useInboxStore.subscribe((state, prev) => {
 export const __createInboxStoreForTests = createInboxStore;
 const windowBindings = () => ({
   _heldOverlayFacts, recentlyRequestedPendingMessages, resolvedSessionPreparations, recentThawTimer, _userMsgsProbed, _idbHydrating, hydrationEpoch, _lastParityCheckAt, deferredDeletedSessions, heldAnswerDeliveries,
-  _membershipKey, _membershipVal, _visibleMemo, _pendingSendSigRef, _pendingSendSig, _placementDeadlineMemo, _placedMemo, retiredAckTs, earlySettles,
+  _membershipKey, _membershipVal, _visibleMemo, _pendingSendSigRef, _pendingSendSig, _placementDeadlineMemo, _placedMemo,
 });
 /** The live per-window bindings (collections by reference), and set() for the ones a window swaps by value. */
 export const __inboxStoreWindowBindings = {

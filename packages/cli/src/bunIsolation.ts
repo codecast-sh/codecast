@@ -7,6 +7,8 @@ if (callerCwd !== undefined) {
 }
 
 const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+/** An argv as one shell command line: a word the shell would change (an `sh -c` script, a path with a space) is single-quoted. */
+export const shellWords = (argv: string[]): string => argv.map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : quote(w))).join(" ");
 const execLine = (bunWord: string, dirWord: string, ...entryWord: string[]) => [`${CALLER_CWD_ENV}="$PWD"`, "exec", bunWord, "--no-env-file", "--cwd", dirWord, ...entryWord, '"$@"'].join(" ");
 
 /** Whether `runtime` (argv[0]) is bun, whose `.env` and bunfig autoload need turning off; node, the npm dist's runtime, has neither. */

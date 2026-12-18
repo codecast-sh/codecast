@@ -26,6 +26,7 @@ function fixture() {
     conversationIds: () => ids,
     askSidecarMtimeMs: async () => null,
     transcriptLastRealMs: async () => null,
+    transcriptIdleMs: async () => NaN,
     lifecycle: async () => life(),
     canReapPidTree: () => true,
     deliveryActive: () => false,

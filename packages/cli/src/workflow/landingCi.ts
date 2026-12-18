@@ -23,6 +23,9 @@ export type LandingCiArgs = {
   runId: string;
   /** The rebased commit about to land, and the default branch's tip it sits on. */
   tip: string;
+  /** The tip before Land put its run's trailer on it (landBatch.ts): the same tree on the same parent, so CI's pass
+   *  of it is a pass of the tip. */
+  unmarked?: string;
   onto: string;
   /** The tree the tip is checked out in, which pushes the landing branch. */
   at: string;
@@ -100,6 +103,10 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
 
   try {
     if (passed(await show(), gate.name ?? null)) { a.log(`CI (${runner}) already passed ${short(a.tip)}`); return null; }
+    if (a.unmarked && passed(await a.post("/cli/ci/show", { repository, sha: a.unmarked }), gate.name ?? null)) {
+      a.log(`CI (${runner}) already passed ${short(a.unmarked)}, which ${short(a.tip)} is with its run's trailer`);
+      return null;
+    }
   } catch (err) { return refuse(`could not read CI on ${short(a.tip)} (${message(err)})`); }
 
   const branch = `land/${a.runId}`;

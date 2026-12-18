@@ -19,6 +19,7 @@ function harness(opts: { focused?: boolean; canSend?: boolean } = {}) {
   let now = 1_000_000;
   let focused = opts.focused ?? true;
   let canSend = opts.canSend ?? true;
+  let visible = true;
   let viewing: string | null = null;
   const sent: Array<PresenceReport & { at: number }> = [];
   const timers: Array<{ id: number; at: number; fn: () => void }> = [];
@@ -29,6 +30,7 @@ function harness(opts: { focused?: boolean; canSend?: boolean } = {}) {
     idleMs: async (floor) => now - floor,
     canSend: () => canSend,
     focused: () => focused,
+    visible: () => visible,
     viewing: () => viewing,
     setTimer: (fn, ms) => {
       const id = nextTimer++;
@@ -70,6 +72,9 @@ function harness(opts: { focused?: boolean; canSend?: boolean } = {}) {
     },
     setCanSend: (c: boolean) => {
       canSend = c;
+    },
+    setVisible: (v: boolean) => {
+      visible = v;
     },
     views: () => sent.map((r) => r.viewing_conversation_id ?? null),
   };
@@ -121,23 +126,45 @@ describe("createPresenceReporter", () => {
     expect(h.sent.length).toBe(1);
   });
 
-  test("blur beyond the idle threshold clears the view; focus restores it", async () => {
+  test("blur reports the lost focus at once, clears the view past the idle threshold; focus restores it", async () => {
     const h = harness();
     await h.setView(CONV_A);
     h.setFocused(false);
     h.reporter.blur();
-    // Short blurs (a glance at the terminal) keep the session open.
-    await h.advance(VIEW_BLUR_CLEAR_MS - 1000);
-    expect(h.views()).toEqual([CONV_A]);
+    // The lost focus goes out on the view throttle, still naming the view:
+    // short blurs (a glance at the terminal) keep the session open for teammates.
+    await h.advance(VIEW_THROTTLE_MS);
+    expect(h.views()).toEqual([CONV_A, CONV_A]);
+    expect(h.sent.map((r) => r.focused)).toEqual([true, false]);
+    await h.advance(VIEW_BLUR_CLEAR_MS - VIEW_THROTTLE_MS - 1000);
+    expect(h.views()).toEqual([CONV_A, CONV_A]);
     await h.advance(2000);
-    expect(h.views()).toEqual([CONV_A, null]);
-    expect(h.sent[1].focused).toBe(false);
+    expect(h.views()).toEqual([CONV_A, CONV_A, null]);
+    expect(h.sent[2].focused).toBe(false);
     h.setFocused(true);
     h.reporter.focus();
     // The restore honors the same throttle as any view change.
     await h.advance(VIEW_THROTTLE_MS);
-    expect(h.views()).toEqual([CONV_A, null, CONV_A]);
-    expect(h.sent[2].focused).toBe(true);
+    expect(h.views()).toEqual([CONV_A, CONV_A, null, CONV_A]);
+    expect(h.sent[3].focused).toBe(true);
+  });
+
+  test("a tab going hidden sends its unfocused report at once, then nothing", async () => {
+    const h = harness();
+    await h.setView(CONV_A);
+    h.setFocused(false);
+    h.setVisible(false);
+    h.setCanSend(false);
+    h.reporter.hide();
+    await h.settle();
+    expect(h.sent.map((r) => [r.viewing_conversation_id, r.focused, r.visible])).toEqual([[CONV_A, true, true], [CONV_A, false, false]]);
+    // Said once: a second hide, a blur and heartbeats while hidden add nothing.
+    h.reporter.hide();
+    h.reporter.blur();
+    await h.advance(VIEW_BLUR_CLEAR_MS + 60_000);
+    h.reporter.heartbeat();
+    await h.settle();
+    expect(h.sent.length).toBe(2);
   });
 
   test("a hidden tab sends nothing until it is visible again", async () => {

@@ -72,6 +72,7 @@ import { useSyncWorkQueuePlaces } from "../hooks/useWorkQueue";
 import { useSyncSecrets } from "../hooks/useSyncSecrets";
 import { useSyncInitiatives } from "../hooks/useInitiatives";
 import { useSyncOrgProposals } from "../hooks/useSyncOrgProposals";
+import { useSyncOrgWaiting } from "../hooks/useSyncOrgWaiting";
 import { useSyncOrgTreeFeeder } from "../hooks/useSyncOrgTree";
 import { featurePageRedirect, useWorkspaceFeature } from "../lib/teamFeatures";
 import { useSyncInboxPriorities } from "../hooks/usePriorities";
@@ -479,6 +480,7 @@ function HostFeeders() {
   // The viewer's ranks in every workspace, for sessions serving another workspace's priority.
   useSyncPriorityRanks();
   useSyncSettings();
+  useSyncOrgWaiting();
   // Decisions open on every page, not only where they are listed: the Line's
   // decision inbox (every workspace with a line), and the page context of
   // every open decision the store holds, so opening one paints from cache.

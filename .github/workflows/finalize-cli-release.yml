@@ -499,13 +499,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # GitHub's API answers an occasional 502; under set -e one bad answer would end a 90-minute wait in seconds
+          # (1.1.357, run 47238106525). Each read gets five tries before it counts as a failure. A failed gh api prints
+          # the error body on stdout, so only a successful attempt's output is passed on.
+          gh_api() {
+            local attempt out
+            for attempt in 1 2 3 4 5; do
+              if out=$(gh api "$@"); then printf '%s\n' "$out"; return 0; fi
+              [[ "$attempt" -lt 5 ]] && sleep $((attempt * ${GH_RETRY_SECONDS:-5}))
+            done
+            echo "::error::gh api $1 failed 5 times" >&2
+            return 1
+          }
           # verify's "<status> <conclusion>" on one run, or "none" when the run has no verify job.
           verdict_of() {
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" \
+            gh_api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" \
               --jq '[.jobs[] | select(.name == "verify")][0] | if . == null then "none" else "\(.status) \(.conclusion)" end'
           }
           for _ in $(seq 1 360); do
-            own=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_COMMIT&event=push&per_page=5" \
+            own=$(gh_api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_COMMIT&event=push&per_page=5" \
               --jq '.workflow_runs | sort_by(.created_at) | last | select(. != null) | "\(.id) \(.status) \(.conclusion)"')
             if [[ -n "$own" ]]; then
               read -r run_id status conclusion <<<"$own"
@@ -533,7 +545,7 @@ jobs:
               if [[ "$verdict" == "completed success" ]]; then green="$run_id $sha"; break; fi
               read_runs=$((read_runs + 1))
               [[ "$read_runs" -ge 5 ]] && break
-            done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30" \
+            done < <(gh_api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30" \
               --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | "\(.id) \(.head_sha) \(.conclusion)"')
             if [[ -n "$green" ]]; then
               read -r run_id sha <<<"$green"

@@ -31,9 +31,9 @@ export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-
 export const JOB_NEED_GB = BUILTIN_JOBS.find((j) => j.name === "cast check")?.memoryGb ?? 8;
 
 /**
- * The time one `cast check --elsewhere` may spend across every host. flow-check.sh asks at most twice, each ask after
- * up to 3 min of local queueing, inside the Check segment's 3600 s Verify: 2 x (180 + 1200) leaves ten minutes spare,
- * so the stop names the machines tried rather than the runner killing Verify with a 124 that reads as a failed check.
+ * The time one `cast check --elsewhere` may spend across every host. flow-check.sh asks again while no machine has
+ * room, and stops an ask still running at its own deadline inside the Check segment's 3600 s Verify, so the stop
+ * names the machines tried rather than the runner killing Verify with a 124 that reads as a failed check.
  */
 export const ELSEWHERE_BUDGET_S = 1200;
 /** A host given less than this would only start a first pass it cannot finish. */

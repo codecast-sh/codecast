@@ -2096,7 +2096,7 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     localFirst: true,
     unprotectedFields: ["routes"],
-    sync: { isDelta: true, deepFields: ["speakers", "segments"] },
+    sync: { isDelta: true, deepFields: ["speakers", "segments", "notes"] },
     writtenBy: ["transcripts"],
   },
   clientState: {
@@ -2510,6 +2510,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   decisionDetails: "shared",
   planDetails: "shared",
   orgTemplateInstances: "shared",
+  orgWaiting: "shared",
   decisionThreads: "shared",
   decisionComments: "shared",
   sideAnswers: "shared",

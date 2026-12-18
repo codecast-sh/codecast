@@ -54,8 +54,7 @@ import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
 import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
-import { snapshotClaudeProfile } from "../../lib/claudeProfilePick";
-import { rollBackRefusedProjectSwitch } from "../../lib/projectSwitchRollback";
+import { commitProjectSwitch } from "../../lib/projectSwitch";
 import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, machineSwitchDropsClaudeProfile, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
@@ -189,7 +188,6 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     };
   }, [cloudSpec, cloudLaunchKey, liveMeta?.agentType, liveMeta?.model, liveMeta?.effort, cloudStatus.connected, cloudStatus.problem?.kind, cloudStatus.problem?.sentence, cloudStatus.problem?.resetsAt, cloudStatus.device, cloudConnectedTo, conversation._id]);
   const convex = useConvex();
-  const convCommand = useInboxStore((s) => s.convCommand);
 
   // --- machine row --------------------------------------------------------
   // Devices heartbeat every ~30s, so this subscription re-renders the switcher a
@@ -451,23 +449,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // The shared toggle only means something for a park; a native host
     // folder has no worktree-or-root choice to re-issue.
     if (opts.onlyCloudPark && !cloudPark) return;
-    const store = useInboxStore.getState();
     const id = storeSession?._id || conversation._id;
-    // What to restore on failure: nothing for a machine-only reconfigure,
-    // which never touched the row's project.
-    const prevPath = machineOnly ? undefined : currentPath;
-    if (!machineOnly) store.updateSessionProject(id, trimmed);
+    // A profile the target machine lacks is left, as the picker already shows: the server refuses the switch otherwise.
+    const dropClaudeProfile = machineSwitchDropsClaudeProfile(storeSession as any, cloudPark ? target : targetDeviceId ? machineChips.find((d) => d.device_id === targetDeviceId) : undefined) && !!targetDeviceId;
     // Always push the switch to the daemon so it kills + recreates the tmux at
-    // the new cwd. A freshly-created stub has no Convex id yet — its id arrives
-    // via the in-flight create promise, so wait for that rather than dropping
-    // the switch on the floor (which left the label and the tmux diverged).
-    let convexId = isConvexId(id) ? id : store.getConvexId(id);
-    if (!convexId) {
-      const pending = store.awaitSessionCreate(id);
-      if (pending) convexId = await pending.catch(() => undefined);
-    }
-    if (!convexId) return;
-    // A cloud session's worktree is made on the HOST by the daemon that
+    // the new cwd. A cloud session's worktree is made on the HOST by the daemon that
     // prepares it. Asking the local daemon for one here would make a second,
     // unused worktree on this machine and route the session at it. Every
     // other target ships the user's REAL toggle (isolatedToggle), never the
@@ -475,29 +461,24 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // cloudMode is still true in this closure, and shipping it would make the
     // un-park build a laptop worktree nobody asked for (a host-native plain
     // start would likewise ask for a worktree inside a worktree).
-    // Read at call time, not from the closure: the shared toggle (and the
-    // start-from pick) set the flag and re-park in the same tick.
-    const cloudShared = useInboxStore.getState().cloudSharedCheckout;
-    // A profile the target machine lacks is left, as the picker already shows: the server refuses the switch otherwise.
-    const dropClaudeProfile = machineSwitchDropsClaudeProfile(storeSession as any, cloudPark ? target : targetDeviceId ? machineChips.find((d) => d.device_id === targetDeviceId) : undefined) && !!targetDeviceId;
-    const priorClaudeProfile = dropClaudeProfile ? snapshotClaudeProfile(id) : undefined;
-    if (dropClaudeProfile) store.setConversationClaudeProfile(id, null);
-    convCommand(convexId, "reconfigureSession", switchReconfigureArgs({
+    // The workspace and seed picks are read at send time, not from the closure:
+    // the shared toggle (and the start-from pick) set the flag and re-park in the same tick.
+    await commitProjectSwitch({
+      id,
+      path: machineOnly ? undefined : trimmed,
       dropClaudeProfile,
-      machineOnly,
-      path: trimmed,
-      cloudPark,
-      targetDeviceId: cloudPark ? target!.device_id : targetDeviceId,
-      isolated: forceIsolated ?? isolatedToggle,
-      cloudShared,
-      cloudStartFrom: resolveCloudStartFrom(useInboxStore.getState().clientState.ui),
-    })).catch((err) => {
-      if (isParkedDispatchError(err)) return;
-      // Only a refusal puts back the path and the profile the switch dropped, and says it failed: a failure left queued replays the switch
-      // (rollBackRefusedProjectSwitch), as a profile pick stays quiet on one.
-      if (rollBackRefusedProjectSwitch(err, { convexId: convexId!, id }, { path: prevPath ? { prev: prevPath, shown: trimmed } : undefined, claudeProfile: priorClaudeProfile })) toastWriteError(err, "Failed to switch project");
+      args: () => switchReconfigureArgs({
+        dropClaudeProfile,
+        machineOnly,
+        path: trimmed,
+        cloudPark,
+        targetDeviceId: cloudPark ? target!.device_id : targetDeviceId,
+        isolated: forceIsolated ?? isolatedToggle,
+        cloudShared: useInboxStore.getState().cloudSharedCheckout,
+        cloudStartFrom: resolveCloudStartFrom(useInboxStore.getState().clientState.ui),
+      }),
     });
-  }, [storeSession, conversation._id, convCommand, currentPath, isolatedToggle, cloudMode, cloudHost, routedMachine, machineChips, scopedDeviceId]);
+  }, [storeSession, conversation._id, currentPath, isolatedToggle, cloudMode, cloudHost, routedMachine, machineChips, scopedDeviceId]);
 
   const updateClientUI = useInboxStore((s) => s.updateClientUI);
   const setSessionTargetDevice = useInboxStore((s) => s.setSessionTargetDevice);

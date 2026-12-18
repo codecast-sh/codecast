@@ -22,7 +22,7 @@ beforeEach(() => {
   calls = [];
   useInboxStore.setState({
     currentUser: { _id: ME, name: "Ada" },
-    sessionDecisions: { [D1]: { _id: D1, status: "pending", asked_user_ids: [ME], holder: { kind: "user", id: ME }, in_queue: true, snoozed_until: null, created_at: 1 } },
+    sessionDecisions: { [D1]: { _id: D1, status: "pending", blocking: true, asked_user_ids: [ME], holder: { kind: "user", id: ME }, in_queue: true, snoozed_until: null, created_at: 1 } },
     pending: {},
   } as any);
 });

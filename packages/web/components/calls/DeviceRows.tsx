@@ -4,15 +4,16 @@
 // live room AND remembers the choice for the next join, and every picker reads
 // the remembered choice back from the store, so no two surfaces can disagree
 // about what was chosen.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { Check, ChevronUp, Mic, Video, type LucideIcon } from "lucide-react";
 import { grantDeviceNames, listDevices, switchDevice } from "../../lib/calls/callManager";
 import { chosenDevice } from "../../lib/calls/joinPrefs";
 import { bluetoothHfpConflict } from "../../lib/calls/bluetoothAudioHint";
-import { DEVICE_RANK_KEY, type DeviceKind } from "../../lib/calls/deviceRank";
+import { DEVICE_RANK_KEY, deviceChanges, onDevicesChanged, type DeviceKind } from "../../lib/calls/deviceRank";
 import { useInboxStore } from "../../store/inboxStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useEventListener } from "../../hooks/useEventListener";
+import { useRoomToEdge } from "../../hooks/useRoomToEdge";
 import { modernButton } from "../ui/modernLook";
 
 type Kind = DeviceKind;
@@ -47,6 +48,10 @@ function useDeviceLists() {
 // here too.
 function useChosenId(kind: Kind, devices: MediaDeviceInfo[] | undefined): string {
   useInboxStore((s) => (s.clientState?.ui as any)?.[DEVICE_RANK_KEY[kind]]);
+  // The microphone also turns on which speaker is chosen and on which
+  // microphone was heard alive (joinPrefs), and no store row holds the second.
+  useInboxStore((s) => (kind === "audioinput" ? (s.clientState?.ui as any)?.[DEVICE_RANK_KEY.audiooutput] : undefined));
+  useSyncExternalStore(onDevicesChanged, deviceChanges, deviceChanges);
   if (!devices?.length) return "";
   return chosenDevice(kind, devices) ?? "";
 }
@@ -242,6 +247,7 @@ export function DeviceChips({ footer }: { footer?: React.ReactNode }) {
   const chosenSpeaker = useChosenId("audiooutput", lists?.audiooutput);
   const [open, setOpen] = useState<Kind | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const room = useRoomToEdge(root, !!open, "above", 8);
   // A click outside or Escape closes the open picker; nothing listens while closed.
   const dismissTarget = open ? window : null;
   useEventListener("pointerdown", (e) => {
@@ -266,7 +272,10 @@ export function DeviceChips({ footer }: { footer?: React.ReactNode }) {
         ),
       )}
       {open && (
-        <div className="absolute bottom-full left-1/2 z-10 mb-2 max-h-[min(420px,calc(100dvh-140px))] w-[min(280px,calc(100vw-24px))] -translate-x-1/2 space-y-2 overflow-y-auto rounded-xl bg-sol-bg-alt p-1.5 shadow-2xl ring-1 ring-sol-text/5">
+        <div
+          style={room != null ? { maxHeight: Math.min(420, room) } : undefined}
+          className="absolute bottom-full left-1/2 z-10 mb-2 max-h-[min(420px,calc(100dvh-140px))] w-[min(280px,calc(100vw-24px))] -translate-x-1/2 space-y-2 overflow-y-auto overscroll-contain rounded-xl bg-sol-bg-alt p-1.5 shadow-2xl ring-1 ring-sol-text/5"
+        >
           <NameMyDevices lists={lists} refresh={refresh} />
           {CHIPS.find((c) => c.kind === open)!.menu.map((k) => (
             <DeviceList key={k} kind={k} devices={lists[k]} />

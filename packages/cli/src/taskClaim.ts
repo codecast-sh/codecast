@@ -183,6 +183,22 @@ export function parseLabelFlags(raw: readonly string[] | undefined): string[] | 
   return labels.length ? labels : undefined;
 }
 
+/** `--labels` on an update replaces the whole set: "a, b" → ["a", "b"], and "", blanks or "none" → [] (clears). */
+export function parseLabelsReplacement(raw: string | undefined): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (raw.trim().toLowerCase() === "none") return [];
+  return parseLabelFlags([raw]) ?? [];
+}
+
+/**
+ * The assignee filter for `cast task ls`. --mine is --assignee me, the same
+ * flag search, feed, pr and decide take; naming both is a mistake, not a merge.
+ */
+export function listAssigneeFilter(opts: { mine?: boolean; assignee?: string }): string | undefined {
+  if (opts.mine && opts.assignee) throw new Error("--mine is --assignee me; pass one of them.");
+  return opts.mine ? "me" : opts.assignee || undefined;
+}
+
 // Words for how work ended that are not a handoff status. A handoff always
 // moves the task to in_review, so in_review and review mean done.
 const HANDOFF_ALIASES: Record<string, HandoffStatus> = {

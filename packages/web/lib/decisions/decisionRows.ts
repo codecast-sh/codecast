@@ -7,9 +7,11 @@ import { decisionOwnerOf, type DecisionOwnerRef } from "@codecast/shared/contrac
 import { byImpact } from "@codecast/shared/contracts/decisionImpact";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import { isParkedDecision } from "@codecast/shared/contracts/decisionPark";
+import { queuesDecision, type QueueItem } from "../decisionQueue";
 
 type Row = Pick<SessionDecisionItem, "_id" | "status" | "blocking" | "created_at" | "category" | "workflow_run_id" | "gate_node_id" | "task_id" | "trial" | "card"
-  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact" | "snoozed_until" | "parked_on">;
+  | "holder" | "passed_to" | "asked_user_ids" | "user_id" | "escalated" | "area_project_id" | "source_flow" | "problem_severity" | "problem_findings" | "problem_reach" | "resolved_at" | "impact" | "snoozed_until" | "parked_on"
+  | "stack_id" | "in_queue">;
 
 export type DecisionOwner = DecisionOwnerRef;
 
@@ -22,16 +24,26 @@ export type DecisionOwner = DecisionOwnerRef;
 export const decisionOwner = (d: Row): DecisionOwner | null => decisionOwnerOf(d as Parameters<typeof decisionOwnerOf>[0]);
 
 export const ownerKey = (o: DecisionOwner | null): string => (o ? `${o.kind}:${o.id}` : "none");
-export const ownedBy = (d: Row, userId: string | null | undefined): boolean => {
-  const o = decisionOwner(d);
-  return !!userId && o?.kind === "user" && o.id === userId;
-};
 
 export const isOpen = (d: Pick<Row, "status">) => d.status === "pending";
 /** Escalated counts only while it is open: an answer leaves the flag on the resolved row. */
 export const isEscalated = (d: Pick<Row, "status" | "escalated">) => isOpen(d) && !!d.escalated;
 /** A decision a flow's run asked about a problem: what Flows' For you lists. */
 export const isFlowDecision = (d: Pick<Row, "workflow_run_id" | "task_id">) => !!d.workflow_run_id && !!d.task_id;
+
+/** A session parked on a terminal question or permission prompt, as a row of Mine: the Decisions queue
+ *  (hooks/useDecisionQueue, the sidebar's count) holds it with no `cast decide` row behind it, so Mine draws it from
+ *  that queue item, or the page would say "Nothing waits on you" beside the sidebar's 1. It opens its session, where
+ *  it is answered; nothing else acts on it (no peek, selection, owner change or pager). */
+export type TerminalAskRow = SessionDecisionItem & { terminal: "ask" | "permission" };
+export const isTerminalAsk = (d: object): d is TerminalAskRow => "terminal" in d;
+export function terminalAskRow(item: QueueItem, me: string | null | undefined): TerminalAskRow {
+  return {
+    _id: item.key, conversation_id: item.conversationId, session_id: item.session?.session_id ?? "", user_id: me ?? undefined,
+    asked_user_ids: me ? [me] : undefined, question: item.question, session_title: item.session?.title, options: [],
+    blocking: true, status: "pending", created_at: item.createdAt, terminal: item.source === "permission" ? "permission" : "ask",
+  };
+}
 
 export type DecisionKind = "question" | "step" | "fix";
 export const DECISION_KINDS: readonly DecisionKind[] = ["question", "step", "fix"];
@@ -119,7 +131,9 @@ export function inTab(d: Row, tab: DecisionTab, me: string | null): boolean {
   if (!isOpen(d)) return false;
   // The viewer's park takes it out of Mine until it comes back; Parked holds it meanwhile.
   if (tab === "snoozed") return isParkedDecision(d);
-  if (tab === "mine") return ownedBy(d, me) && !isParkedDecision(d);
+  // Mine is the viewer's Decisions queue, by the one rule the sidebar's count reads (useDecisionQueue): a park takes a
+  // row out of the queue (in_queue false), and an advisory ask, which waits on nobody, lists under Team.
+  if (tab === "mine") return queuesDecision(d, me ?? undefined);
   if (tab === "unassigned") return !decisionOwner(d);
   if (tab === "escalated") return isEscalated(d);
   return true;

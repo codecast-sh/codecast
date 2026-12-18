@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { BackHandler, Pressable, View } from "react-native";
 import { useRouter } from "expo-router";
+import { useQuery } from "convex/react";
+import { api } from "@codecast/convex/convex/_generated/api";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
@@ -25,6 +27,7 @@ import { ReactionAnnouncer, ReactionTray } from "@/components/calls/CallReaction
 import { ThreadSheet } from "@/components/calls/CallThreadSheet";
 import { useAddPeople, useMoreSheet } from "@/components/calls/callMoreSheet";
 import { styles } from "@/components/calls/callStageStyles";
+import { CallAgentsRow } from "@/components/calls/AgentControls";
 
 // The call stage, phone-shaped. The same design intents as the web stage,
 // re-derived for a hand-held portrait screen:
@@ -69,6 +72,9 @@ export default function CallScreen() {
   const [reacting, setReacting] = useState(false);
   const thread = useCallThreadUnread(connected ? call.roomKey : null, threadOpen);
   const transcribing = useRoomTranscribing(call.roomKey);
+  // The agents in the room: the live record's session routes (the same
+  // getLive subscription the captions ride).
+  const liveRecord = useQuery(api.transcripts.getLive, call.roomKey ? { room_key: call.roomKey, tail: 3 } : "skip");
   // Typing in the thread: the faces fold away so the lines get the room.
   const typing = useKeyboardUp(threadOpen);
   const addPeople = useAddPeople(call);
@@ -155,6 +161,7 @@ export default function CallScreen() {
       ) : (
         <>
           <Captions roomKey={call.roomKey} on={transcribing.on} />
+          <CallAgentsRow roomKey={call.roomKey} routes={liveRecord?.routes} />
           {call.error && (
             <View style={styles.errorBar}>
               <Ionicons name="warning-outline" size={13} color={Theme.orange} />

@@ -33,6 +33,7 @@ import {
   type PresenceRow,
 } from "./presencePolicy";
 import { canAccessConversation, viewingAccessStamp, workspaceGrantsAccess, workspaceKey } from "./lib/access";
+import { recordView } from "./lib/sessionViews";
 import type { Id } from "./_generated/dataModel";
 import { PUSH_TYPE_LABELS } from "./lib/pushPrivacy";
 import { DECISION_PUSH_TYPE, liveDecisionPush, settleDecisionWaiting } from "./lib/decisionRing";
@@ -619,17 +620,33 @@ export const flush = internalMutation({
 // when the id changes (the row is hot, see ct-44788), and a changed id is
 // checked against conversation access first: a client cannot claim to sit in
 // a session it cannot open.
+//
+// A report that names its window (client_id, surface) also feeds that
+// window's own line in the person's session view log (lib/sessionViews.ts),
+// where only a focused window counts as viewing. The log is the person's
+// alone; nothing of it reaches user_presence or the roster.
 export const reportPresence = mutation({
   args: {
     focused: v.boolean(),
     idle_ms: v.number(),
     viewing_conversation_id: v.optional(v.id("conversations")),
+    client_id: v.optional(v.string()),
+    surface: v.optional(v.string()),
+    visible: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return;
     const now = Date.now();
     const lastInputAt = now - Math.max(0, Math.min(args.idle_ms, 7 * 24 * 3600_000));
+    if (args.client_id && args.surface) {
+      await recordView(ctx, userId, { surface: args.surface, clientId: args.client_id }, {
+        viewing: args.viewing_conversation_id ?? null,
+        focused: args.focused,
+        hidden: args.visible === false,
+        lastInputAt,
+      }, now);
+    }
     const existing = await ctx.db
       .query("user_presence")
       .withIndex("by_user", (q: any) => q.eq("user_id", userId))
