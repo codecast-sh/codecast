@@ -16839,7 +16839,7 @@ withMessageEventOptions(trigger.command("update"))
         process.exit(1);
       }
       if (!result.success) {
-        console.error(`${id} was not updated: only a scheduled or paused trigger takes this edit, and a running one takes --prompt, --title, --every and --precheck alone (cast trigger show ${id} says which it is). To look again after the run you are in: cast trigger complete ${id} --again-in 30m`);
+        console.error((await import("./triggerUpdateRefusal.js")).triggerUpdateRefusal(id, result.status));
         process.exit(1);
       }
       if (!result.changed?.length) {
