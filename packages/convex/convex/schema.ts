@@ -82,6 +82,7 @@ import { passkeyTables } from "./passkeysSchema";
 import { vaultAccessTables } from "./vaultAccessSchema";
 import { secretValueTables } from "./secretValuesSchema";
 import { accessLogTables } from "./accessLogSchema";
+import { sessionRecapTables } from "./sessionRecapsSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
 import { agentTaskTables } from "./agentTasksSchema";
@@ -189,6 +190,7 @@ export default defineSchema({
   ...channelTables,
   ...passkeyTables,
   ...accessLogTables,
+  ...sessionRecapTables,
   ...teamReadKeyTables,
   ...dataDeletionTables,
   // Triggers (`cast trigger`): the triggers, their edit history and precheck skips.
