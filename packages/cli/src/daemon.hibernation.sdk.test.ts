@@ -8,11 +8,11 @@ import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  clearHibernationPark, flushHibernationStamps, hibernateSessionNow, publishHookStatus, resetHibernationRefusalsForTests,
+  clearHibernationPark, flushHibernationStamps, hibernateSessionNow, noteSdkResume, publishHookStatus, resetHibernationRefusalsForTests,
   runHibernationPass, sdkHostStopped, sessionParkStateForTests, setClaudeSdkBackendForTests, setSyncServiceForTests,
   type HibernationPassIo,
 } from "./daemon.js";
-import { DEFAULT_SDK_IDLE_PARK_MS, expectHibernationExit, hibernationPolicyFor, sdkHostedSessions } from "./hibernation.js";
+import { DEFAULT_SDK_IDLE_PARK_MS, HIBERNATE_RESUME_GRACE_MS, expectHibernationExit, hibernationPolicyFor, sdkHostedSessions } from "./hibernation.js";
 import { descendantRows, snapshotProcessTableAsync } from "./processTable.js";
 import { ClaudeSdkBackend, type ClaudeSdkBackendDeps } from "./claudeSdk/backend.js";
 import { hostProcessAlive, readHostState } from "./claudeSdk/client.js";
@@ -54,7 +54,8 @@ function fixture(world: FakeWorld) {
     stopped: (c, s, why, cards) => sdkHostStopped(sync, c, s, why, cards),
     tooOld: () => {},
     sessionChanged: () => {},
-    resumed: (c, s) => clearHibernationPark(s, c),
+    // The daemon's resumed hook: the resume is stamped, then the bind clears the park.
+    resumed: (c, s) => { noteSdkResume(s); clearHibernationPark(s, c); },
     transcriptHas: async () => false,
     mayResume: async () => true,
     resumeAccount: async (_c, saved) => ({ account: saved }),
@@ -130,8 +131,10 @@ test("cast hibernate parks an SDK-hosted session, and a send and cast wake each 
   await flushHibernationStamps();
   expect(f.writes.some((w) => w.hibernatedAt === null)).toBe(true);
 
-  // Parked again, `cast wake` (resume_session: ensure, user initiated) brings it back.
-  expect(await f.hibernate()).toEqual({ result: "hibernated" });
+  // Just resumed, it is refused as a pane is; past the resume grace it parks again,
+  // and `cast wake` (resume_session: ensure, user initiated) brings it back.
+  expect(await f.hibernate()).toEqual({ result: "skipped_recently-resumed", error: "not parked: recently-resumed" });
+  expect(await hibernateSessionNow(f.sessionId, undefined, { ...f.io, now: () => Date.now() + HIBERNATE_RESUME_GRACE_MS })).toEqual({ result: "hibernated" });
   expect(f.backend.isRunning(f.conv)).toBe(false);
   expect(await f.backend.ensure(f.conv, { userInitiated: true })).not.toBeNull();
   expect(f.backend.isRunning(f.conv)).toBe(true);
@@ -185,12 +188,18 @@ test("the idle pass parks an SDK-hosted session silent past the SDK bar, its who
   expect(f.backend.owns(f.conv)).toBe(true);
   expect(sessionParkStateForTests(f.sessionId)).toMatchObject({ parked: true, status: "hibernated" });
   expect(f.completed).toEqual([]);
-  // Parked, it is no longer a candidate, and its next message resumes it.
+  // Parked, it is no longer a candidate.
   expect(await pass(86_400_000)).toBe(0);
+  // `cast wake` (ensure, no message): its transcript is as silent as before, and
+  // the resume grace still keeps the next pass from parking it straight back.
+  expect(await f.backend.ensure(f.conv, { userInitiated: true })).not.toBeNull();
+  expect(sessionParkStateForTests(f.sessionId).parked).toBe(false);
+  expect(await pass(86_400_000)).toBe(0);
+  expect(f.backend.isRunning(f.conv)).toBe(true);
+  // Its next message reaches the resumed host.
   await f.backend.deliver(f.conv, "m2", "Reply with exactly the word pong and nothing else.");
   await idleAfterTurn(f, 2);
   expect(world.fakeLog().filter((l) => l.startsWith("spawn ")).at(-1)).toContain("--resume=");
-  expect(sessionParkStateForTests(f.sessionId).parked).toBe(false);
 }, T);
 
 test("the idle pass lists only running, unparked Claude sessions", () => {
