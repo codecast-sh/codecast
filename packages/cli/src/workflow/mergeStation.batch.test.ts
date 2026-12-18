@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "../proc.js";
 import { T, setup } from "./mergeStation.testkit";
+import { defaultExec } from "../lineMerge";
+import { withRunTrailer } from "./landBatch";
 
 // The waiting half of Land as a merge queue (landBatch.ts): a `cast ship land` that waits in line leaves its head on
 // land/<runId> and a note naming it, and stops waiting when a holder ahead landed it (its Codecast-Run trailer on main:
@@ -40,6 +42,21 @@ function holderLands(s: Setup, runId = RUN): string {
   s.git(dir, "commit", "-q", "--amend", "-m", `${s.git(dir, "log", "-1", "--format=%B", "HEAD")}\n\n${"Codecast-Run"}: ${runId}`);
   s.git(dir, "push", "-q", "origin", "HEAD:main");
   return s.git(dir, "rev-parse", "HEAD");
+}
+
+/** A holder's stack, unpushed: its own change, then `change` (a commit or land/<runId>) carried onto it with the run's
+ *  trailer, as step 2 stacks a mate. Returns the carried commit, the one CI reads red. */
+function holderStacks(s: Setup, change = `refs/heads/land/${RUN}`, runId = RUN): string {
+  const dir = holderClone(s);
+  s.write(dir, "holder.txt", "the holder's own change\n");
+  s.git(dir, "add", "holder.txt");
+  s.git(dir, "commit", "-q", "-m", "holder's change");
+  s.git(dir, "fetch", "-q", "origin", change);
+  s.git(dir, "cherry-pick", "FETCH_HEAD");
+  s.git(dir, "commit", "-q", "--amend", "-m", `${s.git(dir, "log", "-1", "--format=%B", "HEAD")}\n\nCodecast-Run: ${runId}`);
+  const sha = s.git(dir, "rev-parse", "HEAD");
+  s.git(dir, "push", "-q", "origin", `${sha}:refs/heads/holder-stack-${clones}`);
+  return sha;
 }
 
 /** A holder's batch went red on `parent`: the marker commit on land-red/<runId> holding the brief. */
@@ -99,7 +116,7 @@ describe("cast ship land waiting in line", () => {
       // It left the line, and its branch with it.
       expect(s.posts.filter((p) => p.path === "/cli/repo-lease").at(-1)!.body.op).toBe("release");
       expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
-      expect(s.logged.some((l) => l.includes(`landed in a batch ahead of it in line, as ${carried.slice(0, 10)}`))).toBe(true);
+      expect(s.logged.some((l) => l.includes(`is on main already, as ${carried.slice(0, 10)}, carried there with its run's trailer`))).toBe(true);
     } finally { s.done(); }
   }, T);
 
@@ -142,7 +159,7 @@ describe("cast ship land waiting in line", () => {
       let takes = 0;
       s.answers["/cli/repo-lease"] = (body) => {
         if (body.op !== "take") return body.op === "release" ? { released: true } : held();
-        if (++takes === 3) redMarker(s, head, brief);
+        if (++takes === 3) redMarker(s, holderStacks(s), brief);
         return inLine;
       };
       const r = await s.land(head, fast);
@@ -151,6 +168,65 @@ describe("cast ship land waiting in line", () => {
       expect(onOrigin(s, `refs/heads/land-red/${RUN}`)).toBe("");
       expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
       expect(s.posts.filter((p) => p.path === "/cli/repo-lease").at(-1)!.body.op).toBe("release");
+    } finally { s.done(); }
+  }, T);
+
+  test("a red marker on a stack of an older attempt of the run (its trailer, not this head's edits) is taken off and read as nothing", async () => {
+    const s = setup();
+    try {
+      // The run's older head, stacked by a holder with the run's trailer; the run has since been fixed.
+      const older = s.branch("feature.txt", "old\n");
+      s.git(s.work, "push", "-q", "origin", `${older}:refs/heads/land/${RUN}`);
+      redMarker(s, holderStacks(s), "the older attempt's brief");
+      s.git(s.work, "checkout", "-q", "change");
+      const head = s.commit("feature.txt", "fixed\n", "fix the feature");
+      s.git(s.work, "checkout", "-q", "main");
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("fixed");
+      expect(onOrigin(s, `refs/heads/land-red/${RUN}`)).toBe("");
+      expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("a visit that ran out its wait keeps its place and land/<runId> (exit 4); the next visit, granted at once, lands and takes the branch away", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      let free = false;
+      const takes: Array<string | undefined> = [];
+      s.answers["/cli/repo-lease"] = (body) => {
+        if (body.op !== "take") return body.op === "release" ? { released: true } : held();
+        takes.push(body.token);
+        return free ? held() : inLine;
+      };
+      const first = await s.land(head, { ...fast, leaseLineMs: 200 });
+      expect(first.code).toBe(4);
+      expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe(head);
+      expect(s.posts.some((p) => p.path === "/cli/repo-lease" && p.body.op === "release")).toBe(false);
+      free = true;
+      const asked = takes.length;
+      const second = await s.land(head, fast);
+      expect(second.code).toBe(0);
+      expect(s.marked(second.line, head)).toBe(true);
+      // Asked once, in the place the first visit kept.
+      expect(takes.slice(asked)).toEqual([takes[0]]);
+      expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("a visit that finds itself landed before asking the line gives up the place an earlier visit kept, and its land/<runId>", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      s.git(s.work, "push", "-q", "origin", `${head}:refs/heads/land/${RUN}`);
+      writeFileSync(join(s.runDir, "merge-lease-token"), "kept-token\n");
+      const carried = holderLands(s);
+      const r = await s.land(head, fast);
+      expect(r).toEqual({ code: 0, line: carried });
+      const leases = s.posts.filter((p) => p.path === "/cli/repo-lease");
+      expect(leases.map((p) => [p.body.op, p.body.token])).toEqual([["release", "kept-token"]]);
+      expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
     } finally { s.done(); }
   }, T);
 
@@ -182,6 +258,32 @@ describe("cast ship land's run trailer", () => {
       expect(s.git(s.work, "rev-parse", `${r.line}~2`)).toBe(theirs);
       expect(s.git(s.work, "log", "-1", "--format=%B", r.line)).toBe("second of two\n\nCodecast-Session: jx7abcd\nCodecast-Run: run_1");
       expect(s.git(s.work, "log", "-1", "--format=%B", `${r.line}^`)).toBe("first of two");
+    } finally { s.done(); }
+  }, T);
+
+  test("the same commit marked twice, later and in another tree, is the same sha, and no hook runs on the amend", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const hooks = join(s.root, "hooks");
+      mkdirSync(hooks);
+      writeFileSync(join(hooks, "prepare-commit-msg"), `#!/bin/sh\necho HOOKED >> "$1"\n`);
+      chmodSync(join(hooks, "prepare-commit-msg"), 0o755);
+      s.git(s.work, "config", "core.hooksPath", hooks);
+      const mark = async () => {
+        const tree = await s.scratch(s.work, head);
+        try {
+          const r = withRunTrailer(defaultExec, tree.path, RUN);
+          if (!("sha" in r)) throw new Error(r.failed);
+          return r.sha;
+        } finally { await tree.release(); }
+      };
+      const one = await mark();
+      await new Promise((r) => setTimeout(r, 1100));
+      const two = await mark();
+      expect(two).toBe(one);
+      expect(s.marked(one, head)).toBe(true);
+      expect(s.git(s.work, "log", "-1", "--format=%cn %ce %cd", one)).toBe(s.git(s.work, "log", "-1", "--format=%cn %ce %cd", head));
     } finally { s.done(); }
   }, T);
 

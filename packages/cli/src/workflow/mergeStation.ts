@@ -223,17 +223,23 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const settle = async (o: LineOutcome): Promise<MergeStationResult> => {
     offSignals();
     if ("red" in o) return { code: 7, line: o.red };
-    log(`${short(head)} landed in a batch ahead of it in line, as ${short(o.landed)}; its before-merge steps went out with that batch`);
+    log(`${short(head)} is on ${into} already, as ${short(o.landed)}, carried there with its run's trailer: its before-merge steps went out before that push`);
     const landedUrl = commitUrl(args.repository, o.landed);
     writeMergeJson(args, landedUrl, o.landed);
     return await recordLanded(args, afterLease, landedUrl, o.landed, [], { from: o.from });
   };
+  const holder = leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`);
   // Landed or red while this run was not in line (an earlier visit that kept its place, a Land that pushed and died).
+  // The place an earlier visit kept is given up first: no one behind it waits on a run that is done.
   const before = line?.check(true);
-  if (before) return await settle(before);
+  if (before) {
+    if (kept && args.repository) await args.post("/cli/repo-lease", { repository: args.repository, op: "release", token: kept, holder, run_id: args.runId }).catch(() => {});
+    line?.cleanup();
+    return await settle(before);
+  }
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
-    holding = holdRepoLease(args.post, { repository: args.repository, holder: leaseHolder(`${pr === null ? `the landing of ${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`), runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), ...(line ? { whileWaiting: line.whileWaiting } : {}), ...(args.line?.pollMs ? { pollMs: args.line.pollMs } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
+    holding = holdRepoLease(args.post, { repository: args.repository, holder, runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), ...(line ? { whileWaiting: line.whileWaiting } : {}), ...(args.line?.pollMs ? { pollMs: args.line.pollMs } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
     try { lease = await holding; }
     catch (err) {
       if (err instanceof LeaseLineWait) {

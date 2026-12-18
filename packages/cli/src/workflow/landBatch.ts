@@ -18,6 +18,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
 import { fetchOrigin, type Exec } from "../lineMerge.js";
+import { mergeTree } from "./gitMergeTree";
 
 export const RUN_TRAILER = "Codecast-Run";
 /** Where a waiting Land's head sits for a holder to stack. landingCi.ts pushes a holder's own tip under the same name
@@ -50,7 +51,9 @@ function runsOf(exec: Exec, at: string, rev: string): string[] {
 }
 
 /** The tree's HEAD with `runId`'s trailer on its message: amended when it lacks one (its tree, parents and author kept),
- *  as it is when it has it (a rebase keeps the message, so a later round finds it already there). */
+ *  as it is when it has it (a rebase keeps the message, so a later round finds it already there). The amend keeps the
+ *  commit's committer and date too, and runs no hook, so the same commit marked again (a retry, another machine) is
+ *  the same sha: a CI pass of it still counts, and a holder that marks a mate gets the commit the mate would. */
 export function withRunTrailer(exec: Exec, at: string, runId: string): { sha: string } | { failed: string } {
   const git = (...a: string[]) => exec("git", a, at);
   if (runsOf(exec, at, "HEAD").includes(runId)) return { sha: git("rev-parse", "HEAD").stdout.trim() };
@@ -62,7 +65,11 @@ export function withRunTrailer(exec: Exec, at: string, runId: string): { sha: st
     fs.writeFileSync(file, msg.stdout);
     const added = git("interpret-trailers", "--in-place", "--if-exists", "addIfDifferent", "--trailer", `${RUN_TRAILER}: ${runId}`, file);
     if (added.status !== 0) return { failed: tail(added.stderr) };
-    const amended = git("commit", "-q", "--amend", "--no-verify", "--allow-empty", "--cleanup=verbatim", "-F", file);
+    const who = git("log", "-1", "--date=raw", "--format=%cn%x00%ce%x00%cd", "HEAD").stdout.trim().split("\0");
+    if (who.length !== 3) return { failed: `the committer of ${short(git("rev-parse", "HEAD").stdout.trim())} could not be read` };
+    const [name, email, date] = who;
+    const amended = exec("git", ["-c", "core.hooksPath=/dev/null", "commit", "-q", "--amend", "--no-verify", "--allow-empty", "--cleanup=verbatim", "-F", file], at,
+      { GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: date });
     if (amended.status !== 0) return { failed: tail(amended.stderr || amended.stdout) };
     return { sha: git("rev-parse", "HEAD").stdout.trim() };
   } finally {
@@ -100,13 +107,19 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
   const say = (line: string) => { if (line !== told) { told = line; o.log(line); } };
 
   /** The brief a red marker holds for this run, taken off origin once read; null when the marker is about another
-   *  head of the run (an older attempt's), which is taken off too. */
+   *  head of the run (an older attempt's), which is taken off too. A marker is this head's when the commit CI read red
+   *  is the head itself, or carries this run's trailer and already holds every edit of the head (merging the head into
+   *  it changes nothing): a stack an older attempt of the run went red in lacks what this head changed since. */
   const readRed = (): string | null => {
     const local = `refs/codecast/${red}`;
     const fetched = git("fetch", "-q", "--no-write-fetch-head", "origin", `+refs/heads/${red}:${local}`);
     if (fetched.status !== 0) { say(`a red marker for this landing is on origin's ${red}, but it could not be fetched: ${tail(fetched.stderr)}`); return null; }
     const parent = git("rev-parse", "--verify", "-q", `${local}^`).stdout.trim();
-    const ours = !!parent && (parent === o.head || runsOf(o.exec, o.cwd, parent).includes(o.runId));
+    const holdsHead = () => {
+      const merged = mergeTree(o.exec, o.cwd, parent, o.head, since ? { mergeBase: since } : {});
+      return !!merged && !merged.conflicts.length && merged.tree === git("rev-parse", `${parent}^{tree}`).stdout.trim();
+    };
+    const ours = !!parent && (parent === o.head || (runsOf(o.exec, o.cwd, parent).includes(o.runId) && holdsHead()));
     const brief = git("log", "-1", "--format=%B", local).stdout.trim();
     git("update-ref", "-d", local);
     git("push", "-q", "--no-verify", "origin", "--delete", red);
@@ -119,9 +132,11 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     if (outcome) return outcome;
     if (!force && now() - lastLook < (o.checkMs ?? LINE_CHECK_MS)) return null;
     lastLook = now();
-    const remote = git("ls-remote", "origin", `refs/heads/${o.into}`, `refs/heads/${red}`);
+    const remote = git("ls-remote", "origin", `refs/heads/${o.into}`, `refs/heads/${red}`, `refs/heads/${branch}`);
     if (remote.status !== 0) { say(`could not look at origin for this landing (${tail(remote.stderr)}); looking again later`); return null; }
     const refs = new Map(lines(remote.stdout).map((l) => { const [sha, ref] = l.split(/\s+/); return [ref, sha] as const; }));
+    // An earlier visit of the run that kept its place (exit 4) left its head there: this visit takes it away.
+    if (refs.has(`refs/heads/${branch}`)) onOrigin = true;
     if (refs.has(`refs/heads/${red}`)) {
       const brief = readRed();
       if (brief) {
