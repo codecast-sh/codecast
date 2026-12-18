@@ -3,7 +3,8 @@
 import { describe, expect, test } from "bun:test";
 import { pauseAtGateCore, resumeRunAt, updateProgress } from "./workflow_runs";
 import { answerCore, askCore } from "./sessionDecisions";
-import { HOST, TEAM, TOKEN, RUN, seed } from "./workflow_runs.gate.testkit";
+import { HOST, MATE, TEAM, TOKEN, RUN, seed } from "./workflow_runs.gate.testkit";
+import { approvalOutsideOwners } from "./lib/decisionAccess";
 
 const station = { _id: "conversations_card", session_id: "sess-card", user_id: HOST, team_id: TEAM, message_count: 40 };
 const GATE = "land__card__decide";
@@ -24,7 +25,10 @@ const pause = (ctx: any) => pauseAtGateCore(ctx, { userId: HOST }, { run_id: RUN
 const report = (ctx: any, extra: Record<string, any>) => (updateProgress as any)._handler(ctx, { api_token: TOKEN, run_id: RUN, current_node_id: extra.node_id, ...extra });
 
 // The run answered at index 0 and went back to Present; then it is resumed at Decide while Present is running.
-async function answeredThenResumed(routed: boolean) {
+// `how` the gate went on from the answer: by its edge key, by a question back, or as a question back from before
+// gate_routed_at existed (nothing stamped the card).
+async function answeredThenResumed(how: "edge" | "question" | "before stamp") {
+  const routed = how === "edge";
   const { ctx, tables } = await seed();
   tables.conversations.push(station);
   tables.workflow_runs[0].node_statuses = [{ node_id: "present", status: "completed", session_id: "sess-card", started_at: 0 }];
@@ -37,6 +41,7 @@ async function answeredThenResumed(routed: boolean) {
   await report(ctx, { node_id: GATE, node_status: "completed", outcome: routed ? "s" : "success" });
   // A later pass of the gate sent the run back to Present, so only the stamp on the card remembers a routed answer.
   await report(ctx, { node_id: GATE, node_status: "completed", outcome: "success" });
+  if (how === "before stamp") delete tables.session_decisions[0].gate_routed_at;
   await report(ctx, { node_id: "present", node_status: "running", session_id: "sess-card" });
   const later = Date.now() + 120_000;
   await resumeRunAt(ctx, HOST, tables.workflow_runs[0], GATE, later);
@@ -47,7 +52,7 @@ async function answeredThenResumed(routed: boolean) {
 describe("a run resumed at its gate", () => {
   // ct-113062: Ashot's Ship on sd-7221 went back to Present as a question, and a resume at Decide never read it again.
   test("takes an answer it never took an edge on, routed by index: index 0 is Ship", async () => {
-    const { tables, card, r } = await answeredThenResumed(false);
+    const { tables, card, r } = await answeredThenResumed("before stamp");
     expect((r as any)?.error).toBeUndefined();
     const run = tables.workflow_runs[0];
     expect(run).toMatchObject({ status: "running", gate_response: "S", gate_decision_id: card.id });
@@ -56,8 +61,8 @@ describe("a run resumed at its gate", () => {
   });
 
   // A Ship the run already acted on must not land a change revised since without a new card.
-  test("never takes again an answer it already routed", async () => {
-    const { tables, r } = await answeredThenResumed(true);
+  for (const how of ["edge", "question"] as const) test(`never takes again an answer it went on from (${how})`, async () => {
+    const { tables, r } = await answeredThenResumed(how);
     expect(tables.session_decisions[0].gate_routed_at).toBeNumber();
     expect(r).toMatchObject({ present_again: true });
     expect(tables.workflow_runs[0].gate_response).toBeUndefined();
@@ -72,5 +77,12 @@ describe("a run resumed at its gate", () => {
     tables.workflow_runs[0].node_statuses = [{ node_id: GATE, status: "completed", outcome: "s" }, { node_id: "present", status: "pending", session_id: "sess-card" }];
     Object.assign(tables.workflow_runs[0], { gate_node_id: undefined, gate_choices: undefined, gate_response: undefined, gate_decision_id: undefined });
     expect(await pause(ctx)).toMatchObject({ present_again: true });
+  });
+
+  // A tagged Ship routes to Ship, so one from outside the card's owners is bounced like a bare Ship.
+  test("a tagged Ship from outside the card's owners is no approval", () => {
+    const row = { user_id: HOST, asked_user_ids: [HOST], options } as any;
+    expect(approvalOutsideOwners(row, { status: "answered", answer_index: 0 }, { kind: "user", user_id: MATE })).toBe(true);
+    expect(approvalOutsideOwners(row, { status: "answered", answer_index: 1 }, { kind: "user", user_id: MATE })).toBe(false);
   });
 });

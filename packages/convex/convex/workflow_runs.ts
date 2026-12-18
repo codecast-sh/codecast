@@ -1335,8 +1335,8 @@ export const updateProgress = mutation({
       updated_at: now,
     });
 
-    // The gate's answer took an edge (the runner reports its key as the outcome): its card is spent (standingCard).
-    if (nodeEntry?.status === "completed" && args.node_id === run.gate_node_id && run.gate_decision_id && (run.gate_choices ?? []).some((c) => !!c.key && c.key.toLowerCase() === args.outcome?.toLowerCase())) await ctx.db.patch(run.gate_decision_id, { gate_routed_at: now });
+    // The gate went on from its card's answer (an edge's key, or a question back to its presenter): the card is spent (standingCard).
+    if (nodeEntry?.status === "completed" && args.outcome !== "failure" && args.node_id === run.gate_node_id && run.gate_decision_id && run.status === "running") await ctx.db.patch(run.gate_decision_id, { gate_routed_at: now });
     // The reviewer station finished: its mechanism answer now counts for the approval status (changeApprovals.mechanismOf).
     if (nodeEntry?.status === "completed" && run.review_verdict?.node_id === args.node_id) await scheduleRunApprovalPost(ctx, run);
 
