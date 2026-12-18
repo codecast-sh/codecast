@@ -5,6 +5,7 @@
 // and the detail through transcripts:webListCalls / webGetCall, the thread
 // through callChat:list. Mobile's Metro reaches this file, so imports stay relative.
 
+import { formatHuddleDigest } from "@codecast/shared/contracts";
 import type { AcmePart } from "./parts";
 import { DECISION_SESSIONS, openableOnly } from "./decisions";
 import { CAPTIONS, HOUR, HUDDLE_ROOM, MIN, PEOPLE, TEAM_ID, cid, session } from "./world";
@@ -28,6 +29,19 @@ export const CALL_ACTIONS = [
 
 const who = { me: PEOPLE.me, maya: PEOPLE.maya, sarah: PEOPLE.sarah };
 type Who = keyof typeof who;
+
+/** The row the huddle left in #eng when it ended, written the way the server
+ *  writes it (transcripts.scheduleHuddleDigest), so both apps draw the fixture
+ *  as they draw a real digest. */
+export const CALL_DIGEST = formatHuddleDigest({
+  title: CALL_TITLE,
+  startedAt: 0,
+  endedAt: LENGTH,
+  speakers: [who.me, who.maya, who.sarah].map((p) => p.name),
+  summary: CALL_SUMMARY,
+  actionItems: CALL_ACTIONS,
+  summaryStatus: "done",
+});
 
 /** The words, in order: [speaker, seconds into the call, text]. */
 const LINES: [Who, number, string][] = [
