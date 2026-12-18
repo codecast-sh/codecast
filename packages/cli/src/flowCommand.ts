@@ -400,14 +400,10 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           return previewSessionChange(top, session, only, { fetch: false }).then((p) => p.paths.length > 0, () => false);
         };
         const taken = await taskChange(top, runSlug(graph, { task_id: task }, "run"), task, asker || undefined, ownEdits);
-        if (!taken) {
-          console.error(asker === false
+        if (!taken || "several" in taken) {
+          console.error(taken ? `${found.label} works on a change, and ${taken.several.length} branches here tie to ${task} (${taken.several.join(", ")}); name the one to run with --branch` : asker === false
             ? `${found.label} works on a change, and ${task} has no branch here yet; ${nobody} takes no session's edits, so name the change with --branch or --pr, or a session's edits with --session <id>`
             : `${found.label} works on a change, and ${task} has no branch here yet: run it from inside the session that made the change (its own edits), or name the change with --branch or --pr`);
-          process.exit(1);
-        }
-        if ("several" in taken) {
-          console.error(`${found.label} works on a change, and ${taken.several.length} branches here tie to ${task} (${taken.several.join(", ")}); name the one to run with --branch`);
           process.exit(1);
         }
         if ("branch" in taken) {
@@ -595,7 +591,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, runId, task);
         } catch (err) {
           // The run is going; the checkout's hold says another pass has it, so a second pass is not kept out.
-          console.error(`${err instanceof Error ? err.message : String(err)} Run ${runId} is going; cancel it (cast workflow cancel ${runId}) if the other pass holds the same files.`);
+          console.error(`${err instanceof Error ? err.message : String(err)} Run ${runId} is going; cancel it (cast workflow cancel ${runId} --reason "another pass holds the same files") if the other pass holds the same files.`);
           process.exitCode = 1;
         }
       }

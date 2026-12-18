@@ -33,7 +33,7 @@ cast workflow list                          # available templates
 cast workflow push                          # push a workflow to the web UI
 cast workflow runs [--task ct-N|--plan pl-N] # status, task, current node, gate, a failed run's reason (-l: machine, run id)
 cast workflow show ct-N                     # one run: each station's status, time, outcome and session
-cast workflow cancel ct-N                   # stop a run
+cast workflow cancel ct-N --reason "<why>"  # stop a run; the why (superseded, stuck, wrong change, dropped) stays on it
 cast workflow resume ct-N --at verify       # a failed run again from a station (id or label)
 cast role line @handle [--set <slug>]       # read or set the workflow a role's tasks run on (default: line)
 cast flow profile                           # this repo's flow: commands, finders, limits, where each value comes from
