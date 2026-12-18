@@ -11,6 +11,7 @@ import { deviceDisplayName } from "@codecast/shared/contracts";
 import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts/deploys";
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 import { parseWorkspaceKey } from "./lib/accessKeys";
+import { ownDevice } from "./lib/ownDevice";
 import { canAccessConversation } from "./lib/access";
 import { sessionPriorityReader, type SessionPriority } from "./lib/sessionPriority";
 
@@ -337,7 +338,7 @@ async function rollbackWays(ctx: any, t: Doc<"deploy_targets">, viewer: Id<"user
   if (t.runs !== "here") return { can_rollback: false, can_rollback_unpaused: false };
   if (t.workflow) return { can_rollback: pauseHolder && !!t.rollback_inputs, can_rollback_unpaused: false };
   if (!t.rollback || !t.device_id || !t.root) return { can_rollback: false, can_rollback_unpaused: false };
-  const owns = !!viewer && !!(await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", viewer).eq("device_id", t.device_id)).first());
+  const owns = !!viewer && !!(await ownDevice(ctx, viewer, t.device_id));
   return { can_rollback: pauseHolder || owns, can_rollback_unpaused: owns };
 }
 
