@@ -17,6 +17,9 @@ describe("the line's notes in plain words (learning-loop.md LL6)", () => {
       .toBe("Dissolve showed no work for 30 minutes and was stopped. The problem is open again.");
     expect(lineCommentWords("The run stopped: hand jx79c63 killed after 47m at dissolve (it showed no work for 30m). The problem is open again."))
       .toBe("Dissolve showed no work for 30 minutes and was stopped. The problem is open again.");
+    // A held station (subjectHold.ts) closes the same note with what it held: its words say so, by the station's name.
+    expect(failReasonWords("hand jx79c63 killed after 31m at fix_findings (it showed no work for 30m); held unchanged: the change stayed as it was", (id) => id === "fix_findings" ? "Fix findings" : id))
+      .toBe("Fix findings waited 31 minutes on a change its session left as it was and did not dispute, and was stopped. The problem is open again.");
     expect(failReasonWords("hand jx79c63 killed after 240m at dissolve (it ran 240m, its station's limit)"))
       .toBe("Dissolve ran out of time after 240 minutes and was stopped. The problem is open again.");
     expect(lineCommentWords("The run stopped: the runner lost its machine. The problem is open again."))

@@ -738,10 +738,14 @@ findings' visits as the runner reports them, the same count.
 A subject station marked `hold_unchanged=true` (Union's Fix findings and
 Revise) does not send back to be checked a change its session's turn left as it
 was. CI, the review and the panel would only find the same again, so the station
-keeps waiting on the session's next turn, under the task's blocker when it has
-one, and says so on the run. It goes on once the change moves, or once the
-session leaves a note on the task after the brief saying why a finding does not
-hold, which the next review reads (`subjectHold.ts`).
+sends the session one message that wakes it, saying it holds and how to go on,
+and waits on its next turn, under the task's blocker when it has one. It goes on
+once the change moves, or once the session comments on the task after the brief
+(any comment but a progress note) saying why it should be checked as it is,
+which the next review reads. A session that never takes that turn is stopped as
+a quiet hand is, its stop line closed with `; held unchanged:` so the run's
+report says it held (`HELD_UNCHANGED` in `lineWords.ts`). A run with no task
+does not hold, since only a change could release it (`subjectHold.ts`).
 
 The session hears how the run ended (done, or stopped where and why)
 in its own turn. A run on a task, a branch or a pull request started from inside a

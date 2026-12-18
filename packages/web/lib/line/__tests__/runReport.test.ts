@@ -530,6 +530,10 @@ describe("stepFailWords", () => {
     expect(stationEnd({ id: "build", status: "failed", session: { _id: "c1", message_count: 4 } as never }, capped)).toMatchObject({ kind: "timed_out", step: "Ran out of time after 240m and was killed" });
     expect(stepFailWords(capped, "build")).toBe("Ran out of time: stopped at its 240 min limit.");
     expect(failCause(capped)).toMatchObject({ key: "killed:build", step: "build", label: "Out of time, 4h" });
+    // A held station's note (cli subjectHold.ts) keeps the kill note's form: one cause per station, its stop says why.
+    const held = run("hand jx70625 killed after 31m at build (it showed no work for 30m); held unchanged: the change stayed as it was when the findings went", { _id: "c1", message_count: 4 });
+    expect(failCause(held)).toMatchObject({ key: "killed:build", step: "build" });
+    expect(stopWords(held)).toBe("Stopped: Build's session left the change as it was and did not dispute it.");
   });
 });
 
