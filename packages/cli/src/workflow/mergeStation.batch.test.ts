@@ -5,6 +5,7 @@ import { spawnSync } from "../proc.js";
 import { T, setup } from "./mergeStation.testkit";
 import { defaultExec, type Exec } from "../lineMerge";
 import { withRunTrailer } from "./landBatch";
+import { MATE_HOLDER, RUN, fast, holderClone, line, mate, mateLands, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 
 // The waiting half of Land as a merge queue (landBatch.ts): a `cast ship land` that waits in line leaves its head on
 // land/<runId> and a note naming it, and stops waiting when a holder ahead landed it (its Codecast-Run trailer on main:
@@ -13,22 +14,8 @@ import { withRunTrailer } from "./landBatch";
 
 delete process.env.task_id;
 
-type Setup = ReturnType<typeof setup>;
-const RUN = "run_1";
-const fast = { line: { pollMs: 20, checkMs: 0 } };
 const inLine = { held: false, holder: "the landing of 0123456789 (run run_0) on host-2", since: Date.now(), expires_at: Date.now() + 600_000, position: 2 };
 const held = () => ({ held: true, expires_at: Date.now() + 600_000 });
-
-const onOrigin = (s: Setup, ref: string) => spawnSync("git", ["--git-dir", s.origin, "rev-parse", "-q", "--verify", ref], { encoding: "utf-8" }).stdout.trim();
-
-/** A clone on another machine, as a holder's Land works in. */
-let clones = 0;
-function holderClone(s: Setup): string {
-  const dir = join(s.root, `holder-${clones++}`);
-  s.git(s.root, "clone", "-q", s.origin, dir);
-  for (const [k, v] of [["user.name", "Holder"], ["user.email", "holder@example.com"]]) s.git(dir, "config", k, v);
-  return dir;
-}
 
 /** A holder ahead in line lands its own change and the waiting run's land/<runId> on top, carried with the run's trailer
  *  (step 2's batch, done by hand). Returns the commit that carries the run. */
@@ -55,7 +42,7 @@ function holderStacks(s: Setup, change = `refs/heads/land/${RUN}`, runId = RUN):
   s.git(dir, "cherry-pick", "FETCH_HEAD");
   s.git(dir, "commit", "-q", "--amend", "-m", `${s.git(dir, "log", "-1", "--format=%B", "HEAD")}\n\nCodecast-Run: ${runId}`);
   const sha = s.git(dir, "rev-parse", "HEAD");
-  s.git(dir, "push", "-q", "origin", `${sha}:refs/heads/holder-stack-${clones}`);
+  s.git(dir, "push", "-q", "origin", `${sha}:refs/heads/holder-stack-${sha.slice(0, 10)}`);
   return sha;
 }
 
@@ -307,38 +294,6 @@ describe("cast ship land's run trailer", () => {
 // directly behind it onto its own tip, runs CI once on the top, sends the before-merge steps once from the top and
 // pushes it; each mate then finds itself on main by its trailer and lands with no steps of its own.
 describe("cast ship land holding the lease: a batch", () => {
-  const MATE_HOLDER = (sha: string, run: string) => `the landing of ${sha.slice(0, 10)} (run ${run}) on host-${run}`;
-  /** A landing waiting in line: its commits on a branch off main, pushed to land/<run>, and its place with its note. */
-  function mate(s: Setup, run: string, commits: Array<[string, string]>, task?: string) {
-    const dir = holderClone(s);
-    for (const [file, text] of commits) {
-      s.write(dir, file, text);
-      s.git(dir, "add", file);
-      s.git(dir, "commit", "-q", "-m", `${run}: ${file}`);
-    }
-    const sha = s.git(dir, "rev-parse", "HEAD");
-    s.git(dir, "push", "-q", "origin", `${sha}:refs/heads/land/${run}`);
-    return { run, sha, count: commits.length, place: { holder: MATE_HOLDER(sha, run), since: Date.now(), note: JSON.stringify({ v: 1, run, ...(task ? { task } : {}), branch: `land/${run}`, sha }) } };
-  }
-  /** The line as the holder reads it, and a pool that passes every run (or fails, given "failure"). */
-  function line(s: Setup, waiting: Array<{ holder: string; since: number; note?: string }>, conclusion = "success", onRequest?: (n: number) => void) {
-    const asks: string[] = [];
-    const reads: number[] = [];
-    s.answers["/cli/ci/gate"] = () => ({ on: true, name: "acme-ci" });
-    s.answers["/cli/repo-lease/history"] = () => { reads.push(1); return { repository: "o/r", holder: null, waiting, grants: [] }; };
-    s.answers["/cli/ci/request"] = (b) => { asks.push(b.sha); onRequest?.(asks.length); return { status: "completed", conclusion }; };
-    s.answers["/cli/ci/show"] = () => ({ requests: [], runs: conclusion === "failure" ? [{ kind: "runner", run_kind: "landing", name: "acme-ci", status: "completed", conclusion: "failure", started_at: asks.length, jobs: [{ name: "test-cli", conclusion: "failure", failing: [] }] }] : [] });
-    return { asks, reads };
-  }
-  /** A mate's own station after the holder pushed: it finds its trailer on main before asking the line. */
-  async function mateLands(s: Setup, m: { run: string; sha: string }) {
-    s.git(s.work, "fetch", "-q", "origin", `refs/heads/land/${m.run}`);
-    const runDir = join(s.root, `run-${m.run}`);
-    mkdirSync(runDir, { recursive: true });
-    return s.land(m.sha, { ...fast, runId: m.run, runDir });
-  }
-  const subjects = (s: Setup, range: string) => s.git(s.work, "log", "--reverse", "--format=%s", range).split("\n").filter(Boolean);
-
   test("three landings go together: one CI run and one Convex step from the top, one deploy record naming every run, and each mate lands by its trailer", async () => {
     const s = setup();
     try {
@@ -607,265 +562,5 @@ describe("cast ship land holding the lease: a batch", () => {
       expect(tips[1]).toBe(main);
       expect(s.git(s.work, "log", "-1", "--format=%s", tips[0])).toBe("run_2: api/two.ts");
     } finally { s.done(); }
-  }, T);
-  // ── A red batch split (step 3, landSplit.ts) ──
-  type Has = (file: string) => boolean;
-  /** A pool that fails a run on any commit `red` picks (on the test `test` names), ends one `infra` picks without a
-   *  verdict, and leaves one `queued` picks queued. A commit `passedBefore` picks shows a pass before any request; one
-   *  `stale` picks holds an earlier verdict, given back to a request that does not ask again. Main's own run of `mainRed`
-   *  fails the same test. Every request and its sha is kept. */
-  function pool(s: Setup, o: { red: (has: Has) => boolean; test?: (has: Has) => string; infra?: (has: Has) => boolean; queued?: (has: Has) => boolean;
-    passedBefore?: (has: Has, sha: string) => boolean; stale?: (has: Has) => string | undefined; mainRed?: string }) {
-    const verdict = new Map<string, string>();
-    const asks: Array<{ sha: string; again: boolean }> = [];
-    const hasAt = (sha: string) => hasIn(s, sha);
-    const job = (sha: string) => ({ name: "test-cli", conclusion: "failure", failing: [{ file: "src/x.test.ts", test: o.test?.(hasAt(sha)) ?? "breaks" }] });
-    const run = (sha: string, conclusion: string, kind = "landing") => ({ kind: "runner", run_kind: kind, name: "acme-ci", status: "completed", conclusion, started_at: asks.length, url: `https://ci/${sha.slice(0, 7)}`, jobs: conclusion === "failure" ? [job(sha)] : [] });
-    s.answers["/cli/ci/request"] = (b) => {
-      asks.push({ sha: b.sha, again: !!b.again });
-      const has = hasAt(b.sha);
-      const old = o.stale?.(has);
-      if (old && !b.again && !verdict.has(b.sha)) return { status: "completed", conclusion: old };
-      if (o.queued?.(has)) return { status: "queued", conclusion: null };
-      const conclusion = o.infra?.(has) ? "infra" : o.red(has) ? "failure" : "success";
-      verdict.set(b.sha, conclusion);
-      return { status: "completed", conclusion };
-    };
-    s.answers["/cli/ci/show"] = (b) => {
-      const has = hasAt(b.sha);
-      const v = verdict.get(b.sha) ?? (o.passedBefore?.(has, b.sha) ? "success" : undefined);
-      const old = verdict.has(b.sha) ? undefined : o.stale?.(has);
-      return {
-        requests: [...(o.queued?.(has) ? [{ run_kind: "landing", status: "queued" }] : []), ...(old ? [{ run_kind: "landing", status: "completed", conclusion: old }] : [])],
-        runs: [...(v ? [run(b.sha, v)] : []), ...(b.sha === o.mainRed ? [run(b.sha, "failure", "main")] : [])],
-      };
-    };
-    return { get asks() { return asks.map((a) => a.sha); }, calls: asks };
-  }
-  /** Whether `sha`'s tree holds a file: on origin, or in the station's own tree, before a commit is pushed. */
-  const hasIn = (s: Setup, sha: string): Has => (file) => [["--git-dir", s.origin], ["-C", s.work]].some((g) => spawnSync("git", [...g, "cat-file", "-e", `${sha}:${file}`]).status === 0);
-  /** Three in line: the holder, run_2 and run_3, whose change CI finds red. */
-  function three(s: Setup, files = { holder: "feature.txt", two: "two.txt", three: "three.txt" }) {
-    const main = s.main();
-    const head = s.branch(files.holder, "new\n");
-    const two = mate(s, "run_2", [[files.two, "two\n"]], "ct-2");
-    const thr = mate(s, "run_3", [[files.three, "three\n"]], "ct-3");
-    line(s, [two.place, thr.place]);
-    return { main, head, two, three: thr, isTwo: (has: Has) => has(files.two) && !has(files.three), isThree: (has: Has) => has(files.three) };
-  }
-  const blockers = (s: Setup) => s.casts().filter((c) => c[1] === "comment" && c.at(-1) === "blocker").map((c) => c[2]);
-
-  test("red on the top of four: CI runs on each shorter stack at once, main takes the holder and the first mate, the third gets the brief, the fourth keeps its place", async () => {
-    const s = setup();
-    try {
-      const main = s.main();
-      const head = s.branch("feature.txt", "new\n");
-      const two = mate(s, "run_2", [["two.txt", "two\n"]], "ct-2");
-      const three = mate(s, "run_3", [["three.txt", "three\n"]], "ct-3");
-      const four = mate(s, "run_4", [["four.txt", "four\n"]], "ct-4");
-      line(s, [two.place, three.place, four.place]);
-      const p = pool(s, { red: (has) => has("three.txt") });
-      const r = await s.land(head, fast);
-      expect(r.code).toBe(0);
-      expect(s.marked(r.line, head)).toBe(true);
-      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
-      // The top twice (once more for a flake), then the first 1, 2 and 3 at once.
-      expect(p.asks.length).toBe(5);
-      expect(p.asks[0]).toBe(p.asks[1]);
-      expect(new Set(p.asks.slice(2)).size).toBe(3);
-      // run_3's brief sits on its own stacked commit, for its station to read; run_4 gets nothing.
-      const marker = onOrigin(s, "refs/heads/land-red/run_3");
-      expect(marker).not.toBe("");
-      s.git(s.work, "fetch", "-q", "origin", "refs/heads/land-red/run_3");
-      expect(s.git(s.work, "log", "-1", "--format=%(trailers:key=Codecast-Run,valueonly)", `${marker}^`)).toBe("run_3");
-      expect(s.git(s.work, "log", "-1", "--format=%B", marker)).toContain(`then on this change stacked on the first 2 (run ${RUN}, ct-2 (run run_2)), https://ci/`);
-      expect(blockers(s)).toEqual(["ct-3"]);
-      expect(onOrigin(s, "refs/heads/land/run_4")).toBe(four.sha);
-      expect(onOrigin(s, "refs/heads/land-red/run_4")).toBe("");
-      for (const n of [1, 2, 3]) expect(onOrigin(s, `refs/heads/land-probe/${RUN}/${n}`)).toBe("");
-      expect(s.logged.some((l) => l.startsWith("ct-3 (run run_3) is the first red in the batch"))).toBe(true);
-
-      // run_2 lands by its trailer; run_3's own station reads the brief and exits 7 without the lease.
-      expect((await mateLands(s, two)).code).toBe(0);
-      const leases = s.posts.filter((x) => x.path === "/cli/repo-lease").length;
-      process.env.task_id = "ct-3";
-      const red = await mateLands(s, three).finally(() => { delete process.env.task_id; });
-      expect(red.code).toBe(7);
-      expect(blockers(s)).toEqual(["ct-3"]);
-      expect(red.line).toContain("while those were green, so they land without it");
-      expect(s.posts.filter((x) => x.path === "/cli/repo-lease").length).toBe(leases);
-      expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
-    } finally { s.done(); }
-  }, T);
-
-  test("the holder itself red: exit 7 with the brief of CI on it alone, and every mate keeps its place", async () => {
-    const s = setup();
-    try {
-      const main = s.main();
-      const head = s.branch("feature.txt", "new\n");
-      const two = mate(s, "run_2", [["two.txt", "two\n"]], "ct-2");
-      line(s, [two.place]);
-      const p = pool(s, { red: (has) => has("feature.txt") });
-      const r = await s.land(head, fast);
-      expect(r.code).toBe(7);
-      expect(r.line).toContain("then on this change alone, https://ci/");
-      expect(r.line).toContain("src/x.test.ts  breaks");
-      expect(p.asks.length).toBe(3);
-      expect(s.originMain()).toBe(main);
-      expect(onOrigin(s, "refs/heads/land/run_2")).toBe(two.sha);
-      expect(onOrigin(s, "refs/heads/land-red/run_2")).toBe("");
-      expect(blockers(s)).toEqual([]);
-    } finally { s.done(); }
-  }, T);
-
-  test("a shorter stack CI gives no verdict on blames nobody: the green one below it lands, and no marker is left", async () => {
-    const s = setup();
-    try {
-      const main = s.main();
-      const head = s.branch("feature.txt", "new\n");
-      const two = mate(s, "run_2", [["two.txt", "two\n"]], "ct-2");
-      const three = mate(s, "run_3", [["three.txt", "three\n"]], "ct-3");
-      line(s, [two.place, three.place]);
-      pool(s, { red: (has) => has("three.txt"), infra: (has) => has("two.txt") && !has("three.txt") });
-      const r = await s.land(head, fast);
-      expect(r.code).toBe(0);
-      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt"]);
-      expect(s.logged.some((l) => l.includes("gave no verdict on the first 2 of the batch") && l.includes("no landing is blamed, and the first 1"))).toBe(true);
-      expect(onOrigin(s, "refs/heads/land-red/run_2")).toBe("");
-      expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
-      expect(onOrigin(s, "refs/heads/land/run_2")).toBe(two.sha);
-      expect(onOrigin(s, "refs/heads/land/run_3")).toBe(three.sha);
-      expect(blockers(s)).toEqual([]);
-    } finally { s.done(); }
-  }, T);
-
-  test("a mate whose red verdict a batch ahead left for it stays out of the next batch", async () => {
-    const s = setup();
-    try {
-      const main = s.main();
-      const head = s.branch("feature.txt", "new\n");
-      const two = mate(s, "run_2", [["two.txt", "two\n"]], "ct-2");
-      const three = mate(s, "run_3", [["three.txt", "three\n"]]);
-      s.git(s.root, "--git-dir", s.origin, "update-ref", "refs/heads/land-red/run_2", two.sha);
-      line(s, [two.place, three.place]);
-      const r = await s.land(head, fast);
-      expect(r.code).toBe(0);
-      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_3: three.txt"]);
-      expect(s.logged).toContain("ct-2 has CI's red verdict waiting for it, so it stays out of the batch");
-    } finally { s.done(); }
-  }, T);
-
-  test("red only where main is red blames nobody: the holder lands alone and its mate keeps its place", async () => {
-    const s = setup();
-    try {
-      const main = s.main();
-      const head = s.branch("feature.txt", "new\n");
-      const two = mate(s, "run_2", [["two.txt", "two\n"]], "ct-2");
-      line(s, [two.place]);
-      pool(s, { red: (has) => has("two.txt"), mainRed: main });
-      const r = await s.land(head, fast);
-      expect(r.code).toBe(0);
-      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt"]);
-      expect(s.logged.some((l) => l.includes(`only where main at ${main.slice(0, 10)} fails too; no landing is blamed`))).toBe(true);
-      expect(onOrigin(s, "refs/heads/land-red/run_2")).toBe("");
-      expect(onOrigin(s, "refs/heads/land/run_2")).toBe(two.sha);
-      expect(blockers(s)).toEqual([]);
-    } finally { s.done(); }
-  }, T);
-  test("a stack CI already passed counts as passed without a run, the holder's tip before its trailer included", async () => {
-    const s = setup();
-    try {
-      const w = three(s);
-      const p = pool(s, { red: w.isThree, passedBefore: (has, sha) => sha === w.head || w.isTwo(has) });
-      const r = await s.land(w.head, fast);
-      expect(r.code).toBe(0);
-      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
-      // The top twice and nothing else: both shorter stacks were passed already.
-      expect(p.asks.length).toBe(2);
-      expect(p.asks[0]).toBe(p.asks[1]);
-      expect(onOrigin(s, "refs/heads/land-red/run_3")).not.toBe("");
-    } finally { s.done(); }
-  }, T);
-
-  test("a split with a before-merge step runs it from the kept stack, never the red top", async () => {
-    const s = setup();
-    try {
-      s.profile("deploy");
-      const w = three(s, { holder: "web/holder.ts", two: "api/two.ts", three: "api/three.ts" });
-      pool(s, { red: w.isThree });
-      const steps: Array<{ tip: string; head: string }> = [];
-      const r = await s.land(w.head, { ...fast, runStep: async (_c, cwd, _l, env) => { steps.push({ tip: env!.CAST_SHIP_TIP, head: s.git(cwd, "rev-parse", "HEAD") }); return { code: 0, output: "" }; } });
-      expect(r.code).toBe(0);
-      const top = s.originMain();
-      expect(subjects(s, `${w.main}..${top}`)).toEqual(["change: web/holder.ts", "run_2: api/two.ts"]);
-      expect(steps).toEqual([{ tip: top, head: top }]);
-      expect(hasIn(s, top)("api/three.ts")).toBe(false);
-    } finally { s.done(); }
-  }, T);
-
-  test("the probes share CI's budget: one still queued when it runs out blames nobody, and the green stack below it lands", async () => {
-    const s = setup();
-    try {
-      const w = three(s);
-      pool(s, { red: w.isThree, queued: w.isTwo });
-      let t = 0;
-      const r = await s.land(w.head, { ...fast, landingCi: { budgetMs: 60_000, now: () => t, sleep: async (ms) => { t += ms; } } });
-      expect(r.code).toBe(0);
-      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt"]);
-      expect(s.logged.some((l) => l.includes("gave no verdict on the first 2 of the batch") && l.includes("did not answer within 1 min"))).toBe(true);
-      expect(onOrigin(s, "refs/heads/land-red/run_2")).toBe("");
-      expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
-      expect(blockers(s)).toEqual([]);
-    } finally { s.done(); }
-  }, T);
-
-  test("a shorter stack red on other tests than the top's blames nobody: a flake there is no verdict", async () => {
-    const s = setup();
-    try {
-      const w = three(s);
-      pool(s, { red: (has) => has("two.txt"), test: (has) => (has("three.txt") ? "breaks" : "flaky") });
-      const r = await s.land(w.head, fast);
-      expect(r.code).toBe(0);
-      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt"]);
-      expect(s.logged.some((l) => l.includes("on other tests than the batch's top; no landing is blamed"))).toBe(true);
-      expect(onOrigin(s, "refs/heads/land-red/run_2")).toBe("");
-      expect(blockers(s)).toEqual([]);
-    } finally { s.done(); }
-  }, T);
-
-  test("a probe whose stack holds an earlier verdict asks CI again rather than reusing it", async () => {
-    const s = setup();
-    try {
-      const w = three(s);
-      const p = pool(s, { red: w.isThree, stale: (has) => (w.isTwo(has) ? "infra" : undefined) });
-      const r = await s.land(w.head, fast);
-      expect(r.code).toBe(0);
-      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
-      const two = p.calls.filter((c) => w.isTwo(hasIn(s, c.sha)));
-      expect(two).toEqual([{ sha: two[0].sha, again: true }]);
-      expect(onOrigin(s, "refs/heads/land-red/run_3")).not.toBe("");
-    } finally { s.done(); }
-  }, T);
-
-  test("a checkout that fails refuses before any step or marker: the batch's top, or the stack the split keeps", async () => {
-    for (const failing of ["top", "kept"] as const) {
-      const s = setup();
-      try {
-        s.profile("deploy");
-        const w = three(s, { holder: "api/holder.ts", two: "two.txt", three: "three.txt" });
-        const p = pool(s, { red: w.isThree });
-        const refuses = (sha: string) => (failing === "top" ? w.isThree : w.isTwo)(hasIn(s, sha));
-        const exec: Exec = (cmd, args, cwd, env) => (cmd === "git" && args[0] === "checkout" && args.includes("--detach") && refuses(args.at(-1)!)
-          ? { status: 1, stdout: "", stderr: "fatal: simulated" } : s.exec(cmd, args, cwd, env));
-        let steps = 0;
-        const r = await s.land(w.head, { ...fast, exec, runStep: async () => { steps++; return { code: 0, output: "" }; } });
-        expect(r.code).toBe(2);
-        expect(r.line).toContain(failing === "top" ? "could not check out the batch's top" : "the batch's longest green stack");
-        expect(steps).toBe(0);
-        expect(s.originMain()).toBe(w.main);
-        expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
-        if (failing === "top") expect(p.asks.length).toBe(0);
-      } finally { s.done(); }
-    }
   }, T);
 });
