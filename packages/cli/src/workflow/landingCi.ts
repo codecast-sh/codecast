@@ -12,10 +12,11 @@
 // tested the sha itself and counts the same.
 //
 // Only a failure is red: CI runs once more, and red twice is exit 7, its brief the session's next turn and the task's
-// blocker. infra, refused and not_triggered say nothing about the change, so the pool is asked again, and never send the
-// session a brief. The wait has a budget of its own: the stall detector reads the gap between steps as idle, so a wait
-// that never ended would hold the lease while every landing behind it waited. Past it nothing lands, the lease goes to
-// the next in line, and the line says the pool did not answer.
+// blocker. infra, refused and not_triggered say nothing about the change, so the pool is asked again (a split's probes
+// as its top is), and never send the session a brief. The wait has a budget of its own: the stall detector reads the gap
+// between steps as idle, so a wait that never ended would hold the lease while every landing behind it waited. A pool
+// that gives no verdict within its asks or the budget is exit 4: nothing lands, the lease goes to the next in line and
+// the run keeps its place (landSplit.ts poolHold), since a broken host says nothing about the change.
 import type { Exec } from "../lineMerge.js";
 
 export type LandingCiArgs = {
@@ -63,13 +64,13 @@ export async function readGate(post: LandingCiArgs["post"], repository: string):
  *  says nothing about any landing in it. */
 export type Probe = { sha: string; branch: string; state: "passed" | "failed" | "unjudged"; show: Show; why?: string };
 /** null: the tip may land (CI passed it, or the repository's gate is off). `split`: a batch red twice on its top, with
- *  its probes. Otherwise the station's exit and line. */
-export type LandingCiResult = null | { code: 2 | 7; line: string } | { split: { top: Show; probes: Probe[]; runner: string } };
+ *  its probes. Otherwise the station's exit and line: 4 when the pool gave no verdict. */
+export type LandingCiResult = null | { code: 2 | 4 | 7; line: string } | { split: { top: Show; probes: Probe[]; runner: string } };
 
 /** The whole wait, every run of the tip included: inside ship.cast's Land timeout with the lease's line and a deploy. */
 export const LANDING_CI_MS = 25 * 60_000;
 const POLL_MS = 15_000;
-/** How often the pool may end without a verdict (infra, refused, not_triggered) before Land stops asking. */
+/** How often the pool may end a run of one stack without a verdict (infra, refused, not_triggered) before Land stops asking. */
 const UNJUDGED_ASKS = 3;
 
 const short = (sha: string) => sha.slice(0, 10);
@@ -117,6 +118,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   const sleep = a.sleep ?? sleeping;
   const now = a.now ?? Date.now;
   const refuse = (line: string): LandingCiResult => ({ code: 2, line: `${line}; nothing landed` });
+  const hold = (line: string): LandingCiResult => ({ code: 4, line: `${line}; nothing landed` });
   const comment = (text: string, kind: string) => { if (a.taskId) a.exec("cast", ["task", "comment", a.taskId, text, "-t", kind], a.at); };
 
   const read = a.gate ?? (await readGate(a.post, repository));
@@ -160,7 +162,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
       let state: { status: string; conclusion: string | null };
       try {
         const asked = await ask(a.tip, branch, again);
-        if (!asked) return refuse(`the CI pool (${runner}) did not answer on ${short(a.tip)} within ${minutes} min, so the lease goes to the next landing`);
+        if (!asked) return hold(`the CI pool (${runner}) did not answer on ${short(a.tip)} within ${minutes} min`);
         state = asked;
       } catch (err) { return refuse(`could not ask the CI pool about ${short(a.tip)} (${message(err)})`); }
       again = true;
@@ -188,15 +190,16 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
         a.log(`CI (${runner}) failed on ${short(a.tip)} (${redTests}); running it once more`);
         continue;
       }
-      if (++unjudged >= UNJUDGED_ASKS) return refuse(`the CI pool (${runner}) ended ${unjudged} runs of ${short(a.tip)} without a verdict (last: ${state.conclusion ?? "none"})`);
+      if (++unjudged >= UNJUDGED_ASKS) return hold(`the CI pool (${runner}) ended ${unjudged} runs of ${short(a.tip)} without a verdict (last: ${state.conclusion ?? "none"})`);
       a.log(`CI (${runner}) ended ${short(a.tip)}'s run ${state.conclusion ?? "without a conclusion"}, which says nothing about the change; asking again`);
     }
   } finally {
     git("push", "--no-verify", "origin", "--delete", branch);
   }
 
-  /** CI on the batch's first `n` landings (`sha`), on a branch of its own, run once inside the same budget: a commit CI
-   *  passed already (the holder's own tip, marked or not) counts as passed. */
+  /** CI on the batch's first `n` landings (`sha`), on a branch of its own, inside the same budget: a commit CI passed
+   *  already (the holder's own tip, marked or not) counts as passed, and a run with no verdict is asked again, as the
+   *  top's is, UNJUDGED_ASKS times at most. */
   async function probe(sha: string, n: number): Promise<Probe> {
     const to = `land-probe/${a.runId}/${n}`;
     const unjudged = (why: string, r: Show = {}): Probe => ({ sha, branch: to, state: "unjudged", show: r, why });
@@ -207,12 +210,16 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
       const pushFailed = push(sha, to);
       if (pushFailed) return unjudged(pushFailed);
       // A verdict already there (an earlier attempt's red or infra on the same stack) is asked again, never reused.
-      const state = await ask(sha, to, landingRequest(before)?.status === "completed");
-      if (!state) return unjudged(`the CI pool (${runner}) did not answer within ${minutes} min`);
-      const r = await a.post("/cli/ci/show", { repository, sha });
-      if (state.conclusion === "success") return { sha, branch: to, state: "passed", show: r };
-      if (state.conclusion === "failure") return { sha, branch: to, state: "failed", show: r };
-      return unjudged(`the CI pool (${runner}) ended its run ${state.conclusion ?? "without a conclusion"}`, r);
+      let again = landingRequest(before)?.status === "completed";
+      for (let asks = 1; ; asks++, again = true) {
+        const state = await ask(sha, to, again);
+        if (!state) return unjudged(`the CI pool (${runner}) did not answer within ${minutes} min`);
+        const r = await a.post("/cli/ci/show", { repository, sha });
+        if (state.conclusion === "success") return { sha, branch: to, state: "passed", show: r };
+        if (state.conclusion === "failure") return { sha, branch: to, state: "failed", show: r };
+        if (asks >= UNJUDGED_ASKS) return unjudged(`the CI pool (${runner}) ended ${asks} runs without a verdict (last: ${state.conclusion ?? "none"})`, r);
+        a.log(`CI (${runner}) ended the first ${n}'s run ${state.conclusion ?? "without a conclusion"}, which says nothing about them; asking again`);
+      }
     } catch (err) {
       return unjudged(`could not ask the CI pool (${message(err)})`);
     } finally {

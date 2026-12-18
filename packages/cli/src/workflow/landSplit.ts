@@ -6,8 +6,8 @@
 // first red one is blamed on the landing it added: the holder exits 7 with the brief, a mate gets the brief as a marker
 // commit on land-red/<run> (its waiting station reads it, landBatch.ts waitingLanding, and exits 7), with a blocker on
 // its task. Landings after it get nothing and keep their places. A stack with no verdict, or red only where main is red
-// too, blames nobody: the green stacks below it still land, and with none the holder exits 2 as when the pool does not
-// answer.
+// too, blames nobody: the green stacks below it still land. With none, a stack with no verdict holds as when the pool
+// does not answer (exit 4, poolHold), and one red only where main is exits 2.
 import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
@@ -44,14 +44,43 @@ export async function gateCameOn(o: { post: Post; repository: string | null | un
   return true;
 }
 
+/** How many turns at the lease in a row the CI pool may end with no verdict on a run before it fails (exit 2): each
+ *  one before gives the lease to the next in line and keeps the run's place (exit 4). */
+export const POOL_HOLDS = 3;
+/** The run's turns in a row that ended with no verdict from the pool, in its directory; any verdict takes it away. */
+const HOLDS_FILE = "landing-pool-holds";
+
+/** A turn that ended with no verdict from the pool (exit 4): the lease's release keeps the run a place in line
+ *  (`requeue`), and the graph runs Land again, rather than failing the run back through its checks to the back of the
+ *  line for a broken host. The POOL_HOLDS-th in a row fails as before, naming the pool. */
+function poolHold(o: { runDir: string; requeue: () => void }, line: string): { code: 2 | 4; line: string } {
+  const file = path.join(o.runDir, HOLDS_FILE);
+  let held = 0;
+  try { held = Number(fs.readFileSync(file, "utf-8").trim()) || 0; } catch { held = 0; }
+  if (++held >= POOL_HOLDS) {
+    fs.rmSync(file, { force: true });
+    return { code: 2, line: `${line}; the CI pool gave no verdict on ${held} turns in a row at the lease, so this run stops asking it` };
+  }
+  fs.writeFileSync(file, String(held));
+  o.requeue();
+  return { code: 4, line: `${line}; the lease goes to the next landing and this run keeps its place in line (${held} of ${POOL_HOLDS} turns with no verdict)` };
+}
+
 /** A direct landing's turn at CI: with the `gate` on (read once a round by the station), the batch made behind its
  *  tip (landBatch.ts makeBatch) when `batching`, judged by landingCi.ts, split when it is red twice (blameBatch). What
- *  lands, or the station's exit and line. */
+ *  lands, or the station's exit and line; a turn the pool gave no verdict on goes through poolHold. */
 export async function judgeLanding(o: {
   batching: boolean; gate: Gate | null; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string | null | undefined;
   exec: Exec; at: string; into: string; onto: string; tip: string; unmarked?: string; runId: string; task?: string;
-  log: (line: string) => void; ci?: Pick<LandingCiArgs, "sleep" | "now" | "budgetMs">;
-}): Promise<{ code: 2 | 7; line: string } | Kept> {
+  log: (line: string) => void; ci?: Pick<LandingCiArgs, "sleep" | "now" | "budgetMs">; runDir: string; requeue: () => void;
+}): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
+  const judged = await judgeOnce(o);
+  if ("code" in judged && judged.code === 4) return poolHold(o, judged.line);
+  fs.rmSync(path.join(o.runDir, HOLDS_FILE), { force: true });
+  return judged;
+}
+
+async function judgeOnce(o: Parameters<typeof judgeLanding>[0]): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
   const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head }).map((u) => u.file);
   const made = o.batching && o.gate?.on && o.repository ? await makeBatch({ ...o, repository: o.repository, undone }) : { top: o.tip, stacked: [], names: "" };
   if ("failed" in made) return { code: 2, line: made.failed };
@@ -99,7 +128,7 @@ export async function blameBatch(o: {
   exec: Exec; at: string; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string;
   runId: string; task?: string; onto: string; tip: string; stacked: StackedMate[];
   split: { top: Show; probes: Probe[]; runner: string }; log: (line: string) => void;
-}): Promise<{ code: 2 | 7; line: string } | Kept> {
+}): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
   const { runner } = o.split;
   const stack = [o.tip, ...o.stacked.map((b) => b.commit)];
   const verdicts: Probe[] = [...o.split.probes, { sha: stack.at(-1)!, branch: `land/${o.runId}`, state: "failed", show: o.split.top }];
@@ -107,8 +136,8 @@ export async function blameBatch(o: {
   while (verdicts[landed].state === "passed") landed++;
   const first = verdicts[landed];
   const below = landed ? `the first ${landed} (${batchNames(o.runId, o.task, o.stacked.slice(0, landed - 1))})` : "";
-  const keep = (why: string): { code: 2 | 7; line: string } | Kept => {
-    if (!landed) return { code: 2, line: `${why}; no landing is blamed and nothing landed` };
+  const keep = (why: string, code: 2 | 4 = 2): { code: 2 | 4; line: string } | Kept => {
+    if (!landed) return { code, line: `${why}; no landing is blamed and nothing landed` };
     o.log(`${why}; no landing is blamed, and ${below} land`);
     return land();
   };
@@ -120,7 +149,7 @@ export async function blameBatch(o: {
     return { top, stacked, names: stacked.length ? batchNames(o.runId, o.task, stacked) : "" };
   };
 
-  if (first.state === "unjudged") return keep(`CI (${runner}) gave no verdict on the first ${landed + 1} of the batch, ${runOf(first)}: ${first.why}`);
+  if (first.state === "unjudged") return keep(`CI (${runner}) gave no verdict on the first ${landed + 1} of the batch, ${runOf(first)}: ${first.why}`, 4);
   // A stack red on other tests than the top's says nothing about who made the top red: a flaky test, most likely.
   const topFails = new Set(failureLabels(failingJobs(o.split.top)));
   if (!topFails.size) return keep(`CI (${runner}) failed twice on the batch's top, but its verdict names no failing job to tell whose red it is`);
