@@ -13,6 +13,7 @@ import { linkFromPlan, linkFromStart, linkFromTask, settleLinkedTask } from "./l
 import { inheritLink } from "./lib/priorityLinkWrite";
 import { isWorker } from "./lib/priorityPassSchedule";
 import { performApplyOwnersChange } from "./sessionOwnership";
+import { showFor } from "./priorityRead";
 import { TASK, SOURCE, ADA, apply, engineCtx, sameIssue } from "./issueSync.testkit";
 import type { Id } from "./_generated/dataModel";
 
@@ -320,6 +321,23 @@ describe("a known link maps a session at creation, with no pass", () => {
     expect(conv.parent_released_at).toBeGreaterThan(0);
     expect(String(conv.priority_id)).toBe(String(p1));
     expect(isWorker(conv)).toBe(false);
+  });
+
+  test("a `cast spawn --subagent` worker a person joins as an owner, its parent kept, takes its parent's priority and stands on its list", async () => {
+    const { t, ada, p1, cDec } = await world();
+    await t.run(async (ctx: any) => {
+      const home = (await ctx.db.query("teams").collect())[0];
+      await ctx.db.patch(home._id, { features: { ...home.features, session_owners: true } });
+    });
+    const { conversationId } = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { subagentFields: { parent_conversation_id: cDec, is_subagent: true }, projectPath: "/tmp/x" }));
+    await t.run((ctx: any) => performApplyOwnersChange(ctx, ada, { session_id: String(conversationId), add: [String(ada)] }));
+    const conv = await convOf(t, conversationId);
+    expect(conv.parent_released_at).toBeUndefined();
+    expect(String(conv.parent_conversation_id)).toBe(String(cDec));
+    expect(String(conv.priority_id)).toBe(String(p1));
+    expect(isWorker(conv)).toBe(false);
+    const shown = await t.run((ctx: any) => showFor(ctx, ada, "pri-1"));
+    expect(("error" in shown ? [] : shown.items).map((i: any) => i.id)).toContain(String(conversationId));
   });
 
   test("a peer (plain `cast spawn`) starts under its spawner's priority as a first guess, even when the person placed the spawner", async () => {
