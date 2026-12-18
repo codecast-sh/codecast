@@ -1159,8 +1159,12 @@ starts the station. A wait that runs out is the outcome `no_slot`
 the run stops there. It is an attribute rather than an edge because a station
 placed with `before=` or `after=` writes no edges (its anchor's routes are
 its own), and a cast that predates machine slots ignores both attributes and
-runs the station as before. Codecast's `change` says `no_slot="pr"` on Local
-CI, as a red Local CI already goes on after its fix: CI judges the change.
+runs the station as before. A station that is a branch of a fan-out needs no
+`no_slot=`: its wait running out fails that branch alone, and the join's
+edges decide whether the round goes on without it. Codecast's `change` runs
+Local CI that way, beside its check and the review (`direct_checks`): a round
+whose Local CI never got a place lands once the check passes and the review
+approves, and CI on main judges the change.
 The place is released when the station ends or the runner exits; the runner
 takes it without the lock's own signal handlers, so a Ctrl-C still records
 the run stopped before the runner exits.
