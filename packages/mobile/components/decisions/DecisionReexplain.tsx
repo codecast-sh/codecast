@@ -5,6 +5,7 @@
 // else reads never changes.
 
 import { useState } from 'react';
+import { useConvex } from 'convex/react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Text } from '@/components/Themed';
@@ -12,9 +13,18 @@ import { Spacing, useTheme } from '@/constants/Theme';
 import { REEXPLAIN_LABELS, REEXPLAIN_STYLES, type ReexplainStyle } from '@codecast/shared/contracts/decisionReexplain';
 import type { SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { reexplainDecision, restoreDecisionContext, type useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
+import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
+
+/** The seconds a rewrite has been coming, ticking only while it is. */
+function Elapsed({ since }: { since: number }) {
+  const now = useCoarseNow(1000);
+  return <>{Math.max(0, Math.round((now - since) / 1000))}s</>;
+}
 
 export function DecisionReexplain({ row, state }: { row: SessionDecisionItem; state: ReturnType<typeof useViewerReexplain> }) {
   const Theme = useTheme();
+  const convex = useConvex();
+  const [pressedAt, setPressedAt] = useState(0);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [pressed, setPressed] = useState<ReexplainStyle | null>(null);
   const { text, pending } = state;
@@ -25,7 +35,8 @@ export function DecisionReexplain({ row, state }: { row: SessionDecisionItem; st
     void Haptics.selectionAsync();
     setRefusal(null);
     setPressed(style);
-    void reexplainDecision(row._id, style).then(setRefusal);
+    setPressedAt(Date.now());
+    void reexplainDecision(row._id, style, convex).then(setRefusal);
   };
   return (
     <View style={styles.row}>
@@ -40,7 +51,7 @@ export function DecisionReexplain({ row, state }: { row: SessionDecisionItem; st
       {REEXPLAIN_STYLES.map((s) => (
         <TouchableOpacity key={s} onPress={() => ask(s)} disabled={pending} hitSlop={6} accessibilityRole="button" accessibilityState={{ disabled: pending, busy: working === s }}>
           <Text style={[styles.label, { color: working === s || (!pending && s === 'again') ? Theme.blue : Theme.textMuted, opacity: pending && working !== s ? 0.55 : 1 }]}>
-            {working === s ? 'Rewriting…' : REEXPLAIN_LABELS[s]}
+            {working === s ? <>Rewriting… <Elapsed since={pressedAt || row.reexplain?.at || Date.now()} /></> : REEXPLAIN_LABELS[s]}
           </Text>
         </TouchableOpacity>
       ))}
