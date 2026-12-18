@@ -26,6 +26,12 @@ export type LandingCiArgs = {
   /** The tip before Land put its run's trailer on it (landBatch.ts): the same tree on the same parent, so CI's pass
    *  of it is a pass of the tip. */
   unmarked?: string;
+  /** The gate as the batch read it (landBatch.ts batchMates): a batch stacked because the gate was on is judged by
+   *  that answer, never landed untested because a second read said off. */
+  gate?: { on: boolean; name: string | null };
+  /** The landings stacked with this one (landBatch.ts), named in the brief: until a red batch is split, its red may be
+   *  another landing's. */
+  batch?: string;
   onto: string;
   /** The tree the tip is checked out in, which pushes the landing branch. */
   at: string;
@@ -62,10 +68,12 @@ export function passed(r: Show, runner: string | null): boolean {
 }
 
 /** What the pool found on the tip's last landing run, as the session's brief. */
-export function redBrief(r: Show, a: Pick<LandingCiArgs, "tip" | "onto">, runner: string): string {
+export function redBrief(r: Show, a: Pick<LandingCiArgs, "tip" | "onto" | "batch">, runner: string): string {
   const run = (r.runs ?? []).filter((x) => x.kind === "runner" && x.run_kind === "landing").sort((x, y) => y.started_at - x.started_at)[0];
   const failing = (run?.jobs ?? []).filter((j: any) => j.conclusion === "failure");
-  const lines = [`CI (${runner}) failed twice on this change rebased onto main at ${short(a.onto)} (${short(a.tip)}), so nothing landed.`, ""];
+  const lines = a.batch
+    ? [`CI (${runner}) failed twice on a batch of landings stacked onto main at ${short(a.onto)} (${short(a.tip)}), so nothing landed: ${a.batch}. The red may be another landing's in the batch, not this change's.`, ""]
+    : [`CI (${runner}) failed twice on this change rebased onto main at ${short(a.onto)} (${short(a.tip)}), so nothing landed.`, ""];
   for (const j of failing) {
     lines.push(`${j.name}${j.counts === false ? " (does not count)" : ""}`);
     for (const f of (j.failing ?? []).slice(0, 10)) lines.push(`  ${f.file ?? "?"}${f.line ? `:${f.line}` : ""}  ${f.test ?? ""}${f.assertion ? `: ${f.assertion}` : ""}`);
@@ -91,8 +99,8 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   const refuse = (line: string): LandingCiResult => ({ code: 2, line: `${line}; nothing landed` });
   const comment = (text: string, kind: string) => { if (a.taskId) a.exec("cast", ["task", "comment", a.taskId, text, "-t", kind], a.at); };
 
-  let gate: any;
-  try { gate = await a.post("/cli/ci/gate", { repository }); } catch (err) {
+  let gate: any = a.gate;
+  if (!gate) try { gate = await a.post("/cli/ci/gate", { repository }); } catch (err) {
     // A backend from before the gate has none to switch on.
     if (/has no \/cli\/ci\/gate route/.test(message(err))) return null;
     return refuse(`could not read whether ${repository} lands only on green CI (${message(err)})`);
