@@ -26218,7 +26218,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
         ]);
         if (result !== null) {
           if (result && content) {
-            const tmuxSession = resumeSessionCache.get(sessionId);
+            const tmuxSession = resumeSessionCache.get(resumedAs(sessionId, conversationId));
             if (tmuxSession) await injectViaTmux(tmuxSession + ":0.0", content, agentTypeHint, { delivery: opts?.delivery });
           }
           return result;
@@ -26281,7 +26281,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     return await promise;
   } finally {
     if (resumeInFlight.get(sessionId) === promise) {
-      lastResumeAt.set(sessionId, Date.now());
+      lastResumeAt.set(resumedAs(sessionId, conversationId), Date.now());
       resumeInFlight.delete(sessionId);
       resumeInFlightStarted.delete(sessionId);
     }
@@ -26538,7 +26538,7 @@ export async function buildClaudeResumeCommand(a: {
   sessionId: string; cwd: string; jsonlPath: string; jsonlContent: string; config: Config | null; conversationId?: string; permissionMode?: string;
   /** Run on the machine's keychain login whatever the session is pinned to: no account prefix. For a launch whose shell cannot read the stores a pin points at (a herdr tab cannot read the fleet store's keychain item). */
   keychain?: boolean;
-}): Promise<{ resumeCmd: string; resumeAccountPrefix: string; resumeAccount: string | undefined; displacedAccount?: string }> {
+}): Promise<{ resumeId: string; resumeCmd: string; resumeAccountPrefix: string; resumeAccount: string | undefined; displacedAccount?: string }> {
   const { sessionId, cwd, jsonlPath, jsonlContent, config, conversationId } = a;
   // A mode reported by the backend the session leaves wins over its transcript's latest.
   const jsonlMode = a.permissionMode ? undefined : latestJsonlPermissionModeFromFile(jsonlPath);
@@ -26635,9 +26635,9 @@ export async function buildClaudeResumeCommand(a: {
   if (a.keychain) {
     // The active profile already runs on the keychain, so only another account is displaced.
     const displacedAccount = !profile && resumeAccount !== undefined && resumeAccount !== activeProfileName() ? resumeAccount : undefined;
-    return { resumeCmd, resumeAccountPrefix: profile?.prefix ?? ACCOUNT_LAUNCH_UNSET, resumeAccount: undefined, displacedAccount };
+    return { resumeId, resumeCmd, resumeAccountPrefix: profile?.prefix ?? ACCOUNT_LAUNCH_UNSET, resumeAccount: undefined, displacedAccount };
   }
-  return { resumeCmd, resumeAccountPrefix, resumeAccount };
+  return { resumeId, resumeCmd, resumeAccountPrefix, resumeAccount };
 }
 
 /**
@@ -26655,6 +26655,12 @@ function resumeLaunchLine(a: {
   return `${a.resumeAccountPrefix}${providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${a.resumeCmd}`;
 }
 
+/** The id a finished resume runs under: a forked session's runs a UUID copy of its transcript. */
+function resumedAs(sessionId: string, conversationId: string | undefined): string {
+  if (!conversationId || CLAUDE_UUID_RE.test(sessionId) || resumeSessionCache.has(sessionId)) return sessionId;
+  return findCachedSessionIdForConversation(readConversationCache(), conversationId) ?? sessionId;
+}
+
 async function autoResumeSessionInner(sessionId: string, content: string, titleCache: TitleCache, cwdOverride?: string, conversationId?: string, agentTypeHint?: AgentClientId, opts?: ResumeOptions): Promise<boolean> {
   // Drop the outer hold: JSONL relocate, the live-pane fast path, and the
   // prompt poll do not read the keychain. The spawn below takes its own hold.
@@ -26663,6 +26669,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     logDelivery(`Cannot auto-resume ${sessionId.slice(0, 8)}: tmux not installed`);
     return false;
   }
+  const requestedId = sessionId;
   const priorFatalReason = resumeFatalReasons.get(sessionId);
   if (priorFatalReason) {
     logDelivery(`Skipping auto-resume for ${sessionId.slice(0, 8)}: prior fatal reason=${priorFatalReason}`);
@@ -26981,7 +26988,8 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     // session ids are their own.
     resumeCmd = nonClaudeResumeCmd;
   } else {
-    ({ resumeCmd, resumeAccountPrefix, resumeAccount } = await buildClaudeResumeCommand({ sessionId, cwd, jsonlPath, jsonlContent, config, conversationId, permissionMode: opts?.permissionMode }));
+    // From here on the session is the one claude runs: a forked session's UUID copy.
+    ({ resumeId: sessionId, resumeCmd, resumeAccountPrefix, resumeAccount } = await buildClaudeResumeCommand({ sessionId, cwd, jsonlPath, jsonlContent, config, conversationId, permissionMode: opts?.permissionMode }));
   }
 
   const tmuxSession = resumeTmuxName(agentType, sessionId, slug);
@@ -27107,7 +27115,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
           const agentPane = paneContentAfterLaunchEcho(paneContent);
           if (heldFatal(fatalPaneSince, tmuxSession, fatalErrors.some(e => agentPane.includes(e)) ? "fatal" : "booting", Date.now()) === "fatal") {
             const fatalReason = agentType === "claude" ? classifyClaudeResumeFatalReason(agentPane) : null;
-            if (fatalReason) resumeFatalReasons.set(sessionId, fatalReason);
+            if (fatalReason) resumeFatalReasons.set(requestedId, fatalReason);
             logDelivery(`Auto-resume FATAL for ${shortId}: agent crashed. Pane: ${agentPane.slice(0, 300)}`);
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
             return false;
@@ -27136,7 +27144,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
             if (blockingMenu && !blockingMenu.isConfirmation) {
               continue;
             }
-            resumeFatalReasons.delete(sessionId);
+            resumeFatalReasons.delete(requestedId);
             logDelivery(`Agent ${shortId} ready (prompt visible) after ${Date.now() - startTime}ms`);
             ready = true;
             break;
@@ -28851,7 +28859,7 @@ async function deliverMessageIntoSession(
     });
     return true;
   };
-  if (outcome === "resumed") return resumedDelivery("auto-resume", sessionId);
+  if (outcome === "resumed") return resumedDelivery("auto-resume", resumedAs(sessionId, conversationId));
   if (outcome === "repaired") return resumedDelivery("repair+resume", sessionId);
   if (outcome === "cancelled") {
     logDelivery(`Not delivering to ${sessionId.slice(0, 8)} yet: its transcript transfer was cancelled`);
