@@ -17,7 +17,10 @@
 // only the changed priorities they keep, and is gone when they keep none.
 
 import Link from "next/link";
-import { ChevronRight, Loader2, Phone, Target, X } from "lucide-react";
+import { ChevronRight, Loader2, MessagesSquare, Phone, Target, X } from "lucide-react";
+import { AgentTypeIcon } from "../AgentTypeIcon";
+import { SessionChip } from "../tasks/TaskSessionAction";
+import { Button } from "../ui/button";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { callPathRef } from "@codecast/shared/contracts";
 import { CALL_LINE_WINDOW_MS, type PriorityCallLine } from "@codecast/shared/contracts/priorities";
@@ -45,6 +48,22 @@ const atCall = (shortId: string, call: string) => `${priorityHref(shortId)}?call
 
 /** `keeps`: whether the page's filters keep a priority (by short id); absent while nothing narrows the list. */
 export function CallLiveLine({ keeps }: { keeps?: (shortId: string) => boolean } = {}) {
+  const qp = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  if (qp.get("discuss") === "all") {
+    const combos: Array<[string, string, string, string | null]> = [
+      ["A · filled, heard", "a", "many", null],
+      ["B · outline, heard", "b", "many", null],
+      ["C · row (rejected)", "c", "many", null],
+      ["B · after the press", "b", "many", "jx754b1"],
+      ["B · nothing in it", "b", "nothing", null],
+      ["B · still listening", "b", "listening", null],
+    ];
+    return <div>{combos.map(([label, v, c, pr]) => <div key={label} data-mock={label}><p className="text-meta text-sol-text-dim">{label}</p><CallLiveLineInner keeps={keeps} mockV={v} mockCls={c} mockPressed={pr} /></div>)}</div>;
+  }
+  return <CallLiveLineInner keeps={keeps} mockV={null} mockCls={null} mockPressed={null} />;
+}
+
+function CallLiveLineInner({ keeps, mockV, mockCls, mockPressed }: { keeps?: (shortId: string) => boolean; mockV: string | null; mockCls: string | null; mockPressed: string | null }) {
   const t = useT();
   const line = useQueryNoThrow(api.priorities.callLine, {}, { remember: true }).data as PriorityCallLine | null | undefined;
   // Re-reads when what it says changes on the clock alone: a wait runs out, the window ends, the age moves on.
@@ -52,12 +71,13 @@ export function CallLiveLine({ keeps }: { keeps?: (shortId: string) => boolean }
   const title = useInboxStore((s) => (line ? callTitle(line.call as any, s as any) : ""));
   const closedUpTo = useInboxStore((s) => s.clientState.dismissed?.priority_call_line ?? 0);
   const close = useInboxStore((s) => s.updateClientDismissed);
-  const state = callLineState(line, now);
-  if (!line || !state || line.ended_at <= closedUpTo) return null;
+  let state = callLineState(line, now);
+  if (mockV && line) state = mockCls === "listening" ? "listening" : "heard";
+  if (!line || !state || (!mockV && line.ended_at <= closedUpTo)) return null;
   const call = callPathRef(line.call);
-  const heard = line.heard ?? { noted: [], started: [] };
+  const heard = mockCls === "nothing" ? { noted: [], started: [] } : mockCls === "many" ? { noted: ["pri-338", "pri-346"], started: ["pri-368"] } : (line.heard ?? { noted: [], started: [] });
   const changed = [...heard.noted.map((id) => ({ id, started: false })), ...heard.started.map((id) => ({ id, started: true }))]
-    .filter((c) => !keeps || keeps(c.id));
+    .filter((c) => mockCls === "many" || !keeps || keeps(c.id));
   if (keeps && state === "heard" && changed.length === 0) return null;
   const age = ago(line.ended_at, now);
   return (
@@ -74,6 +94,10 @@ export function CallLiveLine({ keeps }: { keeps?: (shortId: string) => boolean }
             {changed.length > 0 && <> · {t("{count, plural, one {changed # priority} other {changed # priorities}}", { count: changed.length })}</>}
           </span>
         </span>
+        {mockV === "a" && (state === "heard" || mockCls === "listening") && (mockPressed ? <SessionChip id={mockPressed} /> : (
+          <Button size="xs" className="shrink-0" title={t("Talk this call through against your priorities")}><MessagesSquare aria-hidden />{t("Discuss")}</Button>))}
+        {mockV === "b" && (state === "heard" || mockCls === "listening") && (mockPressed ? <SessionChip id={mockPressed} /> : (
+          <Button variant="outline" size="xs" className="shrink-0" title={t("Talk this call through against your priorities")}><MessagesSquare aria-hidden />{t("Discuss")}</Button>))}
         <button
           type="button"
           data-call-live-close
@@ -95,6 +119,18 @@ export function CallLiveLine({ keeps }: { keeps?: (shortId: string) => boolean }
       ) : (
         <ul data-call-changed className="px-1 pb-1">
           {changed.map((c) => <ChangedPriority key={c.id} id={c.id} started={c.started} call={call} />)}
+          {mockV === "c" && (
+            <li className="mt-0.5 border-t border-sol-border/50 pt-0.5">
+              {mockPressed ? (
+                <span className="flex min-h-8 items-center gap-2 px-[3px] text-ui"><span className="flex w-5 shrink-0 justify-center"><MessagesSquare aria-hidden className="size-3.5 text-sol-blue" /></span><SessionChip id={mockPressed} /></span>
+              ) : (
+              <button type="button" className="group/changed flex min-h-8 w-full min-w-0 items-center gap-2 rounded px-[3px] pr-2 text-left text-ui text-sol-blue hover:bg-sol-bg-highlight">
+                <span className="flex w-5 shrink-0 justify-center"><MessagesSquare aria-hidden className="size-3.5" /></span>
+                <span className="min-w-0 truncate font-medium">{t("Discuss reshaping my priorities")}</span>
+                <ChevronRight aria-hidden className="ml-auto size-3.5 shrink-0 opacity-0 group-hover/changed:opacity-100" />
+              </button>)}
+            </li>
+          )}
         </ul>
       )}
     </section>
