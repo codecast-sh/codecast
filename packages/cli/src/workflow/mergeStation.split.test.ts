@@ -146,6 +146,42 @@ describe("cast ship land holding the lease: a red batch split", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a probe the pool ends without a verdict is asked again, as the top is: the holder lands and the red mate is blamed", async () => {
+    const s = setup();
+    try {
+      const w = three(s);
+      let infra = 0;
+      // The holder's own tip alone ends infra once, then passes (ct-112403's H3: one 37 s infra run lost the split).
+      const p = pool(s, { red: w.isThree, infra: (has) => !has("two.txt") && !has("three.txt") && infra++ < 1 });
+      const r = await s.land(w.head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
+      expect(onOrigin(s, "refs/heads/land-red/run_3")).not.toBe("");
+      expect(blockers(s)).toEqual(["ct-3"]);
+      expect(p.calls.filter((c) => !hasIn(s, c.sha)("two.txt")).map((c) => c.again)).toEqual([false, true]);
+    } finally { s.done(); }
+  }, T);
+
+  test("no verdict on the batch, or on the holder's own probe: exit 4, nothing lands, and every mate keeps its place", async () => {
+    for (const where of ["top", "probe"] as const) {
+      const s = setup();
+      try {
+        const w = three(s);
+        const alone = (has: Has) => !has("two.txt") && !has("three.txt");
+        pool(s, where === "top" ? { red: () => false, infra: () => true } : { red: w.isThree, infra: alone });
+        const r = await s.land(w.head, fast);
+        expect(r.code).toBe(4);
+        expect(r.line).toContain("keeps its place in line (1 of 3 turns with no verdict)");
+        expect(s.originMain()).toBe(w.main);
+        expect(onOrigin(s, "refs/heads/land/run_2")).toBe(w.two.sha);
+        expect(onOrigin(s, "refs/heads/land/run_3")).toBe(w.three.sha);
+        expect(onOrigin(s, "refs/heads/land-red/run_2")).toBe("");
+        expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
+        expect(blockers(s)).toEqual([]);
+      } finally { s.done(); }
+    }
+  }, T);
+
   test("a mate whose red verdict a batch ahead left for it stays out of the next batch", async () => {
     const s = setup();
     try {

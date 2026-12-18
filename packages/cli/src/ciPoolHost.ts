@@ -199,10 +199,13 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
       let free = slots - state.runs.filter((r) => r.lane === lane).length;
       if (free <= 0) continue;
       const pending = await post("/cli/ci/lease/pending", { repository: marker.repo, lane, limit: 20 });
+      // Another host is awake on the lane while it holds a live run (the pool controller wakes none for a sha an idle
+      // host leaves alone). With none, a sha this host gave back would wait AVOID_MS for nobody, a landing's lease held.
+      const others = (pending?.running ?? []).some((r: { host?: string | null }) => r.host && r.host !== marker.host);
       for (const lease of pending?.leases ?? []) {
         if (free <= 0) break;
         // This host gave the sha back after an infra run: another host runs the retry (this one does, past AVOID_MS).
-        if (avoiding(String(lease.sha), lane)) continue;
+        if (others && avoiding(String(lease.sha), lane)) continue;
         const id = `${String(lease.sha).slice(0, 12)}-${Date.now().toString(36)}`;
         const claim = await post("/cli/ci/lease/claim", { repository: marker.repo, sha: lease.sha, lane, event: lease.event ?? "push", host: marker.host, run_id: id });
         if (!claim?.claimed) continue;

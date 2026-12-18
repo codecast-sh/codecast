@@ -34,6 +34,10 @@ export type RepoLease = {
   assertHeld: () => Promise<boolean>;
   /** Take it back after losing it, trying until `waitMs` has passed (once, by default). */
   retake: (waitMs?: number) => Promise<boolean>;
+  /** Have the release that ends this hold keep the taker a place in line: a new place is asked for with a fresh token
+   *  while this one still holds (so the server queues it behind everyone waiting now), and its token is left in
+   *  `file` (keepPlaceIn's file) for the taker's next run, which asks again in that place. */
+  requeue?: (file: string) => void;
   release: () => Promise<void>;
 };
 
@@ -135,7 +139,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   const started = now();
   const waitedOut = (place: string) => o.waitMs !== undefined && now() - started >= o.waitMs ? new LeaseLineWait(token, place, now() - started) : null;
   let note = o.note;
-  const ask = (op: "take" | "renew" | "release", idle?: Idle) => post("/cli/repo-lease", { repository: o.repository, op, token, holder: o.holder, ...(note && op === "take" ? { note } : {}), ...(o.runId ? { run_id: o.runId } : {}), ...(o.teamId ? { team_id: o.teamId } : {}), ...(idle ? { idle_ms: idle.idleMs, doing: idle.doing } : {}) });
+  const ask = (op: "take" | "renew" | "release", idle?: Idle, as = token) => post("/cli/repo-lease", { repository: o.repository, op, token: as, holder: o.holder, ...(note && op === "take" ? { note } : {}), ...(o.runId ? { run_id: o.runId } : {}), ...(o.teamId ? { team_id: o.teamId } : {}), ...(idle ? { idle_ms: idle.idleMs, doing: idle.doing } : {}) });
   // A signal that came during the take before this pause: an aborted signal fires no more abort events.
   const pause = (ms: number) => o.signal?.aborted ? Promise.resolve() : o.sleep ? o.sleep(ms) : new Promise<void>((res) => {
     const t = setTimeout(res, ms);
@@ -214,6 +218,16 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   const renew = setInterval(() => { void renewOnce(); }, o.renewMs ?? RENEW_MS);
   renew.unref?.();
   let released: Promise<void> | null = null;
+  let requeueTo: string | null = null;
+  // The new place goes in before the held lease goes out: asked after, an empty line would grant it at once, and the
+  // taker would hold a lease nobody renews. A place the server granted anyway (no holder in front) is given back.
+  const rejoin = async () => {
+    if (!requeueTo) return;
+    const fresh = randomUUID();
+    const r = await ask("take", undefined, fresh).catch(() => null);
+    if (r?.held) await ask("release", undefined, fresh).catch(() => {});
+    else if (r) fs.writeFileSync(requeueTo, fresh);
+  };
   return {
     // A renewal the server could not answer says nothing of another holder: asked again, backing off, until half the
     // lease has passed since the last answer, when it may have lapsed.
@@ -242,7 +256,8 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
         await sleep(failed ? askAgainIn(pollMs, failed) : pollMs);
       }
     },
+    requeue: (file) => { requeueTo = file; },
     // One release however many ask for it: the station's own end and a signal that stops it.
-    release: () => (released ??= (clearInterval(renew), ask("release").then(() => {}, () => {}))),
+    release: () => (released ??= (clearInterval(renew), rejoin().catch(() => {}).then(() => ask("release")).then(() => {}, () => {}))),
   };
 }

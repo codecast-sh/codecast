@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { T, setup } from "./mergeStation.testkit";
 
 // `cast ship land` with the repository's landing gate on (landingCi.ts): only a tip the CI pool passed as a landing run
 // lands, judged before any before-merge step goes out; red twice is exit 7 with the brief; a pool that ends a run
-// without a verdict is asked again; a pool that never answers lets the lease go with nothing pushed.
+// without a verdict is asked again; a pool that gives none lets the lease go with nothing pushed, the run's place kept.
 
 delete process.env.task_id;
 
@@ -101,16 +101,59 @@ describe("cast ship land with the landing gate on", () => {
     } finally { s.done(); }
   }, T);
 
-  test("a pool that keeps ending without a verdict refuses (exit 2), never exit 7", async () => {
+  /** A lease that queues a second token while the first holds it, as the server does (convex repoLeases.ts). */
+  function lease(s: ReturnType<typeof setup>) {
+    let holder: string | null = null;
+    s.answers["/cli/repo-lease"] = (b) => {
+      if (b.op === "release") { const mine = holder === b.token; if (mine) holder = null; return { released: mine }; }
+      if (!holder || holder === b.token) { holder = b.token; return { held: true, expires_at: Date.now() + 600_000 }; }
+      return { held: false, holder: "the landing ahead", since: Date.now(), expires_at: Date.now() + 600_000, position: 2 };
+    };
+    return (op: string) => s.posts.filter((x) => x.path === "/cli/repo-lease" && x.body.op === op).map((x) => x.body.token);
+  }
+
+  test("a pool that keeps ending without a verdict: exit 4, never 7; the lease goes to the next in line and the run keeps a place, three turns in a row at most", async () => {
     const s = setup();
     try {
       const main = s.main();
-      pool(s, ["infra", "not_triggered", "infra"]);
+      const asked = lease(s);
       const head = s.branch("feature.txt", "new\n");
+      const tokenFile = join(s.runDir, "merge-lease-token");
+      for (const turn of [1, 2]) {
+        pool(s, ["infra", "not_triggered", "infra"]);
+        const r = await s.land(head, fast);
+        expect(r.code).toBe(4);
+        expect(r.line).toContain("the CI pool (acme-ci) ended 3 runs");
+        expect(r.line).toContain(`keeps its place in line (${turn} of 3 turns with no verdict)`);
+        expect(s.originMain()).toBe(main);
+        // A new place was asked for before the held lease went out, and the next visit asks with it.
+        const [held, place] = asked("take").slice(-2);
+        expect(place).not.toBe(held);
+        expect(asked("release").at(-1)).toBe(held);
+        expect(readFileSync(tokenFile, "utf-8")).toBe(place);
+      }
+      pool(s, ["infra", "infra", "infra"]);
       const r = await s.land(head, fast);
       expect(r.code).toBe(2);
-      expect(r.line).toContain("without a verdict");
-      expect(s.originMain()).toBe(main);
+      expect(r.line).toContain("the CI pool gave no verdict on 3 turns in a row at the lease");
+      expect(r.line).toContain("acme-ci");
+      expect(existsSync(tokenFile)).toBe(false);
+      expect(s.casts()).toEqual([]);
+    } finally { s.done(); }
+  }, T);
+
+  test("a verdict starts the count of turns with no verdict again", async () => {
+    const s = setup();
+    try {
+      lease(s);
+      const head = s.branch("feature.txt", "new\n");
+      pool(s, ["infra", "infra", "infra"]);
+      expect((await s.land(head, fast)).code).toBe(4);
+      pool(s, ["infra", "infra", "infra"]);
+      expect((await s.land(head, fast)).line).toContain("(2 of 3 turns with no verdict)");
+      pool(s, ["success"]);
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(existsSync(join(s.runDir, "landing-pool-holds"))).toBe(false);
     } finally { s.done(); }
   }, T);
 
@@ -122,7 +165,7 @@ describe("cast ship land with the landing gate on", () => {
       let clock = 0;
       const head = s.branch("feature.txt", "new\n");
       const r = await s.land(head, { landingCi: { sleep: async () => { clock += 60_000; }, now: () => clock, budgetMs: 25 * 60_000 } });
-      expect(r.code).toBe(2);
+      expect(r.code).toBe(4);
       expect(r.line).toContain("did not answer");
       expect(s.originMain()).toBe(main);
       expect(s.posts.some((x) => x.path === "/cli/repo-lease" && x.body.op === "release")).toBe(true);
