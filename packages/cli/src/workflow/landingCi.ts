@@ -195,7 +195,8 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
       if (passed(before, gate.name ?? null) || passed(unmarked, gate.name ?? null)) return { sha, branch: to, state: "passed", show: before };
       const pushFailed = push(sha, to);
       if (pushFailed) return unjudged(pushFailed);
-      const state = await ask(sha, to, false);
+      // A verdict already there (an earlier attempt's red or infra on the same stack) is asked again, never reused.
+      const state = await ask(sha, to, landingRequest(before)?.status === "completed");
       if (!state) return unjudged(`the CI pool (${runner}) did not answer within ${minutes} min`);
       const r = await a.post("/cli/ci/show", { repository, sha });
       if (state.conclusion === "success") return { sha, branch: to, state: "passed", show: r };
