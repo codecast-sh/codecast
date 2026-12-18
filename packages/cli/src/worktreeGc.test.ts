@@ -12,13 +12,14 @@ import { acquireWorkspace } from "./workspace/lifecycle";
 import { readState, recordWorkspaceSession } from "./workspace/contract";
 
 let savedCodecastDir: string | undefined;
+const repos: string[] = [];
 beforeEach(() => {
   savedCodecastDir = process.env.CODECAST_DIR;
   // The git capability cache is a host file; keep the suite out of the user's.
   process.env.CODECAST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "wtgc-home-"));
 });
 afterEach(() => {
-  fs.rmSync(process.env.CODECAST_DIR!, { recursive: true, force: true });
+  for (const dir of [process.env.CODECAST_DIR!, ...repos.splice(0)]) fs.rmSync(dir, { recursive: true, force: true });
   if (savedCodecastDir === undefined) delete process.env.CODECAST_DIR;
   else process.env.CODECAST_DIR = savedCodecastDir;
 });
@@ -63,6 +64,7 @@ function sh(cwd: string, cmd: string, args: string[]): string {
 /** A repo with an "origin" clone, so origin/main exists and worktrees can be probed. */
 function makeRepo(): { origin: string; repo: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wtgc-"));
+  repos.push(dir);
   const origin = path.join(dir, "origin");
   fs.mkdirSync(origin);
   sh(origin, "git", ["init", "-q", "-b", "main"]);

@@ -49,7 +49,7 @@ async function withStub(args: string[]): Promise<StubRun> {
       auth_token: "test-token", convex_url: `http://127.0.0.1:${address.port}`, auto_update: false,
     }));
     return await new Promise<StubRun>((resolve, reject) => {
-      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1" };
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1", CODECAST_NO_AUTOSTART: "1" };
       delete env.CLAUDE_CODE_SESSION_ID;
       const child = spawn(process.execPath, [processEntry, ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
       let out = "";

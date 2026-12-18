@@ -1,4 +1,4 @@
-import { describe, it, expect } from "bun:test";
+import { afterAll, describe, it, expect } from "bun:test";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -10,8 +10,11 @@ const HW_A = () => "AAAAAAAA-1111-2222-3333-444444444444";
 const HW_B = () => "BBBBBBBB-5555-6666-7777-888888888888";
 const HW_NONE = () => "";
 
+const base = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-mk-"));
+afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+
 function tmpDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "codecast-mk-"));
+  return fs.mkdtempSync(path.join(base, "dir-"));
 }
 
 /** Simulate Migration Assistant: copy the whole ~/.codecast identity onto new hardware. */
