@@ -22,9 +22,7 @@
 // approval refreshing its question) retires it; edit and re-ask also clear
 // every reader's row (clearReexplains). A retired rewrite reaches the reader as
 // `cleared` under its own client id, never as nothing, so a window still
-// marking that request as rewriting sees it answered and offers the buttons,
-// and a stale copy of the card that still holds the rewrite loses to it
-// (freshestReexplain).
+// marking that request as rewriting sees it answered and offers the buttons.
 
 import { v } from "convex/values";
 import { action, internalAction, internalMutation } from "./functions";

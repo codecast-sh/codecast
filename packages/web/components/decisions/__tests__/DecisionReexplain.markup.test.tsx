@@ -93,5 +93,4 @@ describe("Re-explain row", () => {
     held = { dec1: asking };
     expect(draw(asking)).toMatch(/Rewriting….*data-reexplain-elapsed="true">[45]s</);
   });
-
 });
