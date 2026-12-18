@@ -126,6 +126,13 @@ describe("tagging a teammate into a session", () => {
     expect(await typeable(t, cy, session)).toBe(false);
   });
 
+  test("a send that names nobody schedules nothing", async () => {
+    const { t, ada, session } = await world({ is_private: false, team_visibility: "full" });
+    await t.withIdentity({ subject: `${ada}|session` }).mutation(api.dispatch.dispatch, { action: "sendMessage", args: [String(session), "ship it", null, "plain1", null, "ship it"] });
+    const scheduled = await t.run(async (ctx: any) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(scheduled.filter((f: any) => f.name.includes("sessionTags"))).toEqual([]);
+  });
+
   test("a teammate's send from the collaborator composer tags too", async () => {
     const { t, cy, dee, session } = await world({ is_private: false, team_visibility: "full" });
     const direct = async (body: string, typed?: string) => {
