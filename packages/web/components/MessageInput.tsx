@@ -50,6 +50,7 @@ import { useMutation, useConvex } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
+import { tagAfterSend } from "../lib/sessionTagSend";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
 import { usePendingMessageStatus, useStuckSendGate } from "../hooks/useSyncPendingPermissions";
 import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
@@ -1721,6 +1722,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         }
         // typed: what the person typed in this box, before quotes, mentions and attachments (server composerChannel).
         sendMessage(resolvedId, expandedContent, ids.length > 0 ? ids : undefined, clientId, quoteIds.length > 0 ? quoteIds : undefined, typedWords);
+        // A teammate @-named in the words is told, and can open the session and type (ct-112021).
+        void tagAfterSend(resolvedId, trimmed);
         // Hand the resolved id + the send's clientId to the popup so it can paint
         // this same message optimistically in the MAIN window (send & open) without
         // a second send — same clientId means it dedupes against the server echo.
