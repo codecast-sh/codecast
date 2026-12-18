@@ -224,17 +224,20 @@ const localRef = (runId: string) => `refs/codecast/${landBranch(runId)}`;
  * landing from a cast with no note lands in its own. A landing whose land/<runId> on origin is no longer the commit its
  * note names (it moved on, or left) is passed over and keeps its place. Each mate's commit is fetched to
  * refs/codecast/land/<runId> for stackMates. None when the line or the gate cannot be read: the holder lands alone.
+ * `gate` is the gate's answer when it was on, for landingCi to judge the batch by the same answer.
  */
-export async function batchMates(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; onto: string; runId: string; log: (line: string) => void }): Promise<Mate[]> {
+export async function batchMates(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; onto: string; runId: string; log: (line: string) => void }): Promise<{ gate: { on: true; name: string | null } | null; mates: Mate[] }> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   let places: Array<{ holder: string; note?: string }>;
+  let gate: { on: true; name: string | null } | null = null;
   try {
-    const gate = await o.post("/cli/ci/gate", { repository: o.repository });
-    if (gate?.on !== true) return [];
+    const read = await o.post("/cli/ci/gate", { repository: o.repository });
+    if (read?.on !== true) return { gate: null, mates: [] };
+    gate = { on: true, name: read.name ?? null };
     places = (await o.post("/cli/repo-lease/history", { repository: o.repository, limit: 1 }))?.waiting ?? [];
   } catch (err) {
     o.log(`the landing line could not be read, so this landing goes alone: ${err instanceof Error ? err.message : String(err)}`);
-    return [];
+    return { gate, mates: [] };
   }
   const mates: Mate[] = [];
   for (const place of places) {
@@ -253,7 +256,18 @@ export async function batchMates(o: { post: (path: string, body: Record<string, 
     if (git("merge-base", "--is-ancestor", note.sha, o.onto).status === 0) { git("update-ref", "-d", localRef(note.run)); continue; }
     mates.push({ ...note, holder: place.holder });
   }
-  return mates;
+  return { gate, mates };
+}
+
+/** The stacked mates whose land/<runId> on origin is no longer the commit their note named (their run stopped
+ *  waiting, or moved on), read just before the batch's push: a mate withdrawn after it was stacked must not land under
+ *  a run that no longer waits for it. All of them when origin cannot be read, since none can be vouched for. */
+export function withdrawnMates(exec: Exec, at: string, stacked: StackedMate[]): StackedMate[] {
+  if (!stacked.length) return [];
+  const r = exec("git", ["ls-remote", "origin", ...stacked.map((b) => `refs/heads/${b.mate.branch}`)], at);
+  if (r.status !== 0) return stacked;
+  const tips = new Map(lines(r.stdout).map((l) => { const [sha, ref] = l.split(/\s+/); return [ref, sha] as const; }));
+  return stacked.filter((b) => tips.get(`refs/heads/${b.mate.branch}`) !== b.mate.sha);
 }
 
 /**

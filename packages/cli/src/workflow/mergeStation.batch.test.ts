@@ -462,11 +462,167 @@ describe("cast ship land holding the lease: a batch", () => {
       const p = line(s, [two.place], "failure");
       const r = await s.land(head, fast);
       expect(r.code).toBe(7);
-      expect(r.line).toContain("failed twice");
+      expect(r.line).toContain("failed twice on a batch of landings");
+      expect(r.line).toContain(`run ${RUN}, run run_2. The red may be another landing's in the batch`);
       expect(p.asks.length).toBe(2);
       expect(s.originMain()).toBe(main);
       expect(onOrigin(s, `refs/heads/land/run_2`)).toBe(two.sha);
       expect(onOrigin(s, `refs/heads/land-red/run_2`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+  test("steps run for every file the batch changes: only a mate touches the Convex paths, and the step still goes out once from the top", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("web/holder.ts", "holder\n");
+      const two = mate(s, "run_2", [["api/two.ts", "export const two = 2\n"]]);
+      line(s, [two.place]);
+      const tips: string[] = [];
+      const r = await s.land(head, { ...fast, runStep: async (_c, _cwd, _l, env) => { tips.push(env!.CAST_SHIP_TIP); return { code: 0, output: "" }; } });
+      expect(r.code).toBe(0);
+      expect(tips).toEqual([s.originMain()]);
+    } finally { s.done(); }
+  }, T);
+
+  test("a mate that would set back what main changed since it was built stays out and keeps its place", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      s.advanceMain("a.txt", "changed on main\n");
+      // Built on the new main, its commit puts a.txt back as it was before main's change.
+      const two = mate(s, "run_2", [["a.txt", "one\n"]]);
+      const three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      line(s, [two.place, three.place]);
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(["run_3: three.txt"]);
+      expect(onOrigin(s, `refs/heads/land/run_2`)).toBe(two.sha);
+      expect(s.logged.some((l) => l.startsWith("run run_2 stays out of the batch and keeps its place in line: it would set back what the batch holds in a.txt"))).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  test("a batch takes at most 3 mates, and an invalid note stops it there", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const m = ["run_2", "run_3", "run_4", "run_5"].map((run) => mate(s, run, [[`${run}.txt`, `${run}\n`]]));
+      line(s, m.map((x) => x.place));
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(["run_2: run_2.txt", "run_3: run_3.txt", "run_4: run_4.txt"]);
+      expect(onOrigin(s, `refs/heads/land/run_5`)).toBe(m[3].sha);
+    } finally { s.done(); }
+
+    const t = setup();
+    try {
+      const head = t.branch("feature.txt", "new\n");
+      const two = mate(t, "run_2", [["two.txt", "two\n"]]);
+      const three = mate(t, "run_3", [["three.txt", "three\n"]]);
+      line(t, [two.place, { holder: MATE_HOLDER("f".repeat(40), "run_x"), since: Date.now(), note: "{not json" }, three.place]);
+      const r = await t.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(t, `${r.line}..${t.originMain()}`)).toEqual(["run_2: two.txt"]);
+      expect(onOrigin(t, `refs/heads/land/run_3`)).toBe(three.sha);
+    } finally { t.done(); }
+  }, T);
+
+  test("the gate is read once: a batch made with it on is judged by CI even if a second read would say off", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]);
+      const p = line(s, [two.place]);
+      let gates = 0;
+      s.answers["/cli/ci/gate"] = () => (++gates === 1 ? { on: true, name: "acme-ci" } : { on: false, name: null });
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(gates).toBe(1);
+      expect(p.asks).toEqual([s.originMain()]);
+    } finally { s.done(); }
+  }, T);
+
+  test("a later round whose batch changes a dependency file sets the tree up again before the steps", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/holder.ts", "export const holder = 1\n");
+      const two = mate(s, "run_2", [["web/two.ts", "two\n"]]);
+      const three = mate(s, "run_3", [["package.json", "{\"dependencies\":{\"x\":\"2.0.0\"}}\n"]]);
+      const waiting = [two.place];
+      line(s, waiting);
+      const setups: boolean[] = [];
+      const scratch = async (repo: string, at: string) => { const t = await s.scratch(repo, at); return { ...t, setup: async (again?: boolean) => { setups.push(!!again); } }; };
+      let runs = 0;
+      const r = await s.land(head, { ...fast, scratch, runStep: async () => {
+        // Main changes the deployed paths under the first round's step, and run_3 joins the line behind run_2.
+        if (++runs === 1) { s.advanceMain("api/main.ts", "export const main = 1\n"); waiting.push(three.place); }
+        return { code: 0, output: "" };
+      } });
+      expect(r.code).toBe(0);
+      expect(runs).toBe(2);
+      expect(setups).toEqual([false, true]);
+      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(["run_2: web/two.ts", "run_3: package.json"]);
+    } finally { s.done(); }
+  }, T);
+
+  test("a mate that stops waiting after it was stacked goes out of the batch before the push, and CI runs again on the new top", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]);
+      const waiting = [two.place];
+      const p = line(s, waiting, "success", (n) => { if (n === 1) { s.git(s.work, "push", "-q", "origin", "--delete", "land/run_2"); waiting.length = 0; } });
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(p.asks.length).toBe(2);
+      expect(p.asks[1]).toBe(r.line);
+      expect(s.logged.some((l) => l.startsWith("run run_2 stopped waiting after it was stacked"))).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  test("a batch with no deploy step still writes one ship pass naming every landing it carried", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("web/holder.ts", "holder\n");
+      const two = mate(s, "run_2", [["web/two.ts", "two\n"]], "ct-2");
+      line(s, [two.place]);
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      const passes = s.posts.filter((x) => x.path === "/cli/deploys/ship-pass");
+      expect(passes.length).toBe(1);
+      expect(passes[0].body).toMatchObject({ pushed: s.originMain(), deploys: [] });
+      expect(passes[0].body.commits.map((c: any) => c.message)).toEqual([`change: web/holder.ts (run ${RUN})`, "run_2: web/two.ts (ct-2 (run run_2))"]);
+    } finally { s.done(); }
+  }, T);
+
+  test("a step that fails on a batch names the batch's landings, and one that went out is sent again from main when the landing fails after it", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const main = s.main();
+      const head = s.branch("web/holder.ts", "holder\n");
+      const two = mate(s, "run_2", [["api/two.ts", "export const two = 2\n"]]);
+      line(s, [two.place]);
+      const failed = await s.land(head, { ...fast, runStep: async () => ({ code: 1, output: "bundle failed" }) });
+      expect(failed.code).toBe(2);
+      expect(failed.line).toContain(`before-merge step convex failed (exit 1) (on a batch of 2 landings: run ${RUN}, run run_2; it may be another landing's)`);
+      expect(s.originMain()).toBe(main);
+
+      // The step goes out from the batch's top, then the lease is found lost before the push: nothing lands, and the
+      // step goes out again from main once the lease is taken back.
+      let renews = 0;
+      s.answers["/cli/repo-lease"] = (b) => b.op === "release" ? { released: true }
+        : b.op === "renew" && ++renews >= 2 ? { held: false, holder: "someone else", since: 0, expires_at: 0 } : held();
+      const tips: string[] = [];
+      const r = await s.land(head, { ...fast, runStep: async (_c, _cwd, _l, env) => { tips.push(env!.CAST_SHIP_TIP); return { code: 0, output: "" }; } });
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("nothing merged, so backend went out again from main");
+      expect(s.originMain()).toBe(main);
+      expect(tips.length).toBe(2);
+      expect(tips[0]).not.toBe(main);
+      expect(tips[1]).toBe(main);
+      expect(s.git(s.work, "log", "-1", "--format=%s", tips[0])).toBe("run_2: api/two.ts");
     } finally { s.done(); }
   }, T);
 });
