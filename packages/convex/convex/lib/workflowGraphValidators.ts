@@ -73,6 +73,7 @@ export const workflowNodeValidator = v.object({
   machine: v.optional(v.boolean()),
   whole_stop: v.optional(v.boolean()),
   keep_subject: v.optional(v.boolean()),
+  hold_unchanged: v.optional(v.boolean()),
   // A station's machine slot and where no place goes, seconds of quiet before it reads silent, a station re-made on
   // resume, and how many free_visit entries it takes without spending a visit.
   machine_slot: v.optional(v.string()),

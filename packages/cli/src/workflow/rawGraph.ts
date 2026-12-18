@@ -318,6 +318,7 @@ export class Parser {
     if (attrs.stop) node.stop = String(attrs.stop);
     if (attrs.resume !== undefined) node.resume = String(attrs.resume);
     if (attrs.keep_subject === true || attrs.keep_subject === "true") node.keep_subject = true;
+    if (attrs.hold_unchanged === true || attrs.hold_unchanged === "true") node.hold_unchanged = true;
     if (attrs.whole_stop === true || attrs.whole_stop === "true") node.whole_stop = true;
     if (attrs.max_tokens !== undefined) node.max_tokens = Number(attrs.max_tokens);
     if (attrs.system) node.system = String(attrs.system);

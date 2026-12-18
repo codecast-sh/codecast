@@ -735,6 +735,14 @@ asked for changes. A brief only for a review that never came enters along a
 each spends a visit like any other. The run card's round counter is Fix
 findings' visits as the runner reports them, the same count.
 
+A subject station marked `hold_unchanged=true` (Union's Fix findings and
+Revise) does not send back to be checked a change its session's turn left as it
+was. CI, the review and the panel would only find the same again, so the station
+keeps waiting on the session's next turn, under the task's blocker when it has
+one, and says so on the run. It goes on once the change moves, or once the
+session leaves a note on the task after the brief saying why a finding does not
+hold, which the next review reads (`subjectHold.ts`).
+
 The session hears how the run ended (done, or stopped where and why)
 in its own turn. A run on a task, a branch or a pull request started from inside a
 session has that session as its subject too (`callingSubject` in
