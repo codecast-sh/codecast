@@ -447,6 +447,38 @@ describe("a frame that names its delivery", () => {
     expect(ids(l.stamp("c", [user(`fix how we parse <session-message tags\n${framed("k17b")}`, "u1")]))).toEqual([["k17p", "k17b"]]);
   });
 
+  test("a frame that lands in a copy of the session, which syncs as another conversation, pairs there by its id", () => {
+    const l = ledger();
+    l.expect({ messageId: "k17home", conversationId: "c", payload: framed("k17home"), submittedAt: at });
+    expect(ids(l.stamp("copy", [user(framed("k17home"), "u1")]))).toEqual([["k17home"]]);
+    expect(l.echoed("k17home")).toBe(true);
+    // A retried upload of the turn still names it.
+    expect(ids(l.stamp("copy", [user(framed("k17home"), "u1")]))).toEqual([["k17home"]]);
+  });
+
+  test("a copy's turn that carries sends to both conversations settles both", () => {
+    const l = ledger();
+    l.expect({ messageId: "k17home", conversationId: "c", payload: framed("k17home", "first"), submittedAt: at });
+    l.expect({ messageId: "k17copy", conversationId: "copy", payload: framed("k17copy", "second"), submittedAt: at + 10 });
+    expect(ids(l.stamp("copy", [user(`${framed("k17home", "first")}\n${framed("k17copy", "second")}`, "u1")])).flat().sort()).toEqual(["k17copy", "k17home"]);
+  });
+
+  test("another conversation's delivery is not settled by words, by a quote of its frame, or by a copy of a turn already paired", () => {
+    const l = ledger();
+    l.expect({ messageId: "k17home", conversationId: "c", payload: framed("k17home"), submittedAt: at });
+    const plain = formatSessionMessage("jx7abcd", "rebase on main", { name: "Lead" });
+    expect(ids(l.stamp("copy", [user(plain, "u1"), user(`what is this?\n${framed("k17home")}`, "u2")]))).toEqual([null, null]);
+    expect(l.echoed("k17home")).toBe(false);
+    expect(ids(l.stamp("c", [user(framed("k17home"), "u3")]))).toEqual([["k17home"]]);
+    expect(ids(l.stamp("copy", [user(framed("k17home"), "u3")]))).toEqual([null]);
+  });
+
+  test("an exact-uuid delivery to another conversation is not settled by a copy of its frame", () => {
+    const l = ledger();
+    l.expect({ messageId: "k17sdk", conversationId: "c", payload: framed("k17sdk"), submittedAt: at, exactUuid: "sent-uuid" });
+    expect(ids(l.stamp("copy", [user(framed("k17sdk"), "u1")]))).toEqual([null]);
+  });
+
   test("a launch prompt carries its row id", () => {
     const picked = pickLaunchPrompt([{ _id: "k17launch", conversation_id: "c", content: formatSessionMessage("jx7abcd", "start") }], "c");
     expect(deliveryIdsOf(picked?.text)).toEqual(["k17launch"]);
