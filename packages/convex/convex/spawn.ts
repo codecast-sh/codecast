@@ -20,7 +20,7 @@ import { actsForRole } from "@codecast/shared/contracts/sessionOwners";
 import { roleOfConversation } from "./lib/actor";
 import { actingPersonOf } from "./lib/userSend";
 import { canAccessTask } from "./lib/access";
-import { withTaskBrief } from "./lib/taskLaunch";
+import { withTaskBrief } from "./lib/taskBrief";
 import { addRoleHand, capsFor, roleHandsToday, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { applyHandoffLink, findHandoffSource, handoffChildFields, liveSeatRole } from "./handoff";
