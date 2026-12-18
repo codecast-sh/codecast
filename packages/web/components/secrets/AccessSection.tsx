@@ -21,7 +21,7 @@ import {
   type GrantRole,
   type VaultRole,
 } from "@codecast/shared/contracts/secretAccess";
-import { GIVE_ALWAYS, GIVE_FOR_SESSION, DECLINE_ACCESS } from "@codecast/shared/contracts/secretAccess";
+import { GIVE_FOR_SESSION, DECLINE_ACCESS } from "@codecast/shared/contracts/secretAccess";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { peopleOf } from "@codecast/shared/team/memberKind";
@@ -31,7 +31,7 @@ import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useSyncVaultGroups, useVaultActions, useVaultGroups, type VaultGroup } from "../../hooks/useSyncSecrets";
 import { usePresence } from "../../lib/passkeyPresence";
 import type { OnlyPick } from "../../hooks/useCreateSecret";
-import type { CanUsePick } from "./vaultModel";
+import { isStub, type CanUsePick } from "./vaultModel";
 import { PERSON_ONLY, useAgentDrivenTab } from "../../lib/agentTabGuard";
 import { formatRelativeTime } from "../../lib/conversationFormat";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
@@ -209,8 +209,9 @@ function Gives({ row, manages }: { row: SecretMeta; manages: boolean }) {
   const t = useT();
   const { data } = useQueryNoThrow(api.vaultAccess.gives, { ref: row._id });
   const endGive = useInboxStore((s) => s.endSecretGive);
-  const [ended, setEnded] = useState<Set<string>>(new Set());
-  const gives = ((data as any[]) ?? []).filter((g) => !ended.has(g.conversation_id));
+  const [error, setError] = useState<string | null>(null);
+  // The live gives query drops an ended give when the server does; a refusal shows here.
+  const gives = (data as any[]) ?? [];
   if (!gives.length) return null;
   return (
     <Row label={t("Given to")}>
@@ -221,13 +222,14 @@ function Gives({ row, manages }: { row: SecretMeta; manages: boolean }) {
             <span className="text-sol-text-muted">{g.person}</span>
             <span className="text-sol-text-dim">· {formatLeft(g.at)}</span>
             {manages && (
-              <button type="button" aria-label={t("End {name}'s session give", { name: g.person })} onClick={() => { setEnded(new Set([...ended, g.conversation_id])); void endGive(row._id, g.conversation_id); }} className="ml-auto rounded p-0.5 text-sol-text-dim hover:text-sol-red">
+              <button type="button" aria-label={t("End {name}'s session give", { name: g.person })} onClick={() => { setError(null); endGive(row._id, g.conversation_id).catch((e) => setError(String(e?.message ?? e).replace(/^.*Uncaught (Convex)?Error: /, ""))); }} className="ml-auto rounded p-0.5 text-sol-text-dim hover:text-sol-red">
                 <X size={12} />
               </button>
             )}
           </li>
         ))}
       </ul>
+      {error && <div className="mt-1 text-[12px] text-sol-red" data-vault-give-error>{error}</div>}
     </Row>
   );
 }
@@ -357,7 +359,8 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
   if (!teamId || (row.status !== "ready" && row.status !== "locked")) return null;
   const access = row.access ?? OPEN;
   const manages = (row.role ?? "manage") === "manage" || isAdmin;
-  const edits = manages && !agentTab;
+  // A secret still on its way to the server has no access to change yet.
+  const edits = manages && !agentTab && !isStub(row);
   const propose = (summary: AccessSummary, verb: string) => { setError(null); setProposal({ summary, verb }); };
   const taken = new Set(access.grants.map((g) => (g.to.group ? `group:${g.to.group}` : `user:${g.to.user}`)));
   const setGrant = (i: number, role: GrantRole | null) => {

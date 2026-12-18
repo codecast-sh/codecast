@@ -6,7 +6,6 @@ import { useInboxStore } from "../store/inboxStore";
 import { useSampleVault } from "../components/secrets/sampleVault";
 import { vaultFailure } from "../components/secrets/vaultModel";
 
-/** A group or person a new team secret is restricted to (AddSecretDialog's Only). */
 /** One person or group a new value is restricted to; `role` is Can use unless a proposal said Can manage. */
 export type OnlyPick = { to: { group: string } | { user: string }; name: string; role?: "use" | "manage" };
 

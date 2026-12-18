@@ -7,6 +7,7 @@
 // agent's tab) every reader and writer here answers from the sample instead,
 // and no query or action runs.
 
+import { isAdminOfTeam } from "../lib/activeTeam";
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useAction } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -32,8 +33,11 @@ export function useSyncSecrets(enabled = true) {
   useWatchEffect(() => {
     if (ready) recordSyncMeta(SECRETS_FED, { backfilledAt: Date.now() });
   }, [ready]);
-  // A secret that became locked to this viewer leaves no activity or previous values behind in this browser.
-  const locked = useInboxStore((s) => Object.values((s as any).secrets ?? {}).filter((r: any) => r?.locked).map((r: any) => r._id).sort().join(","));
+  // A secret that became locked to this viewer leaves no activity or previous values behind in this browser. A team
+  // admin still reads a locked secret's activity (secrets.events), so theirs stays.
+  const locked = useInboxStore((s) => Object.values((s as any).secrets ?? {})
+    .filter((r: any) => r?.locked && !isAdminOfTeam(s, String(r.workspace ?? "").startsWith("team:") ? String(r.workspace).slice(5) : null))
+    .map((r: any) => r._id).sort().join(","));
   useWatchEffect(() => {
     if (!locked) return;
     const { stageSecretHistory } = useInboxStore.getState();
