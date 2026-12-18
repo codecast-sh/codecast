@@ -1234,6 +1234,19 @@ async function runAsksThrough(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow
   return !!run && String(run.user_id) === String(userId) && String(run.spawner_conversation_id ?? "") === String(conversationId);
 }
 
+/**
+ * A card the Vault filed and settles by its words: an Ask first read the
+ * person confirms with Touch ID, or an access ask whose answer is read from
+ * its option labels. Its asker's session may not rewrite it (edit, or the
+ * same question asked again), or reordering the options would turn a Decline
+ * into a give. Returns what it is, for the refusal.
+ */
+async function vaultFiled(ctx: Ctx, decisionId: Id<"session_decisions">): Promise<string | null> {
+  if (await pendingApproval(ctx, decisionId)) return "An Ask first decision is filed by the Vault and";
+  const ask = await ctx.db.query("secret_access_asks").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).first();
+  return ask ? "An access ask is filed by the Vault and" : null;
+}
+
 export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: AskArgs): Promise<any> {
   // A run request is always the same card: the command, Run or Don't run.
   const parsedRun = args.run !== undefined ? parseRunCommand(args.run) : null;
@@ -1304,6 +1317,8 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // its open card, a run's station re-asking the card its gate took up included.
   const otherRuns = (r: DecisionRow) => !!args.workflow_run_id && !!r.workflow_run_id && String(r.workflow_run_id) !== String(args.workflow_run_id);
   const existing = openRows.find((r) => r.question === args.question && !otherRuns(r));
+  const vault = existing ? await vaultFiled(ctx, existing._id) : null;
+  if (vault) return { error: `${vault} cannot be asked again: it is open as ${existing!.short_id}` };
   // Who may answer (D1): the run's own asks take the flow's category; a card a session of the run posts, or one a gate
   // took up, is a person's unless the gate says otherwise; a re-ask keeps the open card's category.
   const assigned = categoryFor(args.category, {
@@ -1569,8 +1584,8 @@ export const edit = mutation({
     if (row.status !== "pending" && row.status !== "checking") {
       return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
     }
-    // The person confirms an Ask first read with Touch ID on the words of this decision, so its asker may not rewrite them.
-    if (await pendingApproval(ctx, row._id)) return { error: "An Ask first decision is filed by the Vault and cannot be edited" };
+    const vault = await vaultFiled(ctx, row._id);
+    if (vault) return { error: `${vault} cannot be edited` };
     // The person approves exactly the command on the card, so a run request is withdrawn and asked again, never rewritten.
     if (row.run) return { error: "A --run decision cannot be edited: cancel it and ask again with the new command" };
     const closed = row.workflow_run_id ? null : await closedTaskRefusal(ctx, args.task); if (closed) return { error: closed };

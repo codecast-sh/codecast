@@ -250,6 +250,22 @@ test("the feed: users with use hold a restricted value; someone who lost use and
   expect((await s.as(s.ana).query(api.secrets.show, { ref: made.short_id })).exposed).toBe(true);
 });
 
+test("the feed keeps an older value only for whoever it reached while it was current", async () => {
+  const s = await setup();
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "payroll", kind: "key", payload: { value: "payroll-v1-0001" }, team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
+  expect((await benRead(s.t, [made.short_id])).secrets[0].payload.value).toBe("payroll-v1-0001");
+  await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: onlyAna });
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v2-0002" } });
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
+  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  // His agent read the first value, so it stays redacted; the second and third never reached him.
+  expect(feed).toContain("payroll-v1-0001");
+  expect(feed).not.toContain("payroll-v2-0002");
+  expect(feed).not.toContain("payroll-v3-0003");
+});
+
 test("a teammate's message into a given session leaves the give standing", async () => {
   const s = await setup();
   await restricted(s);
