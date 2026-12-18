@@ -223,6 +223,45 @@ describe("reads", () => {
     expect(orderItems([at("done"), at("unstarted"), at("idle"), at("working"), at("needs_you")] as any).map((i: any) => i.state)).toEqual(["needs_you", "working", "idle", "unstarted", "done"]);
   });
 
+  test("a plan whose current session is a worker shows as its lead: the session that made it or bound it, filed here and still bound to it, however many workers bound it since; one that moved on to another plan never stands", async () => {
+    const { t, as, ada, acme, ws, p1, c1 } = await world();
+    await t.run(async (ctx) => {
+      const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
+        user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
+        started_at: NOW, updated_at: NOW - 3_600_000, message_count: 3, is_private: false, team_visibility: "full", status: "active", ...fields,
+      } as any);
+      const plan = (short_id: string) => ctx.db.insert("plans", {
+        user_id: ada, team_id: acme, workspace: ws, short_id, title: `Plan ${short_id}`, status: "active", source: "human", created_at: NOW, updated_at: NOW, task_ids: [],
+      } as any);
+      const pl3 = await plan("pl-3");
+      const elsewhere = await plan("pl-4");
+      const lead = await conv("jx7lead", { thread_state_status: "dormant", thread_state_at: NOW, last_turn_at: NOW - 1000, priority_id: p1, active_plan_id: pl3 });
+      // A session filed here that bound pl-3 once, then moved to another plan: it no longer drives pl-3.
+      const moved = await conv("jx7movd", { thread_state_status: "dormant", thread_state_at: NOW, last_turn_at: NOW - 1000, priority_id: p1, active_plan_id: elsewhere });
+      // The newest bind, a worker building one of pl-3's tasks, took its current session over.
+      const worker = await conv("jx7wrk2", { is_subagent: true, parent_conversation_id: c1, active_plan_id: pl3 });
+      await ctx.db.patch(pl3, { created_from_conversation_id: lead, current_session_id: worker, session_ids: [lead, moved, worker] } as any);
+      // pl-5 was made elsewhere; its lead (a handoff's successor) bound it before seven workers did, so only its filing here finds it.
+      const pl5 = await plan("pl-5");
+      const heir = await conv("jx7heir", { thread_state_status: "dormant", thread_state_at: NOW, last_turn_at: NOW - 1000, priority_id: p1, active_plan_id: pl5 });
+      const workers = [];
+      for (let i = 0; i < 7; i++) workers.push(await conv(`jx7w5x${i}`, { is_subagent: true, parent_conversation_id: c1, active_plan_id: pl5 }));
+      await ctx.db.patch(pl5, { created_from_conversation_id: c1, current_session_id: workers[6], session_ids: [c1, heir, ...workers] } as any);
+      await ctx.db.patch(p1, { refs: [{ kind: "plan", id: "pl-3", by: "pass" }, { kind: "plan", id: "pl-5", by: "pass" }] } as any);
+    });
+    const shown = await as(ada).query(pri.show, { short_id: "pri-1" });
+    const ids = shown.items.map((i: any) => i.short_id);
+    expect(ids).not.toContain("pl-3");
+    expect(ids).not.toContain("jx7wrk2");
+    expect(shown.items.find((i: any) => i.short_id === "jx7lead")).toMatchObject({ kind: "session", plan: "pl-3" });
+    expect(shown.items.find((i: any) => i.short_id === "jx7movd")?.plan).toBeUndefined();
+    expect(ids).not.toContain("pl-5");
+    expect(shown.items.find((i: any) => i.short_id === "jx7heir")).toMatchObject({ kind: "session", plan: "pl-5" });
+    const [row] = await rowsOf(as(ada), { workspace: ws });
+    expect(row.items.find((i: any) => i.short_id === "jx7lead")).toMatchObject({ kind: "session", plan: "pl-3" });
+    expect(row.items.map((i: any) => i.short_id)).not.toContain("pl-3");
+  });
+
   test("within a state, items sort by the age their row shows, newest first: a task by when it was made, a session by when it was last active", () => {
     const items = [
       { kind: "task", short_id: "ct-old", state: "unstarted", created_at: 1, last_active_at: 900 },
