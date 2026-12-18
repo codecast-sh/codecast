@@ -35,6 +35,8 @@ export interface DeviceOpencodeProfileInventory {
 
 export const MAX_OPENCODE_PROFILES = 16;
 export const MAX_OPENCODE_MODELS_PER_PROFILE = 200;
+/** Across every profile of one report, so sixteen full profiles cannot make a 3,200 model row. */
+export const MAX_OPENCODE_MODELS_TOTAL = 400;
 
 // The profile id rule of Codex and the daemon's profile dirs: an id names a dir
 // and lands in a launch file, so no slash, no dot-dot start, no spaces.
@@ -63,17 +65,19 @@ export function normalizeOpencodeProfileInventory(raw: unknown): Omit<DeviceOpen
   const report = raw as { collected_at?: unknown; profiles?: unknown; can_launch?: unknown; live_profile?: unknown } | null | undefined;
   if (!Array.isArray(report?.profiles)) return null;
   const profiles = new Map<string, OpencodeProfile>();
+  let modelTotal = 0;
   for (const profile of report.profiles) {
     if (profiles.size >= MAX_OPENCODE_PROFILES) break;
     const id: unknown = profile?.id;
     if (typeof id !== "string" || !isOpencodeProfileId(id) || profiles.has(id) || !Array.isArray(profile.models)) continue;
     const models = new Map<string, OpencodeProfileModel>();
     for (const model of profile.models) {
-      if (models.size >= MAX_OPENCODE_MODELS_PER_PROFILE) break;
+      if (models.size >= MAX_OPENCODE_MODELS_PER_PROFILE || modelTotal >= MAX_OPENCODE_MODELS_TOTAL) break;
       const modelId: unknown = model?.id;
       if (typeof modelId !== "string" || !isOpencodeModelId(modelId) || models.has(modelId)) continue;
       const name: unknown = model.name;
       models.set(modelId, { id: modelId, ...(typeof name === "string" && isOpencodeModelName(name) ? { name } : {}) });
+      modelTotal++;
     }
     profiles.set(id, { id, models: [...models.values()] });
   }

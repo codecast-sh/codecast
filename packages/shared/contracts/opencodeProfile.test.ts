@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   MAX_OPENCODE_MODELS_PER_PROFILE,
+  MAX_OPENCODE_MODELS_TOTAL,
   MAX_OPENCODE_PROFILES,
   isOpencodeModelId,
   isOpencodeModelName,
@@ -55,6 +56,17 @@ describe("normalizeOpencodeProfileInventory", () => {
     ] })!;
     expect(kept.profiles).toHaveLength(MAX_OPENCODE_PROFILES);
     expect(kept.profiles[0].models).toHaveLength(MAX_OPENCODE_MODELS_PER_PROFILE);
+  });
+
+  test("the models of all profiles together stop at 400, a profile past that is kept with none", () => {
+    expect(MAX_OPENCODE_MODELS_TOTAL).toBe(400);
+    const profile = (id: string, count: number) => ({ id, models: many(count, (i) => ({ id: `${id}/m-${i}` })) });
+    const kept = normalizeOpencodeProfileInventory({ profiles: [profile("a", 250), profile("b", 250), profile("c", 250), profile("d", 5)] })!;
+    expect(kept.profiles.map((p) => [p.id, p.models.length])).toEqual([["a", 200], ["b", 200], ["c", 0], ["d", 0]]);
+    expect(kept.profiles.flatMap((p) => p.models)).toHaveLength(MAX_OPENCODE_MODELS_TOTAL);
+    // a repeat or an invalid model spends none of the total
+    const mixed = normalizeOpencodeProfileInventory({ profiles: [{ id: "a", models: [{ id: "p/m" }, { id: "p/m" }, { id: "bad model" }] }, profile("b", 200), profile("c", 200)] })!;
+    expect(mixed.profiles.map((p) => p.models.length)).toEqual([1, 200, 199]);
   });
 
   test("an invalid profile or model is dropped alone, a repeat counts once", () => {
