@@ -408,6 +408,7 @@ import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingB
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
 import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type ReexplainRowFields } from "./decisionReexplainSlice";
+import { createSessionTagSlice, type SessionTagSliceActions } from "./sessionTagSlice";
 import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
@@ -6561,7 +6562,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -16844,6 +16845,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
   ...createDecisionReexplainSlice(),
+  ...createSessionTagSlice(),
   ...createClaudeProfileSlice(),
   ...createShareLinkSlice(patchConversationRows),
 
