@@ -66,6 +66,29 @@ export function lineSurfaces(base: string, named: string[], proven: Freeze[], ro
 }
 
 /** With any guard, both sides replay only the proven and guard freezes; without, every freeze of their surfaces. */
+/**
+ * The surfaces a line run skips, each with its reason. Nothing to replay,
+ * nothing to measure by: the surface is skipped, visibly, rather than failed
+ * forever. A proven freeze always runs, snapshot or not. With a chosen set
+ * (`only`), a surface replays only its chosen freezes, so one holding no
+ * proven freeze and no chosen freeze with a snapshot is skipped too.
+ */
+export function skippedSurfaces(metas: SurfaceMeta[], freezesOf: (id: string) => Freeze[], proven: Freeze[], only?: string[], has: (f: Freeze) => boolean = hasSnapshot): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of metas) {
+    if (proven.some((f) => surfaceOf(f) === m.id)) continue;
+    const here = freezesOf(m.id);
+    const pool = only ? here.filter((f) => only.includes(f.id)) : here;
+    if (pool.some(has)) continue;
+    if (only && !pool.length) out.set(m.id, 'none of the chosen freezes (--freeze, --guard) are on this surface');
+    else {
+      const away = pool.length;
+      out.set(m.id, `no freezes to replay${away ? ` (${away} here lack their snapshot)` : ''}; make one with ./evals freeze create ${m.id}@<ref>`);
+    }
+  }
+  return out;
+}
+
 export const chosenFreezes = (proven: Freeze[], guards: Freeze[]): string[] | undefined => (guards.length ? [...proven, ...guards].map((f) => f.id) : undefined);
 
 const tsFile = (p: string): string | undefined => [`${p}.ts`, p, join(p, 'index.ts')].find((c) => existsSync(c) && statSync(c).isFile());
@@ -346,16 +369,7 @@ export async function runLine(flags: LineFlags, sources: EvalSources): Promise<n
   const sha = mergeBase(flags.base);
   const metas = lineSurfaces(flags.base, named, [...proven, ...guards]);
   const freezesOf = (id: string) => all.filter((f) => surfaceOf(f) === id);
-  // Nothing to replay, nothing to measure by: the surface is skipped, visibly,
-  // rather than failed forever. A proven freeze always runs, snapshot or not.
-  const skipped = new Map(
-    metas
-      .filter((m) => !proven.some((f) => surfaceOf(f) === m.id) && !freezesOf(m.id).some(hasSnapshot))
-      .map((m) => {
-        const away = freezesOf(m.id).length;
-        return [m.id, `no freezes to replay${away ? ` (${away} here lack their snapshot)` : ''}; make one with ./evals freeze create ${m.id}@<ref>`];
-      }),
-  );
+  const skipped = skippedSurfaces(metas, freezesOf, proven, only);
   const ids = metas.map((m) => m.id).filter((id) => !skipped.has(id));
   const stamp = new Date().toISOString();
   const batches = { base: `${stamp}~line-base`, branch: `${stamp}~line-branch` };
