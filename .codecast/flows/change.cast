@@ -33,8 +33,8 @@ digraph change {
   // and carried are neither failure here: the round goes on without it.
   direct_joined -> direct_unchecked [condition="direct_typecheck.outcome = failure and direct_typecheck.exit_code = 2", label="nowhere to typecheck"]
   direct_joined -> direct_rejected [condition="review_verdict = reject and direct_review.outcome = success", label="rejected"]
-  // The fix finds who fixes it: the session the change came from, or a shared checkout's writers of the files named;
-  // a change from no session stops there with what was found.
+  // The fix finds who fixes it: the session the change came from, a shared checkout's writers of the files named, or
+  // with neither a hand of the run's own; a checkout's change from no session stops there with what was found.
   direct_joined -> checks_fix [condition="direct_typecheck.outcome = failure or local_ci.outcome = failure or review_verdict = changes", label="found work"]
   direct_joined -> land [condition="review_verdict = approve and direct_review.outcome = success", label="all clear"]
   direct_joined -> direct_unreviewed [condition="outcome = failure", label="no verdict"]

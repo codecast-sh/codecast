@@ -10,4 +10,4 @@ A test that passes on $default_branch and fails on this change is this change's 
 
 Fix what is right here, in this session's checkout, and where you disagree with a finding, say why in your reply. When there is nothing of yours to fix, end your turn without changing anything.
 
-$change_return, runs all three on it again, and lands it once they pass. The run is waiting on you: do not start it again. If a person must act before you can go on, pin `cast state --status blocked "<why>"`: the run waits, and goes on when you next end your turn.
+$change_return, runs all three on it again, and lands it once they pass. The run is waiting on you: do not start it again. If a person must act before you can go on, pin `cast state --status blocked "<why>"`: for the session the change came from the run waits, and goes on when you next end your turn; for a hand the run started for this brief, the run stops there with your words.

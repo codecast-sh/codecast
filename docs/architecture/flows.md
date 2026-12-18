@@ -437,8 +437,9 @@ binds no session and sets no assignee; its `cast task ready --claim` and
 
 A `backend=subject` station on a run with no subject (a subagent's, or one
 started `--no-subject`) is worked by a hand of the run's own, spawned in the
-run's worktree with the station's brief, and the run then freezes the change
-again exactly as after a subject's turn. A named branch, task or pull request
+run's worktree with the station's brief (a run whose worktree is gone stops
+there), and the run then freezes the change again exactly as after a subject's
+turn. A blocked pin from that hand stops the run, as any hand's does. A named branch, task or pull request
 freezes again with no session; a change rebuilt from a session's edits cannot
 have none, so the station stops. A finding goes back into the same run rather
 than to a new run's push, CI and review. A checkout's change with no subject still stops at a
