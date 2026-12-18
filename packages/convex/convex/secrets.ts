@@ -658,9 +658,9 @@ export const storeValue = internalMutation({
       const foreign = foreignScope(row, args.user_id);
       if (foreign) return { error: foreign };
       // A write-back follows an approved read: without one, a token's cookies would replace the session a person approved.
-      if (row.ask_first && !args.person && !(await approvedForUser(ctx, row, args.user_id, Date.now()))) {
-        return { error: `${row.name} is Ask first: a browser writes its cookies back only while one of your sessions holds an approval to read it` };
-      }
+      if (row.ask_first && !args.person && !(await approvedForUser(ctx, row, args.user_id, Date.now()))) return { error: `${row.name} is Ask first: a browser writes its cookies back only while one of your sessions holds an approval to read it` };
+      // A restricted one's follows a use of the value it replaces: a token's own cookies never stand in for a session its users never had.
+      if (!row.ask_first && !args.person && isRestricted(row.access as any) && !(await reachedUser(ctx, row, args.user_id, { kinds: ["read", "signed_in"] }))) return { error: `${row.name} is restricted: a browser writes its cookies back only after one of your agents signed in with its current value` };
     }
     const vouched = !!args.vouch && !row.ask_first && !(await ctx.db.get(args.vouch))?.vouch_spent_at;
     const held = args.event === "rotated" ? heldForPerson(row, args.person || vouched, "replaces its value") : null;

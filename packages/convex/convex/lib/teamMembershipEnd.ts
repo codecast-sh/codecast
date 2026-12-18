@@ -1,7 +1,7 @@
 // Ending a team membership (endMembership) and the session owner rows that
 // end with it. teams.ts calls this from every path that removes someone.
 
-import { vaultAfterLeave, vaultLeaveSnapshot } from "./secretAccessWrites";
+import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { recordAuthorityEvent } from "./authorityEvents";
 import { isTeamMember } from "../privacy";
@@ -90,7 +90,7 @@ const ESCALATIONS_PER_LEAVE = 200;
 // team deletion and test cleanup, so none of them can diverge on what "gone"
 // means.
 export async function endMembership(
-  ctx: { db: any },
+  ctx: { db: any; runMutation: any },
   userId: Id<"users">,
   teamId: Id<"teams">,
   actor: Id<"users"> = userId,
@@ -102,10 +102,13 @@ export async function endMembership(
     .withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId))
     .collect();
   // A team being deleted takes its secrets, groups and asks with it (lib/deletionPlans.ts): no per-member Vault work.
-  const vaultWork = rows.length > 0 && !opts.teamDeleted;
-  const vault = vaultWork ? await vaultLeaveSnapshot(ctx, teamId) : [];
+  // Only a restricted secret has anyone to narrow; a team with none skips the Vault.
+  const vaultWork = rows.length > 0 && !opts.teamDeleted && (await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${String(teamId)}`)).collect())
+    .some((r: any) => !r.managed_by && r.access && r.access.team !== "manage");
+  // In this transaction, through runMutation so teams.ts does not load the Vault's writes and the decisions they withdraw.
+  const vault = vaultWork ? await ctx.runMutation(internal.vaultAccess.leaveSnapshot, { team_id: teamId }) : [];
   for (const row of rows) await ctx.db.delete(row._id);
-  if (vaultWork) await vaultAfterLeave(ctx, userId, teamId, vault, actor);
+  if (vaultWork) await ctx.runMutation(internal.vaultAccess.afterLeave, { user_id: userId, team_id: teamId, snapshot: vault, actor });
   if (rows.length && "scheduler" in ctx) await scheduleSeatSync(ctx as any, teamId, "member_left");
   if (rows.length) {
     await recordAuthorityEvent(ctx, {
