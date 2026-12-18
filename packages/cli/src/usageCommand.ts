@@ -43,8 +43,10 @@ export interface UsageProfile {
   access_refused_at?: number;
   setup_token?: { expires_at: number } | null;
   reserved_for?: string;
-  // A copy of a teammate's account from the pool: its meter is the holder's (withHolderMeters).
+  // A copy of a teammate's account from the pool: its meter is the server's (withServerPoolMeters).
   pool_share_id?: string;
+  // Why the server's pool meter could not be read for this copy.
+  pool_unread?: string;
 }
 
 export interface RecoveryFlags {
@@ -141,40 +143,45 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
   return profiles;
 }
 
-/** One row of accountPool.listPool: a share and its holder's meter. */
-export interface PoolMeterRow {
-  _id: string;
-  email: string;
-  usage?: CcUsage | null;
+/** One pool copy as the server ranks it (accountPool.poolMetersForDevice, read through poolUsageOverlay). */
+export interface PoolMeter {
+  name: string;
+  usage: CcUsage | null;
 }
 
-/** Each pool copy with its holder's meter. This machine's daemon polls a copy
- * only while its fleet runs on it (ccUsagePoll.ts), so the local cache has no
- * reading for the rest, while the server keeps the holder's (listPool), the
- * meter auto-switch ranks on. The newer reading stands. */
-export function withHolderMeters(profiles: UsageProfile[], pool: readonly PoolMeterRow[]): UsageProfile[] {
-  const byShare = new Map(pool.map((r) => [String(r._id), r]));
-  return profiles.map((p) => {
-    const held = p.pool_share_id ? byShare.get(p.pool_share_id)?.usage : undefined;
-    if (!held || !(held.fetched_at > 0) || (p.usage && p.usage.fetched_at >= held.fetched_at)) return p;
-    // The holder's reading is newer than this machine's failed poll, so the failure no longer speaks for the account.
-    const { retry: _older, ...rest } = p;
-    return { ...rest, usage: held };
+/** This machine's profiles with each pool copy's meter taken from the server,
+ * the one home of that rule: the daemon here polls a copy only while its
+ * fleet runs on it (ccUsagePoll.ts), and auto-switch ranks copies on the
+ * server's overlay. A copy the server leaves out is one this person may no
+ * longer draw, so it is left out here too. When the server could not be
+ * asked, each copy says why it has no meter. */
+export function withServerPoolMeters(profiles: UsageProfile[], meters: readonly PoolMeter[] | { error: string }): UsageProfile[] {
+  if ("error" in meters) return profiles.map((p) => (p.pool_share_id ? { ...p, pool_unread: meters.error } : p));
+  const byName = new Map(meters.map((m) => [m.name, m]));
+  return profiles.flatMap((p) => {
+    if (!p.pool_share_id) return [p];
+    const m = byName.get(p.name);
+    if (!m) return [];
+    const { retry: _local, usage: _local2, ...rest } = p;
+    return [m.usage ? { ...rest, usage: m.usage } : rest];
   });
 }
 
-/** loadLocalUsageProfiles with each pool copy's holder meter from the server; the local profiles alone when the server cannot be asked. */
+/** loadLocalUsageProfiles with each pool copy's meter from the server (withServerPoolMeters). */
 export async function loadUsageProfiles(): Promise<UsageProfile[]> {
   const profiles = loadLocalUsageProfiles();
   if (!profiles.some((p) => p.pool_share_id)) return profiles;
+  let meters: PoolMeter[] | { error: string };
   try {
     const { convexClient } = await import("./remote/convexClient.js");
-    const b = await convexClient({ timeoutMs: 15_000 });
-    const pool = (await b.client.query(b.api.accountPool.listPool, { api_token: b.token })) ?? [];
-    return withHolderMeters(profiles, pool);
-  } catch {
-    return profiles;
+    const { deviceId } = await import("./remote/device.js");
+    const b = await convexClient({ timeoutMs: 10_000 });
+    const rows = await b.client.query("accountPool:poolMetersForDevice", { api_token: b.token, device_id: deviceId() });
+    meters = Array.isArray(rows) ? rows : { error: "the server did not accept this machine's sign-in" };
+  } catch (err) {
+    meters = { error: String((err as Error)?.message ?? err).split("\n")[0]! };
   }
+  return withServerPoolMeters(profiles, meters);
 }
 
 export function buildUsageReport(
@@ -399,7 +406,10 @@ export function assessReading(
 function claudeReading(p: UsageProfile, now: number): ReturnType<typeof assessReading> {
   const read = assessReading(p.usage, now, { failure: p.retry, noun: "poll", emptyReason: "the reading carries no limit windows" });
   if (p.usage) return read;
-  return { ...read, reason: p.retry ? `no usage reading, the poll is failing: ${p.retry.reason}` : "no usage reading from the daemon yet" };
+  const reason = p.pool_unread
+    ? `the pool meter could not be read from the server: ${p.pool_unread}`
+    : p.retry ? `no usage reading, the poll is failing: ${p.retry.reason}` : "no usage reading from the daemon yet";
+  return { ...read, reason };
 }
 
 /** Every saved account with its windows, from the daemon's cache: what `cast usage` says for the active one, for all of them. */
