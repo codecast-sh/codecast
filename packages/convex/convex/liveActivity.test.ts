@@ -313,6 +313,10 @@ describe("buildLiveActivityPayload", () => {
     const p: any = buildLiveActivityPayload({ event: "end", content_state: state, urgent: true, now: NOW });
     expect(p.aps["dismissal-date"]).toBeGreaterThan(Math.floor(NOW / 1000));
   });
+  test("an end because the strip was turned off leaves at once", () => {
+    const p: any = buildLiveActivityPayload({ event: "end", content_state: state, urgent: true, now: NOW, dismiss_now: true });
+    expect(p.aps["dismissal-date"]).toBe(Math.floor(NOW / 1000));
+  });
 });
 
 describe("liveActivitySessionOf", () => {
@@ -499,6 +503,41 @@ describe("performLiveActivityRefresh", () => {
       user: { notification_preferences: { live_activity: false } },
     });
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+    // Turned off, not gone quiet: the strip leaves at once, no linger.
+    expect(pushes(w)[0].args.dismiss_now).toBe(true);
+  });
+
+  test("the Push Notifications switch off ends a running activity at once, Lock Screen switch untouched", async () => {
+    freezeTime(NOW);
+    const w = world({
+      row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0" },
+      user: { notifications_enabled: false, notification_preferences: { mention: true } },
+    });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+    const [push] = pushes(w);
+    expect(push.args).toMatchObject({ event: "end", token: "act-token", dismiss_now: true });
+  });
+
+  test("Push Notifications off: a live session never starts the strip", async () => {
+    freezeTime(NOW);
+    const w = world({ user: { notifications_enabled: false } });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "none" });
+    expect(pushes(w)).toHaveLength(0);
+  });
+
+  test("Push Notifications never set: no strip, like every other push", async () => {
+    freezeTime(NOW);
+    const w = world({ user: { notifications_enabled: undefined } });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "none" });
+    expect(pushes(w)).toHaveLength(0);
+  });
+
+  test("a strip that went quiet on its own still lingers", async () => {
+    freezeTime(NOW);
+    const w = world({ row: { activity_id: "act1", activity_token: "act-token", last_state_key: "S0" } });
+    await w.ctx.db.patch("conv1", { inbox_killed_at: NOW });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
+    expect(pushes(w)[0].args.dismiss_now).toBeUndefined();
   });
 
   test("subagents, hidden rows and fleet workers never reach the strip", async () => {

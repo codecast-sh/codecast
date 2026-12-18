@@ -80,7 +80,7 @@ function relayAnswers(...answers: Answer[]) {
 async function world(options: { quiet?: boolean; row?: Record<string, unknown> } = {}) {
   const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx) => {
-    const user = await ctx.db.insert("users", { name: "Sam", email: "sam@selfhost.dev" } as any);
+    const user = await ctx.db.insert("users", { name: "Sam", email: "sam@selfhost.dev", notifications_enabled: true } as any);
     const row = await ctx.db.insert("live_activities", {
       user_id: user,
       environment: "production",

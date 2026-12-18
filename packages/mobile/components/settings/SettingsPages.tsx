@@ -302,7 +302,12 @@ function NotificationsPage() {
           label="Push Notifications"
           description="Receive notifications for team activity"
           value={enabled}
-          onValueChange={() => updatePrefs({ notifications_enabled: !currentUser?.notifications_enabled })}
+          onValueChange={() => {
+            // Off means off: the Lock Screen strip goes too, from here at once
+            // (the server ends it as well, and holds any new one).
+            if (enabled) liveActivityNative?.endAll().catch(() => {});
+            updatePrefs({ notifications_enabled: !currentUser?.notifications_enabled });
+          }}
         />
       </SettingsGroup>
 
