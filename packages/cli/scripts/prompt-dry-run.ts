@@ -192,7 +192,7 @@ import { runExec } from "./prompt-dry-run-exec.ts";
 import { loadFake } from "./prompt-dry-run-fakecall.ts";
 import { PLACEHOLDER_TOKEN, startEgressProxy, startModelProxy } from "./prompt-dry-run-model.ts";
 import { mergeAnswered, reconcileRecord, setTurn, startRecording } from "./prompt-dry-run-record.ts";
-import { gitStoresOf, refuse, scratchIsolationGap, scratchSandbox } from "./prompt-dry-run-sandbox.ts";
+import { claudeExecutable, gitStoresOf, refuse, scratchIsolationGap, scratchSandbox } from "./prompt-dry-run-sandbox.ts";
 import { WATCHDOG, sweepRun } from "./prompt-dry-run-sweep.ts";
 
 function arg(name: string, fallback?: string): string | undefined {
@@ -520,7 +520,8 @@ function runTurn(name: string, promptText?: string, resume?: string): Promise<{ 
           "--model", model!,
           "--output-format", "stream-json", "--verbose",
         ];
-    const command = [...(sandbox?.prefix ?? []), "claude"];
+    // An agent run's HOME is its own, so a launcher script that finds Claude Code through $HOME is looked past (claudeExecutable).
+    const command = [...(sandbox?.prefix ?? []), call ? "claude" : claudeExecutable()];
     // PWD names the real cwd: a shell whose PWD disagrees walks the parent directories to find it, and the sandbox hides those.
     const cwd = fs.realpathSync(agentCwd ?? runDir);
     const child = spawn(command[0], [...command.slice(1), ...turn], { cwd, env: { ...env, PWD: cwd }, stdio: [stdin, out, err], detached: true });
