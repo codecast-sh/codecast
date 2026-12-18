@@ -370,14 +370,15 @@ export const BASE_REUSE_DAYS = 3;
  * branch, so a second proof against the same base replays only the branch
  * (ct-113950). A set qualifies when, within BASE_REUSE_DAYS and after each
  * freeze's label last changed, it scored at least `reps` real reps of every
- * freeze on the same surface sources, the same freeze and the same model.
- * The newest such set wins.
+ * freeze on the same surface sources, the same freeze and the same model,
+ * with no cadence, as a line's own base run has: a --fakes set ran another
+ * turn and a bisect probe is no baseline (check.ts). The newest such set wins.
  */
 export function reusableBase(runs: SurfaceRun[], want: { sourceHash: string; freezes: Array<{ id: string; sha: string; model: string; labeledAt: number }>; reps: number; now?: number }): string | null {
   const since = (want.now ?? Date.now()) - BASE_REUSE_DAYS * 86_400_000;
   const sets = new Map<string, SurfaceRun[]>();
   for (const r of runs) {
-    if (!r.batch || r.dirty || r.sourceHash !== want.sourceHash || ['dry', 'unscored', 'crash'].includes(r.status) || !(Date.parse(r.createdAt) >= since)) continue;
+    if (!r.batch || r.cadence || r.dirty || r.sourceHash !== want.sourceHash || ['dry', 'unscored', 'crash'].includes(r.status) || !(Date.parse(r.createdAt) >= since)) continue;
     sets.set(r.batch, [...(sets.get(r.batch) ?? []), r]);
   }
   const newest = (rs: SurfaceRun[]) => Math.max(...rs.map((r) => Date.parse(r.createdAt)));

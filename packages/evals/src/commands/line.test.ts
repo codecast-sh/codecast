@@ -237,7 +237,7 @@ describe('reusableBase', () => {
   });
 
   test('anything that changes what the base would run, or how it is graded, rules a set out', () => {
-    for (const over of [{ sourceHash: 'edited' }, { model: 'other' }, { freezeSha: 'resnapshotted' }, { dirty: true }, { status: 'dry' as const }, { status: 'crash' as const }, { createdAt: new Date(now - (BASE_REUSE_DAYS + 1) * 24 * hour).toISOString() }]) {
+    for (const over of [{ sourceHash: 'edited' }, { model: 'other' }, { freezeSha: 'resnapshotted' }, { dirty: true }, { status: 'dry' as const }, { status: 'crash' as const }, { cadence: 'fakes' }, { cadence: 'bisect' }, { cadence: 'nightly' }, { cadence: 'nightly+fakes' }, { createdAt: new Date(now - (BASE_REUSE_DAYS + 1) * 24 * hour).toISOString() }]) {
       expect(reusableBase(set('s', over), want())).toBeNull();
     }
     // A label written after the set ran: its verdicts are stale.

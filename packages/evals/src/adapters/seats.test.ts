@@ -52,6 +52,25 @@ describe('seats: one path per prompt, so reps share the prompt cache', () => {
     expect(c.dir).toBe(a.dir);
     c.release();
   });
+
+  test('a seat whose check died while its harness lives on stays held, and nothing of that run is deleted', () => {
+    const a = takeSeat(opts({ prompt: 'orphan' }));
+    mkdirSync(join(a.dir, 'agent'), { recursive: true });
+    mkdirSync(`${join(a.dir, 'agent')}.harness`, { recursive: true });
+    // The check that took the seat is gone; the harness it started (this process stands in for it) is not.
+    writeFileSync(join(`${a.dir}.lock`, 'pid'), '999999');
+    writeFileSync(join(a.dir, 'agent', 'harness.pid'), String(process.pid));
+    const b = takeSeat(opts({ prompt: 'orphan' }));
+    expect(b.dir).not.toBe(a.dir);
+    expect(existsSync(join(a.dir, 'agent'))).toBe(true);
+    expect(existsSync(`${join(a.dir, 'agent')}.harness`)).toBe(true);
+    b.release();
+    // Once that harness is gone too, the seat is free again.
+    writeFileSync(join(a.dir, 'agent', 'harness.pid'), '999999');
+    const c = takeSeat(opts({ prompt: 'orphan' }));
+    expect(c.dir).toBe(a.dir);
+    c.release();
+  });
 });
 
 describe('repChains', () => {

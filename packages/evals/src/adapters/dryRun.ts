@@ -159,6 +159,12 @@ export function takeSeat(opts: AgentOptions): { dir: string; release: () => void
         continue;
       }
     }
+    // A run whose check died can outlive it (check forwards no signal to its harness): the seat is held while the harness the run left is alive.
+    const harness = Number(readText(join(dir, 'agent', 'harness.pid')));
+    if (harness && pidAlive(harness)) {
+      rmSync(lock, { recursive: true, force: true });
+      continue;
+    }
     writeFileSync(join(lock, 'pid'), String(process.pid));
     for (const leftover of [join(dir, 'agent'), join(dir, 'agent.harness')]) rmSync(leftover, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
