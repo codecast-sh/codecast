@@ -56,22 +56,26 @@ async function tell(ctx: Ctx, conversation: Doc<"conversations">, actor: Id<"use
 }
 
 /** A tagged teammate who cannot see the session waits beside the runner's composer, as a request naming who tagged them. */
-// Whether the runner has a new request to hear about: a refused or revoked
-// request stays as the runner left it, and a repeat tag by the same person adds nothing.
-async function askRunner(ctx: Ctx, conversation: Doc<"conversations">, person: Doc<"users">, by: Id<"users">): Promise<boolean> {
+// What a tag of someone who cannot see the session did: "asked" the runner
+// anew, found it "waiting" (this tagger's request stands), or found it
+// "refused" (the runner turned it down or revoked it, which only the runner's
+// own tag reopens).
+async function askRunner(ctx: Ctx, conversation: Doc<"conversations">, person: Doc<"users">, by: Id<"users">): Promise<"asked" | "waiting" | "refused"> {
   const now = Date.now();
   const row = await ctx.db.query("collab_grants").withIndex("by_conversation_grantee", (q: any) => q.eq("conversation_id", conversation._id).eq("grantee_user_id", person._id)).first();
+  const runner = String(by) === String(conversation.user_id);
+  if (row?.status === "granted" || (row?.status === "requested" && String(row.tagged_by) === String(by))) return "waiting";
+  if (row && row.status !== "requested" && !runner) return "refused";
   if (row) {
-    if (row.status !== "requested" || String(row.tagged_by) === String(by)) return false;
-    await ctx.db.patch(row._id, { tagged_by: by, updated_at: now });
-    return true;
+    await ctx.db.patch(row._id, { status: "requested", tagged_by: by, updated_at: now });
+    return "asked";
   }
   await ctx.db.insert("collab_grants", {
     conversation_id: conversation._id, grantee_user_id: person._id, owner_user_id: conversation.user_id, status: "requested", tagged_by: by, updated_at: now,
     grantee_name: person.name ?? person.github_username ?? undefined, grantee_image: person.image ?? person.github_avatar_url ?? undefined,
     created_at: now,
   });
-  return true;
+  return "asked";
 }
 
 /** A person's send from a composer (enqueuePendingMessage): tell whom its typed words tag. */
@@ -87,7 +91,12 @@ export async function tagFromSend(ctx: Ctx, conversation: Doc<"conversations">, 
     else unseen.push(person);
   }
   const asked: Doc<"users">[] = [];
-  for (const person of unseen) if (await askRunner(ctx, conversation, person, writerId)) asked.push(person);
+  for (const person of unseen) {
+    const outcome = await askRunner(ctx, conversation, person, writerId);
+    if (outcome === "asked") asked.push(person);
+    // The runner said no to them here; the tagger learns this tag did not reach them.
+    if (outcome === "refused") await tell(ctx, conversation, conversation.user_id, writerId, `${display(person)} can't see "${titleOf(conversation)}": ${display(await ctx.db.get(conversation.user_id))} turned down their access`);
+  }
   if (asked.length && String(writerId) !== String(conversation.user_id)) {
     const names = asked.map(display).join(", ");
     await tell(ctx, conversation, writerId, conversation.user_id, `${writer} tagged ${names} into "${titleOf(conversation)}", who can't see it yet`);

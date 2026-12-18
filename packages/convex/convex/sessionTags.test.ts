@@ -142,6 +142,10 @@ describe("tagging a teammate into a session", () => {
     await send(t, dee, session, "@[Cy Ray @cyray] please");
     expect(await told(t, ada)).toHaveLength(1);
     expect(await requests(t, ada, session)).toEqual([]);
+    // Whoever tagged them learns the tag did not reach them; the runner's own tag reopens it.
+    expect(await told(t, dee)).toMatchObject([{ message: 'Cy Ray can\'t see "Fix the cart": Ada turned down their access' }]);
+    await send(t, ada, session, "@[Cy Ray @cyray] come look after all");
+    expect(await requests(t, ada, session)).toMatchObject([{ grantee_user_id: cy, status: "requested", can_bring_in: true }]);
   });
 
   test("only a person's typed words tag, on the session's team, and never someone off it", async () => {

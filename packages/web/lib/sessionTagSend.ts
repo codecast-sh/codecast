@@ -20,9 +20,20 @@ export function openBringIn(next: BringIn | null): void {
 export const pendingBringIn = (): BringIn | null => pending;
 export const subscribeBringIn = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
+// Bring-ins on their way to the server, so the request card cannot start the same one twice.
+const inFlight = new Set<string>();
+const flightKey = (conversationId: string, userId: string) => `${conversationId}:${userId}`;
+export const bringingIn = (conversationId: string, userId: string): boolean => inFlight.has(flightKey(conversationId, userId));
+function setFlight(conversationId: string, people: BringIn["people"], on: boolean): void {
+  for (const p of people) on ? inFlight.add(flightKey(conversationId, p.id)) : inFlight.delete(flightKey(conversationId, p.id));
+  for (const l of listeners) l();
+}
+
 export async function bringIntoSession({ conversationId, people }: BringIn): Promise<void> {
   // A failed dispatch is reported by the outbox itself.
+  setFlight(conversationId, people, true);
   const res = (await useInboxStore.getState().bringIntoSession(conversationId, people.map((p) => p.id)).catch(() => null)) as { brought: Array<{ name: string }> } | { error: string } | null;
+  setFlight(conversationId, people, false);
   if (!res) return;
   if ("error" in res) toast.error(res.error);
   else if (res.brought.length) toast.success(tActive("Brought in {names}", { names: res.brought.map((p) => p.name).join(", ") }));
