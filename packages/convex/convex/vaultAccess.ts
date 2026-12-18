@@ -7,7 +7,7 @@
 
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { mutation, query } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { findSecret } from "./secrets";
 import {
@@ -18,7 +18,7 @@ import {
   teamOfWorkspace,
   vaultAccessFor,
 } from "./lib/secretAccess";
-import { afterAccessChange, usersWithManage, usersWithUse, writeAccess } from "./lib/secretAccessWrites";
+import { afterAccessChange, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
 import { recordSecretEvent } from "./lib/secretApprovals";
 import { closeAsks } from "./lib/secretAccessAsks";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -321,5 +321,22 @@ export const deleteGroup = mutation({
     await ctx.db.delete(group._id);
     await recordAuthorityEvent(ctx, { kind: "vault_group_deleted", actor_user_id: actor, team_id: group.team_id, detail: { before: { group: group.name } } } as any);
     return { deleted: true, secrets: reached.length };
+  },
+});
+
+// A membership ending (lib/teamMembershipEnd.ts): who could use and manage each restricted secret before, then the
+// narrowing after. Run in the caller's transaction through ctx.runMutation, so teams.ts loads none of this.
+const leaveRow = v.object({ id: v.id("secrets"), use: v.array(v.string()), manage: v.array(v.string()) });
+
+export const leaveSnapshot = internalMutation({
+  args: { team_id: v.id("teams") },
+  handler: async (ctx, args) => (await vaultLeaveSnapshot(ctx, args.team_id)).map((r) => ({ id: r.id, use: [...r.use], manage: [...r.manage] })),
+});
+
+export const afterLeave = internalMutation({
+  args: { user_id: v.id("users"), team_id: v.id("teams"), snapshot: v.array(leaveRow), actor: v.id("users") },
+  handler: async (ctx, args) => {
+    const snapshot = args.snapshot.map((r) => ({ id: r.id, use: new Set(r.use), manage: new Set(r.manage) }));
+    await vaultAfterLeave(ctx, args.user_id, args.team_id, snapshot, args.actor);
   },
 });

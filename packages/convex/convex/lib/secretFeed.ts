@@ -48,19 +48,19 @@ export async function approvedForUser(ctx: any, row: SecretRow, userId: Id<"user
  */
 export const FEED_KINDS = ["read", "signed_in", "redaction_sync"] as const;
 
-/** Whether a value of the row reached `userId` by one of `kinds`: by default its current value (since it was written); with `before`, one it held until then. */
+/** Whether a value of the row reached `userId` by one of `kinds`: by default its current value (since it was written); with `between`, a kept value, current over [from, before). */
 export async function reachedUser(
   ctx: any,
   row: SecretRow,
   userId: Id<"users">,
-  { kinds = FEED_KINDS, before }: { kinds?: readonly (typeof FEED_KINDS)[number][]; before?: number } = {},
+  { kinds = FEED_KINDS, between }: { kinds?: readonly (typeof FEED_KINDS)[number][]; between?: { from: number; before: number } } = {},
 ): Promise<boolean> {
   for (const kind of kinds) {
     const hit = await ctx.db
       .query("secret_events")
       .withIndex("by_secret_actor_kind_at", (q: any) => {
         const at = q.eq("secret_id", row._id).eq("actor_user_id", userId).eq("kind", kind);
-        return before === undefined ? at.gte("at", valueVersion(row)) : at.lte("at", before);
+        return between ? at.gte("at", between.from).lt("at", between.before) : at.gte("at", valueVersion(row));
       })
       .first();
     if (hit) return true;
@@ -104,9 +104,12 @@ export async function feedRow(ctx: any, r: SecretRow, userId: Id<"users">, judge
   const byRole = held && restricted && !readIt;
   const kept: ValueRef[] = [];
   const reached: number[] = [];
-  for (const ver of await liveVersions(ctx, r._id, now)) {
-    if (ver.workspace !== r.workspace) continue;
-    const reachedIt = (!held || byRole) && (await reachedUser(ctx, r, userId, { before: ver.rotated_at }));
+  // by_secret orders by rotated_at: each kept value was current from the rotation before it (or the secret's creation) until its own.
+  const versions: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", r._id)).collect();
+  for (const [i, ver] of [...versions.entries()].reverse()) {
+    if (ver.expires_at <= now || ver.workspace !== r.workspace) continue;
+    const between = { from: i > 0 ? versions[i - 1].rotated_at : r.created_at, before: ver.rotated_at };
+    const reachedIt = (!held || byRole) && (await reachedUser(ctx, r, userId, { between }));
     if (held || reachedIt) kept.push(valueRefOf(ver));
     if (reachedIt) reached.push(kept.length);
   }

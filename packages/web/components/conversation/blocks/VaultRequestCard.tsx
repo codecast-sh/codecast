@@ -5,12 +5,15 @@
 // secrets.fulfill and nowhere else, see ValueEditor) or declines it; once it is
 // ready the card rests as one line naming who filled it. Once its row is gone
 // (declined here, on the Vault page or by the CLI, or deleted) it rests as a
-// line saying so.
+// line saying so. A restricted secret the viewer cannot use is never filled
+// here: the server files an access ask instead, and the card rests as one line
+// naming who can use it, linked to its Vault detail (Ask for access).
 
 import { useState } from "react";
 import Link from "next/link";
 import { Check, Lock, X } from "lucide-react";
 import { SECRET_KINDS, type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
+import { accessLabel } from "@codecast/shared/contracts/secretAccess";
 import type { VaultReadyMessage } from "@codecast/shared/contracts";
 import { useHeldSecrets, useSecrets, useSecretsLoaded } from "../../../hooks/useSyncSecrets";
 import { stripAnsiCodes } from "../../../lib/ansi";
@@ -43,6 +46,7 @@ export function VaultRequestCard({ name, kind, why, output, isError }: { name: s
   if (declined) return <GoneLine name={row?.name ?? name} state="Declined" />;
   if (shortId && !row && loaded) return <GoneLine name={name} state="Gone from Vault" />;
   if (row?.status === "ready" && !row.renewal) return <ReadyLine row={row} href={href} />;
+  if (row?.status === "locked") return <LockedLine row={row} href={href} asked={!isError} />;
 
   const k = row?.kind ?? asKind(kind);
   const reason = row?.renewal?.why ?? row?.request_why ?? why;
@@ -108,6 +112,19 @@ function ReadyLine({ row, href }: { row: SecretMeta; href: string }) {
   // The last person to write the row filled it; a secret that already had a
   // value when it was asked for was never written since, so its creator stands in.
   return <Ready name={row.name} href={href} by={row.updated_by_name ?? row.created_by_name} at={row.updated_at} data-vault-request-card={row.name} />;
+}
+
+/** A restricted secret the viewer cannot use: who can, and whether the ask went to its managers; the Vault detail is where to ask again. */
+function LockedLine({ row, href, asked }: { row: SecretMeta; href: string; asked: boolean }) {
+  return (
+    <div className="my-1 flex min-w-0 items-center gap-1.5 text-xs text-sol-text-dim" data-vault-request-card={row.name} data-vault-request-state="locked" data-cc-row="vault" data-cc-row-head>
+      <Lock data-cc-row-icon className="h-3.5 w-3.5 shrink-0 text-sol-yellow" />
+      <Link data-cc-row-object href={href} className="truncate font-mono text-sol-text hover:underline underline-offset-2">{row.name}</Link>
+      <span data-cc-row-tag className="shrink-0 text-sol-yellow/90">Restricted</span>
+      {row.access ? <span data-cc-row-text className="truncate">· {accessLabel(row.access)} can use it</span> : null}
+      <span data-cc-row-meta className="shrink-0">· {asked ? "asked its managers" : <Link href={href} className="text-sol-blue hover:underline">Ask for access</Link>}</span>
+    </div>
+  );
 }
 
 /** A request whose row is gone (declined here, or removed anywhere): the line names it without a link. */

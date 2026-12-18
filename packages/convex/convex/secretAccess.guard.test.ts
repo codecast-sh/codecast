@@ -44,6 +44,7 @@ const JUDGED: Record<string, string> = {
   "signinAutofill.ts": "skips restricted rows",
   "passkeys.ts": "presenceSubject judges the role the action needs",
   "mcpServers.ts": "its own key entries (managed_by mcp_server), never a person's secret",
+  "lib/teamMembershipEnd.ts": "whether the team has a restricted secret, to run the Vault's leave work; no value or name leaves",
 };
 
 test("every module that reads the secrets tables is one the judge covers", () => {
