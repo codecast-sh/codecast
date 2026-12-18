@@ -8,7 +8,7 @@ import { mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
-import { teamKey } from "./deployTargetsCi";
+import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
 import { repositoryArg } from "./deployTargetsState";
 import { deployTeamFor } from "./changesDeploy";
 import { roleForSession } from "./orgRoles";
@@ -92,8 +92,10 @@ export function mayLift(p: Doc<"deploy_pauses">, by: PauseHolder): boolean {
   return p.by.kind === "person" && String(p.by.user_id) === String(by.user_id);
 }
 
+/** Lift a pause, and run the auto-deploy check now: what it held goes at once, not at the cron's next pass. */
 export async function liftCore(ctx: any, p: Doc<"deploy_pauses">, liftedBy: string, on?: string): Promise<void> {
   await ctx.db.patch(p._id, { lifted_at: Date.now(), lifted_by: liftedBy, ...(on ? { lifted_on: on } : {}) });
+  await kickAutoDeploy(ctx, p.repository);
 }
 
 /** The team and repository a call means: the team it names, else the repository's. */
