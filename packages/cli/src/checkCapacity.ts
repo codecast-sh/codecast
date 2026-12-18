@@ -217,11 +217,12 @@ export const RECENT_ASK_MS = 15 * 60_000;
 /**
  * How long the first ask in line waits on that protection, counted from when
  * it joined the queue (queued_at, kept across asks that gave up and asked
- * again), not from when it reached the front. Past it, only
- * watchers asked since it joined the queue are protected, so it stops the
+ * again), not from when it reached the front. Past it, the head stops the
  * least recently asked watcher that predates it rather than wait out a
  * machine of recently asked ones: an unbounded wait ended in exit 75, which
- * fails a ship's check. Under QUEUE_WAIT_MS, so a single ask never times out on it.
+ * fails a ship's check. Watchers asked since it joined give way only when the
+ * older ones cannot make room, since small projects asked again and again
+ * never age (ct-113914). Under QUEUE_WAIT_MS, so a single ask never times out on it.
  */
 export const HEAD_PATIENCE_MS = 90_000;
 
@@ -232,9 +233,11 @@ export const HEAD_PATIENCE_MS = 90_000;
  * in `protect` (the programs the same `cast check` run already asked for) go
  * last: stopping one only to rebuild it on that run's next ask is pure waste.
  * A watcher asked within RECENT_ASK_MS is never stopped, unless the asker
- * has been in line since `queuedAt` for HEAD_PATIENCE_MS and the watcher was
- * last asked before that, or is one of the asker's own idle programs. Returns what was stopped, or null when it cannot
- * fit without stopping a wanted pass or a protected watcher (nothing is
+ * has been in line since `queuedAt` for HEAD_PATIENCE_MS. Then a watcher last
+ * asked before that, or one of the asker's own idle programs, gives way first,
+ * and one asked since only when those cannot make room. A pass someone is
+ * waiting on is never stopped. Returns what was stopped, or null when it
+ * cannot fit without stopping a wanted pass or a recent ask (nothing is
  * stopped then). A watcher's state file goes with it, so a later ask for that
  * project starts a fresh one.
  */
@@ -255,13 +258,18 @@ export function makeRoom(capacity: number | Capacity, kill: (pid: number) => voi
   // the asks that gave up, so each retry re-asks them after queuedAt, and the rule alone would keep them forever
   // (a change's Check failed unjudged five times on one host while its own answered watchers held web's room).
   const stale = live.filter((w) => now - askedAt(w) >= RECENT_ASK_MS || (patient && (askedAt(w) < queuedAt || (protect.has(w.dir) && !w.inProgress))));
+  // A patient head that the stale watchers cannot make room for stops recently asked ones too, after every stale one.
+  // Small projects asked again and again never go stale, so under memory pressure, where a new watcher only replaces
+  // others, a big one (web needing 10 GB beside 7.4 GB of small watchers) otherwise waited forever (ct-113914).
+  const recent = patient ? live.filter((w) => !stale.includes(w)) : [];
   // Tiers in the order they give way; each is oldest ask first.
-  const tiers = [
+  const inTiers = [
     (w: WatchState & { dir: string }) => !protect.has(w.dir) && !w.inProgress,
     (w: WatchState & { dir: string }) => !protect.has(w.dir) && w.inProgress && !isWanted(w, now),
     (w: WatchState & { dir: string }) => protect.has(w.dir) && !w.inProgress,
     (w: WatchState & { dir: string }) => protect.has(w.dir) && w.inProgress && !isWanted(w, now),
-  ].map((inTier) => stale.filter(inTier).sort(byAsk));
+  ];
+  const tiers = [stale, recent].flatMap((set) => inTiers.map((inTier) => set.filter(inTier).sort(byAsk)));
   const victims: Array<WatchState & { dir: string }> = [];
   let rest = live;
   while (!fits(rest)) {

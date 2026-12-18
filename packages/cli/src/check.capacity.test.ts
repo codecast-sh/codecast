@@ -669,11 +669,15 @@ describe("eviction without thrash (ct-100924)", () => {
     const now = Date.now();
     // The run kept its place from an hour of retries; each retry re-asked its other programs a minute ago.
     for (const name of ["cli", "convex", "evals"]) seed(name, { askedAt: now - MIN });
+    // Someone else's program, asked longer ago than the head's own but still after the head joined.
+    seed("other", { askedAt: now - 2 * MIN });
     const protect = new Set(["cli", "convex", "evals"].map((name) => watchDir(`/wt/${name}`, name)));
-    // Asked by someone else since the head joined, they are never stopped for it.
-    expect(makeRoom(3, () => {}, now, new Set(), true, now - 50 * MIN)).toBeNull();
-    // As the head's own idle programs, one gives way.
-    expect(makeRoom(3, () => {}, now, protect, true, now - 50 * MIN)?.map((w) => w.project)).toHaveLength(1);
+    // Not yet patient: nothing asked in the last 15 minutes gives way.
+    expect(makeRoom(4, () => {}, now, protect, true, now - MIN)).toBeNull();
+    // Patient: one of the head's own idle programs gives way, never someone else's recent ask while those can.
+    const evicted = makeRoom(4, () => {}, now, protect, true, now - 50 * MIN)?.map((w) => w.project);
+    expect(evicted).toHaveLength(1);
+    expect(evicted).not.toContain("other");
   });
 
   test("16 recently asked watchers and a queued head: the head starts once it has waited, no livelock", async () => {
@@ -688,5 +692,32 @@ describe("eviction without thrash (ct-100924)", () => {
     const r = await checkProject({ name: "head", tsconfig: "x" }, "/tree", { maxWatchers: 16, queueWaitMs: 5_000, kill: (pid) => killed.push(pid), start });
     expect(r).toMatchObject({ project: "head", started: true });
     expect(killed).toHaveLength(1);
+  });
+
+  test("under memory pressure a patient big head gets the machine from small watchers asked again and again (ct-113914)", () => {
+    const now = Date.now();
+    // Ashot's Main Mac, Dec 18: small watchers hold 7.4 GB (convex 0.1 GB into its pass), each re-asked a minute ago, and web needs 10 GB.
+    const small: Record<string, number> = { cli: 2.0, mobile: 1.8, evals: 1.6, sim: 1.0, playground: 0.9 };
+    for (const [name, gb] of Object.entries(small)) seed(name, { askedAt: now - MIN, peakRssBytes: gb * GB });
+    // A pass someone is waiting on is never stopped, however long the head has waited.
+    seed("convex", { askedAt: now - MIN, inProgress: true, firstFinishedAt: 1, peakRssBytes: 0 });
+    const warm = (gb: number): Peak[] => [1, 2, 3].map((at) => ({ at, bytes: gb * GB, outcome: "clean" as const }));
+    const cap = capacityFor({
+      totalBytes: 64 * GB, maxWatchers: 16, env: {},
+      needPeaks: () => warm(8), peaksOf: (w) => warm(small[w.project] ?? 0.1), learnedP95s: [2 * GB],
+      measure: () => 0.1 * GB,
+      watchers: listWatchers, memory: () => ({ availableBytes: 7 * GB, swapUsedBytes: 0, swapTotalBytes: 0, pressureLevel: 2 }),
+    });
+    expect(cap.pressure).toBe(true);
+    expect(cap.budgetBytes).toBeCloseTo(7.4 * GB, -6);
+    expect(cap.needBytes).toBe(10 * GB);
+    // Just joined: the recently asked watchers keep their room.
+    expect(makeRoom(cap, () => {}, now, new Set(), true, now)).toBeNull();
+    // An hour in line: it still waits on convex's wanted pass, and stops every idle watcher so it runs beside nothing else.
+    const evicted = makeRoom(cap, () => {}, now, new Set(), true, now - 60 * MIN);
+    expect(evicted).toBeNull();
+    seed("convex", { askedAt: now - MIN, inProgress: false, firstFinishedAt: 1, peakRssBytes: 0 });
+    expect(makeRoom(cap, () => {}, now, new Set(), true, now - HEAD_PATIENCE_MS)?.map((w) => w.project).sort()).toEqual(["cli", "convex", "evals", "mobile", "playground", "sim"]);
+    expect(listWatchers()).toEqual([]);
   });
 });
