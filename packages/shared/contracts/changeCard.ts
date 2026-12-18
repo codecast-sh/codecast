@@ -13,11 +13,11 @@
 
 import type { EarlierFix } from "./causeHistory";
 import type { EvalResult, EvalSurfaceResult } from "./evalResult";
+import { CHANGE_VERDICTS, type ChangeVerdict } from "./changeVerdict";
+export { CHANGE_VERDICTS, taggedVerdict, verdictOfOption, type ChangeVerdict } from "./changeVerdict";
 
-export type ChangeVerdict = "ship" | "revise" | "drop";
 export type RiskClass = "low" | "review" | "plan";
 
-export const CHANGE_VERDICTS: readonly ChangeVerdict[] = ["ship", "revise", "drop"];
 export const RISK_CLASSES: readonly RiskClass[] = ["low", "review", "plan"];
 export const MAX_EXAMPLES = 3;
 const MAX_SENTENCE_CHARS = 360;
@@ -514,11 +514,6 @@ export function verdictLabel(verdict: ChangeVerdict | "" | undefined): string {
 
 export { CARD_GATE_NODE_ID, LINE_END_NODES, cardAnswered, endedFailing, endedUnmerged, isLineRun, lineRunOutcome, mergeLeft, passedUnansweredCard, runEnd, type AnsweredGate, type LineRunEnd, type LineRunStations } from "./lineRunEnd";
 
-/** The verdict a gate option names ("Revise", "[R] Revise", "Drop the change"), or null. */
-export function verdictOfOption(label: string | undefined): ChangeVerdict | null {
-  const word = (label ?? "").replace(/^\[[^\]]*\]\s*/, "").trim().toLowerCase();
-  return CHANGE_VERDICTS.find((v) => word === v || word.startsWith(`${v} `) || word.startsWith(`${v}:`)) ?? null;
-}
 
 // ── the decision a card asks (LE11) ─────────────────────────────────────────
 

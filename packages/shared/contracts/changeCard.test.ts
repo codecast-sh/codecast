@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import {
+  verdictOfOption,
   CARD_DECISION_OPTIONS,
   cardVerdictIndexes,
   assembleChangeCard,
@@ -469,5 +470,15 @@ describe("an earlier call the change reverses", () => {
     const bad = validateChangeCard({ ...sample(), overturns: { ref: "Cameron's ruling", by: "", what: "x" } });
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(bad.errors.join("\n")).toContain("overturns.ref");
+  });
+});
+
+describe("verdictOfOption", () => {
+  test("reads a verdict an option leads with, or one it is tagged with at its end, the tag first", () => {
+    expect(verdictOfOption("[R] Revise")).toBe("revise");
+    expect(verdictOfOption("Drop the change")).toBe("drop");
+    expect(verdictOfOption("Agents may answer them, as built (Ship)")).toBe("ship");
+    expect(verdictOfOption("Drop the floor, answer from 0.4 (Revise)")).toBe("revise");
+    expect(verdictOfOption("Ask Jason first")).toBeNull();
   });
 });

@@ -5894,6 +5894,8 @@ export default defineSchema({
     // the node that asked. finalizeAnswer resumes the run.
     workflow_run_id: v.optional(v.id("workflow_runs")),
     gate_node_id: v.optional(v.string()),
+    // When its run took an edge on the answer: spent, so a run resumed at the gate never routes on it again (standingCard).
+    gate_routed_at: v.optional(v.number()),
     // Answered while its run was paused on a change that edits CI (lib/ciApproval.ts): the head CI judged and the CI files
     // it edits (absent when the CI station could not read them). A person's Ship on it holds for the task until its change merges.
     ci_edit: v.optional(v.object({ head_sha: v.string(), files: v.optional(v.array(v.string())) })),
