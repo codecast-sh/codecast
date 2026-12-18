@@ -18,9 +18,17 @@ export function linkedSessionState(c: Doc<"conversations">, now: number): Priori
   const pin = rowPinStale(c as any) ? undefined : c.thread_state_status;
   if (pin === "blocked" || c.pending_api_error || c.session_error) return "needs_you";
   if (pin === "dormant" || (c.inbox_snoozed_until ?? 0) > now || c.parked_wake_kind || c.armed_trigger_kind) return "dormant";
-  // A settle verdict holds only while no activity followed it (a session settled done that started working again is live).
-  if (pin === "done" || (c.settle_verdict === "done" && isSettleVerdictCurrent(c))) return "done";
-  return "idle";
+  return settledDone(c) ? "done" : "idle";
+}
+
+/**
+ * The session's own last word was done: a current done pin, or a settle
+ * verdict of done that no activity followed (a session settled done that
+ * started working again is live). Closing keeps both, so a closed session
+ * still says whether its work was done when it closed.
+ */
+export function settledDone(c: Doc<"conversations">): boolean {
+  return (!rowPinStale(c as any) && c.thread_state_status === "done") || (c.settle_verdict === "done" && isSettleVerdictCurrent(c));
 }
 
 /** A session quiet this long holds no work in flight, whatever stale flag it still carries (an old error, a recurring trigger, a snooze). */

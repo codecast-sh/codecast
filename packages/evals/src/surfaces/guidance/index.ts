@@ -113,7 +113,9 @@ export function buildRepo(dir: string, repo: NonNullable<GuidanceSnap['repo']>):
       writeFileSync(join(dir, rel), text);
     }
   };
-  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore' });
+  // A fixed date makes the commit the same in every rep: its hash is in the git status Claude Code puts in the prompt, ahead of what reps share in the cache.
+  const fixed = { ...process.env, GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' };
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore', env: fixed });
   mkdirSync(dir, { recursive: true });
   write(repo.files);
   git('init', '-q', '-b', 'main');

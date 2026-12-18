@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { useInboxStore, findProjectPathByName } from "../store/inboxStore";
 import { parseComposeLink, draftForTask, resolveLinkProject, stripComposeLink } from "../lib/composeLink";
 import { startFolderInStore } from "../lib/priorityStartFolder";
-import { pathOnMyMachines } from "../lib/machinePicker";
+import { taskPinnedFolder } from "../lib/taskCompose";
 import { useSyncTaskDetail } from "./useSyncTasks";
 import { useWatchEffect } from "./useWatchEffect";
 
@@ -99,10 +99,7 @@ export function useComposeLink(active: boolean): void {
     // A folder the task pins wins over the link's, as it does on the server
     // (resolveTaskGitContext), so the composer shows where the session runs.
     // Only a folder on one of the viewer's machines is ever proposed: a teammate's task pins their own checkout.
-    const pinned: string | undefined = linked
-      ? linked.project_path || (linked.project_id ? st.projects[linked.project_id]?.project_path : undefined)
-      : undefined;
-    const taskPath = pinned && pathOnMyMachines(st.machineRoster, pinned) ? pinned : undefined;
+    const taskPath = linked ? taskPinnedFolder(st, linked) : undefined;
     // A compose link to a team priority opens in a folder whose rule keeps the session in that team, so its link holds (lib/priorityStartFolder).
     const startFolder = !taskPath && !link.project && link.priority ? startFolderInStore(st, link.priority) : null;
     const projectPath = taskPath || resolveLinkProject(link.project, known) || startFolder?.path;
