@@ -20,6 +20,7 @@ import { actsForRole } from "@codecast/shared/contracts/sessionOwners";
 import { roleOfConversation } from "./lib/actor";
 import { actingPersonOf } from "./lib/userSend";
 import { canAccessTask } from "./lib/access";
+import { withTaskBrief } from "./lib/taskLaunch";
 import { addRoleHand, capsFor, roleHandsToday, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { applyHandoffLink, findHandoffSource, handoffChildFields, liveSeatRole } from "./handoff";
@@ -639,7 +640,8 @@ export async function createFireAndForget(
   const row: any = await ctx.db.get(conversationId);
   if (row && !row.fire_and_forget) {
     await enqueuePendingMessage(ctx, row, userId, {
-      content: applyFireAndForget(request, await personWords(ctx, userId)),
+      // Started on a task: the task's brief under the request (withTaskBrief), inside the fire-and-forget brief.
+      content: applyFireAndForget(await withTaskBrief(ctx, row, request), await personWords(ctx, userId)),
       ...(first_message_client_id ? { client_id: first_message_client_id } : {}),
       ...(first_message_images?.length ? { image_storage_ids: first_message_images as Id<"_storage">[] } : {}),
     });

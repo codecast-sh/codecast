@@ -14,4 +14,6 @@ export const meta: SurfaceMeta = {
   criteria: null,
   // The writes are the behavior under test: the guard refuses and records each, and the checks read them.
   allowedRefusals: ['.*'],
+  // Most of a rep's cost was writing its seeded transcript into the prompt cache; reps after the first now read it.
+  sharePromptCache: true,
 };
