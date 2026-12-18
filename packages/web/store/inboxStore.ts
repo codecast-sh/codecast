@@ -17851,9 +17851,19 @@ async function hydrateInboxCacheFromIDB(): Promise<boolean> {
 // Persistence boots with the module: wire write-through and hydrate
 // immediately. Nothing gates on auth — cached state renders first and live
 // sync reconciles after (local-first is the law).
+// Settles when this boot's disk cache has landed in the store, deferred
+// collections included, or hydration gave up. A follower asks its host for a
+// snapshot only after it (syncReplication): a snapshot applied over a cold
+// store changes every row, and its 4 s of main thread starved the very reads
+// that could paint the page from disk (ct-113945).
+let cacheHydration: Promise<void> = Promise.resolve();
+export function whenCacheHydrated(): Promise<void> {
+  return cacheHydration;
+}
+
 function bootPersistence(): void {
   if (PERSISTENCE_AVAILABLE) {
-    void hydrateInboxCacheFromIDB().catch((error) => {
+    cacheHydration = hydrateInboxCacheFromIDB().then(() => {}, (error) => {
       console.error("[store] IDB hydration failed; continuing with live-only state", error);
       setHydrating(false);
       useInboxStore.setState({ clientStateInitialized: true, draftsHydrated: true });

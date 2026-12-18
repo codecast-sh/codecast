@@ -26,7 +26,7 @@ import {
   type ReplicationHost,
   type ReplicationUpdate,
 } from "@platform/engine";
-import { useInboxStore, hasSyncRegistryEntry, syncLogScopeMetaKey, SESSIONS_PRESERVE_FIELDS } from "./inboxStore";
+import { useInboxStore, hasSyncRegistryEntry, syncLogScopeMetaKey, SESSIONS_PRESERVE_FIELDS, whenCacheHydrated } from "./inboxStore";
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
 import { followerPersistencePatches } from "./followerPersistence";
@@ -115,6 +115,32 @@ export function replicationTransport(name: string, selfId: string): { channel: R
 // until a snapshot arrives. Covers: no other window, a wedged host, a palette
 // or people window running with the app closed.
 const SOLO_FALLBACK_MS = 8000;
+
+/**
+ * Run `ask` once this window's disk cache has landed (`hydrated` settles), or
+ * after `capMs` if the disk never answers; at most once, never after cancel.
+ * A follower asks its host for a snapshot only then. Asked at once, the
+ * snapshot (394 chunks, about 4 s of main thread on a busy account) landed on
+ * a store IndexedDB had not filled yet, so every row it carried was a change
+ * that woke every subscriber, and the deferred reads that would have painted
+ * the page from disk in 2 s waited behind it until 8 s (ct-113945). After
+ * hydration most snapshot rows match what disk already put there and no-op.
+ */
+export function afterCacheHydration(hydrated: Promise<unknown>, capMs: number, ask: () => void): () => void {
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(cap);
+    ask();
+  };
+  const cap = setTimeout(run, capMs);
+  void hydrated.then(run, run);
+  return () => {
+    done = true;
+    clearTimeout(cap);
+  };
+}
 
 export type SyncReplicationStatus = {
   principalId: string | null;
@@ -451,7 +477,12 @@ function setRole(role: "host" | "follower"): void {
  * acts for; with none (signed out) there is nothing to replicate and the
  * window stays a self-sufficient host. Returns a stop for unmount/HMR.
  */
-export function startSyncReplication(opts: { eligible: boolean; principalId: string | null }): () => void {
+export function startSyncReplication(opts: {
+  eligible: boolean;
+  principalId: string | null;
+  /** When this window's disk cache has landed; the boot's hydration by default. */
+  hydrated?: Promise<unknown>;
+}): () => void {
   if (running) return running.stop;
   if (!transportAvailable() || !opts.principalId) {
     // No transport (React Native, SSR, ancient browser) or no account: stay
@@ -522,8 +553,17 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
     }, SOLO_FALLBACK_MS);
   };
 
+  let cancelFollowerStart: (() => void) | null = null;
   const startFollower = () => {
+    // Read-only for the shared slice from this moment, whatever comes next.
     (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(bootWrite));
+    cancelFollowerStart = afterCacheHydration(opts.hydrated ?? whenCacheHydrated(), SOLO_FALLBACK_MS, () => {
+      cancelFollowerStart = null;
+      if (!stopped && !elected) followHost();
+    });
+  };
+
+  const followHost = () => {
     follower = replicationFollowerFor(selfId, channel, (synced) => {
       if (stopped || elected) return;
       if (synced) {
@@ -543,6 +583,7 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
   const becomeElectedHost = () => {
     if (stopped) return;
     elected = true;
+    cancelFollowerStart?.();
     if (soloTimer) clearTimeout(soloTimer);
     host = promoteToHost(follower, () => replicationHostFor(selfId, channel, () => useInboxStore.getState()));
     follower = null;
@@ -596,6 +637,7 @@ export function startSyncReplication(opts: { eligible: boolean; principalId: str
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    cancelFollowerStart?.();
     if (soloTimer) clearTimeout(soloTimer);
     follower?.stop();
     host?.stop();
