@@ -556,10 +556,10 @@ cast server headers set CF-Access-Client-Secret
 printf '%s' "$SECRET" | cast server headers set CF-Access-Client-Secret    # from a script
 cast server headers ls                                                       # names only, never a value
 cast server headers rm CF-Access-Client-Secret
-cast restart                                                                 # the running daemon picks them up on its next start
+cast restart                                                                 # once, after the first header: a running daemon picks the file up on its next start
 ```
 
-They apply to your configured `convex_url` origin. Add `--server <url>` to set them for another origin, such as a web app that sits behind its own proxy. The address must be https (a server on this machine, like `http://localhost:3210`, is the one exception), so a token never crosses the network in clear text. `cast` and the daemon send them on every HTTP request and on the Convex socket to that origin, and on the `curl` call `cast cloud` makes to it. The headers live in `~/.codecast/access-headers.json`, mode 0600 (on Windows the file is private through your profile folder's permissions), next to your sign-in and apart from `config.json`. A secret you paste into a session is kept out of what syncs, as your other credentials are.
+They apply to your configured `convex_url` origin. Add `--server <url>` to set them for another origin, such as a web app that sits behind its own proxy. The address must be https (a server on this machine, like `http://localhost:3210`, is the one exception), so a token never crosses the network in clear text. A hand-edited `http://` entry for any other host is ignored the same way. `cast` and the daemon send them on every HTTP request and on the Convex socket to that origin, and on the `curl` call `cast cloud` makes to it. The headers live in `~/.codecast/access-headers.json`, mode 0600 (on Windows the file is private through your profile folder's permissions), next to your sign-in and apart from `config.json`. A secret you paste into a session is kept out of what syncs, as your other credentials are.
 
 Let these paths through the proxy without a token. Browsers, OAuth providers and webhook senders call them and cannot send the headers:
 

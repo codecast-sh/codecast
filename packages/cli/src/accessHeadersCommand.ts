@@ -14,7 +14,7 @@ import { commandGroup } from "./commandGroupLookup.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { readConfigFile, sharedConfigFile } from "./config/sharedConfig.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
-import { accessHeadersPath, readAccessHeaders, serializeAccessHeaders } from "./accessHeadersStore.js";
+import { accessHeadersPath, isSendableOrigin, readAccessHeaders, serializeAccessHeaders } from "./accessHeadersStore.js";
 
 /** A refusal whose message is safe to print: it never holds a value. */
 export class AccessHeadersError extends Error {}
@@ -45,15 +45,25 @@ function serverOrigin(server: string | undefined, deps: HeadersCliDeps): string 
   return origin;
 }
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
-/** A token must not cross the network in cleartext: https, or a server on this machine. */
+/** A token must not cross the network in cleartext: https, or a server on this machine (the store drops any other origin when it reads the file too). */
 function requireHttps(origin: string): void {
-  if (origin.startsWith("https://") || LOOPBACK_HOSTS.has(new URL(origin).host.replace(/:\d+$/, ""))) return;
+  if (isSendableOrigin(origin)) return;
   throw new AccessHeadersError(`${origin} is not https, so a header would cross the network in clear text. Use the server's https address, like https://convex.example.com`);
 }
 
-function save(configDir: string, servers: Map<string, readonly AccessHeader[]>): void {
+/** Origins in the file as stored that a rewrite drops: a hand-edited `http://` address off this machine, which is never read. Names only, never a value. */
+function droppedOrigins(configDir: string): string[] {
+  try {
+    const servers = (JSON.parse(fs.readFileSync(accessHeadersPath(configDir), "utf-8")) as { servers?: unknown })?.servers;
+    if (!servers || typeof servers !== "object" || Array.isArray(servers)) return [];
+    return Object.keys(servers).map((url) => originOf(url)).filter((origin): origin is string => !!origin && !isSendableOrigin(origin));
+  } catch {
+    return [];
+  }
+}
+
+function save(configDir: string, servers: Map<string, readonly AccessHeader[]>, log: (line: string) => void): void {
+  for (const origin of droppedOrigins(configDir)) log(`Dropped the headers for ${origin}: an http address off this machine would send them in clear text.`);
   const file = accessHeadersPath(configDir);
   const kept = new Map([...servers].filter(([, rows]) => rows.length > 0));
   if (kept.size === 0) {
@@ -64,7 +74,8 @@ function save(configDir: string, servers: Map<string, readonly AccessHeader[]>):
   atomicWriteFile(file, serializeAccessHeaders(kept), { mode: 0o600 });
 }
 
-const APPLY = "A running daemon picks the change up on its next start: cast restart";
+// Only the first header needs a restart: a daemon that started with the file wraps the network and reads the file again as it changes.
+const APPLY = "A running daemon picks up the first header on its next start: cast restart";
 
 export async function runHeadersSet(name: string, opts: { server?: string }, deps: HeadersCliDeps): Promise<void> {
   const nameError = headerNameError(name);
@@ -73,14 +84,15 @@ export async function runHeadersSet(name: string, opts: { server?: string }, dep
   requireHttps(origin);
   const value = (await deps.readValue(`Value for ${name.trim()} (sent only to ${origin}): `)).trim();
   const dir = deps.configDir();
+  const firstUse = !fs.existsSync(accessHeadersPath(dir));
   const servers = readAccessHeaders(dir);
   const rows = (servers.get(origin) ?? []).filter((h) => h.name.toLowerCase() !== name.trim().toLowerCase());
   const check = validateAccessHeaders([...rows, { name, value }]);
   if (!check.ok) throw new AccessHeadersError(check.error);
   servers.set(origin, check.headers);
-  save(dir, servers);
+  save(dir, servers, deps.log);
   deps.log(`Saved ${name.trim()} for ${origin}.`);
-  deps.log(APPLY);
+  if (firstUse) deps.log(APPLY);
 }
 
 export async function runHeadersRm(name: string, opts: { server?: string }, deps: HeadersCliDeps): Promise<void> {
@@ -91,9 +103,8 @@ export async function runHeadersRm(name: string, opts: { server?: string }, deps
   const left = rows.filter((h) => h.name.toLowerCase() !== name.trim().toLowerCase());
   if (left.length === rows.length) return deps.log(`No header named ${name.trim()} is set for ${origin}.`);
   servers.set(origin, left);
-  save(dir, servers);
+  save(dir, servers, deps.log);
   deps.log(`Removed ${name.trim()} for ${origin}.`);
-  deps.log(APPLY);
 }
 
 /** Every server with headers set and their names, never a value. */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createRequire } from "node:module";
-import { headerNameError, headerValueError, originOf, validateAccessHeaders } from "./accessHeaders";
+import { MAX_ACCESS_HEADERS, MAX_NAME_LENGTH, MAX_VALUE_LENGTH, NAME_SHAPE, REFUSED_NAMES, VALUE_SHAPE, headerNameError, headerValueError, originOf, validateAccessHeaders } from "./accessHeaders";
 
 // The desktop shell is plain CommonJS and cannot import this contract, so it
 // keeps a mirror (packages/electron/accessHeaders.js). The two must answer
@@ -12,6 +12,11 @@ const mirror = createRequire(import.meta.url)("../../electron/accessHeaders.js")
   originOf: (url: unknown) => string | null;
   validateAccessHeaders: (rows: unknown) => { ok: boolean; error?: string; headers?: { name: string; value: string }[] };
   MAX_ACCESS_HEADERS: number;
+  MAX_NAME_LENGTH: number;
+  MAX_VALUE_LENGTH: number;
+  NAME_SHAPE: RegExp;
+  VALUE_SHAPE: RegExp;
+  REFUSED_NAMES: Set<string>;
 };
 
 const NAMES = [
@@ -25,6 +30,18 @@ const URLS = [
 ];
 
 describe("the desktop shell's header rules match the shared contract", () => {
+  // The samples below only probe what their author thought of, so the rules
+  // themselves are compared too: a name added to one set, a limit moved or a
+  // character class widened fails here even when no sample hits it.
+  test("the refused names, the length limits and the character classes", () => {
+    expect([...mirror.REFUSED_NAMES].sort()).toEqual([...REFUSED_NAMES].sort());
+    expect(mirror.MAX_ACCESS_HEADERS).toBe(MAX_ACCESS_HEADERS);
+    expect(mirror.MAX_NAME_LENGTH).toBe(MAX_NAME_LENGTH);
+    expect(mirror.MAX_VALUE_LENGTH).toBe(MAX_VALUE_LENGTH);
+    expect({ source: mirror.NAME_SHAPE.source, flags: mirror.NAME_SHAPE.flags }).toEqual({ source: NAME_SHAPE.source, flags: NAME_SHAPE.flags });
+    expect({ source: mirror.VALUE_SHAPE.source, flags: mirror.VALUE_SHAPE.flags }).toEqual({ source: VALUE_SHAPE.source, flags: VALUE_SHAPE.flags });
+  });
+
   test("header names", () => {
     for (const name of NAMES) expect(mirror.headerNameError(name), JSON.stringify(name)).toBe(headerNameError(name));
   });

@@ -83,6 +83,35 @@ describe("cast server headers", () => {
     expect([...readAccessHeaders(dir).keys()].sort()).toEqual(["http://127.0.0.1:3210", "http://[::1]:3210", "http://localhost", "http://localhost:3210"]);
   });
 
+  test("the restart hint comes with the first header only, because a daemon that has the file reads it again as it changes", async () => {
+    await runHeadersSet("CF-Access-Client-Id", {}, deps("one"));
+    expect(lines.filter((l) => l.includes("cast restart"))).toHaveLength(1);
+    lines = [];
+    await runHeadersSet("CF-Access-Client-Secret", {}, deps("two"));
+    await runHeadersRm("CF-Access-Client-Id", {}, deps());
+    expect(lines.some((l) => l.includes("cast restart"))).toBe(false);
+  });
+
+  test("a hand-edited http origin that is not on this machine is not read, and an https or loopback one is", () => {
+    const entry = [{ name: "X-Token", value: SECRET }];
+    fs.writeFileSync(file(), JSON.stringify({ version: 1, servers: {
+      "http://convex.example.com": entry, "http://10.0.0.5:3210": entry, "HTTP://Convex.Example.com:80/x": entry,
+      "https://convex.example.com": entry, "http://127.0.0.1:3210": entry, "http://[::1]": entry, "http://localhost.example.com": entry,
+    } }));
+    expect([...readAccessHeaders(dir).keys()].sort()).toEqual(["http://127.0.0.1:3210", "http://[::1]", "https://convex.example.com"]);
+  });
+
+  test("a rewrite says which hand-edited http entry it drops, by origin only", async () => {
+    const entry = [{ name: "X-Token", value: SECRET }];
+    fs.writeFileSync(file(), JSON.stringify({ version: 1, servers: { "http://convex.example.com": entry, [SERVER]: entry } }));
+    await runHeadersSet("X-Other", {}, deps("other"));
+    expect(lines.filter((l) => l.startsWith("Dropped"))).toEqual(["Dropped the headers for http://convex.example.com: an http address off this machine would send them in clear text."]);
+    expect(lines.join("\n")).not.toContain(SECRET);
+    lines = [];
+    await runHeadersRm("X-Other", {}, deps());
+    expect(lines.some((l) => l.startsWith("Dropped"))).toBe(false);
+  });
+
   test("a state directory made for the file is private to its owner", async () => {
     if (process.platform === "win32") return;
     const fresh = path.join(dir, "fresh", ".codecast");

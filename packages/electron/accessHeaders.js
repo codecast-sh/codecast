@@ -35,7 +35,7 @@ const MAX_NAME_LENGTH = 128;
 const MAX_VALUE_LENGTH = 4096;
 const NAME_SHAPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const VALUE_SHAPE = /^[\t\x20-\x7e]+$/;
-const REFUSED = new Set(["authorization", "cookie", "host", "origin", "connection", "upgrade", "content-type", "content-length", "transfer-encoding"]);
+const REFUSED_NAMES = new Set(["authorization", "cookie", "host", "origin", "connection", "upgrade", "content-type", "content-length", "transfer-encoding"]);
 
 /** Why `name` cannot be an access header, or null when it can. */
 function headerNameError(name) {
@@ -43,7 +43,7 @@ function headerNameError(name) {
   if (!n) return "Enter a header name";
   if (n.length > MAX_NAME_LENGTH || !NAME_SHAPE.test(n)) return `${n.slice(0, 40)} is not a header name`;
   const lower = n.toLowerCase();
-  if (REFUSED.has(lower) || lower.startsWith("sec-websocket-")) return `${n} can't be an access header`;
+  if (REFUSED_NAMES.has(lower) || lower.startsWith("sec-websocket-")) return `${n} can't be an access header`;
   return null;
 }
 
@@ -104,6 +104,7 @@ function pairsFor(url, origins) {
  * counts as a stranger's.
  */
 function senderMayCarry(details, origins) {
+  // On purpose, whoever sent it: sign-in needs the pairs on a navigation, and the navigating page cannot read the response.
   if (details.resourceType === "mainFrame") return true;
   if (!details.frame) return !details.webContents;
   // A frame loading its own document has no url yet: its parent is the sender.
@@ -204,6 +205,11 @@ function installInjection(ses, access) {
 
 module.exports = {
   MAX_ACCESS_HEADERS,
+  MAX_NAME_LENGTH,
+  MAX_VALUE_LENGTH,
+  NAME_SHAPE,
+  VALUE_SHAPE,
+  REFUSED_NAMES,
   headerNameError,
   headerValueError,
   validateAccessHeaders,

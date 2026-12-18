@@ -29,7 +29,15 @@ export function accessHeadersPath(configDir: string = defaultConfigDir()): strin
   return path.join(configDir, ACCESS_HEADERS_FILE);
 }
 
-/** The file as stored: every origin that still validates, normalized. A missing, unreadable or malformed file is empty, never an error. */
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** Whether a token may be sent to `origin` (as originOf writes it): https, or a server on this machine. Anything else would cross the network in clear text. */
+export function isSendableOrigin(origin: string): boolean {
+  if (origin.startsWith("https://")) return true;
+  return origin.startsWith("http://") && LOOPBACK_HOSTS.has(origin.slice("http://".length).replace(/:\d+$/, ""));
+}
+
+/** The file as stored: every origin that still validates and may be sent to, normalized. A hand-edited `http://` origin that is not on this machine is dropped, as `set` would have refused it. A missing, unreadable or malformed file is empty, never an error. */
 export function parseAccessHeaders(text: string): Map<string, AccessHeader[]> {
   const out = new Map<string, AccessHeader[]>();
   try {
@@ -37,7 +45,7 @@ export function parseAccessHeaders(text: string): Map<string, AccessHeader[]> {
     if (!servers || typeof servers !== "object" || Array.isArray(servers)) return out;
     for (const [url, rows] of Object.entries(servers as Record<string, unknown>)) {
       const origin = originOf(url);
-      if (!origin || !Array.isArray(rows)) continue;
+      if (!origin || !isSendableOrigin(origin) || !Array.isArray(rows)) continue;
       const check = validateAccessHeaders(rows.map((r) => ({ name: String(r?.name ?? ""), value: String(r?.value ?? "") })));
       if (check.ok && check.headers.length > 0) out.set(origin, check.headers);
     }
