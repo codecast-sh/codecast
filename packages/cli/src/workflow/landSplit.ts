@@ -12,23 +12,24 @@ import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
 import { undoneChanges, type Exec } from "../lineMerge.js";
-import { failingJobs, failureLabels, landingCi, redBrief, type LandingCiArgs, type Probe, type Show } from "./landingCi";
+import { failingJobs, failureLabels, landingCi, redBrief, type Gate, type LandingCiArgs, type Probe, type Show } from "./landingCi";
 import { batchNames, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
 
 type Kept = { top: string; stacked: StackedMate[]; names: string };
 
-/** A direct landing's turn at CI: the batch made behind its tip (landBatch.ts makeBatch) when `batching`, judged by
- *  landingCi.ts, split when it is red twice (blameBatch). What lands, or the station's exit and line. */
+/** A direct landing's turn at CI: with the `gate` on (read once a round by the station), the batch made behind its
+ *  tip (landBatch.ts makeBatch) when `batching`, judged by landingCi.ts, split when it is red twice (blameBatch). What
+ *  lands, or the station's exit and line. */
 export async function judgeLanding(o: {
-  batching: boolean; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string | null | undefined;
+  batching: boolean; gate: Gate | null; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string | null | undefined;
   exec: Exec; at: string; into: string; onto: string; tip: string; unmarked?: string; runId: string; task?: string;
   log: (line: string) => void; ci?: Pick<LandingCiArgs, "sleep" | "now" | "budgetMs">;
 }): Promise<{ code: 2 | 7; line: string } | Kept> {
   const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head }).map((u) => u.file);
-  const made = o.batching && o.repository ? await makeBatch({ ...o, repository: o.repository, undone }) : { top: o.tip, stacked: [], gate: null, names: "" };
+  const made = o.batching && o.gate?.on && o.repository ? await makeBatch({ ...o, repository: o.repository, undone }) : { top: o.tip, stacked: [], names: "" };
   if ("failed" in made) return { code: 2, line: made.failed };
   const prefixes = made.stacked.length ? [o.tip, ...made.stacked.slice(0, -1).map((b) => b.commit)] : undefined;
-  const red = await landingCi({ repository: o.repository, runId: o.runId, tip: made.top, ...(o.unmarked ? { unmarked: o.unmarked } : {}), ...(made.gate ? { gate: made.gate } : {}),
+  const red = await landingCi({ repository: o.repository, runId: o.runId, tip: made.top, ...(o.unmarked ? { unmarked: o.unmarked } : {}), ...(o.gate ? { gate: o.gate } : {}),
     ...(prefixes ? { prefixes } : {}), onto: o.onto, at: o.at, post: o.post, exec: o.exec, log: o.log, taskId: o.task, ...o.ci });
   if (!red) return made;
   if ("code" in red) return red;

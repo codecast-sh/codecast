@@ -66,7 +66,7 @@ import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
 import { rebaseOnto } from "./rebaseOnto";
 import { diffsInteract } from "./diffsInteract";
-import type { LandingCiArgs } from "./landingCi";
+import { readGate, type LandingCiArgs } from "./landingCi";
 import { judgeLanding } from "./landSplit";
 import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
 
@@ -348,6 +348,10 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     rounds: for (let round = 1; ; round++) {
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
+      // With the landing gate on, CI on the tree that lands replaces the judge, the regenerated recheck and checks.
+      const gate = pr === null && args.repository ? await readGate(args.post, args.repository) : null;
+      if (gate && "refused" in gate) return await fail(2, gate.refused);
+      const gated = gate?.on === true;
       if (!onto) return await fail(2, `git fetch origin ${into} failed`);
       // A before-merge step of an earlier round may have rewritten tracked files it never commits (a deploy's
       // codegen): the change is its committed tip, and this tree is the station's own, so they are put back before
@@ -404,7 +408,8 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         const theirs = undone.map((u) => `${u.file} from ${git(at, "log", "-1", "--format=%h %s", u.commit).stdout.trim()}`);
         return await fail(1, `${branch} would set back what ${into} changed after it was built: ${theirs.join("; ")}; rebuild the change on ${into}`);
       }
-      if (rebased.taken.length) {
+      if (rebased.taken.length && gated) log(`${branch} conflicted with ${into} only in generated files (${rebased.taken.join(", ")}), regenerated at ${short(tip)}; the landing CI judges it`);
+      else if (rebased.taken.length) {
         // Generator output over both sides' sources is a tree CI never ran and no review read, so it never merges
         // from here: it goes back to CI as a recorded rebase of the head, recorded before the push so origin never
         // holds it unrecorded. The reviewer's verdict covers it (rebaseRecord.isRebaseOf accepts a rebase that differs
@@ -430,7 +435,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       }
       const files = lines(git(at, "diff", "--name-only", "--no-renames", onto, tip).stdout);
 
-      if (tested !== onto) {
+      if (tested !== onto && !gated) {
         const moved = new Set(lines(git(at, "diff", "--name-only", "--no-renames", tested, onto).stdout));
         const overlap = files.filter((f) => moved.has(f));
         if (overlap.length) {
@@ -454,7 +459,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       // With the landing gate on, the landings behind this one go with it, judged by CI before any step goes out (landSplit.ts).
       let top = tip, batch: StackedMate[] = [], names = "";
       if (pr === null) {
-        const judged = await judgeLanding({ batching: !unleased, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: process.env.task_id, log, ci: args.landingCi });
+        const judged = await judgeLanding({ batching: !unleased, gate, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: process.env.task_id, log, ci: args.landingCi });
         if ("code" in judged) return await fail(judged.code, judged.line);
         ({ top, stacked: batch, names } = judged);
         if (latest() !== onto) { log(`${into} moved while CI ran on ${short(top)}; onto it again`); continue; }
@@ -464,7 +469,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       const main = mainSteps(exec, at, onto);
       if (main.refused) return await fail(2, main.refused);
       // A batch's steps are those every change in it calls for, sent once from its top.
-      const steps = deploysFor(main.steps, batch.length ? lines(git(at, "diff", "--name-only", "--no-renames", onto, top).stdout) : files);
+      const steps = deploysFor(main.steps.filter((s) => !(gated && !s.target)), batch.length ? lines(git(at, "diff", "--name-only", "--no-renames", onto, top).stdout) : files);
       if (steps.length && unleased) return await fail(2, needsLease(steps));
       // Installed again when a dependency file differs from the tree's last setup (a later round's batch can bump one).
       if (steps.length) {
