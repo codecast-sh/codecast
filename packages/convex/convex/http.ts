@@ -45,6 +45,7 @@ import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
 import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
+import { recordProfileReports } from "./lib/heartbeatProfiles";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -2469,22 +2470,8 @@ http.route({
         }
       }
 
-      // Claude provider profiles, in their own call for the same reason. The log
-      // names no error: its text can quote the report.
-      if (body.claude_profiles && typeof device_id === "string") {
-        try {
-          await ctx.runMutation(api.harnessChanges.reportClaudeProfiles, { api_token, device_id, report: body.claude_profiles });
-        } catch {
-          console.warn(`[heartbeat] claude profiles from ${device_id.slice(0, 8)} not recorded`);
-        }
-      }
-      if (body.codex_profiles && typeof device_id === "string") {
-        try {
-          await ctx.runMutation(api.harnessChanges.reportCodexProfiles, { api_token, device_id, report: body.codex_profiles });
-        } catch {
-          console.warn(`[heartbeat] codex profiles from ${device_id.slice(0, 8)} not recorded`);
-        }
-      }
+      // Claude and Codex provider profiles, each in its own call for the same reason.
+      await recordProfileReports(ctx, { api_token, device_id, claude_profiles: body.claude_profiles, codex_profiles: body.codex_profiles });
 
       // Capability inventory, when the daemon attached one. Deviation from
       // ct-42826's literal wording (an arg on daemonHeartbeat): forwarding to

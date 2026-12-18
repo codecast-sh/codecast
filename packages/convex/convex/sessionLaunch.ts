@@ -1,5 +1,6 @@
 import { AGENT_MODEL_CONFIG, findModelOption, fromConvexAgentType, isHostedAgentType, localAgentTypeOf, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
+import { codexProfileMoveRefusal, codexProfileResumeArgs, codexProfileRestartRefusal, codexProfileRestartRefusalOn, refuseCodexProfileHandoff, refuseHostedCodexProfile, type CodexProfileDevice, type CodexProfiledRow } from "./codexProfileLaunch";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { pickOwnerDevice, type RoutableDevice } from "./deviceRouting";
@@ -130,8 +131,8 @@ export async function findAgentBoxSessionCreatedBy(
 }
 
 const CLAUDE_PROFILE_NOT_CLAUDE = "claude_profile only applies to Claude Code sessions";
-type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model">;
-type ProfileDevice = Pick<Doc<"devices">, "claude_profiles"> | null | undefined;
+type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & Partial<CodexProfiledRow>;
+type ProfileDevice = (Pick<Doc<"devices">, "claude_profiles"> & Partial<Exclude<CodexProfileDevice, null | undefined>>) | null | undefined;
 
 async function deviceRow(ctx: { db: any }, userId: Id<"users">, deviceId: string | null | undefined) {
   if (!deviceId) return null;
@@ -227,7 +228,8 @@ const CLAUDE_PROFILE_UPDATE_TO_CHANGE = "Update codecast on this machine to chan
 const CLAUDE_PROFILE_UPDATE_TO_MOVE = "Update codecast on that machine to move a session under a Claude provider profile";
 
 /** A hosted conversation runs in this backend, where no profile exists. */
-export function refuseHostedClaudeProfile(opts: { agent_type?: string; claude_profile?: string }): void {
+export function refuseHostedClaudeProfile(opts: { agent_type?: string; claude_profile?: string; codex_profile?: string }): void {
+  refuseHostedCodexProfile(opts);
   if (opts.claude_profile !== undefined && isHostedAgentType(opts.agent_type)) throw new Error(CLAUDE_PROFILE_NOT_CLAUDE);
 }
 
@@ -243,6 +245,9 @@ export function runsOnClaudeProfile(conv: Pick<Doc<"conversations">, "agent_type
  *  predates reading a session's profile from the server and would resume it on
  *  the default account. Null when it can, or has no profile. */
 export function claudeProfileMoveRefusal(conv: ProfiledRow, device: ProfileDevice, live = true): string | null {
+  // A Codex profile is held to the same rule (codexProfileLaunch.ts).
+  const codexRefusal = codexProfileMoveRefusal(conv as CodexProfiledRow, device as CodexProfileDevice, live);
+  if (codexRefusal) return codexRefusal;
   if (!conv.claude_profile || !runsOnClaudeProfile(conv)) return null;
   const refusal = claudeProfileRefusal(device, "claude", conv.claude_profile, conv.claude_profile_model);
   if (refusal) return refusal;
@@ -264,6 +269,8 @@ export async function requireClaudeProfileRestart(
   /** This relaunch picks, changes or clears the session's profile. */
   changesProfile = false,
 ): Promise<void> {
+  const codexRefusal = conv.codex_profile ? await codexProfileRestartRefusalOn(ctx, conv as any, deviceId) : null;
+  if (codexRefusal) throw new Error(codexRefusal);
   const device = conv.claude_profile || changesProfile ? await deviceRow(ctx, conv.user_id, deviceId) : null;
   // A profile kept on another machine than the one that launched the session asks that machine to launch with it: a move.
   // A row no machine owns (never launched) moves from nowhere, and its first start carries the profile anyway.
@@ -285,6 +292,7 @@ export async function claudeProfileRestartRefusal(
   ctx: { db: any },
   conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
 ): Promise<string | null> {
+  if (conv.codex_profile) return codexProfileRestartRefusal(ctx, conv as any);
   return runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id), false) : null;
 }
 
@@ -375,6 +383,7 @@ export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users"
       conversation_id: conv._id,
       project_path: projectPath,
       ...claudeProfileResumeArgs(conv, userId),
+      ...codexProfileResumeArgs(conv, userId),
     }),
     created_at: Date.now(),
     target_device_id: deviceId,
@@ -383,7 +392,8 @@ export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users"
 
 /** A handoff does not carry a provider profile, so a Claude successor of a
  *  profile session would run on the default account. */
-export function refuseClaudeProfileHandoff(source: { claude_profile?: string } | undefined, agentType: string | undefined): void {
+export function refuseClaudeProfileHandoff(source: { claude_profile?: string; codex_profile?: string } | undefined, agentType: string | undefined): void {
+  refuseCodexProfileHandoff(source, agentType);
   if (source?.claude_profile && fromConvexAgentType(agentType) === "claude") {
     throw new Error("This session runs under a Claude provider profile, which a handoff can't carry yet. Start a new session under the profile.");
   }

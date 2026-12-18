@@ -11,6 +11,7 @@ import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type Qu
 import { assertNotRegisterOnly } from "./registerOnly";
 import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
 import { claudeProfileStart } from "../sessionLaunch";
+import { codexProfileStart } from "../codexProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
@@ -406,7 +407,7 @@ export async function enqueueStartSession(
     gitRoot,
     ownerDeviceId: conv?.owner_device_id ?? null,
     // A profile lives on one machine, so a restart stays on the owner rather than following a live checkout.
-    targetDeviceId: opts.targetDeviceId ?? (opts.agentType === "claude" && conv?.claude_profile ? conv.owner_device_id : null) ?? null,
+    targetDeviceId: opts.targetDeviceId ?? ((opts.agentType === "claude" && conv?.claude_profile) || (opts.agentType === "codex" && conv?.codex_profile) ? conv.owner_device_id : null) ?? null,
   });
 
   // A start that lands in a folder of the cloud host's OWN roots (the
@@ -427,7 +428,7 @@ export async function enqueueStartSession(
     }
   }
 
-  const profiled = await claudeProfileStart(ctx, userId, conv, opts.agentType, target);
+  const profiled = await claudeProfileStart(ctx, userId, conv, opts.agentType, target) ?? await codexProfileStart(ctx, userId, conv, opts.agentType, target);
   if (profiled?.refused) return null;
 
   // Keep ownership in lockstep with routing: the machine we route to becomes the

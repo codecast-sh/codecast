@@ -4,6 +4,7 @@ import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMe
 import { parkOnCloudHost } from "./cloudPlacement";
 import { startQueuedForResume } from "./lib/startQueue";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
+import { codexProfileResumeArgs } from "./codexProfileLaunch";
 
 /**
  * Just the database handle, which is all the writers below touch. Narrower than
@@ -162,6 +163,7 @@ export async function enqueueResumeSession(
       conversation_id: conv._id,
       project_path: conv.project_path || conv.git_root,
       ...claudeProfileResumeArgs(conv, conv.user_id),
+      ...codexProfileResumeArgs(conv, conv.user_id),
     }),
     created_at: Date.now(),
   });

@@ -38,6 +38,7 @@ import { isBelowMinimum } from "@platform/flags";
 import { queueMoveContinueIfMidTurn } from "./moveContinue";
 import { followNewRunner } from "./lib/followNewRunner";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
+import { codexProfileResumeArgs } from "./codexProfileLaunch";
 import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
@@ -479,6 +480,7 @@ export async function performReassignToDevice(
       conversation_id: args.conversation_id,
       ...(conv.project_path ? { project_path: conv.project_path } : {}),
       ...claudeProfileResumeArgs(conv, userId),
+      ...codexProfileResumeArgs(conv, userId),
     }),
     created_at: Date.now(),
     target_device_id: args.device_id,
@@ -730,6 +732,7 @@ export async function performReparentSessionToDevice(
       ...(conv.project_path ? { project_path: conv.project_path } : {}),
       // The row after the patch: a cross-user move makes the runner its owner.
       ...claudeProfileResumeArgs({ ...conv, ...patch }, runnerId),
+      ...codexProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...(remoteUrl ? { git_remote_url: remoteUrl } : {}),
       reparented: true,
       device_changed: deviceChanged,
