@@ -48,6 +48,43 @@ The command palette on any session has **Fork session as…**, **Switch agent…
 
 We have not tested fork, switch or hand off with OpenCode for this guide.
 
+## Keep a second OpenCode login apart
+
+If you have more than one OpenCode login on a machine, a work key and a personal one for instance, give each its own profile. A profile is a separate OpenCode setup under Codecast's folder, with its own logins and config, so signing in to one never touches the others or your normal OpenCode.
+
+```
+cast opencode profile add work
+cast opencode profile list
+cast opencode profile remove work
+```
+
+`add` creates the profile and runs OpenCode's own `auth login` in your terminal. You type the key into OpenCode's prompt, so it never passes through Codecast. Profiles need OpenCode v2, and on v1 the command stops and asks you to update OpenCode. `list` shows each profile with the number of models its config names. `remove` asks before it deletes the profile's folder and its login, and `--yes` skips the question. Run from a script with no terminal, it needs `--yes`. A profile name is lowercase letters, digits, dots, dashes and underscores.
+
+This is command line only so far. These commands create and manage profiles, and starting a Codecast session under one is not available yet.
+
+### What a profile sees
+
+A profile starts with no OpenCode login and no OpenCode config of its own. OpenCode runs in it with its data, config and state folders inside the profile, so it never opens the ones under `~/.config/opencode` and `~/.local/share/opencode`.
+
+The environment is a short list. A profile gets `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, the terminal and locale settings, the temp folders, `XDG_RUNTIME_DIR` and `XDG_CACHE_HOME`, the proxy and certificate settings, `SSH_AUTH_SOCK`, and on Windows the handful of variables a process needs to start. Every other variable is left out, so a provider key or token set in your shell, such as `OPENROUTER_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK` or `COPILOT_GITHUB_TOKEN`, never reaches OpenCode, and neither does an `OPENCODE_` setting. The AWS config and credentials files and the gcloud config folder are pointed into the profile's folder, so OpenCode looks for AWS and gcloud credentials there and not in `~/.aws` or `~/.config/gcloud`.
+
+A profile still sees some things on your machine, because OpenCode looks for them itself:
+
+- `HOME` stays your home folder. OpenCode walks up from the folder you start it in and reads the `.opencode` folder and the `opencode.json` or `opencode.jsonc` file in each parent. Started anywhere under your home folder, that includes `~/.opencode` and `~/opencode.json`, along with the `.opencode` and `opencode.json` of the project itself.
+- OpenCode also reads `~/.claude` and `~/.agents`, and the same two folders in each parent of the working folder.
+- The machine-wide OpenCode policy folder, `/etc/opencode` on Linux, applies to every profile.
+
+Anything in those places reaches the profile. Starting OpenCode from a folder outside your home folder avoids `~/.opencode` and `~/opencode.json`. The others are read wherever it starts.
+
+To give a profile your agents, MCP servers or plugins, link them into its config folder. When `add` finishes it prints the profile's folder, which is `~/.codecast/opencode-profiles/work` for the profile above. Its OpenCode config lives in `config/opencode` inside it.
+
+```
+ln -s ~/.config/opencode/agents ~/.codecast/opencode-profiles/work/config/opencode/agents
+ln -s ~/.config/opencode/opencode.json ~/.codecast/opencode-profiles/work/config/opencode/opencode.json
+```
+
+A linked `opencode.json` brings every MCP server and plugin it lists. If it holds an `apiKey`, the profile uses that key, so link it only into a profile that should run on the same key. `remove` deletes the links in a profile and leaves the files they point at.
+
 ## Requirements and limits
 
 - OpenCode 1.2 or newer. Those versions keep sessions in a SQLite database (`~/.local/share/opencode/opencode.db`), which Codecast reads without writing to and checks every two seconds. Older builds that stored sessions as JSON files are not read.
