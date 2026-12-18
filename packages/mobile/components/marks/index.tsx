@@ -39,9 +39,9 @@ export function webLook<K extends string>(table: Record<K, { label: string; colo
 const SESSION_SHAPES = Object.fromEntries(Object.entries(STATUS_MARK_SHAPES).map(([mark, shape]) => [mark, svgNodes(shape)]));
 
 /** A session's state: web's shape in web's colour (lib/sessionStatus). */
-export function SessionStatusMark({ status, size = 10 }: { status: SessionStatus; size?: number }) {
+export function SessionStatusMark({ status, size = 10, color }: { status: SessionStatus; size?: number; color?: string }) {
   const meta = SESSION_STATUS[status];
-  return <SvgGlyph viewBox="0 0 10 10" nodes={SESSION_SHAPES[meta.mark]} color={useWebColor(meta.color)} size={size} testID={`status-mark-${status}`} />;
+  return <SvgGlyph viewBox="0 0 10 10" nodes={SESSION_SHAPES[meta.mark]} color={useWebColor(color ?? meta.color)} size={size} testID={`status-mark-${status}`} />;
 }
 
 /** A task's status disc (web StatusCircle, TASK_STATUS); an unknown status reads as open. */
