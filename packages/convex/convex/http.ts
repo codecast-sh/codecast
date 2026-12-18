@@ -3052,8 +3052,8 @@ cliRoute("/cli/org/staff", async (ctx, body) => ctx.runMutation(api.orgRoles.sta
 cliRoute("/cli/org/assistant", async (ctx, body) => ctx.runMutation(api.orgRoles.hireAssistant, body));
 cliRoute("/cli/org/apply-decision", async (ctx, body) => ctx.runMutation((api as any).orgInit.applyDecision, body));
 // Staffing (docs/architecture/org-staffing.md S3, S4): the health signals and
-// the proposal lifecycle. Decide, accept-all and withdraw refuse a session
-// caller on the server; the CLI passes from_session as on every org verb.
+// the proposal lifecycle. Decide and accept-all refuse a session caller on
+// the server; the CLI passes from_session as on every org verb.
 // The fanned action (org-staffing.md S3): the decision ladder in its own
 // execution budget, so `cast org health` answers on a large workspace.
 cliRoute("/cli/org/health", async (ctx, body) => ctx.runAction((api as any).orgHealth.healthReport, body));
