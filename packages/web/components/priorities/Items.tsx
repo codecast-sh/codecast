@@ -46,6 +46,8 @@ import { useSidebarFocusIn } from "../../hooks/useSidebarFocusId";
 import { KB_FOCUS, ON_STAGE } from "./glance";
 import { ItemActions } from "./ItemActions";
 import { ITEM_ACTIONS } from "./hoverActions";
+import { useHandoffs } from "./useHandoffs";
+import "./priorities-handoff.css";
 
 const NO_CALLS: readonly PriorityCallEntry[] = [];
 
@@ -89,8 +91,11 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   const [lowOpen, setLowOpen] = useState(() => holds(low));
   // The session open on the stage, lit as the sidebar lights it, when it is one of these lines.
   const lit = useSidebarFocusIn((id) => [open, low, done].some((list) => list.some((d) => d.kind === "session" && d.id === id)));
+  // A task just started: its session's line takes the task's slot, then glides to its own (useHandoffs).
+  const openList = useRef<HTMLUListElement>(null);
+  const handoff = useHandoffs(open, low, openList);
   const line = (item: ItemLine, dim?: boolean, dated?: boolean) => (
-    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} owner={row.mine} quiet={quiet || dim || (item.kind === "session" && !onCriticalPath(item))} dated={dated} lit={item.kind === "session" && item.id === lit} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
+    <ItemRow key={`${item.kind}:${item.id}`} item={item} from={item.kind === "session" ? handoff.from.get(item.id) : undefined} now={now} owner={row.mine} quiet={quiet || dim || (item.kind === "session" && !onCriticalPath(item))} dated={dated} lit={item.kind === "session" && item.id === lit} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
@@ -106,7 +111,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   if (page) {
     return (
       <div data-items>
-        <ul data-items-open>{open.map((i) => line(i))}</ul>
+        <ul ref={openList} data-items-open>{handoff.lines.map((i) => line(i))}</ul>
         {low.length > 0 && <ul data-items-low className={open.length ? "mt-1" : undefined}>{low.map(quietLine)}</ul>}
         {(done.length > 0 || calls.length > 0) && <DoneTimeline done={done} calls={calls} litCall={focusCall} line={(i) => line(i, false, true)} />}
       </div>
@@ -125,7 +130,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   if (cut) parts.push(<Link key="more" data-items-more href={priorityHref(row.short_id)} className={SMALL}>More on its page</Link>);
   return (
     <div data-items>
-      <ul data-items-open>{open.map((i) => line(i))}</ul>
+      <ul ref={openList} data-items-open>{handoff.lines.map((i) => line(i))}</ul>
       {parts.length > 0 && <div data-items-fold className="flex flex-wrap items-center gap-x-2 text-meta text-sol-text-dim">{parts}</div>}
       {/* An opened fold's items follow the fold line, in its order; their marks and dimmed titles say they are not open. */}
       {doneOpen && done.length > 0 && <ul data-items-done-list className={FOLDED_LIST}>{done.map((i) => line(i))}</ul>}
@@ -171,8 +176,10 @@ function DoneTimeline({ done, calls, litCall, line }: { done: readonly ItemLine[
 }
 
 /** One item: its mark, its title and what it says of itself, the whole line opening it, its hover card the reference's. */
-const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, lit, quiet, dated }: {
+const ItemRow = memo(function ItemRow({ item, from, now, owner, kbFocus, focused, lit, quiet, dated }: {
   item: ItemLine;
+  /** The task this session's line is taking over (useHandoffs): while set, its mark and title turn from the task's into its own. */
+  from?: ItemLine;
   now: number;
   /** The priority is the viewer's: its tasks and plans take their actions. */
   owner: boolean;
@@ -200,15 +207,17 @@ const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, lit,
       data-kb-focus={kbFocus}
       data-focus={focused ? "" : undefined}
       data-active={lit || undefined}
-      className={cn(ROW, kbFocus && KB_FOCUS, lit && ON_STAGE, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
+      data-handoff={from ? from.short_id : undefined}
+      className={cn(ROW, kbFocus && KB_FOCUS, lit && ON_STAGE, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60", from && "item-handoff")}
     >
       <ItemHover item={item}>
         {/* Wraps only for a shipping change's line, which takes a line of its own under the title (no wrapper per row: a list draws hundreds). */}
         <Link href={item.href} data-item-link className="flex min-w-0 flex-1 flex-wrap items-start gap-x-2 self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
           {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
-          {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
-          <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
+          {!dated && (from ? <HandoffMark from={from} item={item} /> : <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>)}
+          <span className="relative flex min-w-0 flex-1 items-baseline gap-x-2">
             <ItemTitle item={item} quiet={quiet} />
+            {from && itemTitle(from) !== itemTitle(item) && <span aria-hidden data-handoff-title className="handoff-title-out pointer-events-none absolute inset-x-0 top-0 truncate text-ui leading-5 text-sol-text">{itemTitle(from)}</span>}
             <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
           {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
@@ -282,6 +291,17 @@ function ItemHover({ item, children }: { item: ItemLine; children: ReactNode }) 
         </Popover>
       )}
     </>
+  );
+}
+
+/** A session's mark taking over from its task's: the task's icon turns away as the session's pops in, a ring going out from it (priorities-handoff.css). */
+function HandoffMark({ from, item }: { from: ItemLine; item: ItemLine }) {
+  return (
+    <span data-handoff-mark className="relative flex h-5 w-4 shrink-0 items-center justify-center">
+      <span aria-hidden className="handoff-mark-out absolute inset-0 flex items-center justify-center"><ItemMark item={from} /></span>
+      <span aria-hidden className="handoff-ring absolute left-1/2 top-1/2 size-3.5 rounded-full border-[1.5px] border-current text-sol-green" />
+      <span className="handoff-mark-in flex items-center justify-center"><ItemMark item={item} /></span>
+    </span>
   );
 }
 
