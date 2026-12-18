@@ -180,7 +180,8 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, current
       cancelId: 0,
     });
     if (response !== 1) return;
-    settings.update({ customServer: origin });
+    // A header sealed for the old server is not carried to the new one.
+    settings.update({ customServer: origin, customServerAccess: undefined });
     relaunch();
   });
 
@@ -195,7 +196,7 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, current
       cancelId: 0,
     });
     if (response !== 1) return;
-    settings.update({ customServer: undefined });
+    settings.update({ customServer: undefined, customServerAccess: undefined });
     relaunch();
   }
 

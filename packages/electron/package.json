@@ -37,6 +37,8 @@
       "main.js",
       "shellAuthority.js",
       "customServer.js",
+      "accessHeaders.js",
+      "accessHeadersWindow.js",
       "settingsFile.js",
       "appWindows.mjs",
       "callWindowPolicy.js",

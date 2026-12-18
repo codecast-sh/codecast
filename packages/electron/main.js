@@ -184,6 +184,19 @@ const serverSwitch = createServerSwitch({
   current: CUSTOM_SERVER,
   envUrl: process.env.CODECAST_URL,
 });
+// Codecast > Access Headers…: the headers a self-hosted server's access proxy
+// wants, sealed in settings.json and sent to its exact origins only
+// (accessHeaders.js). Read and installed once safeStorage is ready.
+const accessHeaders = require("./accessHeaders");
+const headerVault = accessHeaders.createVault(require("electron").safeStorage);
+const headersEditor = require("./accessHeadersWindow").createHeadersEditor({
+  BrowserWindow,
+  dialog,
+  settings: settingsFile,
+  relaunch: () => { app.relaunch(); app.exit(0); },
+  vault: headerVault,
+  customServer: CUSTOM_SERVER,
+});
 const SHELL_ORIGINS = shellOrigins({ localDev: LOCAL_DEV_ALLOWED, baseUrl: BASE_URL });
 
 // local.codecast.sh resolves to 127.0.0.1 and is served with a locally
@@ -3286,6 +3299,7 @@ function buildAppMenu() {
         { label: "Settings…", accelerator: menuKeys.accelerator("ui.openSettings", "CommandOrControl+,"), click: () => navigateMain("/settings") },
         { label: "Use Another Server…", click: () => serverSwitch.choose() },
         ...(CUSTOM_SERVER ? [{ label: "Use codecast.sh", click: () => serverSwitch.reset() }] : []),
+        ...(CUSTOM_SERVER ? [{ label: "Access Headers…", click: () => headersEditor.edit() }] : []),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
@@ -4038,6 +4052,9 @@ app.on("web-contents-created", (_event, contents) => {
 });
 
 app.whenReady().then(() => {
+  // Before any window loads the server, so its first request carries them.
+  accessHeaders.installInjection(session.defaultSession, accessHeaders.resolveAccess({ settings: loadFullSettings(), customServer: CUSTOM_SERVER, vault: headerVault }));
+
   // Electron's notification presenter makes itself the notification center's
   // delegate the moment it is created, which happens lazily: the first web
   // page that calls `new Notification` (a site in a browser pane) would take
