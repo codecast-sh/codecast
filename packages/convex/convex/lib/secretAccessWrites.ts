@@ -110,10 +110,17 @@ export async function afterAccessChange(
   if (lost.length) await endApprovalsOf(ctx, row, new Set(lost), now);
   await bumpRedaction(ctx, row.workspace);
   await recordSecretEvent(ctx, row, "access_changed", { actor, detail });
-  // A change by someone who did not manage it (an admin's override, a group edit) is told to the people who do.
-  if ((gained.length || lost.length) && !managersBefore.has(String(actor))) {
+  // A change by someone who did not manage it (an admin's override, a group edit) is told to the people who do,
+  // a raise from use to manage (or a drop from it) included.
+  const managersAfter = await usersWithManage(ctx, row);
+  const madeManager = [...managersAfter].filter((u) => !managersBefore.has(u) && !gained.includes(u));
+  const unmadeManager = [...managersBefore].filter((u) => !managersAfter.has(u) && !lost.includes(u));
+  if ((gained.length || lost.length || madeManager.length || unmadeManager.length) && !managersBefore.has(String(actor))) {
     const recipients = [...managersBefore].filter((u) => u !== String(actor)) as Id<"users">[];
-    const what = gained.length ? `gave ${await namesFor(ctx, gained)} access to ${row.name}` : `took ${await namesFor(ctx, lost)} off ${row.name}`;
+    const what = gained.length ? `gave ${await namesFor(ctx, gained)} access to ${row.name}`
+      : lost.length ? `took ${await namesFor(ctx, lost)} off ${row.name}`
+      : madeManager.length ? `let ${await namesFor(ctx, madeManager)} manage ${row.name}`
+      : `took manage of ${row.name} from ${await namesFor(ctx, unmadeManager)}`;
     if (recipients.length) await noticeManagers(ctx, row, actor, recipients, what);
   }
   return { lost, gained, holders };

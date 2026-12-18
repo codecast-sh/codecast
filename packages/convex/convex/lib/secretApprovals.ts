@@ -77,6 +77,19 @@ export const pendingApprovals = async (ctx: Ctx, decisionId: Id<"session_decisio
 export const pendingApproval = async (ctx: Ctx, decisionId: Id<"session_decisions">): Promise<Doc<"secret_approvals"> | null> =>
   (await pendingApprovals(ctx, decisionId))[0] ?? null;
 
+/**
+ * A card the Vault filed and settles by its words: an Ask first read the
+ * person confirms with Touch ID, or an access ask whose answer is read from
+ * its option labels. Its asker's session may not rewrite it (edit, or the
+ * same question asked again), or reordering the options would turn a Decline
+ * into a give. Returns what it is, for the refusal.
+ */
+export async function vaultFiled(ctx: Ctx, decisionId: Id<"session_decisions">): Promise<string | null> {
+  if (await pendingApproval(ctx, decisionId)) return "An Ask first decision is filed by the Vault and";
+  const ask = await ctx.db.query("secret_access_asks").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).first();
+  return ask ? "An access ask is filed by the Vault and" : null;
+}
+
 /** Whether approving these takes Touch ID: one of their secrets has it on. One grant covers the whole decision. */
 const needsTouchId = async (ctx: Ctx, approvals: Doc<"secret_approvals">[]) => (await Promise.all(approvals.map((a) => ctx.db.get(a.secret_id)))).some((s: any) => !!s?.touch_id);
 

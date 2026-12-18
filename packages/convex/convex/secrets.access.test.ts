@@ -124,6 +124,29 @@ test("a change that leaves nobody to manage it is refused; an admin's override t
   expect(notices.some((n: any) => String(n.recipient_user_id) === String(s.ana) && /stripe-live/.test(n.message))).toBe(true);
 });
 
+test("an admin's override that lets someone manage, with no change to who uses it, is told to its managers", async () => {
+  const s = await setup();
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "stripe-live", kind: "key", payload: { value: LIVE }, team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
+  const access = { team: "none" as const, grants: [{ to: { user: String(s.ana) }, role: "manage" as const }, { to: { user: String(s.ben) }, role: "manage" as const }] };
+  const grant = await seedPresence(s.t, String(s.dee), "access", made.id);
+  expect(await s.as(s.dee).mutation(api.vaultAccess.setAccess, { ref: made.short_id, grant, access })).toMatchObject({ changed: true });
+  const notices = await s.t.run((ctx: any) => ctx.db.query("notifications").collect());
+  expect(notices.some((n: any) => String(n.recipient_user_id) === String(s.ana) && /let Ben manage stripe-live/.test(n.message))).toBe(true);
+});
+
+test("a restricted sign-in takes a token's cookies back only from someone whose agents signed in with its current value", async () => {
+  const s = await setup();
+  const cookie = { name: "sid", value: "cookie-1", domain: "app.example.com", path: "/", secure: true, httpOnly: true };
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "app", kind: "signin", payload: { cookies: [cookie], captured_from: "chrome" }, sites: ["app.example.com"], team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
+  const seen = (await s.t.run((ctx: any) => ctx.db.get(made.id))).value_updated_at;
+  const refresh = (value: string, at: number) => s.t.action(api.secrets.refresh, { api_token: BEN_TOKEN, ref: "app", payload: { cookies: [{ ...cookie, value }], captured_from: "agent-browser" }, expected_updated_at: at });
+  expect((await refresh("bens-own-session", seen)).error).toMatch(/restricted: a browser writes its cookies back only after/);
+  const got = await benRead(s.t, ["app"], { purpose: "signin" });
+  expect(got.secrets[0].payload.cookies[0].value).toBe("cookie-1");
+  const ok = await refresh("cookie-2", got.secrets[0].value_updated_at);
+  expect(ok.error).toBeUndefined();
+});
+
 test("a teammate's input into a session makes its read of a restricted secret ask, and that teammate cannot approve it", async () => {
   const s = await setup();
   await restricted(s);
@@ -154,6 +177,11 @@ test("an access ask goes to the managers; the asker cannot give it; a session gi
   expect(row.asked_user_ids.map(String)).toEqual([String(s.ana)]);
   // The card offers a session give and a decline; a lasting grant is made in the Access section, through its confirm.
   expect(row.options.map((o: any) => o.label)).not.toContain(GIVE_ALWAYS);
+  // The asker cannot rewrite it: reordered options would turn a Decline into a give.
+  const swapped = [...row.options].reverse();
+  expect((await s.t.mutation(api.sessionDecisions.edit, { api_token: BEN_TOKEN, decision_id: String(row._id), options: swapped })).error).toMatch(/access ask is filed by the Vault/);
+  expect((await s.t.mutation(api.sessionDecisions.ask, { api_token: BEN_TOKEN, session_id: "sess-ben-1", question: row.question, options: swapped, blocking: true })).error).toMatch(/access ask is filed by the Vault/);
+  expect((await s.t.run((ctx: any) => ctx.db.get(row._id))).options).toEqual(row.options);
   // The asker cannot answer it.
   await expect(answer(s.t, s.as, s.ben, asked.decision, row.options.findIndex((o: any) => o.label === GIVE_FOR_SESSION))).rejects.toThrow();
   await answer(s.t, s.as, s.ana, asked.decision, row.options.findIndex((o: any) => o.label === GIVE_FOR_SESSION));
@@ -248,6 +276,22 @@ test("the feed: users with use hold a restricted value; someone who lost use and
   expect(JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).not.toContain("payroll-secret-77");
   // His daemon held it, so the value is marked out with Ana.
   expect((await s.as(s.ana).query(api.secrets.show, { ref: made.short_id })).exposed).toBe(true);
+});
+
+test("the feed keeps an older value only for whoever it reached while it was current", async () => {
+  const s = await setup();
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "payroll", kind: "key", payload: { value: "payroll-v1-0001" }, team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
+  expect((await benRead(s.t, [made.short_id])).secrets[0].payload.value).toBe("payroll-v1-0001");
+  await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: onlyAna });
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v2-0002" } });
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
+  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  // His agent read the first value, so it stays redacted; the second and third never reached him.
+  expect(feed).toContain("payroll-v1-0001");
+  expect(feed).not.toContain("payroll-v2-0002");
+  expect(feed).not.toContain("payroll-v3-0003");
 });
 
 test("a teammate's message into a given session leaves the give standing", async () => {
