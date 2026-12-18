@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { classify, failureLines, failureReport, gitHistory, NO_HISTORY, testPath, unitKey, unitsOf, type CiJobRow, type CiRunRow, type History } from "./ciFailures";
+import { classify, FLAKY_CAVEAT, failureLines, failureReport, gitHistory, jobInfra, NO_HISTORY, noVerdictRuns, testPath, unitKey, unitsOf, type CiJobRow, type CiLeaseRow, type CiRunRow, type History } from "./ciFailures";
 
 // The CI-failure classifier (ct-113778): each red runner verdict under exactly one cause. Synthetic data only.
 
@@ -20,13 +20,13 @@ function world(main: Array<[string, string[]]>, off: Record<string, { base: stri
   };
 }
 
-const job = (name: string, conclusion: string, failing: Array<{ file: string | null; test: string | null; excerpt?: string }> = []): CiJobRow =>
-  ({ name, conclusion, counts: true, failing: failing.map((f) => ({ job: name, test: f.test, file: f.file, assertion: null, excerpt: f.excerpt ?? "" })) });
+const job = (name: string, conclusion: string, failing: Array<{ file: string | null; test: string | null; excerpt?: string }> = [], note: string | null = null): CiJobRow =>
+  ({ name, conclusion, counts: true, note, failing: failing.map((f) => ({ job: name, test: f.test, file: f.file, assertion: null, excerpt: f.excerpt ?? "" })) });
 const green = (): CiJobRow[] => [job("test-web.1-4", "success"), job("verify", "success")];
 const red = (file = T, test = "renders"): CiJobRow[] => [job("test-web.1-4", "failure", [{ file, test }]), job("verify", "failure", [{ file: null, test: null }])];
 let clock = 0;
 const run = (sha: string, jobs: CiJobRow[], o: Partial<CiRunRow> = {}): CiRunRow => ({
-  sha, run_kind: "main", status: "completed", conclusion: jobs.some((j) => j.conclusion === "failure") ? "failure" : "success",
+  sha, name: "codecast-ci", run_kind: "main", status: "completed", conclusion: jobs.some((j) => j.conclusion === "failure") ? "failure" : "success",
   started_at: ++clock * 1000, host: "ci-1", run_id: `r-${sha}`, landing: null, jobs, ...o,
 });
 const causeOf = (runs: CiRunRow[], h: History, sha: string, kind: "main" | "landing" = "main") => {
@@ -103,7 +103,7 @@ describe("causes", () => {
   test("flaky: the same commit's other run passed it", () => {
     const h = world([["a", []], ["b", [OTHER]]]);
     const runs = [run("a", green()), run("b", green(), { run_kind: "landing" }), run("b", red())];
-    expect(causeOf(runs, h, "b")).toMatchObject({ cause: "flaky", why: "the same commit's landing run passed it" });
+    expect(causeOf(runs, h, "b")).toMatchObject({ cause: "flaky", why: "the same commit's landing verdict passed it" });
   });
 
   test("landing: main-red when its base was already red on the test, own when its base passed and no retry says otherwise", () => {
@@ -134,12 +134,72 @@ describe("causes", () => {
   });
 });
 
+describe("review fixes (ct-113778)", () => {
+  test("an offender counts each red run once, however many of its tests failed and however many runs came before", () => {
+    const many = (): CiJobRow[] => [job("test-web.1-4", "failure", [{ file: T, test: "one" }, { file: T, test: "two" }, { file: T, test: "three" }])];
+    const names = ["a", "b", "c", "d", "e", "f", "g"];
+    const h = world(names.map((n) => [n, []]));
+    // a: green; b..f: main-red on the three tests b broke (b is own); g: green.
+    const runs = [run("a", green()), ...names.slice(1, 6).map((n) => run(n, many())), run("g", green())];
+    const rep = failureReport(runs, [], h, 0);
+    expect(rep.kinds.main.by_cause["main-red"]).toBe(4);
+    expect(rep.top_jobs).toEqual([expect.objectContaining({ name: "test-web", reds: 4 })]);
+    expect(rep.top_tests.map((t) => t.reds)).toEqual([4, 4, 4]);
+  });
+
+  test("a landing run main took as its verdict is main's verdict: a base for the next main run, and counted in main's runs", () => {
+    // b's landing run passed and main took it; main ran nothing on b. c then fails the test b passed.
+    const h = world([["a", []], ["b", [OTHER]], ["c", ["x"]], ["d", ["y"]]]);
+    const runs = [run("a", red()), run("b", green(), { run_kind: "landing", landing: "land/1", main_verdict_at: 5 }), run("c", red()), run("d", red())];
+    expect(causeOf(runs, h, "c")).toMatchObject({ cause: "own", why: "still failing at the next verdict d" });
+    const rep = failureReport(runs, [], h, 0);
+    expect(rep.kinds.main).toMatchObject({ runs: 4, red: 3 });
+    expect(rep.kinds.landing).toMatchObject({ runs: 1, red: 0 });
+  });
+
+  test("a verdict is compared only with verdicts of its own name (lane)", () => {
+    const h = world([["a", []], ["b", [OTHER]], ["c", [OTHER]]]);
+    // The darwin lane was red on a; linux passed a. linux's red on b is b's, not main's.
+    const runs = [run("a", red(), { name: "codecast-ci-darwin" }), run("a", green()), run("b", red()), run("c", red())];
+    expect(causeOf(runs, h, "b").cause).toBe("own");
+  });
+
+  test("infra: a job that timed out, failed in a setup step, or ended infra inside a red run", () => {
+    expect(jobInfra(job("test-cli.1-4", "failure", [], "Unit tests (cli package): timed out in: Unit tests (cli package)"))).toBe("the job timed out in: Unit tests (cli package)");
+    expect(jobInfra(job("test-cli.e2e", "failure", [], "Install tmux (e2e tests need a real tmux server): failed"))).toBe("setup step failed: Install tmux (e2e tests need a real tmux server)");
+    expect(jobInfra(job("test-web.1-4", "infra", [], "runner: host lost"))).toBe("the job ended infra (runner: host lost)");
+    expect(jobInfra(job("test-web.1-4", "failure", [], "Unit tests (web package): failed"))).toBeNull();
+    const h = world([["a", []], ["b", [OTHER]]], { L: { base: "b", files: [OTHER] } });
+    const timedOut = (): CiJobRow[] => [job("test-web.1-4", "failure", [{ file: T, test: "renders" }], "timed out in: Unit tests (web package)")];
+    const hostDied = (): CiJobRow[] => [job("test-web.1-4", "infra", [], "runner: host lost"), job("verify", "failure")];
+    const runs = [run("a", green()), run("b", timedOut()), run("L", hostDied(), { run_kind: "landing", landing: "land/1" })];
+    expect(causeOf(runs, h, "b")).toMatchObject({ cause: "infra", why: "the job timed out in: Unit tests (web package)" });
+    expect(causeOf(runs, h, "L", "landing")).toMatchObject({ cause: "infra", why: "the job ended infra (runner: host lost)" });
+  });
+
+  test("infra: a run whose lease ended without a verdict; a superseded or adopted lease, or one with its verdict, is no red", () => {
+    const lease = (sha: string, conclusion: string | null, event: CiLeaseRow["event"] = "push"): CiLeaseRow =>
+      ({ sha, lane: "linux", event, status: "done", conclusion, host: "ci-1", run_id: `l-${sha}`, landing: event === "pull_request" ? "land/9" : null, queued_at: 10, claimed_at: 20 });
+    const runs = [run("a", green()), run("b", red())];
+    const leases = [lease("a", "success"), lease("b", "failure"), lease("c", "infra"), lease("d", "refused"), lease("e", "superseded by f00"), lease("f", "success"), lease("g", "infra", "pull_request")];
+    expect(noVerdictRuns(leases, runs).map((r) => [r.sha, r.run_kind, r.no_verdict])).toEqual([["c", "main", "infra"], ["d", "main", "refused"], ["g", "landing", "infra"]]);
+    const rep = failureReport(runs, leases, world([["a", []], ["b", []], ["c", []], ["d", []]]), 0);
+    expect(rep.kinds.main).toMatchObject({ runs: 4, red: 3, by_cause: { infra: 2 } });
+    expect(rep.kinds.landing).toMatchObject({ runs: 1, red: 1, by_cause: { infra: 1 } });
+    expect(rep.runs.find((r) => r.sha === "d")!.units[0]!.why).toBe("the run ended without a verdict (refused)");
+  });
+
+  test("a typecheck job's package comes from its name", () => {
+    expect(testPath("lib/a.ts", "typecheck.web-web")).toBe("packages/web/lib/a.ts");
+  });
+});
+
 describe("report", () => {
   test("counts runs and reds per kind in the window, and ranks only reds no change caused", () => {
     clock = 0;
     const h = world([["z", []], ["a", []], ["b", [OTHER]], ["c", ["docs/x"]], ["d", []], ["e", []]]);
     const runs = [run("z", red()), run("a", green()), run("b", red()), run("c", green()), run("d", red("packages/web/lib/d.test.ts", "d")), run("e", red("packages/web/lib/d.test.ts", "d"))];
-    const rep = failureReport(runs, h, 2000);
+    const rep = failureReport(runs, [], h, 2000);
     expect(rep.kinds.main).toMatchObject({ runs: 5, red: 3, by_cause: { own: 1, flaky: 1, "main-red": 1, infra: 0, ambiguous: 0 } });
     expect(rep.top_tests).toEqual([
       { name: `${T} › renders`, reds: 1, examples: [{ sha: "b", job: "test-web.1-4", cause: "flaky" }] },
@@ -149,6 +209,7 @@ describe("report", () => {
     const text = failureLines(rep, "acme/app").join("\n");
     expect(text).toContain("main     3/5 red (60%)");
     expect(text).toContain("own 1 (33%)  flaky 1 (33%)  main-red 1 (33%)");
+    expect(text).toContain(FLAKY_CAVEAT);
   });
 });
 

@@ -11,7 +11,7 @@ import { checkoutRepository } from "./checkoutWords.js";
 import { logTail, parseRunnerVerdict, type RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
 import { parseDuration } from "@codecast/shared/time";
 import { execFileSync } from "./proc.js";
-import { failureLines, failureReport, gitHistory, NO_HISTORY, type CiRunRow, type History } from "./ciFailures.js";
+import { failureLines, failureReport, gitHistory, NO_HISTORY, type CiLeaseRow, type CiRunRow, type History } from "./ciFailures.js";
 
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 /** `cast ci record` exit when the stored run stands over the one sent: nothing was written. */
@@ -225,17 +225,20 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       try {
         const repository = repositoryOf(opts.repo);
         const since = Date.now() - parseDuration(opts.since);
-        const runs: CiRunRow[] = [];
+        // Keyed by verdict: a row updated between two pages is read twice, and the later read stands.
+        const runs = new Map<string, CiRunRow>();
+        let leases: CiLeaseRow[] = [];
         let cursor: string | null = null;
         for (;;) {
           const r = await apiPost(deps, "/cli/ci/failures", { repository, since: since - BASE_MARGIN_MS, cursor }, { read: true, exitOnError: false });
-          runs.push(...r.runs);
+          for (const run of r.runs as CiRunRow[]) runs.set(`${run.sha}|${run.name}|${run.run_kind}`, run);
+          if (!cursor) leases = r.leases ?? [];
           if (r.done) break;
           cursor = r.cursor;
         }
         // Main's order and each change's files come from git; outside a checkout of the repository they are unknown.
         const { history, from } = historyFor(repository, since - BASE_MARGIN_MS);
-        const report = failureReport(runs, history, since);
+        const report = failureReport([...runs.values()], leases, history, since);
         if (opts.json) { console.log(JSON.stringify({ repository, history: from, ...report }, null, 2)); return; }
         console.log(failureLines(report, repository).join("\n"));
         if (!from) console.log(`\nNot run from a checkout of ${repository}: main's order is read from start times and no change's files are known, so own and flaky are told apart less well.`);
