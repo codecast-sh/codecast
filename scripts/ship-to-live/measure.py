@@ -52,9 +52,11 @@ def repo_of(r):
 def stage(node):
     n = node
     if n in ("start", "exit", "stopped"): return ("(bookkeeping)", "book")
-    if n.startswith("direct_check"): return ("Check", "work")
+    if n in ("direct_checks", "direct_joined"): return ("Check, Local CI and review", "work")
+    if n.startswith("direct_check") or n == "direct_typecheck": return ("Check", "work")
     if n == "local_ci": return ("Local CI", "work")
     if n == "local_ci_fix": return ("Fix Local CI", "fix")
+    if n == "checks_fix": return ("Fix findings", "fix")
     if n in ("direct_review", "review", "land__review"): return ("Review", "work")
     if n in ("direct_revise", "direct_fix", "brief", "fix", "revise"): return ("Fix findings", "fix")
     if n in ("direct_conflict", "ci_conflict", "fix_conflict", "conflict_round"): return ("Resolve conflict", "fix")
@@ -134,7 +136,8 @@ def live_at(r, repo):
     return None
 
 PARALLEL = {"land__ci": "land__checks", "land__review": "land__checks", "land__prompt_panel": "land__checks",
-            "ci": "checks", "review": "checks"}
+            "ci": "checks", "review": "checks",
+            "direct_typecheck": "direct_checks", "local_ci": "direct_checks", "direct_review": "direct_checks"}
 
 def node_intervals(r):
     """Last-visit intervals. A station inside a parallel block keeps its FIRST visit's start (seen in the data), so it is
@@ -287,8 +290,9 @@ for r in runs:
         "runner": r.get("runner_device"),
     }
     if repo == "codecast":
-        row["check_trips"] = max(0, visits.get("direct_check", 1) - 1) if "direct_check" in ns else None
-        row["trip_causes"] = {k: visits.get(k, 0) for k in ("direct_fix", "direct_revise", "direct_conflict", "direct_ci_red") if k in ns}
+        rounds = "direct_checks" if "direct_checks" in ns else "direct_check"
+        row["check_trips"] = max(0, visits.get(rounds, 1) - 1) if rounds in ns else None
+        row["trip_causes"] = {k: visits.get(k, 0) for k in ("direct_fix", "direct_revise", "checks_fix", "direct_conflict", "direct_ci_red") if k in ns}
         row["local_ci_rounds"] = visits.get("local_ci", 0)
         row["rebases"] = visits.get("land__rebase", 0)
         row["ship_tries"] = visits.get("land__ship", 0)
