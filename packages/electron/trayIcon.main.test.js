@@ -18,6 +18,7 @@ function loadTray({ platform = process.platform } = {}) {
     process: { platform },
     tray: null,
     loadAgentDock: () => ({ enabled: false, minimized: false }),
+    loadAgentBox: () => ({ enabled: false, x: null, y: null }),
     app: { getVersion: () => "test", setBadgeCount: n => badges.push(n) },
     shellIpc: { handle: (name, handler) => handlers.set(name, handler) },
     Menu: { buildFromTemplate: items => items },
@@ -71,5 +72,8 @@ test("the tray offers a session from a screenshot only where the system has a re
   };
   assert.ok(labels("darwin").includes("New Session from Screenshot"));
   assert.ok(!labels("win32").includes("New Session from Screenshot"));
+  // The agent box looks through the macOS window list; elsewhere it is not offered.
+  assert.ok(labels("darwin").includes("Agent Box"));
+  assert.ok(!labels("win32").includes("Agent Box"));
   assert.ok(labels("win32").includes("New Quick Session"));
 });

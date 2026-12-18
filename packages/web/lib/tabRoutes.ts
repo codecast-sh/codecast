@@ -70,6 +70,8 @@ export const NON_TAB_EXACT = new Set([
   "/share-cursors",
   // The agent dock: the pill and its card on the screen's edge. Same rule.
   "/agent-dock",
+  // The agent box: the small floating window. Same rule.
+  "/agent-box",
 ]);
 // "/documentation" and "/features" are prefixes (not exact) so the guide
 // pages under /documentation/<slug> and the deep dives under /features/<slug>

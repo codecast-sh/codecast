@@ -90,8 +90,9 @@ const {
 } = require("./meetingDetector");
 const { createLiveCallFile } = require("./liveCallFile");
 const { mergeAgentDock, placeAgentDock } = require("./agentDock");
+const agentBox = require("./agentBox");
 const { createOsPermissions, loadNotificationsAddon } = require("./osPermissions");
-const { createComputerPermissions } = require("./computerPermissions");
+const { createComputerPermissions, resolveCli, runCli } = require("./computerPermissions");
 const { createDaemonSetup } = require("./daemonSetup");
 const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
 const { resolveServer, createServerSwitch } = require("./customServer");
@@ -3076,6 +3077,130 @@ shellIpc.handle("app:compose.takeShot", (e) => {
   return composeShot.take();
 });
 
+// ---------------------------------------------------------------------------
+// The agent box (agentBox.js): a small window floating over every app. Drag
+// it onto a window and it names that window; press Look and it takes a
+// picture of that one window and opens a new session holding it, as the
+// person's own. Off by default, turned on per machine from the tray.
+//
+// The page never learns which window: main keeps the target (its id and pid)
+// and hands the page only its app and title, and Look takes no arguments.
+// ---------------------------------------------------------------------------
+let agentBoxWindow = null;
+let agentBoxTarget = null;
+let agentBoxLooking = false;
+
+const loadAgentBox = () => agentBox.mergeAgentBox(loadFullSettings().agentBox);
+
+function sendAgentBox(channel, payload) {
+  if (agentBoxWindow && !agentBoxWindow.isDestroyed()) agentBoxWindow.webContents.send(`app:agentBox.${channel}`, payload);
+}
+
+async function readAgentBoxTarget() {
+  if (!agentBoxWindow || agentBoxWindow.isDestroyed()) return;
+  const b = agentBoxWindow.getBounds();
+  const listed = await execFileP("/usr/bin/osascript", ["-l", "JavaScript", "-e", agentBox.WINDOW_LIST_JXA]);
+  const windows = listed.ok ? agentBox.parseWindowList(listed.stdout) : [];
+  agentBoxTarget = agentBox.windowUnder(windows, { x: b.x + b.width / 2, y: b.y + b.height / 2 }, [process.pid]);
+  sendAgentBox("target", agentBox.targetLabel(agentBoxTarget));
+}
+
+function createAgentBoxWindow() {
+  const zoom = getAutoZoomFactor();
+  const area = screen.getPrimaryDisplay().workArea;
+  const win = createShellWindow({
+    ...agentBox.placeAgentBox(area, agentBox.BOX_SIZE, loadAgentBox()),
+    type: process.platform === "darwin" ? "panel" : undefined,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    hasShadow: true,
+    acceptFirstMouse: true,
+    webPreferences: {
+      ...preloadPrefs(),
+      zoomFactor: zoom,
+      additionalArguments: [`--zoom-factor=${zoom}`, "--agent-box-window"],
+    },
+  });
+  agentBoxWindow = win;
+  agentBoxTarget = null;
+  pinWindowTitle(win, "Codecast Agent Box");
+  win.setAlwaysOnTop(true, "floating");
+  win.setVisibleOnAllWorkspaces(true, WORKSPACES_OPTS);
+  win.loadURL(`${currentBaseUrl}/agent-box`);
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("did-finish-load", () => {
+    if (win.isDestroyed()) return;
+    win.webContents.executeJavaScript("document.documentElement.classList.add('electron-desktop')");
+    win.showInactive();
+    void readAgentBoxTarget();
+  });
+  // A drag ends: remember the spot, and name the window it now sits on.
+  win.on("moved", () => {
+    if (win.isDestroyed()) return;
+    const [x, y] = win.getPosition();
+    updateSettings({ agentBox: { ...loadAgentBox(), x, y } });
+    void readAgentBoxTarget();
+  });
+  win.on("closed", () => {
+    if (agentBoxWindow === win) agentBoxWindow = null;
+    agentBoxTarget = null;
+  });
+  return win;
+}
+
+function syncAgentBox() {
+  const on = loadAgentBox().enabled && process.platform === "darwin";
+  const live = !!agentBoxWindow && !agentBoxWindow.isDestroyed();
+  if (on && !live) createAgentBoxWindow();
+  if (!on && live) agentBoxWindow.destroy();
+}
+
+function saveAgentBox(patch) {
+  updateSettings({ agentBox: agentBox.mergeAgentBox({ ...loadAgentBox(), ...patch }) });
+  syncAgentBox();
+  setTrayMenu();
+}
+
+const senderIsAgentBox = (e) => !!agentBoxWindow && !agentBoxWindow.isDestroyed() && e.sender === agentBoxWindow.webContents;
+
+shellIpc.handle("app:agentBox.target", (e) => (senderIsAgentBox(e) ? agentBox.targetLabel(agentBoxTarget) : null));
+shellIpc.handle("app:agentBox.close", (e) => {
+  if (senderIsAgentBox(e)) saveAgentBox({ enabled: false });
+  return true;
+});
+shellIpc.handle("app:agentBox.openScreenSettings", (e) => (senderIsAgentBox(e) ? computerPermissions.openSettings("computerScreen") : false));
+
+// Look: the one window the box sits on, and nothing else. The picture goes
+// to the compose popup as an attachment the person sees before sending.
+shellIpc.handle("app:agentBox.look", async (e) => {
+  if (!senderIsAgentBox(e) || agentBoxLooking) return { error: "busy" };
+  const target = agentBoxTarget;
+  if (!target) return { error: "gone" };
+  agentBoxLooking = true;
+  try {
+    const result = await runCli({ cli: resolveCli(), args: agentBox.lookArgs(target), timeout: 45_000 });
+    const read = agentBox.readLook(result);
+    if (read.error) return read;
+    try {
+      const image = `data:image/png;base64,${fs.readFileSync(read.path).toString("base64")}`;
+      composeShot.hold({ image, app: target.app || null, personal: true });
+      return { ok: true };
+    } finally {
+      fs.rm(read.path, { force: true }, () => {});
+    }
+  } finally {
+    agentBoxLooking = false;
+  }
+});
+
 function summonAgentDock() {
   if (!loadAgentDock().enabled) return;
   if (!agentDockWindow || agentDockWindow.isDestroyed()) createAgentDockWindow();
@@ -3225,12 +3350,18 @@ function createTray() {
 function setTrayMenu() {
   if (!tray) return;
   const dock = loadAgentDock();
+  const box = loadAgentBox();
   const menu = Menu.buildFromTemplate([
     { label: "Show Codecast", click: () => { mainWindow?.show(); mainWindow?.focus(); } },
     { type: "separator" },
     { label: "New Session", click: () => openFullSessionInMain() },
     { label: "New Quick Session", click: () => showCompose() },
-    ...(process.platform === "darwin" ? [{ label: "New Session from Screenshot", click: () => void composeShot.start() }] : []),
+    ...(process.platform === "darwin"
+      ? [
+          { label: "New Session from Screenshot", click: () => void composeShot.start() },
+          { label: "Agent Box", type: "checkbox", checked: box.enabled, click: () => saveAgentBox({ enabled: !box.enabled }) },
+        ]
+      : []),
     { label: "Command Palette", click: () => togglePalette() },
     { type: "separator" },
     { label: "Dashboard", click: () => navigateMain("/dashboard") },
@@ -4173,8 +4304,9 @@ app.whenReady().then(() => {
   registerShortcuts();
   // Starts the meeting poller only if the setting asks for it; off is free.
   syncMeetingWatch();
-  // The agent dock, if this machine asked for one.
+  // The agent dock and the agent box, if this machine asked for them.
   syncAgentDock();
+  syncAgentBox();
 
   // No startup notification needed -- macOS registers the app when
   // Notification.show() is first called from any code path (idle, error, etc.).

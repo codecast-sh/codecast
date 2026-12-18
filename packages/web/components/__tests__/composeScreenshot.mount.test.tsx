@@ -88,6 +88,37 @@ test("a framed screenshot opens a fresh session with the picture attached and th
   container.remove();
 }, 60_000);
 
+test("a picture from the agent box starts a session as the person's own, seen by nobody else", async () => {
+  useInboxStore.setState({
+    currentUser: { _id: "user_shot_test", name: "Tester" } as any,
+    sessions: {},
+    conversations: {},
+    drafts: {},
+    pendingSessionCreates: {},
+    composes: [],
+  } as any);
+  (useInboxStore.getState() as any)._setDispatch(async () => undefined);
+  const { ComposeView } = await import("../ComposeView");
+  const container = w.document.createElement("div");
+  w.document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(() => root.render(<ConvexProvider client={fakeConvex()}><ComposeView shot={{ image: PNG, app: "Slack", personal: true }} /></ConvexProvider>));
+  await flush(50);
+
+  const stubId = Object.keys(useInboxStore.getState().sessions)[0]!;
+  const stub = useInboxStore.getState().sessions[stubId] as any;
+  expect(stub._team).toBe("mine");
+  expect(stub._visibility).toBe("private");
+  // The app it shows is no hint of a team: the person chose this picture, not a workspace.
+  expect(stubStart(stub)._start_hint).toBeUndefined();
+  // Seen before anything is sent: an attachment in the box, nothing sent.
+  expect(await flushUntil(() => (composeDraftContent(useInboxStore.getState(), stubId)?.images.length ?? 0) === 1)).toBe(true);
+  expect(Object.keys(useInboxStore.getState().pendingSessionCreates ?? {})).toHaveLength(0);
+
+  await act(() => root.unmount());
+  container.remove();
+}, 60_000);
+
 test("without a screenshot the popup still resumes the kept draft", async () => {
   useInboxStore.setState({
     currentUser: { _id: "user_shot_test", name: "Tester" } as any,

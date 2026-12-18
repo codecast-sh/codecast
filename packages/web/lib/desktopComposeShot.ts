@@ -6,8 +6,9 @@ import { bridge, isElectron } from "./desktop";
 // channel ("app:compose.takeShot" on the wire), so a shell older than the
 // feature rejects the call, which reads as "no shot".
 
-/** A framed region as a PNG data URL, and the app that was in front. */
-export type ComposeShot = { image: string; app: string | null };
+/** A framed region as a PNG data URL, and the app that was in front.
+ *  `personal`: the agent box took it, and the session starts as the person's own. */
+export type ComposeShot = { image: string; app: string | null; personal?: boolean };
 
 export function takeComposeShot(): Promise<ComposeShot | null> {
   const call = isElectron() ? bridge("call") : undefined;

@@ -168,6 +168,7 @@ const MeetingOffer = lazy(() => import("@/app/meeting-offer/page"));
 const CallRing = lazy(() => import("@/app/call-ring/page"));
 const AppConsent = lazy(() => import("@/app/apps/consent/[id]/page"));
 const AgentDock = lazy(() => import("@/app/agent-dock/page"));
+const AgentBox = lazy(() => import("@/app/agent-box/page"));
 const ShareCursors = lazy(() => import("@/app/share-cursors/page"));
 
 // The hosted assistant's front door (plan pl-840), and the retired simple
@@ -450,6 +451,7 @@ export function App() {
               <Route path="call-ring" element={<E name="CallRing"><CallRing /></E>} />
               <Route path="apps/consent/:id" element={<E name="AppConsent"><AppConsent /></E>} />
               <Route path="agent-dock" element={<E name="AgentDock"><AgentDock /></E>} />
+              <Route path="agent-box" element={<E name="AgentBox"><AgentBox /></E>} />
               <Route path="share-cursors" element={<E name="ShareCursors"><ShareCursors /></E>} />
             </Route>
 

@@ -55,3 +55,14 @@ test("the front app failing to read does not stop the screenshot", async () => {
   assert.equal(await shot.start(), true);
   assert.deepEqual(shot.take(), { image: "data:image/png;base64,AAAA", app: null });
 });
+
+test("a picture the agent box took opens the popup once, marked as the person's own", () => {
+  const { shot, calls } = rig();
+  assert.equal(shot.hold({ image: "data:image/png;base64,BBBB", app: "Slack", personal: true }), true);
+  assert.equal(calls.capture, 0);
+  assert.equal(calls.show, 1);
+  assert.deepEqual(shot.take(), { image: "data:image/png;base64,BBBB", app: "Slack", personal: true });
+  assert.equal(shot.take(), null);
+  assert.equal(shot.hold({ image: null }), false);
+  assert.equal(calls.show, 1);
+});
