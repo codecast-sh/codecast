@@ -94,17 +94,21 @@ export const itemTitle = (item: Pick<ItemLine, "kind" | "title" | "short_id">): 
 
 /**
  * A session's row mark: its inbox's mark (Done's check, the stash tray, an
- * error), else its own state's, except that a settled one (Done or Closed)
- * whose work reached main draws done, so shipped work never reads as merely
- * closed, and Needs you shows only on a line that sorts as needs you (one
- * that asks no one the viewer answers for sorts, and reads, idle).
+ * error), else its own state's, except that a closed one whose work reached
+ * main or was done when it closed (`finished`) draws done, so finished work
+ * never reads as merely closed, and Needs you shows only on a line that sorts
+ * as needs you (one that asks no one the viewer answers for sorts, and reads,
+ * idle).
  */
-export function sessionRowStatus(s: { mark?: SessionStatus; session_state: SessionStatus; shipped?: boolean; state?: PriorityItemState }): { mark: SessionStatus; shipped: boolean } {
+export function sessionRowStatus(s: { mark?: SessionStatus; session_state: SessionStatus; shipped?: boolean; finished?: boolean; state?: PriorityItemState }): { mark: SessionStatus; shipped: boolean } {
   const own = s.mark ?? s.session_state;
   const mark = own === "needs_you" && s.state != null && s.state !== "needs_you" ? "idle" : own;
   const shipped = !!s.shipped && (mark === "done" || mark === "killed");
-  return { mark: shipped ? "done" : mark, shipped };
+  return { mark: mark === "killed" && (shipped || s.finished) ? "done" : mark, shipped };
 }
+
+/** A closed session that finished (sessionRowStatus draws it done): its mark is the green check every completed item wears, not the inbox's waiting-for-review Done. */
+export const closedFinished = (item: ItemLine): boolean => item.kind === "session" && item.state === "done" && sessionRowStatus(item).mark === "done";
 
 /**
  * An item as the list draws it. A session the inbox draws takes the inbox's
