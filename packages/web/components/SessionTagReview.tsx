@@ -9,14 +9,11 @@ import { useInboxStore } from "../store/inboxStore";
 import { useT } from "../hooks/useI18n";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { isConvexId } from "../lib/entityLinks";
+import { waitingOnRunner } from "../lib/sessionTagSend";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 
 type RequestRow = TagRequest & { grant_id: string; status: string; grantee_image?: string };
-
-/** The tagger's own tags that wait on the runner (collabRequests gives a non-runner only those). */
-export const waitingOnRunner = <R extends { status: string; tagged_by?: unknown; can_bring_in?: boolean }>(rows: R[]): R[] =>
-  rows.filter((r) => r.status === "requested" && r.tagged_by && !r.can_bring_in);
 
 /** Above the collaborator composer: what someone who is not the runner tagged here and who still waits on the runner. */
 export function TaggedWaiting({ conversationId, avatar }: { conversationId: string; avatar: (r: RequestRow) => ReactNode }) {

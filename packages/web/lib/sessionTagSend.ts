@@ -15,3 +15,7 @@ export async function bringIntoSession(conversationId: string, people: Array<{ i
   else if (res.brought.length) toast.success(tActive("Brought in {names}", { names: res.brought.map((p) => p.name).join(", ") }));
   else toast.error(tActive("{names} is no longer on this session's team", { names: people.map((p) => p.name).join(", ") }));
 }
+
+/** The tagger's own tags that wait on the runner (collabRequests gives a non-runner only those). */
+export const waitingOnRunner = <R extends { status: string; tagged_by?: unknown; can_bring_in?: boolean }>(rows: R[]): R[] =>
+  rows.filter((r) => r.status === "requested" && r.tagged_by && !r.can_bring_in);

@@ -7,7 +7,7 @@ import { test } from "bun:test";
 import { replaceGlobals } from "../../test-helpers/globals";
 
 test("someone who is not the runner sees only their own tags, waiting on the runner", async () => {
-    const { waitingOnRunner } = await import("../SessionTagReview");
+    const { waitingOnRunner } = await import("../../lib/sessionTagSend");
     // collabRequests' rows for a grantee who tagged Cy: theirs, read-only. A runner's row (can_bring_in) and an old send-access ask are not theirs to show.
     const rows = [
       { grant_id: "g1", status: "requested", grantee_user_id: "u-cy", grantee_name: "Cy Ray", tagged_by: "u-dee", can_bring_in: false, runner_name: "Ada" },
