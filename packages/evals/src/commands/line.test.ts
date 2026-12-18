@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import type { Freeze } from '@platform/evals';
+import type { SurfaceMeta } from '../surface';
 
-import { borrowNodeModules, checkArgs, chosenFreezes, dropBaseTree, pinMissingImports, prepareTreeAt } from './line';
+import { borrowNodeModules, checkArgs, chosenFreezes, dropBaseTree, pinMissingImports, prepareTreeAt, skippedSurfaces } from './line';
 
 // The base worktree runs this checkout's eval tool against the base's prod
 // code. A tool import the base cannot satisfy reads this checkout's module; a
@@ -114,6 +115,25 @@ describe('chosenFreezes', () => {
   });
   test('any guard: only the proven and guard freezes run, on both sides', () => {
     expect(chosenFreezes([f('p1')], [f('g1'), f('g2')])).toEqual(['p1', 'g1', 'g2']);
+  });
+});
+
+describe('skippedSurfaces', () => {
+  const f = (id: string, surface: string, snap = true) => ({ id, meta: { surface, snap } }) as unknown as Freeze;
+  const m = (id: string) => ({ id }) as SurfaceMeta;
+  const pool = [f('p1', 'guidance'), f('g1', 'guidance'), f('s1', 'settle'), f('n1', 'notes', false)];
+  const of = (id: string) => pool.filter((x) => (x.meta as { surface: string }).surface === id);
+  const has = (x: Freeze) => Boolean((x.meta as { snap: boolean }).snap);
+  test('with guards, a surface holding none of the chosen freezes is skipped, not run and reported crashed', () => {
+    const skipped = skippedSurfaces([m('guidance'), m('settle')], of, [pool[0]!], ['p1', 'g1'], has);
+    expect([...skipped.keys()]).toEqual(['settle']);
+    expect(skipped.get('settle')).toContain('none of the chosen freezes');
+  });
+  test('a guard-only surface whose guards lack snapshots is skipped', () => {
+    expect([...skippedSurfaces([m('notes')], of, [], ['n1'], has).keys()]).toEqual(['notes']);
+  });
+  test('no guards: a surface with a snapshot freeze runs, one without is skipped', () => {
+    expect([...skippedSurfaces([m('settle'), m('notes')], of, [], undefined, has).keys()]).toEqual(['notes']);
   });
 });
 
