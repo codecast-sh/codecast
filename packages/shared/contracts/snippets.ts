@@ -513,16 +513,16 @@ export const STATE_SNIPPET_END = "<!-- /codecast-state -->";
 export const STATE_SNIPPET = `
 ## Thread state
 
-Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card.
+Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card, so they learn the situation without reading back.
 
-**End every turn by declaring who acts next** with \`--status\`. It decides where the session files in the inbox:
+**End every turn by declaring who acts next** with \`--status\`. It decides where the session files in the human's inbox:
 
 - \`blocked\`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
-- \`done\`: the work you were asked for is delivered. Word follow-ups (yours or another session's) as suggestions, never a decision or question for the person; if the work waits on them, you are \`blocked\`.
-- \`dormant\`: a wake the system can check resumes you (a trigger you armed, a worker or background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait set on another task). Only when you can **name the wake** in the text; if you can't, you are \`blocked\`.
+- \`done\`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
+- \`dormant\`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are \`blocked\`.
 - \`working\` (the default): still moving.
 
-A message from the human takes the pin down, and a send or trigger wake leaves it only while your reply asks nothing, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with \`cast decide\`, then declare dormant.
+\`done\` and \`dormant\` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with \`cast decide\`, then declare dormant.
 
 The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then up to three lines, one line each, only when they carry something:
 
@@ -560,7 +560,7 @@ cast state show <session_id>         # read another session's state
 
 A state is most valuable on long threads, parked ones, and ones shared across sessions. Every settle you leave undeclared is a card the human must open to learn it needed nothing. To keep the first line short, cut references and detail, never meaning; rewrite it when the work moves on. Write for someone who has been away: what is happening, what it waits on, what comes next, and whether anything is theirs to decide. A \`Next:\` with no real step or a \`You:\` that asks nothing is padding.
 
-Update it when the answer changes: a phase ends, you get blocked, you hand off, you go quiet. Clear it only when it stops being true or useful: a state waiting on something that already arrived is worse than none, and one you stopped maintaining reads as abandoned. Pin one on any thread that will run long, park on something outside your control, or share work with other sessions. Even on a short thread, a one-line \`--status done\` at the end files it where it belongs.
+Update it when the answer changes: a phase ends, you get blocked, you hand off, you go quiet. A send from another session or a trigger wake leaves the pin on the row, but it no longer speaks for the turn that opened, so re-pin at the end of every turn. Clear it only when it stops being true or useful: a state waiting on something that already arrived is worse than none, and one you stopped maintaining reads as abandoned. Pin one on any thread that will run long, park on something outside your control, or share work with other sessions. Even on a short thread, a one-line \`--status done\` at the end files it where it belongs.
 `;
 
 export const MESSAGING_SNIPPET_END = "<!-- /codecast-messaging -->";
