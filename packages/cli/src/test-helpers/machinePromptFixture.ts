@@ -247,7 +247,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     buildReverseConversationCache: () => cached ? { conv: "sid" } : {}, findSessionFile: () => ({ agentType: "claude" }),
     startedSessionTmux: new Map([["conv", { tmuxSession: "target", agentType: "claude", startedAt: clock.now }]]),
     deleteStartedSession: fail("delete started session"), readConversationCache: fail("recreation fallback"),
-    hasTmux: () => true, resumeFatalReasons: new Map(), resumeSessionCache: new Map(),
+    hasTmux: () => true, resumeFatalReasons: new Map(), resumeSessionCache: new Map(), resumedAs: (id: string) => id,
     resumeShortId: (id: string) => id, resumeTmuxName: () => "target", syncServiceRef: undefined,
     readConfig: fail("full resume fallback"), isTmuxAgentAlive: async () => true,
     classifyClaudeResumeFatalReason: fail("fatal classification"),
@@ -350,7 +350,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     const fastProbe = blockAt(resume, resume.indexOf("  if (agentTypeHint)")).text;
     const resumeFatalStart = resume.indexOf("const fatalErrors = [");
     const resumeFatalErrors = resume.slice(resumeFatalStart, resume.indexOf("];", resumeFatalStart) + 2);
-    const resumeScope = 'const sessionId = "sid", shortId = "sid", agentType = "claude", tmuxSession = "target", promptPattern = /[❯›]/;';
+    const resumeScope = 'const sessionId = "sid", requestedId = "sid", shortId = "sid", agentType = "claude", tmuxSession = "target", promptPattern = /[❯›]/;';
     const catches = [fastProbe, readiness, warnings, resume].map((region, i) => {
       const handler = region.slice(region.lastIndexOf("catch (err) {"), region.lastIndexOf("\n"));
       return `async function propagation${i}(error) { ${resumeScope} try { throw error; } ${handler} return "fallback"; }`;
