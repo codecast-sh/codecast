@@ -21,13 +21,20 @@ const page = (extra: Record<string, unknown> = {}) => brandArtifactHtml("<html><
 });
 const html = page();
 
-function load(hash: string, identity: Record<string, unknown> = { name: "Ada Lovelace", roster: [] }, doc = html) {
+function load(
+  hash: string,
+  identity: Record<string, unknown> = { name: "Ada Lovelace", roster: [] },
+  doc = html,
+  { comments = [] as Record<string, unknown>[], posts = [] as Record<string, unknown>[] } = {},
+) {
   // Parsed first, then each inline script run in order: bun's vm cannot run them during the parse.
   const dom = new JSDOM(doc, { url: `${ORIGIN}/abc123${hash}`, runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window as any;
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {} });
-  w.fetch = (url: string) =>
-    Promise.resolve({ json: () => Promise.resolve(String(url).endsWith("/cli/artifacts/identity") ? identity : { comments: [] }) });
+  w.fetch = (url: string, init?: { body?: string }) => {
+    if (String(url).endsWith("/cli/artifacts/comment")) posts.push(JSON.parse(init?.body ?? "{}"));
+    return Promise.resolve({ json: () => Promise.resolve(String(url).endsWith("/cli/artifacts/identity") ? identity : { comments }) });
+  };
   for (const s of [...w.document.querySelectorAll("script:not([src])")]) w.eval(s.textContent);
   return w;
 }
@@ -56,12 +63,54 @@ describe("published page sign-in", () => {
     w.close();
   });
 
-  test("an owner's drafts back from sign-in do not start out going to the agent", async () => {
-    const dr = encodeURIComponent(JSON.stringify([{ text: "Keep this note", anchor: null }]));
+  // The owner wrote these signed out, then signed in to steer the agent: they
+  // go to it like a draft typed now, or the owner's notes never reach it.
+  test("an owner's drafts back from sign-in go to the agent, as a draft typed now does", async () => {
+    const dr = encodeURIComponent(JSON.stringify([{ text: "Keep this note", anchor: null }, { text: "And this one", anchor: null }]));
     const w = load(`#i=tok123&dr=${dr}`, { name: "Ada Lovelace", roster: [], steer: "owner" }, page({ hasAgent: true }));
+    await settle();
+    expect(draftTexts(w)).toEqual(["Keep this note", "And this one"]);
+    expect(w.document.getElementById("__cc_sendbtn").textContent).toBe("Send 2 to agent");
+    w.close();
+  });
+
+  // A crafted sign-in link can fill the box: what goes to the agent must all
+  // be on screen above the button, never past the box's first rows.
+  test("a long draft back from sign-in shows whole, its box as tall as its text", async () => {
+    const long = ["Looks great", ...Array.from({ length: 40 }, (_, i) => `line ${i}`)].join("\n");
+    const dr = encodeURIComponent(JSON.stringify([{ text: long, anchor: null }]));
+    const w = load(`#i=tok123&dr=${dr}`, { name: "Ada Lovelace", roster: [], steer: "owner" }, page({ hasAgent: true }));
+    // jsdom lays nothing out: 800px stands in for the text's height. The
+    // drafts come back once the identity resolves, after this line.
+    Object.defineProperty(w.HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get() { return 800; } });
+    await settle();
+    const ta = w.document.querySelector("#__cc_cpanel textarea");
+    expect(ta.value).toBe(long);
+    expect(ta.style.height).toBe("800px");
+    w.close();
+  });
+
+  test("a teammate's drafts back from sign-in stay discussion until they mark one", async () => {
+    const dr = encodeURIComponent(JSON.stringify([{ text: "Keep this note", anchor: null }]));
+    const w = load(`#i=tok123&dr=${dr}`, { name: "Ada Lovelace", roster: [], steer: "teammate" }, page({ hasAgent: true }));
     await settle();
     expect(draftTexts(w)).toEqual(["Keep this note"]);
     expect(w.document.getElementById("__cc_sendbtn").textContent).toBe("Comment");
+    w.close();
+  });
+
+  test("an owner signed in on the page can send the comments that never reached the agent", async () => {
+    const posts: Record<string, unknown>[] = [];
+    const unsent = { id: "c1", text: "Unsent note", author_name: "Ada Lovelace", role: "owner", delivered: false, status: "open", version: 1, created_at: 0 };
+    const w = load("#i=tok123", { name: "Ada Lovelace", roster: [], steer: "owner" }, page({ hasAgent: true, commentCount: 1 }), { comments: [unsent], posts });
+    await settle();
+    w.document.getElementById("__cc_cbtn").click();
+    await settle();
+    expect(w.document.querySelector("#__cc_cpanel .__cc_pendrow")?.textContent).toContain("1 not sent to the agent");
+    expect(w.document.querySelector("#__cc_cpanel .__cc_pend")?.textContent).toBe("unsent");
+    w.document.querySelector("#__cc_cpanel .__cc_sendall").click();
+    expect(posts).toEqual([{ slug: "abc123", deliver_pending: true, identity_token: "tok123" }]);
+    await settle();
     w.close();
   });
 
