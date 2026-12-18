@@ -168,8 +168,8 @@ if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
   checked=0
   : > "$dir/rebase-check.log"
   gate=0
-  gate_json="$(cast ci gate --json 2>/dev/null)"
-  printf '%s' "$gate_json" | grep -Eq '"on": *true' && gate=1
+  gateread="$(cast ci gate --json 2>/dev/null)"
+  printf '%s' "$gateread" | grep -Eq '"on": *true' && gate=1
   unjudged=""
   # The install runs either way: the run's worktree is where an agent fixes a red landing CI, on this new base.
   if ! install_since "$fork" "$dir/rebase-install.log"; then
@@ -183,7 +183,7 @@ if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
     cmd=""
     checked=0
     unjudged=", not checked here: the landing CI judges it"
-    printf '%s' "$gate_json" | sed -n 's/.*"repository": *"\([^"]*\)".*/\1/p' | head -n 1 > "$unchecked"
+    printf '%s' "$gateread" | sed -n 's/.*"repository": *"\([^"]*\)".*/\1/p' | head -n 1 > "$unchecked"
   fi
   [ -n "$cmd" ] && { bash -c "$cmd" > "$dir/rebase-check.log" 2>&1; checked=$?; }
   if [ "${checked}" = 2 ]; then
