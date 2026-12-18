@@ -16,6 +16,8 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const NOT_TESTS = new Set(["lint", "typecheck", "ci-station"]);
 /** How a file's run alone ended: it passed, it failed, or it was stopped (a timeout, the budget) before a verdict. */
 export type Alone = "pass" | "fail" | "stopped";
+/** A failure a test run can judge: a test file's, in a job that runs tests. */
+export const isTestFailure = (f: CiFailure): f is CiFailure & { file: string } => !NOT_TESTS.has(f.job) && !!f.file && TEST_FILE.test(f.file);
 
 /** The directory a test file's suite runs from (its nearest package.json), and the file's path from there. */
 export function suiteOf(root: string, file: string): { dir: string; rel: string } {
@@ -30,7 +32,7 @@ export function suiteOf(root: string, file: string): { dir: string; rel: string 
  * never called for more than MAX_RERUNS files, or once `canRerun` says the run has no time left.
  */
 export async function sortFlaky(failing: CiFailure[], runAlone: (file: string) => Promise<Alone>, canRerun: () => boolean = () => true): Promise<{ failing: CiFailure[]; flaky: CiFailure[]; unjudged: CiFailure[] }> {
-  const ranAgain = (f: CiFailure): f is CiFailure & { file: string } => !NOT_TESTS.has(f.job) && !!f.file && TEST_FILE.test(f.file);
+  const ranAgain = isTestFailure;
   const files = [...new Set(failing.filter(ranAgain).map((f) => f.file))];
   const alone = new Map<string, Alone>();
   if (files.length <= MAX_RERUNS) {

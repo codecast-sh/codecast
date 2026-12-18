@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { expandScriptVars } from "./commandStation";
@@ -188,17 +190,51 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     expect(next("c")).toEqual(["push"]);
   });
 
-  test("codecast's own Local CI passes at once when Fix Local CI's turn changed nothing, and runs otherwise", () => {
+  test("codecast's own Local CI judges the last round against main when the fix changed nothing, and runs otherwise", () => {
     const g = parseWorkflowFile(path.resolve(import.meta.dir, "../../../../.codecast/flows/change.cast"));
     expect(validateWorkflow(g)).toEqual([]);
-    // The fix goes back to Local CI only: whatever follows Local CI's pass runs on every path.
-    expect(g.edges.filter((e) => e.from === "local_ci_fix").map((e) => e.to)).toEqual(["local_ci"]);
-    // The script, with no cast on PATH: a run that gets past the check stops at its first cast call, which says so.
-    const run = (ctx: Record<string, string>) => spawnSync("bash", ["-c", expandScriptVars(g.nodes.get("local_ci")!.script!, { worktree: "w", run_dir: "/nowhere", default_branch: "main", ...ctx })], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
-    const skipped = run({ sent_back_from: "local_ci_fix", "local_ci_fix.moved": "false" });
-    expect([skipped.status, skipped.stdout.trim()]).toEqual([0, "Fix Local CI changed nothing in the change: its session says what failed is not this change's, so the change goes on to review, and CI on main judges it once it lands."]);
-    for (const ctx of [{ sent_back_from: "local_ci_fix", "local_ci_fix.moved": "true" }, { sent_back_from: "fix_conflict", "local_ci_fix.moved": "false" }, {}] as Array<Record<string, string>>) {
-      expect(run(ctx).stdout).toStartWith("Local CI did not run:");
+    // The script with a `cast` that names a worktree holding a stand-in for the check against main (exit $CHECK_EXIT,
+    // its arguments echoed) and no scripts/ci/local.ts: a run that gets past the trigger stops there, which says so.
+    const wt = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "local-ci-trigger-")));
+    const bin = path.join(wt, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "cast"), `#!/bin/sh\n[ "$1 $2" = "ws path" ] && echo "${wt}"\n`, { mode: 0o755 });
+    const checkFile = path.join(wt, "scripts/ci/local-main-check.ts");
+    fs.mkdirSync(path.dirname(checkFile), { recursive: true });
+    const outcome = path.join(wt, "outcome");
+    // The change's head, and the run directory where the last Local CI that ran wrote which head it judged.
+    const git = (...args: string[]) => spawnSync("git", ["-C", wt, ...args], { encoding: "utf8", env: { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", PATH: "/usr/bin:/bin" } }).stdout.trim();
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "the change");
+    const runDir = path.join(wt, "run");
+    fs.mkdirSync(runDir);
+    const judged = (head: string) => fs.writeFileSync(path.join(runDir, "local-ci.head"), `${head}\n`);
+    judged(git("rev-parse", "HEAD"));
+    const run = (ctx: Record<string, string>, checkExit = 0) => {
+      fs.rmSync(outcome, { force: true });
+      const r = spawnSync("bash", ["-c", expandScriptVars(g.nodes.get("local_ci")!.script!, { worktree: "w", run_dir: runDir, default_branch: "main", task_id: "ct-1", ...ctx })], { encoding: "utf8", env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, CHECK_EXIT: String(checkExit), CAST_STATION_OUTCOME: outcome } });
+      return { status: r.status, out: r.stdout.trim(), carried: fs.existsSync(outcome) };
+    };
+    try {
+      const unmoved = { sent_back_from: "checks_fix", "checks_fix.moved": "false" };
+      fs.writeFileSync(checkFile, `console.log(process.argv.slice(2).join(" ")); process.exit(Number(process.env.CHECK_EXIT));\n`);
+      const args = `--json ${runDir}/local-ci.json --onto origin/main --scratch localci-main-${path.basename(wt)} --task ct-1`;
+      expect(run(unmoved, 1)).toEqual({ status: 1, out: args, carried: false });
+      expect(run(unmoved, 0)).toEqual({ status: 0, out: args, carried: true });
+      expect(run(unmoved, 2)).toEqual({ status: 0, out: `${args}\nThe check against main gave no verdict, so the change goes on to review, and CI on main judges it once it lands.`, carried: true });
+      for (const ctx of [{ sent_back_from: "checks_fix", "checks_fix.moved": "true" }, { sent_back_from: "fix_conflict", "checks_fix.moved": "false" }, {}] as Array<Record<string, string>>) {
+        expect(run(ctx).out).toBe("Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.");
+      }
+      // Results of another head (a round that waited out its slot ran nothing), or none: Local CI runs in full.
+      for (const head of ["0000000000000000000000000000000000000000", ""]) {
+        judged(head);
+        expect(run(unmoved).out).toBe("Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.");
+      }
+      judged(git("rev-parse", "HEAD"));
+      fs.rmSync(checkFile);
+      expect(run(unmoved)).toEqual({ status: 0, out: "The fix changed nothing in the change, and its tree predates the check against main, so the change goes on to review, and CI on main judges it once it lands.", carried: true });
+    } finally {
+      fs.rmSync(wt, { recursive: true, force: true });
     }
   });
 
