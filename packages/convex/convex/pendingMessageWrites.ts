@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import type { WakeCause } from "@codecast/shared/contracts/assistant";
 import { isConversationSafetyBlocked } from "./conversationSafety";
+import { hasSessionTagRefs } from "@codecast/shared/contracts/sessionTags";
 
 type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
@@ -208,7 +209,7 @@ export async function insertEnqueuedPendingMessage(
   if (!fields.held) await titleWaitingSession(ctx, conversation);
   // A person's own typed words @-naming a teammate tell them, from every composer (sessionTags.ts).
   // Scheduled, not imported: sessionTags' imports would sit behind every entry that sends (entryClosure.test.ts).
-  if (fields.channel === "composer" && fields.typedText && ctx.scheduler) {
+  if (fields.channel === "composer" && fields.typedText && hasSessionTagRefs(fields.typedText) && ctx.scheduler) {
     await ctx.scheduler.runAfter(0, internal.sessionTags.tagSent, { conversation_id: conversation._id, writer_id: fields.fromUserId, typed: fields.typedText });
   }
   return id;
