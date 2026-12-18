@@ -101,16 +101,31 @@ const targetLabel = (w) => (w ? { app: w.app || "This window", title: w.title } 
 // picture out of any conversation; the helper writes it to a 0600 file.
 const lookArgs = (w) => ["computer", "get-app-state", "--app", `pid:${w.pid}`, "--window-id", String(w.id), "--json", "--no-inline"];
 
-// The helper's answer → the picture's path, or why there is none.
+// The helper's answer → the picture's path, or why there is none. A capture
+// that failed still answers ok:true, with the failure in screenshotStatus;
+// a command that failed answers ok:false with the code on top. Which grant
+// is missing is read from the message, the rule the CLI's own setup hint
+// uses (cli/src/computer/errors.ts grantSetupLines).
+const GRANT_CODES = ["permission_denied", "screenshot_failed", "accessibility_error"];
+const GONE_CODES = ["window_not_found", "window_stale", "app_not_found"];
+
 function readLook(result) {
   if (!result || typeof result !== "object") return { error: "helper" };
   const path = result.screenshot && typeof result.screenshot.path === "string" ? result.screenshot.path : null;
   if (result.ok && path) return { path };
-  const code = String(result.code || result.error?.code || result.screenshotStatus?.state || "");
-  if (/permission|not.?granted|denied|screen/i.test(code)) return { error: "permission" };
-  if (/window|not.?found|gone/i.test(code)) return { error: "gone" };
+  const failed = result.ok === false ? result : result.screenshotStatus?.state === "failed" ? result.screenshotStatus : {};
+  const code = String(failed.code || "");
+  const message = String(failed.message || "");
+  if (GRANT_CODES.includes(code) && /Screen Recording/.test(message)) return { error: "permission", grant: "screen" };
+  if (GRANT_CODES.includes(code) && /Accessibility/.test(message)) return { error: "permission", grant: "accessibility" };
+  if (code === "screen_locked") return { error: "locked" };
+  if (GONE_CODES.includes(code)) return { error: "gone" };
   return { error: "helper" };
 }
+
+// Where the box goes on this machine's screens: the display it was left on,
+// else the primary one.
+const boxDisplayPoint = (setting) => (setting.x != null && setting.y != null ? { x: setting.x, y: setting.y } : null);
 
 module.exports = {
   DEFAULT_AGENT_BOX,
@@ -123,4 +138,5 @@ module.exports = {
   targetLabel,
   lookArgs,
   readLook,
+  boxDisplayPoint,
 };

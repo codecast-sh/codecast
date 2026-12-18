@@ -44,13 +44,14 @@ test("dropped on a window it names it; Look shows the capture until the shell an
     assert.deepEqual(calls.find((c) => c.name === "agentBox.look")!.args, []);
 
     // The shell answers at once; the box still shows it was looking for a moment.
-    await act(async () => answerLook({ error: "permission" }));
+    await act(async () => answerLook({ error: "permission", grant: "accessibility" }));
     assert.equal(label(), "Looking at Slack…");
     await act(async () => { await new Promise((r) => setTimeout(r, 550)); });
-    assert.equal(label(), "Screen access is off");
+    assert.equal(label(), "Accessibility access is off");
     assert.ok(!box()!.hasAttribute("data-looking"));
     await act(async () => (w.document.querySelector("[data-agent-box-allow]") as HTMLButtonElement).click());
-    assert.ok(calls.some((c) => c.name === "agentBox.openScreenSettings"));
+    // Allow opens the pane for the grant that is missing, not always Screen Recording.
+    assert.deepEqual(calls.find((c) => c.name === "agentBox.openGrant")!.args, ["accessibility"]);
 
     // Moved onto another window: the failure is about the old one, and goes.
     await act(async () => subs.get("agentBox.target")!({ app: "Figma", title: null }));
