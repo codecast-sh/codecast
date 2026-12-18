@@ -3097,11 +3097,15 @@ function sendAgentBox(channel, payload) {
 }
 
 // Reads the window under the box now and tells the page. Returns it.
+// Reads finish out of order; only the newest one names the target.
+let agentBoxReadSeq = 0;
 async function readAgentBoxTarget() {
   if (!agentBoxWindow || agentBoxWindow.isDestroyed()) return null;
   const win = agentBoxWindow;
+  const seq = ++agentBoxReadSeq;
   const b = win.getBounds();
   const listed = await execFileP("/usr/bin/osascript", ["-l", "JavaScript", "-e", agentBox.WINDOW_LIST_JXA]);
+  if (seq !== agentBoxReadSeq || win.isDestroyed()) return agentBoxTarget;
   const windows = listed.ok ? agentBox.parseWindowList(listed.stdout) : [];
   agentBoxTarget = agentBox.windowUnder(windows, { x: b.x + b.width / 2, y: b.y + b.height / 2 }, agentBox.boxWindowId(win.getMediaSourceId()));
   sendAgentBox("target", agentBox.targetLabel(agentBoxTarget));
@@ -3147,8 +3151,9 @@ function createAgentBoxWindow() {
     win.showInactive();
     void readAgentBoxTarget();
   });
-  // A drag ends: remember the spot, and name the window it now sits on.
-  win.on("moved", () => {
+  // A drag settles: remember the spot, and name the window it now sits on.
+  // "moved" is "move" on macOS, many a second, so this waits for the pause.
+  persistBounds(win, () => {
     if (win.isDestroyed()) return;
     const [x, y] = win.getPosition();
     updateSettings({ agentBox: { ...loadAgentBox(), x, y } });
