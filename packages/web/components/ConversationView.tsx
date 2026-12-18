@@ -146,6 +146,8 @@ import { replyStreamHandedOff, replyStreamRowKey } from "../lib/replyStreamHando
 import { useReplyStreamSlot } from "../hooks/useReplyStreamSlot";
 import { SharedQueue } from "./conversation/SharedQueue";
 import { ReaderFaces, ReadingMarks } from "./conversation/ReadingMarks";
+import { useStoppedHereRule } from "../hooks/useStoppedHereRule";
+import { firstDrawnIndex, showLocalNewRule } from "../lib/stoppedHere";
 import { composerPresenceEnabled, hasCoPresent } from "../lib/composerPresence";
 import { ConversationViewers } from "./presence/ViewerFaces";
 import { anchorFromRects } from "../lib/follow";
@@ -201,7 +203,7 @@ import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES }
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
 import { PeerTransferStrip } from "./conversation/PeerTransferStrip";
-import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, HandoffMarker, MessagesUnavailableState, RestartStatusStrip, SummaryOnlyState, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
+import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, MessagesUnavailableState, RestartStatusStrip, SummaryOnlyState, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
 import { SessionAccountLine } from "./conversation/SessionAccountLabel";
 import { HeaderModelControl } from "./SessionControlMenu";
 import { SessionNotifyIndicator, SessionNotifySubmenu } from "./SessionNotifyMenu";
@@ -1269,10 +1271,7 @@ const ConversationViewInner = (
     }
     return byIndex;
   }, [timeline, ownersApi.handoffs]);
-  const handoffRulesAt = (index: number) => handoffsByIndex.get(index)?.map((h) => (
-    <HandoffMarker key={`${h.to}:${h.at}`} handoff={h} meId={handoffMeId} />
-  ));
-
+  const stopped = useStoppedHereRule(guest ? undefined : convexConvId, timeline, !!hasMoreAbove, handoffsByIndex, handoffMeId);
 
   const populateInputRef = useRef<((text: string, opts?: { append?: boolean }) => void) | null>(null);
   // `/goal` in the composer (shared/contracts/sessionGoal parseGoalCommand):
@@ -4397,16 +4396,16 @@ const ConversationViewInner = (
     return null;
   };
 
-  // The "New" rule sits above the first unseen row that draws something. An
-  // unseen row folded into a group that started before it (a tool call joining
-  // the receipt above) renders nothing, and a rule over it would point at an
-  // empty tail; when every unseen row is folded away there is no rule at all.
-  let newRuleIndex = -1;
-  if (firstUnseenIndex >= 0) {
-    for (let i = firstUnseenIndex; i < timeline.length; i++) {
-      if (renderItem(timeline[i], i)) { newRuleIndex = i; break; }
-    }
-  }
+  // The "New" rule and the stopped-here rule sit above the first row from their
+  // point that draws something. A row folded into a group that started before it
+  // (a tool call joining the receipt above) renders nothing, and a rule over it
+  // would point at an empty tail; when every row from the point is folded away
+  // there is no rule at all. Both say "from here on is new", so the "New" rule
+  // goes when the stopped-here one sits at or after it.
+  const draws = (i: number) => renderItem(timeline[i], i);
+  const stoppedRuleIndex = firstDrawnIndex(stopped.at, timeline.length, draws);
+  const unseenRuleIndex = firstDrawnIndex(firstUnseenIndex, timeline.length, draws);
+  const newRuleIndex = showLocalNewRule(unseenRuleIndex, stoppedRuleIndex) ? unseenRuleIndex : -1;
 
   // "Continued in" chips at the feed's end. Derived per (children, inline map,
   // messages) change rather than per render — it walked all loaded messages
@@ -5484,11 +5483,11 @@ const ConversationViewInner = (
               // idle stamp and trailing handoffs must not vanish with it.
               const isTail = virtualItem.index === timeline.length - 1;
               const showNewRule = virtualItem.index === newRuleIndex;
-              const rulesHere = handoffRulesAt(virtualItem.index);
+              const rulesHere = stopped.rulesAt(virtualItem.index, stoppedRuleIndex);
               // A hosted transcript never ends on a time rule: below the last
               // reply it read as the divider of a message that never came.
               const showIdleGap = isTail && !isHostedConv && shouldShowIdleGap({ lastActivityAt, now, hasMoreBelow: !!hasMoreBelow, agentStatus: managedSession?.agent_status });
-              const tailRules = isTail && !hasMoreBelow ? handoffRulesAt(timeline.length) : undefined;
+              const tailRules = isTail && !hasMoreBelow ? stopped.rulesAt(timeline.length, stoppedRuleIndex) : undefined;
               const visible = !!content || showNewRule || !!rulesHere || showIdleGap || !!tailRules || (isTail && !hasMoreBelow && !!hostedTailCard);
               return (
                 <div
