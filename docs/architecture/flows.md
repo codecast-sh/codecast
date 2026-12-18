@@ -563,8 +563,18 @@ round (`landingRound` in `workflow/landSplit.ts`):
 
 A landing CI that fails runs once more; red twice lands
 nothing and exits 7 with the brief. A run that ends without a verdict (infra,
-refused) is asked again, and a pool that does not answer within 25 minutes
-lands nothing and gives the lease to the next landing (exit 2). Once landed it levels the main checkout onto the default
+refused, not_triggered) is asked again, three runs at most, and so is each
+shorter stack CI runs on to split a batch red twice on its top. A pool that
+gives no verdict in those asks or within 25 minutes says nothing about the
+change: Land lands nothing, takes a new place in line before it lets the lease
+go to the next landing, and exits 4 with that place kept in the run's
+directory, so the graph runs Land again from there with no new check or review,
+and the landings stacked behind it keep their places (`poolHold` in
+`workflow/landSplit.ts`). The third such turn in a row fails the run (exit 2)
+naming the pool; any verdict starts the count again. A pool host that gave a
+sha back after an infra run leaves its retry to another host only while one
+holds a live run on the lane; alone, it runs the retry itself at once
+(`ciPoolHost.ts`). Once landed it levels the main checkout onto the default
 branch, the frozen edits of a change from that checkout giving way to what
 landed (`levelAfterLand`; ship-checkout.md, The level sweep). A level that
 does not go through is a line in Land's log, never a refusal: the change is

@@ -30,8 +30,8 @@
 //           files and the default branch's commits
 //   exit 2  refused (or the station crashed): the last line says why, and what a step left deployed
 //   exit 3  retest: CI tested another head, or the default branch's changes interact with the change
-//   exit 4  still in line for the repository's lease after LEASE_LINE_MS: nothing was done, and the place in line is
-//           kept in $run_dir for the graph to run the station again
+//   exit 4  still in line for the repository's lease after LEASE_LINE_MS, or (landing gate on) the CI pool gave no verdict
+//           and the lease went to the next in line: nothing landed, the place in line is kept in $run_dir for the graph
 //   exit 5  handed to the role behind the run: its merge is off, so the role merges the change itself (by design: a
 //           Release Captain's hands leave the merge to the Captain); the last line names the role
 //   exit 7  (no pull request) CI red twice on the landing, with the repository's landing gate on (landingCi.ts), or a
@@ -305,7 +305,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     // Any non-zero exit after a step went out: nothing merged, so production must not keep a backend main lacks.
     // Under the lease (taken back if it lapsed), each such step goes out again from main; otherwise the line says
     // exactly what is deployed.
-    const fail = async (code: 1 | 2 | 3 | 7, line: string): Promise<MergeStationResult> => {
+    const fail = async (code: 1 | 2 | 3 | 4 | 7, line: string): Promise<MergeStationResult> => {
       if (!deployed.size) return { code, line };
       const out = [...deployed.values()];
       const where = out.map((d) => `${d.step.target ?? d.step.name} is deployed at ${short(d.tip)}`).join(", ");
@@ -459,7 +459,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       // With the landing gate on, the landings behind this one go with it, judged by CI before any step goes out (landSplit.ts).
       let top = tip, batch: StackedMate[] = [], names = "";
       if (pr === null) {
-        const judged = await judgeLanding({ batching: !unleased, gate, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: process.env.task_id, log, ci: args.landingCi });
+        const judged = await judgeLanding({ batching: !unleased, gate, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: process.env.task_id, log, ci: args.landingCi, runDir, requeue: () => lease.requeue?.(tokenFile) });
         if ("code" in judged) return await fail(judged.code, judged.line);
         ({ top, stacked: batch, names } = judged);
         if (latest() !== onto) { log(`${into} moved while CI ran on ${short(top)}; onto it again`); continue; }
