@@ -155,7 +155,8 @@ fi
 
 # Where a rebase skipped the check because the landing gate was on, it leaves $dir/rebase-unchecked naming the
 # repository whose gate it read (landSplit.ts UNCHECKED_FILE): Land, finding the gate off by then, sends the change
-# back here, and the check runs even when the base has not moved again. Only a check that passes takes it away.
+# back here, and the check runs even when the base has not moved again. A check that passes takes it away, and so
+# does one no machine could run: the run then goes on as any gate-off run with no machine does.
 unchecked="$dir/rebase-unchecked"
 if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
   # The base moved: the approved change is checked again on what it now sits on.
@@ -181,8 +182,13 @@ if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
     # The landing CI typechecks and tests the exact tree that lands, this change with whatever main and the batch
     # hold, so a check of the rebased branch alone here would only repeat it on Land's critical path.
     cmd=""
-    checked=0
     unjudged=", not checked here: the landing CI judges it"
+    if [ "${checked}" = 2 ]; then
+      said="$(grep -v '^[[:space:]]*$' "$dir/rebase-check.log" | tail -n 1)"
+      unjudged="${unjudged}; ${said}, so this worktree's dependencies are stale until an install passes"
+      cast task comment $task_id "After rebasing $br onto $upstream ${said}. The landing CI judges the change, but this worktree's installed dependencies are from the old base until an install passes." -t progress > /dev/null
+    fi
+    checked=0
     printf '%s' "$gateread" | sed -n 's/.*"repository": *"\([^"]*\)".*/\1/p' | head -n 1 > "$unchecked"
   fi
   [ -n "$cmd" ] && { bash -c "$cmd" > "$dir/rebase-check.log" 2>&1; checked=$?; }
@@ -191,6 +197,7 @@ if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
     git reset -q --keep "$was"
     restore
     deps_back
+    rm -f "$unchecked"
     cast task comment $task_id "After rebasing $br onto $upstream no machine could run the project's check, and nothing else judges it before it lands, so ship decides on the branch as it was. The check said: ${said}" -t progress > /dev/null
     answer false false "no machine could run the check on the branch rebased onto $upstream: ${said}"
     exit 2

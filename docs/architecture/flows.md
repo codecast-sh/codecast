@@ -534,15 +534,34 @@ only how `cast ship checkout` pushes); naming the ship command is how a
 repository with CI says what guards its default branch instead. `cast ship land`
 is that command: the Merge station with no pull request
 (`workflow/mergeStation.ts`). Under the repository's lease it rebases the run's
-checked commit onto the newest default branch, sends the change back to be
-checked again when the default branch's new changes overlap it and a model
-judges they interact (exit 3), runs the before-merge steps from the rebased
-tree, and pushes a fast forward; a push refused because the branch moved is
-another round. With the repository's landing gate on (`cast ci gate on`, a
-switch on its CI pool, never a commit, so a dead pool cannot block turning it
-off), it first pushes the rebased tip to a landing branch and asks the pool to
-run CI on exactly that sha (`workflow/landingCi.ts`), before any before-merge
-step goes out: only a pass lands. A failure runs once more; red twice lands
+checked commit onto the newest default branch, runs the before-merge steps from
+the rebased tree, and pushes a fast forward; a push refused because the branch
+moved is another round. What judges the rebased tree depends on the
+repository's landing gate (`cast ci gate`, a switch on its CI pool, never a
+commit, so a dead pool cannot block turning it off), which Land reads once a
+round (`landingRound` in `workflow/landSplit.ts`):
+
+- Gate off: the change goes back to be checked again when the default branch's
+  new changes overlap it and a model judges they interact, or when a conflict
+  only in generated files was regenerated (exit 3), and every before-merge
+  step runs. A round that read the gate off reads it again before the steps;
+  if it has come on, the round goes again under it.
+- Gate on: CI on the tree that lands is the judge. Land pushes the rebased tip
+  to a landing branch and asks the pool to run CI on exactly that sha
+  (`workflow/landingCi.ts`), before any before-merge step goes out: only a
+  pass lands. No model judges an overlap, a regenerated tree goes to that CI
+  rather than back to be checked, and the before-merge steps that deploy
+  nothing (no deploy target ships them) are left to that CI. The line flow's
+  Rebase station (`templates/line/rebase.sh`) skips its project check too
+  (it still installs when the rebase changed what an install reads) and leaves
+  `$run_dir/rebase-unchecked`, naming the repository whose gate it read.
+- Gate off with that mark: Land exits 3 and the change goes back to Rebase,
+  which checks it even when the default branch has not moved; a pass, or a
+  check no machine could run, takes the mark away. A mark for another
+  repository, or a Land that reads no repository, is refused (exit 2) rather
+  than sent round again.
+
+A landing CI that fails runs once more; red twice lands
 nothing and exits 7 with the brief. A run that ends without a verdict (infra,
 refused) is asked again, and a pool that does not answer within 25 minutes
 lands nothing and gives the lease to the next landing (exit 2). Once landed it levels the main checkout onto the default
@@ -836,6 +855,8 @@ command that writes it) is Merge's own: it takes the default branch's side,
 runs their generators over the rebased tree and commits the result. That tree
 is generator output CI never ran, so it never merges from there: Merge records
 it as a rebase of the head and pushes it (exit 3), and Retest sends it to CI.
+A direct landing with the gate on instead goes on with it, and the landing CI
+runs on that tree before it lands.
 A recorded rebase whose plain merge conflicts only in files the default
 branch's list names, and that differs from it only in those conflicted files,
 passes Merge's check once their generators, run in a worktree of it, write
@@ -850,7 +871,9 @@ built on an old tree, lineMerge's `undoneChanges`): the line names each file
 with the commit it would undo and says to rebuild the change on the default
 branch, which the change's session does as well as anyone. When the
 default branch changed one of the change's files since `ci.json`'s
-`tested_main_sha`, a model judges whether the two diffs interact. It runs on
+`tested_main_sha`, a model judges whether the two diffs interact (except in a
+direct landing with the gate on, where the landing CI on the combined tree
+decides and the change stays at Land). It runs on
 the call node's path, `/cli/model/call`, with the diffs fenced as untrusted
 data. Interacting, or no answer, records the rebase as a link from the head CI
 tested to the rebased head, on the server and in `$run_dir/rebase.json`
@@ -865,7 +888,11 @@ The before-merge steps are the `[[ship.deploy]]` steps with
 at the commit the change is rebased onto, so a change never decides its own
 deploys), whose `when` globs match the change's files. They run from the
 rebased tree (codecast: the typing guard and `packages/convex/deploy.sh`, from
-a tree that holds origin/main). Any of these starts another round on the new
+a tree that holds origin/main). In a direct landing with the gate on, only the
+steps a deploy target ships run (codecast: `deploy.sh`); a step no target ships
+is taken to be a check the repository's CI runs, and is skipped. So a check step
+added here must also run in CI (the typing guard's tests are in CI's web
+shards), or it stops running once the gate is on. Any of these starts another round on the new
 default branch, up to three:
 
 - the default branch moves before a step;

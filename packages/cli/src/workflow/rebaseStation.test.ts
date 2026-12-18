@@ -401,6 +401,16 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(fs.existsSync(mark)).toBe(false);
   });
 
+  test("a change left unchecked under the gate, back with the gate off where no machine can check it, drops the mark: Land then decides as on any gate-off run", () => {
+    fs.mkdirSync(path.join(root, "run"), { recursive: true });
+    const mark = path.join(root, "run", "rebase-unchecked");
+    fs.writeFileSync(mark, "o/r\n");
+    const r = station(noMachine);
+    expect(r.code).toBe(2);
+    expect(r.json.why).toContain("no machine could run the check");
+    expect(fs.existsSync(mark)).toBe(false);
+  });
+
   test("a check no machine could run, with nothing else to judge it: ship decides on the branch as it was, never a failed check", () => {
     const before = git(work, "rev-parse", "HEAD");
     landOnMain("other.txt", "y\n", "someone else's change");
@@ -517,6 +527,20 @@ exit 0
     expect(r.json.why).toContain("install.sh` exited 1");
     expect(r.comments).not.toContain("the check should not run");
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  test("with the gate on, an install that fails is said in the answer and a progress note, and the branch still goes on for the landing CI", () => {
+    bunProject();
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    fs.writeFileSync(path.join(root, "install-fails"), "");
+    landOnMain("bun.lock", "changed on main\n", "main moves");
+    const r = station("echo the check should not run; exit 1");
+    expect(r.code).toBe(0);
+    expect(r.json.why).toContain("not checked here: the landing CI judges it; the workspace's install failed");
+    expect(r.json.why).toContain("this worktree's dependencies are stale until an install passes");
+    expect(r.comments).toContain("this worktree's installed dependencies are from the old base");
+    git(work, "fetch", "-q", "origin");
+    expect(git(work, "rev-parse", "origin/codecast/line-ct-1")).toBe(git(work, "rev-parse", "HEAD"));
   });
 
   // The install's unfrozen fallback rewrites the lockfile; left in the tree, it made `git reset --keep` refuse, so the
