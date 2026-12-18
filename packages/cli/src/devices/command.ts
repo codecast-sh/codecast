@@ -30,6 +30,7 @@ import { promptHiddenSecret } from "../hiddenSecret.js";
 import { encryptProviderKey } from "../providerKeyCrypto.js";
 import { deviceListView } from "./listView.js";
 import { deviceLine, pickDevice } from "./resolve.js";
+import { sshHostIntent } from "./sshHost.js";
 import { isCurrent, notCurrent, settle, summaryLine, unsettled, verdictLine, versionMark, type Verdict } from "./updateReport.js";
 
 export type Team = { _id: string; name: string; role?: string };
@@ -403,18 +404,25 @@ export function registerDevicesCommand(program: Command): void {
 
   devices
     .command("ssh-host <device> [host]")
-    .description("How to reach a machine over ssh, for attach commands (omit host to clear); an admin may set a team agent box's")
-    .action(async (needle: string, host: string | undefined) => {
+    .description("How to reach a machine over ssh, for attach commands: no host prints the saved one, a host sets it, --clear removes it; an admin may set a team agent box's")
+    .option("--clear", "Remove the saved ssh host")
+    .action(async (needle: string, host: string | undefined, o: { clear?: boolean }) => {
+      const intent = sshHostIntent(host, o);
+      if (intent.kind === "error") die(intent.message);
       const b = await backend();
       const [own, team] = await Promise.all([ownDevices(b), teamMachines(b)]);
       const editable = [...own, ...team.filter((t) => t.can_edit && !own.some((d) => d.device_id === t.device_id))];
       const r = pickDevice(editable, needle, "machine you can edit");
       if ("error" in r) die(r.error);
       const d = r.device;
+      if (intent.kind === "show") {
+        console.log(d.ssh_host ? `${deviceDisplayName(d)}: ssh ${d.ssh_host}` : `${deviceDisplayName(d)} has no ssh host saved (set one: cast devices ssh-host ${needle} <host>)`);
+        return;
+      }
       const res = await b.client.mutation(b.api.devices.setDeviceSshHost, {
         api_token: b.token,
         device_id: d.device_id,
-        ssh_host: host ?? "",
+        ssh_host: intent.kind === "set" ? intent.host : "",
         ...(d.owner_user_id ? { owner_user_id: d.owner_user_id } : {}),
       });
       console.log(res.ssh_host ? `${fmt.success("ok")} ${deviceDisplayName(d)}: ssh ${res.ssh_host}` : `${fmt.success("ok")} cleared ${deviceDisplayName(d)}'s ssh host`);
