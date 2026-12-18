@@ -285,7 +285,12 @@ async function checkBatch(ids: string[], flags: CheckFlags, sources: EvalSources
   const lanes = scratchGap ? [{ jobs: jobs.filter((j) => !isAgent(j)), slots: parallel }, { jobs: jobs.filter(isAgent), slots: 1 }] : [{ jobs, slots: parallel }];
   if (scratchGap) console.log(fmt.muted(`agent reps run one at a time: their scratch is not private here (${scratchGap}); call reps keep --parallel ${parallel}`));
   // The time is what a real run would take, so a dry check sizes one for free. Lanes run side by side: the slowest sets it.
-  const laneMinutes = lanes.map((l) => checkMinutes(l.jobs.map((j) => ({ meta: j.plan.meta, reps: 1, model: modelOf(j) })), state, l.slots));
+  // A chain's reps run one after another (repChains), so a lane takes at least as long as its longest chain.
+  const minutesOf = (js: Job[], slots: number) => checkMinutes(js.map((j) => ({ meta: j.plan.meta, reps: 1, model: modelOf(j) })), state, slots);
+  const laneMinutes = lanes.map((l) => {
+    const each = [minutesOf(l.jobs, l.slots), ...repChains(l.jobs).map((c) => minutesOf(c, 1))];
+    return each.includes(null) ? null : Math.max(...(each as number[]));
+  });
   const minutes = laneMinutes.includes(null) ? null : Math.max(...(laneMinutes as number[]));
   const took = minutes != null ? `about ${Math.ceil(minutes)} min at --parallel ${parallel}${scratchGap ? ', agent reps one at a time' : ''}` : null;
   console.log(`${jobs.length} reps over ${plans.length} surface(s), estimated ${formatCost(estimate)}${flags.dry ? ` (dry: nothing is spent${took ? `; a real run takes ${took}` : ''})` : took ? ` and ${took}` : ''}`);
