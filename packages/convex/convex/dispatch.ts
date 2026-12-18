@@ -48,8 +48,8 @@ import { resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember,
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
-import { addDepCore, removeDepCore, resolveAssigneeToUserId, recalcPlanProgress, subscribeUser } from "./tasks";
-import { resolveWorkerParentConversation, resolveTaskGitContext } from "./lib/taskLaunch";
+import { addDepCore, notePickupOnIssue, removeDepCore, resolveAssigneeToUserId, recalcPlanProgress, subscribeUser } from "./tasks";
+import { resolveWorkerParentConversation, resolveTaskGitContext, withTaskBrief } from "./lib/taskLaunch";
 import { api, internal } from "./_generated/api";
 import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
 import { sentryStatusFor } from "./sources/sentry";
@@ -1440,10 +1440,14 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (handThread) await handThreadToSession(ctx as any, userId, (await ctx.db.get(conversationId))!, handThread);
     // Started from a priority: mapped to it, after any task link, so the priority the person chose wins.
     await linkStartedSession(ctx, userId, conversationId, opts);
+    // Started on a task, as spawnSessionForTask starts one: its issue hears a session took it (its brief rides the
+    // first message, withTaskBrief).
+    if (linkedTask) await notePickupOnIssue(ctx, linkedTask, conversationId);
 
     const daemonType = fromConvexAgentType(agentType);
-    // Per-session model/effort, stamped on the row and passed to the start.
-    const launch = await stampLaunchModel(ctx, conversationId, agentType, opts);
+    // Per-session model/effort, stamped on the row and passed to the start: what the composer picked, else the
+    // task's own execution hints (task-graph.md TG8).
+    const launch = await stampLaunchModel(ctx, conversationId, agentType, { model: opts.model ?? linkedTask?.model, effort: opts.effort ?? linkedTask?.effort });
     // A cloud session starts nowhere yet: the browser cannot SSH, so an online
     // local daemon prepares the host (wake, refresh the checkout, acquire a
     // worktree) and then places the row, and placement is what enqueues the
@@ -1576,7 +1580,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const stampQuotes = quoteClientIds && clientId ? quoteClientIds : undefined;
     const waiting = await quotesWaiting(ctx, conversation._id, stampQuotes);
     const queued = await enqueuePendingMessage(ctx, conversation, userId, {
-      content: await composerSendContent(ctx, conversation._id, userId, content),
+      content: await withTaskBrief(ctx, conversation, await composerSendContent(ctx, conversation._id, userId, content), clientId),
       image_storage_ids: imageIds?.length ? (imageIds as any) : undefined,
       client_id: clientId,
       human: true,

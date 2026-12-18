@@ -14,6 +14,7 @@ import { DocTypeMark } from "./docs/DocTypeMark";
 import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
 import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
+import { openTaskCompose } from "../lib/taskCompose";
 import { meetingBotReviewHref } from "../lib/meetingBots";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import { pagePath, palettePages, queryNamesPage } from "../lib/navPages";
@@ -1005,8 +1006,12 @@ export function ActionSubmenu({
       return;
     }
 
-    // Agent-run and hand-off pick an agent, then advance to the message step
-    // (not a fire).
+    // One task's run opens the new-session composer on the task (lib/taskCompose); several tasks' runs and a
+    // hand-off advance to the message step.
+    if (mode === "agent_run" && targets.length === 1 && (targets[0] as TaskItem)?.short_id) {
+      openTaskCompose(targets[0] as TaskItem, { agentType: item.key.replace("agent:", "") });
+      return onClose();
+    }
     if (mode === "agent_run" || mode === "agent_handoff") {
       setSelectedAgentKey(item.key);
       setAgentStep("message");
