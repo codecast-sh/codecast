@@ -1877,6 +1877,14 @@ export const getPendingMessages = query({
   },
 });
 
+/** The conversation's Codex profile, for its owner's daemon to deliver under without reading the row again.
+ *  null is "none" (a server that predates profiles leaves both fields out). Only the owner's daemon is handed
+ *  these rows (canSee), so the profile id stays owner-only like codex_profile on the conversation. */
+const codexProfileStamp = (conversation: { codex_profile?: string; codex_profile_model?: string }) => ({
+  conversation_codex_profile: conversation.codex_profile ?? null,
+  conversation_codex_profile_model: conversation.codex_profile ? conversation.codex_profile_model ?? null : null,
+});
+
 // The set of pending messages THIS daemon should deliver: every still-pending row whose target
 // conversation this user owns and this device may serve.
 //
@@ -1938,7 +1946,7 @@ export async function collectDeliverableForOwner(
     if (canSee(message, conversation, ownerUserId, deviceId)) {
       // Stamped here so delivery can refuse a leftover Codex app-server thread
       // after an in-place switch. The conversation row is already loaded.
-      owned.push({ ...message, conversation_agent_type: conversation.agent_type ?? null });
+      owned.push({ ...message, conversation_agent_type: conversation.agent_type ?? null, ...codexProfileStamp(conversation) });
     }
   }
   // A row queued before the stamp, or for a device the conversation has left, can be older than all of these: each
@@ -1948,7 +1956,7 @@ export async function collectDeliverableForOwner(
   for (const [id, head] of oldest) {
     const [older] = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
       q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
-    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type });
+    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type, conversation_codex_profile: head.conversation_codex_profile, conversation_codex_profile_model: head.conversation_codex_profile_model });
   }
   return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
 }

@@ -396,6 +396,29 @@ describe("collectDeliverableForOwner", () => {
     expect(out[0].conversation_agent_type).toBe("grok");
   });
 
+  test("stamps each deliverable with the conversation's Codex profile, or none, for its owner's daemon", async () => {
+    const rows = [
+      { _id: "m1", conversation_id: "cWork", from_user_id: "u1", owner_user_id: "u1", status: "pending" },
+      { _id: "m2", conversation_id: "cPlain", from_user_id: "u1", owner_user_id: "u1", status: "pending" },
+      { _id: "m3", conversation_id: "cTeam", from_user_id: "u2", owner_user_id: "u2", status: "pending" },
+    ];
+    const convs = {
+      cWork: { _id: "cWork", user_id: "u1", agent_type: "codex", codex_profile: "work", codex_profile_model: "gpt-5.5-codex" },
+      cPlain: { _id: "cPlain", user_id: "u1", agent_type: "codex" },
+      cTeam: { _id: "cTeam", user_id: "u2", agent_type: "codex", codex_profile: "theirs" },
+    };
+    const { ctx } = createDeliverCtx(rows, convs);
+    const out = await collectDeliverableForOwner(ctx as any, "u1" as any, "dev1");
+    const byId = Object.fromEntries(out.map((r) => [r._id, r]));
+    expect(byId.m1).toMatchObject({ conversation_codex_profile: "work", conversation_codex_profile_model: "gpt-5.5-codex" });
+    // None is stamped as null, so a daemon can tell it from a server that predates the field (undefined).
+    expect(byId.m2.conversation_codex_profile).toBeNull();
+    expect(byId.m2.conversation_codex_profile_model).toBeNull();
+    // Another user's conversation never reaches this owner's rows, so its profile does not either.
+    expect(byId.m3).toBeUndefined();
+    expect(JSON.stringify(out)).not.toContain("theirs");
+  });
+
   test("dedups a row that matches both indexes (owner == sender self-send)", async () => {
     const rows = [
       { _id: "both", conversation_id: "cMine", from_user_id: "u1", owner_user_id: "u1", status: "pending" },
