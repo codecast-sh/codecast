@@ -5945,8 +5945,7 @@ async function sendHeartbeat(): Promise<void> {
   await maybeAutoSaveAccount();
   maybeAutoSaveCodexAccount();
 
-  // Dynamic-client model inventory: recollect in the background when stale; a
-  // fresh set rides a beat only until the server acks it (hash-gated).
+  // Dynamic-client model inventory: recollect in the background when stale; a fresh set rides a beat only until acked (hash-gated).
   ensureModelInventoryFresh();
   const modelInventory = pendingModelInventoryPayload();
   // Separate field: an older heartbeat route ignores it without rejecting the beat.
@@ -5955,6 +5954,7 @@ async function sendHeartbeat(): Promise<void> {
   const codexProfiles = await import("./codexProfileInventory.js");
   void codexProfiles.ensureCodexProfileInventoryFresh();
   const codexProfileInventory = codexProfiles.pendingCodexProfileInventoryPayload();
+  const opencodeProfiles = (await import("./opencodeProfileInventory.js")).opencodeProfileBeat();
   // Capability inventory (skills/plugins/MCP): same ride — background scan,
   // hash-gated, with an hourly liveness floor. See capabilities/heartbeat.ts.
   ensureCapabilityInventoryFresh();
@@ -6054,15 +6054,14 @@ async function sendHeartbeat(): Promise<void> {
         ...installChannel(),
         // The run answering the device row's update request, until restart.
         update_status: updateRun?.at !== undefined ? updateRun : undefined,
-        // Changes codecast made to this machine's agent harness since the last
-        // accepted beat (harness.ts), for the device's change history.
+        // Changes codecast made to this machine's agent harness since the last accepted beat (harness.ts), for the change history.
         harness_changes: harnessChanges.length > 0 ? harnessChanges : undefined,
-        // Live model inventory for dynamic clients (opencode/pi), hash-gated so
-        // the ~10KB list rides a beat only when it actually changed.
+        // Live model inventory for dynamic clients (opencode/pi), hash-gated so the ~10KB list rides a beat only when it changed.
         model_inventory: modelInventory,
         // Claude provider ids and models only: on change, and hourly.
         claude_profiles: claudeProfileInventory,
         codex_profiles: codexProfileInventory,
+        opencode_profiles: opencodeProfiles.payload,
         capability_state: capabilityPayload,
         capability_contents: capabilityContents,
         // This machine's place on its tailnet (peer-transport.md); null when it is on none.
@@ -6101,6 +6100,7 @@ async function sendHeartbeat(): Promise<void> {
     if (modelInventory) markModelInventorySent(modelInventory.hash);
     if (claudeProfileInventory) markClaudeProfileInventorySent(claudeProfileInventory.hash);
     if (codexProfileInventory) codexProfiles.markCodexProfileInventorySent(codexProfileInventory.hash);
+    opencodeProfiles.markSent();
     if (capabilityPayload) markCapabilityPayloadSent(capabilityPayload.hash);
     if (capabilityContents) markCapabilityContentsSent(capabilityContents.map((c) => c.hash));
     markHarnessChangesSent(harnessChanges);
