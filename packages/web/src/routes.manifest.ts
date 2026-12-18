@@ -259,6 +259,7 @@ const MeetingOffer = lazy(() => import("@/app/meeting-offer/page"));
 const CallRing = lazy(() => import("@/app/call-ring/page"));
 const AppConsent = lazy(() => import("@/app/apps/consent/[id]/page"));
 const AgentDock = lazy(() => import("@/app/agent-dock/page"));
+const AgentBox = lazy(() => import("@/app/agent-box/page"));
 const ShareCursors = lazy(() => import("@/app/share-cursors/page"));
 
 // Settings
@@ -542,6 +543,10 @@ export const ROUTES: RouteEntry[] = [
   //    edge with a dot per live agent and the card beside it. On by
   //    default, turned off per machine. --
   { path: "agent-dock", component: cast(AgentDock), layout: "palette" },
+
+  // -- The agent box (TransparentWindowLayout): the small floating window
+  //    that names the window it sits on and looks at it on request. --
+  { path: "agent-box", component: cast(AgentBox), layout: "palette" },
 
   // -- The share cursors glass (TransparentWindowLayout): teammates' pointers
   //    drawn on the sharer's own screen, over what the share captures. --

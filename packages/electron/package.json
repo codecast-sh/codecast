@@ -47,6 +47,7 @@
       "meetingDetector.js",
       "liveCallFile.js",
       "agentDock.js",
+      "agentBox.js",
       "notificationRouter.js",
       "osPermissions.js",
       "computerPermissions.js",

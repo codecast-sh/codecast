@@ -34,13 +34,22 @@ function createComposeShot({ capture, frontApp, show, now = Date.now, ttlMs = 60
         capturing = false;
       }
     },
+    // A picture someone else took (the agent box's Look): held the same way
+    // and the popup opened. `personal` starts the session as the person's
+    // own, whatever app the picture shows.
+    hold({ image, app = null, personal = false }) {
+      if (!image) return false;
+      pending = { image, app, personal: personal === true, at: now() };
+      show();
+      return true;
+    },
     // The popup's page asks as it paints compose. Null when there is none, or
     // the one held has gone stale (the page never came up to take it).
     take() {
       const shot = pending;
       pending = null;
       if (!shot || now() - shot.at > ttlMs) return null;
-      return { image: shot.image, app: shot.app };
+      return shot.personal ? { image: shot.image, app: shot.app, personal: true } : { image: shot.image, app: shot.app };
     },
   };
 }

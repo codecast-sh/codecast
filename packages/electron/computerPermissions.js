@@ -123,6 +123,7 @@ function createComputerPermissions({ run, platform = process.platform, cli = res
 }
 
 module.exports = {
+  runCli,
   COMPUTER_KINDS,
   PERMISSION_ID,
   READ_TIMEOUT_MS,
