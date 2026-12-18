@@ -16,6 +16,7 @@ import { SlackLogo } from '@/components/SlackLogo';
 import { MobileIdentityFace, MobileSessionIdentityLine } from '@/components/identity';
 import type { IdentityRow } from '@codecast/web/lib/sessionIdentity';
 import { serverImageSource } from '@/lib/serverSources';
+import { parseHuddleDigestContent } from '@codecast/shared/contracts';
 
 // One chat message on mobile. The same rules as the web row, in RN idiom:
 // a fixed avatar gutter that keeps its width when a message is grouped under
@@ -120,6 +121,9 @@ export type MobileChatMessage = {
   threadRootPreview?: string;
   agentStatus?: 'thinking' | 'streaming' | 'done' | 'error';
   agentDeadlineAt?: number;
+  /** A huddle digest: the server's summary of a call, posted under whoever
+   *  started it. It reads as a row about the call, never as their message. */
+  call?: { transcriptId: string };
   pending?: boolean;
   failed?: boolean;
   /** `names`: who reacted, shown in the long-press sheet. */
@@ -168,6 +172,7 @@ export function fromChatView(
     deletedAt: view.deletedAt,
     mentionsMe: view.mentionsMe,
     threadRootId: view.threadRootId,
+    call: view.call,
     agentStatus: status,
     agentDeadlineAt: (row as any)?.agent_deadline_at,
     pending: view.pending && !view.failed,
@@ -308,6 +313,16 @@ export const MessageRow = memo(function MessageRow({
   // The session that wrote the line, or the agent's standing session.
   const authorSessionId = author.session?.id ?? author.standingSessionId;
   const openAuthorSession = authorSessionId ? () => router.push(`/session/${authorSessionId}`) : undefined;
+  // A huddle digest is a system row about the call, not something its author
+  // typed (the same rule as web's ChatMessage): the header names the huddle,
+  // the gutter wears a call badge, and the body is the summary without the
+  // title line the header already shows. Tapping the header opens the call.
+  const call = message.call && !message.deletedAt ? message.call : null;
+  const callHead = call ? parseHuddleDigestContent(message.content) : null;
+  const callTitle = callHead && callHead.title !== 'Huddle' ? callHead.title : null;
+  const openCall = call
+    ? () => router.push({ pathname: '/recording/[id]', params: { id: call.transcriptId } } as never)
+    : undefined;
 
   return (
     <MessageLongPressContext.Provider value={onLongPress ? openMenu : null}>
@@ -330,7 +345,11 @@ export const MessageRow = memo(function MessageRow({
       ]}
     >
       <RNView style={styles.gutter}>
-        {!grouped && (openAuthorSession ? (
+        {call ? (
+          <RNView style={styles.callBadge} accessibilityElementsHidden importantForAccessibility="no">
+            <FontAwesome name="phone" size={16} color={Theme.green} />
+          </RNView>
+        ) : !grouped && (openAuthorSession ? (
           <TouchableOpacity onPress={openAuthorSession} onLongPress={openMenu} accessibilityRole="link" accessibilityLabel={`Open ${author.name}'s session`}>
             <ChatAvatar author={author} size={AVATAR} />
           </TouchableOpacity>
@@ -338,7 +357,16 @@ export const MessageRow = memo(function MessageRow({
       </RNView>
 
       <RNView style={styles.body}>
-        {!grouped && (
+        {call ? (
+          <TouchableOpacity onPress={openCall} onLongPress={openMenu} accessibilityRole="link" accessibilityLabel="Open the call">
+            <RNView style={styles.head}>
+              <RNText style={styles.callKicker}>HUDDLE</RNText>
+              {callTitle && <RNText style={styles.author}>{callTitle}</RNText>}
+              <RNText style={styles.time}>{clock(message.createdAt)}</RNText>
+            </RNView>
+            {!!callHead?.lead && <RNText style={styles.callLead}>{callHead.lead}</RNText>}
+          </TouchableOpacity>
+        ) : !grouped && (
           <RNView style={styles.head}>
             {openAuthorSession ? (
               <TouchableOpacity onPress={openAuthorSession} onLongPress={openMenu} accessibilityRole="link" style={styles.authorLink}>
@@ -416,7 +444,7 @@ export const MessageRow = memo(function MessageRow({
         ) : (
           <RNView>
             <MarkdownContent
-              text={message.content}
+              text={callHead ? callHead.body : message.content}
               baseStyle={styles.mdBase}
               knownMentionHandles={knownMentionHandles}
               // Long-press is the actions gesture in chat; the OS selection
@@ -555,6 +583,16 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   },
   rowPending: { opacity: 0.55 },
   gutter: { width: AVATAR + 10, alignItems: 'flex-start', paddingTop: 2 },
+  callBadge: {
+    width: AVATAR,
+    height: AVATAR,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Theme.green + '22',
+  },
+  callKicker: { fontSize: 10, fontWeight: '700', letterSpacing: 0.8, color: Theme.green },
+  callLead: { fontSize: 12, color: Theme.textMuted, marginBottom: 4 },
   body: { flex: 1, minWidth: 0 },
   // Wraps rather than truncates: a long session title keeps its words and the
   // chip, via and time drop to a second line.
