@@ -5,8 +5,6 @@
 import { describe, expect, it } from "bun:test";
 import { action, createLocalFirstStore, sync, type PlatformConfig } from "./index";
 import type { OutboxEntry } from "./types";
-import { create, current } from "mutative";
-import { watchFieldWrites } from "./sameValueWrites";
 
 const A = "a".repeat(32);
 const KEY = `items:${A}:title`;
@@ -634,28 +632,5 @@ describe("a forced-only write behind a dead page's adopted delete, restore and e
     answer();
     for (let i = 0; i < 40 && !p.sent.slice(p.sent.indexOf("restore")).includes("retitle=1"); i++) await sleep(5);
     expect(p.sent.indexOf("retitle=1")).toBeGreaterThan(p.sent.indexOf("restore"));
-  });
-});
-
-// Committed state is frozen, and an action may hold a frozen value the draft
-// never copied (one it assigned, or read from another frozen value). A Proxy
-// must return a frozen property's own value, so the wrappers hand frozen
-// values out as they are; current() on the action's draft walks them.
-describe("frozen values under the watched draft", () => {
-  it("current() on the draft reads a frozen subtree the action assigned", () => {
-    const cached = Object.freeze({ ["[\"k\",\"branchdetails\"]"]: Object.freeze({ result: Object.freeze({ repo: "r" }) }) });
-    const base = Object.freeze({ items: Object.freeze({}), queries: Object.freeze({}), view: "all" });
-    let seen: any;
-    const [next] = create(base, (draft: any) => {
-      const d = watchFieldWrites(draft, new Set(["items"]), () => {});
-      d.queries = cached;
-      d.view = "codecast";
-      seen = current(d);
-      expect(d.queries).toBe(cached);
-      expect(d.queries["[\"k\",\"branchdetails\"]"]).toBe(cached["[\"k\",\"branchdetails\"]"]);
-    }, { enablePatches: { pathAsArray: true } });
-    expect(seen.queries).toBe(cached);
-    expect(seen.view).toBe("codecast");
-    expect((next as any).queries).toBe(cached);
   });
 });

@@ -85,15 +85,17 @@ describe("the launch fragment", () => {
     const typed = source.indexOf("await typeIntoPane(tmuxSession, cmdText);", start);
     expect([start, sdk, tmuxCheck, append, prompt, typed].every((i) => i > 0)).toBe(true);
     expect(sdk < tmuxCheck && tmuxCheck < append && append < prompt && prompt < typed).toBe(true);
-    // Its definition, start_session, the resume command and the two blank launches.
-    expect(source.match(/replyStreamFragment\(/g)).toHaveLength(5);
+    // Its definition, start_session, the resume command and the one blank launcher.
+    expect(source.match(/replyStreamFragment\(/g)).toHaveLength(4);
   });
 
   test("every blank claude launch carries it, so a session streams whichever path started it", () => {
     const source = readFileSync(fileURLToPath(new URL("./daemon.ts", import.meta.url)), "utf-8");
-    const blankLaunches = source.split("\n").filter((line) => line.includes("const blankCmdText = "));
-    expect(blankLaunches).toHaveLength(2);
-    for (const line of blankLaunches) expect(line).toContain("${await replyStreamFragment(");
+    // Both blank paths (a resume with nothing to resume, a first delivery) go through one launcher.
+    expect(source.match(/await launchBlankAgentPane\(/g)).toHaveLength(2);
+    const launcher = source.slice(source.indexOf("async function launchBlankAgentPane("));
+    const cmdLine = launcher.split("\n").find((line) => line.includes("const cmdText = "));
+    expect(cmdLine).toContain("${await replyStreamFragment(");
   });
 });
 
