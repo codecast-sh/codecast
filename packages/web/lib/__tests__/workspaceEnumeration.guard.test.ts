@@ -63,6 +63,7 @@ const ALLOWED = new Map<string, string>([
   ["components/org/OrgPanel.tsx", "short_id LOOKUP of the one proposal an address names"],
   ["components/org/ProposalAuthorPill.tsx", "short_id LOOKUP of the one proposal a pill names"],
   ["components/org/OrgChart.tsx", "short_id LOOKUP of the one proposal an address names"],
+  ["hooks/useSyncSecrets.ts", "drops the cached activity and versions of every secret now locked to the viewer, in any workspace; renders nothing"],
   ["hooks/useSessionShipState.ts", "runs indexed by the session they ship, read per session already on screen (deploys go through workspaceRows)"],
 ]);
 
