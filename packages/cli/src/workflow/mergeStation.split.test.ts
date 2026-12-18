@@ -15,14 +15,17 @@ describe("cast ship land holding the lease: a red batch split", () => {
   /** A pool that fails a run on any commit `red` picks (on the test `test` names), ends one `infra` picks without a
    *  verdict, and leaves one `queued` picks queued. A commit `passedBefore` picks shows a pass before any request; one
    *  `stale` picks holds an earlier verdict, given back to a request that does not ask again. Main's own run of `mainRed`
-   *  fails the same test. Every request and its sha is kept. */
+   *  fails the same test. A run of a commit `slow` picks takes that many ms of the fake clock it reads; one `noJobs`
+   *  picks fails naming no job. Every request and its sha is kept. */
   function pool(s: Setup, o: { red: (has: Has) => boolean; test?: (has: Has) => string; infra?: (has: Has) => boolean; queued?: (has: Has) => boolean;
-    passedBefore?: (has: Has, sha: string) => boolean; stale?: (has: Has) => string | undefined; mainRed?: string }) {
+    passedBefore?: (has: Has, sha: string) => boolean; stale?: (has: Has) => string | undefined; mainRed?: string;
+    slow?: { ms: (has: Has) => number; now: () => number }; noJobs?: (has: Has) => boolean }) {
     const verdict = new Map<string, string>();
+    const ready = new Map<string, number>();
     const asks: Array<{ sha: string; again: boolean }> = [];
     const hasAt = (sha: string) => hasIn(s, sha);
     const job = (sha: string) => ({ name: "test-cli", conclusion: "failure", failing: [{ file: "src/x.test.ts", test: o.test?.(hasAt(sha)) ?? "breaks" }] });
-    const run = (sha: string, conclusion: string, kind = "landing") => ({ kind: "runner", run_kind: kind, name: "acme-ci", status: "completed", conclusion, started_at: asks.length, url: `https://ci/${sha.slice(0, 7)}`, jobs: conclusion === "failure" ? [job(sha)] : [] });
+    const run = (sha: string, conclusion: string, kind = "landing") => ({ kind: "runner", run_kind: kind, name: "acme-ci", status: "completed", conclusion, started_at: asks.length, url: `https://ci/${sha.slice(0, 7)}`, jobs: conclusion === "failure" && !o.noJobs?.(hasAt(sha)) ? [job(sha)] : [] });
     s.answers["/cli/ci/request"] = (b) => {
       asks.push({ sha: b.sha, again: !!b.again });
       const has = hasAt(b.sha);
@@ -31,6 +34,8 @@ describe("cast ship land holding the lease: a red batch split", () => {
       if (o.queued?.(has)) return { status: "queued", conclusion: null };
       const conclusion = o.infra?.(has) ? "infra" : o.red(has) ? "failure" : "success";
       verdict.set(b.sha, conclusion);
+      const ms = o.slow?.ms(has) ?? 0;
+      if (ms) { ready.set(b.sha, o.slow!.now() + ms); return { status: "queued", conclusion: null }; }
       return { status: "completed", conclusion };
     };
     s.answers["/cli/ci/show"] = (b) => {
@@ -38,7 +43,7 @@ describe("cast ship land holding the lease: a red batch split", () => {
       const v = verdict.get(b.sha) ?? (o.passedBefore?.(has, b.sha) ? "success" : undefined);
       const old = verdict.has(b.sha) ? undefined : o.stale?.(has);
       return {
-        requests: [...(o.queued?.(has) ? [{ run_kind: "landing", status: "queued" }] : []), ...(old ? [{ run_kind: "landing", status: "completed", conclusion: old }] : [])],
+        requests: [...(ready.has(b.sha) ? [{ run_kind: "landing", status: o.slow!.now() >= ready.get(b.sha)! ? "completed" : "queued", conclusion: verdict.get(b.sha) }] : []), ...(o.queued?.(has) ? [{ run_kind: "landing", status: "queued" }] : []), ...(old ? [{ run_kind: "landing", status: "completed", conclusion: old }] : [])],
         runs: [...(v ? [run(b.sha, v)] : []), ...(b.sha === o.mainRed ? [run(b.sha, "failure", "main")] : [])],
       };
     };
@@ -205,17 +210,34 @@ describe("cast ship land holding the lease: a red batch split", () => {
     } finally { s.done(); }
   }, T);
 
-  test("the probes share CI's budget: one still queued when it runs out blames nobody, and the green stack below it lands", async () => {
+  test("the probes share CI's budget: the top's two runs spend part of it, and one still queued gives up at the same deadline, blaming nobody", async () => {
     const s = setup();
     try {
       const w = three(s);
-      pool(s, { red: w.isThree, queued: w.isTwo });
       let t = 0;
+      // Each run of the top takes 10 s (seen at the next 15 s poll): the probes start at t = 30 s of a 60 s budget.
+      pool(s, { red: w.isThree, queued: w.isTwo, slow: { ms: (has) => (w.isThree(has) ? 10_000 : 0), now: () => t } });
       const r = await s.land(w.head, { ...fast, landingCi: { budgetMs: 60_000, now: () => t, sleep: async (ms) => { t += ms; } } });
+      expect(t).toBe(60_000);
+      expect(s.logged.some((l) => l.startsWith("CI (acme-ci) failed twice on the batch's top"))).toBe(true);
       expect(r.code).toBe(0);
       expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt"]);
       expect(s.logged.some((l) => l.includes("gave no verdict on the first 2 of the batch") && l.includes("did not answer within 1 min"))).toBe(true);
       expect(onOrigin(s, "refs/heads/land-red/run_2")).toBe("");
+      expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
+      expect(blockers(s)).toEqual([]);
+    } finally { s.done(); }
+  }, T);
+
+  test("a top whose red verdict names no failing job blames nobody, and says so", async () => {
+    const s = setup();
+    try {
+      const w = three(s);
+      pool(s, { red: w.isThree, noJobs: w.isThree });
+      const r = await s.land(w.head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
+      expect(s.logged.some((l) => l.includes("verdict names no failing job to tell whose red it is; no landing is blamed"))).toBe(true);
       expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
       expect(blockers(s)).toEqual([]);
     } finally { s.done(); }

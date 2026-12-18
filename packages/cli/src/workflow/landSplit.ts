@@ -95,6 +95,7 @@ export async function blameBatch(o: {
   if (first.state === "unjudged") return keep(`CI (${runner}) gave no verdict on the first ${landed + 1} of the batch, ${runOf(first)}: ${first.why}`);
   // A stack red on other tests than the top's says nothing about who made the top red: a flaky test, most likely.
   const topFails = new Set(failureLabels(failingJobs(o.split.top)));
+  if (!topFails.size) return keep(`CI (${runner}) failed twice on the batch's top, but its verdict names no failing job to tell whose red it is`);
   if (!failureLabels(failingJobs(first.show)).some((f) => topFails.has(f))) return keep(`CI (${runner}) failed on the first ${landed + 1} of the batch, ${runOf(first)}, on other tests than the batch's top`);
   const main = await o.post("/cli/ci/show", { repository: o.repository, sha: o.onto }).catch((): Show => ({}));
   if (redOnlyWhereMainIs(first.show, main)) return keep(`CI (${runner}) failed on the first ${landed + 1} of the batch, ${runOf(first)}, only where main at ${short(o.onto)} fails too`);
