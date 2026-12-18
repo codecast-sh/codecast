@@ -107,4 +107,17 @@ describe("Re-explain row", () => {
     held = {};
     details = {};
   });
+
+  test("a rewrite the opened detail says was retired stays gone, though a stale list row still holds it", () => {
+    const stale = card({ reexplain: { client_id: "r1", style: "again", status: "done", at: Date.now() - 1000, text: "Old rewrite." } });
+    const retired = card({ reexplain: { client_id: "r1", style: "again", status: "cleared", at: Date.now() - 1000 } });
+    held = { dec1: stale };
+    details = { dec1: { _id: "dec1", decision: retired } };
+    const detail = { doc: null, ladder: [], asked_users: [] } as any;
+    const html = renderToStaticMarkup(<DecisionBody decision={stale} detail={detail} />);
+    expect(html).not.toContain("Old rewrite.");
+    expect(html).not.toContain("Rewritten for you by AI");
+    held = {};
+    details = {};
+  });
 });

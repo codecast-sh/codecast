@@ -9,7 +9,7 @@ import { freshestReexplain, reexplainFailure, reexplainOverdue, reexplainPending
 // the card asks for its explanation in other words and gets a rewrite of their
 // own, kept in decision_reexplains. The card's row never changes, so every
 // other reader, the holder and the asking agent keep the asker's words, and a
-// viewer's feed carries only their own rewrite. Original deletes the reader's
+// viewer's feed carries only their own rewrite. Original clears the reader's
 // rewrite, and a rewrite never lands over words the asker changed meanwhile.
 const HOST = "users_host" as any;
 const MATE = "users_mate" as any;
@@ -90,11 +90,14 @@ describe("a rewrite landing", () => {
     await requestCore(ctx, MATE, { decision: "sd-9", style: "example", client_id: "m2" });
     await land(ctx, { id: "session_decisions_d1", user_id: MATE, client_id: "m2", text: "For example.", from: ORIGINAL });
     expect(mine(MATE)).toMatchObject({ client_id: "m2", text: "For example." });
-    // Original deletes this reader's rewrite and no one else's.
+    // Original clears this reader's rewrite, under its own request, and no one else's.
     await requestCore(ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
     await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Host's words.", from: ORIGINAL });
     expect(await restoreCore(ctx, MATE, { decision: "sd-9" })).toEqual({ ok: true });
-    expect(mine(MATE)).toBeUndefined();
+    expect(mine(MATE)).toMatchObject({ client_id: "m2", status: "cleared" });
+    expect(mine(MATE).text).toBeUndefined();
+    expect(await view(ctx, MATE)).toMatchObject({ client_id: "m2", status: "cleared" });
+    expect(await shown(ctx, MATE)).toBeNull();
     expect(await shown(ctx, HOST)).toBe("Host's words.");
     expect(card().context_md).toBe(ORIGINAL);
   });
@@ -215,6 +218,12 @@ describe("the reader's view of a request", () => {
     expect(freshestReexplain(landed, fresh)).toBe(landed);
     expect(freshestReexplain(null, old)).toBe(old);
     expect(freshestReexplain(undefined, null)).toBeNull();
+    // A rewrite the server retired (the card changed, or Original) never comes back from a stale copy.
+    const retired = mine({ client_id: "r2", status: "cleared", at: 5 });
+    expect(freshestReexplain(freshestReexplain(landed, landed), retired)).toBe(retired);
+    expect(freshestReexplain(retired, landed)).toBe(retired);
+    expect(freshestReexplain(retired, fresh)).toBe(retired);
+    expect(reexplainText({ reexplain: freshestReexplain(landed, retired) })).toBeNull();
   });
 
   test("a request still running past its expiry is overdue", () => {

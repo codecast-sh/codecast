@@ -50,16 +50,21 @@ export function reexplainPending(row: ReexplainRow | null | undefined): boolean 
   return mine?.client_id !== row.reexplain_req;
 }
 
+const SETTLED_RANK: Record<ReexplainState["status"], number> = { pending: 0, done: 1, failed: 1, cleared: 2 };
+
 /**
  * The newer of two copies of the viewer's request: a card can be held both as
  * a list row and as an opened detail, fed by different queries, and the one a
  * page draws from may be a row whose feed is not mounted there. A later request
- * wins; for the same one, a settled copy wins over a pending one.
+ * wins; for the same one, the further along wins, and `cleared` (the asker
+ * changed the card, or the reader went back to the original) is the last word.
+ * The server never retires a request as nothing, so a missing copy only means
+ * the copy predates every request.
  */
 export function freshestReexplain(a: ReexplainState | null | undefined, b: ReexplainState | null | undefined): ReexplainState | null {
   if (!a || !b) return a ?? b ?? null;
   if (a.client_id !== b.client_id) return a.at >= b.at ? a : b;
-  return a.status === "pending" ? b : a;
+  return SETTLED_RANK[b.status] > SETTLED_RANK[a.status] ? b : a;
 }
 
 /** The viewer's rewrite to show in place of the asker's words, unless they went back to the original. */
