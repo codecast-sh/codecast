@@ -65,6 +65,7 @@ const INCIDENTAL_DELETES: Record<string, string> = {
   "lib/decisionInbox.ts#syncDecisionInbox": "decision_inbox fan-out rows, derived from who a decision waits on",
   "lib/prSessions.ts#syncPullRequestSessions": "pull_request_sessions, derived from a PR's linked sessions",
   "lib/secretApprovals.ts#settleSecretApproval": "pending secret approval rows withdrawn with their decision",
+  "lib/secretAccessAsks.ts#settleAccessAsk": "a secret access ask row, closed with the decision that answered it",
   "lib/usageDaily.ts#foldUsage": "usage rollup rows",
   "lib/groupWrite.ts#upsertGroup": "event group tallies",
   "lib/groupWrite.ts#appendSamples": "event group samples past the cap",

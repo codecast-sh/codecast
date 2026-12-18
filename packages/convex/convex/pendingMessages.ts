@@ -473,9 +473,7 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
-    // The words are the server's own fixed notice (a Vault ready or declined line), not the sender's, so they
-    // put nobody's input into the session (lib/outsideInput.ts).
-    server_notice?: boolean;
+    server_notice?: boolean; // The Vault's own fixed line (ready, declined): it records nobody's input (lib/outsideInput.ts).
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -533,16 +531,11 @@ export async function enqueuePendingMessage(
   // A Run on a `cast decide --run` card reaches the session only from the server, with the output (lib/commandRuns.ts).
   const runRefusal = await clientRunAnswerRefusal(ctx, fields.content, fields.client_id);
   if (runRefusal) throw new Error(runRefusal);
-  // Someone other than its runner put words in this session, or a session passed it work: the Vault's
-  // tripwire on restricted secrets reads this record (lib/secretReadGate.ts).
+  // Someone else's words or another session's work entered it: the Vault's tripwire reads this (lib/secretReadGate.ts).
   if (!fields.server_notice) await recordOutsideInput(ctx, conversation, fromUserId, fields.from_conversation_id);
   if (fields.client_id) {
-    const existing = await ctx.db
-      .query("pending_messages")
-      .withIndex("by_conversation_client_id", (q: any) =>
-        q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)
-      )
-      .first();
+    const existing = await ctx.db.query("pending_messages")
+      .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)).first();
     if (existing) return existing._id;
   }
 
