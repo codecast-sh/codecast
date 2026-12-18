@@ -43,7 +43,7 @@ export function flowsStrip(figures: Record<PipelineStage, StageFigure>, hrefOf: 
       href: f.to ? go(f.to) : home,
       n: f.n,
       unit: f.unit,
-      states: f.state.filter((s) => s.tone === "bad" || s.tone === "warn" || s.tone === "ask" || key === "problems").map((s) => ({ words: s.words, bad: s.tone === "bad", href: s.to ? go(s.to) : home })),
+      states: f.state.filter((s) => s.tone === "bad" || s.tone === "warn" || s.tone === "ask").map((s) => ({ words: s.words, bad: s.tone === "bad", href: s.to ? go(s.to) : home })),
     };
   });
 }

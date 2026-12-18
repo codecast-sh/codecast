@@ -19,7 +19,7 @@ const ROLE: Record<FlowMapLane["kind"], string> = { spine: "Main", variant: "Var
 type Go = { href: string; go: () => void };
 const follow = (to: Go) => (e: MouseEvent) => { e.stopPropagation(); if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); to.go(); };
 /** The run list a count opens: its filter, narrowed to a lane and, for a station's chip, that station. */
-export const runListPatch = (activity: ActivityFilter, lane: string, at: string | null = null): LineSelectionPatch => ({ view: "line", mode: "map", activity, lane, at, step: null });
+const runListPatch = (activity: ActivityFilter, lane: string, at: string | null = null): LineSelectionPatch => ({ view: "line", mode: "map", activity, lane, at, step: null });
 
 const sum = (steps: FlowMapStep[], k: "running" | "stalled" | "waiting") => steps.reduce((n, s) => n + s[k], 0);
 /** Stations holding any live run, in the flow's order. */

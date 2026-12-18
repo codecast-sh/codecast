@@ -81,4 +81,10 @@ describe("every count on the Loop opens the list it counts", () => {
     expect(fig(".lp-lane[data-lane=line]", "on a person")).toEqual({ view: "line", mode: "map", activity: "you", lane: "live" });
     expect(fig(".lp-check[data-person]", "on a person")).toEqual({ view: "line", mode: "map", activity: "you", lane: "checks", at: "decide" });
   });
+
+  test("queued opens the live flow's queue on the Flows view, not every problem not started", () => {
+    const q = figure("queued")!.getAttribute("href")!;
+    expect(q.endsWith("#fs-queue")).toBe(true);
+    expect(params(figure("queued"))).toEqual({ view: "line", mode: "map", activity: "all" });
+  });
 });

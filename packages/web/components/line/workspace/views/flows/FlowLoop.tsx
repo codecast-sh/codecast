@@ -65,6 +65,8 @@ export function FlowLoop({ loop, rates, href, select, liveKey, onRuns }: {
   const runList = (f: ActivityFilter, lane: string | null = null): Go => ({ href: href({ view: "line", mode: "map", activity: f, lane, at: null }), go: () => onRuns(f, lane) });
   const runs = runList("flight", "live");
   const stalled = runList("stalled", "live");
+  // Queued is the live flow's queue, drawn under the run list on the Flows view (#fs-queue), not every problem not started.
+  const queue: Go = { href: `${href({ view: "line", mode: "map", activity: "all", lane: null, at: null })}#fs-queue`, go: () => { onRuns("all"); requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById("fs-queue")?.scrollIntoView({ block: "start" }))); } };
   // One count per stage, each opening the list it counts; each repeats a number drawn below or in the nav.
   const stages: Array<{ name: string; n: number; unit: string; to: Go }> = [
     { name: "Signals", n: loop.signals.today, unit: "today", to: signals },
@@ -149,7 +151,7 @@ export function FlowLoop({ loop, rates, href, select, liveKey, onRuns }: {
           <div className="lp-step">
             <a className="lp-step-name" href={at({ view: "problems", status: null }).href} onClick={follow(at({ view: "problems", status: null }))}>Triage</a>
             <span className="lp-figs">
-              <Fig n={loop.problems.queued} label="queued" to={at({ view: "problems", status: "notstarted" })} />
+              <Fig n={loop.problems.queued} label="queued" to={queue} />
               <Fig n={loop.problems.open} label="open" to={at({ view: "problems", status: null })} />
             </span>
           </div>

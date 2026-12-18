@@ -78,11 +78,12 @@ export function pipelineFigures(map: FlowMap | null, decisions: { mine: number; 
   const h = map?.header;
   return {
     signals: { n: map ? sc.total : null, unit: src.length === 1 ? "feed" : "feeds", state: map && src.length ? (signalState.length ? signalState : [{ words: "all flowing", tone: "ok" }]) : [] },
-    problems: { n: h ? h.problemsOpen : null, unit: "open", state: h ? [{ words: `${h.problemsScored.toLocaleString()} scored`, tone: "ok" }] : [] },
+    problems: { n: h ? h.problemsOpen : null, unit: "open", state: [] },
     flows: { n: map ? (live?.running ?? 0) + (map.off.running ?? 0) : null, unit: "running", to: runList("running"), state: flowState, ...(stalled ? { bad: stalled } : {}) },
     decisions: { n: decisions.mine, unit: "for you", to: { view: "foryou", who: "me" }, state: [{ words: `${decisions.team.toLocaleString()} for the team`, tone: decisions.team ? "ask" : "calm", to: { view: "foryou", who: null } }] },
     volume: volumeFigure(map),
-    shipped: { n: h ? h.watching : null, unit: "watching", state: h ? [h.regressed ? { words: `${h.regressed.toLocaleString()} regressed`, tone: "bad" } : { words: "none regressed", tone: "ok" }] : [], ...(h?.regressed ? { bad: h.regressed } : {}) },
+    // Both count the Shipped list (the header's watching and regressed are its rows), each opening it at that state.
+    shipped: { n: h ? h.watching : null, unit: "watching", to: { view: "shipped", show: "watching" }, state: h ? [h.regressed ? { words: `${h.regressed.toLocaleString()} regressed`, tone: "bad", to: { view: "shipped", show: "regressed" } } : { words: "none regressed", tone: "ok" }] : [], ...(h?.regressed ? { bad: h.regressed } : {}) },
   };
 }
 

@@ -68,6 +68,13 @@ describe("the strip under the Flows title", () => {
     expect(fig("flows").n).toBe(flowMapCount(map, { stand: "running" }));
   });
 
+  test("watching and regressed open Shipped at that state", () => {
+    const f = pipelineFigures({ ...map, header: { ...map.header, watching: 3, regressed: 1 } } as typeof map, { mine: 0, team: 0 });
+    const shipped = flowsStrip(f, (st) => `/flows?view=${st}`, href).find((x) => x.key === "shipped")!;
+    expect(sel(shipped.href)).toMatchObject({ view: "shipped", show: "watching" });
+    expect(shipped.states.map((s) => [s.words, sel(s.href).view, sel(s.href).show])).toEqual([["1 regressed", "shipped", "regressed"]]);
+  });
+
   test("for you opens the flows' decisions on Mine, for the team on Team: the lists their counts count", () => {
     expect(fig("decisions").href).toBe("/decisions?source=flows");
     expect(fig("decisions").n).toBe(4);

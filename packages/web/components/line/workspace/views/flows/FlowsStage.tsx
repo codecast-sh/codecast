@@ -136,9 +136,12 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
     {full && drawnLane && drawnFigs ? (
       <span className="fs-full-name" data-flows-full-name={drawnLane.key}>
         <b>{drawnLane.label}</b>
-        {drawnFigs.running ? <span><b className="lw-num">{drawnFigs.running}</b> running</span> : null}
-        {drawnFigs.waiting ? <a data-tone="you" href={href({ view: "foryou", process: model.graphKey, step: null, show: null })} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); select({ view: "foryou", process: model.graphKey, step: null, show: null }); }}><b className="lw-num">{drawnFigs.waiting}</b> on a person</a> : null}
-        {drawnFigs.stalled ? <a data-tone="bad" href={href({ activity: "stalled", lane: drawnLane.key, at: null })} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); setFull(false); select({ activity: "stalled", lane: drawnLane.key, at: null }); }} data-flows-full-stalled=""><b className="lw-num">{drawnFigs.stalled}</b> stalled</a> : null}
+        {(["running", "you", "stalled"] as const).map((f) => {
+          const n = drawnFigs[f === "you" ? "waiting" : f];
+          const to = { activity: f, lane: drawnLane.key, at: null };
+          // Each opens the run list at its filter, narrowed to this flow, leaving full view for it.
+          return n ? <a key={f} data-tone={f === "you" ? "you" : f === "stalled" ? "bad" : "live"} href={href(to)} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); setFull(false); select(to); }} data-flows-full-fig={f}><b className="lw-num">{n}</b> {f === "you" ? "on a person" : f}</a> : null;
+        })}
       </span>
     ) : null}
     <button type="button" className="lwg-btn fs-full-btn" data-ghost="" aria-pressed={full} onClick={() => setFull(!full)} title={full ? "Back to every flow (Esc)" : "Full view"} aria-label={full ? "Exit full view" : "Full view"} data-flows-full={full ? "on" : "off"}>

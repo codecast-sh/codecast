@@ -7,7 +7,7 @@ const figures: Record<PipelineStage, StageFigure> = {
   decisions: fig(3, "for you", [{ words: "5 for the team", tone: "ask" }]),
   volume: fig(312, "in today", [{ words: "23 unread", tone: "warn" }]),
   signals: fig(26, "feeds", [{ words: "2 silent", tone: "bad" }]),
-  problems: fig(6024, "open", [{ words: "4,057 scored", tone: "ok" }]),
+  problems: fig(6024, "open", []),
   flows: fig(2376, "running", [{ words: "Union line on", tone: "live" }, { words: "2333 stalled", tone: "bad" }], 2333),
   shipped: fig(76, "watching", [{ words: "none regressed", tone: "ok" }]),
 };
@@ -40,7 +40,7 @@ describe("the strip under a Flows page's title", () => {
       ["decisions", 3, ["5 for the team"]],
       ["volume", 312, ["23 unread"]],
       ["signals", 26, ["2 silent!"]],
-      ["problems", 6024, ["4,057 scored"]],
+      ["problems", 6024, []],
       ["flows", 2376, ["2333 stalled!"]],
       ["shipped", 76, []],
     ]);
