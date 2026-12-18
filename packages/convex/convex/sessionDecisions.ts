@@ -64,8 +64,8 @@ import { settlePriorityCard } from "./lib/priorityCardApply";
 import { isPriorityCard, priorityCardRefusal, priorityCardVisibleTo } from "./lib/priorityCardAccess";
 import { secretApprovalRefusal, settleSecretApproval, vaultFiled } from "./lib/secretApprovals";
 import { accessAskRefusal, settleAccessAsk } from "./lib/secretAccessAsks";
-import { applyCommandRunReport, commandRunRefusal, runDeviceFor, settleCommandRun } from "./lib/commandRuns";
-import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@codecast/shared/contracts/commandRun";
+import { applyCommandRunReport, commandRunRefusal, settleCommandRun, waitingRun } from "./lib/commandRuns";
+import { RUN_OPTION, RUN_OPTIONS, parseRunCommand } from "@codecast/shared/contracts/commandRun";
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
@@ -1269,21 +1269,8 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const stack = trialProject ? await trialStackOf(ctx, trialProject, now) : bound.stack;
   if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug, ...args.options.map((o) => o.page_slug)], now);
 
-  const runDevice = parsedRun && args.run_on?.trim()
-    ? runDeviceFor(args.run_on, conversation.owner_device_id, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", auth.userId)).collect())
-    : { device_id: conversation.owner_device_id };
-  if ("error" in runDevice) return runDevice;
-  // The session's folder exists only on its own machine: a run sent elsewhere starts in that machine's default folder.
-  const runCwd = runDevice.device_id === conversation.owner_device_id ? conversation.git_root ?? conversation.project_path : undefined;
-  const run: CommandRun | undefined = parsedRun
-    ? {
-        argv: parsedRun.argv,
-        state: "waiting",
-        device_id: runDevice.device_id,
-        ...(runCwd ? { cwd: runCwd } : {}),
-        at: now,
-      }
-    : undefined;
+  const run = parsedRun ? await waitingRun(ctx, auth.userId, conversation, parsedRun.argv, args.run_on, now) : undefined;
+  if (run && "error" in run) return run;
 
   // Re-asking the same question from the same session updates the open row
   // instead of stacking duplicates (an agent may retry after a crash). A
