@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import type { Freeze } from '@platform/evals';
 import type { SurfaceMeta } from '../surface';
 
-import { borrowNodeModules, checkArgs, chosenFreezes, dropBaseTree, pinMissingImports, prepareTreeAt, skippedSurfaces } from './line';
+import type { SurfaceRun } from '../adapters/runs';
+import { BASE_REUSE_DAYS, borrowNodeModules, checkArgs, chosenFreezes, dropBaseTree, pinMissingImports, prepareTreeAt, reusableBase, skippedSurfaces } from './line';
 
 // The base worktree runs this checkout's eval tool against the base's prod
 // code. A tool import the base cannot satisfy reads this checkout's module; a
@@ -217,5 +218,30 @@ describe('borrowNodeModules', () => {
     expect(read('react/index.js')).toBe('react\n');
     expect(existsSync(join(wt, 'node_modules/react/index.js'))).toBe(true);
     expect(existsSync(join(wt, 'packages/fresh'))).toBe(false);
+  });
+});
+
+describe('reusableBase', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const hour = 3_600_000;
+  const rep = (batch: string, freezeId: string, over: Partial<SurfaceRun> = {}): SurfaceRun =>
+    ({ id: `${batch}-${freezeId}`, scenario: '', title: '', seed: 1, startedAt: '', createdAt: new Date(now - hour).toISOString(), status: 'pass', score: 1, gatesFailed: [], missedFloors: [], sends: 0, costUsd: 0.5, realMs: 1, virtualMs: 0, freezeId, model: 'm', batch, cadence: null, liveReads: 0, dirty: false, sourceHash: 'src', freezeSha: `sha-${freezeId}` }) as SurfaceRun;
+  const want = (reps = 2, labeledAt = 0) => ({ sourceHash: 'src', freezes: ['f1', 'f2'].map((id) => ({ id, sha: `sha-${id}`, model: 'm', labeledAt })), reps, now });
+  const set = (batch: string, over: Partial<SurfaceRun> = {}) => ['f1', 'f1', 'f2', 'f2'].map((f) => rep(batch, f, over));
+
+  test('the newest set that ran every freeze on the same sources and model, enough times, is reused', () => {
+    const older = set('older', { createdAt: new Date(now - 5 * hour).toISOString() });
+    expect(reusableBase([...older, ...set('newer')], want())).toBe('newer');
+    // Short of reps on one freeze: the older full set wins.
+    expect(reusableBase([...older, ...set('newer').slice(1)], want())).toBe('older');
+  });
+
+  test('anything that changes what the base would run, or how it is graded, rules a set out', () => {
+    for (const over of [{ sourceHash: 'edited' }, { model: 'other' }, { freezeSha: 'resnapshotted' }, { dirty: true }, { status: 'dry' as const }, { status: 'crash' as const }, { createdAt: new Date(now - (BASE_REUSE_DAYS + 1) * 24 * hour).toISOString() }]) {
+      expect(reusableBase(set('s', over), want())).toBeNull();
+    }
+    // A label written after the set ran: its verdicts are stale.
+    expect(reusableBase(set('s'), want(2, now - hour / 2))).toBeNull();
+    expect(reusableBase(set('s'), want(3))).toBeNull();
   });
 });

@@ -59,6 +59,15 @@ export interface SurfaceMeta {
    * frozen-reads; any other refused read reached past the record.
    */
   cut?: SnapshotCut;
+  /**
+   * Agent route: a freeze's reps share the model's prompt cache. Each runs at
+   * a path that is the same for every rep of the same prompt (dryRun.ts
+   * seats), and `check` runs one freeze's reps back to back, so every rep
+   * after the first reads its long prefix (CLAUDE.md, a seeded transcript)
+   * from the cache instead of writing it again (ct-113950). A surface whose
+   * checks read absolute paths a run wrote stays off.
+   */
+  sharePromptCache?: boolean;
 }
 
 /** What a capture adds to make its snapshot the world at that moment (SurfaceMeta.cut). */
@@ -165,6 +174,8 @@ export interface AgentOptions {
    * dies mid-run still records the prompt it ran.
    */
   promptSha?: string;
+  /** Run at the prompt's seat, so reps of one prompt share the model's prompt cache (SurfaceMeta.sharePromptCache). */
+  sharePromptCache?: boolean;
 }
 
 export interface AgentResult {
