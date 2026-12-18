@@ -384,7 +384,7 @@ The desktop app is an Electron shell that loads your web dashboard with native O
 
 You don't need your own build to use the desktop app with a self-hosted server. In the app menu, choose Codecast > Use Another Server and enter your web app's address (`https://yourdomain.com`). A dialog names the address and asks you to confirm, since that site gets the same native access the app gives codecast.sh. The app then relaunches on your server. Codecast > Use codecast.sh, shown while a custom server is active, switches back.
 
-Only the menu can change the server: no link or web page can. `CODECAST_URL`, when set, still wins over the menu choice.
+Only the menu can change the server: no link or web page can. `CODECAST_URL`, when set, still wins over the menu choice. If your server sits behind Cloudflare Access or Pangolin, see [Behind Cloudflare Access or Pangolin](#behind-cloudflare-access-or-pangolin) for the Access Headers menu item.
 
 ### Build for local use
 
@@ -534,14 +534,32 @@ See [docs/RELEASING-MOBILE.md](RELEASING-MOBILE.md) for the detailed release che
 
 ### Behind Cloudflare Access or Pangolin
 
-The phone app can reach a self-hosted server through an access proxy instead of a VPN. Cloudflare Access (service tokens) and Pangolin (access tokens) both accept a per-device token sent as two request headers:
+The phone app, the desktop app, the CLI and the daemon can reach a self-hosted server through an access proxy instead of a VPN. Cloudflare Access (service tokens) and Pangolin (access tokens) both accept a per-device token sent as two request headers:
 
 | Proxy | Headers |
 |-------|---------|
 | Cloudflare Access | `CF-Access-Client-Id`, `CF-Access-Client-Secret` |
 | Pangolin | `P-Access-Token-Id`, `P-Access-Token` |
 
-On the sign-in screen, tap **Use another server** (or **Edit** next to your server), enter the address, tap **Add access headers** and fill in the pairs. The app sends them only to that server's exact origin (scheme, host and port), never after a redirect, and keeps them in the keychain on that phone only. Convex sign-in still applies behind the proxy. If the proxy turns the app away, the app says so and keeps you signed in.
+Every client sends the headers only to the server's exact origin (scheme, host and port), never after a redirect to another origin, and never writes a value to a log, an error or a report. Convex sign-in still applies behind the proxy. A setup with no headers behaves as before.
+
+**Phone.** On the sign-in screen, tap **Use another server** (or **Edit** next to your server), enter the address, tap **Add access headers** and fill in the pairs. The app keeps them in the keychain on that phone only. If the proxy turns the app away, the app says so and keeps you signed in.
+
+**Desktop app.** Choose the server first (Codecast > Use Another Server), then choose Codecast > **Access Headers**. This menu item shows only while a self-hosted server is chosen. Fill in the pairs (the Cloudflare Access and Pangolin buttons add their two names), and enter your Convex address too if it is a different host from the web app, such as `https://convex.yourdomain.com`. A dialog names both addresses and asks you to confirm, and the app relaunches. The app sends the headers with every request its own windows make to those two addresses, the live-query WebSocket included. A page from another address, in a window or in an iframe, gets none sent for it. It keeps the values in your computer's secure store (the keychain on macOS, the system secret service on Linux, DPAPI on Windows) and shows only their names afterwards. A computer with no secure store does not save them. Choosing another server, or Use codecast.sh, forgets them. If the app shows the proxy's login page after you choose the server, open Access Headers from the menu and add them.
+
+**CLI and daemon.** Set one header at a time. The value is read from a hidden prompt, or from stdin when piped, and is never an argument:
+
+```bash
+cast config convex_url https://convex.yourdomain.com
+cast server headers set CF-Access-Client-Id
+cast server headers set CF-Access-Client-Secret
+printf '%s' "$SECRET" | cast server headers set CF-Access-Client-Secret    # from a script
+cast server headers ls                                                       # names only, never a value
+cast server headers rm CF-Access-Client-Secret
+cast restart                                                                 # the running daemon picks them up on its next start
+```
+
+They apply to your configured `convex_url` origin. Add `--server <url>` to set them for another origin, such as a web app that sits behind its own proxy. The address must be https (a server on this machine, like `http://localhost:3210`, is the one exception), so a token never crosses the network in clear text. `cast` and the daemon send them on every HTTP request and on the Convex socket to that origin, and on the `curl` call `cast cloud` makes to it. The headers live in `~/.codecast/access-headers.json`, mode 0600 (on Windows the file is private through your profile folder's permissions), next to your sign-in and apart from `config.json`. A secret you paste into a session is kept out of what syncs, as your other credentials are.
 
 Let these paths through the proxy without a token. Browsers, OAuth providers and webhook senders call them and cannot send the headers:
 
@@ -555,7 +573,9 @@ Let these paths through the proxy without a token. Browsers, OAuth providers and
 
 Machines on your tailnet need no token if they skip the proxy. With split DNS, `convex.yourdomain.com` resolves to the server's tailnet address on the tailnet and to the proxy everywhere else. The CLI, the daemon and the desktop app then use the same hostname in both places, so the certificate for that hostname must also be valid on the tailnet path.
 
-Two limits. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers yet, so a conversation loads its new rows when the app opens instead of before.
+One limit on the desktop app. Apps you install in Codecast and browser panes run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
+
+Two limits on the phone. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers yet, so a conversation loads its new rows when the app opens instead of before.
 
 ---
 
@@ -803,7 +823,7 @@ The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 | `web_url` | Web dashboard URL |
 | `auth_token` | User auth token (set by `cast auth`) |
 
-`cast config` lists every key and sets one: `cast config <key> <value>`.
+`cast config` lists every key and sets one: `cast config <key> <value>`. Headers for an access proxy are not config keys: see `cast server headers` under [Behind Cloudflare Access or Pangolin](#behind-cloudflare-access-or-pangolin).
 
 ### CLI Deploy (`packages/cli/.env.deploy`)
 
