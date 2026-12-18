@@ -4,17 +4,19 @@
 // names its edge by label, or leads with it ("Revise: tighten the close
 // note"), else by verdict; one that names no edge carries no key, and its
 // label routes as text.
-import { verdictOfOption } from "@codecast/shared/contracts/changeCard";
+import { taggedVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import { isPriorityCard } from "./priorityCardAccess";
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
 
 const bare = (s: string) => s.replace(/^\s*\[?[A-Za-z0-9]{1,3}\]\s*/, "").trim().toLowerCase();
 
-export function alignGateChoices(options: ReadonlyArray<{ label: string }>, choices: ReadonlyArray<GateChoice>): Array<GateChoice | null> {
+// Each edge is taken by one option, except that with `shareVerdicts` every option naming a verdict takes that
+// verdict's edge: a card may offer three ways to revise (sd-7221), and each is a Revise.
+export function alignGateChoices(options: ReadonlyArray<{ label: string }>, choices: ReadonlyArray<GateChoice>, opts: { shareVerdicts?: boolean } = {}): Array<GateChoice | null> {
   const taken = new Set<string>();
-  const pick = (test: (c: GateChoice) => boolean) => {
-    const c = choices.find((x) => !taken.has(x.key) && test(x));
+  const pick = (test: (c: GateChoice) => boolean, shared = false) => {
+    const c = choices.find((x) => (shared || !taken.has(x.key)) && test(x));
     if (c) taken.add(c.key);
     return c ?? null;
   };
@@ -22,7 +24,9 @@ export function alignGateChoices(options: ReadonlyArray<{ label: string }>, choi
     const label = bare(o.label);
     const verdict = verdictOfOption(o.label);
     const leads = (c: GateChoice) => { const g = bare(c.label); return label === g || label.startsWith(`${g} `) || label.startsWith(`${g}:`); };
-    return pick((c) => bare(c.label) === label) ?? pick(leads) ?? (verdict ? pick((c) => verdictOfOption(c.label) === verdict) : null);
+    const byVerdict = () => (verdict ? pick((c) => verdictOfOption(c.label) === verdict, opts.shareVerdicts) : null);
+    // An option tagged with its verdict takes that edge whatever its words lead with ("Drop the floor (Revise)").
+    return pick((c) => bare(c.label) === label) ?? (taggedVerdict(o.label) ? byVerdict() : pick(leads) ?? byVerdict());
   });
 }
 
@@ -31,7 +35,7 @@ export function alignGateChoices(options: ReadonlyArray<{ label: string }>, choi
 // reader maps an answer's option index through it, so it is rebuilt from the
 // options' words whenever they change (followOptions), never kept by position.
 export function gateMirror(options: ReadonlyArray<{ label: string }>, choices: ReadonlyArray<GateChoice>): GateChoice[] {
-  return alignGateChoices(options, choices.filter((c) => c.key)).map((c, i) => (c ? { key: c.key, label: c.label, target: c.target } : { key: "", label: options[i].label, target: "" }));
+  return alignGateChoices(options, choices.filter((c) => c.key), { shareVerdicts: true }).map((c, i) => (c ? { key: c.key, label: c.label, target: c.target } : { key: "", label: options[i].label, target: "" }));
 }
 
 // Where each of a decision's old options sits among its new ones, matched by
@@ -52,18 +56,24 @@ export function optionMoves(before: ReadonlyArray<{ label: string }>, after: Rea
 // visit was to a card the station has replaced since.
 export async function standingCard(
   ctx: { db: any },
-  run: { _id: string; node_statuses?: Array<{ session_id?: string; started_at?: number }> },
+  run: { _id: string; node_statuses?: Array<{ node_id?: string; session_id?: string; started_at?: number; outcome?: string }> },
   stationId: string,
   nodeId: string,
   askerRef: string | undefined,
 ) {
-  const presentedAt = run.node_statuses?.find((n) => !!askerRef && n.session_id === askerRef)?.started_at ?? Infinity;
+  const asker = askerRef ? run.node_statuses?.find((n) => n.session_id === askerRef) : undefined;
+  const presentedAt = asker?.started_at ?? Infinity;
+  // A presenting visit a resume abandoned (resumeRunAt clears a running station's start) presented nothing, so an answer
+  // the run never took an edge on still stands (ct-113062 resumed at Decide reads Ashot's Ship on sd-7221). One it routed
+  // is spent: stamped since gate_routed_at exists, and before that, the gate's last outcome was an edge's key.
+  const gateOutcome = run.node_statuses?.find((n) => n.node_id === nodeId)?.outcome;
+  const unrouted = (d: any) => !!asker && asker.started_at === undefined && !d.gate_routed_at && (!gateOutcome || gateOutcome === "success" || gateOutcome === "failure");
   const ofStation = (status: string) => ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", stationId).eq("status", status)).collect();
   // A card still with its readers stands: the run stays paused on it until it passes and is answered.
   const [pending, checking, answered] = await Promise.all([ofStation("pending"), ofStation("checking"), ofStation("answered")]);
   // A priority card sitting in the station's session is no card of its gate (lib/priorityCardAccess).
   const forThisGate = (d: any) => !isPriorityCard(d) && (!d.workflow_run_id || (String(d.workflow_run_id) === String(run._id) && d.gate_node_id === nodeId));
-  const stands = (d: any) => d.status === "pending" || d.status === "checking" || ((d.resolved_at ?? 0) >= presentedAt && (d.answer_index !== undefined || !!d.answer_text?.trim()));
+  const stands = (d: any) => d.status === "pending" || d.status === "checking" || ((d.resolved_at ?? 0) >= presentedAt || unrouted(d)) && (d.answer_index !== undefined || !!d.answer_text?.trim());
   return [...pending, ...checking, ...answered].filter((d: any) => forThisGate(d) && stands(d)).sort((a: any, b: any) => b.created_at - a.created_at)[0] ?? null;
 }
 
