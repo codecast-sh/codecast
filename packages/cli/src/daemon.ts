@@ -25689,6 +25689,7 @@ async function collectResourceSnapshotNow(): Promise<void> {
 
   try {
     const collectionStartedAt = Date.now();
+    const collectionStartedMono = performance.now();
     const processSnapshot = await captureProcessSnapshot().catch(err => {
       // Logged once per outage: a lost process list blanks the Resources page's usage and moves.
       if (!processCaptureFailing) log(`[RESOURCES] Process details unavailable after ${Date.now() - collectionStartedAt}ms: ${String(err)}`);
@@ -25697,7 +25698,7 @@ async function collectResourceSnapshotNow(): Promise<void> {
     });
     if (processSnapshot && processCaptureFailing) { processCaptureFailing = false; log(`[RESOURCES] Process details back after ${Date.now() - collectionStartedAt}ms`); }
     const machine = await collectMachineResources(deviceId(), processSnapshot, sessionPids);
-    machine.collectionDurationMs = Date.now() - collectionStartedAt;
+    machine.collectionDurationMs = Math.round(performance.now() - collectionStartedMono);
     machine.sample.governor = governor.level;
     const wasStrained = machineStrainReason(machineStrain, Date.now());
     machineStrain = { pressure: machine.sample.pressure, onBattery: await readOnBattery(), at: Date.now() };
