@@ -723,11 +723,13 @@ rather than stops. Codecast's own check (`scripts/flow-check.sh`) asks
 `cast check --elsewhere`: what this machine's admission refuses (no room for a
 program's learned size, or still queued when the queue's wait runs out) is
 checked through `cast run` on a host that has the room, and that host's verdict
-is the Check's. Hosts share one 20-minute budget, so two asks stay inside
-Verify's hour. With no verdict anywhere, a program this machine has no room for
-exits 2 and a queue that only stayed full keeps its 75, which flow-check asks
-once more; either way the stop's last line names each host tried and why, so it
-says where the person would have to make room.
+is the Check's. Hosts share one 20-minute budget per ask. With no room
+anywhere, flow-check waits a minute and asks again, so a full machine waits for
+room rather than ending the run (a watcher that died or a missing tool gets one
+more ask only). At its own deadline, short of Verify's hour, it stops any ask
+still running and exits 2 itself, because a Verify the runner kills reads as a
+failed check; the stop's last line names each host tried and why, so it says
+where the person would have to make room.
 
 A stop of the pipeline every change goes through (main stayed red, CI never
 reported, a deploy stuck or failed) is marked on its exit

@@ -16,6 +16,7 @@ import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRA
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
+import { waitForDeployEnd } from "./lineDeployWait.js";
 import { groupQueueBySession, splitQueue, targetFromLineDeploy, type DeployTarget, type QueueCommit, type TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 
 export type DeployStageReply = {
@@ -235,7 +236,8 @@ export async function runDeployStep(opts: {
   if (!sha) return { code: 1, note: "Could not read the default branch's head on origin" };
   // Running, with the sha and the run, said once; a report never moves a deploy backwards.
   if (d.status === "requested" || !d.sha || (opts.runId && !d.run_id)) {
-    await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sha, ...(opts.runId ? { run_id: opts.runId } : {}) });
+    // waits_honored: this CLI waits for a rollback's waits_for (below), so the server lets its rollback start.
+    await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sha, waits_honored: true, ...(opts.runId ? { run_id: opts.runId } : {}) });
   }
   const command = deployStepCommand(opts.profile, opts.step);
   // Live passed, so the target runs the deploy: say so before Finish, which a failure then only notes.
@@ -277,6 +279,23 @@ export async function runDeployStep(opts: {
       void (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", note: line.slice(0, 400) }).catch(() => {});
     }
   };
+  // A rollback that queued behind a deploy already sending (waits_for) runs its command only once that deploy ended, so
+  // the deploy cannot go live after it.
+  if (opts.step === "send" && d.waits_for) {
+    const ended = await waitForDeployEnd({ deploy: d.waits_for, read: opts.read, sleep: opts.sleep, say: (line) => {
+      log(`${line}\n`);
+      void (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", note: line.slice(0, 400) }).catch(() => {});
+    } });
+    if (!ended.ok) return { code: 1, note: ended.why };
+  }
+  // Said before the command runs: a deploy entering a step under a standing pause comes back cancelled and stops here.
+  if (opts.step === "send" || opts.step === "gate" || opts.step === "rollout") {
+    const entered = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", entering: opts.step });
+    if (entered?.status === "cancelled") {
+      log(`${opts.deploy} was cancelled by the pause; ${LINE_DEPLOY_STEP_LABELS[opts.step]} does not run\n`);
+      return { code: 0, note: null };
+    }
+  }
   // What went out is named by the time Finish runs (a release's latest.json version); read it fresh.
   const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
   if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };

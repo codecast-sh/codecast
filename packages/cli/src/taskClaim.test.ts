@@ -44,6 +44,8 @@ import {
   parseFilesFlag,
   parseHandoffStatus,
   parseLabelFlags,
+  parseLabelsReplacement,
+  listAssigneeFilter,
   parseReviewVerdict,
   verdictCommentText,
 } from "./taskClaim.js";
@@ -274,5 +276,36 @@ describe("a start that bound no session", () => {
   test("a bound start, or an older server that sends nothing, prints no line", () => {
     expect(unboundStartLine({}, "ct-7")).toBeNull();
     expect(unboundStartLine(null, "ct-7")).toBeNull();
+  });
+});
+
+describe("listAssigneeFilter (cast task ls --mine)", () => {
+  test("--mine is --assignee me, an assignee passes through, both is refused", () => {
+    expect(listAssigneeFilter({})).toBeUndefined();
+    expect(listAssigneeFilter({ mine: true })).toBe("me");
+    expect(listAssigneeFilter({ assignee: "@evals" })).toBe("@evals");
+    expect(() => listAssigneeFilter({ mine: true, assignee: "jason" })).toThrow(/--mine is --assignee me/);
+  });
+
+  test("task ls declares --mine and routes it through the filter", () => {
+    const src = readFileSync(join(import.meta.dir, "index.ts"), "utf8");
+    const at = src.indexOf(`work\n  .command("ls")`);
+    expect(at).toBeGreaterThan(-1);
+    const ls = src.slice(at, src.indexOf("\nwork\n", at + 1));
+    expect(ls).toContain('.option("--mine"');
+    expect(ls).toContain("listAssigneeFilter(options)");
+  });
+});
+
+// jx73fq81:8254, 2026-12-17: `--labels ''` changed nothing, `none` stored a label named "none", and " " stored one empty label.
+describe("parseLabelsReplacement", () => {
+  test("an absent flag leaves labels alone", () => {
+    expect(parseLabelsReplacement(undefined)).toBeUndefined();
+  });
+  test("empty, blank or none clears every label", () => {
+    for (const raw of ["", " ", " , ", "none", "None"]) expect(parseLabelsReplacement(raw)).toEqual([]);
+  });
+  test("a list replaces the labels, trimmed and each once", () => {
+    expect(parseLabelsReplacement("red-main, sales,,red-main")).toEqual(["red-main", "sales"]);
   });
 });

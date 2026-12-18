@@ -1,4 +1,5 @@
 import { changeApprovalRecordValidator } from "./lib/changeApprovalRecordValidator";
+import { callNotesValidator } from "./lib/callNotesShape";
 import { permissionRemovalValidator } from "./lib/permissionRemoval";
 import { ruleRequestValidator } from "./lib/permissionRuleRequest";
 import { distributionValidator, updateStateValidator } from "./lib/deviceUpdate";
@@ -594,6 +595,11 @@ export default defineSchema({
     // (unset: no). Read by the page route's ?app=1 (artifacts.appInfoFor).
     apps_install: v.optional(v.boolean()),
     apps_full_access: v.optional(v.boolean()),
+    // Every new huddle of the team's starts recording by itself, set by an
+    // admin in Team settings (teams.setRecordHuddles). Unset: off, and a
+    // huddle records only when somebody presses Record (callRecordingStart
+    // autoRecordHuddle). Anyone in the huddle can still stop it.
+    record_huddles: v.optional(v.boolean()),
     // The role that answers for the team: Slack, team chat, @anchor and
     // decision talk (anchors.workspaceAgentRoleOf). Set by an admin in Team
     // settings. Unset: the Head of People.
@@ -1549,14 +1555,15 @@ export default defineSchema({
     // "blocker" (an open task in its active task's blocked_by), "run" (a live
     // routine run it spawned on its own work and machine), "worker" (a
     // `cast spawn --subagent` worker it launched holds its fleet slot, queued
-    // or running), "priority" (a priority's own session that its priority
-    // holds asleep: set aside, quiet, snoozed, or evaluating with a check
-    // ahead), or "wait" (only waits stand, on its active task or
+    // or running, or is pinned dormant on a wake of its own), "priority" (a
+    // priority's own session that its priority holds asleep: set aside,
+    // quiet, snoozed, or evaluating with a check ahead), "spawn" (an armed
+    // `--spawn` trigger it created), or "wait" (only waits stand, on its active task or
     // set on another; lib/parkedWake.ts). Kept
     // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
     // projection counts it as a verified wake off the row alone. Absent =
     // "none". Semantic, so it rides the sync log.
-    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("priority"), v.literal("wait"))),
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("worker"), v.literal("priority"), v.literal("spawn"), v.literal("wait"))),
     // The tasks this session parked on by setting a wait while holding
     // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
     // at most PARKED_ON_CAP. A wait there that still owes this session a wake
@@ -2831,7 +2838,6 @@ export default defineSchema({
     // which is mostly tool results.
     nav_prompt: v.optional(v.literal(true)),
   })
-    .index("by_conversation_id", ["conversation_id"])
     .index("by_conversation_timestamp", ["conversation_id", "timestamp"])
     .index("by_conversation_uuid", ["conversation_id", "message_uuid"])
     .index("by_conversation_client_id", ["conversation_id", "client_id"])
@@ -3306,6 +3312,11 @@ export default defineSchema({
     // live process, so the daemon would resume it. Set once: a row is revived
     // that way at most one time (see planDeadSessionRevive).
     dead_session_revived_at: v.optional(v.number()),
+    // When a daemon was last let at this row (claimPendingMessageForDaemon);
+    // cleared when the row goes back to the queue.
+    claimed_at: v.optional(v.number()),
+    // Where a row carried to a role's new seat was first sent (carrySeat).
+    moved_from_conversation_id: v.optional(v.id("conversations")),
     // Present only after a conversation crosses the fenced-execution gate.
     // Legacy columns remain as a UI/backward-compatible projection, but legacy
     // daemon endpoints reject these rows. Convex assigns all four values in the
@@ -3358,7 +3369,8 @@ export default defineSchema({
     .index("by_conversation_sequence", ["conversation_id", "conversation_sequence"])
     .index("by_conversation_client_id", ["conversation_id", "client_id"])
     // `cast send --status`: one sender's sends into one target, newest first.
-    .index("by_from_conversation", ["from_conversation_id", "conversation_id"]),
+    .index("by_from_conversation", ["from_conversation_id", "conversation_id"])
+    .index("by_from_moved", ["from_conversation_id", "moved_from_conversation_id"]),
 
   // One authoritative ordering/fencing row per conversation. Convex OCC on
   // this row serializes enqueue, delivery-slot acquisition, terminal-prefix
@@ -4730,6 +4742,13 @@ export default defineSchema({
     // deploy (dp-N) whose sha it puts back.
     action: v.optional(v.union(v.literal("deploy"), v.literal("redeploy"), v.literal("rollback"))),
     rollback_of: v.optional(v.string()),
+    // The deploy (dp-N) a rollback on a machine queued behind because it was already sending: the rollback's Send waits
+    // until that deploy can no longer push (deployCannotPush: no Send or Roll out running, and closed or its Roll out
+    // finished), so it cannot go live after the rollback (lineDeployWait.ts).
+    waits_for: v.optional(v.string()),
+    // The step (send, gate or rollout) whose command a machine's CLI last said it was about to run (deploys.report
+    // `entering`); a pause leaves a deploy that entered Send or Roll out to end (pauseMayCancel).
+    entered: v.optional(v.string()),
     // Files under the target's sources that were uncommitted when it went out:
     // the sha names every commit up to it, and these went too.
     dirty: v.optional(v.number()),
@@ -5624,6 +5643,30 @@ export default defineSchema({
     })),
   }).index("by_user", ["user_id"])
     .index("by_viewing_conversation", ["viewing_conversation_id"]),
+
+  // Which session each of a person's clients had open, and when (`cast
+  // viewed`). Append-only apart from closing: one row per stretch a focused,
+  // visible client showed one conversation. `client_id` is one window or app
+  // process, `surface` its kind (desktop, web, ios, android). The write rule
+  // and its timings are in lib/sessionViews.ts; rows go after 120 days.
+  // Read only by the person themselves, never by teammates.
+  session_views: defineTable({
+    user_id: v.id("users"),
+    surface: v.string(),
+    client_id: v.string(),
+    conversation_id: v.id("conversations"),
+    since: v.number(),
+    // The last report that confirmed this view; a quiet client's row ends here.
+    seen_at: v.number(),
+    until: v.optional(v.number()),
+    // Why the row closed, set with `until` (lib/sessionViews.ts VIEW_CLOSE_REASONS).
+    closed_by: v.optional(v.union(
+      v.literal("change"), v.literal("blur"), v.literal("hidden"), v.literal("stale"), v.literal("idle"),
+    )),
+  }).index("by_user_since", ["user_id", "since"])
+    .index("by_user_client_open", ["user_id", "client_id", "until"])
+    .index("by_until_seen", ["until", "seen_at"])
+    .index("by_since", ["since"]),
 
   // Mobile push staging (pushRouter.ts). Rows wait out a routing delay (short
   // away-debounce, or a longer hold while the desktop is active), then a
@@ -8735,6 +8778,8 @@ export default defineSchema({
     // summary_status stays untouched until the call ends.
     summary_at: v.optional(v.number()),
     summary_seq: v.optional(v.number()),
+    notes: v.optional(callNotesValidator), // the full notes under the summary: callNotesRun
+    notes_status: v.optional(v.union(v.literal("pending"), v.literal("done"), v.literal("failed"), v.literal("skipped"))),
     routes: v.array(
       v.object({
         kind: v.union(v.literal("session"), v.literal("doc"), v.literal("slack")),

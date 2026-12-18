@@ -39,7 +39,7 @@
 // beside the LIVEKIT_* the room needs; otherwise agents in a call stay chat
 // only.
 import { v } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery } from "./functions";
+import { action, internalAction, internalMutation, internalQuery, mutation } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -54,6 +54,7 @@ import { agentLineText, liveTranscriptFor } from "./callChat";
 import { writeSegments } from "./transcripts";
 import { authorizeRoom } from "./callRooms";
 import { featureVendorRefusal } from "./lib/vendorGuard";
+import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 
 // The name the worker registers under, and the data topic it listens on.
 export const FACE_HOST_AGENT = "codecast-face";
@@ -135,7 +136,7 @@ export async function scheduleFaceLeave(ctx: any, feed: Doc<"call_agent_feeds">)
 
 /** From the mirror, for the replies it just posted to the room's chat. */
 export async function scheduleFaceTell(ctx: any, feed: Doc<"call_agent_feeds">, replies: string[]): Promise<void> {
-  if ((await feedFaceMode(ctx, feed)) === "off") return;
+  if (feed.muted || (await feedFaceMode(ctx, feed)) === "off") return;
   const text = spokenAgentLine(replies.join("\n\n")).slice(0, TELL_MAX);
   if (!text) return;
   await ctx.scheduler.runAfter(0, internal.callFace.tell, {
@@ -174,7 +175,7 @@ export const feedForFace = internalQuery({
     if (!feed || feed.face === false) return null;
     const who = await characterFor(ctx, feed.conversation_id);
     if (!who) return null;
-    return { room_key: feed.room_key, conversation_id: String(feed.conversation_id), name: who.character.name, avatar: who.character.avatar };
+    return { room_key: feed.room_key, conversation_id: String(feed.conversation_id), name: who.character.name, avatar: who.character.avatar, muted: !!feed.muted };
   },
 });
 
@@ -274,7 +275,7 @@ async function livekit(cfg: FaceConfig, room: string, method: string, body: unkn
   return res.ok && text ? JSON.parse(text) : null;
 }
 
-type FaceFeed = { room_key: string; conversation_id: string; name: string; avatar: string };
+type FaceFeed = { room_key: string; conversation_id: string; name: string; avatar: string; muted?: boolean };
 
 /** A dispatch that has not finished: none of its jobs ended yet. LiveKit
  *  names a job's status as a word or, with defaults left out, not at all. */
@@ -315,7 +316,7 @@ export async function dispatchFace(cfg: FaceConfig, feed: FaceFeed, realtime: bo
   await livekit(cfg, feed.room_key, "AgentDispatchService/CreateDispatch", {
     room: feed.room_key,
     agentName: FACE_HOST_AGENT,
-    metadata: JSON.stringify({ conversation_id: feed.conversation_id, name: feed.name, ...faceForAvatar(feed.avatar), realtime }),
+    metadata: JSON.stringify({ conversation_id: feed.conversation_id, name: feed.name, ...faceForAvatar(feed.avatar), realtime, muted: !!feed.muted }),
   });
   return true;
 }
@@ -333,8 +334,10 @@ async function removeFace(cfg: FaceConfig, room: string, conversationId: string,
   }
 }
 
+type FaceMessageKind = "reply" | "leave" | "mute" | "unmute";
+
 /** A message for the face worker on the room's data channel (worker.mjs onFaceMessage). */
-async function sendFaceData(cfg: FaceConfig, room: string, msg: { conversation_id: string; kind: "reply" | "leave"; text?: string }): Promise<void> {
+async function sendFaceData(cfg: FaceConfig, room: string, msg: { conversation_id: string; kind: FaceMessageKind; text?: string }): Promise<void> {
   const bytes = new TextEncoder().encode(JSON.stringify(msg));
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
@@ -372,7 +375,7 @@ export const facesForRoom = internalQuery({
     for (const feed of feeds) {
       if (feed.face === false) continue;
       const who = await characterFor(ctx, feed.conversation_id);
-      if (who) out.push({ room_key: feed.room_key, conversation_id: String(feed.conversation_id), name: who.character.name, avatar: who.character.avatar, realtime: mode === "realtime" });
+      if (who) out.push({ room_key: feed.room_key, conversation_id: String(feed.conversation_id), name: who.character.name, avatar: who.character.avatar, muted: !!feed.muted, realtime: mode === "realtime" });
     }
     return out;
   },
@@ -412,6 +415,38 @@ export const removeAgent = action({
   },
 });
 
+/** Mute or unmute an agent's voice, from anyone in the call: it stops talking
+ *  at once and says nothing, named or not, while it keeps hearing the room
+ *  and working through its session. The feed row holds it, so a face seated
+ *  later starts muted (dispatch metadata). Behind the team's agent_mute. */
+export const setAgentMuted = mutation({
+  args: { room_key: v.string(), conversation_id: v.string(), muted: v.boolean() },
+  handler: async (ctx, args): Promise<void> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!(await authorizeRoom(ctx, userId, args.room_key)).ok) throw new Error("Not in this room");
+    const conv = await findConversationByAnyRefWhere(ctx, args.conversation_id, () => true);
+    const feed = conv
+      ? await ctx.db.query("call_agent_feeds").withIndex("by_conversation", (q) => q.eq("conversation_id", conv._id as Id<"conversations">)).first()
+      : null;
+    // Already out of the call: nothing left to mute.
+    if (!feed || feed.room_key !== args.room_key) return;
+    if (!(await teamHasFeature(ctx, feed.team_id, "agent_mute"))) throw new Error("Muting agents is not on for this team");
+    if (!!feed.muted === args.muted) return;
+    await ctx.db.patch(feed._id, { muted: args.muted || undefined });
+    await ctx.scheduler.runAfter(0, internal.callFace.sendMute, { room_key: feed.room_key, conversation_id: String(feed.conversation_id), muted: args.muted });
+  },
+});
+
+export const sendMute = internalAction({
+  args: { room_key: v.string(), conversation_id: v.string(), muted: v.boolean() },
+  handler: async (_ctx, args): Promise<void> => {
+    const cfg = faceConfig();
+    if (!cfg) return;
+    await sendFaceData(cfg, args.room_key, { conversation_id: args.conversation_id, kind: args.muted ? "mute" : "unmute" });
+  },
+});
+
 export const tell = internalAction({
   args: { room_key: v.string(), conversation_id: v.id("conversations"), text: v.string() },
   handler: async (_ctx, args): Promise<void> => {
@@ -421,7 +456,9 @@ export const tell = internalAction({
   },
 });
 
-/** Is this session fed live into this room right now? */
+/** Is this session fed live into this room right now, with its face on? A
+ *  feed whose avatar was switched off keeps the agent in the room but must
+ *  lose the face and voice, so it answers no. */
 export const fedNow = internalQuery({
   args: { room_key: v.string(), conversation_id: v.id("conversations") },
   handler: async (ctx, args): Promise<boolean> => {
@@ -429,7 +466,7 @@ export const fedNow = internalQuery({
       .query("call_agent_feeds")
       .withIndex("by_conversation", (q) => q.eq("conversation_id", args.conversation_id))
       .first();
-    return !!feed && feed.room_key === args.room_key;
+    return !!feed && feed.room_key === args.room_key && feed.face !== false;
   },
 });
 

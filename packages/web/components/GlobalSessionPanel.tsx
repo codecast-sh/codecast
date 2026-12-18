@@ -387,7 +387,9 @@ function BlockedSessionsBanner({
   const revivable = actedBlockedConversations(blocked, true);
   const defaultPick = new Set(revivable.filter((sess) => !subagentIds.has(sess._id)).map((sess) => sess._id));
   const includeSubs = [...(picked ?? defaultPick)].some((id) => subagentIds.has(id));
-  const skippedWorkers = includeSubs ? [] : subagents;
+  // The server's own rule (skippedBlockedWorkers): even with workers ticked,
+  // an in-process worker whose parent this revive continues is dismissed.
+  const skippedWorkers = skippedBlockedWorkers(blocked, includeSubs);
   const acted = actedBlockedConversations(blocked, includeSubs);
   const authCount = acted.filter((sess) => sess.pending_api_error_kind === "auth").length;
   const connCount = acted.filter((sess) => sess.pending_api_error_kind === "connection").length;

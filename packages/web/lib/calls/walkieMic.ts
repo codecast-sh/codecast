@@ -16,7 +16,7 @@
 import { Track } from "livekit-client";
 import { getRoom, mediaFailureReason } from "./callManager";
 import { bindPrewarmMic } from "./roomPrewarm";
-import { micConstraints, onChosenDevice, readJoinPrefs } from "./joinPrefs";
+import { micConstraints, onChosenDevice, readJoinPrefs, verifyClearMic } from "./joinPrefs";
 
 /** The track already published into the room this client is sitting in —
  *  hold-to-reply inside a huddle borrows it rather than opening a second. */
@@ -119,6 +119,7 @@ export function acquireMic(): Promise<MediaStreamTrack | null> {
           mic = track;
           micGranted = true;
           lastMicError = null;
+          verifyClearMic();
         }
         return track;
       } catch (err) {

@@ -266,6 +266,7 @@ export type PendingRowFields = {
   retry_count?: number;
   delivered_at?: number;
   paste_verified_at?: number;
+  claimed_at?: number;
   delivery_disposition_reason?: string;
   delivery_hold_screen?: string;
   delivery_force?: boolean;
@@ -274,7 +275,8 @@ export type PendingRowFields = {
 /** A pending row a repend to this retry count and hold would write back
  *  unchanged. A patch rewrites the whole row, content and hold screen included
  *  (~6.7 KB on prod), so such a repend writes nothing. retry_count is part of
- *  the test: it is the daemon's backoff rung, so a bump is a real change (ct-101300). */
+ *  the test: it is the daemon's backoff rung, so a bump is a real change (ct-101300).
+ *  So is a daemon's claim: clearing it lets `cast send --cancel` take the row. */
 export function isAlreadyRepended(
   msg: { status: string } & PendingRowFields,
   retryCount = 0,
@@ -282,7 +284,7 @@ export function isAlreadyRepended(
   force?: boolean,
 ): boolean {
   return msg.status === "pending" && (msg.retry_count ?? 0) === retryCount && msg.delivered_at === undefined
-    && msg.paste_verified_at === undefined && msg.delivery_disposition_reason === hold?.reason
+    && msg.paste_verified_at === undefined && msg.claimed_at === undefined && msg.delivery_disposition_reason === hold?.reason
     && msg.delivery_hold_screen === hold?.screen && (!force || msg.delivery_force === true);
 }
 

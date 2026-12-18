@@ -20,7 +20,7 @@ import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MAR
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
-import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
+import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, listAssigneeFilter, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
@@ -4619,12 +4619,13 @@ accountsCmd
   )
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
+  .option("--force", "with --continue: switch even onto an account with no room")
   .action(async (name: string, options: any) => {
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const reviveArgs = { profile: name, include_subagents: options.includeSubagents === true };
+      const reviveArgs = { profile: name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
       const probe = await cliPost("/cli/accounts/switch", { ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
@@ -10998,10 +10999,9 @@ program
         call.summary_status === "failed" ? "summary generation failed" : "summary pending";
       console.log(`\n${c.dim}(${why})${c.reset}`);
     }
-    if ((call.action_items || []).length > 0) {
-      console.log(`\n${c.bold}Action items${c.reset}`);
-      call.action_items.forEach((a: string, i: number) => console.log(`  ${i + 1}. ${a}`));
-    }
+    if ((call.action_items || []).length > 0) console.log(`\n${c.bold}Action items${c.reset}\n${call.action_items.map((a: string, i: number) => `  ${i + 1}. ${a}`).join("\n")}`);
+    if (call.notes) console.log(`\n${c.bold}Full notes${c.reset}\n${(await import("@codecast/shared/contracts/callNotes")).formatCallNotes(call.notes, handle)}`);
+    else if (call.notes_status === "pending") console.log(`\n${c.dim}(full notes pending)${c.reset}`);
     if ((call.tasks || []).length > 0) {
       console.log(`\n${c.bold}Tasks${c.reset}`);
       for (const t of call.tasks) console.log(`  ${c.cyan}${t.short_id}${c.reset} ${t.title} ${c.dim}(${t.status})${c.reset}`);
@@ -17904,6 +17904,7 @@ work
   .option("-n, --limit <n>", "Max results", countOption, 50)
   .option("-q, --query <text>", "Filter by title/description (case-insensitive)")
   .option("--assignee <name>", "Filter by assignee: a person (username, 'me', or user ID) or a role (@handle)")
+  .option("--mine", "Only tasks assigned to you (the same as --assignee me)")
   .option("--chain <person>", "Everything in a person's reporting chain: their tasks and the tasks of every role under them ('me', a name, or a handle)")
   .option("--label <label>", "Filter by label (case-insensitive)")
   .option("--plan <plan_id>", "Filter by plan")
@@ -17921,7 +17922,13 @@ work
     if (options.ready) body.ready = true;
     if (options.derived || options.all) body.include_derived = true;
     if (options.query) body.query = options.query;
-    if (options.assignee) body.assignee = options.assignee;
+    try {
+      const assignee = listAssigneeFilter(options);
+      if (assignee) body.assignee = assignee;
+    } catch (err) {
+      console.error(`Error: ${(err as Error).message}`);
+      process.exit(1);
+    }
     if (options.chain) body.chain = options.chain;
     if (options.label) body.label = options.label;
     if (options.plan) body.plan_id = options.plan;
@@ -18385,7 +18392,7 @@ work
   .option("-t, --title <title>", stdinText("New title"))
   .option("-d, --description <text>", stdinText("New description"))
   .option("--assignee <name>", "New assignee")
-  .option("--labels <labels>", "Comma-separated labels")
+  .option("--labels <labels>", "Comma-separated labels, replacing the current ones (\"\" or none clears)")
   .option("--project <ref>", "Project ID, short ID, or title substring")
   .option("--project-path <path>", "Project directory path")
   .option("--plan <plan_id>", "Plan short ID to associate this task with")
@@ -18438,7 +18445,7 @@ work
     if (options.title) body.title = options.title;
     if (options.description !== undefined) body.description = options.description;
     if (options.assignee !== undefined) body.assignee = options.assignee;
-    if (options.labels) body.labels = options.labels.split(",").map((s: string) => s.trim());
+    if (options.labels !== undefined) body.labels = (await import("./taskClaim.js")).parseLabelsReplacement(options.labels);
     if (options.project !== undefined) body.project_id = await resolveProjectId(options.project);
     if (options.projectPath !== undefined) body.project_path = options.projectPath;
     if (options.plan) body.plan_id = options.plan;

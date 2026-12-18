@@ -207,10 +207,10 @@ describe("mobile principal outbox binding", () => {
   test("binds trusted-principal storage and immediately replays it", () => {
     expect(authSource).toContain("openPrincipalDispatchOutbox(principalId)");
     expect(authSource).toContain(
-      "store._setOutbox(outbox.enqueue, outbox.remove, outbox.load)",
+      "store._setOutbox(outbox.enqueue, outbox.remove, outbox.load, outbox.update)",
     );
     const install = authSource.indexOf(
-      "store._setOutbox(outbox.enqueue, outbox.remove, outbox.load)",
+      "store._setOutbox(outbox.enqueue, outbox.remove, outbox.load, outbox.update)",
     );
     const ready = authSource.indexOf("setOutboxReadySubject(subject)", install);
     expect(ready).toBeGreaterThan(install);

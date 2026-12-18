@@ -448,6 +448,27 @@ describe("reporting a machine's checkouts", () => {
     expect(lines.some((l) => l.includes("started an agent to clear it (jx3), a worker of @head-of-people"))).toBe(true);
   });
 
+  test("a standing session the server refuses as a parent (a seat adopted a teammate's session) leaves the agent with the writer", async () => {
+    const root = repo();
+    pushUpstream(root, "a.ts", "main's a.ts\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
+    const spawns: any[] = [];
+    const lines: string[] = [];
+    const post = async (p: string, b: any) => {
+      if (p !== "/cli/spawn") return {};
+      spawns.push(structuredClone(b));
+      if (b.parent_session === "conv_standing") throw new Error(`Uncaught Error: Parent session "conv_standing" not found among your sessions`);
+      return { short_id: "jx4" };
+    };
+    const head = sh(root, "rev-parse", "HEAD");
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    const deps = { post, sendBrief: async () => "sent" as const, deviceId: "dev-13", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-13.json"), askDir: configDir, log: (l: string) => lines.push(l), newestSession: () => "a-finished-writer", standingParent: async () => ({ session: "conv_standing", role: "@head-of-people" }) };
+    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 });
+    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN });
+    expect(spawns.map((s) => s.parent_session)).toEqual(["conv_standing", "a-finished-writer"]);
+    expect(lines.some((l) => l.includes("started an agent to clear it (jx4), a worker of a-finished-writer"))).toBe(true);
+  });
+
   test("the standing session is the whole-workspace role's, in the checkout's workspace, and only one this machine's person hosts", async () => {
     const root = repo();
     const reads: Array<[string, any]> = [];

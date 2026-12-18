@@ -8,6 +8,7 @@ import { heldKeysFor } from "./lib/accessKeys";
 import { addWaitCore, removeWaitCore, type AddWaitInput } from "./taskWaits";
 import { relateCore } from "./taskLinks";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
+import { PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
 import { snoozeCore, type ParkWire } from "./decisionSnooze";
@@ -94,6 +95,7 @@ import {
   canFileConversation,
 } from "./buckets";
 import { advanceLocalViewRevision, runLocalCommand } from "./localFirstCommands";
+import { withoutCommandWrites } from "./lib/reconfigureWrites";
 import { RECEIPT_OWNS_SERVER_WRITE, hasReceiptCommandId, receiptCommandId, receiptLocalResult, receiptOrLegacyCommandId, runReceiptBackedCreate, validatedCreateContinuation } from "./dispatchReceipts";
 import { deleteRecordingRun } from "./callRecordings";
 import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./sessionOwners";
@@ -190,25 +192,6 @@ const TABLE_CONFIG: Record<string, TableConfig> = {
   },
 };
 
-const PATCH_ONLY_ACTIONS = new Set([
-  "answerDecision", "applyWorkbench", "clearCurrentConversation", "clearSelection",
-  "clearSidePanelSession", "closeSidePanel", "closeTab", "deferSession", "dimSession",
-  "initPagination", "injectSession", "markKilling", "navigateToSession", "openSidePanel", "openTab",
-  "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
-  "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
-  "setActiveProjectFilter", "setCloudSessionMode", "setCloudSharedCheckout", "setConversationAgent",
-  "setConversationAgentDefinition", "setConversationClaudeProfile", "setConversationModel", "setCurrentConversation", "setCurrentSession",
-  "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
-  "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
-  "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",
-  "stageInsertLeaf", "stageMoveLeaf", "stageSetLeafPath", "stageSetLeafPinned", "stageSetSizes",
-  "switchTab", "toggleBucketFilterTerm", "toggleCollapsedSection",
-  "toggleFavorite", "toggleProjectFilterTerm", "toggleSidePanel", "touchMru",
-  "updateClientDismissed", "updateSessionProject", "updateTab", "wakeSnoozedSession",
-  "wsHide", "wsSetPresentation", "wsSetSize", "wsShow",
-  "wsToggle",
-]);
-
 export function isDispatchAction(action: string): boolean {
   return Object.prototype.hasOwnProperty.call(SIDE_EFFECTS, action) || PATCH_ONLY_ACTIONS.has(action);
 }
@@ -255,7 +238,7 @@ export const dispatch = mutation({
       !(hasReceiptCommandId(result) && RECEIPT_OWNS_SERVER_WRITE.has(action))
     ) {
       const close = EXPLICIT_CLOSE_ACTIONS.has(action);
-      await applyPatches(ctx, userId, patches, { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs) });
+      await applyPatches(ctx, userId, withoutCommandWrites(action, actionArgs, patches), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs) });
     }
 
     const out = sideEffect ? await sideEffect(ctx, userId, actionArgs, result) : undefined;
@@ -2597,6 +2580,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setTeamAppsPolicy: async (ctx, _userId, [teamId, fields]: [string, { install?: boolean; full_access?: boolean }]) => {
     return await ctx.runMutation!((api as any).teams.setAppsPolicy, { team_id: teamId as Id<"teams">, install: fields.install, full_access: fields.full_access });
   },
+  setTeamRecordHuddles: async (ctx, _userId, [teamId, on]: [string, boolean]) => {
+    return await ctx.runMutation!((api as any).teams.setRecordHuddles, { team_id: teamId as Id<"teams">, on });
+  },
+
   setTeamWorkspaceAgent: async (ctx, _userId, [teamId, roleId]: [string, string | null]) => {
     return await ctx.runMutation!((api as any).anchors.setWorkspaceAgent, { team_id: teamId as Id<"teams">, role_id: roleId as Id<"org_roles"> | null });
   },
@@ -3593,6 +3580,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   // Settings › Voice, dictation and Phone (dispatchSettings.ts).
   ...SETTINGS_SIDE_EFFECTS,
+  setCallAgentMuted: async (ctx, _userId, [roomKey, conversationId, muted]: [string, string, boolean]) => await ctx.runMutation!(api.callFace.setAgentMuted, { room_key: roomKey, conversation_id: conversationId, muted: !!muted }),
   // A picture of the call taken off its public link (store
   // deleteCallFrameShare drops the row first). Already gone is acknowledged.
   deleteCallFrameShare: async (ctx, _userId, [shareId]: [string]) => {
@@ -3787,6 +3775,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   clearLiveFlowHold: async (ctx, userId, [id]: [string]) => {
     const flowId = ctx.db.normalizeId("live_flows", id);
     await clearHoldCore(ctx, userId, flowId ? await ctx.db.get(flowId) : null);
+  },
+  requestIdlePark: async (ctx, _userId, [device_id]: [string]) => {
+    return ctx.runMutation!(api.machineResources.requestIdlePark, { device_id });
   },
   setSessionBackground: async (ctx, _userId, [device_id, session_id, background]: [string, string, boolean]) => {
     return ctx.runMutation!(api.machineResources.setSessionBackground, { device_id, session_id, background });

@@ -4,6 +4,7 @@ import { useCallback, useMemo } from "react";
 import { useInboxStore } from "../../store/inboxStore";
 import type { UserRest } from "@codecast/shared/contracts";
 import { overlayConversationId } from "../../store/workspace";
+import { tabShowsSession } from "../../store/stageSplit";
 import {
   animatedCloseSessions,
   animatedHideSession,
@@ -41,7 +42,8 @@ export function useTriageActions(isOnInboxPage: boolean) {
   const hide = useCallback((id: string, mode: "stash" | "close", source: TriageSource = "key", advance = true) => {
     const store = useInboxStore.getState();
     if (mode === "stash") checkMilestone("m-first-stash");
-    if (advance && !isOnInboxPage) {
+    // A pane showing it keeps it, so nothing is selected in its place.
+    if (advance && !isOnInboxPage && !tabShowsSession(store.tabs.find((t) => t.id === store.activeTabId), [id])) {
       const ordered = store.visualOrder();
       const idx = ordered.findIndex((s) => s._id === id);
       const next = ordered.slice(idx + 1).find((s) => s._id !== id)

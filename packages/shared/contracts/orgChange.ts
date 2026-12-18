@@ -143,6 +143,10 @@ export type OrgLogEffects = {
   /** A fresh restart retired this standing session for a new one. It kills
    *  the old session, so the history cannot undo it. */
   restarted_fresh?: { previous: { conversation_id: string; short_id: string } };
+  /** The seat moved to a session that already ran (`cast role adopt`, or a
+   *  handoff from the seat) and this standing session retired. It kills the
+   *  old session, so the history cannot undo it either. */
+  reseated?: { previous: { conversation_id: string; short_id: string }; via: "adopt" | "handoff" };
 };
 
 export type OrgLogRow = {

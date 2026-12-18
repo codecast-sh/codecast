@@ -31,6 +31,9 @@ export type CallRoomFlags = {
    *  is starting or filming. What every call surface's red mark paints, for
    *  everyone in the room. Absent on rows from a server that predates it. */
   recording?: boolean;
+  /** The agents someone in the room muted (callFace.setAgentMuted), as their
+   *  conversation ids, sorted and comma-joined. Read through agentMuted. */
+  agents_muted?: string;
 };
 
 /** One live huddle as calls.getLiveRooms projects it, minus the room flags

@@ -12,6 +12,7 @@ import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
 import { DEFAULT_LINE_SLUG, LINE_SLUG_RE, andList, lineSlugOf, orgAuthorityGrantsError, authorityWords, orgEveryToMs, orgTenureError, type OrgAuthorityGrant } from "@codecast/shared/contracts/orgProposal";
 import { WAKE_TUNE, briefBudget, briefOverBudgetMessage, msToEvery, roleWakeOf, wakeTuneRefusal, type RoleWake } from "@codecast/shared/contracts/rolePlaybook";
 import { intervalMs } from "@codecast/shared/contracts/orgTemplateManifest";
+import { standingDropRefusal } from "@codecast/shared/contracts/briefStanding";
 import { EXECUTIVE_ASSISTANT_HANDLE, EXECUTIVE_ASSISTANT_NAME, leadScopeChange, type AssistantReach } from "@codecast/shared/contracts/orgLead";
 import { EXECUTIVE_ASSISTANT_JOB } from "@codecast/shared/contracts/executiveAssistantPrompt";
 import { roleIdentity } from "@codecast/shared/contracts/orgIdentity";
@@ -559,7 +560,6 @@ async function updateRole(
   const took = gained ? await takeOverSessionsSoon(ctx, userId, role._id, { leave: args.leave_sessions }) : null;
   return { ...updated, ...(overlaps ? { overlaps } : {}), ...(reports_outside.length ? { reports_outside } : {}), ...(took ? { took_over: { ...took, phrase: takeoverPhrase(updated.handle, took, true) } } : {}), ...(handoffs.length ? { handoffs } : {}) };
 }
-
 
 export async function performReparentRole(
   ctx: Ctx,
@@ -1247,8 +1247,8 @@ async function insertBriefDoc(ctx: Ctx, userId: Id<"users">, role: any, content:
 }
 
 // The conversation an adopt names must be the caller's own plain session: not
-// a hand (it reports to a seat already) and not another role's standing
-// session. The role's own standing session is accepted, so a repeat is a no-op.
+// another role's hand (it reports to a seat already) and not another role's
+// standing session. The role's own standing session is accepted, so a repeat is a no-op.
 // A lead hired for a project takes over the session the project was already
 // being talked to in (session-projects.md SP4): the canonical session of the
 // one scope project that has one. Several, or none, start a fresh seat.
@@ -1275,7 +1275,8 @@ async function requireAdoptable(ctx: Ctx, userId: Id<"users">, role: any, ref: s
     return !!anchor && anchor.status !== "decommissioned" && (await userCanAdminAnchor(ctx, userId, anchor));
   }, callerFirst(userId));
   if (!conv) throw new Error("Session not found, or you are not one of its owners");
-  if (conv.org_role_id) throw new Error("That session already reports to a role, so it cannot become a role's standing session");
+  // A hand of this same role may become its seat (an older handoff's continuation); seating unnests it.
+  if (conv.org_role_id && String(conv.org_role_id) !== String(role._id)) throw new Error("That session already reports to a role, so it cannot become a role's standing session");
   // A pointer at a live role refuses; one left by a seat retired before
   // retire learned to clear it is stale and the row is free.
   if (conv.standing_role_id && String(conv.standing_role_id) !== String(role._id)) {
@@ -1307,12 +1308,14 @@ export async function performProvisionRole(
 // session before the role's routines arm there (carrySeat).
 type ProvisionRoleArgs = { role_id: string; model?: string; project_path?: string; agent_type?: string; adopt_conversation_id?: string; announce?: string; fresh?: boolean; host_user_id?: Id<"users">; target_device_id?: string; carry_from?: Id<"conversations"> };
 
+// `authorized`: the role row when another door already allowed the reseat (reseatRole).
 async function performProvisionRoleCore(
   ctx: any,
   userId: Id<"users">,
   args: ProvisionRoleArgs,
+  authorized?: any,
 ): Promise<any> {
-  const role = await requireRole(ctx, userId, args.role_id, "admin");
+  const role = authorized ?? await requireRole(ctx, userId, args.role_id, "admin");
   if (role.status === "retired") throw new Error("That role is retired");
   const projectSession = args.adopt_conversation_id || args.fresh ? undefined : await projectSessionToSeat(ctx, role);
   const adopt = args.adopt_conversation_id
@@ -1888,17 +1891,9 @@ async function performResumeRoleCore(ctx: any, userId: Id<"users">, args: { role
   return await ctx.db.get(role._id);
 }
 
-// restart — kill and resume the standing session. `fresh` starts a new
-// conversation instead, seeded the way a first standing session is, and
-// retires the old one: its anchor decommissioned, its seat markers cleared,
-// and its thread kept as the role's previous standing session. The new
-// session runs where the old one ran (its runner and its machine, not the
-// caller's), keeps the old seat's Slack channels, and a project whose
-// canonical session was the old seat points at the new one. What the old seat
-// was waiting on moves with the role (carrySeat): its triggers in the state
-// they stood in and its queued turns. The kill then takes only what was the
-// old process's own. A fresh restart cannot be undone from the org history:
-// the old session is already killed.
+// restart — kill and resume the standing session. `fresh` moves the seat to
+// a new conversation seeded the way a first standing session is, and retires
+// the old one (reseatRole).
 const FRESH_SEAT_START_MS = 2 * 60_000;
 
 async function latestRestartSeated(ctx: any, role: any, conv: any): Promise<boolean> {
@@ -1924,7 +1919,7 @@ async function onlineDeviceOf(ctx: any, conv: any): Promise<string | undefined> 
 }
 
 /** The turns a session has not taken yet: sent and waiting, or parked. */
-async function queuedTurnsOf(ctx: any, conversationId: Id<"conversations">): Promise<any[]> {
+export async function queuedTurnsOf(ctx: any, conversationId: Id<"conversations">): Promise<any[]> {
   const rows: any[] = [];
   for (const status of ["pending", "held"] as const) {
     rows.push(...await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect());
@@ -1970,7 +1965,7 @@ async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: a
   const ahead: any[] = await ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", to._id)).collect();
   const after = Math.max(Date.now(), ...ahead.map(queueOrder)) + 1;
   for (const [i, row] of queued.entries()) {
-    await ctx.db.patch(row._id, { conversation_id: to._id, owner_user_id: to.user_id, kill_generation: to.pending_kill_generation ?? 0, queue_at: after + i });
+    await ctx.db.patch(row._id, { conversation_id: to._id, owner_user_id: to.user_id, kill_generation: to.pending_kill_generation ?? 0, queue_at: after + i, moved_from_conversation_id: row.moved_from_conversation_id ?? fromId });
   }
   if (queued.some((row) => row.status === "pending")) await ctx.db.patch(to._id, { has_pending_messages: true });
   await clearHasPendingIfQuiet(ctx, fromId);
@@ -1987,9 +1982,7 @@ export async function performRestartRole(ctx: any, userId: Id<"users">, args: { 
     await enqueueKillAndResume(ctx, conv.user_id, seat);
     return { role_id: role._id, conversation_id: conv._id, short_id: conv.short_id };
   }
-  if (role.status === "retired") throw new Error("That role is retired");
-  // A fresh seat would start its routines and opening as if the role ran.
-  if (role.status === "paused") throw new Error(`@${role.handle} is paused: resume it first (cast role resume @${role.handle}), then restart it fresh`);
+  refuseReseat(role, "restart it fresh");
   const shortOf = (c: any) => c.short_id ?? String(c._id).slice(0, 7);
   // A second press: the seat a fresh restart started moments ago, whose start
   // is still on its way, is already the fresh session. The role's latest log
@@ -2006,33 +1999,51 @@ export async function performRestartRole(ctx: any, userId: Id<"users">, args: { 
     const member = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", conv.user_id).eq("team_id", role.team_id)).first();
     if (!member) throw new Error(`${personName(await ctx.db.get(conv.user_id))}, who runs @${role.handle}'s seat, is no longer on the team: run cast role move @${role.handle} on a team member's machine first, then restart it fresh`);
   }
+  return reseatRole(ctx, userId, role, conv, { fresh: true });
+}
+
+// A retired role has no seat to move; a paused one would start its routines on the new seat.
+export function refuseReseat(role: any, then: string): void {
+  if (role.status === "retired") throw new Error("That role is retired");
+  if (role.status === "paused") throw new Error(`@${role.handle} is paused: resume it first (cast role resume @${role.handle}), then ${then}`);
+}
+
+// The one way a role's seat moves (fresh restart, `cast role adopt`, handoff.ts
+// moveSeatToContinuation). The old seat retires: anchor decommissioned, markers
+// cleared, thread kept as the previous standing session, session killed once its
+// work moved. The new seat is a fresh session run where the old one ran, or an
+// existing session seated as provision --adopt seats one. It keeps the old seat's
+// Slack channels and projects, and carrySeat moves its triggers and queued turns.
+// Not undoable from the org history: the old session is already killed.
+type NewSeat = { fresh: true } | { adopt: any; via: "adopt" | "handoff" };
+
+export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv: any, to: NewSeat): Promise<any> {
+  const shortOf = (c: any) => c.short_id ?? String(c._id).slice(0, 7);
   // A message on the fenced delivery path holds a place in the old session's
   // own sequence, so it cannot move to another session.
+  const verb = "fresh" in to ? "restart it fresh" : to.via === "handoff" ? "hand it off" : "adopt a session";
   const fenced = (await queuedTurnsOf(ctx, conv._id)).filter(isFencedPendingMessage).length;
-  if (fenced) throw new Error(`@${role.handle}'s seat has ${fenced} queued message${fenced === 1 ? "" : "s"} that cannot move to a new session: let ${fenced === 1 ? "it" : "them"} deliver, or cancel ${fenced === 1 ? "it" : "them"}, then restart it fresh`);
+  if (fenced) throw new Error(`@${role.handle}'s seat has ${fenced} queued message${fenced === 1 ? "" : "s"} that cannot move to a new session: let ${fenced === 1 ? "it" : "them"} deliver, or cancel ${fenced === 1 ? "it" : "them"}, then ${verb}`);
   return withOrgChange(ctx, userId, { kind: "adopt" }, async () => {
     const now = Date.now();
     const anchor = await ctx.db.get(role.anchor_id);
     const retiring = anchor && anchor.status !== "decommissioned" ? anchor : null;
     const previous = { conversation_id: String(conv._id), short_id: shortOf(conv) };
-    await noteOrgChange(ctx, userId, whereOfRole(role), { kind: "adopt", subject: roleSubject(role), before: { standing_session: previous }, effects: { restarted_fresh: { previous } } });
+    await noteOrgChange(ctx, userId, whereOfRole(role), { kind: "adopt", subject: roleSubject(role), before: { standing_session: previous }, effects: "fresh" in to ? { restarted_fresh: { previous } } : { reseated: { previous, via: to.via } } });
     const channels: any[] = anchor ? await ctx.db.query("anchor_channels").withIndex("by_anchor", (q: any) => q.eq("anchor_id", anchor._id)).collect() : [];
     // The old anchor steps aside so the role can hold a new one; its session
     // is killed only once its work has moved (carrySeat).
     if (retiring) await ctx.db.patch(retiring._id, { status: "decommissioned", updated_at: now });
     await ctx.db.patch(conv._id, { standing_role_id: undefined, anchor_id: undefined, acting_user_id: undefined, updated_at: now });
     await ctx.db.patch(role._id, { previous_standing_conversation_id: conv._id, updated_at: now });
-    const provisioned = await performProvisionRole(ctx, userId, {
-      role_id: String(role._id),
-      project_path: conv.project_path ?? undefined,
-      model: conv.model ?? anchor?.model ?? undefined,
+    const seat = "fresh" in to
       // A backend a device can start (not the hosted assistant's).
-      agent_type: BACKENDS.has(conv.agent_type) ? conv.agent_type : undefined,
-      fresh: true,
-      host_user_id: conv.user_id,
-      target_device_id: await onlineDeviceOf(ctx, conv),
-      carry_from: conv._id,
-    });
+      ? { project_path: conv.project_path ?? undefined, model: conv.model ?? anchor?.model ?? undefined, agent_type: BACKENDS.has(conv.agent_type) ? conv.agent_type : undefined,
+        fresh: true, host_user_id: conv.user_id, target_device_id: await onlineDeviceOf(ctx, conv) }
+      : { adopt_conversation_id: String(to.adopt._id), host_user_id: to.adopt.user_id };
+    const reread = await ctx.db.get(role._id);
+    const provisioned = await withOrgChange(ctx, userId, { kind: "adopt" }, () =>
+      performProvisionRoleCore(ctx, userId, { role_id: String(role._id), ...seat, carry_from: conv._id }, reread));
     if (retiring) await decommissionAnchorRow(ctx, retiring, { keepChannels: true });
     for (const ch of channels) await ctx.db.patch(ch._id, { anchor_id: provisioned.anchor_id });
     if (provisioned.conversation_id) {
@@ -2040,9 +2051,31 @@ export async function performRestartRole(ctx: any, userId: Id<"users">, args: { 
       const pointing: any[] = await ctx.db.query("projects").withIndex("by_default_session", (q: any) => q.eq("default_session_id", conv._id)).collect();
       for (const project of pointing) await ctx.db.patch(project._id, { default_session_id: provisioned.conversation_id });
     }
-    return { role_id: role._id, conversation_id: provisioned.conversation_id, short_id: provisioned.short_id, fresh: true, previous_conversation_id: conv._id, previous_short_id: previous.short_id };
+    return { role_id: role._id, conversation_id: provisioned.conversation_id, short_id: provisioned.short_id, ...("fresh" in to ? { fresh: true } : { adopted: true }), previous_conversation_id: conv._id, previous_short_id: previous.short_id };
   });
 }
+
+// adopt — `cast role adopt <handle> <session>`: an existing session that passes
+// requireAdoptable becomes the standing session and the old seat retires as in a
+// fresh restart. Naming the current seat is a no-op; a seatless role is provisioned onto it.
+export async function performAdoptRole(ctx: any, userId: Id<"users">, args: { role_id: string; session: string }): Promise<any> {
+  const role = await requireRole(ctx, userId, args.role_id, "admin");
+  refuseReseat(role, "adopt a session");
+  const target = await requireAdoptable(ctx, userId, role, args.session);
+  const conv = await standingConversationOf(ctx, role);
+  const shortOf = (c: any) => c.short_id ?? String(c._id).slice(0, 7);
+  if (conv && String(conv._id) === String(target._id)) return { role_id: role._id, conversation_id: conv._id, short_id: shortOf(conv), already: true };
+  if (!conv) {
+    const provisioned = await performProvisionRole(ctx, userId, { role_id: String(role._id), adopt_conversation_id: String(target._id) });
+    return { role_id: role._id, conversation_id: provisioned.conversation_id, short_id: provisioned.short_id, adopted: true };
+  }
+  return reseatRole(ctx, userId, role, conv, { adopt: target, via: "adopt" });
+}
+
+export const adopt = mutation({
+  args: { api_token: v.optional(v.string()), role_id: v.string(), session: v.string() },
+  handler: async (ctx, { api_token, ...args }) => performAdoptRole(ctx, await requireCaller(ctx, api_token), args),
+});
 
 // move — run a role on the caller's machine: its standing session is pulled
 // onto the caller's device the way `cast pull` does it, and across accounts
@@ -2231,6 +2264,8 @@ export async function performBriefEdit(ctx: any, userId: Id<"users">, args: { ro
   const now = Date.now();
   let briefDocId = role.brief_doc_id;
   const briefDoc = briefDocId ? await ctx.db.get(briefDocId) : null;
+  const dropped = isOwnSession ? standingDropRefusal(briefDoc?.content, content) : null;
+  if (dropped) throw new Error(dropped);
   let revision = docRevision(content, 0);
   if (!briefDoc) {
     briefDocId = await insertBriefDoc(ctx, userId, role, content);

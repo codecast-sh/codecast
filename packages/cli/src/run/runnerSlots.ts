@@ -40,6 +40,8 @@ export interface SlotsCtx {
 export function runnerSlots(c: SlotsCtx) {
   const { fs, path, cp, crypto, sh, must, readJson, writeJson, ROOT, PLATFORM, ARCH, now, note, frame, withLock, renewLease, rmTree, killGroup, SetupError, Cancelled, INSTALL_TIMEOUT_MS, slotPath, slotMetaFile, repoKey } = c;
 
+  // What an install reads. workspace/reinstall.ts `depsChangedBetween` restates this rule for `cast ws install --since`
+  // (this file can import nothing): change both together.
   const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"];
   const depsKeyFor = (spec: RunSpecWire, tree: string) => {
     const files = new Set<string>();
@@ -64,7 +66,7 @@ export function runnerSlots(c: SlotsCtx) {
     for (const f of LOCKFILES) {
       const p = path.join(tree, f);
       if (f.endsWith(".lockb") || !fs.existsSync(p)) continue;
-      for (const m of fs.readFileSync(p, "utf-8").matchAll(/@file:([^"'\s,)]+)/g)) if (!m[1]!.includes("..")) local.add(m[1]!.replace(/\/+$/, ""));
+      for (const m of fs.readFileSync(p, "utf-8").matchAll(/@file:([^"'\s,)]+)/g)) if (!m[1]!.includes("..")) local.add(m[1]!.replace(/^\.\//, "").replace(/\/+$/, ""));
     }
     for (const dir of [...local].sort()) h.update(`file:${dir}=${sh("git", ["-C", tree, "rev-parse", `HEAD:${dir}`]).out}\n`);
     return h.digest("hex").slice(0, 24);

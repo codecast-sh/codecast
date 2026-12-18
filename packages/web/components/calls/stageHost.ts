@@ -30,8 +30,9 @@ export type StageHost = {
    *  render of the rows that ring the followed face. */
   useFollowLeader?: () => string | null;
   /** What the viewer may do to this participant, beside their name (a
-   *  member putting a guest out). Null for nothing. */
-  personActions?: (p: { identity: string; name: string; variant: "tile" | "row" }) => ReactNode;
+   *  member putting a guest out, muting or removing an agent). Null for
+   *  nothing. `small` is a strip tile beside a share. */
+  personActions?: (p: { identity: string; name: string; variant: "tile" | "row"; small?: boolean }) => ReactNode;
   /** Open what the viewer may do to this participant (put them out of the
    *  call), on a right click of their tile or row. */
   openPersonMenu?: (e: MouseEvent, p: { identity: string; name: string }) => void;

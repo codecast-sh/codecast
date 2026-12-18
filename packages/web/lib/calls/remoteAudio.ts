@@ -10,6 +10,9 @@ import { Room, RemoteTrack, Track } from "livekit-client";
 import { useInboxStore } from "../../store/inboxStore";
 import { track as trackEvent } from "../analytics";
 import { arriving, unheardAfter, voiceFault, type VoiceFault } from "./audioHealth";
+import { micKindOf, newCallQuality, noteMic, noteVoices, summarizeCall, type CallQuality, type VoiceStats } from "./callQuality";
+import { verifyClearMic } from "./joinPrefs";
+import { isKrispActiveOnRoom, noiseFilterFellBehind, noiseFilterStalls } from "./krispFilter";
 
 type Held = { el: HTMLMediaElement; track: RemoteTrack };
 
@@ -113,13 +116,42 @@ const reportedFaults = new Set<string>();
 /** Judge every voice on a short beat while `getRoom` holds a call. */
 export function startAudioWatch(getRoom: () => Room | null) {
   currentRoom = getRoom;
-  if (audioWatch) return;
-  audioWatch = setInterval(() => void checkAudio(), AUDIO_WATCH_MS);
+  if (!audioWatch) {
+    quality = newCallQuality();
+    audioWatch = setInterval(() => void checkAudio(), AUDIO_WATCH_MS);
+  }
+  checkOwnMic(getRoom());
+}
+
+// What the call sounded like, kept beat by beat and sent when it ends
+// (lib/calls/callQuality).
+let quality: CallQuality | null = null;
+
+// The mirror of the watch, for this window's own microphone: each capture the
+// call opens (the join's, an unmute's, a device switch's) is a moment to ask
+// whether the microphone a call prefers over a headset's is alive (joinPrefs).
+let ownMic: MediaStreamTrack | null = null;
+
+function checkOwnMic(r: Room | null) {
+  const track: any = r?.localParticipant?.getTrackPublication?.(Track.Source.Microphone)?.track;
+  const raw: MediaStreamTrack | null = track?._mediaStreamTrack ?? track?.mediaStreamTrack ?? null;
+  if (quality && r) {
+    const filter = noiseFilterFellBehind(r) ? "fell_behind" : isKrispActiveOnRoom(r) ? "krisp" : "browser";
+    noteMic(quality, raw?.readyState === "live" ? micKindOf(raw.label) : "none", filter, noiseFilterStalls(r));
+  }
+  if (raw === ownMic) return;
+  // Devices not listed yet: this capture is asked about again on the next beat.
+  if (raw?.readyState === "live" && !verifyClearMic()) return;
+  ownMic = raw;
 }
 
 function stopAudioWatch() {
   if (audioWatch) clearInterval(audioWatch);
   audioWatch = null;
+  ownMic = null;
+  const heard = quality && summarizeCall(quality);
+  quality = null;
+  if (heard) trackEvent("call_audio_quality", heard);
   lastPackets.clear();
   audioMisses.clear();
   reportedFaults.clear();
@@ -154,15 +186,17 @@ function elementPlays(el: HTMLMediaElement, track: RemoteTrack): boolean {
 export async function checkAudio(): Promise<VoiceFault[]> {
   const r = currentRoom();
   if (!r || audioWatchBusy) return [];
+  checkOwnMic(r);
   audioWatchBusy = true;
   try {
     const readings = await Promise.all(
       remoteVoices(r).map(async (v) => {
         const held = audioEls.get(v.key);
-        let packets: number | null = null;
+        let stats: VoiceStats | null = null;
         try {
-          packets = ((await (v.track as any)?.getReceiverStats?.()) as any)?.packetsReceived ?? null;
+          stats = ((await (v.track as any)?.getReceiverStats?.()) as VoiceStats | undefined) ?? null;
         } catch {}
+        const packets = stats?.packetsReceived ?? null;
         const fault = voiceFault({
           identity: v.identity,
           expected: v.expected,
@@ -173,10 +207,13 @@ export async function checkAudio(): Promise<VoiceFault[]> {
         });
         const came = arriving(lastPackets.get(v.identity), packets);
         lastPackets.set(v.identity, packets);
-        return { v, held, fault, arriving: came };
+        return { v, held, fault, arriving: came, stats };
       }),
     );
     if (r !== currentRoom()) return [];
+    if (quality) {
+      noteVoices(quality, readings.map((x) => ({ identity: x.v.identity, speaking: x.v.expected && x.arriving, stats: x.stats })));
+    }
     for (const { v, held, fault, arriving: came } of readings) {
       if (fault === "ok" || !v.track) continue;
       if (!reportedFaults.has(`${v.identity}:${fault}`)) {

@@ -17,7 +17,7 @@ import type { DecisionViewState } from "../../hooks/useDecisionView";
 import { currentViewId, isViewDirty, prefsForSaving, VIEW_ID_KEY } from "../../lib/savedViews";
 import {
   arrangeDecisions, filterCounts, tabCounts, DECISION_AGES, DECISION_AXES, DECISION_AXIS_LABEL, DECISION_KINDS, DECISION_KIND_LABEL,
-  DECISION_SORTS, DECISION_SORT_LABEL, DECISION_TAB_LABEL, SESSION_SOURCE, FLOW_SOURCE, type DecisionAxis, type DecisionTab,
+  DECISION_SORTS, DECISION_SORT_LABEL, DECISION_TAB_LABEL, SESSION_SOURCE, FLOW_SOURCE, isTerminalAsk, type DecisionAxis, type DecisionTab,
 } from "../../lib/decisions/decisionRows";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { DecisionListRow, type DecisionRowCtx } from "./DecisionListRow";
@@ -63,8 +63,9 @@ export type DecisionListProps = {
   publishOrder?: boolean;
 };
 
-/** A priority card is acted on only through the card (isPriorityCard): it never joins a selection, so no bulk verb reaches it. */
-const selectableDecision = (d: SessionDecisionItem) => !isPriorityCard(d);
+/** A priority card is acted on only through the card (isPriorityCard), and a terminal ask only in its session: neither
+ *  joins a selection, so no bulk verb reaches it. */
+const selectableDecision = (d: SessionDecisionItem) => !isPriorityCard(d) && !isTerminalAsk(d);
 
 export function DecisionList({ title, page, state, rows, tabs = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"], hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder }: DecisionListProps) {
   const { view, set, prefs, replace } = state;
@@ -101,7 +102,8 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
     icon: g.axis === "owner" ? (g.value === "none" ? <UserRound className="w-3.5 h-3.5 text-sol-text-dim" /> : <span className="w-4 h-4 flex items-center justify-center">{owners.get(g.value)?.face}</span>) : undefined,
   })) ?? null, [arranged.groups, owners]);
 
-  const order = useMemo(() => (arranged.groups ? arranged.groups.flatMap((g) => g.items) : arranged.items).map((d) => d.short_id ?? d._id).join(","), [arranged]);
+  // A terminal ask has no decision page, so the pager's walk leaves it out.
+  const order = useMemo(() => (arranged.groups ? arranged.groups.flatMap((g) => g.items) : arranged.items).filter((d) => !isTerminalAsk(d)).map((d) => d.short_id ?? d._id).join(","), [arranged]);
   useWatchEffect(() => {
     if (!publishOrder) return;
     publishDecisionOrder(order ? order.split(",") : []);

@@ -8,7 +8,7 @@ import { settleTaskWaits } from "../taskWaits";
 // anchors are left alone: a doc is its author's own object, and an anchor is a
 // role seat (seated sessions refuse deletion).
 export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | readonly [string, string, string]> = [
-  ["messages", "by_conversation_id"],
+  ["messages", "by_conversation_timestamp"],
   ["message_thinking", "by_conversation_message"],
   ["message_tool_inputs", "by_conversation_message"],
   ["conversation_images", "by_conversation_id"],

@@ -94,6 +94,8 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
       send_command: command,
       run_id: undefined,
       finished_at: undefined,
+      // The step the machine it leaves said it was entering is not the new machine's (pauseMayCancel).
+      entered: undefined,
       note: `Moved from ${from} to ${to}: ${why}`.slice(0, 2000),
       moves: [...(d.moves ?? []), { from: d.device_id, to: s.device_id, at: now, why: why.slice(0, 300) }],
       updated_at: now,

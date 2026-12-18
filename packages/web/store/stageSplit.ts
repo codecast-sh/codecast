@@ -178,6 +178,15 @@ function paneSession(path: string): string | null {
   return directConversationId(path.split("#")[0]) ?? stubPaneSession(path);
 }
 
+/** Whether a pane of `tab` shows one of `ids` by its own address. Such a pane
+ *  keeps showing it whatever the store's pointer says; an inbox pane
+ *  (/inbox?s=) follows the pointer instead. */
+export function tabShowsSession(tab: { path: string; layout?: StageNode | null } | undefined, ids: readonly string[]): boolean {
+  if (!tab) return false;
+  const paths = tab.layout ? leavesOf(tab.layout).map((l) => l.path) : [tab.path];
+  return paths.some((p) => ids.includes(paneSession(p) ?? ""));
+}
+
 /** The local stub a pane names (`/conversation/<uuid>`, a fork opened in the
  *  pane it was made in) until rekeySessionLeaves gives it the server id. The
  *  stage draws it only while the store holds the row; anywhere else such a

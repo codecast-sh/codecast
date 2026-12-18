@@ -2951,6 +2951,7 @@ cliRoute("/cli/role/pause", async (ctx, body) => ctx.runMutation(api.orgRoles.pa
 cliRoute("/cli/role/resume", async (ctx, body) => ctx.runMutation(api.orgRoles.resume, body));
 cliRoute("/cli/role/retire", async (ctx, body) => ctx.runMutation(api.orgRoles.retire, body));
 cliRoute("/cli/role/restart", async (ctx, body) => ctx.runMutation(api.orgRoles.restart, body));
+cliRoute("/cli/role/adopt", async (ctx, body) => ctx.runMutation((api as any).orgRoles.adopt, body));
 // device_id is the destination, as for /cli/sessions/reparent.
 cliRoute("/cli/role/move", async (ctx, body) => ctx.runMutation(api.orgRoles.move, body), { forwardDeviceId: true });
 // The switch (org-staffing.md S23.1) and the limits. /trust and /caps stay one
@@ -3800,6 +3801,7 @@ cliRoute("/cli/workflow-runs/cancel", async (ctx, body) => ctx.runMutation(api.w
 // Session-to-session messaging
 cliRoute("/cli/messages/send", async (ctx, body) => ctx.runMutation(api.pendingMessages.sendSessionMessage, body));
 cliRoute("/cli/messages/status", async (ctx, body) => ctx.runQuery(api.pendingMessages.sendStatus, body));
+cliRoute("/cli/messages/cancel", async (ctx, body) => ctx.runMutation(api.pendingMessages.cancelSends, body));
 
 // Session labels (personal filing). List the catalog, file/unfile a session,
 // and manage the label catalog itself.
@@ -4147,6 +4149,8 @@ cliRoute("/cli/sources/remove", async (ctx, body) => ctx.runMutation(api.ingest.
 cliRoute("/cli/timeline", async (ctx, body) => ctx.runQuery(api.workTimeline.since, body));
 // When the token's person typed, from the per-send log (userSends.typedSince): `cast typed`.
 cliRoute("/cli/typed", async (ctx, body) => ctx.runQuery(api.userSends.typedSince, body));
+// Which session each of the token's person's devices had open (sessionViews.viewedSince): `cast viewed`.
+cliRoute("/cli/viewed", async (ctx, body) => ctx.runQuery(api.sessionViews.viewedSince, body));
 cliRoute("/cli/events/list", async (ctx, body) => ctx.runQuery(api.ingest.listEvents, body));
 cliRoute("/cli/events/groups", async (ctx, body) => ctx.runQuery(api.ingest.listGroups, body));
 cliRoute("/cli/events/group", async (ctx, body) => ctx.runQuery(api.ingest.getGroup, body));

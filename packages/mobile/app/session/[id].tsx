@@ -76,6 +76,7 @@ import { useHeaderPlacement } from '@codecast/web/hooks/useDrawnInSplit';
 import { beginLocalFork } from '@codecast/web/store/beginLocalFork';
 import { useMissingSessionLookup } from '@codecast/web/hooks/useMissingSessionRow';
 import { useAckActiveSession } from '@/hooks/useAckActiveSession';
+import { useReportSessionView } from '@/hooks/useReportSessionView';
 import { PermissionCard } from '@/components/PermissionCard';
 import { useComposerSuggestion } from '@codecast/web/hooks/useComposerSuggestion';
 import { SlashCommandPills } from '@/components/session/SlashCommandPills';
@@ -2738,6 +2739,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // of this viewer's, but only while the screen is focused and the app is in
   // the foreground.
   useAckActiveSession(typeof id === "string" ? id : null);
+  // The person's own view log (`cast viewed`), under the same two conditions.
+  useReportSessionView(typeof id === "string" ? id : null);
   // The owners read under the owners model (session_owners).
   useSyncSessionOwners(typeof id === "string" && isConvexId(id) ? id : "");
 

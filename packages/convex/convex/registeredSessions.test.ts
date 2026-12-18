@@ -95,7 +95,7 @@ describe("registerSession visibility", () => {
     const card = feed.conversations.find((c: any) => c.session_id === "reg-1");
     expect(card).toBeDefined();
     expect(card.title).toBe("proj");
-    const msgs = await s.t.run((ctx) => ctx.db.query("messages").withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation_id)).collect());
+    const msgs = await s.t.run((ctx) => ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation_id)).collect());
     expect(msgs).toHaveLength(0);
 
     const res: any = await s.send(MATE_TOKEN, short_id);
