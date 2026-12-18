@@ -2,9 +2,13 @@
  * The auth.json identity decoder, a leaf: codexAccounts.ts
  * re-exports it for the accounts commands, and remote/agentAuth.ts reads it
  * directly so the agent logins bundle (on the daemon's and session-move's
- * static graph) does not drag the codex usage cluster along. Its one import
- * is the sign-in expiry rule, itself a leaf the web shares.
+ * static graph) does not drag the codex usage cluster along. Its one local
+ * import is the sign-in expiry rule, itself a leaf the web shares. It also
+ * holds the identity of the login a CODEX_HOME carries (codexAuthIdentity).
  */
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { signInExpired } from "@codecast/shared/contracts/cloudAgents";
 
 /** Whether the login's access token has run out (a login with no expiry has not). */
@@ -75,4 +79,29 @@ export function decodeCodexAuth(raw: string | null): CodexAuthSummary {
   const exp = jwtClaims(tokens?.access_token)?.exp;
   if (typeof exp === "number" && Number.isFinite(exp)) summary.access_expires_at = exp * 1000;
   return summary;
+}
+
+/** Codex caches the login identity when app-server starts. A later `codex
+ * login` can replace auth.json while that process still holds the old account.
+ * Only the identity matters here: ordinary token rotation for the same account
+ * is handled by Codex itself. Undefined means an unreadable or partial file,
+ * which is not evidence that the account changed. */
+export function codexAuthIdentity(home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")): string | undefined {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(home, "auth.json"), "utf-8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? "signed-out" : undefined;
+  }
+  try {
+    const auth = JSON.parse(raw);
+    if (!auth || typeof auth !== "object") return undefined;
+    const accountId = auth.tokens?.account_id;
+    if (auth.auth_mode === "chatgpt" || (auth.auth_mode == null && typeof accountId === "string" && accountId)) {
+      return typeof accountId === "string" && accountId ? `chatgpt:${accountId}` : undefined;
+    }
+    return typeof auth.auth_mode === "string" ? auth.auth_mode : undefined;
+  } catch {
+    return undefined;
+  }
 }

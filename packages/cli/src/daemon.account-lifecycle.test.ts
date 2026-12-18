@@ -60,7 +60,8 @@ function harness() {
     claudeSdkBackend: null, resumedAs: (id: string) => id,
     conversationForbidsResurrection: async () => state.forbidden,
     syncServiceRef: sync, deviceId: () => "local", isRemoteDevice: () => false,
-    log: () => {}, logDelivery: () => {}, claudeProfileRefused, codexProfileRefused,
+    log: () => {}, logDelivery: () => {}, claudeProfileRefused,
+    codexProfileRefusedLazy: async (err: unknown, otherwise: (err: unknown) => false) => codexProfileRefused(err, () => {}, otherwise),
     resumeInnerForTests: async (...args: Parameters<Resume>) => {
       events.push(`launch:${args[0]}:${state.account}`);
       return hooks.launch(...args);

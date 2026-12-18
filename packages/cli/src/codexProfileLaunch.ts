@@ -9,7 +9,7 @@
 
 import { isCodexModelId, isCodexProfileId } from "@codecast/shared/contracts/codexProfile";
 import { collectCodexProfileHomes } from "./codexProfileInventory.js";
-import { createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileAnswers.js";
+import { createProfileAnswers, type ProfileChoice, type ProfileHomeKind, type ProfileServer } from "./profileShared.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
 export type CodexProfileChoice = ProfileChoice;
@@ -45,13 +45,15 @@ const answers = createProfileAnswers<CodexProfileRow>({
   lookupError: () => new CodexProfileLookupError(),
 });
 
-/** The profile a conversation runs under, or null (profileAnswers.ts). */
+/** The profile a conversation runs under, or null (profileShared.ts). */
 export const conversationCodexProfile = answers.conversationProfile;
 
 /** A profile found on this machine, nothing started. */
-export type ResolvedCodexProfile = CodexProfileChoice & {
+export type ResolvedCodexProfile = Pick<CodexProfileChoice, "id" | "model"> & {
   /** The profile's CODEX_HOME. Local: never reported, logged or put on a command line. */
   home: string;
+  /** Which of the account's two homes that is. Safe to record. */
+  homeKind: ProfileHomeKind;
 };
 
 /** The model goes to the app-server as a parameter, so only the contract's
@@ -65,23 +67,26 @@ function safeModel(model: string | undefined): string | undefined {
 async function findCodexProfile(choice: CodexProfileChoice): Promise<ResolvedCodexProfile> {
   const found = (await collectCodexProfileHomes()).find((p) => p.profile.id === choice.id);
   if (!found) throw new CodexProfileUnavailableError(choice.id);
-  return { id: choice.id, model: safeModel(choice.model), home: found.home };
+  return { id: choice.id, model: safeModel(choice.model), home: found.home, homeKind: found.kind };
 }
 
 /**
  * The profile a conversation has and where it is on this machine, or null when
  * it has none. `requested` is what a start command carried (null when it named
  * none) and is left out to ask the conversation (with the row the caller
- * already read, as `known`). A profile that is not here is reported on the
- * session and thrown.
+ * already read, as `known`). `recorded` is what this machine's own record of
+ * the conversation's thread holds (a profile, or null for none), which answers
+ * without a server read. A profile that is not here is reported on the session
+ * and thrown.
  */
 export async function resolveCodexProfile(
   server: CodexProfileServer,
   conversationId: string | undefined,
   requested?: CodexProfileChoice | null,
   known?: CodexProfileRow | null,
+  recorded?: CodexProfileChoice | null,
 ): Promise<ResolvedCodexProfile | null> {
-  const choice = requested !== undefined ? requested : await conversationCodexProfile(server, conversationId, known);
+  const choice = requested !== undefined ? requested : await answers.conversationProfile(server, conversationId, known, recorded);
   if (!choice) return null;
   try {
     return await findCodexProfile(choice);
@@ -113,16 +118,20 @@ export async function codexProfileLaunchFor(
 /** A preflight for a command that is about to stop or replace a running
  *  session: the reason its profile cannot launch, or undefined. `carried` is
  *  what a resume or move command named (carriedCodexProfile). */
-export async function codexProfileProblem(server: CodexProfileServer, conversationId: string | undefined, carried?: CodexProfileChoice | null): Promise<string | undefined> {
+export async function codexProfileProblem(server: CodexProfileServer, conversationId: string | undefined, carried?: CodexProfileChoice | null, recorded?: CodexProfileChoice | null): Promise<string | undefined> {
   try {
     if (carried !== undefined && conversationId) answers.record(server, conversationId, carried);
-    await resolveCodexProfile(server, conversationId, carried);
+    await resolveCodexProfile(server, conversationId, carried, undefined, recorded);
     return undefined;
   } catch (err) {
     if (err instanceof CodexProfileUnavailableError) return err.message;
     throw err;
   }
 }
+
+/** codexProfileProblem for a resume_session or move command's args. */
+export const codexResumeProblem = (server: CodexProfileServer, args: Parameters<typeof carriedCodexProfile>[0], conversationId: string | undefined, recorded?: CodexProfileChoice | null): Promise<string | undefined> =>
+  codexProfileProblem(server, conversationId, carriedCodexProfile(args), recorded);
 
 /** The profile a start_session command names, if it names one. */
 export function requestedCodexProfile(args: { codex_profile?: unknown; model?: unknown }): CodexProfileChoice | null {
@@ -150,9 +159,20 @@ export class CodexProfilePaneError extends CodexProfileUnavailableError {
   }
 }
 
-export async function refuseCodexProfilePane(server: CodexProfileServer, conversationId: string | undefined): Promise<void> {
-  const profile = await resolveCodexProfile(server, conversationId);
+export async function refuseCodexProfilePane(server: CodexProfileServer, conversationId: string | undefined, recorded?: CodexProfileChoice | null): Promise<void> {
+  const profile = await resolveCodexProfile(server, conversationId, undefined, undefined, recorded);
   if (profile) throw new CodexProfilePaneError(profile.id);
+}
+
+/** For the fenced runtime, which starts threads on the machine's own server only:
+ *  why a conversation under a profile (or one that cannot be told apart from it) cannot start there. */
+export async function codexFencedRuntimeRefusal(server: CodexProfileServer, conversationId: string | undefined, recorded?: CodexProfileChoice | null): Promise<string | undefined> {
+  try {
+    const profile = await resolveCodexProfile(server, conversationId, undefined, undefined, recorded);
+    return profile ? `Codex profile "${profile.id}" runs in its own Codex app-server, not in the fenced runtime.` : undefined;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
 }
 
 /** For a resume's catch: a profile that cannot launch is a failed resume (the

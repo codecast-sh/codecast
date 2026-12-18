@@ -54,7 +54,7 @@ describe("running a conversation under a Codex profile", () => {
   test("the server row names the profile and this machine's disk names its home", async () => {
     const s = server({ c1: { codex_profile: "work", codex_profile_model: "gpt-5.5-codex" } });
     const launch = await codexProfileLaunchFor(s, "c1");
-    expect(launch).toEqual({ id: "work", model: "gpt-5.5-codex", home: profileDir("work") });
+    expect(launch).toEqual({ id: "work", model: "gpt-5.5-codex", home: profileDir("work"), homeKind: "profile" });
   });
 
   test("a start that names a profile launches it and a resume reads it back from the row", async () => {
@@ -72,7 +72,9 @@ describe("running a conversation under a Codex profile", () => {
 
   test("the machine's signed-in account runs in the machine's own home", async () => {
     const s = server({ c1: { codex_profile: "home" } });
-    expect((await codexProfileLaunchFor(s, "c1"))?.home).toBe(machine.home);
+    const launch = await codexProfileLaunchFor(s, "c1");
+    expect(launch?.home).toBe(machine.home);
+    expect(launch?.homeKind).toBe("machine");
   });
 });
 
@@ -135,9 +137,62 @@ describe("a server that cannot be read", () => {
     expect(await conversationCodexProfile(offline, "c2")).toBeNull();
   });
 
-  test("with no record at all it refuses to guess", async () => {
+  test("a conversation with no memo entry and an unreadable server throws the retryable lookup error, never none", async () => {
+    // Its first launch here can be a message or a fork import, which record nothing, so no entry does not mean no profile.
     const offline = server({ c9: "unreadable" });
-    await expect(conversationCodexProfile(offline, "c9")).rejects.toBeInstanceOf(CodexProfileLookupError);
+    const err = await conversationCodexProfile(offline, "c9").catch((e) => e);
+    expect(err).toBeInstanceOf(CodexProfileLookupError);
+    expect(err).not.toBeInstanceOf(UndeliverableMessageError);
+    await expect(resolveCodexProfile(offline, "c9")).rejects.toBeInstanceOf(CodexProfileLookupError);
+    await expect(resolveCodexProfile(offline, "c9", undefined, undefined, null)).rejects.toBeInstanceOf(CodexProfileLookupError);
+  });
+
+  test("a recorded none still reads the row: a profile it names wins, and a row that says none gives none", async () => {
+    // The thread record says none (it started on the machine's login), the row now names a profile.
+    const s = server({ c1: { codex_profile: "work" }, c2: { codex_profile: null } });
+    expect(await conversationCodexProfile(s, "c1", undefined, null)).toEqual({ id: "work", model: undefined });
+    expect((await resolveCodexProfile(s, "c1", undefined, undefined, null))?.home).toBe(profileDir("work"));
+    expect(await conversationCodexProfile(s, "c2", undefined, null)).toBeNull();
+    expect(await resolveCodexProfile(s, "c2", undefined, undefined, null)).toBeNull();
+  });
+
+  test("a memo file that cannot be parsed means unknown: it throws and is not written over", async () => {
+    const online = server({ c1: { codex_profile: "work" } });
+    await conversationCodexProfile(online, "c1");
+    const memo = path.join(process.env.CODECAST_DIR!, "codex-profile-sessions.json");
+    fs.writeFileSync(memo, '{"c1": {"id": "wor');
+    const offline = server({ c1: "unreadable", c2: "unreadable" });
+    await expect(conversationCodexProfile(offline, "c2")).rejects.toBeInstanceOf(CodexProfileLookupError);
+    await expect(conversationCodexProfile(offline, "c1")).rejects.toBeInstanceOf(CodexProfileLookupError);
+    // A new answer is not written over what is unknown.
+    await conversationCodexProfile(server({ c3: { codex_profile: "home" } }), "c3");
+    expect(fs.readFileSync(memo, "utf8")).toBe('{"c1": {"id": "wor');
+  });
+
+  test("a thread this machine has a record of answers from that record, without asking the server", async () => {
+    let asked = 0;
+    const counting = { getProjectInfo: async () => { asked++; throw new Error("offline"); } };
+    expect(await conversationCodexProfile(counting, "c1", undefined, { id: "work" })).toEqual({ id: "work" });
+    expect(await resolveCodexProfile(counting, "c1", undefined, undefined, { id: "work" })).toMatchObject({ id: "work", home: profileDir("work") });
+    await expect(refuseCodexProfilePane(counting, "c1", { id: "work" })).rejects.toBeInstanceOf(CodexProfilePaneError);
+    expect(asked).toBe(0);
+    // A recorded none is not an answer: it asks, and an unreadable server with nothing remembered throws.
+    await expect(conversationCodexProfile(counting, "c1", undefined, null)).rejects.toBeInstanceOf(CodexProfileLookupError);
+    expect(asked).toBe(1);
+  });
+
+  test("the memo keeps every profile answer past its limit and lets the oldest answers of none go first", async () => {
+    const memo = path.join(process.env.CODECAST_DIR!, "codex-profile-sessions.json");
+    const full: Record<string, unknown> = { keep: { id: "work" } };
+    for (let i = 0; i < 499; i++) full[`none-${i}`] = null;
+    fs.writeFileSync(memo, JSON.stringify(full));
+    await codexProfileLaunchFor(server({}), "newest", null);
+    const entries = JSON.parse(fs.readFileSync(memo, "utf8"));
+    expect(Object.keys(entries)).toHaveLength(500);
+    expect(entries.keep).toEqual({ id: "work" });
+    expect(entries["none-0"]).toBeUndefined();
+    expect(entries["none-1"]).toBeNull();
+    expect(entries.newest).toBeNull();
   });
 });
 

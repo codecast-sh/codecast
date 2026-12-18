@@ -15,7 +15,7 @@ import {
 } from "@codecast/shared/contracts/codexProfile";
 import { activeCodexProfileName, profileDir, readProfileIndex } from "./codexAccounts.js";
 import { codexHome } from "./codexUsage.js";
-import { createInventoryReporter } from "./profileInventoryReporter.js";
+import { createInventoryReporter, type ProfileHomeKind } from "./profileShared.js";
 
 const MAX_CONFIG_BYTES = 256 * 1024;
 // A top-level `model = "id"` line, read before the first table header.
@@ -42,31 +42,44 @@ async function configModel(home: string): Promise<string | undefined> {
   return undefined;
 }
 
-/** Where a saved profile's Codex runs on this machine: the machine's own home
- *  when the profile is the account signed in there (one grant, never a copy of
- *  it), else the profile's snapshot dir. */
-export function codexProfileHome(name: string): string {
-  return activeCodexProfileName() === name ? codexHome() : profileDir(name);
+/** Which home a saved profile's Codex runs in on this machine: the machine's
+ *  own when the profile is the account signed in there (one grant, never a
+ *  copy of it), else the profile's snapshot dir. */
+export function codexProfileHomeKind(name: string): ProfileHomeKind {
+  return activeCodexProfileName() === name ? "machine" : "profile";
 }
+
+/** The home of a profile's threads of one kind. The machine's own home is
+ *  resolved as codexAccounts does (codexHome(): CODECAST_CODEX_HOME, else
+ *  ~/.codex), because that is the home whose login decides which profile is
+ *  "active" here. */
+export function codexHomeOfKind(name: string, kind: ProfileHomeKind): string {
+  return kind === "machine" ? codexHome() : profileDir(name);
+}
+
+/** Where a saved profile's Codex runs on this machine right now. */
+export function codexProfileHome(name: string): string {
+  return codexHomeOfKind(name, codexProfileHomeKind(name));
+}
+
+export type CodexProfileHome = { profile: CodexProfile; home: string; kind: ProfileHomeKind };
 
 /** Every saved Codex profile with the home it launches under. The home is for
  *  launching on this machine and is never reported. A profile whose snapshot
- *  holds no login is not launchable and is left out. */
-export async function collectCodexProfileHomes(): Promise<{ profile: CodexProfile; home: string }[]> {
-  const found: { profile: CodexProfile; home: string }[] = [];
-  let names: string[];
-  try {
-    names = Object.keys(readProfileIndex().profiles).sort();
-  } catch {
-    return found;
-  }
+ *  holds no login is not launchable and is left out. Throws when the profile
+ *  index cannot be read: that is not "no profiles", and whoever stops a server
+ *  for a missing profile must not take it for that. */
+export async function collectCodexProfileHomes(): Promise<CodexProfileHome[]> {
+  const found: CodexProfileHome[] = [];
+  const names = Object.keys(readProfileIndex().profiles).sort();
   for (const name of names) {
     if (found.length >= MAX_CODEX_PROFILES) break;
     if (!isCodexProfileId(name)) continue;
-    const home = codexProfileHome(name);
+    const kind = codexProfileHomeKind(name);
+    const home = codexHomeOfKind(name, kind);
     if (!fs.existsSync(path.join(home, "auth.json"))) continue;
     const model = await configModel(home);
-    found.push({ profile: { id: name, models: model ? [{ id: model }] : [] }, home });
+    found.push({ profile: { id: name, models: model ? [{ id: model }] : [] }, home, kind });
   }
   return found;
 }
@@ -75,9 +88,25 @@ export function hashCodexProfiles(profiles: CodexProfile[]): string {
   return crypto.createHash("sha1").update(JSON.stringify(profiles)).digest("hex").slice(0, 16);
 }
 
+const homeListeners = new Set<(homes: CodexProfileHome[]) => void>();
+
+/** Called with the homes found at every collection, for whoever runs a server
+ *  per home. Returns the way to stop listening. */
+export function onCodexProfileHomes(listener: (homes: CodexProfileHome[]) => void): () => void {
+  homeListeners.add(listener);
+  return () => { homeListeners.delete(listener); };
+}
+
 /** An empty report is meaningful: it clears profiles removed since the last beat. */
 export async function collectCodexProfileInventory(): Promise<DeviceCodexProfileInventory> {
-  const profiles = (await collectCodexProfileHomes()).map((p) => p.profile);
+  // An unreadable index reports no profiles, as it always did, but is not told to the listeners as such.
+  const homes = await collectCodexProfileHomes().then((found) => {
+    for (const listener of homeListeners) {
+      try { listener(found); } catch {}
+    }
+    return found;
+  }, () => []);
+  const profiles = homes.map((p) => p.profile);
   // can_launch: this daemon starts sessions under these profiles (codexProfileLaunch.ts).
   // live_profile: it reads the session's profile from the server at every launch.
   return { hash: hashCodexProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true, live_profile: true };

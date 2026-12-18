@@ -361,6 +361,10 @@ export async function refreshCodexUsageSnapshots(
     // each account is read through its own auth.json. Throwing a
     // CloudApiError here is what drives the per-account backoff.
     backendFetch?: (codexHomeDir: string) => Promise<Omit<CodexUsageSnapshot, "models"> | null>;
+    // Called once the profile store is in step with the live login, before any
+    // probe: a server running under a profile's own copy of the grant that is
+    // now the live one has to stop first (one grant, one process).
+    onLoginSettled?: () => void | Promise<void>;
   } = {},
 ): Promise<CodexUsageRefreshSummary> {
   const now = opts.now ?? Date.now();
@@ -382,6 +386,7 @@ export async function refreshCodexUsageSnapshots(
   } catch {
     /* enrollment is best-effort; probing still works without a profile */
   }
+  await Promise.resolve(opts.onLoginSettled?.()).catch(() => {});
 
   const active = activeCodexSummary();
   const activeKey = active.account_id || active.email;

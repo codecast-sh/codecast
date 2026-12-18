@@ -56,7 +56,7 @@ describe("CodexAppServer under another CODEX_HOME", () => {
     expect(fs.readFileSync(seen, "utf8")).toBe(path.join(root, "machine-home"));
   });
 
-  test("a login change in the machine's home does not restart a profile's server", async () => {
+  test("a login change in the machine's home does not restart a profile's server, one in its own home does", async () => {
     const root = tmp();
     const home = path.join(root, "profile-home");
     const machine = path.join(root, "machine-home");
@@ -66,16 +66,35 @@ describe("CodexAppServer under another CODEX_HOME", () => {
     login(home, "profile-account");
     login(machine, "first");
     process.env.CODEX_HOME = machine;
-    const server = new CodexAppServer({ log: () => {}, codexHome: home });
+    // A codex that answers the handshake and records every start.
+    const starts = path.join(root, "starts");
+    const binary = path.join(root, "codex-handshake");
+    fs.writeFileSync(binary, `#!${process.execPath}
+require("fs").appendFileSync(${JSON.stringify(starts)}, "x");
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const request = JSON.parse(line);
+  if (request.id !== undefined) process.stdout.write(JSON.stringify({ id: request.id, result: { userAgent: "fake" } }) + "\\n");
+});
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+    const server = new CodexAppServer({ log: () => {}, codexBinary: binary, codexHome: home });
     servers.push(server);
-    (server as any).process = { exitCode: null, kill: () => true };
-    (server as any).initialized = true;
-    (server as any).authIdentityAtSpawn = "chatgpt:profile-account";
+    const ready = new Promise<void>((resolve) => server.once("ready", () => resolve()));
+    server.start();
+    await ready;
+    const started = () => fs.readFileSync(starts, "utf8").length;
+    expect(started()).toBe(1);
+
     login(machine, "second");
+    expect(server.loginChanged()).toBe(false);
     expect(await server.restartIfAuthChanged()).toBe(false);
+    expect(started()).toBe(1);
+
     login(home, "another-account");
-    (server as any).restartForAuthChange = async () => {};
+    expect(server.loginChanged()).toBe(true);
     expect(await server.restartIfAuthChanged()).toBe(true);
-    (server as any).process = null;
+    expect(server.loginChanged()).toBe(false);
+    expect(started()).toBe(2);
+    expect(server.running).toBe(true);
   });
 });

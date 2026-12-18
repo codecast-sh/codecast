@@ -168,6 +168,23 @@ describe("codexAccounts", () => {
       expect(readProfileIndex().profiles.dev.account_id).toBe("acct-1");
     });
 
+    it("tells its caller the profile store is in step with the login after the resnapshot and before any probe", async () => {
+      writeActiveAuth(authJson({ lastRefresh: "2026-07-30T00:00:00Z" }));
+      saveCodexProfile("dev");
+      // The live login rotated since the snapshot.
+      writeActiveAuth(authJson({ lastRefresh: "2026-07-31T00:00:00Z" }));
+      const seen: string[] = [];
+      await refreshCodexUsageSnapshots({
+        now: NOW,
+        onLoginSettled: () => {
+          seen.push(`settled:${decodeCodexAuth(fs.readFileSync(path.join(profileDir("dev"), "auth.json"), "utf8")).last_refresh}`);
+        },
+        rpcFetch: async () => (seen.push("probe"), rpcResult(10)),
+      });
+      expect(seen[0]).toBe(`settled:${Date.parse("2026-07-31T00:00:00Z")}`);
+      expect(seen).toContain("probe");
+    });
+
     it("throttles per-account probes within minIntervalMs", async () => {
       writeActiveAuth(authJson());
       let calls = 0;

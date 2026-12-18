@@ -4,7 +4,7 @@ import * as readline from "readline";
 import { STABLE_ENV_MODE, type CodexTurnError } from "@codecast/shared/contracts";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
-import { codexAuthIdentity } from "./codexAuthIdentity.js";
+import { codexAuthIdentity } from "./codexAuthDecode.js";
 import { extractInlineImages } from "./inlineImage.js";
 import { withWorktreeConfig } from "./worktreeEnv.js";
 import type { ParsedMessage, ToolCall, ToolResult, ImageBlock } from "./parser.js";
@@ -258,7 +258,7 @@ const MAX_RESTART_DELAY_MS = 30_000;
 const REVIVE_MIN_MS = 60_000;
 const REVIVE_MAX_MS = 15 * 60_000;
 
-export { codexAuthIdentity } from "./codexAuthIdentity.js";
+export { codexAuthIdentity } from "./codexAuthDecode.js";
 
 export function threadForkTimeoutMsForBytes(bytes: number): number {
   const mib = 1024 * 1024;
@@ -431,11 +431,7 @@ export class CodexAppServer extends EventEmitter {
       await this.authRestart;
       return true;
     }
-    const current = codexAuthIdentity(this.codexHome);
-    const identityChanged = current !== undefined && this.authIdentityAtSpawn !== undefined && current !== this.authIdentityAtSpawn;
-    if (!this.running || (!identityChanged && !this.authRefreshFailed)) {
-      return false;
-    }
+    if (!this.loginChanged()) return false;
     this.authRestart = this.restartForAuthChange();
     try {
       await this.authRestart;
@@ -445,27 +441,39 @@ export class CodexAppServer extends EventEmitter {
     }
   }
 
+  /** Whether restartIfAuthChanged would restart now: the login on disk is not the one this process started with. */
+  loginChanged(): boolean {
+    if (this.authRestart) return true;
+    const current = codexAuthIdentity(this.codexHome);
+    const identityChanged = current !== undefined && this.authIdentityAtSpawn !== undefined && current !== this.authIdentityAtSpawn;
+    return this.running && (identityChanged || this.authRefreshFailed);
+  }
+
+  /** Resolves when no turn is in flight (or the process is gone). Rejects after the time a login restart waits. */
+  async drainTurns(): Promise<void> {
+    if (this.turnAccumulators.size === 0) return;
+    await new Promise<void>((resolve, reject) => {
+      const done = () => {
+        if (this.turnAccumulators.size > 0 && this.running) return;
+        clearTimeout(timer);
+        this.off("turnCompleted", done);
+        this.off("exited", done);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.off("turnCompleted", done);
+        this.off("exited", done);
+        reject(new Error("Codex login changed while another turn is running; retry when it finishes"));
+      }, THREAD_START_TIMEOUT_MS);
+      this.on("turnCompleted", done);
+      this.on("exited", done);
+      done();
+    });
+  }
+
   private async restartForAuthChange(): Promise<void> {
     this.log("[codex-app-server] Codex login changed; restarting app-server");
-    if (this.turnAccumulators.size > 0) {
-      await new Promise<void>((resolve, reject) => {
-        const done = () => {
-          if (this.turnAccumulators.size > 0 && this.running) return;
-          clearTimeout(timer);
-          this.off("turnCompleted", done);
-          this.off("exited", done);
-          resolve();
-        };
-        const timer = setTimeout(() => {
-          this.off("turnCompleted", done);
-          this.off("exited", done);
-          reject(new Error("Codex login changed while another turn is running; retry when it finishes"));
-        }, THREAD_START_TIMEOUT_MS);
-        this.on("turnCompleted", done);
-        this.on("exited", done);
-        done();
-      });
-    }
+    await this.drainTurns();
     // A second login may have happened while we waited for a turn. Capture the
     // identity at the actual spawn, not at the beginning of this method.
     const child = this.process;

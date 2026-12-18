@@ -9,6 +9,7 @@ import {
   collectCodexProfileHomes,
   collectCodexProfileInventory,
   ensureCodexProfileInventoryFresh,
+  onCodexProfileHomes,
   markCodexProfileInventorySent,
   pendingCodexProfileInventoryPayload,
   resetCodexProfileInventoryForTests,
@@ -28,6 +29,20 @@ afterEach(() => machine.restore());
 const savedProfile = (name: string, email: string, accountId: string, config?: string): void => machine.saveProfile(name, email, accountId, config);
 
 describe("codex profile inventory", () => {
+  test("an unreadable profile index is an error for the homes, and an empty report that no listener hears as 'no profiles'", async () => {
+    savedProfile("work", "work@example.test", "acct-work");
+    fs.writeFileSync(path.join(tmp, "codecast", "codex-accounts.json"), "{ not json");
+    await expect(collectCodexProfileHomes()).rejects.toThrow();
+    const heard: number[] = [];
+    const stop = onCodexProfileHomes((homes) => heard.push(homes.length));
+    try {
+      expect((await collectCodexProfileInventory()).profiles).toEqual([]);
+    } finally {
+      stop();
+    }
+    expect(heard).toEqual([]);
+  });
+
   test("a machine with no saved account reports no profile", async () => {
     expect(await collectCodexProfileHomes()).toEqual([]);
     const inventory = await collectCodexProfileInventory();

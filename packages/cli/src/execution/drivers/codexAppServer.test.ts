@@ -52,6 +52,17 @@ describe("CodexAppServerRuntimeDriver", () => {
     for (const permission of permissions) expect(permission).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
   });
 
+  test("a conversation the io refuses starts no thread", async () => {
+    const io = fakeIo();
+    const calls: string[] = [];
+    io.refuse = async (conversationId) => { calls.push(`refuse:${conversationId}`); return 'Codex profile "work" runs in its own Codex app-server.'; };
+    io.client.threadStart = async () => { calls.push("threadStart"); return { thread: { id: "thread-1" } }; };
+    io.registerThread = () => { calls.push("register"); };
+    const result = await new CodexAppServerRuntimeDriver({ io }).start(startRequest());
+    expect(result).toMatchObject({ state: "failed-before-effect", failure: { message: 'Codex profile "work" runs in its own Codex app-server.' } });
+    expect(calls).toEqual(["refuse:conversation-1"]);
+  });
+
   test("configured restrictions apply when no per-session isolation was supplied", async () => {
     const io = fakeIo();
     let permission: unknown;

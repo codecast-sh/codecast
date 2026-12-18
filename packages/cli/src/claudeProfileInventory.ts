@@ -17,7 +17,7 @@ import {
   type ClaudeProviderProfile,
   type DeviceClaudeProfileInventory,
 } from "@codecast/shared/contracts/modelOptions";
-import { createInventoryReporter } from "./profileInventoryReporter.js";
+import { createInventoryReporter } from "./profileShared.js";
 import { claudeConfigDirsAsync, defaultClaudeConfigDir, rememberClaudeProfileDir } from "./claudeConfigDirs.js";
 
 const MAX_SETTINGS_BYTES = 1024 * 1024;
