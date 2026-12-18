@@ -180,7 +180,10 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
       throw new LeftLine(said.leave);
     }
     if (said) note = said.note;
-    await pause(pollMs);
+    // Every ask is an HTTP action, and prod Convex is capped on them (ct-114283): only the two places nearest the lease
+    // ask at the poll; further back asks at four polls, never past ASK_AGAIN_MAX_MS, so still three asks inside the
+    // server's WAITER_STALE_MS.
+    await pause(r?.position > 2 ? askAgainIn(pollMs, 3) : pollMs);
   }
   let lastHeld = now();
   let lost = false;

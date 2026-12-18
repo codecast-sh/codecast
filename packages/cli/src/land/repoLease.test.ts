@@ -147,12 +147,28 @@ describe("holdRepoLease", () => {
     // Never left the line: every ask is a take with the one token, and nothing was released before the lease came.
     expect(ops).toEqual(Array(8).fill("take"));
     expect(new Set(tokens).size).toBe(1);
-    // In line it asks every 5s; refused, it waits 5, 10, then 20s and no longer, so three asks fall inside the minute
-    // the server keeps a quiet waiter's place (convex repoLeases.ts WAITER_STALE_MS). An answer starts it over.
-    expect(slept).toEqual([5000, 5000, 10000, 20000, 20000, 5000, 5000]);
+    // 28th in line it asks every 20s (ct-114283); refused, it waits 5, 10, then 20s and no longer, so three asks fall inside the
+    // minute the server keeps a quiet waiter's place (convex repoLeases.ts WAITER_STALE_MS). An answer starts it over.
+    expect(slept).toEqual([20000, 5000, 10000, 20000, 20000, 20000, 5000]);
     expect(lines.filter((l) => l.startsWith("could not ask for the lease on o/r (Too many concurrent requests"))).toHaveLength(4);
     await lease.release();
     expect(ops.at(-1)).toBe("release");
+  });
+
+  test("only the two places nearest the lease ask every poll; further back asks every 20s, sparing prod's HTTP actions (ct-114283)", async () => {
+    const slept: number[] = [];
+    const answers: Array<Record<string, unknown>> = [
+      { held: false, holder: "the landing of ct-1", since: 0, position: 5 },
+      { held: false, holder: "the landing of ct-1", since: 0, position: 3 },
+      { held: false, holder: "the landing of ct-1", since: 0, position: 2 },
+      { held: false, holder: "the landing of ct-1", since: 0, position: 1 },
+      { held: false, holder: "the landing of ct-1", since: 0 },
+      { held: true },
+    ];
+    const post = async (_p: string, body: Record<string, unknown>) => (body.op === "release" ? { released: true } : answers.shift()!);
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "the landing of ct-2", log: () => {}, pollMs: 5000, renewMs: 1e9, now: () => 0, sleep: async (ms) => { slept.push(ms); } });
+    expect(slept).toEqual([20000, 20000, 5000, 5000, 5000]);
+    await lease.release();
   });
 
   test("a take whose isolate Convex could not clean keeps its place: the same token asks again until the lease comes", async () => {
