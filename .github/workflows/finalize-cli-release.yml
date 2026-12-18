@@ -95,6 +95,8 @@ jobs:
           gh --version
 
       - name: Validate immutable release identity and source
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -221,11 +223,24 @@ jobs:
             -H 'Cache-Control: no-cache' \
             "https://dl.codecast.sh/latest.json")
           public_version=$(jq -r '.version' <<<"$public_latest")
+          public_predecessor="$PREVIOUS_VERSION"
           if [[ "$public_version" != "$PREVIOUS_VERSION" &&
             "$public_version" != "$RELEASE_VERSION" ]]; then
-            echo "::error::public latest.json is neither the predecessor nor the recovery target"
-            exit 1
+            # A predecessor this workflow tagged and bumped but never published (its
+            # run stopped before latest.json, dp-6847) leaves main one version past the
+            # public one, and every later cut builds on main's. Its GitHub release is
+            # still a draft: this release goes out over it, from the public version.
+            unpublished=$(gh release view "v$PREVIOUS_VERSION" --json isDraft --jq .isDraft 2>/dev/null || true)
+            if [[ "$public_version" == "$previous_major.$previous_minor.$((previous_patch - 1))" &&
+              "$unpublished" == "true" ]]; then
+              echo "v$PREVIOUS_VERSION was never published; releasing $RELEASE_VERSION over $public_version"
+              public_predecessor="$public_version"
+            else
+              echo "::error::public latest.json is neither the predecessor nor the recovery target"
+              exit 1
+            fi
           fi
+          echo "PUBLIC_PREDECESSOR=$public_predecessor" >> "$GITHUB_ENV"
           public_source=$(jq -r '.sourceCommit // ""' <<<"$public_latest")
           if [[ "$public_version" == "$RELEASE_VERSION" && "$public_source" != "$SOURCE_COMMIT" ]]; then
             echo "::error::$RELEASE_VERSION is already public from $public_source, not $SOURCE_COMMIT"
@@ -780,6 +795,12 @@ jobs:
               --verify-tag \
               --generate-notes
             created_draft=true
+            # GitHub serves a new draft by its tag a few seconds after creating it; a
+            # view before then says "release not found" and stopped dp-6847 here.
+            for attempt in $(seq 1 20); do
+              gh release view "$tag" >/dev/null 2>&1 && break
+              sleep 3
+            done
           fi
           echo "created_draft=$created_draft" >> "$GITHUB_OUTPUT"
 
@@ -916,7 +937,7 @@ jobs:
           current_version="$current_r2_version"
           if [[ "$current_version" == "$RELEASE_VERSION" ]]; then
             released=$(jq -r '.released' $RUNNER_TEMP/current-r2-latest.json)
-          elif [[ "$current_version" == "$PREVIOUS_VERSION" ]]; then
+          elif [[ "$current_version" == "${PUBLIC_PREDECESSOR:-$PREVIOUS_VERSION}" ]]; then
             released=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           else
             echo "::error::refusing to overwrite unexpected public version $current_version"
