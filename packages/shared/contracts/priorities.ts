@@ -342,6 +342,8 @@ type PriorityItemBase = {
 export type PrioritySessionItem = PriorityItemBase & {
   kind: "session";
   session_state: PrioritySessionState;
+  /** Closed after its work was done (its last pin or settle verdict said done): its line draws a green check, not Closed's ✕. */
+  finished?: true;
   /** The viewer's own (or co-owned). */
   mine: boolean;
   /** The viewer started it (its user_id): they may say Not this priority of it (priorityWrite doSessionNotThis). */

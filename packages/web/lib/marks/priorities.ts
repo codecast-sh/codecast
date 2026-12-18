@@ -13,4 +13,5 @@ export const priorityMarks: MarkDef[] = [
   mark("goal", "Goal", "What done means for a priority its session runs"),
   mark("no_goal", "No goal agreed yet", "Its session has not written what done means"),
   mark("evaluating", "Being evaluated", "Its work is done: its session checks the goal against real use"),
+  mark("finished", "Finished", "A session closed after its work was done"),
 ];
