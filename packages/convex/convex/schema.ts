@@ -6360,7 +6360,8 @@ export default defineSchema({
     conversation_id: v.id("conversations"),
     user_id: v.id("users"),
     granted_by: v.id("users"),
-    source: v.literal("mention"),
+    // `bring_in`: an owner brought a tagged teammate in (sessionTags.ts); Revoke takes it back with the send grant.
+    source: v.union(v.literal("mention"), v.literal("bring_in")),
     comment_id: v.optional(v.string()),
     created_at: v.number(),
   }).index("by_conversation_user", ["conversation_id", "user_id"]),

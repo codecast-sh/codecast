@@ -51,6 +51,7 @@ import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
 import { tagAfterSend } from "../lib/sessionTagSend";
+import { SessionTagReview } from "./SessionTagReview";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
 import { usePendingMessageStatus, useStuckSendGate } from "../hooks/useSyncPendingPermissions";
 import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
@@ -2404,7 +2405,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       onSubmit={handleFormSubmit}
       foot={composerFoot && !composeMode ? <ComposerFoot start={composerFoot} end={<>{rowActions}{sendButton}</>} /> : undefined}
       before={<>
-          {stopDialog}
+          {stopDialog}<SessionTagReview conversationId={conversationId} />
           {serverDeleted && !isRestarting && canResume && (
             <div className={`mx-auto mb-2 ${inline ? "" : "px-4"} ${colWidth} ${lightboxImageIndex !== null ? "hidden" : ""}`}>
               <div className="flex items-center justify-between gap-3 rounded-lg border border-sol-orange/40 bg-sol-orange/10 px-3 py-2">

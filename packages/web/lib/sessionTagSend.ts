@@ -36,8 +36,6 @@ export async function tagAfterSend(conversationId: string, content: string, brin
       duration: 12_000,
     });
   } else {
-    toast(res.bring_in_blocked === "personal"
-      ? tActive("{names} can't see this personal session. Share it with your team to tag them.", { names: who })
-      : tActive("{names} can't see this session. Its owner can bring them in.", { names: who }));
+    toast(tActive("{names} can't see this session. Its owner can bring them in.", { names: who }));
   }
 }

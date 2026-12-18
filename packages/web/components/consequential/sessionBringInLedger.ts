@@ -15,7 +15,7 @@ export function sessionBringInLedger(people: string[], session: string): SwitchL
       { k: tActive("They can"), v: tActive("Read all of it and type into it"), tone: "warn" },
       { k: tActive("They get"), v: tActive("Your message, as a notification") },
       { k: tActive("Everyone else"), v: tActive("Still can't see it"), tone: "ok" },
-      { k: tActive("To undo"), v: tActive("Revoke beside your composer") },
+      { k: tActive("To undo"), v: tActive("Revoke beside your composer ends both") },
     ],
     confirm: tActive("Bring in"),
     keep: tActive("Cancel"),

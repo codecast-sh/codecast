@@ -10,6 +10,6 @@ export type SessionTagSliceActions = {
 
 export function createSessionTagSlice(): SessionTagSliceActions {
   return {
-    tagIntoSession: asyncAction(function () {}) as SessionTagSliceActions["tagIntoSession"],
+    tagIntoSession: asyncAction(function (_conversationId: string, _content: string, _bringIn: string[]) {}) as SessionTagSliceActions["tagIntoSession"],
   };
 }

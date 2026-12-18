@@ -43,6 +43,13 @@ describe("what a session's words tag", () => {
     const people = [{ _id: "1", name: "Cy Ray", github_username: "CyRay" }, { _id: "2", name: "Dee" }, { _id: "3", name: "Bot", github_username: "bot", is_bot: true }];
     expect(taggedPeople("hey @cyray @bot and @[Dee]", people, "2").map((p) => p._id)).toEqual(["1"]);
   });
+
+  test("a name tags only the one teammate it names, and a name the picker shortened still finds them", () => {
+    const long = "Bartholomew Alexander Fitzgerald-Smythe";
+    const people = [{ _id: "1", name: "Sam" }, { _id: "2", name: "Sam" }, { _id: "3", name: long }];
+    expect(taggedPeople("@[Sam] look", people)).toEqual([]);
+    expect(taggedPeople(`@[${long.slice(0, 30)}...] look`, people).map((p) => p._id)).toEqual(["3"]);
+  });
 });
 
 describe("tagging a teammate into a session", () => {
@@ -69,6 +76,23 @@ describe("tagging a teammate into a session", () => {
     expect(brought.result ?? brought).toMatchObject({ tagged: [{ id: String(cy) }], need_access: [] });
     expect(await told(t, cy)).toHaveLength(1);
     expect(await typeable(t, cy, session)).toBe(true);
+    // Revoke beside the owner's composer ends reading as well as typing.
+    const grant = await t.run(async (ctx: any) => (await ctx.db.query("collab_grants").collect()).find((g: any) => String(g.grantee_user_id) === String(cy)));
+    await t.withIdentity({ subject: `${ada}|session` }).mutation(api.collab.revokeSendAccess, { grant_id: grant._id });
+    expect(await typeable(t, cy, session)).toBe(false);
+    const reads = await t.run(async (ctx: any) => {
+      const { checkConversationAccess } = await import("./privacy");
+      return checkConversationAccess(ctx, cy, await ctx.db.get(session));
+    });
+    expect(reads).toBe("denied");
+  });
+
+  test("a co-owner, who has no Revoke, cannot bring anyone in", async () => {
+    const { t, ada, cy, dee, session } = await world({ is_private: true });
+    await t.run(async (ctx: any) => { await ctx.db.insert("session_owners", { conversation_id: session, user_id: dee, added_by: ada, added_at: 1 }); });
+    const res = await tag(t, dee, [String(session), "@[Cy Ray @cyray] look", [String(cy)]]);
+    expect(res.result ?? res).toMatchObject({ tagged: [], need_access: [{ id: String(cy) }], can_bring_in: false, bring_in_blocked: "not_owner" });
+    expect(await typeable(t, cy, session)).toBe(false);
   });
 
   test("a bring-in tells only the people it names: the rest were told by the first tag", async () => {

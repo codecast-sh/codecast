@@ -175,6 +175,9 @@ export const revokeSendAccess = mutation({
     }
 
     await ctx.db.patch(args.grant_id, { status: "revoked" as const, updated_at: Date.now() });
+    // A bring-in (sessionTags.ts) gave reading with this grant; revoking ends both. A comment mention's grant stays.
+    const read = await ctx.db.query("conversation_read_grants").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", grant.conversation_id).eq("user_id", grant.grantee_user_id)).first();
+    if (read?.source === "bring_in") await ctx.db.delete(read._id);
     return { status: "revoked" };
   },
 });
