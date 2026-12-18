@@ -41,8 +41,12 @@ export type ComposeContext = {
 };
 
 /** What a new session is born linked to besides its task: createSession's
- *  own args, by short id, each checked by the server against the starter. */
-export type SessionStart = { priority?: string };
+ *  own args, by short id, each checked by the server against the starter.
+ *  `task_start`: the session is started to do its linked task (a composer
+ *  opened on the task), so it starts as the task's Start does: the brief, the
+ *  task's model and effort, the note on its issue (dispatch createSession). A
+ *  chat about a task (ContextChatInput) links it without this. */
+export type SessionStart = { priority?: string; task_start?: boolean };
 export type ComposeInstance = {
   id: number;
   mode: "modal" | "dock";
