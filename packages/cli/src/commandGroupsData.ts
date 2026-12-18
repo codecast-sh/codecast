@@ -153,15 +153,20 @@ and every call is logged without its arguments or its answer.`,
   },
   {
     token: "server",
-    description: `Your self-hosted server: the headers its access proxy wants
+    description: `Your self-hosted server: the headers and client certificate its access proxy wants
 
   cast server headers ls                       Each server with headers set and their names, never a value
   cast server headers set <name> [--server u]  The value comes from a hidden prompt or stdin, never an argument
   cast server headers rm <name> [--server u]
+  cast server cert show                        Each server with a certificate set, never a key or passphrase
+  cast server cert set --cert f --key f [--server u]  Or --p12 f. A passphrase comes from --passphrase-file, stdin or a prompt
+  cast server cert rm [--server u]
 
 For a server behind Cloudflare Access (CF-Access-Client-Id, CF-Access-Client-Secret) or Pangolin
 (P-Access-Token-Id, P-Access-Token). They are kept in ~/.codecast/access-headers.json, mode 0600,
-and sent only to that server's exact origin, never after a redirect to another one.`,
+and sent only to that server's exact origin, never after a redirect to another one. A client certificate
+(nginx ssl_verify_client, Cloudflare Access mTLS, Caddy client auth) is kept as the paths of its files in
+~/.codecast/client-certs.json, mode 0600, and presented the same way.`,
     load: () => import("./accessHeadersCommand.js").then((m) => m.registerServerCommand),
   },
 ];

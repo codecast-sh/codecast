@@ -4,7 +4,8 @@
 // sent by accessHeadersNet.ts. A value is read from a hidden prompt or from
 // stdin, never from an argument, and no line of output, error included, holds
 // one: only names and origins are ever printed. Loaded lazily as the `server`
-// group (commandGroupsData.ts).
+// group (commandGroupsData.ts), which also holds `server cert`, the client
+// certificate (clientCertCommand.ts).
 
 import * as fs from "node:fs";
 import type { Command } from "commander";
@@ -12,7 +13,9 @@ import { type AccessHeader, headerNameError, originOf, validateAccessHeaders } f
 import { atomicWriteFile } from "./atomicWrite.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { applyManagedPolicy } from "./config/managedPolicy.js";
 import { readConfigFile, sharedConfigFile } from "./config/sharedConfig.js";
+import { mountCertCommands } from "./clientCertCommand.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { accessHeadersPath, isSendableOrigin, readAccessHeaders, serializeAccessHeaders } from "./accessHeadersStore.js";
 
@@ -22,22 +25,27 @@ export class AccessHeadersError extends Error {}
 export interface HeadersCliDeps {
   /** The state directory the file lives in. */
   configDir: () => string;
-  /** The configured server's URL (config.json's convex_url), if any. */
+  /** The configured server's URL (config.json's convex_url with the managed policy laid over it, as the daemon reads it), if any. */
   configuredServer: () => string | undefined;
-  /** A value from the hidden prompt, or the first line of piped stdin. */
-  readValue: (prompt: string) => Promise<string>;
+  /** A value from the hidden prompt, or the first line of piped stdin. It is trimmed unless `keepSpaces`, which a passphrase asks for. */
+  readValue: (prompt: string, opts?: { keepSpaces?: boolean }) => Promise<string>;
+  /** All of stdin, for a value given with --...-stdin (the default reads fd 0 once). */
+  readStdin?: () => string;
   log: (line: string) => void;
+  /** Whether this process runs on Bun (the default). The npm package runs on Node, which does not present a client certificate. */
+  bun?: boolean;
 }
 
 export const defaultHeadersCliDeps: HeadersCliDeps = {
   configDir: defaultConfigDir,
-  configuredServer: () => readConfigFile(sharedConfigFile(defaultConfigDir()))?.convex_url,
-  readValue: (prompt) => promptHiddenSecret(prompt),
+  // The server the daemon talks to: config.json's, with the managed policy laid over it as everywhere else.
+  configuredServer: () => applyManagedPolicy(readConfigFile(sharedConfigFile(defaultConfigDir())) ?? {}).convex_url,
+  readValue: (prompt, opts) => promptHiddenSecret(prompt, undefined, opts),
   log: (line) => console.log(line),
 };
 
 /** The origin a command acts on: `--server`, else the configured server. */
-function serverOrigin(server: string | undefined, deps: HeadersCliDeps): string {
+export function serverOrigin(server: string | undefined, deps: HeadersCliDeps): string {
   const given = server ?? deps.configuredServer();
   if (!given) throw new AccessHeadersError("no server is configured: pass --server <url>, or set one with cast config convex_url <url>");
   const origin = originOf(given);
@@ -144,4 +152,5 @@ export function mountServerCommand(program: Command, deps: HeadersCliDeps): void
   headers.command("rm <name>").description("Remove a header")
     .option("--server <url>", "the server the header is for (default: your configured convex_url)").allowExcessArguments(false)
     .action((name: string, o: { server?: string }) => run(() => runHeadersRm(name, o, deps))());
+  mountCertCommands(server, deps, { serverOrigin, Refusal: AccessHeadersError }, run);
 }

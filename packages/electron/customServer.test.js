@@ -157,7 +157,7 @@ test("a confirmed server is stored as its origin and the app relaunches", async 
   assert.match(confirm.detail, /native access/);
   assert.equal(confirm.buttons[confirm.defaultId], "Cancel", "Cancel is the default");
   assert.equal(confirm.cancelId, confirm.defaultId);
-  assert.deepEqual(r.writes, [{ customServer: "https://codecast.example.com", customServerAccess: undefined }]);
+  assert.deepEqual(r.writes, [{ customServer: "https://codecast.example.com", customServerAccess: undefined, customServerCert: undefined }]);
   assert.equal(r.relaunches(), 1);
 });
 
@@ -201,7 +201,7 @@ test("Use codecast.sh clears the stored server after a confirm that defaults to 
   await r.sw.reset();
   const box = r.boxes[0];
   assert.equal(box.buttons[box.defaultId], "Cancel");
-  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined }]);
+  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined, customServerCert: undefined }]);
   assert.equal(r.relaunches(), 1);
 
   const none = rig({ reply: "cancel", confirm: 1, current: null });
@@ -213,7 +213,7 @@ test("Use codecast.sh clears the stored server after a confirm that defaults to 
 test("typing codecast.sh on a custom server goes back to codecast.sh", async () => {
   const r = rig({ reply: `set:${encodeURIComponent("codecast.sh")}`, confirm: 1, current: "https://codecast.example.com" });
   await r.sw.choose();
-  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined }]);
+  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined, customServerCert: undefined }]);
 });
 
 test("a second press while the window is open opens no second window", async () => {

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AccessHeadersError, type HeadersCliDeps, runHeadersLs, runHeadersRm, runHeadersSet } from "./accessHeadersCommand.js";
+import { AccessHeadersError, defaultHeadersCliDeps, serverOrigin, type HeadersCliDeps, runHeadersLs, runHeadersRm, runHeadersSet } from "./accessHeadersCommand.js";
+import { MANAGED_PREFS_ENV, resetManagedPolicyCache } from "./config/managedPolicy.js";
 import { ACCESS_HEADERS_FILE, readAccessHeaders } from "./accessHeadersStore.js";
 
 // Fake values, built at run time: no real token shape lives in the source.
@@ -143,5 +144,33 @@ describe("cast server headers", () => {
     lines = [];
     await runHeadersRm("CF-Access-Client-Secret", {}, deps());
     expect(lines).toEqual([`No header named CF-Access-Client-Secret is set for ${SERVER}.`]);
+  });
+});
+
+describe("the server a command acts on when --server is not given", () => {
+  const saved = { prefs: process.env[MANAGED_PREFS_ENV], dir: process.env.CODECAST_DIR };
+  beforeEach(() => {
+    process.env.CODECAST_DIR = dir;
+    process.env[MANAGED_PREFS_ENV] = path.join(dir, "managed.json");
+    resetManagedPolicyCache();
+  });
+  afterEach(() => {
+    for (const [k, v] of [[MANAGED_PREFS_ENV, saved.prefs], ["CODECAST_DIR", saved.dir]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    resetManagedPolicyCache();
+  });
+
+  test("is the managed policy's server over config.json's, as the daemon reads it", () => {
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ convex_url: "https://own.example.com" }));
+    expect(serverOrigin(undefined, defaultHeadersCliDeps)).toBe("https://own.example.com");
+    fs.writeFileSync(path.join(dir, "managed.json"), JSON.stringify({ ServerURL: "https://managed.example.com" }));
+    resetManagedPolicyCache();
+    expect(serverOrigin(undefined, defaultHeadersCliDeps)).toBe("https://managed.example.com");
+    // A machine whose only server is the managed one has no config.json at all.
+    fs.rmSync(path.join(dir, "config.json"));
+    resetManagedPolicyCache();
+    expect(serverOrigin(undefined, defaultHeadersCliDeps)).toBe("https://managed.example.com");
   });
 });

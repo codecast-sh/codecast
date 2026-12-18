@@ -137,7 +137,12 @@ const LOAD_REFUSALS = [
   "The operation timed out",
 ];
 
+// The command every ClientCertError names (clientCertNet.ts). Not imported from there: that would put three more files on the daemon's static graph (bench/bootGraph.guard.test.ts), and clientCertNet.test.ts holds the two together.
+export const CLIENT_CERT_FIX_COMMAND = "cast server cert set --server";
+
 export function classifyRetryError(error: string): ErrorClass {
+  // A client certificate that cannot be opened (a file moved or being renewed) or that the server turns down is the person's to fix: the operations wait for it, they are never dropped as a failure of their own.
+  if (error.includes(CLIENT_CERT_FIX_COMMAND)) return "network";
   const cls = defaultClassifyError(error);
   if (cls !== "retry") return cls;
   return isLoadShed(error) || isWriteConflict(error) || LOAD_REFUSALS.some((refusal) => error.includes(refusal)) ? "overload" : "retry";

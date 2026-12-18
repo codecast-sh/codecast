@@ -169,6 +169,15 @@ export function collectFromAccessHeaders(text: string): KnownValue[] {
   return out;
 }
 
+/** ~/.codecast/client-certs.json: `{ servers: { origin: { cert, key } or { p12 }, passphrase? } }`, every passphrase opens a private key. The rest is file paths. */
+export function collectFromClientCerts(text: string): KnownValue[] {
+  const out: KnownValue[] = [];
+  let parsed: any;
+  try { parsed = JSON.parse(text); } catch { return out; }
+  for (const row of Object.values(parsed?.servers ?? {}) as any[]) if (typeof row?.passphrase === "string") add(out, row.passphrase, "client-cert-passphrase");
+  return out;
+}
+
 /** ~/.docker/config.json: auths.*.auth (base64 user:pass) and identity/registry tokens. */
 export function collectFromDockerConfig(text: string): KnownValue[] {
   const out: KnownValue[] = [];
@@ -437,6 +446,7 @@ export class KnownValueStore {
     files.push({ file: path.join(this.src.configDir, "config.json"), collect: collectFromJson });
     files.push({ file: path.join(this.src.configDir, "provider-keys.json"), collect: collectFromProviderKeys });
     files.push({ file: path.join(this.src.configDir, "access-headers.json"), collect: collectFromAccessHeaders });
+    files.push({ file: path.join(this.src.configDir, "client-certs.json"), collect: collectFromClientCerts });
     for (const list of this.envFiles.values()) for (const file of list) files.push({ file, collect: collectFromDotenv });
     return files;
   }

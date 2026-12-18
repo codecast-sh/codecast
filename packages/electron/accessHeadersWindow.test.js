@@ -189,3 +189,53 @@ test("with no self-hosted server there is nothing to edit, and a second press op
   await Promise.all([r.editor.edit(), r.editor.edit()]);
   assert.equal(r.made.length, 1);
 });
+
+test("a Convex address with no headers is saved alone, so a client certificate reaches a Convex host that is not the web host", async () => {
+  const { certScope } = require("./clientCertificate");
+  const r = rig({ reply: answerFor({ rows: [], convex: "convex.example.com" }) });
+  await r.editor.edit();
+  assert.equal(r.boxes.length, 0, "nothing is removed, so nothing is confirmed");
+  assert.deepEqual(r.writes, [{ customServerAccess: { origin: SERVER, convex: CONVEX, headers: [] } }]);
+  assert.equal(r.relaunches(), 1);
+  assert.equal(resolveAccess({ settings: r.writes[0], customServer: SERVER, vault: r.vault }).origins.size, 0, "no header is sent anywhere");
+  assert.deepEqual([...certScope({ settings: r.writes[0], customServer: SERVER })].sort(), [SERVER, CONVEX]);
+
+  // Unchanged, or nothing to save: no restart.
+  for (const [stored, form] of [[r.writes[0], { rows: [], convex: CONVEX }], [{}, { rows: [], convex: "" }]]) {
+    const again = rig({ reply: answerFor(form), stored });
+    await again.editor.edit();
+    assert.deepEqual(again.writes, []);
+    assert.equal(again.relaunches(), 0);
+  }
+});
+
+test("removing the headers keeps the Convex address that is still filled in", async () => {
+  const vault = createVault(fakeSafeStorage());
+  const stored = { customServerAccess: { origin: SERVER, convex: CONVEX, headers: [{ name: "X-Token", sealed: vault.seal(SECRET) }] } };
+  const r = rig({ reply: answerFor({ rows: [], convex: CONVEX }), stored });
+  await r.editor.edit();
+  assert.equal(r.boxes.at(-1).message, "Remove the access headers?");
+  assert.deepEqual(r.writes, [{ customServerAccess: { origin: SERVER, convex: CONVEX, headers: [] } }]);
+  const gone = rig({ reply: answerFor({ rows: [], convex: "" }), stored });
+  await gone.editor.edit();
+  assert.deepEqual(gone.writes, [{ customServerAccess: undefined }]);
+});
+
+test("a saved Convex-only address can be changed or cleared: no headers are saved, so no confirmation, and the app restarts", async () => {
+  const stored = { customServerAccess: { origin: SERVER, convex: CONVEX, headers: [] } };
+  const cleared = rig({ reply: answerFor({ rows: [], convex: "" }), stored });
+  await cleared.editor.edit();
+  assert.equal(cleared.boxes.length, 0);
+  assert.deepEqual(cleared.writes, [{ customServerAccess: undefined }]);
+  assert.equal(cleared.relaunches(), 1);
+
+  const changed = rig({ reply: answerFor({ rows: [], convex: "other.example.com" }), stored });
+  await changed.editor.edit();
+  assert.deepEqual(changed.writes, [{ customServerAccess: { origin: SERVER, convex: "https://other.example.com", headers: [] } }]);
+  assert.equal(changed.relaunches(), 1);
+
+  const same = rig({ reply: answerFor({ rows: [], convex: CONVEX }), stored });
+  await same.editor.edit();
+  assert.deepEqual(same.writes, []);
+  assert.equal(same.relaunches(), 0);
+});

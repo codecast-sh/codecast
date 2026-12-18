@@ -169,7 +169,16 @@ function createHeadersEditor({ BrowserWindow, dialog, settings, relaunch, vault,
     }
 
     if (check.headers.length === 0) {
-      if (!stored.customServerAccess) return;
+      // No headers, but a Convex address: kept alone, so a client certificate (clientCertificate.js) is also presented to a Convex host that is not the web host.
+      const keep = convexOrigin ? { origin: customServer, convex: convexOrigin, headers: [] } : undefined;
+      const savedConvex = typeof stored.customServerAccess?.convex === "string" ? stored.customServerAccess.convex : null;
+      if (!stored.customServerAccess && !keep) return;
+      if (names.length === 0) {
+        // Nothing saved but a Convex address: unchanged is nothing to do, and an emptied field clears it (keep is then undefined).
+        if (savedConvex === convexOrigin) return;
+        settings.update({ customServerAccess: keep });
+        return relaunch();
+      }
       const { response } = await dialog.showMessageBox({
         type: "question",
         message: "Remove the access headers?",
@@ -179,7 +188,7 @@ function createHeadersEditor({ BrowserWindow, dialog, settings, relaunch, vault,
         cancelId: 0,
       });
       if (response !== 1) return;
-      settings.update({ customServerAccess: undefined });
+      settings.update({ customServerAccess: keep });
       return relaunch();
     }
 

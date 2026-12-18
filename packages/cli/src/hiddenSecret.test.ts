@@ -9,6 +9,32 @@ describe("promptHiddenSecret off a tty", () => {
     expect(await promptHiddenSecret("x", () => "  tok-1  \nsecond\n")).toBe("tok-1");
   });
 
+  test("keepSpaces drops the line ending and nothing else", async () => {
+    expect(await promptHiddenSecret("x", () => "  pw  \nsecond\n", { keepSpaces: true })).toBe("  pw  ");
+    expect(await promptHiddenSecret("x", () => "  pw  \r\n", { keepSpaces: true })).toBe("  pw  ");
+  });
+
+  test("at the terminal the typed value keeps its spaces under keepSpaces, and is trimmed otherwise", async () => {
+    const stdin = process.stdin as unknown as { isTTY?: boolean; setRawMode?: (m: boolean) => void };
+    const before = { isTTY: Object.getOwnPropertyDescriptor(stdin, "isTTY"), setRawMode: stdin.setRawMode };
+    const write = process.stdout.write;
+    Object.defineProperty(stdin, "isTTY", { value: true, configurable: true });
+    stdin.setRawMode = () => {};
+    process.stdout.write = (() => true) as typeof process.stdout.write;
+    try {
+      for (const [opts, expected] of [[{ keepSpaces: true }, " pw "], [{}, "pw"]] as const) {
+        const pending = promptHiddenSecret("p", undefined, opts);
+        process.stdin.emit("data", Buffer.from(" pw \n"));
+        expect(await pending).toBe(expected);
+      }
+    } finally {
+      process.stdout.write = write;
+      stdin.setRawMode = before.setRawMode;
+      if (before.isTTY) Object.defineProperty(stdin, "isTTY", before.isTTY);
+      else delete stdin.isTTY;
+    }
+  });
+
   test("reads a secret redirected from a file (< key), as the CLI does", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hidden-secret-"));
     const key = path.join(dir, "key");

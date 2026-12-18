@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { ClientCertError } from "./clientCertNet.js";
 import { AuthExpiredError, SyncService, isAuthError, type TokenRejectionHooks } from "./syncService.js";
 
 // On 2026-12-07 one daemon whose token the server refused kept calling at
@@ -50,6 +51,14 @@ afterEach(() => {
 });
 
 describe("isAuthError", () => {
+  it("a client certificate error is not a token refusal, even when the server's name says auth and the certificate expired", () => {
+    const text = "The TLS connection to https://auth.corp failed, and a client certificate is set for it: the server may have rejected it. It expired on 2026-01-01. Check it with: cast server cert show. Replace it with: cast server cert set --server https://auth.corp";
+    expect(isAuthError(new ClientCertError(text))).toBe(false);
+    expect(isAuthError(new Error(text))).toBe(false);
+    expect(isAuthError(new Error(`[Request ID: x] Server Error\nUncaught Error: ${text}`))).toBe(false);
+    expect(isAuthError(new Error("The auth token expired"))).toBe(true);
+  });
+
   it("counts a function's own auth refusal inside Convex's error envelope", () => {
     expect(isAuthError(new Error(REFUSAL))).toBe(true);
     expect(isAuthError(new Error(SESSION_REFUSAL))).toBe(true);
