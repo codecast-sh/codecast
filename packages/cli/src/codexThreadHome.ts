@@ -16,6 +16,7 @@
 // thread names. So the copy keeps the rollout file's name and place, and
 // writes no index of its own.
 
+import { randomBytes } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { codexHomeOfKind } from "./codexProfileInventory.js";
@@ -79,7 +80,8 @@ export async function copyThreadRollouts(fromHome: string, toHome: string, threa
       if (had >= size) continue;
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await removeStaleParts(target);
-      const part = `${target}.${process.pid}.part`;
+      // Unique per copy: rehydrate and a delivery can copy the same thread at once in one process.
+      const part = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.part`;
       await fs.promises.copyFile(source, part);
       await fs.promises.rename(part, target);
       copied++;
