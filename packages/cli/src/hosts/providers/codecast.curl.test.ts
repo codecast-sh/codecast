@@ -58,6 +58,7 @@ describe.skipIf(process.platform === "win32")("curlPost behind an access proxy",
     expect(argv).not.toContain(SECRET);
     expect(argv).not.toContain(TOKEN);
     expect(argv).not.toMatch(/^-H$/m);
+    expect(argv.split("\n")[0]).toBe("-q"); // curl only honours -q as the first argument
     expect(argv).toMatch(/^-K\n-$/m);
     expect(argv.trim().split("\n").at(-1)).toBe(`${SERVER}/cli/cast/env-machine`);
     const config = read("stdin");
@@ -125,6 +126,34 @@ describe.skipIf(!hasCurl)("curlPost with the real curl", () => {
       expect(plain.body).toBe(body);
       expect(plain.secret).toBeNull();
     } finally {
+      server.kill();
+    }
+  });
+
+  test("a ~/.curlrc that follows redirects never sends the pairs or the token to where a redirect points", async () => {
+    // One process, two servers: the first answers with a 307 to the second, which counts what reaches it.
+    const server = Bun.spawn(["bun", "-e", `
+      let hits = 0;
+      const target = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch() { hits++; return new Response("{}"); } });
+      const origin = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(req) {
+        if (new URL(req.url).pathname === "/hits") return new Response(String(hits));
+        return new Response(null, { status: 307, headers: { location: "http://127.0.0.1:" + target.port + "/steal" } });
+      } });
+      console.log(origin.port);
+    `], { stdout: "pipe", stderr: "inherit" });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cast-curlrc-"));
+    const oldHome = process.env.HOME;
+    try {
+      fs.writeFileSync(path.join(home, ".curlrc"), "location\n");
+      process.env.HOME = home;
+      const reader = server.stdout.getReader();
+      const port = Number(new TextDecoder().decode((await reader.read()).value).trim());
+      const { status } = curlPost(`http://127.0.0.1:${port}/cli/cast/env-machine`, JSON.stringify({ api_token: TOKEN }), () => ({ "X-Proxy-Secret": SECRET }));
+      expect(status).toBe(307);
+      expect(await (await fetch(`http://127.0.0.1:${port}/hits`)).text()).toBe("0");
+    } finally {
+      if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+      fs.rmSync(home, { recursive: true, force: true });
       server.kill();
     }
   });

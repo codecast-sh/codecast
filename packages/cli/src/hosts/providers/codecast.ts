@@ -36,8 +36,10 @@ const quoteForCurlConfig = (value: string) =>
  * curl is a child process, so the fetch wrapper does not reach it. Both the
  * request body (it holds the sign-in token) and an access proxy's pairs go to
  * curl as a config on stdin (`-K -`): not in argv, where `ps` would show them,
- * and not in a file, which a Ctrl-C mid-request would leave behind. curl
- * follows no redirect without -L.
+ * and not in a file, which a Ctrl-C mid-request would leave behind. `-q`
+ * (it must come first) keeps curl from reading ~/.curlrc, where a `location`
+ * line would make it follow a redirect and send the pairs and the token to
+ * another host, and `--max-redirs 0` refuses a redirect even so.
  */
 export function curlPost(url: string, body: string, lookup: HeaderLookup | undefined = installedLookup()): { status: number; text: string } {
   const pairs = lookup?.(url) ?? null;
@@ -47,7 +49,7 @@ export function curlPost(url: string, body: string, lookup: HeaderLookup | undef
     `data-raw = ${quoteForCurlConfig(body)}`,
     "",
   ].join("\n");
-  const r = spawnSync("curl", ["-sS", "--max-time", "90", "-X", "POST", "-K", "-", "-w", "\n%{http_code}", url], { input: config, encoding: "utf-8", timeout: 100_000, stdio: ["pipe", "pipe", "pipe"] });
+  const r = spawnSync("curl", ["-q", "-sS", "--max-redirs", "0", "--max-time", "90", "-X", "POST", "-K", "-", "-w", "\n%{http_code}", url], { input: config, encoding: "utf-8", timeout: 100_000, stdio: ["pipe", "pipe", "pipe"] });
   if (r.status !== 0) throw new CodecastMachineError(`could not reach codecast (${(r.stderr ?? "").trim().split("\n").pop() || `curl exit ${r.status}`})`);
   const out = r.stdout ?? "";
   const nl = out.lastIndexOf("\n");
