@@ -14,6 +14,7 @@ import {
   threadStateHeadline,
   threadStateCardLine,
   threadStateRows,
+  threadStateShown,
   parseThreadStateStatus,
   THREAD_STATE_AGING_MSGS,
   THREAD_STATE_STATUS_LABEL,
@@ -174,11 +175,12 @@ export function threadStateView(
    *  the section it is drawn in). Omitted: the declared status stands. */
   placed?: ThreadStateStatus | null,
 ): ThreadStateView | null {
-  const text = fields?.thread_state?.trim();
-  if (!text) return null;
+  // Whether it draws at all is threadStateShown's call alone: the session
+  // header reads the same rule to know the priority line under it shows.
+  if (!threadStateShown(fields, liveMessageCount)) return null;
+  const text = fields!.thread_state!.trim();
 
   const { freshness, messagesSince, ageMs } = threadStateFreshness(fields!, liveMessageCount, now);
-  if (freshness === "stale") return null;
   const age = ageMs == null ? null : agoOf(ageMs);
 
   const parts: string[] = [];
