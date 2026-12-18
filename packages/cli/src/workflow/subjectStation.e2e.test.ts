@@ -659,6 +659,18 @@ describe("a change named by branch from inside a session (ct-85594)", () => {
     expect(s.calls.some((c) => c.route === "/cli/work/comment" && c.body.comment_type === "blocker")).toBe(false);
   }, 60_000);
 
+  test("with no session behind the run (a subagent started it), a hand of the run's fixes it in the run's worktree and the run goes on", async () => {
+    const { root } = branchWorld("bad\n");
+    const tree = path.join(root, ".codecast", "worktrees", "change-ct-9");
+    const s = server(() => fs.writeFileSync(path.join(tree, "a.txt"), "good\n"));
+    expect(await startOnBranch(root, graphIn(root), false)).toBe("completed");
+    const spawn = s.calls.find((c) => c.route === "/cli/spawn")!.body;
+    expect(spawn.prompt).toContain("error: a.txt says bad, expected good");
+    expect(fs.realpathSync(spawn.project_path)).toBe(fs.realpathSync(tree));
+    expect(git(root, "show", "feat:a.txt")).toBe("good");
+    expect(s.sent().filter((m) => /^Check failed/.test(m.body))).toHaveLength(0);
+  }, 60_000);
+
   test("a fix left uncommitted in the run's worktree is committed to the branch and checked, not reset away (ct-99118)", async () => {
     const { root } = branchWorld("bad\n");
     const tree = path.join(root, ".codecast", "worktrees", "change-ct-9");

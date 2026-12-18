@@ -151,6 +151,13 @@ export function server(fix: () => void, play: Play = {}) {
       } else messages += 3;
       return reply({ ok: true });
     }
+    // A run with no subject gives the brief to a hand of its own (runner.ts executeSubjectNode): it does the fix.
+    if (route === "/cli/spawn") {
+      briefed = true;
+      fix();
+      owed += 3;
+      return reply({ conversation_id: CONV, short_id: CONV.slice(0, 7) });
+    }
     if (route === "/cli/workflow-runs/gate") { cards++; return reply({ ok: true }); }
     if (route === "/cli/workflow-runs/poll-gate") return reply({ status: "running", gate_response: play.answers?.[Math.max(0, cards - 1)] ?? "S" });
     return reply({ ok: true });
