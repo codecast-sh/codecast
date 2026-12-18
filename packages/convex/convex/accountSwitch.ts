@@ -97,6 +97,10 @@ const MAX_REVIVE = 30;
 // sign-in park says nothing about a Claude account and no account switch,
 // sign-in or notice about one concerns it. The session shows its own error.
 const onClaudeAccount = (c: Doc<"conversations">): boolean => !runsOnClaudeProfile(c);
+// A Codex profile session runs on its own profile's login, not the machine's, and
+// its limits are not metered per profile yet. Its park says nothing about the
+// machine's login, so no reset credit is spent and no continue is tried on its account.
+const onCodexLogin = (c: Doc<"conversations">): boolean => !c.codex_profile;
 const raisesAccountNotice = (c: Doc<"conversations">): boolean =>
   onClaudeAccount(c) || (c.pending_api_error_kind !== "limit" && c.pending_api_error_kind !== "auth");
 
@@ -1754,7 +1758,7 @@ export const autoSwitchCheck = internalMutation({
     // headroom, straight back into its own spent window (a re-park every
     // cooldown, forever), and could spend a Claude account's week on sessions
     // a Claude switch cannot reach.
-    const codexLimit = limitBlocked.filter((c) => c.agent_type === "codex");
+    const codexLimit = limitBlocked.filter((c) => c.agent_type === "codex" && onCodexLogin(c));
     // A park on one model's week ("Fable limit") moves the fleet only when
     // most of the fleet runs that model (fleetModels): one Fable session
     // hopped an Opus fleet across three accounts every few minutes
