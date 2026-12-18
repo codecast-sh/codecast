@@ -32,6 +32,14 @@ test("hibernate is authorized, exact identity addressed, device routed and idemp
   await expect((hibernate as any)._handler(f.ctx, f.args)).rejects.toThrow("identity");
 });
 
+// An Agent SDK session has no pane; its daemon could only answer no-live-pane, so nothing is queued.
+test("hibernate refuses an Agent SDK session and queues no command", async () => {
+  const f = fixture();
+  f.db._tables.managed_sessions[0].backend = "sdk";
+  await expect((hibernate as any)._handler(f.ctx, f.args)).rejects.toThrow("Agent SDK");
+  expect(f.db._tables.daemon_commands).toHaveLength(0);
+});
+
 test("a foreign viewer cannot park or read a command", async () => {
   const f = fixture();
   const queued = await (hibernate as any)._handler(f.ctx, f.args);
