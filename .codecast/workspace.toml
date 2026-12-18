@@ -27,7 +27,10 @@ copy = [
 # and never refreshes the copy when the folder changes under the same path, so
 # those copies go first, as scripts/vendor-platform.sh does. Land's rebase runs
 # this again when a rebase changes what an install reads (`cast ws install`).
-install = ["rm -rf node_modules/.bun/@platform+* && (bun install --frozen-lockfile || bun install)"]
+# Setup runs in a login shell (`bash -lc`), which loads the person's dotfiles,
+# so a shell function named rm (one that moves to a trash) would stand in for
+# the delete; `command rm` always runs the real one.
+install = ["command rm -rf node_modules/.bun/@platform+* && (bun install --frozen-lockfile || bun install)"]
 
 # Per-worktree web dev server port. `acquire` picks the first free port at/after
 # `base` and exposes it as PORT_WEB, so parallel worktrees never collide.
