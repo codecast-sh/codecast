@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { useInboxStore, findProjectPathByName } from "../store/inboxStore";
 import { parseComposeLink, draftForTask, resolveLinkProject, stripComposeLink } from "../lib/composeLink";
 import { startFolderInStore } from "../lib/priorityStartFolder";
-import { pathOnMyMachines } from "../lib/machinePicker";
+import { taskPinnedFolder } from "../lib/taskCompose";
 import { useSyncTaskDetail } from "./useSyncTasks";
 import { useWatchEffect } from "./useWatchEffect";
 

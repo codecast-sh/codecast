@@ -240,7 +240,7 @@ describe("only a correction asks for a pass between daily passes", () => {
 });
 
 describe("a worker", () => {
-  test("is a Task-tool subagent, or a session another session started that no person took over; a fork is not", () => {
+  test("is a Task-tool subagent, or a session another session started that no person took over or owns; a fork is not", () => {
     const parent = "conversations_p" as Id<"conversations">;
     expect([
       { is_subagent: true },
@@ -248,9 +248,11 @@ describe("a worker", () => {
       { parent_conversation_id: parent, parent_released_at: 1 },
       // A `cast spawn --subagent` worker a person took over is theirs, like any other.
       { is_subagent: true, parent_conversation_id: parent, parent_released_at: 1 },
+      // One a person joined as an owner, its parent kept, is theirs too.
+      { is_subagent: true, parent_conversation_id: parent, owner_user_id: "users_a" },
       { parent_conversation_id: parent, parent_message_uuid: "u-1" },
       {},
-    ].map((c) => isWorker(c as any))).toEqual([true, true, false, false, false, false]);
+    ].map((c) => isWorker(c as any))).toEqual([true, true, false, false, false, false, false]);
   });
 });
 
