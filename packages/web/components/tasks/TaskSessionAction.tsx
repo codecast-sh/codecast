@@ -94,15 +94,16 @@ function useTaskSessionAction(task: { _id?: string; conversation_ids?: string[] 
 }
 
 /** Start or Resume, in the shape of the surface's other buttons (28px, 8px
- *  radius, 12px semibold), with the agent's own glyph. `onPick` adds a caret
- *  that opens the agent picker for a new session with another agent. */
-export function TaskSessionButton({ action, shortId, session, onPick, onPressed }: {
+ *  radius, 12px semibold), with the agent's own glyph. Its caret opens the
+ *  new-session composer bound to the task, for a new session with every pick
+ *  (agent, machine, checkout, ship it): lib/taskCompose. */
+export function TaskSessionButton({ action, task, session, onPressed }: {
   action: "start" | "resume";
-  shortId: string;
+  task: ComposeTask;
   session: TaskSessionRead | null;
-  onPick?: () => void;
   onPressed: (conversationId: string) => void;
 }) {
+  const shortId = task.short_id;
   const defaultAgent = useDefaultAgentType();
   const [busy, setBusy] = useState(false);
   const agentType = action === "resume" ? session?.agentType ?? defaultAgent : defaultAgent;
