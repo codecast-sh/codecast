@@ -159,37 +159,44 @@ async function sessionRanks(ctx: MutationCtx, snapshot: MachineResourceSnapshot,
 /** A person who wrote to a session this recently is watching it, whatever its flags say. */
 export const ATTENDED_AFTER_MESSAGE_MS = 30 * 60_000;
 
-/**
- * The sessions on this machine nobody is watching (isUnattendedConversation),
- * no person has written to lately, and no message is waiting to reach. The daemon's load governor runs them at
- * background priority while the machine is over its budget, where a busy Mac
- * can leave them without CPU for an hour, so a session a person is talking to
- * never goes there. Sent with accepted reports only; the daemon keeps the last
- * answer between them.
- */
 /** How long a session's attended/unattended verdict is trusted before its conversation is read again. */
 export const ATTENDANCE_REREAD_MS = 10 * 60_000;
 
 type SessionAttendance = NonNullable<Doc<"machine_resources">["session_attendance"]>[number];
 
+/** Most cached verdicts past ATTENDANCE_REREAD_MS one report reads again; the rest wait for later reports, oldest first. */
+export const ATTENDANCE_REREADS_PER_REPORT = 3;
+
 /**
  * Each local session's isUnattendedConversation verdict, read from its
  * conversation only when this machine has none younger than
- * ATTENDANCE_REREAD_MS. The conversation row is rewritten with every message,
- * so reading it in every report put each live session's own writes in the
- * report's way: on a busy Mac the report lost every retry to addMessages and
- * the snapshot was dropped (~60 per 6h, 2026-11-23).
+ * ATTENDANCE_REREAD_MS. The conversation row is rewritten with every message
+ * and the managed_sessions row with every heartbeat, so every row a report
+ * reads is one a live session's own writes can collide with, and a report that
+ * loses every retry drops its snapshot. So a known session's conversation is
+ * read through the id already cached, never its managed_sessions row, and one
+ * report reads at most ATTENDANCE_REREADS_PER_REPORT stale verdicts again,
+ * oldest first, keeping the others until a later report. Without the cap every
+ * verdict, all stamped by the same report, went stale together, the report
+ * that reread them all lost to heartbeats and addMessages, and each report
+ * after it tried the same read again (134 dropped in 6h, 2026-12-18). A
+ * session with no verdict yet is always read.
  */
 async function sessionAttendance(ctx: MutationCtx, userId: Id<"users">, snapshot: MachineResourceSnapshot, known: SessionAttendance[], now: number, ranked: boolean): Promise<SessionAttendance[]> {
   const cached = new Map(known.map(a => [a.session_id, a]));
   const ids = new Set<string>();
   for (const p of snapshot.processes) if (p.sessionId) ids.add(p.sessionId);
+  const stale = [...ids].flatMap(id => {
+    const hit = cached.get(id);
+    return hit && now - hit.at >= ATTENDANCE_REREAD_MS ? [hit] : [];
+  });
+  const reread = new Set(stale.sort((a, b) => a.at - b.at).slice(0, ATTENDANCE_REREADS_PER_REPORT).map(a => a.session_id));
   const out: SessionAttendance[] = [];
   for (const session_id of ids) {
     const hit = cached.get(session_id);
-    if (hit && now - hit.at < ATTENDANCE_REREAD_MS) { out.push(hit); continue; }
-    const managed = await ctx.db.query("managed_sessions").withIndex("by_session_id", q => q.eq("session_id", session_id)).first();
-    const conv = managed?.conversation_id ? await ctx.db.get(managed.conversation_id) : null;
+    if (hit && !reread.has(session_id)) { out.push(hit); continue; }
+    const conversation_id = hit?.conversation_id ?? (await ctx.db.query("managed_sessions").withIndex("by_session_id", q => q.eq("session_id", session_id)).first())?.conversation_id;
+    const conv = conversation_id ? await ctx.db.get(conversation_id) : null;
     // With the work queue on, its rank's priority is read here too, on the same clock, and only for the owner's own sessions.
     const priority_id = ranked && conv && conv.user_id === userId ? await rankPriorityId(ctx, conv) : undefined;
     out.push({ session_id, ...(conv ? { conversation_id: conv._id } : {}), ...(priority_id ? { priority_id } : {}), unattended: isUnattendedConversation(conv), at: now });
