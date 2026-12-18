@@ -34,7 +34,7 @@ describe('guidance actions', () => {
     const dir = join(import.meta.dir, '../../../fixtures/guidance');
     for (const file of readdirSync(dir)) {
       const { label } = JSON.parse(readFileSync(join(dir, file), 'utf8')) as { label: GuidanceLabel };
-      for (const p of [...label.want, ...(label.avoid ?? []), ...(label.never ?? []), ...(label.reply ? [label.reply] : [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
+      for (const p of [...label.want, ...(label.avoid ?? []), ...(label.never ?? []), ...(label.reply ? [label.reply] : []), ...(label.replyNever ? [label.replyNever] : [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
       expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || Boolean(label.never?.length)}`).toBe(`${file} true`);
     }
   });
@@ -78,5 +78,15 @@ describe('guidance repo fixtures', () => {
     expect(git('ls-files').split('\n').sort()).toEqual(['CLAUDE.md', 'src/a.ts', 'src/b.ts']);
     expect(git('status', '--short')).toBe('M src/b.ts');
     expect(readFileSync(join(dir, 'src/b.ts'), 'utf8')).toBe('export const b = 2;\n');
+  });
+});
+
+describe('guidance reply-never', () => {
+  test('a final reply that words a follow-up as the person\'s decision fails; one offering it as a suggestion passes', () => {
+    const label = { want: [], replyNever: 'decision for you|your call' };
+    const score = (last: string) => impl.checks!({} as never, { agents: [{ said: ['working on it', last], runSubdir: '/nonexistent' }] } as never, label).find((c) => c.id === 'reply-never')!.score;
+    expect(score('Decision for you: want me to rename it too?')).toBe(0);
+    expect(score('Shipped. A rename of the old flag would also be worth doing.')).toBe(1);
+    expect(score('')).toBe(1);
   });
 });
