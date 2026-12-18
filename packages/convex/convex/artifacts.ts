@@ -1646,7 +1646,8 @@ export const submitComments = mutation({
 
 // "Send all": deliver the stored-but-undelivered open comments of the people
 // who may steer the agent (the owner, and teammates who can still see the
-// page) as one batch message. Owner-only, by the owner_key. Anonymous
+// page) as one batch message. Owner-only: the owner_key, or the owning
+// account's identity token from signing in on the page. Anonymous
 // comments stay discussion: no gesture puts their text into the session.
 // Works even with comments turned off, so the owner can flush a backlog.
 // A stored comment's standing to reach the agent now: the owner's always, a
@@ -1661,7 +1662,7 @@ function sendableRole(c: Doc<"artifact_comments">, ownerId: Id<"users">, teammat
 
 export const deliverPendingComments = mutation({
   // `resolve`: resolve exactly the comments sent, once the session has them.
-  args: { slug: v.string(), owner_key: v.optional(v.string()), resolve: v.optional(v.boolean()) },
+  args: { slug: v.string(), owner_key: v.optional(v.string()), identity_token: v.optional(v.string()), resolve: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const artifact = await ctx.db
       .query("artifacts")
@@ -1669,7 +1670,9 @@ export const deliverPendingComments = mutation({
       .first();
     const refuse = (error: string) => ({ error, outcome: failedOutcome(error) });
     if (!artifact) return refuse("Not found");
-    if (!artifact.owner_key || args.owner_key !== artifact.owner_key) {
+    const byKey = !!artifact.owner_key && args.owner_key === artifact.owner_key;
+    const signedIn = byKey ? null : await resolveCommentIdentity(ctx, artifact._id, args.identity_token);
+    if (!byKey && signedIn?.user._id !== artifact.user_id) {
       return refuse("Only the page owner can send comments to the session");
     }
     const rows = await ctx.db
