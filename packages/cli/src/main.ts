@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
+import "./accessHeadersBoot.js";
 // Process entry for `cast` / `codecast`: the compiled binary, dist, and
 // from-source wrapper scripts all start here. Hot-path verbs run from
 // fastPath.ts's small graph; everything else loads the full CLI. The dynamic

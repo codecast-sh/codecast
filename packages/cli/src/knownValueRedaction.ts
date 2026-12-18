@@ -157,6 +157,18 @@ export function collectFromProviderKeys(text: string): KnownValue[] {
   return out;
 }
 
+/** ~/.codecast/access-headers.json: `{ servers: { origin: [{ name, value }] } }`, every value an access proxy credential. */
+export function collectFromAccessHeaders(text: string): KnownValue[] {
+  const out: KnownValue[] = [];
+  let parsed: any;
+  try { parsed = JSON.parse(text); } catch { return out; }
+  // Read as written, not validated: a value that fails the send-time rules is still a secret to keep out of a sync.
+  for (const rows of Object.values(parsed?.servers ?? {})) {
+    if (Array.isArray(rows)) for (const row of rows) if (typeof row?.value === "string") add(out, row.value, String(row?.name ?? "access-header"));
+  }
+  return out;
+}
+
 /** ~/.docker/config.json: auths.*.auth (base64 user:pass) and identity/registry tokens. */
 export function collectFromDockerConfig(text: string): KnownValue[] {
   const out: KnownValue[] = [];
@@ -424,6 +436,7 @@ export class KnownValueStore {
     const files = CREDENTIAL_FILES.map(({ rel, collect }) => ({ file: path.join(this.src.home, rel), collect }));
     files.push({ file: path.join(this.src.configDir, "config.json"), collect: collectFromJson });
     files.push({ file: path.join(this.src.configDir, "provider-keys.json"), collect: collectFromProviderKeys });
+    files.push({ file: path.join(this.src.configDir, "access-headers.json"), collect: collectFromAccessHeaders });
     for (const list of this.envFiles.values()) for (const file of list) files.push({ file, collect: collectFromDotenv });
     return files;
   }

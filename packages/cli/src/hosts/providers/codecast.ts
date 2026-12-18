@@ -6,6 +6,9 @@
  * describe answer has describe-instances' shape.
  */
 
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { spawnSync } from "../../proc.js";
 import { readAuthConfig, defaultConfigDir } from "../../config/readAuthConfig.js";
 import { ec2HourlyUsd, ec2Inspection, ec2State } from "./aws.js";
@@ -24,13 +27,35 @@ export interface CodecastMachineDeps {
   post?: (url: string, body: string) => { status: number; text: string };
 }
 
-function curlPost(url: string, body: string): { status: number; text: string } {
-  const r = spawnSync("curl", ["-sS", "--max-time", "90", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", "-w", "\n%{http_code}", url],
-    { input: body, encoding: "utf-8", timeout: 100_000, stdio: ["pipe", "pipe", "pipe"] });
-  if (r.status !== 0) throw new CodecastMachineError(`could not reach codecast (${(r.stderr ?? "").trim().split("\n").pop() || `curl exit ${r.status}`})`);
-  const out = r.stdout ?? "";
-  const nl = out.lastIndexOf("\n");
-  return { status: Number(out.slice(nl + 1)), text: out.slice(0, nl) };
+/** What accessHeadersNet.ts installs on the process when this machine has access headers: the pairs for a URL's exact origin, or null. Read off a symbol so this provider adds nothing to the boot graph. */
+type HeaderLookup = (url: string) => Record<string, string> | null;
+const installedLookup = (): HeaderLookup | undefined => (globalThis as any)[Symbol.for("codecast.accessHeaders.lookup")];
+
+/**
+ * curl is a child process, so the fetch wrapper does not reach it. A server
+ * behind an access proxy gets its pairs from a 0600 file in a private
+ * directory (`-H @file`), never from argv, where `ps` would show them, and the
+ * file is gone when curl returns. curl follows no redirect without -L.
+ */
+export function curlPost(url: string, body: string, lookup: HeaderLookup | undefined = installedLookup()): { status: number; text: string } {
+  const args = ["-sS", "--max-time", "90", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", "-w", "\n%{http_code}"];
+  const pairs = lookup?.(url) ?? null;
+  let dir: string | undefined;
+  try {
+    if (pairs) {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-ah-"));
+      const file = path.join(dir, "headers");
+      fs.writeFileSync(file, Object.entries(pairs).map(([name, value]) => `${name}: ${value}\n`).join(""), { mode: 0o600 });
+      args.push("-H", `@${file}`);
+    }
+    const r = spawnSync("curl", [...args, url], { input: body, encoding: "utf-8", timeout: 100_000, stdio: ["pipe", "pipe", "pipe"] });
+    if (r.status !== 0) throw new CodecastMachineError(`could not reach codecast (${(r.stderr ?? "").trim().split("\n").pop() || `curl exit ${r.status}`})`);
+    const out = r.stdout ?? "";
+    const nl = out.lastIndexOf("\n");
+    return { status: Number(out.slice(nl + 1)), text: out.slice(0, nl) };
+  } finally {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** One call to the route for this laptop's machine. Throws with the backend's reason. */

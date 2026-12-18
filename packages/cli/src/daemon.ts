@@ -35575,7 +35575,9 @@ function getDaemonExecInfo(): { executablePath: string; args: string[] } {
 // Only run directly if executed as the main module (not when imported)
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("daemon.js")) {
   daemonStarted = true;
-  main().catch((err) => {
+  // Before boot opens a connection. A dynamic import keeps the access header
+  // wrapper (accessHeadersNet.ts) off the daemon's static graph.
+  import("./accessHeadersBoot.js").catch(() => undefined).then(() => main()).catch((err) => {
     logError("Fatal error", err instanceof Error ? err : new Error(String(err)));
     flushRemoteLogs().finally(() => process.exit(1));
   });

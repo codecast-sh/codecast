@@ -107,9 +107,17 @@ describe("command groups stay off the boot graph", () => {
     // dry-run hand-off spawns through like every caller (the child_process
     // ratchet), with its two leaves: slowSync.ts and workers/bridge.ts, whose
     // worker modules stay behind import type and a dynamic import (2026-10-15).
+    // Plus accessHeadersBoot.ts with its store, its fetch and socket wrapper,
+    // configDir.ts and the shared header rules: on a machine with an access
+    // headers file it wraps the process's fetch and WebSocket before anything
+    // opens a connection, so every verb, the fast path included, sends them.
+    // Node builtins and those leaves only; the command that writes the file
+    // stays behind the `server` group.
     expect([...graph.nodes.keys()].map(rel).sort()).toEqual([
-      "packages/cli/src/bunIsolation.ts", "packages/cli/src/fastPath.ts", "packages/cli/src/keychainLock.ts", "packages/cli/src/main.ts", "packages/cli/src/proc.ts",
-      "packages/cli/src/slowSync.ts", "packages/cli/src/syncStdio.ts", "packages/cli/src/workers/bridge.ts",
+      "packages/cli/src/accessHeadersBoot.ts", "packages/cli/src/accessHeadersNet.ts", "packages/cli/src/accessHeadersStore.ts",
+      "packages/cli/src/bunIsolation.ts", "packages/cli/src/config/configDir.ts", "packages/cli/src/fastPath.ts", "packages/cli/src/keychainLock.ts",
+      "packages/cli/src/main.ts", "packages/cli/src/proc.ts", "packages/cli/src/slowSync.ts", "packages/cli/src/syncStdio.ts",
+      "packages/cli/src/workers/bridge.ts", "packages/shared/contracts/accessHeaders.ts",
     ]);
   });
 
