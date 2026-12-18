@@ -29,7 +29,7 @@ async function setup() {
   const row = (n: number, o: Record<string, unknown> = {}) => ({
     workspace: teamKey(ids.team), team_id: ids.team, repository: REPO, sha: sha(n), name: "codecast-ci", kind: "runner", run_kind: "main",
     host: "ci-1", run_id: `run-${n}`, status: "completed", conclusion: "success", started_at: NOW + n * 1000, updated_at: NOW + n * 1000 + 500,
-    jobs: [{ name: "test-web.1-4", conclusion: "failure", counts: true, seconds: 3, failing: [{ job: "test-web.1-4", test: "t", assertion: null, file: "a.test.ts", line: 1, excerpt: "x".repeat(900) }] }],
+    jobs: [{ name: "test-web.1-4", conclusion: "failure", counts: true, seconds: 3, note: "timed out in: Unit tests (web package)", failing: [{ job: "test-web.1-4", test: "t", assertion: null, file: "a.test.ts", line: 1, excerpt: "head " + "x".repeat(1200) + " tail" }] }],
     ...o,
   });
   return { t, ids, row, me: t.withIdentity({ subject: `${ids.me}|s` }), oz: t.withIdentity({ subject: `${ids.out}|s` }) };
@@ -44,15 +44,21 @@ describe("ciFailures.runs", () => {
       await ctx.db.insert("commit_ci", row(0, { started_at: NOW - 10_000, updated_at: NOW - 9_000 }) as any);
       await ctx.db.insert("commit_ci", row(200, { kind: "workflow", name: "CI", run_kind: undefined, jobs: undefined }) as any);
       await ctx.db.insert("commit_ci", row(201, { workspace: teamKey(ids.other), team_id: ids.other }) as any);
-      await ctx.db.insert("commit_ci", row(300, { run_kind: "landing" }) as any);
-      await ctx.db.insert("ci_leases", { workspace: teamKey(ids.team), team_id: ids.team, repository: REPO, sha: sha(300), lane: "linux", event: "pull_request", landing: "codecast/fix-1", status: "done", attempts: 1, queued_at: NOW, updated_at: NOW } as any);
+      await ctx.db.insert("commit_ci", row(300, { run_kind: "landing", main_verdict_at: NOW + 400_000 }) as any);
+      await ctx.db.insert("ci_leases", { workspace: teamKey(ids.team), team_id: ids.team, repository: REPO, sha: sha(300), lane: "linux", event: "pull_request", landing: "codecast/fix-1", status: "done", conclusion: "success", attempts: 1, queued_at: NOW, updated_at: NOW } as any);
+      // A run that ended without a verdict, one before the window, and another team's: only the first is read.
+      await ctx.db.insert("ci_leases", { workspace: teamKey(ids.team), team_id: ids.team, repository: REPO, sha: sha(400), lane: "linux", event: "push", status: "done", conclusion: "infra", host: "ci-2", attempts: 1, queued_at: NOW + 5, claimed_at: NOW + 6, updated_at: NOW + 7 } as any);
+      await ctx.db.insert("ci_leases", { workspace: teamKey(ids.team), team_id: ids.team, repository: REPO, sha: sha(401), lane: "linux", event: "push", status: "done", conclusion: "infra", attempts: 1, queued_at: NOW - 5, updated_at: NOW } as any);
+      await ctx.db.insert("ci_leases", { workspace: teamKey(ids.other), team_id: ids.other, repository: REPO, sha: sha(402), lane: "linux", event: "push", status: "done", conclusion: "infra", attempts: 1, queued_at: NOW + 5, updated_at: NOW + 7 } as any);
     });
     const got: any[] = [];
+    const leases: any[] = [];
     let cursor: string | null = null;
     let pages = 0;
     for (;;) {
       const r: any = await me.query(api.ciFailures.runs, { repository: REPO, since: NOW, cursor });
       got.push(...r.runs);
+      leases.push(...r.leases);
       pages++;
       if (r.done) break;
       cursor = r.cursor;
@@ -60,10 +66,15 @@ describe("ciFailures.runs", () => {
     expect(pages).toBeGreaterThan(1);
     expect(got.map((r) => r.sha).sort()).toEqual([...Array.from({ length: 130 }, (_, i) => sha(i + 1)), sha(300)].sort());
     const landing = got.find((r) => r.sha === sha(300));
-    expect(landing).toMatchObject({ run_kind: "landing", landing: "codecast/fix-1" });
+    expect(landing).toMatchObject({ run_kind: "landing", landing: "codecast/fix-1", main_verdict_at: NOW + 400_000 });
     expect(got.find((r) => r.sha === sha(1))).toMatchObject({ run_kind: "main", landing: null, host: "ci-1", conclusion: "success" });
-    // Excerpts come back cut to their head, where the first error line is.
-    expect(got[0].jobs[0].failing[0].excerpt.length).toBe(300);
+    expect(got.find((r) => r.sha === sha(1)).main_verdict_at).toBeNull();
+    // A job's note (a timeout names itself there) comes back, and an excerpt whole, head and tail, as the runner stored it.
+    expect(got[0].jobs[0].note).toBe("timed out in: Unit tests (web package)");
+    expect(got[0].jobs[0].failing[0].excerpt).toBe("head " + "x".repeat(1200) + " tail");
+    // The pool's finished leases since the time asked, the team's own, with the first page only.
+    expect(leases.map((l) => [l.sha, l.event, l.conclusion]).sort()).toEqual([[sha(300), "pull_request", "success"], [sha(400), "push", "infra"]]);
+    expect(leases.find((l) => l.sha === sha(400))).toMatchObject({ host: "ci-2", claimed_at: NOW + 6, landing: null });
   });
 
   test("someone outside the repository's team is refused, even naming the team", async () => {
