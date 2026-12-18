@@ -104,7 +104,7 @@ const MANUAL: Record<string, { authClass: Row["authClass"]; reason: string }> = 
   "artifactsHttp.manage": { authClass: "token", reason: "owner_key capability (plan 006)" },
   "artifactsHttp.rollback": { authClass: "token", reason: "api_token via resolveTargetForCLI (plan 006)" },
   "artifacts.recordView": { authClass: "token", reason: "slug plus gate tokens, rate limited (plan 006)" },
-  "artifacts.deliverPendingComments": { authClass: "token", reason: "owner_key capability (plan 006)" },
+  "artifacts.deliverPendingComments": { authClass: "token", reason: "owner_key capability, or the owning account's page identity token (plan 006)" },
   "googleOAuth.callback": { authClass: "token", reason: "signed OAuth state (plan 005 owns integrations)" },
   "oauthConnectors.callback": { authClass: "token", reason: "signed OAuth state (plan 005)" },
   "calls.mintAccessToken": { authClass: "authenticated", reason: "internal.calls.authForToken authenticates and judges room membership" },

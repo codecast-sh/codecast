@@ -73,9 +73,10 @@ export async function linkSession(ctx: Ctx, conv: Conv, priorityId: Id<"prioriti
  * (`cast spawn --subagent`, a ship session, a Task-tool subagent) and a
  * workflow's station or run take nothing: priorities read only the places
  * the person types (personTyped), and the classifier asks about one once
- * they type there. A worker a person takes over (parent_released_at) is
- * their own thread from then, so it takes its parent's priority at the
- * takeover (lib/ownersChange writeOwnersChange).
+ * they type there. A worker a person takes over (parent_released_at) or
+ * joins as an owner (owner_user_id) is their own thread from then, so it
+ * takes its parent's priority at that change (lib/ownersChange
+ * writeOwnersChange).
  *
  * A peer (`peer`: a plain `cast spawn`, its own thread in the person's inbox)
  * usually carries on its spawner's work, but is sometimes a side quest the
@@ -91,7 +92,7 @@ export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parent
   if (!parent?.priority_id) return false;
   const child: Conv | null = await ctx.db.get(childId);
   if (!child) return false;
-  if ((child.is_subagent && child.parent_released_at == null) || child.workflow_run_id || child.is_workflow_sub || child.is_workflow_primary || isRunLog(parent) || parent.is_workflow_sub) return false;
+  if ((child.is_subagent && child.parent_released_at == null && !child.owner_user_id) || child.workflow_run_id || child.is_workflow_sub || child.is_workflow_primary || isRunLog(parent) || parent.is_workflow_sub) return false;
   if (peer && machineSession(child)) return false;
   const held = parent.priority_set_by === "person" || parent.priority_set_by === "link";
   const by: LinkedBy = held && !peer ? "link" : held || parent.priority_set_by === "classifier" ? "classifier" : "pass";

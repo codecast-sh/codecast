@@ -287,8 +287,29 @@ async function checkBatch(ids: string[], flags: CheckFlags, sources: EvalSources
   // Jobs in surface order, so a stop leaves the later surfaces unreached rather than every surface half run.
   const prepared = new Map(await Promise.all(plans.flatMap((plan) => plan.freezes.map(async (f) => [f.id, await prepareFreeze(f, opts(plan), facts)] as const))));
   const runJob = (j: (typeof jobs)[number]) => replayRep(prepared.get(j.freeze.id)!, j.rep, repCount(j.plan.reps), opts(j.plan, perRepUsd(j.plan.meta, state, modelOf(j)), perRepPeakUsd(j.plan.meta, state, modelOf(j))));
-  const laneResults = await Promise.all(lanes.map((l) => mapLimit(l.jobs, l.slots, runJob)));
-  const resultOf = new Map(lanes.flatMap((l, i) => l.jobs.map((j, k) => [j, laneResults[i]![k]!] as const)));
+  // A surface that shares the prompt cache runs each freeze's reps back to back in one slot, so every rep after the
+  // first reads the prefix the one before it wrote (SurfaceMeta.sharePromptCache); freezes still run side by side.
+  const chainsOf = (js: Job[]): Job[][] => {
+    const chains: Job[][] = [];
+    const byFreeze = new Map<string, Job[]>();
+    for (const j of js) {
+      const chain = j.plan.meta.sharePromptCache ? byFreeze.get(j.freeze.id) : undefined;
+      if (chain) {
+        chain.push(j);
+        continue;
+      }
+      chains.push([j]);
+      if (j.plan.meta.sharePromptCache) byFreeze.set(j.freeze.id, chains.at(-1)!);
+    }
+    return chains;
+  };
+  const runChain = async (chain: Job[]) => {
+    const out: Awaited<ReturnType<typeof runJob>>[] = [];
+    for (const j of chain) out.push(await runJob(j));
+    return chain.map((j, k) => [j, out[k]!] as const);
+  };
+  const laneResults = await Promise.all(lanes.map((l) => mapLimit(chainsOf(l.jobs), l.slots, runChain)));
+  const resultOf = new Map(laneResults.flat(2));
   const results = jobs.map((j) => resultOf.get(j)!);
   const budgetHit = Boolean(spent.stoppedBy);
   let failed = false;

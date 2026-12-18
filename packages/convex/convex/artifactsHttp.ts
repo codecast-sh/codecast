@@ -1001,13 +1001,14 @@ export const comment = httpAction(async (ctx, request) => {
   try {
     const body = await request.json();
     // "Send all": flush stored-but-undelivered comments to the session.
-    // Owner-only — the mutation checks the key.
+    // Owner-only — the mutation checks the owner key or the owner's identity token.
     if (body.deliver_pending === true) {
       const limited = await slugRateLimited(ctx, String(body.slug ?? ""), "artifact-flush", 12, 60_000);
       if (limited) return limited;
       const flushed = await ctx.runMutation(api.artifacts.deliverPendingComments, {
         slug: String(body.slug ?? ""),
         owner_key: typeof body.owner_key === "string" ? body.owner_key : undefined,
+        identity_token: typeof body.identity_token === "string" ? body.identity_token : undefined,
         ...(body.resolve === true ? { resolve: true } : {}),
       });
       return json(flushed);

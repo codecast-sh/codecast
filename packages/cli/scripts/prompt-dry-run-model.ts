@@ -95,6 +95,22 @@ function modelRequestRefusal(req: any): string | null {
 }
 
 /**
+ * Every cache breakpoint at the default five minutes. Claude Code asks for an
+ * hour, which costs twice the input price to write against 1.25 for five
+ * minutes, and a run (or the next rep of its prompt, run back to back at the
+ * same path) reads its cache within minutes. What the model reads is
+ * unchanged; only the bill is (ct-113950).
+ */
+export function fiveMinuteCache(node: unknown): void {
+  if (Array.isArray(node)) return node.forEach(fiveMinuteCache);
+  if (!node || typeof node !== "object") return;
+  const o = node as Record<string, any>;
+  if (o.cache_control && typeof o.cache_control === "object") delete o.cache_control.ttl;
+  // What a tool was called with is the agent's own record.
+  for (const [k, v] of Object.entries(o)) if (!(k === "input" && o.type === "tool_use")) fiveMinuteCache(v);
+}
+
+/**
  * The model, reached without the login ever entering the sandbox. Claude
  * Code inside reads its own process environment, and so can every process
  * in its session (sysctl KERN_PROCARGS2), the agent's Bash included, so the
@@ -122,8 +138,10 @@ export function startModelProxy(token: string): string {
         }
         const refused = modelRequestRefusal(parsed);
         if (refused) return new Response(`dry run: ${refused}\n`, { status: 403 });
+        fiveMinuteCache(parsed);
         // What was checked is what is sent: re-serialized, so no second parser can read the raw text another way (a duplicate key).
         body = JSON.stringify(parsed);
+        if (process.env.TMP_DUMP_MODEL) require("node:fs").writeFileSync(`${process.env.TMP_DUMP_MODEL}/${Date.now()}-${Math.random().toString(36).slice(2,6)}.json`, body);
       }
       const headers = new Headers(req.headers);
       for (const h of ["host", "content-length", "content-encoding", "transfer-encoding"]) headers.delete(h);
