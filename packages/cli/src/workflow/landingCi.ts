@@ -28,7 +28,7 @@ export type LandingCiArgs = {
   unmarked?: string;
   /** The gate as the batch read it (landBatch.ts batchMates): a batch stacked because the gate was on is judged by
    *  that answer, never landed untested because a second read said off. */
-  gate?: { on: boolean; name: string | null };
+  gate?: Gate;
   /** A batch's shorter stacks, the holder's own tip first: red twice on the top, CI runs on each at once (probes) to
    *  find the first red one, and the station gets them (`split`) in place of a brief, blaming by them (landSplit.ts). */
   prefixes?: string[];
@@ -44,6 +44,20 @@ export type LandingCiArgs = {
   now?: () => number;
   budgetMs?: number;
 };
+
+/** Whether a repository lands only what its CI pool passed, and the pool's name (readGate). */
+export type Gate = { on: boolean; name: string | null };
+
+/** The repository's landing gate. A backend from before the gate has none to switch on: off. */
+export async function readGate(post: LandingCiArgs["post"], repository: string): Promise<Gate | { refused: string }> {
+  try {
+    const g = await post("/cli/ci/gate", { repository });
+    return { on: g?.on === true, name: g?.name ?? null };
+  } catch (err) {
+    if (/has no \/cli\/ci\/gate route/.test(message(err))) return { on: false, name: null };
+    return { refused: `could not read whether ${repository} lands only on green CI (${message(err)}); nothing landed` };
+  }
+}
 
 /** What CI said about one shorter stack of a red batch: `unjudged` (no verdict within the budget, or the pool refused)
  *  says nothing about any landing in it. */
@@ -105,13 +119,10 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   const refuse = (line: string): LandingCiResult => ({ code: 2, line: `${line}; nothing landed` });
   const comment = (text: string, kind: string) => { if (a.taskId) a.exec("cast", ["task", "comment", a.taskId, text, "-t", kind], a.at); };
 
-  let gate: any = a.gate;
-  if (!gate) try { gate = await a.post("/cli/ci/gate", { repository }); } catch (err) {
-    // A backend from before the gate has none to switch on.
-    if (/has no \/cli\/ci\/gate route/.test(message(err))) return null;
-    return refuse(`could not read whether ${repository} lands only on green CI (${message(err)})`);
-  }
-  if (gate?.on !== true) return null;
+  const read = a.gate ?? (await readGate(a.post, repository));
+  if ("refused" in read) return { code: 2, line: read.refused };
+  const gate: Gate = read;
+  if (!gate.on) return null;
   const runner: string = gate.name ?? "the CI pool";
   const show = async (): Promise<Show> => a.post("/cli/ci/show", { repository, sha: a.tip });
 
