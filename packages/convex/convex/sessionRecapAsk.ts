@@ -28,8 +28,9 @@ export const request = mutation({
     // Spent only when a model call is about to be scheduled, so a reopen costs no unit.
     const limited = await bumpWindow(ctx.db, `recap:${reader.userId}`, RECAP_RATE.max, RECAP_RATE.window_ms);
     if (!limited.ok) return { error: "rate limited" };
+    // A note being written again keeps its bullets, mode and covered_at until `settle` writes new ones: the tile shows the old note meanwhile, and a failed call leaves it.
     const id = existing
-      ? (await ctx.db.patch(existing._id, { status: "pending", point: args.point, bullets: undefined, mode: undefined, covered_at: undefined, error_code: undefined, created_at: now, generated_at: undefined }), existing._id)
+      ? (await ctx.db.patch(existing._id, { status: "pending", point: args.point, error_code: undefined, created_at: now, generated_at: undefined }), existing._id)
       : await ctx.db.insert("session_recaps", {
           user_id: reader.userId,
           conversation_id: args.conversation_id,
@@ -38,8 +39,9 @@ export const request = mutation({
           status: "pending",
           created_at: now,
         });
-    await ctx.scheduler.runAfter(0, (internal as any).sessionRecaps.generate, { id });
-    await ctx.scheduler.runAfter(PENDING_EXPIRE_MS, (internal as any).sessionRecaps.expire, { id });
+    // `created_at` names this ask: a timer or an answer from an earlier ask of the same row finds another number and leaves the row alone.
+    await ctx.scheduler.runAfter(0, (internal as any).sessionRecaps.generate, { id, ask: now });
+    await ctx.scheduler.runAfter(PENDING_EXPIRE_MS, (internal as any).sessionRecaps.expire, { id, ask: now });
     return { ok: true };
   },
 });

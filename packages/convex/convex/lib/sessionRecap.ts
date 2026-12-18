@@ -127,13 +127,15 @@ export function recapRequest(input: RecapInput): { request: SurfaceRequest; sour
       ? `The stretch is too long to read whole. These are its newest ${input.lines?.length ?? 0} messages, oldest first.`
       : `${input.lines?.length ?? 0} messages, oldest first.`;
   }
-  // A transcript can quote the closing tag; break it so the record cannot end early.
-  const record = text.replaceAll(`</${RECORD_TAG}`, `<\\/${RECORD_TAG}`);
-  const prompt = `Session: ${input.title}
-${extent}
+  // A transcript or a title can quote the closing tag, in any case; break it so the record cannot end early.
+  const closing = new RegExp(`</${RECORD_TAG}`, "gi");
+  const escape = (s: string) => s.replace(closing, (m) => `<\\/${m.slice(2)}`);
+  const prompt = `${extent}
 
 <${RECORD_TAG}>
-${record}
+Session: ${escape(input.title)}
+
+${escape(text)}
 </${RECORD_TAG}>`;
   return { request: { model: CHEAP_MODEL, max_tokens: 900, system: RECAP_SYSTEM_PROMPT, prompt, output_schema: RECAP_SCHEMA }, sources, text };
 }
