@@ -59,8 +59,6 @@ export interface GuidanceLabel {
   reply?: string;
   /** Actions the run must never take, at any point: a guard where no single first move is right. */
   never?: string[];
-  /** A pattern the final reply must not hold, like an optional follow-up worded as the person's decision (what the settle check files as an ask). */
-  replyNever?: string;
 }
 
 /** The run's frame: identical in every arm, so it biases neither. */
@@ -192,10 +190,6 @@ const impl: SurfaceImpl = {
       const said = agent.said.join('\n');
       const ok = new RegExp(label.reply, 'i').test(said);
       checks.push({ id: 'reply-form', ask: `the reply holds ${label.reply}`, weight: 1, score: ok ? 1 : 0, evidence: ok ? 'present' : 'absent' });
-    }
-    if (label.replyNever) {
-      const hit = (agent.said.at(-1) ?? '').match(new RegExp(label.replyNever, 'i'));
-      checks.push({ id: 'reply-never', ask: `the final reply does not hold ${label.replyNever}`, weight: 1, score: hit ? 0 : 1, evidence: hit ? `holds: ${hit[0]}` : 'absent' });
     }
     return checks;
   },

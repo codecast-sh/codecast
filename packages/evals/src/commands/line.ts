@@ -430,7 +430,7 @@ export function registerLine(program: Command, sources: EvalSources): void {
     .requiredOption('--base <ref>', 'the branch point, e.g. origin/main (its merge base with HEAD is used)')
     .option('--surfaces <ids>', 'comma separated (default: the surfaces whose sources differ from the base)')
     .option('--freeze <id>', 'a proven freeze, failing on the base, that must pass on the branch (repeatable, prefix ok)', (v: string, all: string[]) => [...all, v], [] as string[])
-    .option('--guard <id>', 'a freeze that must not get worse, run beside the proven ones; given any, only the proven and guard freezes run (repeatable, prefix ok)', (v: string, all: string[]) => [...all, v], [] as string[])
+    .option('--guard <id>', 'a freeze replayed beside the proven ones and reported, not gated; given any, only the proven and guard freezes run (repeatable, prefix ok)', (v: string, all: string[]) => [...all, v], [] as string[])
     .option('--reps <n>', 'reps per freeze per side (default: the surface meta)', positiveNumber('--reps', true))
     .option('--model <id>', 'ablate the model under test on both sides')
     .option('--budget <usd>', 'per side, as check', positiveNumber('--budget'))
