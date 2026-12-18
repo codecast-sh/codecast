@@ -543,10 +543,8 @@ export default defineSchema({
     args: v.optional(v.string()),
     created_at: v.number(),
     executed_at: v.optional(v.number()),
-    // Stamped by the one value write a person's vault_capture_signin vouched for (lib/secretCapture.ts vouchFor).
-    vouch_spent_at: v.optional(v.number()),
-    // Set only by requestSigninCapture (a Save sign-in a person pressed): only such a capture vouches, never autofill's.
-    person_asked: v.optional(v.boolean()),
+    vouch_spent_at: v.optional(v.number()), // stamped by the one value write a person's vault_capture_signin vouched for (lib/secretCapture.ts vouchFor)
+    person_asked: v.optional(v.boolean()), // set only by requestSigninCapture (a Save sign-in a person pressed): only such a capture vouches, never autofill's
     result: v.optional(v.string()),
     error: v.optional(v.string()),
     // Device this command is routed to. When set, only the daemon whose
@@ -5948,8 +5946,7 @@ export default defineSchema({
     })),
     // An Ask first read of secrets one of which has Touch ID on (secrets.ts askFirstGate): its Approve confirms with a passkey.
     touch_id: v.optional(v.boolean()),
-    // Stamped by the one value write a pressed Run of `cast vault save-signin --from-chrome` vouched for (runVouchFor).
-    vouch_spent_at: v.optional(v.number()),
+    vouch_spent_at: v.optional(v.number()), // stamped by the one value write a pressed Run of `cast vault save-signin --from-chrome` vouched for (runVouchFor)
     // true = the agent ended its turn and is parked on this answer.
     // false = advisory: the agent proceeded with default_option and the
     // human's answer can override it later.
@@ -7041,9 +7038,8 @@ export default defineSchema({
     fingerprint: v.optional(v.string()),
     signin_expires_at: v.optional(v.number()),
     has_otp: v.optional(v.boolean()),
-    // The value's exposure mark and digest (secrets.exposed_at, value_digest) when rotated away: a restore puts both back.
-    exposed_at: v.optional(v.number()),
-    value_digest: v.optional(v.string()),
+    exposed_at: v.optional(v.number()), // the value's exposure mark (secrets.exposed_at) when rotated away: a restore puts it back
+    value_digest: v.optional(v.string()), // and its digest (secrets.value_digest), likewise
     rotated_at: v.number(),
     rotated_by: v.id("users"),
     expires_at: v.number(),
