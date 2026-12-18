@@ -326,21 +326,22 @@ export async function publisherOf(ctx: any, t: Pick<Doc<"deploy_targets">, "publ
   return { name: user?.name ?? user?.github_username ?? null, machine: typeof device?.label === "string" ? deviceDisplayName(device) : (device?.display_name ?? null) };
 }
 
-/** One target's state: live, going out, recent history, and what waits on main. */
 /**
- * Whether the viewer can roll a target back, as the CLI and the Deploys page are answered (deployRollback,
- * deployTargetRequest): a pause holder through codecast's rollback, which pauses first, on a target whose deploys run as
- * a workflow with rollback_inputs or that a machine runs with a rollback command; the machine's owner through the
- * target's own rollback command.
+ * How the viewer can roll a target back, as the CLI and the Deploys page are answered (deployRollback,
+ * deployTargetRequest). `can_rollback`: by some way. A pause holder goes through codecast's rollback, which pauses
+ * first, on a target whose deploys run as a workflow with rollback_inputs or that a machine runs with a rollback
+ * command. `can_rollback_unpaused`: the machine is the viewer's, so the target's own rollback command goes to it as a
+ * plain request, with no pause; nobody else's such request is accepted.
  */
-async function canRollBack(ctx: any, t: Doc<"deploy_targets">, viewer: Id<"users"> | undefined, pauseHolder: boolean): Promise<boolean> {
-  if (t.runs !== "here") return false;
-  if (t.workflow) return pauseHolder && !!t.rollback_inputs;
-  if (!t.rollback || !t.device_id || !t.root) return false;
-  const device = viewer ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", viewer).eq("device_id", t.device_id)).first() : null;
-  return pauseHolder || !!device;
+async function rollbackWays(ctx: any, t: Doc<"deploy_targets">, viewer: Id<"users"> | undefined, pauseHolder: boolean): Promise<{ can_rollback: boolean; can_rollback_unpaused: boolean }> {
+  if (t.runs !== "here") return { can_rollback: false, can_rollback_unpaused: false };
+  if (t.workflow) return { can_rollback: pauseHolder && !!t.rollback_inputs, can_rollback_unpaused: false };
+  if (!t.rollback || !t.device_id || !t.root) return { can_rollback: false, can_rollback_unpaused: false };
+  const owns = !!viewer && !!(await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", viewer).eq("device_id", t.device_id)).first());
+  return { can_rollback: pauseHolder || owns, can_rollback_unpaused: owns };
 }
 
+/** One target's state: live, going out, recent history, and what waits on main. */
 export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false) {
   const deploys = await targetDeploys(ctx, t.workspace, t.name);
   const deploysHere = deploys.filter((d) => !d.repository || d.repository === t.repository);
@@ -383,7 +384,7 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     unless: t.unless ?? [],
     can_deploy: t.runs === "here" && !!t.command && !!t.device_id && !!t.root,
     can_redeploy_sha: t.runs === "here" && canRedeploySha(t),
-    can_rollback: await canRollBack(ctx, t, viewer, pauseHolder),
+    ...(await rollbackWays(ctx, t, viewer, pauseHolder)),
     device_id: t.device_id ?? null,
     publisher_user_id: String(t.publisher_user_id),
     publisher: await publisherOf(ctx, t),

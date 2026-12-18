@@ -59,13 +59,14 @@ export function sendPress(p: Press, teamId: string, deploys: ReadonlyArray<TeamD
 }
 
 /** The way back a superseded deploy offers ("Roll back here"): only for one that went live on another sha, on a
- *  target that can go back, while nothing else is going out there. A target whose deploys run as a workflow goes back
- *  only through codecast's rollback (rollbackOffer). */
+ *  target that can go back, while nothing else is going out there. Its rollback is a plain press, which only the
+ *  machine's owner may send (can_rollback_unpaused); anyone else goes back through codecast's rollback (rollbackOffer),
+ *  as does every target whose deploys run as a workflow. */
 export function rollBackHere(d: TeamDeployRow, target: DeployTargetRow | undefined, deploys: ReadonlyArray<TeamDeployRow>): Press | null {
   if (!target || target.workflow || d.status !== "live" || !d.sha) return null;
   const n = targetNow(target, deploys);
   if (n.open || d._id === n.live?._id || d.sha === n.live?.sha) return null;
-  if (!target.can_redeploy_sha && !target.can_rollback) return null;
+  if (!target.can_redeploy_sha && !target.can_rollback_unpaused) return null;
   return { target, action: target.can_redeploy_sha ? "redeploy" : "rollback", of: d };
 }
 
@@ -133,7 +134,7 @@ export function rollbackLedger(p: RollbackPress, deploys: ReadonlyArray<TeamDepl
     rows,
     confirm: "Roll back",
     keep: "Not now",
-    ...(t.workflow && !t.rollback_inputs ? { blocked: `${t.workflow} names no rollback_inputs` } : !reason.trim() ? { blocked: SAY_WHY } : {}),
+    ...(!reason.trim() ? { blocked: SAY_WHY } : {}),
   };
 }
 
