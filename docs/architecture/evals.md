@@ -849,14 +849,16 @@ which surfaces does this branch touch. It compares each surface's source hash
 at the merge base of `<ref>` and HEAD with the hash at HEAD, and adds any
 surface whose sources are dirty in the checkout. No state is read.
 
-`./evals line --base <ref> [--surfaces a,b] [--freeze id…] [--reps n] [--out
+`./evals line --base <ref> [--surfaces a,b] [--freeze id…] [--guard id…] [--reps n] [--out
 eval-result.json] [--dry]` is the station the line runs (the-line-end-to-end.md
 LE8). It runs `check` on those surfaces twice: in a detached worktree at the
 merge base, then in this tree. Both sides use this tree's eval tool and
 freezes, so they grade alike; a surface adapter the base already had stays the
 base's. Each side is one named batch (`--batch`) and neither moves the cadence
 state (`--no-state`). The `--freeze` ids are the proven freezes, the ones the
-run showed failing on the base; every freeze of the surface still runs.
+run showed failing on the base; every freeze of the surface still runs,
+unless `--guard` names any: then both sides replay only the proven and guard
+freezes, a chosen set that keeps an agent surface's run inside its budget.
 `eval-result.json` (`packages/shared/contracts/evalResult.ts`) holds per
 surface the separation of the branch's scores from the base's, both run sets,
 the gates that failed, the proven freezes and the freezes whose majority
