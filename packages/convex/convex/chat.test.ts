@@ -45,7 +45,7 @@ import {
 import schema from "./schema";
 import { dmKeyFor, dmOtherIds } from "@codecast/shared/chat";
 import { isMachineDeliveredMessage } from "@codecast/shared/contracts";
-import { listMine, markAllRead, markRead as markThreadReadMine, unreadCount } from "./threads";
+import { listMine, markAllRead, markRead as markThreadReadMine } from "./threads";
 import { backfillThreadReads } from "./threadReads";
 import { PREFERENCE_MAP } from "./notificationRouter";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
@@ -2660,8 +2660,11 @@ describe("the Threads inbox", () => {
     call(sendMessage, ctx, { channel_id: CHANNEL, content, thread_root_id: rootId });
   // The chat view of threads.listMine: chat entries in the legacy shape
   // (root_id = root_key) with the chat payload hoisted, as the web read it.
+  const forYouCount = async (ctx: any) =>
+    (await call(listMine, ctx, {})).entries.filter((e: any) => e.unread > 0 && e.for_you).length;
   const listThreads = async (ctx: any, args: any) => {
-    const result = await call(listMine, ctx, args);
+    const { team_id: _team, ...rest } = args;
+    const result = await call(listMine, ctx, rest);
     return {
       entries: result.entries
         .filter((e: any) => e.kind === "chat")
@@ -2702,16 +2705,16 @@ describe("the Threads inbox", () => {
     const bob = as(ctx, BOB);
     await reply(bob, root.message_id);
 
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(1);
+    expect((await forYouCount(ctx))).toBe(1);
     await call(markThreadReadMine, ctx, { kind: "chat", root_key: root.message_id });
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+    expect((await forYouCount(ctx))).toBe(0);
     expect((await listThreads(ctx, { team_id: TEAM })).entries[0].unread).toBe(0);
 
     await reply(bob, root.message_id, "more");
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(1);
+    expect((await forYouCount(ctx))).toBe(1);
     // One sweep clears everything.
     await call(markAllRead, ctx, { team_id: TEAM });
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+    expect((await forYouCount(ctx))).toBe(0);
   });
 
   test("being mentioned in a reply starts following the thread", async () => {
@@ -2775,12 +2778,12 @@ describe("the Threads inbox", () => {
     const root = await call(sendMessage, bob, { channel_id: PRIV, content: "question" });
     await call(sendMessage, ctx, { channel_id: PRIV, content: "reply", thread_root_id: root.message_id });
     expect((await listThreads(bob, { team_id: TEAM })).entries.length).toBe(1);
-    expect((await call(unreadCount, bob, { team_id: TEAM }))).toBe(1);
+    expect((await forYouCount(bob))).toBe(1);
 
     // Bob leaves the room: the follow rows go with the read row.
     await call(removeChannelMember, bob, { channel_id: PRIV, user_id: BOB });
     expect((await listThreads(bob, { team_id: TEAM })).entries).toEqual([]);
-    expect((await call(unreadCount, bob, { team_id: TEAM }))).toBe(0);
+    expect((await forYouCount(bob))).toBe(0);
   });
 
   test("leaving the team purges every follow row", async () => {
@@ -2851,7 +2854,7 @@ describe("the Threads inbox", () => {
     expect(view.entries.length).toBe(1);
     // Months of history must not arrive as phantom unread.
     expect(view.entries[0].unread).toBe(0);
-    expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+    expect((await forYouCount(ctx))).toBe(0);
   });
 
   // The deploy-window shims in chat.ts. A web bundle built before threads.ts
@@ -2887,18 +2890,18 @@ describe("the Threads inbox", () => {
       const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "question" });
       const bob = as(ctx, BOB);
       await reply(bob, root.message_id);
-      expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(1);
+      expect((await forYouCount(ctx))).toBe(1);
 
       const marked = await call(markThreadRead, ctx, { root_id: root.message_id });
       expect(String(marked.root_id)).toBe(String(root.message_id));
       expect(typeof marked.last_read_at).toBe("number");
-      expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+      expect((await forYouCount(ctx))).toBe(0);
 
       await reply(bob, root.message_id, "more");
-      expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(1);
+      expect((await forYouCount(ctx))).toBe(1);
       const swept = await call(markAllThreadsRead, ctx, { team_id: TEAM });
       expect(swept.marked).toBe(1);
-      expect((await call(unreadCount, ctx, { team_id: TEAM }))).toBe(0);
+      expect((await forYouCount(ctx))).toBe(0);
     });
   });
 });
