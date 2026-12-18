@@ -38,6 +38,7 @@ import {
   commitTouchesTarget,
   decidingCi,
   isLiveVersionBump,
+  MAX_DEPLOY_DEADLINE_MS,
   readJsonLive,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
@@ -74,6 +75,7 @@ const targetValidator = v.object({
   ci_workflow: v.optional(v.string()),
   machine: v.optional(v.string()),
   standby: v.optional(v.array(v.string())),
+  deadline: v.optional(v.number()),
 });
 
 // Where a published target runs, and which machines take a send it cannot.
@@ -120,6 +122,7 @@ export const publish = mutation({
       if (t.workflow && args.targets.some((o) => o !== t && o.workflow === t.workflow)) throw new Error(`target ${name}: workflow ${t.workflow} is named by another target; a run of it is one deploy of one target`);
       const readerRefusal = t.live.kind === "json" ? liveReaderUrlRefusal(t.live.url) : null;
       if (readerRefusal) throw new Error(`target ${name}: ${readerRefusal}`);
+      if (t.deadline !== undefined && !(t.deadline > 0 && t.deadline <= MAX_DEPLOY_DEADLINE_MS)) throw new Error(`target ${name}: deadline ${t.deadline} ms is not between 0 and 24h`);
       const row = existing.find((r) => r.name === name);
       const from = { device_id: args.device_id, root: args.root };
       const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, row, from) : from;
@@ -139,6 +142,7 @@ export const publish = mutation({
         device_id: placed.device_id,
         root: placed.root,
         standby: t.runs === "here" ? placeStandby(t.standby, row?.standby, from, placed) : undefined,
+        deadline: t.deadline,
       };
       if (row) {
         const changed = JSON.stringify(Object.entries(fields).map(([k, val]) => [k, (row as any)[k]])) !== JSON.stringify(Object.entries(fields).map(([k, val]) => [k, val])) || !!row.retired_at;

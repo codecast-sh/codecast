@@ -117,7 +117,7 @@ export const lateStarts = internalQuery({
       const from = live?.sha ? await commitBySha(ctx, t.repository, live.sha) : null;
       // No live deploy on main as codecast knows it: nothing to measure the wait from.
       if (from?.main_at == null) continue;
-      // The target's own `deadline` stays on the CLI (CLI_ONLY_TARGET_KEYS); the server holds it to the default for its kind.
+      // The target's own published `deadline`, else (a publish from an older cast) the default for its kind.
       const deadline = deployDeadlineMs(t, t.runs === "here" && t.policy === "press");
       out.push({ target: t.name, repository: t.repository, paths: t.paths, unless: t.unless ?? [], live_version: live?.version ?? null, after: from.main_at, until: now - deadline, deadline_ms: deadline, open: open ? { short_id: open.short_id, status: open.status } : null });
     }

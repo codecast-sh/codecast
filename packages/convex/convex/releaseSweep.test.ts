@@ -121,6 +121,26 @@ describe("cast release sweep's read", () => {
     expect(s.late_targets).toEqual([{ target: "web", repository: REPO, commits: 1, oldest_sha: sha(2), waiting_since: NOW - 2 * HOUR, deadline_ms: 30 * MIN, open: null }]);
   });
 
+  test("a target published with its own deadline is held to it; one published without one keeps its kind's default", async () => {
+    const w = await world();
+    const cli = { name: "cli", command: "release", runs: "here" as const, live: { kind: "marker" as const }, policy: "auto" as const, paths: ["cli/**"] };
+    const publish = (targets: any[]) => w.t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: w.ids.team, repository: REPO, targets });
+    // cli waits up to 4h (a send can wait 80 min for a release in flight): 45 minutes in, it is not late.
+    await publish([{ ...cli, deadline: 4 * HOUR }]);
+    await w.commit(1, ["cli/a.ts"], NOW - 5 * HOUR);
+    await w.live("cli", 1);
+    await w.commit(2, ["cli/b.ts"], NOW - 45 * MIN);
+    expect(((await w.sweep()) as any).late_targets).toEqual([]);
+    // Past 4h it is late, and says which deadline it missed.
+    await w.commit(3, ["cli/c.ts"], NOW - 5 * HOUR + 1);
+    expect(((await w.sweep()) as any).late_targets).toMatchObject([{ target: "cli", commits: 1, oldest_sha: sha(3), deadline_ms: 4 * HOUR }]);
+    // An older CLI publishes no deadline: the target falls back to half an hour, and the 45-minute commit is late too.
+    await publish([cli]);
+    expect(((await w.sweep()) as any).late_targets).toMatchObject([{ target: "cli", commits: 2, deadline_ms: 30 * MIN }]);
+    // A deadline past a day is refused, as deploy.toml's parser refuses it.
+    await expect(publish([{ ...cli, deadline: 25 * HOUR }])).rejects.toThrow("not between 0 and 24h");
+  });
+
   test("a commit that touches only what a target exempts (its unless) never makes it late", async () => {
     const w = await world();
     await w.target("web", ["web/**"], ["**/*.test.tsx"]);
