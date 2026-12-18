@@ -8,8 +8,12 @@
 // (viewerReexplain, read by sessionDecisions decisionRowsForViewer).
 //
 // The store's reexplainDecision action lands here (requestCore) through the
-// dispatch side effect: it checks the reader may read the card, marks their
-// row pending under the window's client id and schedules `rewrite`, which
+// dispatch side effect: it checks the reader may read the card and marks their
+// row pending under the window's client id. The window also calls `run` at
+// once, which records the same request (whichever arrives first) and rewrites
+// it inline: the shared scheduler queue can lag minutes behind, so the tap
+// never waits on it. A scheduled `rewrite` stays as the fallback for a window
+// that went away; `claim` lets only one of them ask the model. A rewrite
 // always starts from the card's words as a reader sees them (cardWords: the
 // asker's explanation and its attached document). `settle` puts the rewrite in
 // the row with a fingerprint of those words; restoreCore deletes it (Original).
@@ -21,11 +25,12 @@
 // marking that request as rewriting sees it answered and offers the buttons.
 
 import { v } from "convex/values";
-import { internalAction, internalMutation, internalQuery } from "./functions";
+import { action, internalAction, internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { findDecision, userMayRead } from "./lib/decisionAccess";
+import { requireUser } from "./lib/auth";
 import { bumpWindow } from "./ipRateLimit";
 import { callModel } from "./lib/anthropic";
 import { reexplainRequest } from "./lib/decisionReexplainPrompt";
@@ -35,6 +40,8 @@ import { isReexplainStyle, REEXPLAIN_EXPIRE_MS, type ReexplainStyle } from "@cod
 /** Taps one person may spend in an hour, across every card. */
 export const REEXPLAIN_RATE = { max: 30, window_ms: 60 * 60 * 1000 };
 const REEXPLAIN_TIMEOUT_MS = 60_000;
+/** The scheduled fallback starts this long after the tap, when the window's own run has not claimed the request. */
+const FALLBACK_AFTER_MS = 20_000;
 
 type Entry = Doc<"decision_reexplains">;
 type Db = { db: { query: MutationCtx["db"]["query"] } };
@@ -102,11 +109,11 @@ export async function requestCore(
   if (mine?.status === "pending" && Date.now() - mine.at < REEXPLAIN_EXPIRE_MS) return { error: "Already rewriting this card" };
   const limited = await bumpWindow(ctx.db, `reexplain:${userId}`, REEXPLAIN_RATE.max, REEXPLAIN_RATE.window_ms);
   if (!limited.ok) return { error: "Too many rewrites this hour; try again later" };
-  const request = { client_id: args.client_id, style: args.style, status: "pending" as const, at: Date.now(), text: undefined, error: undefined, source: undefined };
+  const request = { client_id: args.client_id, style: args.style, status: "pending" as const, at: Date.now(), text: undefined, error: undefined, source: undefined, started_at: undefined };
   if (mine) await ctx.db.patch(mine._id, request);
   else await ctx.db.insert("decision_reexplains", { decision_id: row._id, user_id: userId, ...request });
   const ref = { id: row._id, user_id: userId, client_id: args.client_id };
-  await ctx.scheduler.runAfter(0, internal.decisionReexplain.rewrite, ref);
+  await ctx.scheduler.runAfter(FALLBACK_AFTER_MS, internal.decisionReexplain.rewrite, ref);
   await ctx.scheduler.runAfter(REEXPLAIN_EXPIRE_MS, internal.decisionReexplain.settle, { ...ref, error: "Took too long" });
   return { ok: true };
 }
@@ -126,12 +133,28 @@ export const REEXPLAIN_SIDE_EFFECTS: Record<string, (ctx: any, userId: Id<"users
   restoreDecisionContext: async (ctx, userId, [decision]: [string]) => restoreCore(ctx, userId, { decision }),
 };
 
-export const forRewrite = internalQuery({
-  args: { id: v.id("session_decisions"), user_id: v.id("users") },
+/** Take a pending request to the model, once: null when it is settled, someone else's, or already taken. */
+export const claim = internalMutation({
+  args: { id: v.id("session_decisions"), user_id: v.id("users"), client_id: v.string() },
   handler: async (ctx, args): Promise<{ card: Doc<"session_decisions">; entry: Entry; words: string } | null> => {
     const card = await ctx.db.get(args.id);
     const entry = card && (await readerEntry(ctx, card._id, args.user_id));
-    return card && entry ? { card, entry, words: await cardWords(ctx, card) } : null;
+    if (!card || !entry || entry.client_id !== args.client_id || entry.status !== "pending") return null;
+    if (entry.started_at && Date.now() - entry.started_at < REEXPLAIN_TIMEOUT_MS + 10_000) return null;
+    await ctx.db.patch(entry._id, { started_at: Date.now() });
+    return { card, entry, words: await cardWords(ctx, card) };
+  },
+});
+
+/** The window's own request, recorded as the dispatch side effect would (a second arrival finds it and stops). */
+export const requestAsCaller = internalMutation({
+  args: { decision: v.string(), style: v.string(), client_id: v.string() },
+  handler: async (ctx, args): Promise<{ ok: true; id: Id<"session_decisions">; user_id: Id<"users"> } | Refusal> => {
+    const userId = await requireUser(ctx);
+    const done = await requestCore(ctx, userId, args);
+    if ("error" in done) return done;
+    const row = await findDecision(ctx, args.decision);
+    return row ? { ok: true, id: row._id, user_id: userId } : { error: "This card could not be found" };
   },
 });
 
@@ -153,22 +176,34 @@ export const settle = internalMutation({
   },
 });
 
-/** Rewrite one reader's pending request from the card's words. */
+async function rewriteNow(ctx: any, ref: { id: Id<"session_decisions">; user_id: Id<"users">; client_id: string }): Promise<void> {
+  const found: { card: Doc<"session_decisions">; entry: Entry; words: string } | null = await ctx.runMutation(internal.decisionReexplain.claim, ref);
+  if (!found) return;
+  const { card, entry, words: from } = found;
+  const reply = await callModel({
+    ...reexplainRequest({ question: card.question, options: card.options, words: from }, entry.style as ReexplainStyle),
+    label: "Decision re-explain",
+    timeout_ms: REEXPLAIN_TIMEOUT_MS,
+    gate: { ctx, scope: { conversationId: card.conversation_id } },
+  }).catch(() => null);
+  // A reply cut off at max_tokens is half an explanation: fail it rather than show it.
+  const text = reply && reply.stop_reason !== "max_tokens" ? reply.text.trim() : "";
+  await ctx.runMutation(internal.decisionReexplain.settle, text ? { ...ref, text, from } : { ...ref, error: "Could not rewrite the explanation" });
+}
+
+/** The window's tap, run now: record the request and rewrite it inline, with no scheduler hop. */
+export const run = action({
+  args: { decision: v.string(), style: v.string(), client_id: v.string() },
+  handler: async (ctx, args): Promise<{ ok: true } | Refusal> => {
+    const req: { ok: true; id: Id<"session_decisions">; user_id: Id<"users"> } | Refusal = await ctx.runMutation(internal.decisionReexplain.requestAsCaller, args);
+    if ("error" in req) return req;
+    await rewriteNow(ctx, { id: req.id, user_id: req.user_id, client_id: args.client_id });
+    return { ok: true };
+  },
+});
+
+/** The fallback: rewrite one reader's pending request when no window ran it. */
 export const rewrite = internalAction({
   args: { id: v.id("session_decisions"), user_id: v.id("users"), client_id: v.string() },
-  handler: async (ctx, args): Promise<void> => {
-    const found: { card: Doc<"session_decisions">; entry: Entry; words: string } | null = await ctx.runQuery(internal.decisionReexplain.forRewrite, { id: args.id, user_id: args.user_id });
-    if (!found || found.entry.client_id !== args.client_id || found.entry.status !== "pending") return;
-    const { card, entry, words: from } = found;
-    const reply = await callModel({
-      ...reexplainRequest({ question: card.question, options: card.options, words: from }, entry.style as ReexplainStyle),
-      label: "Decision re-explain",
-      timeout_ms: REEXPLAIN_TIMEOUT_MS,
-      gate: { ctx, scope: { conversationId: card.conversation_id } },
-    }).catch(() => null);
-    // A reply cut off at max_tokens is half an explanation: fail it rather than show it.
-    const text = reply && reply.stop_reason !== "max_tokens" ? reply.text.trim() : "";
-    const ref = { id: args.id, user_id: args.user_id, client_id: args.client_id };
-    await ctx.runMutation(internal.decisionReexplain.settle, text ? { ...ref, text, from } : { ...ref, error: "Could not rewrite the explanation" });
-  },
+  handler: async (ctx, args): Promise<void> => rewriteNow(ctx, args),
 });

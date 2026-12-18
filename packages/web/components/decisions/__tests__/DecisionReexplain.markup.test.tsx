@@ -15,6 +15,7 @@ let held: Record<string, SessionDecisionItem> = {};
 let details: Record<string, any> = {};
 mockInboxStore(() => ({ sessionDecisions: held, decisionDetails: details }));
 const { DecisionReexplain } = await import("../DecisionReexplain");
+const { DecisionBody } = await import("../DecisionSections");
 const draw = (row: SessionDecisionItem) => renderToStaticMarkup(<div className="decision-card"><DecisionReexplain decision={row} /></div>);
 
 describe("Re-explain row", () => {
@@ -68,5 +69,28 @@ describe("Re-explain row", () => {
     details = { dec1: { _id: "dec1", decision: done, reexplain_req: "r3", reexplain_off: "r3" } };
     expect(draw(done)).not.toContain("Rewritten for you");
     details = {};
+  });
+
+  test("the opened decision (its page, and the List view's reader) carries the same row, with the rewrite in place of the asker's words", () => {
+    const detail = { doc: null, ladder: [], asked_users: [] } as any;
+    const row = card({ reexplain: { client_id: "r1", style: "simpler", status: "done", at: 1, text: "Plain words." } });
+    held = { dec1: row };
+    const html = renderToStaticMarkup(<DecisionBody decision={row} detail={detail} />);
+    expect(html).toContain("Plain words.");
+    expect(html).not.toContain("The asker&#x27;s words.");
+    expect(html).toContain("Rewritten for you by AI");
+    expect(html).toContain(">Simpler</button>");
+    const answered = card({ status: "answered", reexplain: row.reexplain });
+    held = { dec1: answered };
+    const settled = renderToStaticMarkup(<DecisionBody decision={answered} detail={detail} />);
+    expect(settled).toContain("The asker&#x27;s words.");
+    expect(settled).not.toContain(">Re-explain</button>");
+    held = {};
+  });
+
+  test("a request in flight counts the seconds on the pressed button", () => {
+    const asking = card({ reexplain: { client_id: "r9", style: "simpler", status: "pending", at: Date.now() - 4000 } });
+    held = { dec1: asking };
+    expect(draw(asking)).toMatch(/Rewriting….*data-reexplain-elapsed="true">[45]s</);
   });
 });

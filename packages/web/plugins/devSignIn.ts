@@ -17,7 +17,7 @@ import { DEV_SESSION_PATH } from "../lib/devSessionPath";
  * user this machine's `cast` CLI is signed in as, minted with the admin key
  * through packages/convex/run.sh (verification:mintSession, recorded in the
  * access log like every staff run). lib/devSignIn installs it before the app
- * boots. A machine without the admin key gets a refusal and signs in by hand.
+ * boots. A machine with neither the key nor a vault that holds it signs in by hand.
  *
  * The answer is a long-lived prod session, so it goes only to a same-origin
  * page on this machine: a loopback peer (`host: true` also listens on the
@@ -65,21 +65,27 @@ export function cliIdentity(configDir = process.env.CODECAST_DIR || path.join(os
 /**
  * The checkout whose run.sh holds the admin key for `convexUrl`: this one, or
  * the main checkout behind this worktree (its packages/convex/.env.local is
- * gitignored, so a fresh worktree has none).
+ * gitignored, so a fresh worktree has none). For prod, a checkout whose env
+ * names no other deployment will do too, main checkout first: run.sh reaches
+ * prod by default and takes the key from the vault (scripts/convex-prod-env.sh).
  */
 export function adminCheckout(repo: string, convexUrl: string, commonDir = gitCommonDir(repo)): string | null {
-  const candidates = [repo, ...(commonDir ? [path.dirname(commonDir)] : [])];
-  for (const root of candidates) {
-    let env: string;
+  const main = commonDir ? [path.dirname(commonDir)] : [];
+  const envOf = (root: string) => {
     try {
-      env = fs.readFileSync(path.join(root, "packages", "convex", ".env.local"), "utf-8");
+      return fs.readFileSync(path.join(root, "packages", "convex", ".env.local"), "utf-8");
     } catch {
-      continue;
+      return "";
     }
-    const url = env.match(/^CONVEX_SELF_HOSTED_URL=(.*)$/m)?.[1]?.trim();
-    if (url === convexUrl && /^CONVEX_SELF_HOSTED_ADMIN_KEY=./m.test(env) && fs.existsSync(path.join(root, "packages", "convex", "run.sh"))) return root;
+  };
+  const hasRunSh = (root: string) => fs.existsSync(path.join(root, "packages", "convex", "run.sh"));
+  const urlOf = (env: string) => env.match(/^CONVEX_SELF_HOSTED_URL=(.*)$/m)?.[1]?.trim();
+  for (const root of [repo, ...main]) {
+    const env = envOf(root);
+    if (urlOf(env) === convexUrl && /^CONVEX_SELF_HOSTED_ADMIN_KEY=./m.test(env) && hasRunSh(root)) return root;
   }
-  return null;
+  if (convexUrl !== PROD_CONVEX_URL) return null;
+  return [...main, repo].find((root) => hasRunSh(root) && (urlOf(envOf(root)) ?? convexUrl) === convexUrl) ?? null;
 }
 
 function gitCommonDir(repo: string): string | null {

@@ -254,6 +254,7 @@ export async function callModelMetered(args: CallArgs): Promise<MeteredCall> {
         temperature: args.temperature,
         images: args.images,
         output_schema: args.output_schema,
+        effort: args.effort,
       },
       apiKey,
       abort.signal,
