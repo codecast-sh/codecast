@@ -5938,6 +5938,7 @@ export default defineSchema({
       argv: v.array(v.string()),
       state: v.union(v.literal("waiting"), v.literal("queued"), v.literal("running"), v.literal("done"), v.literal("failed"), v.literal("skipped")),
       device_id: v.optional(v.string()),
+      machine: v.optional(v.string()),
       cwd: v.optional(v.string()),
       exit_code: v.optional(v.number()),
       output: v.optional(v.string()),
