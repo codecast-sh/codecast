@@ -3,6 +3,7 @@
 // (ct-114124). It waits for the change to move, or for the session's note on the task saying why a finding does not hold.
 import { describe, expect, test } from "bun:test";
 import { parseWorkflowSource } from "./parser";
+import { HAND_KILLED, HELD_UNCHANGED } from "@codecast/shared/contracts/lineWords";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { CONV, git, server, start, useSandbox, world as made } from "./subjectStation.testkit";
@@ -75,8 +76,10 @@ describe("a subject station that holds an unchanged change", () => {
     expect(outcome).toBe("failed");
     expect(s.told()).toHaveLength(1);
     expect(s.briefs()).toHaveLength(1);
-    const said = JSON.stringify(s.calls.filter((c) => /held at fix_check/.test(JSON.stringify(c.body))).map((c) => c.body));
-    expect(said).toContain("neither changed it nor said on ct-9 why it should be checked as it is");
+    // The stop keeps the kill note's form the web reads (lineWords.ts HAND_KILLED), closed with what it held.
+    const said = s.calls.map((c) => String(c.body?.fail_reason ?? c.body?.error ?? "")).find((r) => HELD_UNCHANGED.test(r));
+    expect(said).toMatch(HAND_KILLED);
+    expect(said).toMatch(/^hand jx7ssss killed after \d+m at fix_check \(it showed no work for \d+m\); held unchanged:/);
   }, 60_000);
 
   test("a comment the session left on the task after the brief, of any kind but progress, sends the change back to be checked", async () => {

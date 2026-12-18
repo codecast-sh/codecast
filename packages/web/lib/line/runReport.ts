@@ -9,7 +9,7 @@ import { CARD_GATE_NODE_ID, isLineRun, passedUnansweredCard, type LineRunEnd } f
 import { threadStateHeadline, threadStateResult } from "@codecast/shared/contracts";
 import { choiceWords, closedAtStep, isLiveRun, runEnd } from "@codecast/shared/contracts/causeHistory";
 import { LINE_PHASES, phaseOfStation, type LinePhaseKey } from "@codecast/shared/contracts/linePhases";
-import { HAND_KILLED } from "@codecast/shared/contracts/lineWords";
+import { HAND_KILLED, HELD_UNCHANGED } from "@codecast/shared/contracts/lineWords";
 import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
 import type { LeasePlace } from "@codecast/shared/contracts/leasePlace";
 import { runNodeLine, runNodeRows, scriptLine, type RunNodeRow } from "../workflowRun";
@@ -1164,7 +1164,7 @@ export function stopWords(run: ReportRun, at = labelOf(run, run.current_node_id)
   if (end) return `Stopped: ${end.label}.`;
   const looped = loopedStation(run);
   if (looped) return `Stopped: ${labelOf(run, looped.node)} looped ${TIMES[looped.times] ?? `${looped.times} times`}.`;
-  if ((m = why.match(HAND_KILLED))) return `Stopped: ${labelOf(run, m[2] ?? run.current_node_id)}'s session ${m[3] ? `showed no work for ${m[3]} minutes` : "ran out of time"}.`;
+  if ((m = why.match(HAND_KILLED))) return `Stopped: ${labelOf(run, m[2] ?? run.current_node_id)}'s session ${HELD_UNCHANGED.test(why) ? "left the change as it was and did not dispute it" : m[3] ? `showed no work for ${m[3]} minutes` : "ran out of time"}.`;
   if ((m = why.match(/^gate (dismissed|withdrawn)$/))) return run.gate_node_id === CARD_GATE_NODE_ID || run.current_node_id === CARD_GATE_NODE_ID ? `Stopped: the decision was ${m[1]}.` : `Stopped: the question was ${m[1]}.`;
   if ((m = why.match(KILLED_ASKING))) return `Stopped at ${labelOf(run, m[1])}: its session was killed while it waited on a person.`;
   if ((m = why.match(/^(\S+) is waiting on a person$/))) {

@@ -28,6 +28,16 @@ export const handedBackWords = (step: string, handoff: string): string =>
  *  station's id, and the quiet window when it was killed for showing no work. */
 export const HAND_KILLED = /^hand \S+ killed after (\d+)\s*m(?:in)?(?: at ([^\s:(]+))?(?:\W+it showed no work for (\d+)m)?/;
 
+/** A kill note the runner closes with HELD_UNCHANGED_NOTE: the station held a change its session left as it was and
+ *  did not dispute (cli/src/workflow/subjectHold.ts), and the session never took the turn it waited for. */
+export const HELD_UNCHANGED_NOTE = "; held unchanged: the change stayed as it was when the findings went, and its session neither changed it nor said on the task why it should be checked as it is";
+export const HELD_UNCHANGED = /; held unchanged:/;
+
+/** A held station whose session never came back: "Fix findings waited 31 minutes on a change its session left as it
+ *  was and did not dispute, and was stopped. The problem is open again." */
+export const heldWords = (step: string, minutes: string): string =>
+  `${step} waited ${minutes} minutes on a change its session left as it was and did not dispute, and was stopped. The problem is open again.`;
+
 /** A station whose session ran past its time, or showed no work for a while, and was stopped: "Dissolve ran out of
  *  time after 30 minutes and was stopped. The problem is open again." */
 export const timedOutWords = (step: string, minutes: string, quietMinutes?: string): string =>
@@ -100,7 +110,7 @@ export function failReasonWords(reason: string, label: (id: string) => string = 
   if (m) return deadEndWords(label(m[1]), m[2]);
   // The runner's kill note names the session (HAND_KILLED); a person reads the step and the time.
   const t = HAND_KILLED.exec(r);
-  if (t) return timedOutWords(t[2] ? label(t[2]) : "The session", t[1], t[3]);
+  if (t) return HELD_UNCHANGED.test(r) ? heldWords(t[2] ? label(t[2]) : "The session", t[1]) : timedOutWords(t[2] ? label(t[2]) : "The session", t[1], t[3]);
   return runFailedWords(reason);
 }
 

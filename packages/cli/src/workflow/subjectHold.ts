@@ -5,6 +5,7 @@
 // a comment on the task after the brief (not a progress note) saying why it should be checked as it is, which the
 // next review reads. A run with no task does not hold: nothing could release it but a change. Of 44 Union runs agents
 // cancelled Dec 16–18, 17 were stopped because each turn's end re-checked a branch that had not changed (ct-114124).
+import { HELD_UNCHANGED_NOTE } from "@codecast/shared/contracts/lineWords";
 import { taskWaiting } from "./parkedClock.js";
 import type { NodeOutcome } from "./types.js";
 
@@ -42,6 +43,7 @@ export async function holdUnchanged(o: {
     }
     outcome = await o.again(await o.count());
   }
-  if (told && context["killed_hand"]) context["last_error"] = `held at ${o.nodeId} for ${Math.round((Date.now() - heldAt) / 60_000)}m: ${subject.shortId}'s change stayed as it was when the findings went, and ${subject.shortId} neither changed it nor said on ${taskId} why it should be checked as it is (${context["last_error"] ?? "its wait ended"})`;
+  // The kill note keeps the form the web reads (lineWords.ts HAND_KILLED, cause by station), closed with the held note.
+  if (told && context["killed_hand"]) context["last_error"] = `${context["last_error"] ?? `hand ${subject.shortId} killed after ${Math.round((Date.now() - heldAt) / 60_000)}m at ${o.nodeId}`}${HELD_UNCHANGED_NOTE}`;
   return outcome;
 }
