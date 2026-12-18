@@ -1,7 +1,7 @@
 // A session started on a task from the new-session composer (a task's Start
 // caret, the palette's Start agent run, a compose link: dispatch createSession
 // with linked_object task) starts the way tasks.spawnSessionForTask starts one:
-// the task's brief under the person's first message (lib/taskLaunch
+// the task's brief under the person's first message (lib/taskBrief
 // withTaskBrief), the task's model and effort hints, and the note on its issue.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";

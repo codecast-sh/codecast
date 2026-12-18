@@ -55,7 +55,7 @@ import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queu
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { composerSendContent, jointTurnVouched } from "./sendAttribution";
-import { isBriefOf, withTaskBrief } from "./lib/taskLaunch";
+import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
 export {

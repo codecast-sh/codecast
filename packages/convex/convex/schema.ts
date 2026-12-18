@@ -1429,7 +1429,7 @@ export default defineSchema({
     active_plan_id: v.optional(v.id("plans")),
     active_task_id: v.optional(v.id("tasks")),
     // Started to do that task, from a composer opened on it (createSession task_start): its first message carries
-    // the task's brief (lib/taskLaunch withTaskBrief). A chat about the task, linked the same way, has none.
+    // the task's brief (lib/taskBrief withTaskBrief). A chat about the task, linked the same way, has none.
     task_start: v.optional(v.boolean()),
     plan_ids: v.optional(v.array(v.id("plans"))),
     worktree_name: v.optional(v.string()),
