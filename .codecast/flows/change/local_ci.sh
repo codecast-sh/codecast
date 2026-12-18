@@ -1,20 +1,29 @@
 # Local CI on the direct path (.codecast/flows/change.cast): CI's own checks (scripts/ci/local.ts), run on this machine
 # on exactly the change Check typechecked, before the reviewer reads it. Nothing lands red from here:
 #   exit 0  green; or no verdict (a step hung or timed out, the run has no worktree here), carried on, since CI on main
-#           judges the change once it lands; or back from a fix that changed nothing, which says what failed is main's
-#   exit 1  red: the session the change came from fixes it (Fix Local CI), at most three times, and Local CI runs again
+#           judges the change once it lands; or back from a fix that changed nothing, when no test that failed is shown
+#           to be the change's (scripts/ci/local-main-check.ts asks main's CI, then runs each failing file on main)
+#   exit 1  red: the session the change came from fixes it, and Local CI runs again; back from a fix that changed
+#           nothing, red again when a failing test passes on main (ct-112846: the session's word no longer carries it)
 # Land pushes the change rebased onto the newest main, so a change whose branch is behind runs in a scratch workspace
 # holding exactly that tree. Run as committed, a branch cut before main fixed a red whole-tree guard (a ratchet) failed
 # on main's old red, and its session spent its fix turns arguing the failure was not its own (ct-111729). Where the
 # rebase conflicts, the change runs as committed and Land sends the conflict back. The flow is read as the default
 # branch has it, so this applies to every branch at once; the script's own variables are braced, since the runner
 # expands a bare $name from the run's context.
-carry() { echo "$1"; [ -z "$CAST_STATION_OUTCOME" ] || echo carried > "$CAST_STATION_OUTCOME"; exit 0; }
-if [ "$sent_back_from" = local_ci_fix ] && [ "$local_ci_fix.moved" = false ]; then
-  carry "Fix Local CI changed nothing in the change: its session says what failed is not this change's, so the change goes on to review, and CI on main judges it once it lands."
-fi
+carry() { [ -z "$1" ] || echo "$1"; [ -z "$CAST_STATION_OUTCOME" ] || echo carried > "$CAST_STATION_OUTCOME"; exit 0; }
 wt="$(cast ws path $worktree 2>/dev/null)"
 { [ -n "$wt" ] && cd "$wt"; } || carry "Local CI did not run: the run has no worktree on this machine. CI on main judges the change once it lands."
+# Back from a fix that changed nothing, the head is the one the last round judged: its local-ci.json is the only record
+# of that round, so it is read before the rm below. A red one's failing test files are judged against main.
+if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ]; then
+  [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so the change goes on to review, and CI on main judges it once it lands."
+  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id"
+  checked=$?
+  [ "${checked}" -eq 0 ] && carry ""
+  [ "${checked}" -eq 1 ] && exit 1
+  carry "The check against main gave no verdict, so the change goes on to review, and CI on main judges it once it lands."
+fi
 [ -f scripts/ci/local.ts ] || carry "Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands."
 rm -f "$run_dir/local-ci.json"
 base=$diff_base
