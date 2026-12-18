@@ -216,6 +216,8 @@ export interface LiveActivityPushArgs {
   alert?: { title: string; body: string };
   urgent: boolean;
   now: number;
+  // An end because the person turned the strip off: gone at once, no linger.
+  dismiss_now?: boolean;
 }
 
 // The alert body when the strip has no detail. A banner that repeats the
@@ -242,7 +244,7 @@ export function buildLiveActivityPayload(args: LiveActivityPushArgs): { aps: Rec
     aps.attributes = {};
     aps.alert = args.alert ?? { title: args.content_state.headline, body: liveActivityStrapline(args.content_state) };
   }
-  if (args.event === "end") aps["dismissal-date"] = Math.floor((args.now + LIVE_ACTIVITY_DISMISS_AFTER_MS) / 1000);
+  if (args.event === "end") aps["dismissal-date"] = Math.floor((args.now + (args.dismiss_now ? 0 : LIVE_ACTIVITY_DISMISS_AFTER_MS)) / 1000);
   return { aps };
 }
 

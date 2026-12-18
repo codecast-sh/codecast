@@ -38,6 +38,7 @@ import {
   coalesceLiveActivityRefresh,
   endLeaseLeftMs,
   liveActivityAttempts,
+  liveActivityEnabled,
   recordRefusedLiveActivitySend,
   scheduleLiveActivityRefresh,
   settleLiveActivitySend,
@@ -200,7 +201,7 @@ export const currentState = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const user = await ctx.db.get(userId);
-    const enabled = user?.notification_preferences?.live_activity !== false;
+    const enabled = liveActivityEnabled(user);
     const now = Date.now();
     const sessions = enabled ? await collectLiveActivitySessions(ctx, userId, now) : [];
     const state = deriveLiveActivityState(sessions, now);
@@ -415,7 +416,7 @@ export async function performLiveActivityRefresh(
 
   const now = Date.now();
   const user = await ctx.db.get(userId);
-  const enabled = !!user && user.notification_preferences?.live_activity !== false;
+  const enabled = liveActivityEnabled(user);
   const relay = pushRelayConfig();
   // The relay sends to production only, so under it a sandbox row has no token
   // to address: nothing is derived, sent or written beyond saying so once.
@@ -584,6 +585,7 @@ export async function performLiveActivityRefresh(
         content_state: state,
         urgent: true,
         now,
+        ...(enabled ? {} : { dismiss_now: true }),
       });
       break;
     }
@@ -635,6 +637,7 @@ export const push = internalAction({
     retry_count: v.optional(v.number()),
     urgent: v.boolean(),
     now: v.number(),
+    dismiss_now: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     // A start must go at 10 (Apple ignores power-considerate starts); a routine

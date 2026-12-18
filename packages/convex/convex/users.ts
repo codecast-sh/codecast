@@ -7,7 +7,7 @@ import { getUserOrToken } from "./lib/auth";
 import { highestFloor } from "./systemConfig";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { mutation, query, internalMutation, internalQuery } from "./functions";
-import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
+import { liveActivityEnabled, scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { wakeDevicesFor } from "./cloudWake";
 import { internal } from "./_generated/api";
 import { ConvexError, v } from "convex/values";
@@ -1326,6 +1326,7 @@ export const updateNotificationPreferences = mutation({
     if (!userId) {
       throw new Error("Not authenticated");
     }
+    const prior = await ctx.db.get(userId);
     const updateData: any = {};
     if (args.notifications_enabled !== undefined) {
       updateData.notifications_enabled = args.notifications_enabled;
@@ -1340,9 +1341,8 @@ export const updateNotificationPreferences = mutation({
       // MERGE, don't replace. A client that saves one toggle sends the object it
       // holds, and a key it has not learned about yet (a newer app version's, or
       // one this build does not render) would otherwise be wiped on every save.
-      const user = await ctx.db.get(userId);
       updateData.notification_preferences = {
-        ...(user?.notification_preferences ?? {}),
+        ...(prior?.notification_preferences ?? {}),
         ...args.notification_preferences,
       };
     }
@@ -1352,11 +1352,10 @@ export const updateNotificationPreferences = mutation({
     if (args.muted_projects !== undefined) updateData.muted_projects = args.muted_projects;
     if (args.muted_folders !== undefined) updateData.muted_folders = args.muted_folders;
     await ctx.db.patch(userId, updateData);
-    // Flipping the Lock Screen switch ends the running activity (or starts one
-    // for what is already live) on the next refresh.
-    const before = (await ctx.db.get(userId))?.notification_preferences?.live_activity;
-    const after = updateData.notification_preferences?.live_activity;
-    if (args.notification_preferences !== undefined && before !== after) {
+    // Flipping the master switch or the Lock Screen switch ends the running
+    // activity (or starts one for what is already live) at once. Compared
+    // against the row as it was before this patch.
+    if (liveActivityEnabled(prior) !== liveActivityEnabled(await ctx.db.get(userId))) {
       await scheduleLiveActivityRefresh(ctx, userId, { urgent: true });
     }
   },

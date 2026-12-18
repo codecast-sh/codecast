@@ -16,6 +16,20 @@ import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "./hash";
 import { LIVE_ACTIVITY_PUSH_INTERVAL_MS } from "@codecast/shared/contracts";
 
+/**
+ * Whether this user's phone may show the Lock Screen and Dynamic Island strip.
+ * The master "Push Notifications" switch gates it like every other push (the
+ * same `notifications_enabled` truthiness the push senders read), and the
+ * Lock Screen switch beneath it can turn it off alone. Before this the strip
+ * read only the second, which the settings page hides once the master is off,
+ * so a person who turned notifications off still got the strip and its alert.
+ */
+export function liveActivityEnabled(
+  user: { notifications_enabled?: boolean; notification_preferences?: { live_activity?: boolean } } | null | undefined,
+): boolean {
+  return !!user?.notifications_enabled && user.notification_preferences?.live_activity !== false;
+}
+
 // Users already given a refresh in this transaction (a heartbeat batch can
 // move several of one user's sessions at once).
 const requestedIn = new WeakMap<object, Set<string>>();
