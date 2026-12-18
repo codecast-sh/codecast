@@ -287,6 +287,12 @@ export interface Config extends CloudSessionSyncSettings {
   // Absent = STRAIN_HIBERNATE_IDLE_MS (3h); 0 = never park for strain. The
   // overload alert's "Park idle sessions" uses this bar too (3h when 0).
   hibernate_strain_idle_ms?: number;
+  // A session the Claude SDK backend hosts (`cast _claude-sdk-host`, no
+  // terminal) whose transcript has been silent this long is parked, with the
+  // knobs above off and the machine at ease, behind every gate a park applies.
+  // Its next message resumes it. Absent = DEFAULT_SDK_IDLE_PARK_MS (15 min);
+  // 0 = park SDK sessions only for the reasons above.
+  hibernate_sdk_idle_ms?: number;
 
   // --- OpenCode rich transport (daemon.ts, opencodeServer.ts) ---
   // The optional `opencode serve` sidecar the daemon attaches to for opencode's

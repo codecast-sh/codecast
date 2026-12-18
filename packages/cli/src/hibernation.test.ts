@@ -7,6 +7,7 @@ import { MID_TURN_AGENT_STATUSES, type AgentStatus } from "@codecast/shared/cont
 import {
   DEFAULT_HIBERNATE_IDLE_MS,
   DEFAULT_MAX_LIVE_SESSIONS,
+  DEFAULT_SDK_IDLE_PARK_MS,
   HIBERNATE_MAX_PER_PASS,
   HIBERNATE_RESUME_GRACE_MS,
   HIBERNATE_SUBAGENT_QUIET_MS,
@@ -18,6 +19,7 @@ import {
   machineStrainReason,
   requestedParkIdleMs,
   parkTargetsBeyondAgent,
+  sdkHibernationPolicy,
   selectHibernationCandidates,
   type HibernationCandidate,
 } from "./hibernation.js";
@@ -459,7 +461,7 @@ describe("strain parking policy", () => {
   test("strain turns the bar on with no knob set, and nothing else", () => {
     expect(hibernationPolicyFor({}, { pressure: "normal", onBattery: true, at: NOW }, NOW)).toEqual({
       maxLive: DEFAULT_MAX_LIVE_SESSIONS, idleMs: DEFAULT_HIBERNATE_IDLE_MS, maxPerPass: HIBERNATE_MAX_PER_PASS, dryRun: false,
-      strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, strainReason: "battery",
+      strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, strainReason: "battery", sdkIdleMs: DEFAULT_SDK_IDLE_PARK_MS,
     });
     expect(hibernationPolicyFor({}, null, NOW).strainIdleMs).toBeUndefined();
     expect(hibernationPolicyFor({ hibernate_strain_idle_ms: 0 }, { pressure: "critical", onBattery: true, at: NOW }, NOW).strainIdleMs).toBeUndefined();
@@ -481,5 +483,48 @@ describe("strain parking policy", () => {
     const strained = { ...policy(), strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, maxPerPass: 1 };
     const fleet3 = [5, 9, 7].map((d, i) => candidate({ sessionId: `s${i}`, transcriptIdleMs: d * 86_400_000 }));
     expect(selectHibernationCandidates(fleet3, strained).picked.map((c) => c.sessionId)).toEqual(["s1"]);
+  });
+});
+
+// ct-114263: an SDK host was never parked by anything, so each finished session
+// kept its claude, MCP servers and host resident (128 on one Mac, 22 GB).
+describe("SDK-hosted sessions park on their own bar", () => {
+  const NOW = 1_000_000_000_000;
+  test("the shipping defaults park an SDK session a quarter hour silent, and no pane", () => {
+    const shipped = hibernationPolicyFor({}, null, NOW);
+    expect(shipped.sdkIdleMs).toBe(DEFAULT_SDK_IDLE_PARK_MS);
+    expect(DEFAULT_SDK_IDLE_PARK_MS).toBe(15 * 60_000);
+    const sdk = sdkHibernationPolicy(shipped)!;
+    expect(sdk).toMatchObject({ strainIdleMs: DEFAULT_SDK_IDLE_PARK_MS, strainReason: "sdk-idle", maxLive: 0, idleMs: 0 });
+    const done = candidate({ sessionId: "done", transcriptIdleMs: DEFAULT_SDK_IDLE_PARK_MS });
+    const recent = candidate({ sessionId: "recent", transcriptIdleMs: DEFAULT_SDK_IDLE_PARK_MS - 1 });
+    const unread = candidate({ sessionId: "unread" });
+    expect(selectHibernationCandidates([recent, done, unread], sdk).picked.map((c) => c.sessionId)).toEqual(["done"]);
+    // The pane pass runs the same policy unchanged, so the SDK bar parks no pane.
+    expect(selectHibernationCandidates([recent, done, unread], shipped).picked).toEqual([]);
+  });
+  test("every gate still holds: an SDK session mid-turn, waiting or just resumed is never picked", () => {
+    const sdk = sdkHibernationPolicy(hibernationPolicyFor({}, null, NOW))!;
+    const silent = { transcriptIdleMs: 86_400_000 };
+    const held = [
+      candidate({ sessionId: "working", status: "working", ...silent }),
+      candidate({ sessionId: "asking", status: "permission_blocked", ...silent }),
+      candidate({ sessionId: "waiting", status: "waiting", ...silent }),
+      candidate({ sessionId: "resumed", resumedAgoMs: HIBERNATE_RESUME_GRACE_MS - 1, ...silent }),
+      candidate({ sessionId: "inflight", messagesInFlight: true, ...silent }),
+      candidate({ sessionId: "subagent", subagentActiveAgoMs: 1_000, ...silent }),
+    ];
+    expect(selectHibernationCandidates(held, sdk).picked).toEqual([]);
+  });
+  test("0 turns the SDK bar off; strain or the knobs still park SDK sessions", () => {
+    expect(sdkHibernationPolicy(hibernationPolicyFor({ hibernate_sdk_idle_ms: 0 }, null, NOW))).toBeNull();
+    const strained = hibernationPolicyFor({ hibernate_sdk_idle_ms: 0 }, { pressure: "critical", onBattery: false, at: NOW }, NOW);
+    expect(sdkHibernationPolicy(strained)).toMatchObject({ strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, strainReason: "memory-pressure" });
+    expect(sdkHibernationPolicy(hibernationPolicyFor({ hibernate_sdk_idle_ms: 0, hibernate_idle_ms: 3600_000 }, null, NOW))).toMatchObject({ idleMs: 3600_000, strainIdleMs: 0 });
+  });
+  test("the shorter of the SDK bar and the strain bar rules", () => {
+    const strain = { pressure: "elevated" as const, onBattery: false, at: NOW };
+    expect(sdkHibernationPolicy(hibernationPolicyFor({}, strain, NOW))).toMatchObject({ strainIdleMs: DEFAULT_SDK_IDLE_PARK_MS, strainReason: "sdk-idle" });
+    expect(sdkHibernationPolicy(hibernationPolicyFor({ hibernate_sdk_idle_ms: 5 * 3600_000 }, strain, NOW))).toMatchObject({ strainIdleMs: STRAIN_HIBERNATE_IDLE_MS, strainReason: "memory-pressure" });
   });
 });

@@ -531,6 +531,27 @@ export class ClaudeSdkBackend {
   }
 
   /**
+   * Park the conversation (`cast hibernate`): stop its host and keep the
+   * binding, so the next delivery or `cast wake` resumes it in a new host.
+   * `ready` is the last look before the stop and `parked` records the park,
+   * both under the conversation's lock, so a delivery queued behind the park
+   * resumes the session only after the park is recorded, and clears it.
+   */
+  park(conversationId: string, hooks: { ready: () => boolean | Promise<boolean>; parked: () => void }): Promise<boolean> {
+    return this.withLock(conversationId, async () => {
+      if (!this.isRunning(conversationId) || !(await hooks.ready())) return false;
+      const stopped = await this.stopHost(conversationId);
+      if (stopped) hooks.parked();
+      return stopped;
+    });
+  }
+
+  /** When the running host started (ms), before the Claude it runs. */
+  hostStartedAt(conversationId: string): number | undefined {
+    return this.live.get(conversationId)?.client.state?.startedAt;
+  }
+
+  /**
    * Stop the conversation's host and wait until its process is gone, so a
    * host started next (with the same session id and files, maybe) never
    * shares them with the old one. A host that does not take the stop request
