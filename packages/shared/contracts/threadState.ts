@@ -226,6 +226,11 @@ export function hasThreadState(fields: ThreadStateFields | null | undefined): bo
   return !!fields?.thread_state && fields.thread_state.trim().length > 0;
 }
 
+/** Whether a session's pinned-state panel draws its state: one gone stale by the messages since hides, whatever the clock says. */
+export function threadStateShown(fields: ThreadStateFields | null | undefined, liveMessageCount: number): boolean {
+  return hasThreadState(fields) && threadStateFreshness(fields!, liveMessageCount, 0).freshness !== "stale";
+}
+
 /** Longest result kept beside a state: a station's report, not a transcript. */
 export const THREAD_STATE_RESULT_MAX_CHARS = 32_000;
 
