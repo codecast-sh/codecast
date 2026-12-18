@@ -182,8 +182,9 @@ op-N`). The older proposal must be open, in the same workspace, and the
 author's own: the same session, the same role, a role over the session that
 spoke for it, or the same person. Any other author is refused. The new row
 stores `supersedes`, the older row gets `superseded_by`, and `list` and `get`
-name both (id, short id, status, created_at). Both proposals stay open: a
-session may not withdraw what it did not post, so the person does it. The pane
+name both (id, short id, status, created_at). Both proposals stay open until
+someone withdraws the older one: its author's account or an admin, from any of
+their sessions or the page. The pane
 leads the older proposal with "Replaced by op-6, posted 2 hours ago" and a
 Withdraw button (an optimistic store action with an org intent, dispatched to
 `orgProposals.withdraw`); the newer one says "Replaces op-4" under its title.
