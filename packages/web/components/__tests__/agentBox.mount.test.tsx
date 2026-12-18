@@ -53,6 +53,14 @@ test("dropped on a window it names it; Look shows the capture until the shell an
     // Allow opens the pane for the grant that is missing, not always Screen Recording.
     assert.deepEqual(calls.find((c) => c.name === "agentBox.openGrant")!.args, ["accessibility"]);
 
+    // Another window came up under the box: the shell renames it and takes nothing.
+    await act(async () => subs.get("agentBox.target")!({ app: "Slack", title: "#founders" }));
+    await act(async () => (w.document.querySelector("[data-agent-box-look]") as HTMLButtonElement).click());
+    await act(async () => { subs.get("agentBox.target")!({ app: "Codecast", title: "Inbox" }); answerLook({ error: "changed" }); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 550)); });
+    assert.equal(label(), "CodecastInbox");
+    assert.ok(w.document.querySelector("[data-agent-box-look]"));
+
     // Moved onto another window: the failure is about the old one, and goes.
     await act(async () => subs.get("agentBox.target")!({ app: "Figma", title: null }));
     assert.equal(label(), "Figma");

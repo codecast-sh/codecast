@@ -3096,13 +3096,16 @@ function sendAgentBox(channel, payload) {
   if (agentBoxWindow && !agentBoxWindow.isDestroyed()) agentBoxWindow.webContents.send(`app:agentBox.${channel}`, payload);
 }
 
+// Reads the window under the box now and tells the page. Returns it.
 async function readAgentBoxTarget() {
-  if (!agentBoxWindow || agentBoxWindow.isDestroyed()) return;
-  const b = agentBoxWindow.getBounds();
+  if (!agentBoxWindow || agentBoxWindow.isDestroyed()) return null;
+  const win = agentBoxWindow;
+  const b = win.getBounds();
   const listed = await execFileP("/usr/bin/osascript", ["-l", "JavaScript", "-e", agentBox.WINDOW_LIST_JXA]);
   const windows = listed.ok ? agentBox.parseWindowList(listed.stdout) : [];
-  agentBoxTarget = agentBox.windowUnder(windows, { x: b.x + b.width / 2, y: b.y + b.height / 2 }, [process.pid]);
+  agentBoxTarget = agentBox.windowUnder(windows, { x: b.x + b.width / 2, y: b.y + b.height / 2 }, agentBox.boxWindowId(win.getMediaSourceId()));
   sendAgentBox("target", agentBox.targetLabel(agentBoxTarget));
+  return agentBoxTarget;
 }
 
 function createAgentBoxWindow() {
@@ -3188,10 +3191,15 @@ shellIpc.handle("app:agentBox.openGrant", (e, grant) => {
 // to the compose popup as an attachment the person sees before sending.
 shellIpc.handle("app:agentBox.look", async (e) => {
   if (!senderIsAgentBox(e) || agentBoxLooking) return { error: "busy" };
-  const target = agentBoxTarget;
-  if (!target) return { error: "gone" };
   agentBoxLooking = true;
   try {
+    // Another window may have come up under a box that did not move: look
+    // only at the window the box names, so re-read it first. When it changed,
+    // the page now names the new one and nothing is taken until Look again.
+    const named = agentBoxTarget;
+    const target = await readAgentBoxTarget();
+    if (!target) return { error: "gone" };
+    if (!named || named.id !== target.id) return { error: "changed" };
     const result = await runCli({ cli: resolveCli(), args: agentBox.lookArgs(target), timeout: 45_000 });
     const read = agentBox.readLook(result);
     if (read.error) return read;

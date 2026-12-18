@@ -81,16 +81,21 @@ function parseWindowList(stdout) {
 }
 
 // The window the box was dropped on: the frontmost one under the box's
-// centre that is not Codecast's own and is big enough to be a real window.
-function windowUnder(windows, point, ownPids) {
-  const own = new Set(ownPids);
+// centre, big enough to be a real window, and never the box itself. A
+// Codecast window counts like any other: it is what the person sees there,
+// and skipping it would name a window hidden behind it.
+function windowUnder(windows, point, boxWindowId) {
   return windows.find((w) => {
-    if (own.has(w.pid)) return false;
+    if (w.id === boxWindowId) return false;
     const b = w.bounds;
     if (b.width < 120 || b.height < 80) return false;
     return point.x >= b.x && point.x < b.x + b.width && point.y >= b.y && point.y < b.y + b.height;
   }) ?? null;
 }
+
+// The box's own CoreGraphics window id, from Electron's media source id
+// ("window:<id>:0" on macOS).
+const boxWindowId = (mediaSourceId) => Number(/^window:(\d+):/.exec(String(mediaSourceId))?.[1]) || null;
 
 // What the box shows of a target, and what goes to the page: never more than
 // the name. The id and pid stay in main, so the page cannot ask for any
@@ -135,6 +140,7 @@ module.exports = {
   WINDOW_LIST_JXA,
   parseWindowList,
   windowUnder,
+  boxWindowId,
   targetLabel,
   lookArgs,
   readLook,

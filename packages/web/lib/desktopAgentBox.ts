@@ -7,7 +7,7 @@ import { bridge, isElectron } from "./desktop";
 
 export type AgentBoxTarget = { app: string; title: string | null };
 export type AgentBoxGrant = "screen" | "accessibility";
-export type AgentBoxLook = { ok: true } | { error: "permission"; grant: AgentBoxGrant } | { error: "locked" | "gone" | "helper" | "busy" };
+export type AgentBoxLook = { ok: true } | { error: "permission"; grant: AgentBoxGrant } | { error: "locked" | "gone" | "helper" | "busy" | "changed" };
 
 function call<T>(name: string, ...args: unknown[]): Promise<T | null> {
   const fn = isElectron() ? bridge("call") : undefined;
