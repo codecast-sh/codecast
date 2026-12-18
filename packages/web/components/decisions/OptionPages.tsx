@@ -7,6 +7,7 @@ import { PageThumb } from "../PageThumb";
 import { usePageInfo } from "../../hooks/usePageInfo";
 import { openBrowserPane } from "../../lib/stage";
 import { optionPageSlugs } from "../../lib/decisionQueue";
+import { takesReviseNote } from "../../lib/decisionAnswer";
 import "./decisions.css";
 
 
@@ -40,7 +41,8 @@ export function OptionPages({
             slug={o.page_slug}
             picked={!!chosen?.has(i)}
             decisionId={decision._id}
-            onAnswer={canAnswer ? () => onAnswer!(i) : undefined}
+            // A Revise takes a note, which the answer controls below collect.
+            onAnswer={canAnswer && !takesReviseNote(o.label) ? () => onAnswer!(i) : undefined}
           />
         ) : null,
       )}

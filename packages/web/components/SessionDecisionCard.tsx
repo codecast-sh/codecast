@@ -13,6 +13,7 @@ import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage
 import { isOnThreadRoute } from "../lib/openSessionAtMessage";
 import { decisionHref, ladderRecommendation, ladderRecommenders } from "../lib/decisionLinks";
 import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
+import { takesReviseNote } from "../lib/decisionAnswer";
 import { RunFallbackLine } from "./decisions/RunFallbackLine";
 import { DecisionPlace } from "./decisions/DecisionPlace";
 import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./decisions/DecisionOptionList";
@@ -232,9 +233,11 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const decisionRow = useInboxStore((s) => (item.source === "decide" && item.decisionId ? s.sessionDecisions[item.decisionId] : undefined));
   const kind = item.source === "decide" ? (item.kind ?? "single") : "single";
   // A change card (LE11) answers Ship, Revise or Drop through its own
-  // controls, which hold the digits and the Revise note.
+  // controls, which hold the digits and the Revise note; so does any single
+  // with a Revise option, whose note box lives in DecisionAnswerControls.
   const card = decisionRow?.card;
-  const richControls = (kind !== "single" || !!card) && !!decisionRow;
+  const reviseNote = !!decisionRow?.options.some((o) => takesReviseNote(o.label));
+  const richControls = (kind !== "single" || !!card || reviseNote) && !!decisionRow;
   // A card's Ship / Revise / Drop sit in the decision page's pinned bar, above
   // the card, so the card takes the sheet's width and the call stays in view.
   const cardBar = !!card && richControls;

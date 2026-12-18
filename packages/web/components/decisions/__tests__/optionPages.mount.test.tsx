@@ -88,6 +88,14 @@ test("not answerable: the number is a marker and a chosen option shows a check",
   unmount();
 });
 
+test("a Revise option's page never answers it: its note comes from the answer controls", async () => {
+  const revise = { status: "pending" as const, options: [{ label: "Ship: retries go live", page_slug: "page-a" }, { label: "Revise: tell the builder what to change", page_slug: "page-b" }] };
+  const { container, unmount } = await mount(<OptionPages decision={revise} answerable onAnswer={() => {}} />);
+  expect(container.querySelector('[data-option-answer="0"]')).not.toBeNull();
+  expect(container.querySelector('[data-option-answer="1"]')).toBeNull();
+  unmount();
+});
+
 test("no option carries a page: nothing renders", async () => {
   const { container, unmount } = await mount(<OptionPages decision={{ status: "pending", options: [{ label: "A" }, { label: "B" }] }} />);
   expect(container.querySelector("[data-option-pages]")).toBeNull();
