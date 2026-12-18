@@ -6,23 +6,39 @@ import { useQueryNoThrow } from "./useQueryNoThrow";
 
 const api = _api as any;
 
+/**
+ * Store getWithDoc's payloads, and keep the decision's one home current: a
+ * decision the store holds as a list row (sessionDecisions) takes the
+ * payload's `decision`, which is the same row its list feeds send
+ * (decisionRowsForViewer only adds the viewer's queue facts and a short
+ * `passed_to`). So a page whose list feed is not mounted, such as an opened
+ * decision, never draws a stale list row. A decision held only as a detail
+ * stays there, and nothing joins the queue.
+ */
+export function syncDecisionDetails(rows: DecisionDetailItem[]): void {
+  const s = useInboxStore.getState();
+  s.syncTable("decisionDetails", rows);
+  const held = rows.flatMap(({ decision }) => {
+    const row = s.sessionDecisions[decision._id];
+    if (!row) return [];
+    const { passed_to: _short, ...fields } = decision as typeof decision & { passed_to?: unknown };
+    return [{ ...row, ...fields }];
+  });
+  if (held.length) s.syncTable("sessionDecisions", held, { isDelta: true });
+}
+
 // The decision document page's per-view feeder (D4): getWithDoc by short id
 // ("sd-N") or Convex id, stored under the decision's Convex id so the page
 // paints from cache on the next visit. Returns readiness only; the page reads
 // the store (useDecisionDetail).
 export function useSyncDecisionDetail(ref: string | undefined): { ready: boolean; missing: boolean; error?: Error } {
   const { data, error } = useQueryNoThrow(api.sessionDecisions.getWithDoc, ref ? { decision_id: ref } : "skip");
-  const syncTable = useInboxStore((s) => s.syncTable);
   useConvexSync(
     data,
-    useCallback(
-      (payload: any) => {
-        if (!payload?.decision?._id) return;
-        const row: DecisionDetailItem = { _id: payload.decision._id, ...payload };
-        syncTable("decisionDetails", [row]);
-      },
-      [syncTable],
-    ),
+    useCallback((payload: any) => {
+      if (!payload?.decision?._id) return;
+      syncDecisionDetails([{ _id: payload.decision._id, ...payload }]);
+    }, []),
   );
   return { ready: data !== undefined, missing: data === null, error };
 }
@@ -59,17 +75,12 @@ export function useSyncOpenDecisionDetails(): void {
   const key = useInboxStore(openDecisionIds);
   const args = useMemo(() => (key ? { decision_ids: key.split(",") } : "skip"), [key]);
   const { data } = useQueryNoThrow(api.sessionDecisions.getWithDocMany, args as any);
-  const syncTable = useInboxStore((s) => s.syncTable);
   useConvexSync(
     data,
-    useCallback(
-      (payload: any) => {
-        if (!Array.isArray(payload) || !payload.length) return;
-        const rows: DecisionDetailItem[] = payload.filter((p: any) => p?.decision?._id).map((p: any) => ({ _id: p.decision._id, ...p }));
-        syncTable("decisionDetails", rows);
-      },
-      [syncTable],
-    ),
+    useCallback((payload: any) => {
+      if (!Array.isArray(payload) || !payload.length) return;
+      syncDecisionDetails(payload.filter((p: any) => p?.decision?._id).map((p: any) => ({ _id: p.decision._id, ...p })));
+    }, []),
   );
 }
 
