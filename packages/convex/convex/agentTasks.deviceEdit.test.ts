@@ -90,7 +90,7 @@ test("a teammate who may manage the trigger cannot choose the machine it runs on
 
 test("a running trigger keeps its machine until the run ends", async () => {
   const w = await world({ status: "running" });
-  expect(await update(w, "owner-token", { created_device_id: "dev-server" })).toEqual({ ok: false, changed: [] });
+  expect(await update(w, "owner-token", { created_device_id: "dev-server" })).toEqual({ ok: false, changed: [], status: "running" });
   expect((await read(w)).created_device_id).toBe("dev-laptop");
 }, 60_000);
 
