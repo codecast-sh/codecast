@@ -167,6 +167,7 @@ import { resolveMessageSender } from "../lib/messageSender";
 import { useSenderContext } from "../hooks/useSenderContext";
 import { createScrollProgressSignal } from "./conversation/scrollProgressSignal";
 import { AskSessionPanel } from "./conversation/AskSessionPanel";
+import { RecapSessionSubmenu } from "./conversation/RecapMenu";
 import { askSideQuestion } from "../lib/sideAnswers";
 import { openSessionAtMessage } from "../lib/openSessionAtMessage";
 import type { MentionItem } from "./editor/MentionList";
@@ -4926,7 +4927,7 @@ const ConversationViewInner = (
                     )}
                     {/* A phone hides the header's facts strip, so the cloud agent's link and actions live here too. */}
                     {!guest && <CloudAgentMenuItems actions={cloudAgentActions} />}
-                    {!guest && <SessionNotifySubmenu conversation={conversation as any} />}
+                    {!guest && <><SessionNotifySubmenu conversation={conversation as any} /><RecapSessionSubmenu conversationId={String(conversation._id)} /></>}
                     <DropdownMenuSeparator />
                     <DropdownMenuLabel className="text-mark uppercase tracking-wide text-sol-text-dim">View</DropdownMenuLabel>
                     <DropdownMenuItem onSelect={() => setTimeout(() => { if (propHighlightQuery) propClearHighlight?.(); setIsLocalSearchOpen(true); setLocalSearchQuery(""); setTimeout(() => localSearchInputRef.current?.focus(), 0); })}>

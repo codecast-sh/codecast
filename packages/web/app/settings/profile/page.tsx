@@ -26,6 +26,7 @@ import { useDeviceMuted } from "../../../lib/deviceMute";
 import {
   SettingsField, SettingsLinkRow, SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection,
 } from "../../../components/settings/ui";
+import { RecapDefaultRow } from "../../../components/settings/RecapDefaultRow";
 import { ClearOnPrRows } from "../../../components/settings/ClearOnPrRows";
 
 export default function ProfilePage() {
@@ -152,6 +153,7 @@ function AppearanceSection() {
           ))}
         </SelectBox>
       </SettingsRow>
+      <RecapDefaultRow />
       <SettingsField label={t("Interface style")}>
         <SettingsOptionGroup
           value={visualStyle}

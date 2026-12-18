@@ -21,6 +21,7 @@ import { useLocale } from "../../hooks/useI18n";
 import { useSideAnswers } from "../../hooks/useSideAnswers";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { MenuKeyCaps, KeyCap } from "../KeyboardShortcutsHelp";
+import { MsgChip } from "./MsgChip";
 
 // ── Answer body ────────────────────────────────────────────────────────────
 const CiteContext = createContext<(messageId: string) => void>(() => {});
@@ -29,17 +30,7 @@ function CiteAwareLink(props: { href?: string; children?: ReactNode }) {
   const onCite = useContext(CiteContext);
   const target = askCiteTarget(props.href);
   if (!target) return (MESSAGE_MD_COMPONENTS.a as (p: typeof props) => ReactNode)(props);
-  return (
-    <button
-      type="button"
-      data-cite-id={target}
-      onClick={() => onCite(target)}
-      className="inline-flex items-baseline mx-[1px] px-1 rounded border border-sol-cyan/30 bg-sol-cyan/10 text-sol-cyan font-mono text-[length:max(0.85em,11px)] leading-snug hover:bg-sol-cyan/20 hover:border-sol-cyan/60 transition-colors cursor-pointer whitespace-nowrap"
-      title="Jump to this message"
-    >
-      {props.children}
-    </button>
-  );
+  return <MsgChip messageId={target} onJump={onCite}>{props.children}</MsgChip>;
 }
 
 const ANSWER_COMPONENTS = { ...MESSAGE_MD_COMPONENTS, a: CiteAwareLink };

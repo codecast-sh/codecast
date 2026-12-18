@@ -130,29 +130,35 @@ export function buildDecisionQueue(
 
   for (const row of Object.values(mine) as any[]) {
     if (authored.has(row._id)) continue;
-    // questionResolutions: answered/dismissed HERE — same predicate the rail
-    // section renders with, so the queue and the rail agree in every render.
-    // A prompt its agent owner answers is the agent's, never the person's
-    // queue, until the agent passes it up (shared agentAnswersRow).
-    if (!queuesOwnAsk(row, resolutions)) {
-      // No longer asking — forget the stamp so a future question is timed
-      // from when it actually appeared, not from this tab's first boot.
-      forgetBlocked(row._id);
-      continue;
-    }
-    items.push({
-      key: `ask:${row._id}`,
-      source: row.awaiting_input ? "ask" : "permission",
-      conversationId: row._id,
-      session: row,
-      // Filled in by the card once the conversation's messages load.
-      question: row.title || "Waiting on you",
-      options: [],
-      blocking: true,
-      createdAt: blockedSinceFor(row._id, row.updated_at),
-    });
+    const ask = ownAskItem(row, resolutions);
+    if (ask) items.push(ask);
   }
   return sortQueue(items);
+}
+
+/** A session's own open question or permission prompt as a queue item, or null when it is not asking.
+ *  questionResolutions: answered/dismissed HERE — same predicate the rail
+ *  section renders with, so the queue and the rail agree in every render.
+ *  A prompt its agent owner answers is the agent's, never the person's
+ *  queue, until the agent passes it up (shared agentAnswersRow). */
+export function ownAskItem(row: any, resolutions: Record<string, { at: number; message_count: number }> | undefined): QueueItem | null {
+  if (!queuesOwnAsk(row, resolutions)) {
+    // No longer asking — forget the stamp so a future question is timed
+    // from when it actually appeared, not from this tab's first boot.
+    forgetBlocked(row._id);
+    return null;
+  }
+  return {
+    key: `ask:${row._id}`,
+    source: row.awaiting_input ? "ask" : "permission",
+    conversationId: row._id,
+    session: row,
+    // Filled in by the card once the conversation's messages load.
+    question: row.title || "Waiting on you",
+    options: [],
+    blocking: true,
+    createdAt: blockedSinceFor(row._id, row.updated_at),
+  };
 }
 
 export function useDecisionQueue(): QueueItem[] {
