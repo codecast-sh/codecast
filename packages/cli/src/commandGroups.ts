@@ -170,7 +170,7 @@ A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/
   cast devices key <device> set <provider>        a provider key, sealed to that machine
   cast devices login <device> <provider> [--start] a cloud agent sign-in there
   cast devices setup <device> browser|computer    agent tool setup there
-  cast devices ssh-host <device> <host> how attach commands reach it
+  cast devices ssh-host <device> [host] print or set how attach commands reach it
 
 A device is an id prefix or part of its name. Cloud instances themselves: cast hosts.`,
     load: () => import("./devices/command.js").then((m) => m.registerDevicesCommand),
