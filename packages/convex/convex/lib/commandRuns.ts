@@ -41,9 +41,9 @@ export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, verdict?: Ve
 }
 
 /**
- * What an older client's Touch ID confirmation for Run names: the command,
+ * What an older client's passkey confirmation for Run names: the command,
  * when the run still waits and `userId` may press it; else null. Run takes no
- * Touch ID now, but a phone or tab from before still asks for one before it
+ * passkey now, but a phone or tab from before still asks for one before it
  * answers, so the challenge opens and the answer ignores its grant. Removed
  * once the phone update has gone out and old tabs have reloaded (ct-111135).
  */

@@ -1,4 +1,4 @@
-// Touch ID for a Vault action on a client that cannot run a passkey ceremony
+// A passkey for a Vault action on a client that cannot run a passkey ceremony
 // itself: the phone, and the desktop app (Electron has no platform passkeys).
 // It opens a presence challenge (convex/passkeys.ts), keeps the grant string
 // the begin handed it in memory, hands the ceremony to the web origin's

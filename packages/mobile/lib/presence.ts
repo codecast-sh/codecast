@@ -1,4 +1,4 @@
-// Touch ID for a Vault action on the phone: the platform passkey sheet, run by
+// A passkey for a Vault action on the phone: the platform passkey sheet, run by
 // the app (lib/passkeyCeremony). A binary built before that sheet, or one the
 // OS cannot vouch for codecast.sh, hands off to the web's /confirm page in the
 // in-app browser instead, watched over this app's Convex client
@@ -37,7 +37,7 @@ const phone: PresenceHandoffDeps = {
   ttlMs: PRESENCE_TTL_MS,
 };
 
-/** The grant string the gated call spends once the person confirmed `action` on `target` with Touch ID, else null. Throws with the server's words when it cannot start. */
+/** The grant string the gated call spends once the person confirmed `action` on `target` with a passkey, else null. Throws with the server's words when it cannot start. */
 export async function confirmPresence(action: PresenceAction, target: string): Promise<PresenceGrant | null> {
   const native = nativePasskeyDeps(phone);
   const got = native ? await confirmPresenceNative(action, target, native) : UNCONFIGURED;

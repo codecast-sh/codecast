@@ -37,7 +37,7 @@ function memberLedger({ group, user, member }: Change): SwitchLedger {
     figures: [{ value: String(names.length), label: member ? tActive("{count, plural, one {secret they can use} other {secrets they can use}}", { count: names.length }) : tActive("{count, plural, one {secret they lose} other {secrets they lose}}", { count: names.length }), ...(member ? { tone: "warn" as const } : {}) }],
     rows: [
       ...(names.length ? [{ k: member ? tActive("Opens") : tActive("Closes"), v: names.slice(0, 3).join(", ") + (names.length > 3 ? ` +${names.length - 3}` : ""), list: names, ...(member ? { tone: "warn" as const } : {}) }] : []),
-      ...(member && names.length ? [{ k: tActive("Confirm"), v: "Touch ID" }] : []),
+      ...(member && names.length ? [{ k: tActive("Confirm"), v: "Passkey" }] : []),
       ...(!member && names.length ? [{ k: tActive("Their copies"), v: tActive("Rotate what they used"), tone: "warn" as const }] : []),
     ],
     confirm: member ? tActive("Add {person}", { person: user.name }) : tActive("Take {person} out", { person: user.name }),

@@ -43,8 +43,8 @@ function settledOf(row: SessionDecisionItem): string | null {
 
 
 /**
- * The answer press for one decision: approving a Touch ID secret's read
- * takes Touch ID first (lib/presence), one confirmation at a time; then the store's
+ * The answer press for one decision: approving a passkey secret's read
+ * takes a passkey first (lib/presence), one confirmation at a time; then the store's
  * answer (which adopts a row read by id from outside the viewer's queue).
  * `after` runs once the answer is in.
  */
@@ -59,7 +59,7 @@ export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence
         if (!presence) return;
         input = { ...input, presence };
       } catch (e) {
-        appAlert('Touch ID', (e as Error).message);
+        appAlert('Passkey', (e as Error).message);
         return;
       } finally {
         confirming.current = false;

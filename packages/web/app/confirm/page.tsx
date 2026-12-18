@@ -1,6 +1,6 @@
 // /confirm?c=<challenge id>: where the desktop app and the phone send a Touch
 // ID confirmation, since only a real browser runs platform passkeys
-// (lib/passkeyPresence, vault.md "Touch ID"). It works signed out: the
+// (lib/passkeyPresence, vault.md "Passkeys"). It works signed out: the
 // challenge id names the person and only their passkey verifies. The app that
 // opened it is watching the same challenge and goes on by itself once it is
 // granted. An agent's tab may not run it.
@@ -82,12 +82,12 @@ export default function ConfirmPage() {
   if (id && state === undefined && !error) return <Frame icon={<Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" />} title="Loading" />;
   if (!state) return <Stuck icon={<Fingerprint className="h-5 w-5" />} title="Nothing to confirm" sub="Start again from Codecast" />;
   if (state.status === "granted" || state.status === "used") {
-    return <Frame icon={<Check className="h-5 w-5 text-sol-green" />} title={register ? "Touch ID is set up" : "Confirmed"} sub="Back to Codecast: it carries on by itself" />;
+    return <Frame icon={<Check className="h-5 w-5 text-sol-green" />} title={register ? "Passkey added" : "Confirmed"} sub="Back to Codecast: it carries on by itself" />;
   }
   if (refused) return <Stuck icon={<CircleX className="h-5 w-5 text-sol-red" />} title="Not confirmed" sub={refused} />;
   if (!pending) return <Stuck icon={<Clock className="h-5 w-5" />} title="This confirmation expired" sub="Start again from Codecast" />;
 
-  const title = register ? "Set up Touch ID" : `Confirm to ${PRESENCE_PHRASE[pending.action!]}`;
+  const title = register ? "Add a passkey" : `Confirm to ${PRESENCE_PHRASE[pending.action!]}`;
   return (
     <Frame icon={<Fingerprint className="h-5 w-5 text-sol-cyan" />} title={title} sub={pending.label}>
       <Button
@@ -101,7 +101,7 @@ export default function ConfirmPage() {
         data-confirm-run
       >
         {held ? <Lock className="h-4 w-4" /> : busy ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Fingerprint className="h-4 w-4" />}
-        {held ?? (register ? "Set up Touch ID" : "Confirm with Touch ID")}
+        {held ?? (register ? "Add passkey" : "Confirm with a passkey")}
         {!held && !busy && <KeyCap size="xs" tone="onAccent">return</KeyCap>}
       </Button>
     </Frame>

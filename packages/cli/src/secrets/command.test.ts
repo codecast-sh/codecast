@@ -439,15 +439,26 @@ describe("cast vault on the wire", () => {
       await expect(h.run("ask-first", "stripe-live", "maybe")).rejects.toThrow("exit 1");
     });
 
-    test("touch-id on posts at once; off is a person's, on the Vault page, and never reaches the backend", async () => {
+    test("passkey on posts at once; off is a person's, on the Vault page, and never reaches the backend", async () => {
+      h.answer = (_p, b) => ({ id: "x", short_id: "sec-4", name: "stripe-live", touch_id: b.touch_id });
+      await h.run("passkey", "stripe-live", "on");
+      expect(h.calls).toEqual([{ path: "/cli/vault/touch-id", body: { ref: "stripe-live", touch_id: true } }]);
+      expect(h.out()).toContain("passkey on");
+      h.calls.length = 0;
+      await expect(h.run("passkey", "stripe-live", "off")).rejects.toThrow("exit 1");
+      expect(h.out()).toContain("Only a person turns Passkey off");
+      expect(h.calls).toEqual([]);
+    });
+
+    test("touch-id still works as a hidden alias of passkey", async () => {
       h.answer = (_p, b) => ({ id: "x", short_id: "sec-4", name: "stripe-live", touch_id: b.touch_id });
       await h.run("touch-id", "stripe-live", "on");
       expect(h.calls).toEqual([{ path: "/cli/vault/touch-id", body: { ref: "stripe-live", touch_id: true } }]);
-      expect(h.out()).toContain("touch id on");
-      h.calls.length = 0;
-      await expect(h.run("touch-id", "stripe-live", "off")).rejects.toThrow("exit 1");
-      expect(h.out()).toContain("Only a person turns Touch ID off");
-      expect(h.calls).toEqual([]);
+      expect(h.out()).toContain("passkey on");
+      stdout = "";
+      await h.run("--help").catch(() => {});
+      expect(stdout).toContain("passkey");
+      expect(stdout).not.toContain("touch-id");
     });
   });
 

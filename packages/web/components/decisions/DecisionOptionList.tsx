@@ -18,7 +18,7 @@ import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 // multi toggles). A rank row passes its arrows as `trailing` and no onPick,
 // since a button cannot nest buttons. A `held` row is a disabled button
 // whose reason sits at its end (an agent's tab: lib/agentTabGuard); a `gated`
-// row carries a fingerprint, since picking it asks for Touch ID first
+// row carries a fingerprint, since picking it asks for a passkey first
 // (lib/passkeyPresence useApproveGate).
 /** The ladder's word on an option: "recommended", or how many leads recommend it when more than one does. */
 export function RecommendedMark({ count = 1 }: { count?: number }) {
@@ -59,9 +59,9 @@ export function DecisionOptionRow({
   tags?: ReactNode;
   /** Why this row cannot be picked here; it renders disabled with the reason. */
   held?: string;
-  /** Picking this row asks for Touch ID first. */
+  /** Picking this row asks for a passkey first. */
   gated?: boolean;
-  /** This row was picked and its Touch ID check is running. */
+  /** This row was picked and its passkey check is running. */
   confirming?: boolean;
   compact?: boolean;
 }) {
@@ -124,8 +124,8 @@ export function DecisionOptionRow({
         {extras}
       </span>
       {held && <span data-held className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-text-dim"><Lock className="w-3 h-3" />{held}</span>}
-      {confirming && !held && <span data-confirming-mark className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-text-muted"><Fingerprint className="w-3.5 h-3.5 animate-pulse" />Confirming with Touch ID</span>}
-      {gated && !held && !confirming && <Fingerprint data-gated aria-label="Asks for Touch ID" className="shrink-0 self-center w-3.5 h-3.5 text-sol-text-dim" />}
+      {confirming && !held && <span data-confirming-mark className="shrink-0 self-center inline-flex items-center gap-1 text-meta font-medium text-sol-text-muted"><Fingerprint className="w-3.5 h-3.5 animate-pulse" />Confirming with a passkey</span>}
+      {gated && !held && !confirming && <Fingerprint data-gated aria-label="Asks for a passkey" className="shrink-0 self-center w-3.5 h-3.5 text-sol-text-dim" />}
       {suggested && <span data-cc-suggested className="shrink-0 self-center text-meta font-medium text-sol-text-dim">Suggested</span>}
       {trailing && <span className="shrink-0 flex items-center gap-0.5 self-center">{trailing}</span>}
     </>
@@ -134,7 +134,7 @@ export function DecisionOptionRow({
   return held ? (
     <button type="button" disabled title={held} className={cls} data-option={position} data-suggested={suggested ? "" : undefined}>{body}</button>
   ) : onPick ? (
-    <button type="button" onClick={onPick} title={gated ? "Confirm with Touch ID" : undefined} className={cls} data-option={position} data-suggested={suggested ? "" : undefined} aria-busy={confirming || undefined} data-confirming={confirming ? "" : undefined}>{body}</button>
+    <button type="button" onClick={onPick} title={gated ? "Confirm with a passkey" : undefined} className={cls} data-option={position} data-suggested={suggested ? "" : undefined} aria-busy={confirming || undefined} data-confirming={confirming ? "" : undefined}>{body}</button>
   ) : (
     <div className={cls} data-option={position} data-suggested={suggested ? "" : undefined}>{body}</div>
   );
@@ -165,7 +165,7 @@ export function DecisionOptionList({
   trailing?: (position: number) => ReactNode;
   held?: (position: number) => string | undefined;
   gated?: (position: number) => boolean;
-  /** The position whose Touch ID check is running, if any. */
+  /** The position whose passkey check is running, if any. */
   confirming?: number | null;
   compact?: boolean;
 }) {

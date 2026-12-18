@@ -1,7 +1,7 @@
-// Passkeys on the phone: the web's Settings > Accounts > Touch ID. Each of the
+// Passkeys on the phone: the web's Settings > Accounts > Passkeys. Each of the
 // person's passkeys with when it was added and last used; a tap renames or
-// removes it. Remove and a second Add take Touch ID (lib/presence), which the
-// server requires (convex/passkeys.ts). A "Touch ID added" notification opens
+// removes it. Remove and a second Add take a passkey (lib/presence), which the
+// server requires (convex/passkeys.ts). A "Passkey added" notification opens
 // here, so a passkey the person did not add is one tap from gone.
 import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
@@ -33,10 +33,10 @@ export default function PasskeysScreen() {
     try {
       if (await addPasskey(passkeys.length > 0)) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        showNotice('Touch ID added');
+        showNotice('Passkey added');
       }
     } catch (e) {
-      appAlert('Touch ID', (e as Error).message);
+      appAlert('Passkey', (e as Error).message);
     } finally {
       setAdding(false);
     }
@@ -44,13 +44,13 @@ export default function PasskeysScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: 'Touch ID', headerBackTitle: 'Back' }} />
+      <Stack.Screen options={{ title: 'Passkeys', headerBackTitle: 'Back' }} />
       <SettingsScroll>
         {passkeys === undefined ? (
           error ? (
             <SettingsGroup>
               <RNView style={settingsStyles.row}>
-                <RNText style={[styles.meta, { color: Theme.red }]}>Could not load Touch ID</RNText>
+                <RNText style={[styles.meta, { color: Theme.red }]}>Could not load passkeys</RNText>
               </RNView>
             </SettingsGroup>
           ) : (
@@ -69,11 +69,11 @@ export default function PasskeysScreen() {
               )}
             </SettingsGroup>
             <SettingsGroup>
-              <TouchableOpacity style={settingsStyles.row} onPress={() => void add()} disabled={adding} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel="Add Touch ID">
+              <TouchableOpacity style={settingsStyles.row} onPress={() => void add()} disabled={adding} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel="Add passkey">
                 <RNView style={settingsStyles.iconSlot}>
                   {adding ? <ActivityIndicator size="small" color={Theme.accent} /> : <MaterialCommunityIcons name="plus" size={18} color={Theme.accent} />}
                 </RNView>
-                <RNText style={[settingsStyles.label, { color: Theme.accent }]}>Add Touch ID</RNText>
+                <RNText style={[settingsStyles.label, { color: Theme.accent }]}>Add passkey</RNText>
               </TouchableOpacity>
             </SettingsGroup>
           </>

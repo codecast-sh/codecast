@@ -83,7 +83,7 @@ test("Run is refused through an api token and to another person", async () => {
   expect((await row(id)).status).toBe("pending");
 });
 
-test("a person's Run, one press with no Touch ID, goes to the session's machine, and the report delivers the answer with the output", async () => {
+test("a person's Run, one press with no passkey, goes to the session's machine, and the report delivers the answer with the output", async () => {
   const { t, ask, as, ana, row, commands, messages } = await seed();
   const { id } = await ask(GRANT);
   await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 });

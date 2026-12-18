@@ -307,7 +307,7 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
   const answerAt = useCallback((n: number) => {
     const opt = options[n];
     if (!opt) return;
-    // Touch ID is its own deliberate confirm, so an option that asks for it skips the hold and moves on once confirmed.
+    // A passkey is its own deliberate confirm, so an option that asks for it skips the hold and moves on once confirmed.
     if (decision.gated(opt.index)) {
       void Promise.resolve(decision.answer(opt.index)).then((r) => r !== NOT_CONFIRMED && onGo(after), () => {});
       return;
@@ -386,7 +386,7 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
                     <span className="block">{o.label}</span>
                     {o.description && <span className="block text-xs text-sol-text-dim">{o.description}</span>}
                   </span>
-                  {decision.gated(o.index) && <Fingerprint aria-label="Asks for Touch ID" className="ml-auto h-3.5 w-3.5 shrink-0 self-center text-sol-text-dim" />}
+                  {decision.gated(o.index) && <Fingerprint aria-label="Asks for a passkey" className="ml-auto h-3.5 w-3.5 shrink-0 self-center text-sol-text-dim" />}
                 </button>
               ))}
             </div>

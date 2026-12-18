@@ -212,7 +212,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   removeAgentDefinition: DELETE,
   removeSecret: DELETE,
   setSecretAskFirst: never("access guard: turning Ask first off goes through a confirm, so an undo must not flip it without one"),
-  setSecretTouchId: never("access guard: turning Touch ID off goes through a confirm, so an undo must not flip it without one"),
+  setSecretTouchId: never("access guard: turning Passkey off goes through a confirm, so an undo must not flip it without one"),
   setSecretAccess: never("access: who may use a secret changes through a confirm (and a passkey for a widening), so an undo must not change it without one"),
   endSecretGive: never("access: a give ended is given again only by its managers answering an ask"),
   askSecretAccess: never("a request to a secret's managers, sent as a notice"),

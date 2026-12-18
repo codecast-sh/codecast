@@ -782,7 +782,7 @@ export type SecretMeta = {
   has_otp?: boolean;
   /** An agent's read needs a person's approval per session. */
   ask_first?: boolean;
-  /** Revealing it, approving an Ask first read of it and turning a guard off take Touch ID. */
+  /** Revealing it, approving an Ask first read of it and turning a guard off take a passkey. */
   touch_id?: boolean;
   /** Previous values kept for restore (`versions`). */
   version_count?: number;

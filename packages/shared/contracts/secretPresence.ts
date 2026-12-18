@@ -4,7 +4,7 @@
  * What a passkey presence grant unlocks (convex/passkeys.ts): one action on
  * one target, once. The target is the secret id for reveal, ask_first_off and touch_id_off,
  * the decision id for approve, the passkey id for remove_passkey, and the
- * user's own id for add_passkey, and for access (a widening of a Touch ID
+ * user's own id for add_passkey, and for access (a widening of a passkey
  * secret, an admin's override, a group edit that reaches restricted secrets)
  * the secret id or the group id.
  */
@@ -29,17 +29,17 @@ export const PRESENCE_REQUIRED = "presence_required";
 
 /** What each action does, as a clause after "to": the refusal and the confirm page both say it. */
 export const PRESENCE_PHRASE: Record<PresenceAction, string> = {
-  reveal: "reveal a Touch ID secret",
+  reveal: "reveal a passkey-protected secret",
   approve: "approve this decision",
   ask_first_off: "turn Ask first off",
-  touch_id_off: "turn Touch ID off",
+  touch_id_off: "turn Passkey off",
   add_passkey: "add another passkey",
   remove_passkey: "remove a passkey",
   access: "change who can use this",
 };
 
 export function presenceRequiredMessage(action: PresenceAction): string {
-  return `${PRESENCE_REQUIRED}: confirm with Touch ID or your security key to ${PRESENCE_PHRASE[action]}`;
+  return `${PRESENCE_REQUIRED}: confirm with a passkey to ${PRESENCE_PHRASE[action]}`;
 }
 
 /** Whether an error (thrown, or a returned `{ error }`) is a presence gate's refusal. */
@@ -48,5 +48,5 @@ export function isPresenceRequired(err: unknown): boolean {
   return text.includes(`${PRESENCE_REQUIRED}:`);
 }
 
-/** What a client's gated press answers when the person did not confirm with Touch ID, so nothing was sent. */
+/** What a client's gated press answers when the person did not confirm with a passkey, so nothing was sent. */
 export const NOT_CONFIRMED = Symbol("not confirmed");

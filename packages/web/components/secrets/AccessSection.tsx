@@ -177,7 +177,7 @@ function AccessReview({ row, proposal, onClose, onDone }: { row: SecretMeta; pro
           ...(p.loses.length ? [{ k: tActive("Lose use"), v: names(p.loses), ...(p.loses.length > 3 ? { list: p.loses } : {}) }] : []),
           ...(p.holders ? [{ k: tActive("Hold the value"), v: tActive("{count} of them · rotate after", { count: p.holders }), tone: "bad" as const }] : []),
           ...(p.sessions ? [{ k: tActive("Sessions"), v: tActive("{count} used it this month", { count: p.sessions }), tone: "warn" as const }] : []),
-          ...(p.passkey ? [{ k: tActive("Confirm"), v: "Touch ID" }] : []),
+          ...(p.passkey ? [{ k: tActive("Confirm"), v: "Passkey" }] : []),
           ...(!p.gains.length && !p.loses.length ? [{ k: tActive("People"), v: tActive("Nobody gains or loses use") }] : []),
         ]
       : [{ k: tActive("Who"), v: tActive("Working it out…") }],

@@ -111,7 +111,7 @@ export function vaultPageRefusal(url: string): { message: string; hint: string }
  */
 export function webAuthnRefusal(verb: string, args: readonly string[]): { message: string; hint: string } | null {
   if (![verb, ...args].some(isWebAuthnMethod)) return null;
-  return { message: WEBAUTHN_REFUSAL, hint: "Touch ID confirms a Vault action only from the person; hand them the step." };
+  return { message: WEBAUTHN_REFUSAL, hint: "A passkey confirms a Vault action only from the person; hand them the step." };
 }
 
 /** An argument that reads as a URL: an explicit scheme, or a bare host (`x.com`, `localhost:3200/vault`). */

@@ -1593,7 +1593,7 @@ export type DecisionOption = {
 export type DecisionKind = "single" | "multi" | "rank" | "form";
 // What the web hands answerDecision: one index (single), a typed answer, a
 // list of indexes (multi / rank) or a key→value map (form), or a dismissal.
-// `presence`: the Touch ID grant string an Ask first Approve spends; it rides
+// `presence`: the passkey grant string an Ask first Approve spends; it rides
 // the dispatch's arguments to the server's gate and is written to no row.
 export type DecisionAnswerInput = { index?: number; text?: string; json?: any; presence?: string } | { dismiss: true };
 export type DecisionFormField = { key: string; label: string; type: "text" | "number" | "select" | "bool"; options?: string[] };
@@ -1621,7 +1621,7 @@ export type SessionDecisionItem = {
   reask_at?: number;
   /** In the viewer's queue but for the viewer having Closed the session that asked it (convex askerEnded): out of every queue, and the queue feed's row alone to prune. */
   asker_ended?: boolean;
-  /** An Ask first read of a Touch ID secret: its Approve confirms with a passkey. */
+  /** An Ask first read of a passkey secret: its Approve confirms with a passkey. */
   touch_id?: boolean;
   blocking: boolean;
   default_option?: number;
@@ -15063,7 +15063,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   removeSecret: action(function (this: Draft, id: string, _only?: "requested") {
     if (_only && (this.secrets as any)[id]?.renewal) (this.secrets as any)[id].renewal = undefined; else delete (this.secrets as any)[id];
   }),
-  // Off rides the dispatch with the Touch ID `grant` string the server's gate spends.
+  // Off rides the dispatch with the passkey `grant` string the server's gate spends.
   setSecretAskFirst: action(function (this: Draft, id: string, askFirst: boolean, _grant?: string) {
     const row = (this.secrets as any)[id];
     if (!row) return;
@@ -17047,7 +17047,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
       s.sendMessage(convId, content, undefined, clientId);
     };
     // An Approve on an Ask first read reaches the agent only once the server
-    // took it: a refused one (no Touch ID, a spent grant) must not tell the
+    // took it: a refused one (no passkey, a spent grant) must not tell the
     // agent it was approved. The dispatch binding releases it (releaseHeldAnswer).
     if (approvesSecretRead(row, row.answer_index ?? -1)) heldAnswerDeliveries.set(decisionId, deliver);
     else queueMicrotask(deliver);

@@ -54,19 +54,19 @@ export function askFirstOffLedger(row: SecretMeta, team: LedgerTeam): SwitchLedg
   };
 }
 
-/** Turning Touch ID off, as the confirm shows it: reveals and approvals stop asking for a passkey. */
+/** Turning Passkey off, as the confirm shows it: reveals and approvals stop asking for a passkey. */
 export function touchIdOffLedger(row: SecretMeta, team: LedgerTeam): SwitchLedger {
   return {
-    name: "Turn off Touch ID",
+    name: "Turn off Passkey",
     subject: `${row.name} · ${scopeSubject(team)}`,
     shift: ["On", "Off"],
     figures: [],
     rows: [
       { k: "Reveal", v: "One press", tone: "warn" },
       ...(row.ask_first ? [{ k: "Approve", v: "One press", tone: "warn" as const }] : []),
-      { k: "To undo", v: "Turn Touch ID on" },
+      { k: "To undo", v: "Turn Passkey on" },
     ],
-    confirm: "Turn off Touch ID",
+    confirm: "Turn off Passkey",
     keep: "Keep it on",
   };
 }

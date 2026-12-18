@@ -44,7 +44,7 @@ export async function approvedForUser(ctx: any, row: SecretRow, userId: Id<"user
  * puts an Ask first value in their daemon's feed: an agent of theirs read it
  * or signed in with it, or their daemon loaded it to redact. A reveal reached
  * the person's screen only and stays in the trail alone: the feed's token is
- * the gated agent's too, so counting it would hand a Touch ID reveal to the agent.
+ * the gated agent's too, so counting it would hand a passkey reveal to the agent.
  */
 export const FEED_KINDS = ["read", "signed_in", "redaction_sync"] as const;
 

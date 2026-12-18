@@ -60,7 +60,7 @@ function rig(opts: { begins: OpenedChallenge[]; enroll?: OpenedChallenge; androi
   };
 }
 
-describe("Touch ID handed to the web's confirm page", () => {
+describe("Passkey handed to the web's confirm page", () => {
   test("the page is the web origin's /confirm with the challenge id", () => {
     expect(confirmPageUrl("https://codecast.sh/", "k1 7")).toBe("https://codecast.sh/confirm?c=k1%207");
   });
@@ -93,7 +93,7 @@ describe("Touch ID handed to the web's confirm page", () => {
   });
 
   test("no passkey yet: enroll on the page first, then confirm on it", async () => {
-    const r = rig({ begins: [{ error: "Set up Touch ID first", needs_passkey: true }, { challenge_id: "p1", grant: "p1.g" }], enroll: { challenge_id: "e1" } });
+    const r = rig({ begins: [{ error: "Add a passkey first", needs_passkey: true }, { challenge_id: "p1", grant: "p1.g" }], enroll: { challenge_id: "e1" } });
     const result = confirmPresenceViaWeb("approve", "d1", r.deps);
     await r.tick();
     expect(r.pages).toEqual(["https://codecast.sh/confirm?c=e1"]);
@@ -105,7 +105,7 @@ describe("Touch ID handed to the web's confirm page", () => {
   });
 
   test("an enrollment the person abandons stops there", async () => {
-    const r = rig({ begins: [{ error: "Set up Touch ID first", needs_passkey: true }], enroll: { challenge_id: "e1" } });
+    const r = rig({ begins: [{ error: "Add a passkey first", needs_passkey: true }], enroll: { challenge_id: "e1" } });
     const result = confirmPresenceViaWeb("approve", "d1", r.deps);
     await r.tick();
     await r.closePage();

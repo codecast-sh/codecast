@@ -31,7 +31,7 @@ export const holderOf = internalQuery({
 /**
  * Whether the workspace a write would land in already holds this value under another name. Nothing is stored or recorded,
  * so it answers a person's own signed-in page only (no api token: an agent cannot probe values by guessing), and never
- * about a secret behind Ask first or Touch ID, whose value only a gated reveal may confirm.
+ * about a secret behind Ask first or Passkey, whose value only a gated reveal may confirm.
  */
 export const sameValue = action({
   args: { kind: kindValidator, payload: v.any(), team_id: v.optional(v.id("teams")), personal: v.optional(v.boolean()), except: v.optional(v.string()) },

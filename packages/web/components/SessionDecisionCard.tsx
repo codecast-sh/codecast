@@ -258,7 +258,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const answer = useCallback((index: number) => {
     if (held(index)) return;
     const sent = answerItem(index);
-    // One that asks for Touch ID moves on once confirmed; cancelled, it stays to be answered.
+    // One that asks for a passkey moves on once confirmed; cancelled, it stays to be answered.
     if (gated(index)) void Promise.resolve(sent).then((r) => r !== NOT_CONFIRMED && onDone(), () => {});
     else onDone();
   }, [answerItem, onDone, held, gated]);

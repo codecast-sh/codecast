@@ -38,7 +38,7 @@ export function KindGlyph({ kind, size = 14 }: { kind: SecretKind; size?: number
  * row around it never moves; the words go to screen readers and the title.
  * `withLabel` also shows them, where the button sits in a line of text.
  * `get` may fetch the text first. `held` disables it and says who copies it
- * instead (lib/agentTabGuard); `gated` says the fetch asks for Touch ID.
+ * instead (lib/agentTabGuard); `gated` says the fetch asks for a passkey.
  */
 export function CopyButton({ get, label = "Copy", className = "", withLabel, held, gated }: { get: () => Promise<string | undefined> | string | undefined; label?: string; className?: string; withLabel?: boolean; held?: string; gated?: boolean }) {
   const { state, copy } = useCopy();
@@ -49,7 +49,7 @@ export function CopyButton({ get, label = "Copy", className = "", withLabel, hel
       type="button"
       onClick={() => void copy(get)}
       disabled={!!held}
-      title={held ?? (words || (gated ? `${label} with Touch ID` : label))}
+      title={held ?? (words || (gated ? `${label} with a passkey` : label))}
       aria-label={label}
       className={`inline-flex h-6 shrink-0 items-center justify-center rounded text-meta transition-[color,background-color,transform] duration-150 active:scale-[0.94] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 ${withLabel ? "px-1.5" : "w-6"} ${held ? "text-sol-text-dim" : state === "copied" ? "text-sol-green" : state === "failed" ? "text-sol-red" : "text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text"} ${className}`}
       data-vault-copy
@@ -86,14 +86,14 @@ export function CommandDisclosure({ label, text, ...rest }: { label: string; tex
 
 const DOTS = "••••••••••••";
 
-/** The eye that shows a value, or hides it again; a fingerprint where showing it asks for Touch ID (`gated`); where `held` says who reveals it instead, a disabled lock. */
+/** The eye that shows a value, or hides it again; a fingerprint where showing it asks for a passkey (`gated`); where `held` says who reveals it instead, a disabled lock. */
 export function RevealButton({ shown, label, onClick, held, gated, disabled, ...rest }: { shown?: boolean; label: string; onClick: () => void; held?: string; gated?: boolean; disabled?: boolean } & Record<`data-${string}`, unknown>) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled || !!held}
-      title={held ?? (shown ? "Hide" : gated ? "Reveal with Touch ID" : "Reveal")}
+      title={held ?? (shown ? "Hide" : gated ? "Reveal with a passkey" : "Reveal")}
       aria-label={label}
       className="inline-flex h-6 w-6 items-center justify-center rounded text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-sol-text-dim"
       {...rest}
@@ -129,7 +129,7 @@ export function MaskedField({
   replace?: Replace;
   /** Who reveals and copies it instead of this tab, when not this tab. */
   held?: string;
-  /** Revealing and copying it ask for Touch ID. */
+  /** Revealing and copying it ask for a passkey. */
   gated?: boolean;
 }) {
   const [shown, setShown] = useState(false);

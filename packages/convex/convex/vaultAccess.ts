@@ -1,7 +1,7 @@
 // Vault access (docs/architecture/vault.md, Access): changing who may use a
 // team secret, ending a session give, and the team's groups. Every write here
 // is a person's, signed in to the app: an api token is what an agent holds.
-// A widening confirms with a passkey when the secret has Touch ID on, when an
+// A widening confirms with a passkey when the secret has Passkey on, when an
 // admin changes a secret they do not manage (the override), and for any group
 // edit that gives someone use of a restricted secret.
 
@@ -35,7 +35,7 @@ const GROUP_NAME_MAX = 60;
 /**
  * Who may use and manage a team secret. Its managers change it, and a team
  * admin always can (the override, which always takes a passkey). Widening a
- * Touch ID secret takes one too. A change that would leave nobody able to
+ * passkey secret takes one too. A change that would leave nobody able to
  * manage it is refused. The one making it keeps manage when they had it.
  */
 export const setAccess = mutation({

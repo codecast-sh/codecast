@@ -20,9 +20,9 @@ export const REVEAL_IDLE_MS = 45_000;
  * A login's 2FA seed stays for the component's life, so its code keeps ticking
  * while the panel is open; `seed` is undefined until fetched, null when the
  * login has none. Each fetch records a reveal on the server before the value
- * leaves it. A Touch ID secret (`touchId`) confirms with Touch ID before
+ * leaves it. A passkey secret (`touchId`) confirms with a passkey before
  * each fetch (lib/passkeyPresence); cancelled, the fetch answers null. A
- * sample Vault's value comes from the sample, with no server call or Touch ID.
+ * sample Vault's value comes from the sample, with no server call or passkey.
  */
 export function useReveal(id: string, version?: number, touchId?: boolean) {
   const reveal = useAction(api.secrets.reveal);
@@ -61,7 +61,7 @@ export function useReveal(id: string, version?: number, touchId?: boolean) {
       return payload;
     }
     if (inflight.current) return inflight.current;
-    // Taken when the fetch starts, after any Touch ID prompt, whose sheet can blur the window.
+    // Taken when the fetch starts, after any passkey prompt, whose sheet can blur the window.
     let gen = generation.current;
     const fetchValue = (grant?: string) => {
       gen = generation.current;

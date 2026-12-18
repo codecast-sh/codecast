@@ -628,20 +628,21 @@ function registerManageVerbs(vault: Command, deps: PublishDeps): void {
     done: "each session's read waits on a person's approval",
   });
   registerGuardVerb(vault, deps, {
-    verb: "touch-id", field: "touch_id", label: "Touch ID",
-    what: "revealing the value, approving a read of it and turning a guard off take a fingerprint",
-    done: "reveals, approvals and turning a guard off take a fingerprint",
+    verb: "passkey", route: "touch-id", legacy: "touch-id", field: "touch_id", label: "Passkey",
+    what: "revealing the value, approving a read of it and turning a guard off take a passkey",
+    done: "reveals, approvals and turning a guard off take a passkey",
   });
 }
 
 /**
- * A guard switch on a secret: Ask first or Touch ID. On posts at once. Off is a
+ * A guard switch on a secret: Ask first or Passkey. On posts at once. Off is a
  * person's, on the Vault page, since this CLI's token is the one the gated
- * agent holds, so it never reaches the backend.
+ * agent holds, so it never reaches the backend. `legacy` is a hidden alias for
+ * a verb's old name, so scripts that spell it still work.
  */
-function registerGuardVerb(vault: Command, deps: PublishDeps, g: { verb: string; field: "ask_first" | "touch_id"; label: string; what: string; done: string }): void {
-  helpText(
-    vault.command(g.verb),
+function registerGuardVerb(vault: Command, deps: PublishDeps, g: { verb: string; route?: string; legacy?: string; field: "ask_first" | "touch_id"; label: string; what: string; done: string }): void {
+  for (const name of g.legacy ? [g.verb, g.legacy] : [g.verb]) helpText(
+    vault.command(name, { hidden: name !== g.verb }),
     `Turn ${g.label} on: ${g.what}. Only a person turns it off, on the Vault page`,
     `, since this CLI's token is the one the gated agent holds\n\nExample: cast vault ${g.verb} stripe-live on`,
   )
@@ -654,7 +655,7 @@ function registerGuardVerb(vault: Command, deps: PublishDeps, g: { verb: string;
       if (state === "off") fail(`Only a person turns ${g.label} off: switch it off in ${name}'s panel on the Vault page`);
       if (state !== "on") fail(`${g.label} takes on: cast vault ${g.verb} ${name} on`);
       const ref = await pinRef(deps, name, o);
-      const res = await apiPost(deps, `/cli/vault/${g.verb}`, { ref, [g.field]: true });
+      const res = await apiPost(deps, `/cli/vault/${g.route ?? g.verb}`, { ref, [g.field]: true });
       emit(o.json, res, () => `${fmt.success(`${g.label.toLowerCase()} on`)} ${fmt.id(res.short_id)} ${res.name}${fmt.muted(`  ${g.done}`)}`);
     });
 }

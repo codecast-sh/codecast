@@ -28,7 +28,7 @@ export function healthToken(s: SecretMeta, now: number = Date.now()): string {
 
 /**
  * A ready row's flags after its binding: who it is restricted to, an old value
- * still out (people who lost use hold it: rotate), Ask first, Touch ID, and the
+ * still out (people who lost use hold it: rotate), Ask first, Passkey, and the
  * earlier values restore can put back.
  */
 function markers(s: SecretMeta): string[] {
@@ -36,7 +36,7 @@ function markers(s: SecretMeta): string[] {
     s.access ? fmt.accent(`restricted:${accessChip(s.access)}`) : "",
     s.exposed ? fmt.warning("exposed") : "",
     s.ask_first ? fmt.warning("ask-first") : "",
-    s.touch_id ? fmt.warning("touch-id") : "",
+    s.touch_id ? fmt.warning("passkey") : "",
     s.version_count ? fmt.muted(`${s.version_count} earlier`) : "",
   ];
 }
@@ -81,7 +81,7 @@ export function formatShow(s: SecretMeta, scope: string, events: SecretEvent[], 
     row("exposed", s.exposed ? fmt.warning("people who lost use hold the current value: rotate it on the Vault page") : undefined),
     row("health", healthToken(s, now) || undefined),
     row("ask first", s.ask_first ? `on  ${fmt.muted("a person approves each session's first read")}` : undefined),
-    row("touch id", s.touch_id ? `on  ${fmt.muted("reveals and approvals take a fingerprint")}` : undefined),
+    row("passkey", s.touch_id ? `on  ${fmt.muted("reveals and approvals take a passkey")}` : undefined),
     row("env", s.kind === "signin" ? undefined : `${envFor(s).map((b) => b.var).join(", ")}${s.env?.length ? "" : `  ${fmt.muted("from its name")}`}`),
     row("sites", s.sites?.join(", ")),
     row("expires", s.kind === "signin" ? signinExpiry(s.signin_expires_at, now) : undefined),

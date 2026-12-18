@@ -471,7 +471,7 @@ function SecurityPage() {
         )}
       </SettingsGroup>
       <SettingsGroup>
-        <NavRow icon="key" label="Touch ID" description="Passkeys for the Vault" onPress={() => router.push('/passkeys')} />
+        <NavRow icon="key" label="Passkeys" description="Confirm Vault actions" onPress={() => router.push('/passkeys')} />
       </SettingsGroup>
     </SettingsScroll>
   );

@@ -4,13 +4,13 @@ import { useInboxStore } from "../inboxStore";
 import { applyDispatchFailure, makeDispatchBinding } from "../../lib/dispatchBinding";
 
 // An Approve on an Ask first read tells the agent only once the server took
-// it: a refused one (no Touch ID grant) must not post "Decision: Approve" into
+// it: a refused one (no passkey grant) must not post "Decision: Approve" into
 // the session, or the agent goes ahead on a secret it still cannot read.
 const s = () => useInboxStore.getState() as any;
 const actions: string[] = [];
 let refuse = true;
 const owner = {};
-const refusal = new Error("[CONVEX M(dispatch:dispatch)] Uncaught Error: presence_required: confirm with Touch ID or your security key to approve this decision");
+const refusal = new Error("[CONVEX M(dispatch:dispatch)] Uncaught Error: presence_required: confirm with a passkey to approve this decision");
 beforeAll(() => s()._setDispatch(makeDispatchBinding(async ({ action }) => {
   actions.push(action);
   if (action === "answerDecision" && refuse) throw refusal;

@@ -221,8 +221,8 @@ export function useAskFirstLock(id: string, field: "ask_first" | "touch_id" = "a
 
 /**
  * A secret's one-press writes: edit its name, env vars, sites or note, remove
- * it (`only: "requested"` is a decline), and switch Ask first and Touch ID.
- * Turning Touch ID off, or Ask first off on a Touch ID secret, confirms with a
+ * it (`only: "requested"` is a decline), and switch Ask first and Passkey.
+ * Turning Passkey off, or Ask first off on a passkey secret, confirms with a
  * passkey first (lib/passkeyPresence). The store's local-first actions, or the
  * sample's.
  */

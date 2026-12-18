@@ -66,7 +66,7 @@ export async function askFirstGate(
     }
     fresh.push({ row, existing });
   }
-  // Every secret this read still needs goes on one decision: one Approve, and at most one Touch ID, opens them all.
+  // Every secret this read still needs goes on one decision: one Approve, and at most one passkey, opens them all.
   if (fresh.length) {
     const batch = fresh.map((f) => f.row);
     const names = joinNames(batch.map((r) => r.name));
