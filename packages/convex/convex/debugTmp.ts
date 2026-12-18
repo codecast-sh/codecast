@@ -162,8 +162,11 @@ export const findSelfParented = internalQuery({
 // so a child ingested first created the row and the native-parent link then
 // pointed it at itself. A row parented to itself is hidden from the inbox, the
 // team feed and Now as a subagent of nothing. Clears the child's stamps it was born with.
+// parentOnly clears just the self-link, for a row that went wrong later in life:
+// its dismissal and flags are the person's own, and clearing the dismissal would
+// put a long-finished session back in their inbox.
 export const unnestSelfParented = internalMutation({
-  args: { ids: v.array(v.id("conversations")), dryRun: v.boolean() },
+  args: { ids: v.array(v.id("conversations")), dryRun: v.boolean(), parentOnly: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const fixed: string[] = [];
     for (const id of args.ids) {
@@ -171,13 +174,15 @@ export const unnestSelfParented = internalMutation({
       if (!conv || conv.parent_conversation_id !== id) continue;
       fixed.push(id);
       if (!args.dryRun) {
-        await ctx.db.patch(id, {
-          parent_conversation_id: undefined,
-          is_subagent: undefined,
-          subagent_description: undefined,
-          cli_flags: undefined,
-          inbox_dismissed_at: undefined,
-        });
+        await ctx.db.patch(id, args.parentOnly
+          ? { parent_conversation_id: undefined, is_subagent: undefined }
+          : {
+              parent_conversation_id: undefined,
+              is_subagent: undefined,
+              subagent_description: undefined,
+              cli_flags: undefined,
+              inbox_dismissed_at: undefined,
+            });
       }
     }
     return { fixed };
