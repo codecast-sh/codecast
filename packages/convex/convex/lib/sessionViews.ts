@@ -34,6 +34,11 @@ export const VIEW_SEEN_REFRESH_MS = 25_000;
 // How long the log keeps a row.
 export const VIEW_RETENTION_MS = 120 * 24 * 60 * 60 * 1000;
 
+// A view counts for the "you stopped here" reader only once it lasted this
+// long. Reading-side only: the log still records every view, because the
+// minutes model reads the short ones too (closed_by, the idle close).
+export const VIEW_COUNTS_AFTER_MS = 5_000;
+
 export const VIEW_CLOSE_REASONS = ["change", "blur", "hidden", "stale", "idle"] as const;
 export type ViewCloseReason = (typeof VIEW_CLOSE_REASONS)[number];
 
@@ -91,6 +96,41 @@ export function viewStep(open: ViewRow | null, report: ViewReport, now: number):
 export function viewEnd(row: ViewRow & { closed_by?: ViewCloseReason }, now: number): { until: number | null; closed_by: ViewCloseReason | null } {
   if (row.until !== undefined) return { until: row.until, closed_by: row.closed_by ?? null };
   return now - row.seen_at >= VIEW_STALE_MS ? { until: row.seen_at, closed_by: "stale" } : { until: null, closed_by: null };
+}
+
+/** Where the person stopped reading a session: the end of their latest
+ *  finished view of it that lasted VIEW_COUNTS_AFTER_MS or more, on any device
+ *  (the latest end, not the latest start: two devices' views can overlap).
+ *  `rows` are their own rows for that one session, the newest by `since` (the
+ *  reader takes a window of them, so a very old view that outlasted fifty newer
+ *  ones is out of reach, and the winner among the window is the latest end).
+ *  `clientId` is the asking client: its own open row is the visit in progress
+ *  and ends now. One that has only just opened is too short to count; one that
+ *  has been open a while (a tab going A -> B -> A inside the 2s report throttle
+ *  never reported leaving A) leaves nothing after it, so no line shows, rather
+ *  than one above messages the person watched arrive. Another client's open
+ *  row, not yet stale, ends at its last confirmation `seen_at` (a laptop left
+ *  open while the person walked to the phone), which lags the real end by up to
+ *  VIEW_SEEN_REFRESH_MS, and a stale-closed row's `seen_at` has the same
+ *  granularity. Without `clientId` (an older client) every open row is skipped.
+ *  A glance too short to count is
+ *  skipped too; null when no earlier view qualifies. */
+export function previousVisit(
+  rows: readonly (ViewRow & { surface: string; client_id?: string; closed_by?: ViewCloseReason })[],
+  now: number,
+  clientId?: string,
+): { until: number; surface: string } | null {
+  let best: { until: number; surface: string } | null = null;
+  for (const row of rows) {
+    let { until } = viewEnd(row, now);
+    if (until === null) {
+      if (clientId === undefined) continue;
+      until = row.client_id === clientId ? now : row.seen_at;
+    }
+    if (until - row.since < VIEW_COUNTS_AFTER_MS) continue;
+    if (!best || until > best.until) best = { until, surface: row.surface };
+  }
+  return best;
 }
 
 /** Apply one report from a client to the log. A conversation the person cannot

@@ -5674,6 +5674,7 @@ export default defineSchema({
       v.literal("change"), v.literal("blur"), v.literal("hidden"), v.literal("stale"), v.literal("idle"),
     )),
   }).index("by_user_since", ["user_id", "since"])
+    .index("by_user_conversation", ["user_id", "conversation_id", "since"])
     .index("by_user_client_open", ["user_id", "client_id", "until"])
     .index("by_until_seen", ["until", "seen_at"])
     .index("by_since", ["since"]),
