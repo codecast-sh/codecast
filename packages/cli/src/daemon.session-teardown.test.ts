@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import {
   agentStatusOnDisk,
-  askUserQuestionStillPending,
   clearSessionTrackingForKill,
   conversationForbidsResurrection,
   danglingUserTurnIsReapable,
@@ -26,7 +25,7 @@ import {
   transcriptTailLastRealTimestamp,
   trackSessionPaneForTests,
 } from "./daemon.js";
-import { HIBERNATE_RESUME_GRACE_MS } from "./hibernation.js";
+import { HIBERNATE_RESUME_GRACE_MS, askUserQuestionStillPending } from "./hibernation.js";
 import { SyncService, isMissingFunctionError, resetLifecycleQueryLatch, shouldProbeLifecycleQuery } from "./syncService.js";
 import type { ConversationLifecycle } from "./syncService.js";
 
