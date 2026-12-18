@@ -5,6 +5,7 @@
 // next signal. Each stage carries the counts the store holds now. Pure: the
 // Loop view draws it from the flow map, the runs, the deploys and the flows
 // the roles own.
+import { deployPillState } from "../deploys/deployPill";
 import type { FlowMap } from "@codecast/shared/contracts/flowMap";
 import { segmentTopOf } from "@codecast/shared/contracts/flowPool";
 import type { AppFlow } from "./flowPool";
@@ -19,7 +20,8 @@ export const DEPLOY_SHOWS = ["going", "live", "failed"] as const;
 export type DeployShow = (typeof DEPLOY_SHOWS)[number];
 export const isDeployShow = (v: string | null | undefined): v is DeployShow => (DEPLOY_SHOWS as readonly string[]).includes(v ?? "");
 export function deploysIn<D extends Deploy>(deploys: ReadonlyArray<D>, show: DeployShow, now: number): D[] {
-  if (show === "going") return deploys.filter((d) => d.status !== "live" && d.status !== "failed");
+  // Going out is what the Deploys page's pill calls going out (a running deploy), never one cancelled or still asked for.
+  if (show === "going") return deploys.filter((d) => deployPillState(d) === "going_out");
   if (show === "live") return deploys.filter((d) => d.status === "live" && (d.live_at ?? d.created_at) > now - LOOP_DAY_MS);
   return deploys.filter((d) => d.status === "failed" && d.created_at > now - LOOP_DAY_MS);
 }
