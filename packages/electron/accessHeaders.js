@@ -104,6 +104,7 @@ function pairsFor(url, origins) {
  * counts as a stranger's.
  */
 function senderMayCarry(details, origins) {
+  // On purpose, whoever sent it: sign-in needs the pairs on a navigation, and the navigating page cannot read the response.
   if (details.resourceType === "mainFrame") return true;
   if (!details.frame) return !details.webContents;
   // A frame loading its own document has no url yet: its parent is the sender.
