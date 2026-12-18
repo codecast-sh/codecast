@@ -15,3 +15,19 @@ export function takeComposeShot(): Promise<ComposeShot | null> {
   if (!call) return Promise.resolve(null);
   return call<ComposeShot | null>("compose.takeShot").then((shot) => (shot?.image ? shot : null)).catch(() => null);
 }
+
+type ShotStartStore = {
+  setStubTeam: (id: string, team: "mine" | "team") => void;
+  setStubVisibility: (id: string, visibility: "private") => void;
+  stampStubStart: (id: string, start: { hint: string }) => void;
+};
+
+/** How a screenshot starts its session. One from the agent box is the person's
+ *  own, seen by nobody else, until they switch it; otherwise the app in front
+ *  when it was framed hints at its workspace (ComposeStartRow). */
+export function startFromShot(store: ShotStartStore, sid: string, shot: ComposeShot | undefined): void {
+  if (shot?.personal) {
+    store.setStubTeam(sid, "mine");
+    store.setStubVisibility(sid, "private");
+  } else if (shot?.app) store.stampStubStart(sid, { hint: shot.app });
+}

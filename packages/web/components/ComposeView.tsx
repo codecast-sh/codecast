@@ -28,7 +28,7 @@ import { Minus, Maximize2, ChevronUp, X } from "lucide-react";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useComposeDrop } from "../hooks/useComposeDrop";
-import type { ComposeShot } from "../lib/desktopComposeShot";
+import { startFromShot, type ComposeShot } from "../lib/desktopComposeShot";
 import { ReviewComposerContext, type ReviewComposer } from "./reviewContext";
 import { quoteToComposer, submitReview } from "../lib/reviewActions";
 import { Button } from "./ui/button";
@@ -178,12 +178,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     if (context?.deviceId && sid !== resumeStubId) store.setSessionTargetDevice(sid, context.deviceId, { picked: true });
     if (context?.linkedTask && sid !== resumeStubId) bindComposeTask(store, sid, context.linkedTask);
     if ((context?.start || context?.linkedTask) && sid !== resumeStubId) bindComposeStart(store, sid, context.linkedTask ? { ...context.start, task_start: true } : context.start!);
-    // A picture from the agent box starts as the person's own, seen by nobody else, until they switch it.
-    // Otherwise the app in front when the screenshot was framed hints at its workspace (ComposeStartRow).
-    if (shot?.personal) {
-      store.setStubTeam(sid, "mine");
-      store.setStubVisibility(sid, "private");
-    } else if (shot?.app) store.stampStubStart(sid, { hint: shot.app });
+    startFromShot(store, sid, shot);
     if (context?.launch && sid !== resumeStubId) bindComposeLaunch(store, sid, context.launch);
     setSessionId(sid);
     setRestored(sid === resumeStubId);

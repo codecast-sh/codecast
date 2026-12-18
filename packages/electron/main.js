@@ -3107,9 +3107,11 @@ async function readAgentBoxTarget() {
 
 function createAgentBoxWindow() {
   const zoom = getAutoZoomFactor();
-  const area = screen.getPrimaryDisplay().workArea;
+  const setting = loadAgentBox();
+  const at = agentBox.boxDisplayPoint(setting);
+  const area = (at ? screen.getDisplayNearestPoint(at) : screen.getPrimaryDisplay()).workArea;
   const win = createShellWindow({
-    ...agentBox.placeAgentBox(area, agentBox.BOX_SIZE, loadAgentBox()),
+    ...agentBox.placeAgentBox(area, agentBox.BOX_SIZE, setting),
     type: process.platform === "darwin" ? "panel" : undefined,
     frame: false,
     transparent: true,
@@ -3176,7 +3178,11 @@ shellIpc.handle("app:agentBox.close", (e) => {
   if (senderIsAgentBox(e)) saveAgentBox({ enabled: false });
   return true;
 });
-shellIpc.handle("app:agentBox.openScreenSettings", (e) => (senderIsAgentBox(e) ? computerPermissions.openSettings("computerScreen") : false));
+// Allow opens the pane for the grant the helper said is missing.
+shellIpc.handle("app:agentBox.openGrant", (e, grant) => {
+  if (!senderIsAgentBox(e)) return false;
+  return computerPermissions.openSettings(grant === "accessibility" ? "computerAccessibility" : "computerScreen");
+});
 
 // Look: the one window the box sits on, and nothing else. The picture goes
 // to the compose popup as an attachment the person sees before sending.

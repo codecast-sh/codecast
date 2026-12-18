@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { mergeAgentBox, placeAgentBox, BOX_SIZE, WINDOW_LIST_JXA, parseWindowList, windowUnder, targetLabel, lookArgs, readLook } = require("./agentBox");
+const { mergeAgentBox, placeAgentBox, BOX_SIZE, WINDOW_LIST_JXA, parseWindowList, windowUnder, targetLabel, lookArgs, readLook, boxDisplayPoint } = require("./agentBox");
 
 test("off unless turned on, and a junk position is dropped", () => {
   assert.deepEqual(mergeAgentBox(undefined), { enabled: false, x: null, y: null });
@@ -47,12 +47,23 @@ test("the page learns only the window's name; looking targets that one window by
   assert.deepEqual(lookArgs(slack), ["computer", "get-app-state", "--app", "pid:30", "--window-id", "7", "--json", "--no-inline"]);
 });
 
-test("the helper's answer: a picture, or why there is none", () => {
+test("the helper's answer: a picture, or which grant is missing, or why there is none", () => {
   assert.deepEqual(readLook({ ok: true, screenshot: { format: "png", path: "/tmp/x.png" } }), { path: "/tmp/x.png" });
-  assert.deepEqual(readLook({ ok: false, code: "permission_not_granted" }), { error: "permission" });
-  assert.deepEqual(readLook({ ok: false, code: "window_not_found" }), { error: "gone" });
-  assert.deepEqual(readLook({ ok: true, screenshotStatus: { state: "failed" } }), { error: "helper" });
+  // The helper's real shapes (cli/src/computer/types.ts, errors.ts): a failed
+  // capture still answers ok:true, with the failure in screenshotStatus.
+  const noScreen = { ok: true, screenshotStatus: { state: "failed", code: "screenshot_failed", message: "Screen Recording permission is required to capture the window." } };
+  assert.deepEqual(readLook(noScreen), { error: "permission", grant: "screen" });
+  const noAx = { ok: false, code: "permission_denied", message: "Accessibility permission is required for Codecast Computer." };
+  assert.deepEqual(readLook(noAx), { error: "permission", grant: "accessibility" });
+  assert.deepEqual(readLook({ ok: false, code: "screen_locked", message: "The screen is locked." }), { error: "locked" });
+  assert.deepEqual(readLook({ ok: true, screenshotStatus: { state: "failed", code: "screenshot_failed", message: "The window server returned no image." } }), { error: "helper" });
+  assert.deepEqual(readLook({ ok: false, code: "window_not_found", message: "No window 2205 for pid 54902." }), { error: "gone" });
   assert.deepEqual(readLook(null), { error: "helper" });
+});
+
+test("a box left on a second display is placed on that display", () => {
+  assert.deepEqual(boxDisplayPoint(mergeAgentBox({ x: 2400, y: 300 })), { x: 2400, y: 300 });
+  assert.equal(boxDisplayPoint(mergeAgentBox({})), null);
 });
 
 test("the window list script runs on this Mac", { skip: process.platform !== "darwin" }, () => {

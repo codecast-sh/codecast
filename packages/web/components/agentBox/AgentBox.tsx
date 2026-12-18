@@ -5,21 +5,21 @@ import { useT } from "../../hooks/useI18n";
 import {
   agentBoxClose,
   agentBoxLook,
-  agentBoxOpenScreenSettings,
+  agentBoxOpenGrant,
   agentBoxTarget,
   onAgentBoxTarget,
+  type AgentBoxGrant,
   type AgentBoxTarget,
 } from "../../lib/desktopAgentBox";
 import "../agentDock/agentDock.css";
 import "./agentBox.css";
 
-type Failure = "permission" | "gone" | "helper";
+type Failure = { error: "permission"; grant: AgentBoxGrant } | { error: "locked" | "gone" | "helper" };
 
-const FAILURE: Record<Failure, string> = {
-  permission: "Screen access is off",
-  gone: "That window closed",
-  helper: "Couldn't see it",
-};
+const failureLabel = (f: Failure) =>
+  f.error === "permission"
+    ? f.grant === "accessibility" ? "Accessibility access is off" : "Screen access is off"
+    : { locked: "The screen is locked", gone: "That window closed", helper: "Couldn't see it" }[f.error];
 
 // A window picture takes ~150 ms; the looking state stays at least this long
 // so a capture is always seen, never a flicker.
@@ -51,14 +51,14 @@ export function AgentBox() {
     const [r] = await Promise.all([agentBoxLook(), new Promise((done) => setTimeout(done, LOOK_SEEN_MS))]);
     setLooking(false);
     if ("error" in r && r.error !== "busy") {
-      setFailure(r.error);
+      setFailure(r as Failure);
       if (r.error === "gone") setTarget(null);
     }
   };
 
   return (
     <div
-      className="agent-box dock-glass flex h-full w-full items-center gap-2.5 rounded-2xl pl-3 pr-2 text-[12px] text-white/90"
+      className="agent-box dock-glass flex h-full w-full items-center gap-2.5 rounded-2xl pl-3 pr-2 text-meta text-white/90"
       data-looking={looking || undefined}
       style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
     >
@@ -69,18 +69,18 @@ export function AgentBox() {
         {looking ? (
           <div className="truncate font-medium text-[#ff8a7a]">{t("Looking at {app}…", { app: target?.app ?? "" })}</div>
         ) : failure ? (
-          <div className="truncate font-medium text-[#ffb36b]">{t(FAILURE[failure])}</div>
+          <div className="truncate font-medium text-[#ffb36b]">{t(failureLabel(failure))}</div>
         ) : target ? (
           <>
             <div className="truncate font-medium">{target.app}</div>
-            {target.title && <div className="truncate text-[11px] text-white/50">{target.title}</div>}
+            {target.title && <div className="truncate text-meta text-white/50">{target.title}</div>}
           </>
         ) : (
           <div className="truncate text-white/60">{t("Drag onto a window")}</div>
         )}
       </div>
-      {failure === "permission" ? (
-        <button type="button" style={noDrag} className="agent-box-btn" onClick={agentBoxOpenScreenSettings} data-agent-box-allow>
+      {failure?.error === "permission" ? (
+        <button type="button" style={noDrag} className="agent-box-btn" onClick={() => agentBoxOpenGrant(failure.grant)} data-agent-box-allow>
           {t("Allow")}
         </button>
       ) : (
