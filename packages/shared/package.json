@@ -248,6 +248,7 @@
     "./contracts/snooze": "./contracts/snooze.ts",
     "./contracts/decisionPark": "./contracts/decisionPark.ts",
     "./contracts/decisionReexplain": "./contracts/decisionReexplain.ts",
+    "./contracts/sessionTags": "./contracts/sessionTags.ts",
     "./contracts/internalHost": "./contracts/internalHost.ts",
     "./contracts/secretAccess": "./contracts/secretAccess.ts",
     "./contracts/secrets": "./contracts/secrets.ts",

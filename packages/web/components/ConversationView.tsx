@@ -140,6 +140,7 @@ import { SessionWorktreePills } from "./worktree/WorktreePill";
 import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, navigatorReferenceIndex, topVisibleIndexFromRects } from "../lib/messageNavigator";
 import { isToolResultCarrier, foldNudgeRuns, nudgeLabel, type NudgeRow, type ChatWakePrompt } from "./sessionMessage";
 import { CollabRequestBanner, OwnerComposerPresence } from "./CollabComposer";
+import { SessionTagReview } from "./SessionTagReview";
 import { GhostDrafts } from "./conversation/GhostDrafts";
 import { ReplyStreamFeeder, ReplyStreamTail } from "./conversation/ReplyStreamTail";
 import { replyStreamHandedOff, replyStreamRowKey } from "../lib/replyStreamHandoff";
@@ -5681,6 +5682,7 @@ const ConversationViewInner = (
                   <OwnerComposerPresence conversationId={conversation._id.toString()} showHere={!!conversation.share_token} onPopulate={(t) => populateInputRef.current?.(t)} />
                 )}
                 <CollabRequestBanner conversationId={conversation._id.toString()} />
+                <SessionTagReview conversationId={conversation._id.toString()} />
                 {composerNode}
               </>} composerPlaceholder={newSessionPlaceholder ?? composerPlaceholder} skills={newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={onSendOverride ? undefined : threadStatePanel} branchControl={forkFamily && !newSessionPage && !onSendOverride ? (
                 <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />

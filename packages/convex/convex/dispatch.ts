@@ -23,6 +23,7 @@ import { DECISION_THREAD_SIDE_EFFECTS } from "./decisionThread";
 import { sendLineChatCore } from "./lineChat";
 import { askCore as askSideQuestionCore } from "./sideAnswers";
 import { REEXPLAIN_SIDE_EFFECTS } from "./decisionReexplain";
+import { SESSION_TAG_SIDE_EFFECTS } from "./sessionTags";
 import { clearHoldCore, libraryFlowId, moveLiveFlowCore, setOnCore, startLiveFlowCore, type LibraryFlowRef } from "./liveFlows";
 import { THREAD_KIND_NAMES, type ThreadKind } from "./threadReads";
 import { ConvexError, v } from "convex/values";
@@ -715,6 +716,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // A decision's team thread (decisionThread.ts) and each reader's re-explain (decisionReexplain.ts).
   ...DECISION_THREAD_SIDE_EFFECTS,
   ...REEXPLAIN_SIDE_EFFECTS,
+  ...SESSION_TAG_SIDE_EFFECTS,
   // `/btw` in a conversation's composer (sideAnswers.ts): a pending row the cheap model answers, never sent to the agent.
   askSideQuestion: async (ctx, userId, [conversationId, question, clientId]: [string, string, string]) =>
     askSideQuestionCore(ctx as any, userId, { conversation_id: conversationId, question, client_id: clientId }),
