@@ -26,7 +26,7 @@ import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
@@ -149,7 +149,8 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
               key={`${i}-${o.label}`}
               accessibilityRole="button"
               accessibilityHint={o.description}
-              onPress={() => answer({ index: i })}
+              // Revise sends the builder a note: it opens the decision with its note box open.
+              onPress={() => { if (takesReviseNote(o.label)) { patchDraft({ revising: i }); open(); } else answer({ index: i }); }}
               style={[styles.compact, i === (row.blocking ? -1 : row.default_option) && { borderColor: Theme.text }]}
             >
               {approveNeedsPresence(row, i) ? <Feather name="lock" size={11} color={Theme.textMuted} /> : null}
