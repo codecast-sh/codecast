@@ -66,6 +66,7 @@ import {
   listOnlineDevices,
   findFlowDevice,
   runsOwnFleet,
+  BLOCKED_FLAG_CLEAR,
 } from "./ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
@@ -73,7 +74,7 @@ import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
-import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
+import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
@@ -149,11 +150,6 @@ async function listBlockedConversations(
   };
 }
 
-// The one patch that takes a conversation out of the blocked set — the
-// permanent "don't restart this" decision, whether the user made it with the
-// dismiss button (acknowledgeBlocked) or by leaving workers out of a revive
-// (dismissSkippedWorkers). Only a NEW banner re-flags a cleared row.
-const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
 
 // A revive that leaves the workers out dismisses them in the same gesture:
 // the user chose not to continue them, and nothing else ever will, so
@@ -402,6 +398,12 @@ export const requestAccountSwitch = mutation({
     // the swapping machine's switch_account row, so the row the click painted
     // settles when that daemon reports; a replayed request queues nothing.
     request_id: v.optional(v.string()),
+    // Refuse a target whose meter shows no room, naming accounts that have
+    // some. `cast accounts use --continue` sends it (and leaves it off on
+    // --force): agents run that command from machines whose own view of the
+    // pool can be unmeasured. The app's pickers draw each account's meter
+    // beside it, so a person choosing there sees what they pick.
+    refuse_spent: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -422,6 +424,14 @@ export const requestAccountSwitch = mutation({
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
     const blocked = actedBlockedConversations(candidates, includeSubagents);
+    // Asked before the dry run answers, so the CLI's probe reports a refusal
+    // before it asks to confirm a revive that would then be refused.
+    if ((args.profile || args.email) && args.refuse_spent) {
+      const { online: seen, primary: seenPrimary } = await listOnlineDevices(ctx, userId, now);
+      const target = args.device_id ? seen.find((d: any) => d.device_id === args.device_id) : seenPrimary;
+      const refusal = await spentTargetRefusal(ctx, userId, seen, target, { profile: args.profile, email: args.email }, now);
+      if (refusal) throw new Error(refusal);
+    }
     if (args.dry_run) {
       return {
         devices: 0,
@@ -520,6 +530,50 @@ export const requestAccountSwitch = mutation({
     };
   },
 });
+
+// A manual switch moves the whole fleet, the cloud hosts that draw the pool
+// included, so a switch onto an account with no room parks every session
+// again a turn later. On 2026-12-16 agents on several machines each picked a
+// target from a view that showed pool accounts as unmeasured, and one host's
+// fleet went claude@ (week full) -> nora@ (5-hour window full) -> claude7@
+// (week full) in 25 minutes, every hop a fresh round of limit banners. The
+// server holds the one meter that counts (poolUsageOverlay: a pool copy reads
+// its holder's), so it refuses the hop and names the accounts that have room.
+async function spentTargetRefusal(
+  ctx: { db: any },
+  userId: Id<"users">,
+  online: Doc<"devices">[],
+  primary: Doc<"devices"> | undefined,
+  target: { profile?: string; email?: string },
+  now: number,
+): Promise<string | null> {
+  const inventories = [primary, ...online.filter((d) => d.device_id !== primary?.device_id)].filter(Boolean) as Doc<"devices">[];
+  let email = target.email?.toLowerCase();
+  for (const d of inventories) {
+    if (email) break;
+    email = targetAccountEmail(d.cc_accounts, target)?.toLowerCase();
+  }
+  if (!email) return null;
+  const base = inventories.find((d) => d.cc_accounts?.profiles?.some((p: any) => p.email?.toLowerCase() === email)) ?? primary;
+  if (!base) return null;
+  const profiles = await poolUsageOverlay(ctx, userId, base.cc_accounts?.profiles ?? []);
+  const hit = profiles.find((p) => p.email?.toLowerCase() === email);
+  if (!hit) return null;
+  const models = await runningClaudeModels(ctx, userId, now);
+  if (!isUsageExhausted(hit.usage, now, models)) return null;
+  const resetsAt = peggedWindow(hit.usage, now)?.resets_at;
+  const fleetEmail = fleetAccount(base.cc_accounts, now).email;
+  const room = fallbackProfiles(profiles, fleetEmail, now, models)
+    .filter((p) => p.email?.toLowerCase() !== email)
+    .slice(0, 3)
+    .map((p) => `${p.name} (${standingLabel(p.usage, now)})`);
+  return (
+    `${hit.email} has no room: ${exhaustedLabel(hit.usage, now)}` +
+    (resetsAt && resetsAt > now ? `, resets in ${formatCountdown(resetsAt - now)}` : "") +
+    `. ${room.length ? `Accounts with room: ${room.join(", ")}.` : "No saved account has room right now."}` +
+    " Switch anyway with --force."
+  );
+}
 
 // A recovery a person started: recorded as "manual" (so the loop's cooldown
 // and attempt memory see it) with the decision it amounts to, so the park card

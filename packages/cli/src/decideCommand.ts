@@ -463,12 +463,17 @@ function resolveDefault(options: any, optionCount: number | undefined): number |
   return undefined;
 }
 
-// A resolved row answers the edit/cancel attempt itself: the agent learns the
-// verdict instead of a bare "cannot change".
-function explainResolved(err: unknown, result: any): never {
-  if (result?.status && result.status !== "pending") {
-    fail(`This decision is already ${describeResolution(result as DecisionRow)}. Act on that answer; it is in the conversation.`);
+/** Why a write to a decision that is not open was refused. A resolved row answers the attempt itself, so the agent learns the
+ *  verdict instead of a bare "cannot change"; a card still with its readers has no answer yet, so nothing was recorded. */
+export function notOpenMessage(result: Pick<DecisionRow, "status"> & Partial<DecisionRow>): string {
+  if (result.status === "checking") {
+    return "This decision is still with its readers, so nobody can answer it yet and nothing was recorded. Send your direction to the session that asked it (cast decide show names it), or answer once the card reaches its people.";
   }
+  return `This decision is already ${describeResolution(result as DecisionRow)}. Act on that answer; it is in the conversation.`;
+}
+
+function explainResolved(err: unknown, result: any): never {
+  if (result?.status && result.status !== "pending") fail(notOpenMessage(result));
   fail(err instanceof Error ? err.message : String(err));
 }
 

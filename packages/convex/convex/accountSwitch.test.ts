@@ -1233,7 +1233,9 @@ describe("actedBlockedConversations", () => {
 
   test("skips in-process workers by default, top-level rows first on opt-in", () => {
     expect(actedBlockedConversations([worker, top, flagged], false)).toEqual([top]);
-    expect(actedBlockedConversations([worker, top, flagged], true)).toEqual([top, worker, flagged]);
+    // `worker` runs inside `top`, which this revive continues: the parent's
+    // continue resumes it, so it gets none of its own.
+    expect(actedBlockedConversations([worker, top, flagged], true)).toEqual([top, flagged]);
   });
 
   test("a blocked set made only of workers yields nothing without the opt-in", () => {
@@ -1250,10 +1252,12 @@ describe("actedBlockedConversations", () => {
     const safety = { _id: "safety", is_subagent: true, runs_in_parent: true, pending_api_error_kind: "safety" };
     const all = [worker, top, flagged, safety];
     expect(skippedBlockedWorkers(all, false)).toEqual([worker, flagged]);
-    expect(skippedBlockedWorkers(all, true)).toEqual([]);
-    const acted = actedBlockedConversations(all, false);
-    const skipped = skippedBlockedWorkers(all, false);
-    expect([...acted, ...skipped].map((c) => c._id).sort()).toEqual(["flagged", "top", "worker"]);
+    expect(skippedBlockedWorkers(all, true)).toEqual([worker]);
+    for (const optIn of [false, true]) {
+      const acted = actedBlockedConversations(all, optIn);
+      const skipped = skippedBlockedWorkers(all, optIn);
+      expect([...acted, ...skipped].map((c) => c._id).sort()).toEqual(["flagged", "top", "worker"]);
+    }
   });
   // A `cast spawn --subagent` worker, a ship session or a plan worker carries
   // is_subagent and a parent link but runs its own process: a revive restarts

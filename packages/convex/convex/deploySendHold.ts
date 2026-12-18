@@ -108,3 +108,9 @@ export async function stopRunOfClosed(ctx: any, d: Doc<"deploys">, now: number):
   const why = deployNoteHeadline(d.note);
   await cancelCore(ctx, run, now, `${d.short_id} was closed as ${d.status}${why ? `: ${why}` : ""}`);
 }
+
+/** A deploy's line-deploy steps as its run has them (empty before the run starts). */
+export async function deployRunSteps(ctx: any, d: Doc<"deploys">): Promise<Array<{ id: string; status: string }>> {
+  const run = d.run_id ? await ctx.db.get(d.run_id) : null;
+  return (run?.node_statuses ?? []).map((n: { node_id: string; status: string }) => ({ id: n.node_id, status: n.status }));
+}

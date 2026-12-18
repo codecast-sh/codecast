@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
-import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
+import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
 import { stepTimer } from "./stepTimer.js";
@@ -21,7 +21,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { isClosedSession, isLoopFresh, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow } from "./pendingPromptHold.js";
 import { typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
@@ -55,21 +55,13 @@ import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, codexResumeParams, per
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
 import { ProcessLineage } from "./processLineage.js";
 import {
-  DEFAULT_HIBERNATE_IDLE_MS,
-  DEFAULT_MAX_LIVE_SESSIONS,
-  HIBERNATE_MAX_PER_PASS,
-  HIBERNATE_REFUSAL_BACKOFF_MS,
-  HIBERNATE_RESUME_GRACE_MS,
-  HIBERNATE_SUBAGENT_QUIET_MS,
-  agentForeignDescendants,
-  hibernationBlockReason,
-  parkTargetsBeyondAgent,
-  refusedRecentlySkip,
-  selectHibernationCandidates,
-  subagentRecentlyActive,
-  type HibernationCandidate,
-  type HibernationPolicy,
+  HIBERNATE_MAX_PER_PASS, HIBERNATE_REFUSAL_BACKOFF_MS, HIBERNATE_RESUME_GRACE_MS, HIBERNATE_SUBAGENT_QUIET_MS,
+  STRAIN_HIBERNATE_IDLE_MS, agentForeignDescendants, hibernationBlockReason, hibernationPolicyFor,
+  machineStrainReason, requestedParkIdleMs, parkTargetsBeyondAgent, refusedRecentlySkip, selectHibernationCandidates,
+  subagentRecentlyActive, hibernationRefusals, liveHibernationRefusals, parkOnRequest, serialHibernation,
+  strainChangeLine, summarizeReapSkips, type HibernationCandidate, type HibernationPolicy, type MachineStrain
 } from "./hibernation.js";
+export { IDLE_PARK_REQUEST_MAX_PASSES, reapSkipBucket, resetHibernationRefusalsForTests, resetIdleParkRequestForTests, summarizeReapSkips } from "./hibernation.js";
 import { scanOpenBackgroundTasksInto, type OpenTaskInfo, type OpenTaskTimes, type PendingTaskCall } from "./backgroundTaskScan.js";
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
@@ -200,6 +192,7 @@ import { bindConvexConnectionState } from "./convexConnectionState.js";
 import { commandPollState, shouldPollCommands } from "./commandPoll.js";
 import { CursorWatcher, type CursorSessionEvent, cursorWatcherDecision, probeCursorAccess, defaultCursorPath } from "./cursorWatcher.js";
 import { buildDisclaimShellPrefix } from "./disclaim.js";
+import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
@@ -396,7 +389,7 @@ import {
   prepareInjectedContent,
   stripComposerChrome,
 } from "./tmuxPaste.js";
-import { LaunchPromptCarriedError, launchPromptFragment, pickLaunchPrompt, transcriptHasUserPrompt } from "./launchPrompt.js";
+import { LaunchPromptCarriedError, launchPromptFragment, takeLaunchPrompt, transcriptHasUserPrompt } from "./launchPrompt.js";
 import {
   attachTerminalServer,
   handleTerminalHttp,
@@ -443,7 +436,7 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
-import { collectMachineResources, processesStartedOutside, readHostPressure, reportMachine } from "./systemResources.js";
+import { collectMachineResources, processesStartedOutside, readHostPressure, readOnBattery, reportMachine } from "./systemResources.js";
 import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
@@ -2580,6 +2573,7 @@ async function clearConversationDeliveryAndResumeState(
   if (!conversationId) return;
   conversationResumeFailures.delete(conversationId);
   repairAttempts.delete(conversationId);
+  clearResumeFailures(conversationId, logDelivery);
 
   if (syncServiceRef) {
     syncServiceRef.resetInjectedMessages(conversationId).catch(logConvexFailure);
@@ -6271,7 +6265,7 @@ async function sendHeartbeat(): Promise<void> {
  *  CODECAST_NO_DISCLAIM=1. */
 function disclaimPrefix(): string {
   const { cmd, prefixArgs } = resolveCastInvocation();
-  return buildDisclaimShellPrefix([cmd, ...prefixArgs].join(" "));
+  return buildDisclaimShellPrefix(shellWords([cmd, ...prefixArgs]));
 }
 
 /** disclaimPrefix as argv, for a launch that execs without a shell (the Claude SDK host's claude). */
@@ -8599,9 +8593,15 @@ async function executeRemoteCommand(
         // A mass continue paces one resume every 20s. Moving the fleet in the
         // middle of that pace is how a click onto an empty account lasted
         // thirty seconds and the continues came back on the spent one.
-        if (profile && pacedAccountRevive && pacedAccountRevive.profile !== profile) {
-          log(`[ACCOUNTS] not moving the fleet to "${profile}": paced continues are still going out on "${pacedAccountRevive.profile}"`);
-          result = JSON.stringify({ switched: null, killed: 0, continued: 0, held_for: pacedAccountRevive.profile });
+        const pacedHold = (): string | null =>
+          profile && pacedAccountRevive && pacedAccountRevive.profile !== profile ? pacedAccountRevive.profile : null;
+        const holdForPace = (heldFor: string): void => {
+          log(`[ACCOUNTS] not moving the fleet to "${profile}": paced continues are still going out on "${heldFor}"`);
+          result = JSON.stringify({ switched: null, killed: 0, continued: 0, held_for: heldFor });
+        };
+        const heldBefore = pacedHold();
+        if (heldBefore) {
+          holdForPace(heldBefore);
           break;
         }
 
@@ -8762,6 +8762,13 @@ async function executeRemoteCommand(
         const gateWaitMs = Date.now() - gateWaitStarted;
         if (gateWaitMs > 250) {
           log(`[ACCOUNTS] ${profile ? `switch to "${profile}"` : "recovery"} waited ${gateWaitMs}ms for in-flight Claude launches to spawn`);
+        }
+        // Again behind the gate: a switch queued behind another saw no pace (2026-12-16).
+        const heldBehindGate = pacedHold();
+        if (heldBehindGate) {
+          releaseAccountSwitch();
+          holdForPace(heldBehindGate);
+          break;
         }
         try {
           let switched: string | null = null;
@@ -15960,7 +15967,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
   return null;
 }
 
-import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
+import { autoDenyDeadline, COMPOSER_CARET_ROW, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -17988,11 +17995,12 @@ export function highlightFailureCount(target: string): number {
   return highlightFailures.get(highlightPane(target)) ?? 0;
 }
 
-export async function selectHighlightedOption(target: string, isTarget: (line: string) => boolean, dialog: string, exec: typeof tmuxExec = tmuxExec): Promise<boolean> {
+export async function selectHighlightedOption(target: string, isTarget: (line: string) => boolean, dialog: string, exec: typeof tmuxExec = tmuxExec, scope?: (text: string) => string[]): Promise<boolean> {
   let rows: string[] = [];
   const capture = async (): Promise<string[]> => {
     const { stdout } = await exec(["capture-pane", "-p", "-J", "-t", target, "-S", "-30"]);
-    return rows = stdout.split("\n");
+    rows = stdout.split("\n");
+    return scope?.(stdout) ?? rows;
   };
   const press = async (key: string, times = 1) => {
     for (let i = 0; i < times; i++) {
@@ -19188,14 +19196,19 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
 
     const menuSteps = pollMenuSteps(poll);
     for (const step of menuSteps) {
-      // An unnumbered select list ignores digits (see parseSelectDialog), so the
-      // digit names an option: land the highlight on it and confirm it there.
-      // selectHighlightedOption presses Enter only once the highlight provably
-      // sits on that row, so a refusal pressed nothing and the retry is safe.
+      // Enter takes whatever row is highlighted, and this answer names none.
+      if (liveMenu.unnumbered && step.key === "Enter") {
+        log(`Dropped a bare Enter for the "${liveMenu.question}" dialog in ${target}: it names no option`);
+        return;
+      }
       if (liveMenu.unnumbered && /^\d+$/.test(step.key)) {
-        const option = liveMenu.options[Number(step.key) - 1];
-        const selected = !!option && await selectHighlightedOption(
-          target, (line) => selectRowHasLabel(line, option.label), `the "${liveMenu.question}" dialog`);
+        const option = selectDialogOption(liveMenu.options, step.key, poll.display);
+        if (!option && poll.display !== undefined) {
+          log(`Dropped poll answer for the "${liveMenu.question}" dialog in ${target}: no unique matching label`);
+          return;
+        }
+        const selected = !!option && await selectHighlightedOption(target, (line) => selectRowHasLabel(line, option.label),
+          `the "${liveMenu.question}" dialog`, tmuxExec, (text) => liveSelectRows(text, liveMenu.question));
         if (!selected) throw new Error(`AGENT_STDIN_NOT_READY: could not select option ${step.key} of "${liveMenu.question}"`);
         continue;
       }
@@ -23435,28 +23448,6 @@ export function askUserQuestionStillPending(
   return sidecarMtimeMs > lastRealTimestampMs;
 }
 
-// Collapse a skip reason into a stable bucket for the per-pass summary — the raw
-// reasons embed the exact idle age ("active-37min"), which would give every pane
-// its own tally line.
-export function reapSkipBucket(reason: string): string {
-  return reason.startsWith("active-") ? "active" : reason;
-}
-
-// "pane=busy×3, no-transcript×8" — commonest first, so the reason the reaper is
-// doing nothing is the first thing on the line.
-export function summarizeReapSkips(reasons: string[]): string {
-  if (reasons.length === 0) return "none";
-  const counts = new Map<string, number>();
-  for (const r of reasons) {
-    const bucket = reapSkipBucket(r);
-    counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
-  }
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([bucket, n]) => `${bucket}×${n}`)
-    .join(", ");
-}
-
 // Resolve the full session id for a cc-resume-* terminal. The tmux name carries
 // only an 8-char prefix, so prefer the authoritative @codecast_session_id option,
 // then fall back to globbing the transcript by that prefix. Returns null when the
@@ -24259,6 +24250,8 @@ export type HibernationPassIo = {
   conversationIds(): Record<string, string>;
   askSidecarMtimeMs(sessionId: string): Promise<number | null>;
   transcriptLastRealMs(sessionId: string): Promise<number | null>;
+  /** Since the session's transcript last held a real message; NaN when there is no transcript to read. */
+  transcriptIdleMs(sessionId: string): Promise<number>;
   lifecycle(conversationId: string, sessionId: string): Promise<ConversationLifecycle | null>;
   /** False when the session runs inside another session's process tree. */
   canReapPidTree(sessionId: string): boolean | Promise<boolean>;
@@ -24272,14 +24265,9 @@ export type HibernationPassIo = {
 
 const productionHibernationIo: HibernationPassIo = {
   terminal: (args) => tmuxExec(args, { timeout: 3000, killSignal: "SIGKILL" }),
-  policy: () => ({
-    // The cached config, never readConfig: that is a synchronous file read and
-    // this runs on the maintenance tick.
-    maxLive: activeConfig?.max_live_sessions ?? DEFAULT_MAX_LIVE_SESSIONS,
-    idleMs: activeConfig?.hibernate_idle_ms ?? DEFAULT_HIBERNATE_IDLE_MS,
-    maxPerPass: HIBERNATE_MAX_PER_PASS,
-    dryRun: activeConfig?.hibernate_dry_run === true,
-  }),
+  // The cached config, never readConfig: that is a synchronous file read and
+  // this runs on the maintenance tick.
+  policy: () => hibernationPolicyFor(activeConfig, machineStrain, Date.now()),
   // Its own listing rather than the reaper's rows from the same tick, for one
   // reason: REAP_LIST_FORMAT carries no session_attached, so those rows cannot
   // answer the attached client rule, which is the rule that keeps the pane a
@@ -24314,6 +24302,7 @@ const productionHibernationIo: HibernationPassIo = {
       return null;
     }
   },
+  transcriptIdleMs: (sessionId) => sessionTranscriptIdleMs(sessionId, Date.now()),
   lifecycle: async (conversationId, sessionId) =>
     syncServiceRef ? await syncServiceRef.getConversationLifecycle(conversationId).catch(() => null) : null,
   canReapPidTree: async (sessionId) => planSessionTeardown(await acquireSessionProcessOwnership(sessionId)).reapPidTree,
@@ -24521,6 +24510,16 @@ export async function hibernateSessionNow(
 const FLEET_MIGRATE_IDLE_MS = 60 * 60 * 1000;
 const FLEET_MIGRATE_PER_PASS = 3;
 
+/** Since the session's transcript last held a real message (the reaper's clock); NaN when this machine cannot read one. */
+async function sessionTranscriptIdleMs(sessionId: string, now: number): Promise<number> {
+  const file = findSessionJsonlPath(sessionId);
+  if (!file) return NaN;
+  const mtimeMs = await fs.promises.stat(file).then((st) => st.mtimeMs, () => undefined);
+  if (mtimeMs === undefined) return NaN;
+  const tail = await readFileTailAsync(file).catch(() => "");
+  return transcriptIdleMs({ mtimeMs, lastRealTimestampMs: transcriptTailLastRealTimestamp(tail), now });
+}
+
 async function migrateLegacyPanesToFleet(io: HibernationPassIo = productionHibernationIo): Promise<number> {
   if (!fleetStoreLaunches() || !hasTmux()) return 0;
   const legacy = new Set(liveClaudeSessions().filter((s) => s.account !== FLEET_GATE_ACCOUNT).map((s) => s.id));
@@ -24538,12 +24537,8 @@ async function migrateLegacyPanesToFleet(io: HibernationPassIo = productionHiber
   const turnAgo = new Map<string, number>();
   for (const c of candidates) {
     if (!legacy.has(c.tmux)) continue;
-    const file = findSessionJsonlPath(c.sessionId);
-    if (!file) continue;
-    const mtimeMs = await fs.promises.stat(file).then((st) => st.mtimeMs, () => undefined);
-    if (mtimeMs === undefined) continue;
-    const tail = await readFileTailAsync(file).catch(() => "");
-    turnAgo.set(c.sessionId, transcriptIdleMs({ mtimeMs, lastRealTimestampMs: transcriptTailLastRealTimestamp(tail), now }));
+    const ago = await sessionTranscriptIdleMs(c.sessionId, now);
+    if (!Number.isNaN(ago)) turnAgo.set(c.sessionId, ago);
   }
   const eligible = candidates.filter((c) => {
     if (!legacy.has(c.tmux)) return false;
@@ -24572,22 +24567,6 @@ async function migrateLegacyPanesToFleet(io: HibernationPassIo = productionHiber
   return moved;
 }
 
-// When and why the gates last refused each session, so the next passes offer
-// their picks to someone else (HIBERNATE_REFUSAL_BACKOFF_MS) and the pass line
-// can say why those sessions stay awake. Memory only: a restart costs one pass
-// of repeated refusals, which is what every pass cost before.
-const hibernationRefusals = new Map<string, { at: number; reason: string }>();
-
-/** Session id to refusal reason for every refusal still inside the backoff. */
-function liveHibernationRefusals(now: number): Map<string, string> {
-  const live = new Map<string, string>();
-  for (const [sessionId, refusal] of hibernationRefusals) {
-    if (now - refusal.at >= HIBERNATE_REFUSAL_BACKOFF_MS) hibernationRefusals.delete(sessionId);
-    else live.set(sessionId, refusal.reason);
-  }
-  return live;
-}
-
 // One reaper.log line per refusal. The backoff keeps the session from being
 // tried again for an hour, so this is at most one line per session an hour,
 // and it is the only place that names which session a gate stopped. The idle
@@ -24598,23 +24577,43 @@ function noteHibernationRefusal(pass: string, cand: Pick<HibernationCandidate, "
   reaperLog(`${pass} refused ${cand.sessionId.slice(0, 8)} tmux=${cand.tmux} conv=${cand.conversationId?.slice(0, 12) ?? "none"}: ${reason}`, false);
 }
 
-/** Test seam: forget every recorded refusal. */
-export function resetHibernationRefusalsForTests(): void {
-  hibernationRefusals.clear();
+/**
+ * A person pressed "Park idle sessions" on this machine's overload alert (machineResources.requestIdlePark): park what
+ * strain parking would, now and whatever the machine's reading, behind every gate the pass applies (parkOnRequest).
+ */
+export async function parkIdleSessionsOnRequest(requestedAt: number, overrides: Partial<HibernationPassIo> = {}): Promise<number | null> {
+  const io: HibernationPassIo = { ...productionHibernationIo, ...overrides };
+  const strainIdleMs = requestedParkIdleMs(activeConfig);
+  const parked = await parkOnRequest(requestedAt, Date.now(), () => serialHibernation(() => hibernationPassOnce(io, { ...io.policy(), strainIdleMs, strainReason: "requested" })));
+  if (parked !== null) log(`[HIBERNATE] park request from ${new Date(requestedAt).toISOString()}: parked ${parked} idle session(s)`);
+  return parked;
 }
 
 // `io` overrides only the parts a test needs; everything else stays real, so
 // the end-to-end test runs the actual tmux listing and the actual teardown.
 export async function runHibernationPass(overrides: Partial<HibernationPassIo> = {}): Promise<number> {
   const io: HibernationPassIo = { ...productionHibernationIo, ...overrides };
-  const policy = io.policy();
-  // Both knobs off is the shipping default: no tmux call, no log line, nothing.
-  if (policy.maxLive <= 0 && policy.idleMs <= 0) return 0;
+  return serialHibernation(() => hibernationPassOnce(io, io.policy()));
+}
+
+async function hibernationPassOnce(io: HibernationPassIo, policy: HibernationPolicy): Promise<number> {
+  const strainBar = policy.strainIdleMs ?? 0;
+  // Every knob off and the machine at ease is the shipping default: no tmux
+  // call, no log line, nothing.
+  if (policy.maxLive <= 0 && policy.idleMs <= 0 && strainBar <= 0) return 0;
   if (!hasTmux()) return 0;
 
   const candidates = await collectHibernationCandidates(io);
   if (candidates === null) return 0; // tmux unreachable: no facts, so no kills
   if (candidates.length === 0) return 0;
+  // The strain bar's clock costs a transcript tail per session, so it is read
+  // only while the bar is on, and only for sessions the free rules leave open.
+  if (strainBar > 0) {
+    for (const c of candidates) {
+      if (!hibernationBlockReason(c)) c.transcriptIdleMs = await io.transcriptIdleMs(c.sessionId);
+    }
+  }
+  const strainNote = strainBar > 0 ? `, strain=${policy.strainReason ?? "on"}` : "";
 
   const passAt = Date.now();
   const { picked, skips } = selectHibernationCandidates(candidates, policy, liveHibernationRefusals(passAt));
@@ -24625,7 +24624,7 @@ export async function runHibernationPass(overrides: Partial<HibernationPassIo> =
       if (refusal) { skips.push(refusal); noteHibernationRefusal("hibernation DRY RUN", cand, refusal, passAt); }
       else would.push(`${cand.sessionId.slice(0, 8)}@${Math.round(cand.awakeIdleMs / 3600000)}h`);
     }
-    reaperLog(`hibernation DRY RUN: ${candidates.length} live, cap=${policy.maxLive}, would park ${would.length}${would.length ? ` (${would.join(", ")})` : ""}, skipped: ${summarizeReapSkips(skips)}`, false);
+    reaperLog(`hibernation DRY RUN: ${candidates.length} live, cap=${policy.maxLive}${strainNote}, would park ${would.length}${would.length ? ` (${would.join(", ")})` : ""}, skipped: ${summarizeReapSkips(skips)}`, false);
     return 0;
   }
   let hibernated = 0;
@@ -24635,7 +24634,7 @@ export async function runHibernationPass(overrides: Partial<HibernationPassIo> =
     else hibernated++;
   }
   // File-only, like the reaper's pass line: this fires every ~5 min.
-  reaperLog(`hibernation pass: ${candidates.length} live, cap=${policy.maxLive}, hibernated ${hibernated}, skipped: ${summarizeReapSkips(skips)}`, false);
+  reaperLog(`hibernation pass: ${candidates.length} live, cap=${policy.maxLive}${strainNote}, hibernated ${hibernated}, skipped: ${summarizeReapSkips(skips)}`, false);
   return hibernated;
 }
 
@@ -25677,6 +25676,11 @@ export function getSessionAwakeIdleMs(sessionId: string): number {
 
 let resourceCollectionInFlight = false;
 
+// What the last resource tick read about the machine's strain: memory pressure
+// and the power source. Strain parking reads it (machineStrainReason), and a
+// reading that stops coming in goes stale and turns strain parking off.
+let machineStrain: MachineStrain | null = null;
+
 async function collectResourceSnapshot(): Promise<void> {
   if (resourceCollectionInFlight || !["darwin", "linux"].includes(process.platform)) return;
   resourceCollectionInFlight = true;
@@ -25713,6 +25717,10 @@ async function collectResourceSnapshotNow(): Promise<void> {
     const machine = await collectMachineResources(deviceId(), processSnapshot, sessionPids);
     machine.collectionDurationMs = Date.now() - collectionStartedAt;
     machine.sample.governor = governor.level;
+    const wasStrained = machineStrainReason(machineStrain, Date.now());
+    machineStrain = { pressure: machine.sample.pressure, onBattery: await readOnBattery(), at: Date.now() };
+    const strained = machineStrainReason(machineStrain, Date.now());
+    if (strained !== wasStrained) log(strainChangeLine(strained, activeConfig?.hibernate_strain_idle_ms ?? STRAIN_HIBERNATE_IDLE_MS));
     const machineReport = syncServiceRef
       ? reportMachine(syncServiceRef, machine)
           .then(async r => {
@@ -25721,6 +25729,10 @@ async function collectResourceSnapshotNow(): Promise<void> {
               await applyGovernorBackground();
             }
             if (r?.background_sessions) await setBackgroundSessions(r.background_sessions);
+            // Not awaited: the passes take minutes and the next report must not wait on them.
+            if (typeof r?.idle_park_requested_at === "number") {
+              void parkIdleSessionsOnRequest(r.idle_park_requested_at).catch(err => log(`[HIBERNATE] park request failed: ${String(err)}`));
+            }
           })
           .catch(err => log(`[RESOURCES] Machine report failed: ${String(err)}`, "debug"))
       : Promise.resolve();
@@ -26293,6 +26305,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     };
     const resumed = await (resumeInnerForTests ?? autoResumeSessionInner)(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, resumeOpts).catch((err) => claudeProfileRefused(err, logDelivery));
     if (resumed && resumeInFlight.get(sessionId) === promise) clearHibernationPark(sessionId, conversationId);
+    if (resumed && opts?.userInitiated && conversationId) clearResumeFailures(conversationId, logDelivery);
     return resumed;
   });
   resumeInFlight.set(sessionId, promise);
@@ -27205,7 +27218,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       try {
         const { stdout: preInjectPane } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-15"]);
         const warningPatterns = /⚠|recorded with model|weekly limit|Update available|Press enter to continue/;
-        if (warningPatterns.test(preInjectPane)) {
+        // Escape is Cancel on an open dialog, and a card answer is here to answer it.
+        const answersOpenDialog = !!parsePollMessage(content) && !!parseInteractivePrompt(preInjectPane, true);
+        if (warningPatterns.test(preInjectPane) && !answersOpenDialog) {
           if (!parsePollMessage(content)) await inputGuard(async () =>
             (await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-80"])).stdout)();
           logDelivery(`Clearing startup warnings for ${shortId} before injection`);
@@ -28099,7 +28114,7 @@ async function waitingLaunchPrompt(conversationId: string): Promise<{ messageId:
       syncServiceRef.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, { api_token: config.auth_token, device_id: deviceId() }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), 5000); }),
     ]);
-    const picked = Array.isArray(rows) ? pickLaunchPrompt(rows, conversationId) : null;
+    const picked = Array.isArray(rows) ? await takeLaunchPrompt(rows, conversationId, async (id) => !!(await syncServiceRef?.claimPendingMessageForDelivery(id, conversationId))) : null;
     if (!picked) return null;
     assertLegacyDeliveryEnvelope(picked.row);
     return { messageId: picked.row._id, fragment: launchPromptFragment(path.join(CONFIG_DIR, "launch-prompts"), conversationId, picked.text), text: picked.text };
@@ -28823,7 +28838,11 @@ async function deliverMessageIntoSession(
       logDelivery(`Auto-resume failed for ${sessionId.slice(0, 8)}, attempting repair...`);
       return repairAndResumeSession(sessionId, content, titleCache, undefined, conversationId, agentTypeHint ?? detectedType, { delivery: { messageId, conversationId } });
     },
-  );
+  ).catch((err) => {
+    if (err instanceof ForeignWriterHoldError) noteResumeFailure(conversationId, err.holdReason, logDelivery);
+    throw err;
+  });
+  if (outcome === null) noteResumeFailure(conversationId, "resuming this session keeps failing", logDelivery);
   // A resume that delivered: the session is healthy again, and its new pane
   // gets the same prompt watch and health check a live delivery gets.
   const resumedDelivery = (via: string, sid: string): true => {
@@ -34408,7 +34427,8 @@ async function main(): Promise<void> {
           );
           continue;
         }
-        const claimed = await syncService.claimPendingMessageForDelivery(pendingMsg._id);
+        // "scan": a row this pass then skips (a hold, a delivery already active) stays unwritten.
+        const claimed = await syncService.claimPendingMessageForDelivery(pendingMsg._id, undefined, "scan");
         if (!claimed) {
           logDelivery(`Skipping msg=${pendingMsg._id.slice(0, 8)} - not owned by this daemon`);
           continue;
@@ -34416,6 +34436,11 @@ async function main(): Promise<void> {
         const msg = { ...pendingMsg, ...claimed };
         const forced = msg.delivery_force === true;
         setForcedPastDialog(msg._id, forced);
+        // Parked (noteResumeFailure): the park was logged once.
+        if (!forced && resumeParkRemainingMs(msg.conversation_id) > 0) {
+          explainParkedRow(msg, messagesInFlight.has(msg._id), (holdReason) => rependAfterAttempt(syncService, msg._id, { holdReason }).catch(logConvexFailure));
+          continue;
+        }
         // The terminal is waiting for a human answer: a paste would answer it,
         // so the conversation is skipped until the prompt closes or the hold
         // window lapses (see pendingPromptHold). Not a retry, not an attempt.
@@ -34611,6 +34636,7 @@ async function main(): Promise<void> {
             }),
           ]);
           if (delivered) {
+            clearResumeFailures(msg.conversation_id, logDelivery);
             logDelivery(`SUCCESS: msg=${msg._id.slice(0, 8)} injected${isCompactionRecovery ? " (compaction recovery)" : ""}`);
             // The daemon just put a prompt in front of the agent — report the
             // turn start itself instead of waiting for the session's
@@ -34677,7 +34703,9 @@ async function main(): Promise<void> {
             // block the retry it just scheduled (and abort the mark's background retry,
             // which is correct: an "injected" write for an undelivered message strands it).
             injectedMessageTs.delete(msg._id);
-            scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, messageContent);
+            // Parked: back to pending as a hold, with no timer of its own.
+            if (resumeParkRemainingMs(msg.conversation_id) > 0) rependAfterAttempt(syncService, msg._id, { holdReason: "resuming this session keeps failing" }).catch(logConvexFailure);
+            else scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, messageContent);
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
@@ -34697,6 +34725,8 @@ async function main(): Promise<void> {
             logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${hold.holdReason} in conv=${msg.conversation_id.slice(0, 12)}; retrying when the screen changes`);
             holdConversationForPrompt(msg.conversation_id);
             rependAfterAttempt(syncService, msg._id, hold).catch(logConvexFailure);
+          } else if (err instanceof ForeignWriterHoldError && resumeParkRemainingMs(msg.conversation_id) > 0) {
+            rependAfterAttempt(syncService, msg._id, { holdReason: err.holdReason, holdScreen: err.holdScreen }).catch(logConvexFailure);
           } else if (err instanceof CloudAgentHoldError || err instanceof SwapHeldError || err instanceof RunLimitHoldError || err instanceof ForeignWriterHoldError || err instanceof BlankStartHoldError || err instanceof PromotionHoldError || err instanceof TerminalHoldError || err instanceof BackendSwitchHoldError) {
             // A cloud agent that cannot take the message yet (its setup is
             // missing, or a turn is still running): held with its reason,

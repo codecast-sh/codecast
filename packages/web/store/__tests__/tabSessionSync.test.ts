@@ -156,6 +156,51 @@ describe("active inbox tab path tracks the current session", () => {
     expect(s.tabs.find((t) => t.id === "t1")!.path).toBe(`/inbox?s=${idB}`);
   });
 
+  // Priorities pinned beside a conversation pane: the pane shows its session by
+  // its own address, so after a close it still shows it. Nothing may be selected
+  // in its place, or the rail and Priorities light a session no pane shows.
+  describe("a pane showing the removed session by address keeps every pointer", () => {
+    const idA = convId("aaaa");
+    const idB = convId("bbbb");
+    const split = (path: string) => ({
+      type: "split", id: "b", dir: "row", sizes: [50, 50],
+      children: [{ type: "leaf", id: "l", path: "/priorities", pinned: true }, { type: "leaf", id: "r", path }],
+    });
+    const setup = (panePath: string) => {
+      useInboxStore.setState({
+        sessions: { [idA]: live(idA), [idB]: live(idB) },
+        tabs: [{ ...tab("t1", panePath), layout: split(panePath), focusedLeafId: "r" }],
+        activeTabId: "t1",
+      } as any);
+      useInboxStore.getState().navigateToSession(idA);
+      useInboxStore.setState({ sidePanelSessionId: idA });
+    };
+    const pointers = () => {
+      const s = useInboxStore.getState();
+      return [s.currentSessionId, s.sidePanelSessionId];
+    };
+
+    for (const [name, remove] of [
+      ["close", (id: string) => useInboxStore.getState().closeSession(id)],
+      ["stash", (id: string) => useInboxStore.getState().stashSession(id)],
+      ["kill", (id: string) => useInboxStore.getState().killSession(id)],
+      ["markKilling", (id: string) => useInboxStore.getState().markKilling(id)],
+      ["snooze", (id: string) => useInboxStore.getState().snoozeSession(id, Date.now() + 3_600_000)],
+    ] as const) {
+      it(`${name}: the conversation pane keeps it and nothing else is selected`, () => {
+        setup(`/conversation/${idA}`);
+        remove(idA);
+        expect(pointers()).toEqual([idA, idA]);
+      });
+    }
+
+    it("an inbox pane beside the pin follows the pointer, so a close still advances it", () => {
+      setup(`/inbox?s=${idA}`);
+      useInboxStore.getState().closeSession(idA);
+      expect(useInboxStore.getState().currentSessionId).toBe(idB);
+    });
+  });
+
   it("does not touch tabs when none are active (web, no tab shell)", () => {
     useInboxStore.setState({
       sessions: { convX: session("convX") },

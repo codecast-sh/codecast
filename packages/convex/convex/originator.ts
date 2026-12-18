@@ -334,7 +334,7 @@ export async function queuedNear(db: any, conversationId: Id<"conversations">, a
 
 /**
  * One scan step over a conversation: the lines a person typed, numbered as
- * `cast read` numbers them (non-empty rows in creation order), and the state
+ * `cast read` numbers them (non-empty rows in timestamp order), and the state
  * the next step resumes from, absent once the last row is read.
  */
 export const typedStep = internalQuery({

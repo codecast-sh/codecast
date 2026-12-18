@@ -103,15 +103,29 @@ export function onDevicesChanged(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
+let changes = 0;
+
+/** The device a call should be on may have changed with nothing plugged or
+ *  pulled (a microphone turned out to be dead, or alive again): tell whoever
+ *  follows the choice, the same way a device coming or going does. */
+export function devicesChanged(): void {
+  changes++;
+  for (const fn of listeners) fn();
+}
+
+/** Counts every change above: what a picker subscribes to, since which device
+ *  is chosen can move without any store row moving. */
+export function deviceChanges(): number {
+  return changes;
+}
+
 function watch(): void {
   const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
   if (watching || !md?.addEventListener) return;
   watching = true;
   void refreshDevices();
   md.addEventListener("devicechange", () => {
-    void refreshDevices().then(() => {
-      for (const fn of listeners) fn();
-    });
+    void refreshDevices().then(devicesChanged);
   });
 }
 

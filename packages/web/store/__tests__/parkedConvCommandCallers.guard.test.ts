@@ -24,16 +24,14 @@ describe("parked convCommand caller policy", () => {
   });
 
   test("project switch and kill callers suppress only parked:true failures", async () => {
-    const [conversationView, sessionsPage, globalPanel] = await Promise.all([
-      source("../../components/conversation/sessionControls.tsx"),
+    const [projectSwitch, sessionsPage, globalPanel] = await Promise.all([
+      source("../../lib/projectSwitch.ts"),
       source("../../app/sessions/page.tsx"),
       source("../../components/GlobalSessionPanel.tsx"),
     ]);
 
-    // A parked failure skips the rollback, and only a refusal puts the old path back and says it failed (rollBackRefusedProjectSwitch).
-    expect(conversationView).toMatch(
-      /if \(isParkedDispatchError\(err\)\) return;\n(?:\s*\/\/[^\n]*\n)*\s*if \(rollBackRefusedProjectSwitch\(.*\)\) toastWriteError\(err, /,
-    );
+    // A session the server has: the command's own refusal takes the switch back, and only a refusal says it failed.
+    expect(projectSwitch).toContain('if (isRefusedDispatchError(err)) toastWriteError(err, "Failed to switch project");');
     // The sessions page kills through the shared gesture (the store's kill
     // action and its undo), never a convCommand of its own.
     expect(sessionsPage).toContain("killWithNotice(s.conversation_id)");

@@ -10,7 +10,7 @@
 // Imports by relative path only: the phone bundles this file (Metro maps `@/`
 // to mobile).
 import { closeInFlightReason, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts, type LoopState, type OpenTaskReport } from "@codecast/shared/contracts";
-import { cascadeTakesDownRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
+import { cascadeTakesDownRow, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { closeFactsFrom, closeInFlightOf, nestedInFlightFrom, type CloseFacts, type NestedInFlight } from "@codecast/shared/contracts/closeKind";
 import { isBlockedConversation, isCurrentBlock, nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
 import { sessionLiveAt } from "./liveness";
@@ -37,6 +37,11 @@ export type CloseRow = Parameters<typeof sessionLiveAt>[0] & {
   open_tasks?: OpenTaskReport[] | null;
   thread_state_status?: string | null;
   thread_state_at?: number | null;
+  last_turn_at?: number | null;
+  last_turn_origin?: "person" | "machine" | null;
+  pin_predates_user_message?: boolean | null;
+  settle_verdict?: string | null;
+  settle_verdict_at?: number | null;
 };
 
 const runLiveOf = (row: CloseRow) =>
@@ -67,13 +72,13 @@ export function inFlightFactsOfRow(row: CloseRow, now: number, pendingSend = fal
 }
 
 /** What a child its lead's close leaves up still holds (shared HoldFacts),
- *  from the row: its in-flight facts, a live heartbeat, an armed trigger. The
- *  server gathers the same from its database (convex lib/closeAside holdFactsOnServer). */
+ *  from the row: its in-flight facts, an armed trigger and a park it declared.
+ *  The server gathers the same from its database (convex lib/closeAside holdFactsOnServer). */
 export function holdFactsOfRow(row: CloseRow, now: number): HoldFacts {
   return {
     ...inFlightFactsOfRow(row, now),
-    processAlive: rowHeartbeatAliveAt(row, now),
     triggerArmed: (row.armed_trigger_kind ?? "none") !== "none",
+    parkDeclared: parkDeclaredByRow(row),
   };
 }
 

@@ -3,7 +3,7 @@ import { c } from "./colors.js";
 import { stdinText } from "./sendBody.js";
 import { sendArrivalPhrase, type SendArrival } from "@codecast/shared/contracts";
 
-type SendOptions = { from?: string; raw?: boolean; wake?: boolean; done?: boolean; fyi?: boolean; status?: boolean; json?: boolean };
+type SendOptions = { from?: string; raw?: boolean; wake?: boolean; done?: boolean; fyi?: boolean; status?: boolean; json?: boolean; cancel?: boolean | string };
 type SendIo = {
   currentSession(): string | null;
   post(path: string, body: Record<string, unknown>): Promise<any>;
@@ -29,7 +29,8 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "target no longer exists, its terminal cannot take the message, or its\n" +
       "arrival was never confirmed. A send still waiting after 60 minutes is\n" +
       "reported once, and stays queued. cast send <session_id> --status shows\n" +
-      "where each send stands.\n\n" +
+      "where each send stands, and --cancel stops the ones no machine has taken\n" +
+      "yet (--cancel <ref> for just one, with the ref --status shows).\n\n" +
       "A send to a killed session stops and says what restarting it would cost,\n" +
       "unless it is your own worker; pass --wake when it truly has to act. The\n" +
       "refused message is kept in a file, and the refusal prints the one command\n" +
@@ -51,6 +52,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "  cast send jx7c6zk --fyi \"main is red from 9f8e7d, not your change\"\n" +
       "  cast send jx7c6zk --status               # your last sends there: typed in, delivered\n" +
       "  cast send jx7c6zk --status --json        # the same rows for a script\n" +
+      "  cast send jx7c6zk --cancel               # stop your still queued sends there\n" +
       "  cast send jx7c6zk --raw \"/model opus\"   # slash command, no wrapper\n" +
       "  cast send jx7c6zk - <<'EOF'\n" +
       "  Multi-line briefing with headings and code blocks,\n" +
@@ -65,8 +67,20 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
     .option("--fyi", "For information: the recipient need not reply")
     .option("--status", "Show your recent sends to this session: when each was typed in and delivered")
     .option("--json", "With --status: the rows as JSON (created_at, status, typed_in_at, delivered_at, reason, intent, preview)")
+    .option("--cancel [ref]", "Cancel your sends to this session that are still queued, or just the one with this ref")
     .option("--raw", "Deliver the text exactly as typed, without the session-message wrapper, for the agent's own slash commands (/model opus, /effort high). Own sessions only.")
     .action(async (sessionId: string, text: string | undefined, options: SendOptions) => {
+      if (options.cancel !== undefined) {
+        if (text !== undefined) throw new Error("--cancel takes no message text");
+        const extra = (["done", "fyi", "raw", "wake", "status", "json"] as const).find((flag) => options[flag]);
+        if (extra) throw new Error(`--cancel stops queued sends; it does not take --${extra}`);
+        const from = (options.from ?? io.currentSession())?.trim();
+        if (!from) throw new Error("Sender session not detected. Pass --from <your session id>.");
+        const ref = typeof options.cancel === "string" ? options.cancel : undefined;
+        const { printSendCancel } = await import("./sessionSendStatus.js");
+        printSendCancel(await io.post("/cli/messages/cancel", { to: sessionId, from, ...(ref ? { ref } : {}) }), io.print);
+        return;
+      }
       if (options.status) {
         if (text !== undefined) throw new Error("--status takes no message text");
         const extra = (["done", "fyi", "raw", "wake"] as const).find((flag) => options[flag]);
@@ -75,7 +89,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
         if (!from) throw new Error("Sender session not detected. Pass --from <your session id>.");
         const result = await io.post("/cli/messages/status", { to: sessionId, from });
         if (options.json) io.print(JSON.stringify({ to_short_id: result.to_short_id, sends: result.sends ?? [] }, null, 2));
-        else printSendStatus(result, io.print, Date.now());
+        else (await import("./sessionSendStatus.js")).printSendStatus(result, io.print, Date.now());
         return;
       }
       if (options.json) throw new Error("--json goes with --status: it prints past sends and sends nothing");
@@ -142,48 +156,4 @@ export function printSendResult(result: any, print: (text: string) => void, opts
 function arrivalOf(result: any): SendArrival | undefined {
   if (typeof result.arrives === "string") return result.arrives as SendArrival;
   return result.target_live === false ? "when_online" : undefined;
-}
-
-const STATUS_WORDS: Record<string, string> = {
-  pending: "queued",
-  held: "queued",
-  unconfirmed: "unconfirmed",
-  delivered: "delivered",
-  failed: "failed",
-  undeliverable: "undeliverable",
-  cancelled: "cancelled",
-};
-
-function ago(at: number, now: number): string {
-  const s = Math.max(0, Math.round((now - at) / 1000));
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}
-
-// One line per send, newest first: when it went, what became of it, when the
-// daemon typed it in and when its delivery was confirmed.
-export function printSendStatus(result: any, print: (text: string) => void, now: number): void {
-  const to = `${c.cyan}${result.to_short_id}${c.reset}`;
-  const sends: any[] = result.sends ?? [];
-  if (sends.length === 0) {
-    print(`No sends from this session to ${to}.`);
-    return;
-  }
-  print(`Your last ${sends.length === 1 ? "send" : `${sends.length} sends`} to ${to}, newest first:`);
-  for (const send of sends) {
-    // "injected" is also the daemon's claim before it pastes: only a verified
-    // paste reads as typed in.
-    const state = send.status === "injected" ? (send.typed_in_at ? "typed in" : "sending") : STATUS_WORDS[send.status] ?? send.status;
-    const color = send.status === "delivered" ? c.green : ["failed", "undeliverable", "cancelled"].includes(send.status) ? c.red : c.yellow;
-    const times = [
-      `sent ${ago(send.created_at, now)}`,
-      send.typed_in_at ? `typed in ${ago(send.typed_in_at, now)}` : null,
-      send.delivered_at ? `delivered ${ago(send.delivered_at, now)}` : null,
-    ].filter(Boolean).join(", ");
-    const tag = send.intent && send.intent !== "request" ? ` ${c.dim}[${send.intent === "inform" ? "fyi" : send.intent}]${c.reset}` : "";
-    const reason = send.reason ? ` ${c.dim}(${send.reason})${c.reset}` : "";
-    print(`  ${color}${state.padEnd(14)}${c.reset}${times}${reason}${tag}  ${c.dim}${send.preview}${c.reset}`);
-  }
 }

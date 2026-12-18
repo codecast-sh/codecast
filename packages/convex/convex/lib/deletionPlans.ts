@@ -386,6 +386,7 @@ export const LEFT_OUT: Record<string, string> = {
   bucket_assignments: "per-person pointer, no conversation-leading index",
   session_reads: "per-person pointer, no conversation-leading index",
   view_states: "per-person pointer, no conversation-leading index",
+  session_views: "a person's own log of when they had a session open: ids and times, no content; indexed by person first and pruned at 120 days",
   notifications: "indexed by recipient first; may hold a preview line (open follow-up: needs a conversation index)",
   chat_reads: "per-person read marker",
   decision_grants: "per-person grant",

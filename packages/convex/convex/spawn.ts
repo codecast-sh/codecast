@@ -22,7 +22,7 @@ import { actingPersonOf } from "./lib/userSend";
 import { canAccessTask } from "./lib/access";
 import { addRoleHand, capsFor, roleHandsToday, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
-import { applyHandoffLink, findHandoffSource, handoffChildFields } from "./handoff";
+import { applyHandoffLink, findHandoffSource, handoffChildFields, liveSeatRole } from "./handoff";
 import { defaultDeviceFor } from "./newSessionDefaults";
 import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
 import { enqueuePendingMessage } from "./pendingMessages";
@@ -173,9 +173,13 @@ export async function spawnSessionCore(
   const runnerUserId = await sessionLaunchRunner(ctx, userId, opts.targetDeviceId);
 
   const parent = opts.subagentFields ? await ctx.db.get(opts.subagentFields.parent_conversation_id) : null;
+  // A role's seat handing off: the continuation becomes the seat
+  // (handoff.applyHandoffLink), so it lands in the seat's workspace, not
+  // wherever its folder's mapping would put a new session.
+  const seatSource = opts.handoffFrom?.standing_role_id ? opts.handoffFrom : null;
   const privacy =
     opts.privacy ??
-    inheritedChildPrivacy(parent, runnerUserId) ??
+    inheritedChildPrivacy(parent ?? seatSource, runnerUserId) ??
     (await resolveCreationPrivacy(ctx, userId, opts.privacyPath || opts.gitRoot || opts.projectPath));
   if (opts.cloudPark?.workspace === "shared") {
     // The device has to be the ROW OWNER's own wake-on-use host, checked here
@@ -485,7 +489,9 @@ export const createSessionFromCli = mutation({
     // new session reads it on the new row (below).
     const ownersModel = !!spawner && await ownersModelOn(ctx, spawner);
     const spawnerActs = !!spawner && actsForRole(spawner);
-    const roleGate = ownersModel && !spawnerActs ? null : await gateHandStart(ctx, spawner);
+    // A seat handing off starts the role's next seat, not a hand: the role
+    // moves to it (handoff.applyHandoffLink), so it is neither gated nor filed under the role.
+    const roleGate = (ownersModel && !spawnerActs) || (handoffFrom && await liveSeatRole(ctx, handoffFrom)) ? null : await gateHandStart(ctx, spawner);
     const roleStarted = !!roleGate && spawnerActs;
     // A hand is a worker of the session that started it: nested under it, so
     // its settle wakes that session (workerSettle.tellParent) and the session

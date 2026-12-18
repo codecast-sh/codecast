@@ -90,6 +90,7 @@ import { afterCallLanded } from "./lib/priorityAfterCall";
 import { siteUrl } from "./lib/siteUrl";
 import { slackSend } from "./lib/slackSend";
 import { CHEAP_MODEL, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
+import { callTranscriptPreamble, type CallSummaryKind } from "./lib/callNotes";
 import { mintRealtimeSecret, type RealtimeSession } from "./lib/realtimeMint";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
@@ -1321,7 +1322,7 @@ export const SUMMARY_MAX_CHARS = 60_000;
  * attribution out of a placeholder speaker label. The two transcripts are not
  * the same evidence and must not be described to the model as if they were.
  */
-export type CallSummaryKind = "huddle" | "recording" | "diarized";
+export type { CallSummaryKind };
 
 /** A recording whose voices a speaker engine separated (it has `speakers`)
  *  is "diarized": its lines carry a name where someone is identified and
@@ -1352,15 +1353,7 @@ export function callSummaryRequest(
   source: string,
   call: { kind: CallSummaryKind; started_at: number; ended_at?: number; rolling?: boolean },
 ): SurfaceRequest {
-  const durationMin = call.ended_at
-    ? Math.max(1, Math.round((call.ended_at - call.started_at) / 60_000))
-    : null;
-  const about = durationMin ? `, about ${durationMin} min` : "";
-  const preamble = call.kind === "recording"
-    ? `This is the transcript of a meeting recorded on ONE microphone in the room${about}. Voices are NOT separated and nobody is identified: attribute something to a person only when the words themselves name them, and otherwise write about what was said, not who said it.`
-    : call.kind === "diarized"
-      ? `This is the transcript of a meeting recorded on ONE microphone in the room${about}, with the voices separated afterwards. Each line is labeled with its voice: a person's name where they were identified, "Speaker N" where nobody has said who that voice is. Attribute to a named speaker freely; never guess a name for a "Speaker N", unless the words themselves name them.`
-      : `This is the transcript of a team huddle (voice call)${about}${call.rolling ? ", still going: summarize what has been said so far" : ""}. Speakers are exactly attributed.`;
+  const preamble = callTranscriptPreamble(call);
   return {
     model: CHEAP_MODEL,
     // A two-hour call's reply runs past 500 tokens; a cut-off reply has no
@@ -1416,7 +1409,8 @@ export const getForSummary = internalQuery({
       started_at: t.started_at,
       ended_at: t.ended_at,
       participants: t.participants ?? [],
-      lines: segs.map((s) => ({ speaker: nameOf(s), text: s.text })),
+      last_seq: t.last_seq,
+      lines: segs.map((s) => ({ seq: s.seq, speaker: nameOf(s), text: s.text })),
     };
   },
 });
@@ -1456,8 +1450,11 @@ export const setSummary = internalMutation({
     // summary action is retried.
     const firstVerdict = t.summary_status === "pending";
     const now = Date.now();
+    // A written summary owes the full notes, once per verdict (callNotesRun).
+    const notesOwed = firstVerdict && args.summary_status === "done";
     await ctx.db.patch(t._id, {
       summary_status: args.summary_status,
+      ...(notesOwed ? { notes_status: "pending" as const } : {}),
       ...(args.title && !t.title ? { title: args.title } : {}),
       ...(args.summary ? { summary: args.summary } : {}),
       ...(args.action_items ? { action_items: args.action_items } : {}),
@@ -1465,6 +1462,7 @@ export const setSummary = internalMutation({
       // (priorityPassInputs callsIn), so a live recap's earlier claim must not stand for it.
       ...(args.summary_status === "done" ? { summary_at: now } : {}),
     });
+    if (notesOwed) await ctx.scheduler.runAfter(0, internal.callNotesRun.generateNotes, { transcript_id: t._id });
     // A screen recording reaches its reader as the message that carries it:
     // no digest, no call_ended trigger, no "recording ready" push.
     if (t.screen_recording) return;

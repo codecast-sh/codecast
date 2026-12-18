@@ -41,7 +41,7 @@ import { createMicMeter, type MicMeter } from "./micMeter";
 import { createScribeEngine, type ConvexHandle } from "./scribeEngine";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
 import { isDesktop } from "../desktop";
-import { readJoinPrefs } from "./joinPrefs";
+import { readJoinPrefs, verifyClearMic } from "./joinPrefs";
 import { recorderMime } from "./walkieMessage";
 import { holdReloadsWhile, liveCallChanged } from "./liveCall";
 
@@ -203,6 +203,7 @@ export async function startRecording(): Promise<string | null> {
 
   try {
     stream = await openMic(readJoinPrefs().micDeviceId);
+    verifyClearMic();
   } catch {
     // Name the actual remedy when the OS knows one (System Settings on the
     // desktop, the site setting in a browser).

@@ -4,9 +4,12 @@ import {
   __setKrispLoaderForTest,
   isKrispActiveOnRoom,
   KRISP_PROCESSOR_NAME,
+  noiseFilterFellBehind,
+  noiseFilterStalls,
   syncRoomNoiseCancellation,
+  type KrispModule,
 } from "../calls/krispFilter";
-import { bluetoothHfpConflict } from "../calls/bluetoothAudioHint";
+import { bluetoothHfpConflict, clearMicInstead, headsetBehindDefault } from "../calls/bluetoothAudioHint";
 import { getRoomAudioStats } from "../calls/audioDiagnostics";
 
 function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?: boolean; throwOnEnable?: boolean } = {}) {
@@ -112,11 +115,13 @@ function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?:
 
   let createdProcessors = 0;
   let selectedQuality: string | undefined;
+  let lastOpts: Parameters<KrispModule["KrispNoiseFilter"]>[0];
   __setKrispLoaderForTest(async () => ({
     isKrispNoiseFilterSupported: () => true,
     KrispNoiseFilter: (kOpts) => {
       createdProcessors += 1;
       selectedQuality = kOpts?.quality;
+      lastOpts = kOpts;
       // Mirrors @livekit/krisp-noise-filter 0.4.x: `onPublish` fires
       // `this.setEnabled(true)` unawaited, and `restart()` swaps in a WASM node
       // that is not ready while the processor still believes it is, so enabling
@@ -153,6 +158,14 @@ function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?:
   return {
     room,
     restartMic: () => currentProcessor?.restart(),
+    /** What @livekit/krisp-noise-filter 0.4.6 does when its worker falls
+     *  `bufferOverflowMs` behind: switch the filter off, the microphone left
+     *  raw, then tell whoever asked. */
+    fallBehind: () => {
+      enabled = false;
+      lastOpts?.onBufferDrop?.();
+    },
+    filterOptions: () => lastOpts,
     appliedRaw,
     appliedTrack,
     stats: () => ({ resumed, stopped, enabled, publishedTo, createdProcessors, selectedQuality }),
@@ -234,6 +247,94 @@ describe("krisp noise cancellation", () => {
     expect(env.stats().stopped).toBe(1);
     expect(env.appliedTrack.at(-1)).toEqual({ noiseSuppression: true, voiceIsolation: false });
   });
+
+  // The package's own answer to a filter that falls behind is to switch it off
+  // and on for 20, 40, then 80 seconds with the microphone left raw in between
+  // (krispFilter.ts has the reading). What a listener should hear instead: one
+  // busy moment costs nothing lasting, and a machine that cannot keep up gets
+  // one change to the browser's suppression, held for the call.
+  test("a filter that falls behind once is rebuilt on the spot and carries on", async () => {
+    const env = fakeAudioEnv();
+    expect(await syncRoomNoiseCancellation(env.room, true)).toBe(true);
+    // Short of a stumble in conversation, not the package's quarter second.
+    expect(env.filterOptions()?.bufferOverflowMs).toBe(120);
+
+    env.fallBehind();
+    expect(isKrispActiveOnRoom(env.room)).toBe(false);
+    // The rebuild is queued behind anything already reconciling the track.
+    expect(await syncRoomNoiseCancellation(env.room, true)).toBe(true);
+    expect(isKrispActiveOnRoom(env.room)).toBe(true);
+    expect(noiseFilterStalls(env.room)).toBe(1);
+    expect(noiseFilterFellBehind(env.room)).toBe(false);
+    expect(env.stats()).toMatchObject({ createdProcessors: 2, stopped: 1, enabled: true });
+    expect(env.appliedRaw.at(-1)).toEqual({ noiseSuppression: false, voiceIsolation: false });
+  });
+
+  // On the busy machine this is for, the package reports one stall several
+  // times before its switch-off lands, and once more from the filter that was
+  // just replaced. Counted as two, the first busy moment of a call would skip
+  // the rebuild and lose the filter for good.
+  test("one stall reported twice, and again by the replaced filter, is still one stall", async () => {
+    const env = fakeAudioEnv();
+    await syncRoomNoiseCancellation(env.room, true);
+    const first = env.filterOptions();
+
+    env.fallBehind();
+    env.fallBehind();
+    expect(await syncRoomNoiseCancellation(env.room, true)).toBe(true);
+    expect(noiseFilterStalls(env.room)).toBe(1);
+    expect(env.stats()).toMatchObject({ createdProcessors: 2, enabled: true });
+
+    // A report the old filter had queued arrives after its replacement is up.
+    first?.onBufferDrop?.();
+    expect(await syncRoomNoiseCancellation(env.room, true)).toBe(true);
+    expect(noiseFilterStalls(env.room)).toBe(1);
+    expect(noiseFilterFellBehind(env.room)).toBe(false);
+    expect(isKrispActiveOnRoom(env.room)).toBe(true);
+    expect(env.stats().createdProcessors).toBe(2);
+  });
+
+  test("a second time it is taken off, and the browser's suppression holds for the rest of the call", async () => {
+    const env = fakeAudioEnv();
+    await syncRoomNoiseCancellation(env.room, true);
+    env.fallBehind();
+    await syncRoomNoiseCancellation(env.room, true);
+
+    env.fallBehind();
+    expect(await syncRoomNoiseCancellation(env.room, true)).toBe(false);
+    expect(noiseFilterFellBehind(env.room)).toBe(true);
+    expect(isKrispActiveOnRoom(env.room)).toBe(false);
+    expect(env.appliedTrack.at(-1)).toEqual({ noiseSuppression: true, voiceIsolation: false });
+
+    // An unmute and a mic switch reconcile again, and neither puts it back.
+    expect(await syncRoomNoiseCancellation(env.room, true)).toBe(false);
+    expect(env.stats().createdProcessors).toBe(2);
+  });
+
+  test("a stall that lands just after the person turned the filter off does not turn it back on", async () => {
+    const env = fakeAudioEnv();
+    await syncRoomNoiseCancellation(env.room, true);
+    const turnedOff = syncRoomNoiseCancellation(env.room, false);
+    env.fallBehind();
+    expect(await turnedOff).toBe(false);
+    expect(await syncRoomNoiseCancellation(env.room, false)).toBe(false);
+    expect(isKrispActiveOnRoom(env.room)).toBe(false);
+    expect(env.stats().createdProcessors).toBe(1);
+  });
+
+  test("the next call starts with the filter and a clean count", async () => {
+    const first = fakeAudioEnv();
+    await syncRoomNoiseCancellation(first.room, true);
+    first.fallBehind();
+    await syncRoomNoiseCancellation(first.room, true);
+    first.fallBehind();
+    await syncRoomNoiseCancellation(first.room, true);
+
+    const next = fakeAudioEnv();
+    expect(noiseFilterStalls(next.room)).toBe(0);
+    expect(await syncRoomNoiseCancellation(next.room, true)).toBe(true);
+    expect(isKrispActiveOnRoom(next.room)).toBe(true);
+  });
 });
 
 describe("bluetooth HFP quality conflict detector", () => {
@@ -266,6 +367,66 @@ describe("bluetooth HFP quality conflict detector", () => {
     ];
     const speakers = [dev("bt-out", "AirPods Pro (Bluetooth)")];
     expect(bluetoothHfpConflict(mics, speakers, "studio-mic", "bt-out")).toBeNull();
+  });
+});
+
+// The same trap, answered without asking (joinPrefs): because nobody is
+// asked, only a microphone known to be a good one may stand in.
+describe("the microphone a call opens in place of a headset's own", () => {
+  const dev = (deviceId: string, label: string) => ({ deviceId, label });
+  const AIRPODS_OUT = [dev("default", "Default - AirPods Pro (Bluetooth)"), dev("bt-out", "AirPods Pro (Bluetooth)")];
+  const AIRPODS_IN = [dev("default", "Default - AirPods Pro (Bluetooth)"), dev("bt-mic", "AirPods Pro (Bluetooth)")];
+
+  test("the built-in microphone, while the system's pick is the headset that is also the speaker", () => {
+    const mics = [...AIRPODS_IN, dev("loom", "LoomAudioDevice (Virtual)"), dev("mac-mic", "MacBook Pro Microphone (Built-in)")];
+    expect(clearMicInstead(mics, AIRPODS_OUT, "default", "default")).toEqual(dev("mac-mic", "MacBook Pro Microphone (Built-in)"));
+  });
+
+  test("nothing when the only other microphones are a webcam's, a phone's or a virtual one", () => {
+    const mics = [
+      ...AIRPODS_IN,
+      dev("cam", "Logitech BRIO (046d:085e)"),
+      dev("phone", "Sam’s iPhone Microphone"),
+      dev("loom", "LoomAudioDevice (Virtual)"),
+    ];
+    expect(clearMicInstead(mics, AIRPODS_OUT, "default", "default")).toBeNull();
+    // The hint a person can press still offers the webcam, and never the phone.
+    expect(bluetoothHfpConflict(mics, AIRPODS_OUT, "default", "default")?.altMic.deviceId).toBe("cam");
+  });
+
+  test("nothing for a speakerphone, whose own microphone is the right one", () => {
+    for (const name of ["Jabra Speak 750 (Bluetooth)", "Beats Pill (Bluetooth)", "Anker PowerConf (Bluetooth)", "Kitchen (Bluetooth)"]) {
+      const mics = [dev("default", `Default - ${name}`), dev("bt-mic", name), dev("mac-mic", "MacBook Pro Microphone (Built-in)")];
+      const speakers = [dev("default", `Default - ${name}`), dev("bt-out", name)];
+      expect(clearMicInstead(mics, speakers, "default", "default")).toBeNull();
+      // The hint still offers the laptop's microphone to whoever wants it.
+      expect(bluetoothHfpConflict(mics, speakers, "default", "default")?.altMic.deviceId).toBe("mac-mic");
+      // And System default keeps meaning "follow the OS" for it.
+      expect(headsetBehindDefault(mics[0]!, mics)).toBe(mics[0]!);
+    }
+  });
+
+  test("headphones are known by what they are called, with or without the transport", () => {
+    for (const name of ["Sam’s AirPods Max", "WH-1000XM5 (Bluetooth)", "Bose QuietComfort Ultra Headphones", "Jabra Evolve2 65 (Bluetooth)"]) {
+      const mics = [dev("default", `Default - ${name}`), dev("bt-mic", name), dev("mac-mic", "MacBook Pro Microphone (Built-in)")];
+      const speakers = [dev("default", `Default - ${name}`), dev("bt-out", name)];
+      expect(clearMicInstead(mics, speakers, "default", "default")?.deviceId).toBe("mac-mic");
+    }
+  });
+
+  test("nothing while the sound plays somewhere other than the headset", () => {
+    const mics = [...AIRPODS_IN, dev("mac-mic", "MacBook Pro Microphone (Built-in)")];
+    const speakers = [dev("default", "Default - MacBook Pro Speakers (Built-in)"), dev("mac-out", "MacBook Pro Speakers (Built-in)")];
+    expect(clearMicInstead(mics, speakers, "default", "default")).toBeNull();
+  });
+
+  test("a pick of System default, while that is a headset, names the headset", () => {
+    const mics = [...AIRPODS_IN, dev("mac-mic", "MacBook Pro Microphone (Built-in)")];
+    expect(headsetBehindDefault(mics[0]!, mics)).toEqual(dev("bt-mic", "AirPods Pro (Bluetooth)"));
+    // Any other default keeps meaning "follow the OS".
+    const wired = [dev("default", "Default - MacBook Pro Microphone (Built-in)"), dev("mac-mic", "MacBook Pro Microphone (Built-in)")];
+    expect(headsetBehindDefault(wired[0]!, wired)).toBe(wired[0]!);
+    expect(headsetBehindDefault(mics[2]!, mics)).toBe(mics[2]!);
   });
 });
 

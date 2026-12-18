@@ -95,7 +95,7 @@ describe("a refusal here goes to a machine with room, and its verdict carries th
   });
 });
 
-describe("no machine has room: the run stops for a person, naming every machine tried", () => {
+describe("no machine has room: cast check names every machine tried", () => {
   test("each machine and why it gave no verdict, in the line the stop shows", async () => {
     const outcomes: ProjectOutcome[] = [refusedHere("convex")];
     const { deps, runs } = machines([
@@ -155,9 +155,14 @@ describe("no machine has room: the run stops for a person, naming every machine 
       "i-b: not tried: the 20 min for checking elsewhere ran out",
       "i-c: not tried: the 20 min for checking elsewhere ran out",
     ]);
-    // flow-check asks at most twice, each after up to 3 min queued here, inside the 3600 s Verify.
+  });
+});
+
+describe("flow-check stops asking inside Verify's hour", () => {
+  test("its deadline is short of Verify's timeout, so the runner never kills a Check into a 124 that reads as failed", () => {
     const verifyTimeout = Number(/timeout=(\d+)/.exec(checkCast)![1]);
-    expect(2 * (180 + ELSEWHERE_BUDGET_S)).toBeLessThan(verifyTimeout);
+    const script = fs.readFileSync(path.join(import.meta.dir, "../../../scripts/flow-check.sh"), "utf-8");
+    expect(Number(/FLOW_CHECK_WAIT_S:-(\d+)/.exec(script)![1])).toBeLessThan(verifyTimeout);
   });
 });
 

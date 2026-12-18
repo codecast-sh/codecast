@@ -66,6 +66,25 @@ describe("cast sessions and the inbox agree on a verified wake", () => {
     expect(await cliState(conv)).toBe(want);
   });
 
+  // The push and Lock Screen verdict reads the trigger from the row, as the
+  // inbox does: scanning the owner's every armed trigger to judge one row read
+  // past Convex's 100 MB limit (liveActivity:currentState, Dec 18).
+  test.each([
+    ["a standing trigger home", {}, "dormant"],
+    ["a once trigger home after a done pin", { armed_trigger_kind: "once", thread_state_status: "done", last_message_preview: null, last_turn_origin: "machine" }, null],
+    ["no trigger", { armed_trigger_kind: "none" }, "needs_input"],
+  ])("the push verdict files %s from the row alone", async (_name, extra, want) => {
+    const conv = lead(extra);
+    const fake = makeFakeDb({ conversations: [conv], managed_sessions: [], agent_tasks: [], messages: [] });
+    const db = { ...fake, query: (table: string) => {
+      if (table === "agent_tasks") throw new Error("read agent_tasks");
+      return fake.query(table);
+    } };
+    const push = (await deriveConversationVerdict({ db }, conv, null, NOW)).state;
+    expect(push).toBe(inboxState(conv) as any);
+    if (want) expect(push).toBe(want as any);
+  });
+
   // A daemon-declared dormant that names no wake the system can verify holds
   // for DORMANT_CLAIM_TTL_MS of quiet, then files needs_input on every surface.
   test.each([

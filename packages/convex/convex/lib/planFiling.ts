@@ -6,6 +6,9 @@
 
 import { Id } from "../_generated/dataModel";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
+import { canAccessProject, isSameWorkspace } from "./access";
+import type { AuthorizedWorkspace } from "./accessKeys";
+import { effectiveSessionProjectId } from "../sessionProjects";
 
 type Ctx = { db: any };
 
@@ -44,4 +47,14 @@ export async function filePlanUnderProject(
   }
   for (const t of moving) await ctx.db.patch(t._id, { project_id: projectId, updated_at: now });
   return { tasks_moved: moving.length };
+}
+
+/** The project a task or plan created from a session files under when the
+ *  caller named none: the session's own (effectiveSessionProjectId), only when
+ *  the creator can read it and it sits in the workspace the new row is written
+ *  to, so a project from another workspace is never inherited. */
+export async function sessionDefaultProject(ctx: { db: any }, userId: Id<"users">, conv: any, workspace: AuthorizedWorkspace): Promise<Id<"projects"> | undefined> {
+  const projectId = conv ? await effectiveSessionProjectId(ctx, conv) : null;
+  const project = projectId ? await ctx.db.get(projectId) : null;
+  return project && isSameWorkspace(project, workspace) && (await canAccessProject(ctx, userId, project)) ? project._id : undefined;
 }

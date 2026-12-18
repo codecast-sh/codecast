@@ -263,7 +263,7 @@ describe("daemon pending-message ownership", () => {
 
     const updated = await updatePendingMessageStatusForDaemon(ctx as any, "m1" as any, "u1" as any, "dev-owner", { status: "injected" });
     expect(updated).toEqual({ updated: true, skipped: false });
-    expect(patches).toEqual([{ id: "m1", patch: { status: "injected" } }]);
+    expect(patches).toEqual([{ id: "m1", patch: { claimed_at: expect.any(Number) } }, { id: "m1", patch: { status: "injected" } }]);
   });
 
   test("a cross-user (team) row is seen/claimed by the OWNER daemon, not the sender", async () => {
@@ -294,10 +294,10 @@ describe("daemon pending-message ownership", () => {
     const claimed = await claimPendingMessageForDaemon(ctx as any, "m1" as any, "u1" as any, "dev-a");
     expect(claimed?._id).toBe("m1");
     expect(records.c1.owner_device_id).toBe("dev-a");
-    expect(patches).toEqual([{ id: "c1", patch: { owner_device_id: "dev-a" } }]);
+    expect(patches).toEqual([{ id: "c1", patch: { owner_device_id: "dev-a" } }, { id: "m1", patch: { claimed_at: expect.any(Number) } }]);
 
     await expect(claimPendingMessageForDaemon(ctx as any, "m1" as any, "u1" as any, "dev-b")).resolves.toBeNull();
-    expect(patches).toHaveLength(1);
+    expect(patches).toHaveLength(2);
   });
 
   test("terminal delivered and cancelled rows cannot be revived by daemon status updates", async () => {

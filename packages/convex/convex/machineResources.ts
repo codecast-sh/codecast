@@ -95,7 +95,10 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   if (!device) throw new Error("Machine is not registered to this user");
   const existing = await ctx.db.query("machine_resources").withIndex("by_user_device", q => q.eq("user_id", userId).eq("device_id", snapshot.deviceId)).unique();
   const background_sessions = existing?.background_sessions ?? [];
-  if (existing && (snapshot.sample.at <= existing.snapshot.sample.at || now - existing.received_at < RESOURCE_REPORT_MIN_MS)) return { accepted: false, background_sessions };
+  // A request to park rides every answer, refused reports included, so a
+  // machine reporting faster than the floor still hears it on its next one.
+  const parkRequest = existing?.idle_park_requested_at !== undefined ? { idle_park_requested_at: existing.idle_park_requested_at } : {};
+  if (existing && (snapshot.sample.at <= existing.snapshot.sample.at || now - existing.received_at < RESOURCE_REPORT_MIN_MS)) return { accepted: false, background_sessions, ...parkRequest };
   const history = [...(existing?.history ?? []).filter(p => now - p.at <= 2 * 3600_000), snapshot.sample].slice(-RESOURCE_HISTORY_LIMIT);
   const data = { user_id: userId, device_id: snapshot.deviceId, received_at: now, snapshot: withCarriedProcesses(snapshot, existing?.snapshot), history };
   const incident = device.is_remote ? null : sustainedResourcePressure(history, now);
@@ -109,7 +112,7 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   if (existing) await ctx.db.patch(existing._id, { ...data, ...stamp, session_attendance });
   else await ctx.db.insert("machine_resources", { ...data, ...stamp, session_attendance });
   if (alert) await notifyOverload(ctx, userId, device, snapshot, alert, now);
-  return { accepted: true, background_sessions, unattended_sessions: await unattendedSessions(ctx, session_attendance, now), ...(ranked ? await sessionRanks(ctx, data.snapshot, [...session_attendance, ...(existing?.session_attendance ?? [])]) : {}) };
+  return { accepted: true, background_sessions, ...parkRequest, unattended_sessions: await unattendedSessions(ctx, session_attendance, now), ...(ranked ? await sessionRanks(ctx, data.snapshot, [...session_attendance, ...(existing?.session_attendance ?? [])]) : {}) };
 }
 
 /** Whether the work_queue feature is on for the machine's owner; a failed read is off, so a work queue bug never costs a report. */
@@ -339,6 +342,26 @@ export const setSessionBackground = mutation({
     const next = args.background ? [...rest, args.session_id].slice(-MAX_BACKGROUND_SESSIONS) : rest;
     await ctx.db.patch(row._id, { background_sessions: next });
     return { background_sessions: next };
+  },
+});
+
+/**
+ * "Park idle sessions" on a machine's overload alert. Stamps the machine; its
+ * daemon reads the stamp in its next report answer (within a minute) and parks
+ * every session whose transcript has been silent past its strain bar (3h) and
+ * that holds no live work, by the same gates its own parking uses. A parked
+ * session resumes when someone opens it and sends a message.
+ */
+export const requestIdlePark = mutation({
+  args: { device_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Authentication required");
+    const row = await ctx.db.query("machine_resources").withIndex("by_user_device", q => q.eq("user_id", userId).eq("device_id", args.device_id)).unique();
+    if (!row) throw new Error("That machine has not reported its resources");
+    const at = Date.now();
+    await ctx.db.patch(row._id, { idle_park_requested_at: at });
+    return { requested_at: at };
   },
 });
 

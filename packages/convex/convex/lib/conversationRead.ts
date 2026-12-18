@@ -5,6 +5,8 @@
 // which sits in the big import cycle (ct-92432).
 import { countMatches } from "@codecast/shared/search";
 import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
+import { v } from "convex/values";
+import type { Id } from "../_generated/dataModel";
 
 /**
  * A row a compaction writes: its boundary, its summary, and Claude Code's
@@ -82,7 +84,44 @@ type ReadRangeArgs = {
   grep?: string;
 };
 
-export type ScanCursor = { creation_time: number; skip: number };
+/**
+ * A message's place in a scan: its key in messages.by_conversation_timestamp,
+ * which orders by `timestamp` and then, as every Convex index does, by
+ * `_creationTime`.
+ */
+export type ScanPosition = { timestamp: number; creation_time: number };
+
+/** Negative when `a` comes before `b` in an oldest-first scan. */
+export function comparePosition(a: ScanPosition, b: ScanPosition): number {
+  return a.timestamp - b.timestamp || a.creation_time - b.creation_time;
+}
+
+/**
+ * Where a scan resumes: rows at this position, of which `skip` were already
+ * scanned (two rows can share one). A cursor without `timestamp` comes from a
+ * release that scanned in `_creationTime` order; streamMessageRows places it
+ * at the row it names.
+ */
+export type ScanCursor = { timestamp?: number; creation_time: number; skip: number };
+
+export const scanCursorValidator = v.object({ timestamp: v.optional(v.number()), creation_time: v.number(), skip: v.number() });
+export const scanPositionValidator = v.object({ timestamp: v.number(), creation_time: v.number() });
+
+/**
+ * The scan position a cursor resumes at. A cursor from an older release
+ * carries only the `_creationTime` of the last row it read; it resumes at that
+ * row's place in timestamp order, found through the system creation-time
+ * index (or at a timestamp equal to that creation time when the row is gone).
+ */
+export async function scanResumePosition(ctx: { db: any }, conversationId: Id<"conversations">, after: ScanCursor): Promise<ScanPosition> {
+  if (after.timestamp !== undefined) return { timestamp: after.timestamp, creation_time: after.creation_time };
+  const row = await ctx.db
+    .query("messages")
+    .withIndex("by_creation_time", (q: any) => q.eq("_creationTime", after.creation_time))
+    .filter((q: any) => q.eq(q.field("conversation_id"), conversationId))
+    .first();
+  return { timestamp: row?.timestamp ?? after.creation_time, creation_time: after.creation_time };
+}
 
 type ReadSteps = {
   scan: (args: {

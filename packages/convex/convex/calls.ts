@@ -32,6 +32,7 @@ import {
   CALL_KNOCK_TTL_MS,
   CALL_MEMBER_STALE_MS,
   MAX_ROOM_MEMBERS,
+  isRecRoomKey,
   parseRoomKey,
 } from "@codecast/shared/contracts";
 import { callTeamsOf, isOwnerOnlyRoom } from "./callRoomOwnership";
@@ -42,7 +43,7 @@ import { bucketTs } from "./presenceState";
 import { inviteAlive, projectMember, roomSeatClass, stampedLanguages } from "./lib/callSeats";
 import { teamFeatureOffMessage, teamHasFeature } from "./lib/teamFeatureGuard";
 import { ensureOwnRoute, huddleAlive, idleLiveTranscriptsForRoom, resumeOrEndHuddle } from "./transcripts";
-import { liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording } from "./lib/callRecordingRuns";
+import { AUTO_RECORD_DELAY_MS, liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording, teamRecordsHuddles } from "./lib/callRecordingRuns";
 import { liveTranscriptFor, postEvent } from "./callChat";
 import { kickShareFeed } from "./callShareFeed";
 import { grantRoomBoard } from "./callStage";
@@ -399,6 +400,11 @@ export const joinRoom = mutation({
       const people = auth.parsed.kind === "dm" && auth.parsed.users.length > 1;
       if (auth.parsed.kind !== "channel" && (args.private ?? people)) {
         await upsertRoomState(ctx, args.room_key, { team_id: auth.teamId, user_id: userId }, { locked: true, private: true }, now);
+      }
+      // A team that records every huddle films this one once LiveKit has the
+      // person in it (callRecordingStart). A `rec:` room never films.
+      if (!isRecRoomKey(args.room_key) && (await teamRecordsHuddles(ctx, auth.teamId))) {
+        await ctx.scheduler.runAfter(AUTO_RECORD_DELAY_MS, internal.callRecordingStart.autoRecordHuddle, { room_key: args.room_key, team_id: auth.teamId, since: now });
       }
     }
 
@@ -1243,6 +1249,16 @@ export const getLiveRooms = query({
       // shape has the answer without a second lookup.
       const seat = await roomSeatClass(ctx, roomKey, live);
       const recordingRun = await roomRecordingState(ctx, roomKey);
+      // The agents someone in the room muted (callFace.setAgentMuted), as
+      // their conversation ids, sorted and joined: a string, so the client's
+      // localFirst lock on a press reconciles with the push by equality.
+      const agentsMuted = canJoin
+        ? (await ctx.db.query("call_agent_feeds").withIndex("by_room", (q) => q.eq("room_key", roomKey)).collect())
+            .filter((f) => f.muted)
+            .map((f) => String(f.conversation_id))
+            .sort()
+            .join(",")
+        : "";
       out.push({
         room_key: roomKey,
         team_id: live[0].team_id,
@@ -1285,6 +1301,7 @@ export const getLiveRooms = query({
         // accepted egress or its own scheduled lapse.
         recording_unavailable: recordingUnavailable,
         can_join: canJoin,
+        agents_muted: agentsMuted,
         redacted,
         title,
         seat,

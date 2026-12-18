@@ -2,8 +2,7 @@
 // reads it without loading notifications.ts.
 import { type WorkState, deriveSessionActivity, HEARTBEAT_ALIVE_MS, trustedAgentStatus, childProducingNow, classifyWorkState, userRestOf, isSettleVerdictCurrent } from "../inboxFilters";
 import { openTasksVouchForWaiting } from "@codecast/shared/contracts";
-import { loadArmedTriggerHomes, isArmedTriggerHome, isArmedLoopHome } from "../dormancy";
-import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { rowArmedHomes, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 
 // ── The single-row verdict ───────────────────────────────────────────────────
 //
@@ -76,7 +75,10 @@ export async function deriveConversationVerdict(
   // behalf (classifyWorkState's childProducing): don't push mid-orchestration.
   const childProducing = isIdle && !awaitingInput && (await childProducingNow(ctx, conv, now));
 
-  const armedHomes = await loadArmedTriggerHomes(ctx, conv.user_id);
+  // The row's own armed_trigger_kind and loop_state, read the way the inbox
+  // reads them (placeProjectableRow), so the phone files a session where the
+  // inbox does. Scanning every armed trigger the owner holds to judge one row
+  // read past Convex's 100 MB limit for an owner with many triggers.
   const state = classifyWorkState({
     agentStatus,
     isIdle,
@@ -86,9 +88,7 @@ export async function deriveConversationVerdict(
     messageCount: conv.message_count || 0,
     killed: !!conv.inbox_killed_at,
     userRest: userRestOf(conv),
-    armedTriggerHome: isArmedTriggerHome(conv, armedHomes.standing),
-    armedLoopHome: isArmedLoopHome(conv, now),
-    armedOnceTriggerHome: isArmedTriggerHome(conv, armedHomes.once),
+    ...rowArmedHomes(conv, now),
     childProducing,
     settleVerdict: isSettleVerdictCurrent(conv) ? conv.settle_verdict : null,
     declaredStatus: conv.thread_state_status ?? null,

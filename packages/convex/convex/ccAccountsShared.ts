@@ -2,7 +2,7 @@
 // the mutations (accountSwitch.ts), and tests. No server/_generated imports.
 
 import { isWorkflowRunLog } from "./lib/runLog";
-import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { hasModelRoom, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
@@ -25,7 +25,6 @@ import {
   type UsageStanding,
   type RecoveryMode,
   type CcUsage,
-  UNREVIVABLE_BANNER_KINDS,
 } from "@codecast/shared/contracts";
 
 // The usage snapshot type and its predicates live in @codecast/shared/contracts
@@ -1269,33 +1268,28 @@ export function isRemoteAuthBlocked(
   );
 }
 
-// The rows a fleet revive acts on, those with a process of their own first.
-// A worker that runs inside its parent's process (runsInParentProcess) joins
-// ONLY on an explicit opt-in — never because workers are all that is
-// blocked: a "continue" cannot reach it, and the delivery rail resumes it as
-// a standalone copy that runs its brief again with nobody collecting the
-// result. A worker with its own process (`cast spawn --subagent`, a flow
-// station) is revived as itself. Shared by the server selection and the web
-// banner so the acted count is one number.
-export function actedBlockedConversations<T extends { pending_api_error_kind?: string | null } & RunsInParentFacts>(blocked: T[], includeSubagents: boolean): T[] {
-  const recoverable = blocked.filter((c) => !UNREVIVABLE_BANNER_KINDS.has(c.pending_api_error_kind ?? ""));
-  const topLevel = recoverable.filter((c) => !runsInParentProcess(c));
-  return includeSubagents ? [...topLevel, ...recoverable.filter(runsInParentProcess)] : topLevel;
+// The one patch that takes a conversation out of the blocked set: the
+// permanent "don't restart this" decision, whether the user made it with the
+// dismiss button (acknowledgeBlocked), by leaving workers out of a revive
+// (dismissSkippedWorkers), or the daemon made it by refusing a worker's
+// continue (cancelPendingMessage). Only a NEW banner re-flags a cleared row.
+export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
+
+// A worker that runs inside its parent's process (a Task subagent, a workflow
+// agent) and is parked on a limit takes no message of its own once its parent
+// has moved on: the daemon cancels each one as undeliverable. Its park would
+// otherwise stay current for the whole revive window, so every revive that
+// opts workers in queues it another "continue", and each of those sends
+// clears the person's kill or dismiss (wakeHideFields) and puts the dead
+// worker back in Needs You. A cancelled send to such a worker is the decision
+// not to continue it, the same one leaving it out of a revive makes.
+export async function releaseUnreachableWorkerPark(ctx: { db: any }, conversationId: any) {
+  const conversation = await ctx.db.get(conversationId);
+  if (!conversation?.pending_api_error || !runsInParentProcess(conversation)) return;
+  await ctx.db.patch(conversation._id, BLOCKED_FLAG_CLEAR);
 }
 
-// The complement of the acted set: the workers a revive leaves out when the
-// caller did not opt them in. Leaving a worker out is a DECISION, not a
-// deferral — nobody comes back for it — so the revive dismisses these from
-// the blocked set in the same gesture and the count drops to what was acted
-// on. Safety stops and full context windows never appear here: they wait for
-// a review or a /compact, not a revive.
-// Shared by the server (which clears the flag) and the web banner (which
-// paints the clear and names the count on the button), so both agree on
-// exactly which rows go.
-export function skippedBlockedWorkers<T extends { pending_api_error_kind?: string | null } & RunsInParentFacts>(blocked: T[], includeSubagents: boolean): T[] {
-  if (includeSubagents) return [];
-  return blocked.filter((c) => !UNREVIVABLE_BANNER_KINDS.has(c.pending_api_error_kind ?? "") && runsInParentProcess(c));
-}
+export { actedBlockedConversations, skippedBlockedWorkers } from "./lib/blockedWorkers";
 
 // The one-line cause a blocked FLEET is reported on — the banner headline and
 // the blocked-notification title both read it here, so a push and the banner

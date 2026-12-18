@@ -8,6 +8,7 @@
 // (packages/cli bench/bootGraph.guard.test.ts).
 import { closeInFlightReason, isClosedSession, type ClosedFields, type InFlightFacts } from "./closedSession";
 import { isOrphanOrSubagent } from "./inboxMembership";
+import { rowPinStale } from "./inboxPlacement";
 import { runsInParentProcess, type RunsInParentFacts } from "./runsInParent";
 
 /** Whether a close of its lead takes this child down with it. Two kinds go:
@@ -46,14 +47,23 @@ export function standsApartFromLead(child: ClosedFields & {
 }
 
 /** What a child left up by its lead's close still holds: anything in flight
- *  (closeInFlightReason), a live process (its heartbeat, rowHeartbeatAliveAt),
- *  or an armed trigger. The web gathers these from the row (lib/sessionClose
- *  holdFactsOfRow), the server from its database (convex lib/closeAside
- *  holdFactsOnServer). */
-export type HoldFacts = InFlightFacts & { processAlive: boolean; triggerArmed: boolean };
+ *  (closeInFlightReason: a turn, background work, a queued message…), an
+ *  armed trigger, or a park it declared and still waits in (parkDeclared). A
+ *  live process alone holds nothing: an idle pane that has sent its report
+ *  stays nested under the closed lead and comes back with it (ct-113549).
+ *  The web gathers these from the row (lib/sessionClose holdFactsOfRow), the
+ *  server from its database (convex lib/closeAside holdFactsOnServer). */
+export type HoldFacts = InFlightFacts & { triggerArmed: boolean; parkDeclared: boolean };
 
 export function stillHolds(f: HoldFacts): boolean {
-  return f.processAlive || f.triggerArmed || closeInFlightReason(f) !== null;
+  return f.triggerArmed || f.parkDeclared || closeInFlightReason(f) !== null;
+}
+
+/** The child pinned blocked (it needs a person) or dormant (it waits on a
+ *  wake: another session's reply, a task blocker), and that pin is still its
+ *  word on its latest turn (shared rowPinStale, as placement reads it). */
+export function parkDeclaredByRow(row: Parameters<typeof rowPinStale>[0]): boolean {
+  return (row.thread_state_status === "blocked" || row.thread_state_status === "dormant") && !rowPinStale(row);
 }
 
 /** The close of its lead adopts this child, so it stands in the inbox as its

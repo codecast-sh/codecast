@@ -496,7 +496,8 @@ describe("the huddle digest", () => {
       db: makeFakeDb({ transcripts: rows, transcript_segments: segments, users: [], push_outbox: [], call_recordings: recordings }),
       scheduler: {
         async runAfter(_d: number, reference: unknown, args: any) {
-          scheduled.push({ name: getFunctionName(reference as any), args });
+          const name = getFunctionName(reference as any);
+          if (name !== "callNotesRun:generateNotes") scheduled.push({ name, args }); // callNotesRun.test.ts
         },
       },
       _scheduled: scheduled,
@@ -1186,7 +1187,7 @@ describe("the rolling recap", () => {
     await call(setSummary, c, { transcript_id: "t1", summary_status: "done", title: "Rollout", summary: "final", action_items: [] });
     const row = await c.db.get("t1");
     expect(row).toMatchObject({ summary_status: "done", title: "Rollout", summary: "final" });
-    expect(c._scheduled.map((s: any) => s.name)).toEqual(["chat:postCallDigest"]);
+    expect(c._scheduled.map((s: any) => s.name)).toEqual(["callNotesRun:generateNotes", "chat:postCallDigest"]);
     // And a rolling straggler after that changes nothing either.
     await call(setSummary, c, { transcript_id: "t1", summary_status: "done", rolling: true, summary: "stale partial" });
     expect((await c.db.get("t1")).summary).toBe("final");

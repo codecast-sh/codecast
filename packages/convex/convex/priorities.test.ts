@@ -561,6 +561,14 @@ describe("reads", () => {
     expect(await as(bea).query(pri.pinLine, { conversation_id: c1 })).toMatchObject({ short_id: "pri-1" });
   });
 
+  test("the pin line names the priority's own plan, so a session bound to it shows the priority once", async () => {
+    const { t, as, ada, acme, p1, c1 } = await world();
+    expect(await as(ada).query(pri.pinLine, { conversation_id: c1 })).toMatchObject({ short_id: "pri-1", plan_id: null });
+    const plan = await t.run((ctx) => ctx.db.insert("plans", { short_id: "pl-1", title: "Spine", status: "active", user_id: ada, team_id: acme, workspace: `team:${acme}`, created_at: NOW, updated_at: NOW } as any));
+    await t.run((ctx) => ctx.db.patch(p1, { plan_id: plan }));
+    expect(await as(ada).query(pri.pinLine, { conversation_id: c1 })).toMatchObject({ short_id: "pri-1", plan_id: String(plan) });
+  });
+
   test("history: a teammate's lane skips messages in a session no longer visible to the team", async () => {
     const { t, as, bea, c1, p1, ada, acme } = await world();
     await t.run(async (ctx) => {
@@ -643,7 +651,7 @@ describe("reads", () => {
   test("the pin line names the priority and its critical path; null where the viewer cannot see the priority", async () => {
     const { as, ada, bea, cy, c1, c2, c4 } = await world();
     expect(await as(ada).query(pri.pinLine, { conversation_id: c1 })).toEqual({
-      short_id: "pri-1", title: "Priority pri-1", rank: 1, critical_done: 1, critical_total: 2,
+      short_id: "pri-1", title: "Priority pri-1", rank: 1, critical_done: 1, critical_total: 2, plan_id: null,
     });
     expect(await as(bea).query(pri.pinLine, { conversation_id: c1 })).toMatchObject({ short_id: "pri-1" });
     expect(await as(ada).query(pri.pinLine, { conversation_id: c2 })).toBeNull();

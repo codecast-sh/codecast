@@ -1,0 +1,138 @@
+// The recording tests' world (callRecordings.test.ts): the env a configured
+// server holds, a fake LiveKit (Twirp over fetch) and a fake R2 (presigned
+// DELETE, HEAD and list), installed on globalThis.fetch until restore().
+
+export const ENV: Record<string, string> = {
+  LIVEKIT_URL: "wss://lk.test",
+  LIVEKIT_API_KEY: "APIk",
+  LIVEKIT_API_SECRET: "secret",
+  R2_ENDPOINT: "https://acct.r2.test",
+  CALL_REC_R2_BUCKET: "codecast-call-recordings",
+  CALL_REC_R2_ACCESS_KEY_ID: "rec-key",
+  CALL_REC_R2_SECRET_ACCESS_KEY: "rec-secret",
+  CONVEX_SITE_URL: "https://site.test",
+};
+
+// ── A fake LiveKit and a fake bucket ──────────────────────────────────────
+
+type FakeEgress = { egress_id: string; room_name: string; status: string; kind: "room" | "track"; request: any; file_results: any[]; error?: string };
+export const NS = (ms: number) => String(ms * 1e6);
+const RUNNING = ["EGRESS_STARTING", "EGRESS_ACTIVE", "EGRESS_ENDING"];
+
+export function fakeWorld() {
+  const egresses = new Map<string, FakeEgress>();
+  const calls: Array<{ method: string; body: any }> = [];
+  const deletes: string[] = [];
+  // What is in the bucket: key to size, and when each was written (a key
+  // with no time reads as written long ago).
+  const objects = new Map<string, number>();
+  const modified = new Map<string, number>();
+  let participants: any[] = [];
+  let n = 0;
+  // The start request reaches LiveKit, which starts the egress, but its
+  // answer never comes back (a timeout, a dropped connection).
+  let loseStartAnswers = false;
+  // Refusals LiveKit gives the next starts of each kind, in order: the
+  // resource_exhausted text for each (a busy minute, or spent minutes).
+  const refusals: Record<"room" | "track", string[]> = { room: [], track: [] };
+  const realFetch = globalThis.fetch;
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const info = (e: FakeEgress) => ({
+    egress_id: e.egress_id,
+    room_name: e.room_name,
+    status: e.status,
+    [e.kind === "room" ? "room_composite" : "track_composite"]: e.request,
+    file_results: e.file_results,
+    ...(e.error ? { error: e.error } : {}),
+  });
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url.startsWith(ENV.R2_ENDPOINT)) {
+      const u = new URL(url);
+      const key = decodeURIComponent(u.pathname.replace(/^\/codecast-call-recordings\/?/, ""));
+      if (init?.method === "DELETE") {
+        deletes.push(key);
+        objects.delete(key);
+        return new Response(null, { status: 204 });
+      }
+      if (init?.method === "HEAD") {
+        const size = objects.get(key);
+        return size === undefined ? new Response(null, { status: 404 }) : new Response(null, { status: 200, headers: { "content-length": String(size), "last-modified": new Date(1_790_000_000_000).toUTCString() } });
+      }
+      if (u.searchParams.get("list-type") === "2") {
+        const prefix = u.searchParams.get("prefix") ?? "";
+        const keys = [...objects.keys()].filter((k) => k.startsWith(prefix));
+        const at = (k: string) => new Date(modified.get(k) ?? 1_700_000_000_000).toISOString();
+        return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${keys.map((k) => `<Contents><Key>${k}</Key><LastModified>${at(k)}</LastModified></Contents>`).join("")}</ListBucketResult>`, { status: 200 });
+      }
+      throw new Error(`unexpected R2 request ${init?.method ?? "GET"} ${url}`);
+    }
+    const m = url.match(/\/twirp\/livekit\.(\w+\/\w+)$/);
+    if (!m) throw new Error(`unexpected fetch ${url}`);
+    const body = JSON.parse(init?.body ?? "{}");
+    calls.push({ method: m[1], body });
+    switch (m[1]) {
+      case "Egress/StartRoomCompositeEgress":
+      case "Egress/StartTrackCompositeEgress": {
+        const kind = m[1] === "Egress/StartRoomCompositeEgress" ? "room" : "track";
+        const refusal = refusals[kind].shift();
+        if (refusal !== undefined) return json(429, { code: "resource_exhausted", msg: refusal });
+        const e: FakeEgress = { egress_id: `EG_${++n}`, room_name: body.room_name, status: "EGRESS_STARTING", kind, request: body, file_results: [] };
+        egresses.set(e.egress_id, e);
+        if (loseStartAnswers) throw new TypeError("fetch failed");
+        return json(200, info(e));
+      }
+      case "Egress/StopEgress": {
+        const e = egresses.get(body.egress_id);
+        if (!e) return json(404, { code: "not_found", msg: "egress not found" });
+        if (!["EGRESS_STARTING", "EGRESS_ACTIVE"].includes(e.status)) return json(412, { code: "failed_precondition", msg: "egress not active" });
+        e.status = "EGRESS_ENDING";
+        return json(200, info(e));
+      }
+      case "Egress/ListEgress": {
+        if (body.egress_id) {
+          const e = egresses.get(body.egress_id);
+          return e ? json(200, { items: [info(e)] }) : json(404, { code: "not_found", msg: "egress not found" });
+        }
+        const items = [...egresses.values()].filter((e) => (!body.room_name || e.room_name === body.room_name) && (!body.active || RUNNING.includes(e.status)));
+        return json(200, { items: items.map(info) });
+      }
+      case "RoomService/ListParticipants":
+        return json(200, { participants });
+      default:
+        throw new Error(`unexpected LiveKit method ${m[1]}`);
+    }
+  }) as any;
+  return {
+    egresses,
+    calls,
+    deletes,
+    objects,
+    modified,
+    stops: () => calls.filter((c) => c.method === "Egress/StopEgress").map((c) => c.body.egress_id),
+    setParticipants: (p: any[]) => (participants = p),
+    loseStartAnswers: (on: boolean) => (loseStartAnswers = on),
+    refuse: (kind: "room" | "track", ...msgs: string[]) => refusals[kind].push(...msgs),
+    starts: (kind: "room" | "track") =>
+      calls.filter((c) => c.method === (kind === "room" ? "Egress/StartRoomCompositeEgress" : "Egress/StartTrackCompositeEgress")).length,
+    fail(id: string, error: string) {
+      const e = egresses.get(id)!;
+      e.status = "EGRESS_FAILED";
+      e.error = error;
+    },
+    activate(id: string, filename: string, startedAt: number) {
+      const e = egresses.get(id)!;
+      e.status = "EGRESS_ACTIVE";
+      e.file_results = [{ filename, started_at: NS(startedAt) }];
+    },
+    complete(id: string, filename: string, startedAt: number, durationMs: number) {
+      const e = egresses.get(id)!;
+      e.status = "EGRESS_COMPLETE";
+      e.file_results = [{ filename, started_at: NS(startedAt), ended_at: NS(startedAt + durationMs), duration: NS(durationMs), size: "123456" }];
+      objects.set(filename, 123456);
+    },
+    restore: () => {
+      globalThis.fetch = realFetch;
+    },
+  };
+}

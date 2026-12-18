@@ -27,6 +27,7 @@ function fixture() {
     conversationIds: () => ({ session: "conversation" }),
     askSidecarMtimeMs: async () => { calls.push("sidecar"); return null; },
     transcriptLastRealMs: async () => { calls.push("transcript"); return null; },
+    transcriptIdleMs: async () => NaN,
     lifecycle: async () => {
       calls.push("lifecycle");
       return { status: "active", hideStateKnown: true, source: "lifecycle", inboxPinnedAt: null, hasPendingMessages: false, loopState: null, inboxKilledAt: null, inboxDismissedAt: null, inboxStashedAt: null };

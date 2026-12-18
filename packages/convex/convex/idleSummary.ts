@@ -361,7 +361,9 @@ export const classifySettle = internalMutation({
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || !conv.message_count) return { scheduled: false, reason: "no_content" };
-    if (conv.is_subagent || conv.is_workflow_sub) return { scheduled: false, reason: "subagent" };
+    // A nested row speaks through its lead; one adopted into the inbox stands
+    // as its own card, so it needs a verdict of its own (ct-113549).
+    if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return { scheduled: false, reason: "subagent" };
     if (conv.inbox_killed_at) return { scheduled: false, reason: "killed" };
     if (isClosedSession(conv)) return { scheduled: false, reason: "closed" };
     const session = await ctx.db

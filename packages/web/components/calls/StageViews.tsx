@@ -30,7 +30,7 @@ import "./callSurface.css";
 // room's guests (`guest:<id>`); a guest's roster is built from the media
 // room itself. Either way a guest is marked by identity (PersonName).
 
-function PersonActions(p: { identity: string; name: string; variant: "tile" | "row" }) {
+function PersonActions(p: { identity: string; name: string; variant: "tile" | "row"; small?: boolean }) {
   const host = useStageHost();
   return <>{host.personActions?.(p) ?? null}</>;
 }
@@ -538,7 +538,11 @@ function TrackVideo({ tile, speaking: speakingSet, muted, small, contain }: Stag
         {!small && host.FollowChip && callParticipantKind(tile.identity) === "person" && (
           <host.FollowChip identity={tile.identity} name={tile.name} variant="tile" always={tile.kind === "screen"} />
         )}
-        {!small && !tile.isLocal && <PersonActions identity={tile.identity} name={tile.name} variant="tile" />}
+        {/* A strip tile beside a share keeps only an agent's: Mute and
+            Remove are how the room stops it, share or no share. */}
+        {!tile.isLocal && (!small || callParticipantKind(tile.identity) === "agent") && (
+          <PersonActions identity={tile.identity} name={tile.name} variant="tile" small={small} />
+        )}
       </span>
       {zoomable && (
         <span

@@ -236,6 +236,7 @@ export type DeployView = {
   /** What a deploy of a target asked for (deploys.md DP13): main's head, an earlier sha again, or the rollback; null for a line's deploy or a marker. */
   action?: "deploy" | "redeploy" | "rollback" | null;
   rollback_of?: string | null;
+  waits_for?: string | null;
   /** Files under its sources that went out uncommitted with the sha. */
   dirty?: number | null;
   /** The machine that pushed it (its hostname), or for a line deploy the one whose daemon claimed it (its name). */
