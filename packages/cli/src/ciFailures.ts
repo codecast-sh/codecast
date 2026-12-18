@@ -158,14 +158,20 @@ export function unitsOf(run: CiRunRow): RawUnit[] {
   return [...out.values()];
 }
 
-/** The runs the pool started and that never got a verdict: a lease that ended without one, and no completed row. */
+/** A verdict's lane, from its name: the runner names a lane other than linux after it (codecast-ci-darwin). */
+export function laneOf(name: string): string {
+  if (name.startsWith("lane:")) return name.slice(5);
+  return /-darwin$/.test(name) ? "darwin" : "linux";
+}
+
+/** The runs the pool started and that never got a verdict: a lease that ended without one, and no completed row of its lane. */
 export function noVerdictRuns(leases: CiLeaseRow[], runs: CiRunRow[]): CiRunRow[] {
-  const verdicts = new Set(runs.filter((r) => r.status === "completed").map((r) => `${r.sha}|${r.run_kind}`));
+  const verdicts = new Set(runs.filter((r) => r.status === "completed").map((r) => `${r.sha}|${r.run_kind}|${laneOf(r.name)}`));
   const out: CiRunRow[] = [];
   for (const l of leases) {
     const kind = l.event === "pull_request" ? "landing" : "main";
     if (l.status !== "done" || l.conclusion === "success" || (l.conclusion ?? "").startsWith("superseded")) continue;
-    if (verdicts.has(`${l.sha}|${kind}`)) continue;
+    if (verdicts.has(`${l.sha}|${kind}|${l.lane}`)) continue;
     out.push({
       sha: l.sha, name: `lane:${l.lane}`, run_kind: kind, status: "completed", conclusion: "infra", started_at: l.claimed_at ?? l.queued_at,
       host: l.host, run_id: l.run_id, landing: l.landing, no_verdict: l.conclusion ?? "none", jobs: [],
@@ -286,6 +292,8 @@ export type FailureReport = {
   top_tests: Offender[];
   ambiguous: { sha: string; run_kind: string; why: string }[];
   runs: ClassifiedRun[];
+  /** What the numbers cannot show, for a reader of --json. */
+  caveats: string[];
 };
 
 /** The breakdown over runs started in [since, until): earlier and later runs serve only as bases and next verdicts. */
@@ -323,6 +331,7 @@ export function failureReport(verdicts: CiRunRow[], leases: CiLeaseRow[], histor
     since, until: Number.isFinite(until) ? until : Date.now(), kinds, top_jobs: rank(jobs), top_tests: rank(tests),
     ambiguous: classified.filter((r) => r.cause === "ambiguous").map((r) => ({ sha: r.sha, run_kind: r.run_kind, why: r.units.find((u) => u.cause === "ambiguous")!.why })),
     runs: classified,
+    caveats: [FLAKY_CAVEAT],
   };
 }
 

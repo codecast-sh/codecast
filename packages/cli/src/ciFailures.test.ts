@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { classify, FLAKY_CAVEAT, failureLines, failureReport, gitHistory, jobInfra, NO_HISTORY, noVerdictRuns, testPath, unitKey, unitsOf, type CiJobRow, type CiLeaseRow, type CiRunRow, type History } from "./ciFailures";
+import { classify, FLAKY_CAVEAT, laneOf, failureLines, failureReport, gitHistory, jobInfra, NO_HISTORY, noVerdictRuns, testPath, unitKey, unitsOf, type CiJobRow, type CiLeaseRow, type CiRunRow, type History } from "./ciFailures";
 
 // The CI-failure classifier (ct-113778): each red runner verdict under exactly one cause. Synthetic data only.
 
@@ -187,6 +187,19 @@ describe("review fixes (ct-113778)", () => {
     expect(rep.kinds.main).toMatchObject({ runs: 4, red: 3, by_cause: { infra: 2 } });
     expect(rep.kinds.landing).toMatchObject({ runs: 1, red: 1, by_cause: { infra: 1 } });
     expect(rep.runs.find((r) => r.sha === "d")!.units[0]!.why).toBe("the run ended without a verdict (refused)");
+  });
+
+  test("a lease is matched to a verdict of its own lane: darwin ending infra beside a green linux verdict is a red", () => {
+    expect([laneOf("codecast-ci"), laneOf("codecast-ci-darwin"), laneOf("lane:darwin")]).toEqual(["linux", "darwin", "darwin"]);
+    const lease = (lane: string, conclusion: string): CiLeaseRow =>
+      ({ sha: "b", lane, event: "push", status: "done", conclusion, host: "mac-1", run_id: `l-${lane}`, landing: null, queued_at: 10, claimed_at: 20 });
+    const runs = [run("a", green()), run("b", green())];
+    expect(noVerdictRuns([lease("linux", "success"), lease("darwin", "infra")], runs).map((r) => [r.sha, r.name, r.no_verdict])).toEqual([["b", "lane:darwin", "infra"]]);
+    // With its darwin verdict recorded, the darwin lease is no red.
+    expect(noVerdictRuns([lease("darwin", "infra")], [...runs, run("b", [], { name: "codecast-ci-darwin", conclusion: "infra" })])).toEqual([]);
+    const rep = failureReport(runs, [lease("darwin", "infra")], world([["a", []], ["b", []]]), 0);
+    expect(rep.kinds.main).toMatchObject({ runs: 3, red: 1, by_cause: { infra: 1 } });
+    expect(rep.caveats).toEqual([FLAKY_CAVEAT]);
   });
 
   test("a typecheck job's package comes from its name", () => {
