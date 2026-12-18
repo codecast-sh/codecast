@@ -1,6 +1,8 @@
-// A decision's team thread on the phone (convex decisionThread.ts; the web's
-// components/decisions/DecisionDiscussion.tsx on the shared comment
-// components). The same thread: replies, @mentions of people, roles and the
+// A decision's thread with the session that owns it, on the phone (convex
+// decisionThread.ts; the web's components/decisions/DecisionDiscussion.tsx on
+// the shared comment components). Talking to the session is a primary way to
+// answer, so the box is always open under the answers, and every message
+// reaches the session. The same thread: replies, @mentions of people, roles and the
 // session, edit and remove your own, markdown with pills, photos, a draft that
 // survives leaving the screen, resolve, the "New" line, and the decision's
 // session's answers when someone asks it elsewhere. Opening the screen reads it.
@@ -20,7 +22,7 @@ import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import { useDecisionThread, useDecisionThreadReadAt, useDecisionThreadUnread } from '@codecast/web/hooks/useDecisionThread';
 import { useWatchEffect } from '@codecast/web/hooks/useWatchEffect';
 import { commentAuthorName, firstUnreadIndex, isOwnComment, isThreadResolved, withImages, type Comment } from '@codecast/web/lib/commentThread';
-import { decisionThreadComments, markDecisionThreadRead, newDecisionCommentId, sendDecisionComment } from '@codecast/web/lib/decisionThread';
+import { decisionThreadComments, discussDecision, markDecisionThreadRead } from '@codecast/web/lib/decisionThread';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 const api = _api as any;
@@ -108,13 +110,13 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
     if (!text.trim()) return;
     const parent = replyTo && !replyTo._id.startsWith('dcstub-') ? replyTo._id : undefined;
     setReplyTo(null);
-    const why = await sendDecisionComment(decisionId, text, newDecisionCommentId(), parent);
+    const why = await discussDecision(decisionId, text, parent);
     toast(why);
   };
 
   return (
     <View style={styles.wrap}>
-      <Text style={styles.kicker}>Comments</Text>
+      <Text style={styles.kicker}>Talk to {ownerName}</Text>
       {comments.map((c, i) => (
         <View key={c.client_id ?? c._id}>
           {i === firstNew ? <Text style={[styles.newLine, { color: Theme.cyan }]}>New</Text> : null}
@@ -144,7 +146,7 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
         <ChatComposerBar
           channelId={undefined}
           draftKey={`comment:decision:${decisionId}`}
-          placeholder="Comment for the team"
+          placeholder={`Message ${ownerName}…`}
           mentionCandidates={mentionCandidates}
           editing={editing}
           onCancelEdit={() => setEditing(null)}
@@ -158,7 +160,7 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
 
 const styles = themedStyles((Theme) => StyleSheet.create({
   wrap: { gap: Spacing.sm, marginTop: Spacing.lg },
-  kicker: { fontSize: 12, fontWeight: '600', color: Theme.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 },
+  kicker: { fontSize: 14, fontWeight: '600', color: Theme.text },
   row: { gap: 2, paddingVertical: 4 },
   agent: { backgroundColor: Theme.card, borderRadius: BorderRadius.md, padding: Spacing.sm },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6 },

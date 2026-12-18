@@ -35,7 +35,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/decisions/AnsweredFeed.tsx:FeedEntry": { handles: "draws the card's record and no link to its session" },
   "components/decisions/DecisionAnswerControls.tsx:GenericAnswerControls": { handles: "no pass or generic answers for a card" },
   "components/decisions/DecisionCompactCard.tsx:DecisionCompactCard": { handles: "the view names the pass, not the session, and has no thread or stack box", via: "DecisionCompactCardView" },
-  "components/decisions/DecisionDocument.tsx:DocumentBody": { handles: "no Comment for the team or Open the session" },
+  "components/decisions/DecisionDocument.tsx:DocumentBody": { handles: "no box to talk to a session or Open the session" },
   "components/decisions/DecisionListRow.tsx:DecisionListRow": { handles: "no owner button to assign it" },
   "components/decisions/DecisionParties.tsx:AskingSession": { handles: "AskingSessionView draws nothing for a card", via: "AskingSessionView" },
   "components/decisions/DecisionParties.tsx:AskingSessionView": { handles: "no session name or link to the ask for a card" },

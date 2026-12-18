@@ -133,9 +133,9 @@ test("the sheet seats the reasoning, the options and the thread as cells of one 
   expect(grid.children).toHaveLength(3);
   expect(grid.children[0].classList.contains("decision-sheet-context")).toBe(true);
   expect(grid.children[1].classList.contains("decision-sheet-options")).toBe(true);
-  // The thread's cell: empty, so drawn as nothing, until someone writes in the thread.
+  // The thread's cell holds the box to talk to the session, open before anyone has written.
   expect(grid.children[2].classList.contains("decision-sheet-thread")).toBe(true);
-  expect(grid.children[2].childElementCount).toBe(0);
+  expect(grid.children[2].querySelector("[data-decision-thread]")).not.toBeNull();
   unmount();
 });
 
@@ -144,9 +144,9 @@ test("a question with no reasoning keeps one column", async () => {
   const { pane, unmount } = await mount(<SessionDecisionCard item={bare} stepper={null} />);
   const grid = pane.querySelector(".decision-sheet-grid")!;
   expect(grid.getAttribute("data-split")).toBe("false");
-  // The options, and the thread's cell after them, which draws nothing while empty.
+  // The options, and the thread's cell after them with the box to talk to the session.
   expect([...grid.children].map((c) => c.className.split(" ")[0])).toEqual(["decision-sheet-options", "decision-sheet-thread"]);
-  expect(grid.children[1].childElementCount).toBe(0);
+  expect(grid.children[1].querySelector("[data-decision-thread]")).not.toBeNull();
   unmount();
 });
 

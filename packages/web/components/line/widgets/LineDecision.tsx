@@ -398,7 +398,7 @@ function Talk({ decision, label, onClose }: { decision: SessionDecisionItem; lab
       ) : (
         <button type="button" className="ld-talk-earlier" onClick={() => setEarlier(true)} data-line-decision-earlier>Its work before it asked</button>
       ))}
-      <DecisionDiscussion decisionId={decision._id} open askFirst onOpenChange={(o) => { if (!o) onClose(); }} askerName={label ? label.replace(/^The /, "the ") : undefined} />
+      <DecisionDiscussion decisionId={decision._id} open title={false} askerName={label ? label.replace(/^The /, "the ") : undefined} />
     </>
   );
 }

@@ -186,6 +186,9 @@ export default function DecisionScreen() {
             </View>
           ) : null}
 
+          {/* Talking to the session is a primary answer: its box sits right under the answers. */}
+          <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />
+
           <View style={styles.footer}>
             <TouchableOpacity onPress={() => answer({ dismiss: true })} hitSlop={8}>
               <Text style={styles.footerText}>Dismiss</Text>
@@ -218,7 +221,6 @@ export default function DecisionScreen() {
             ) : null}
           </View>
           {handoff === 'park' ? <ParkPanel decisionId={decisionId} onDone={() => { setHandoff(null); goNext(); }} /> : handoff ? <HandoffPanel key={handoff} mode={handoff} decisionId={decisionId} holderKey={row?.holder_key} onDone={goNext} /> : null}
-          <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />
         </ScrollView>
       </KeyboardAvoidingView>
     </>

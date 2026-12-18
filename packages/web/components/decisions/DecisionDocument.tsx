@@ -1,12 +1,11 @@
 "use client";
 
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, Check, MessageSquare, MessagesSquare } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, MessagesSquare } from "lucide-react";
 import { useInboxStore, type SessionDecisionItem, type DecisionDetailItem } from "../../store/inboxStore";
 import { useSyncTaskEvidence, useTaskEvidenceByShortId } from "../../hooks/useSyncTaskEvidence";
-import { useDecisionThread } from "../../hooks/useDecisionThread";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
 import { DoubtChip } from "../line/DoubtChip";
 import { formatTimeAgo } from "../../lib/messageNavigator";
@@ -79,8 +78,6 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   // A card's cause task may carry the author's change guide; its evidence row holds it.
   useSyncTaskEvidence(a.cardTask);
   const guide = useTaskEvidenceByShortId(a.cardTask)?.change_guide ?? null;
-  const discussion = useDecisionThread(decision._id);
-  const [discussOpen, setDiscussOpen] = useState(false);
 
   // Once answered, "Open the session" selects the session that asked, at its ask.
   const jumpToAsk = useJumpToDecisionAsk(decision.conversation_id, decision._id, decision.question);
@@ -157,27 +154,13 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {/* The card asks, answers and records in one place: no option list or answer footer beside it. */}
         {priorityCard && <section className="mt-5" data-decision-priority-card><PriorityCardDecision decision={decision} card={priorityCard} onAnswer={onAnswer} /></section>}
 
-        {/* Comments are for the team. A priority card is its person's alone
-            and is acted on only through the card, so it has none. */}
-        {!priorityCard && <div className="mt-4 flex items-center gap-2.5 flex-wrap" data-decision-discuss>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => { setDiscussOpen(true); requestAnimationFrame(() => document.getElementById("discuss")?.scrollIntoView({ block: "nearest", behavior: "smooth" })); }}
-            data-decision-discuss-button
-          >
-            <MessageSquare />Comment for the team{discussion.rows.length > 0 && <span className="text-sol-text-dim">{discussion.rows.length}</span>}
-          </Button>
-        </div>}
-
-        {/* ── The team thread (ct-74449): people and the session that owns the
-            decision. It sits under the question and the button that opens
-            it, above the evidence, so what the team said reads first. ── */}
-        {!priorityCard && (discussOpen || discussion.rows.length > 0) && (
+        {/* ── Talking to the session that owns the decision (ct-74449) is a
+            primary answer, so its box is always open, under the question and
+            above the evidence, with what was said so far. A priority card is
+            its person's alone and is acted on only through the card. ── */}
+        {!priorityCard && (
           <section className="mt-5" id="discuss" data-decision-discuss-section>
-            <h2 className="decision-kicker mb-3">Comments</h2>
-            <DecisionDiscussion decisionId={decision._id} open={discussOpen} onOpenChange={setDiscussOpen} bare />
+            <DecisionDiscussion decisionId={decision._id} />
           </section>
         )}
 
