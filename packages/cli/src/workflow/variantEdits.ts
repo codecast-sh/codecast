@@ -166,7 +166,8 @@ export function variantEdits(raw: RawGraph, own: Map<string, Record<string, Attr
     if (!nodes.has(anchor) && !edges.some((e) => e.from === anchor || e.to === anchor)) throw new Error(`${what}: ${baseName} has no station ${anchor}; its stations: ${stations()}`);
     if (shapeOf(nodes.get(anchor) ?? {}) === "Mdiamond" && anchorKey === "before") throw new Error(`${what}: nothing comes before the start; place ${id} after="${anchor}"`);
     if (isExit(nodes.get(anchor)) && anchorKey === "after") throw new Error(`${what}: ${anchor} ends the flow; place ${id} before="${anchor}"`);
-    if (anchorKey === "before" || !isShape(anchor, "tripleoctagon")) notInFan(anchor, what, `placing ${id} ${anchorKey} it`);
+    // Before a fan-out takes only the edges into it, and after a join only those out of it: neither touches a branch.
+    if (!isShape(anchor, anchorKey === "before" ? "component" : "tripleoctagon")) notInFan(anchor, what, `placing ${id} ${anchorKey} it`);
     // The way back a failure takes: fix=, else the anchor's own (to a station, not an end), else the one the backbone
     // names for a station placed where its anchor has none (graph [fix="brief"]).
     let fix: string | null = null;
