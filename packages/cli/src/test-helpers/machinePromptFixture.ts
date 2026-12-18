@@ -33,6 +33,7 @@ import { BackendSwitchHoldError } from "../claudeSdk/switchBackend";
 import { ghosttyPane } from "../ghostty";
 import { orcaPane } from "../orca";
 import { unreachableTerminalOf } from "../../../shared/contracts/deliveryHold";
+import { isAccountCopyDialog } from "../accountCopyResume.js";
 import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "../tmuxPaneState.js";
 import * as interactivePrompt from "../interactivePrompt";
 import { planSessionTeardown } from "../sessionProcessMatcher";
@@ -316,7 +317,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     messageRetryTimers: new Map(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
     checkForInteractivePrompt: async () => {},
-    claudeSdkBackend: sdk, SdkQuestionOpenError, isMachineSent, setMachineSent, deliveryRecordUuid, ensureManagedSessionHeartbeat: () => {},
+    claudeSdkBackend: sdk, SdkQuestionOpenError, isMachineSent, setMachineSent, deliveryRecordUuid, ensureManagedSessionHeartbeat: () => {}, isAccountCopyDialog,
   };
   if (!fixtureFactory) {
     const names = [

@@ -122,6 +122,14 @@ export interface Config extends CloudSessionSyncSettings {
   // `cast accounts codex reset-credit` (a person typing a command) is unaffected.
   codex_reset_credit_auto?: boolean;
 
+  // --- Claude sessions moved to another account ---
+  // Claude Code refuses to continue a session on another account and offers a
+  // copy, which shares the whole history with that account. May codecast take
+  // the copy itself when it moved the session between two logins saved on this
+  // machine? Default OFF: the two can be in different organizations, and what
+  // was shared cannot be taken back. Off, the person is asked each time.
+  claude_account_copy_auto?: boolean;
+
   // --- Update behavior ---
   // index.ts wrote `auto_update`; daemon.ts wrote `desktop_auto_update` (opt out of
   // the daemon updating the desktop app out-of-band, default: on). Both are real
