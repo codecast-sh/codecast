@@ -80,4 +80,3 @@ describe('guidance repo fixtures', () => {
     expect(readFileSync(join(dir, 'src/b.ts'), 'utf8')).toBe('export const b = 2;\n');
   });
 });
-
