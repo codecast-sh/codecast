@@ -231,7 +231,7 @@ export const pinLine = query({
       if (!(String(conv.user_id) === String(p.user_id) ? await r.vis.listedTo(conv, ws.teamId) : await r.canRead(p))) return null;
     }
     if (!(await featureCheck(ctx)(p.workspace))) return null;
-    return { short_id: p.short_id, title: p.title, rank: await positionOf(ctx, r, p), ...criticalCounts(p) };
+    return { short_id: p.short_id, title: p.title, rank: await positionOf(ctx, r, p), ...criticalCounts(p), plan_id: p.plan_id ? String(p.plan_id) : null };
   },
 });
 
