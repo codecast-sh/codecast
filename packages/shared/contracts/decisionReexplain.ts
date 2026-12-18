@@ -57,6 +57,12 @@ export function reexplainText(row: ReexplainRow | null | undefined): string | nu
   return mine.text;
 }
 
+/** A rewrite still marked running past its expiry: the scheduled expire is late (the server's queue lags), so the reader is not kept waiting on it. */
+export function reexplainOverdue(row: ReexplainRow | null | undefined, now: number): boolean {
+  const mine = row?.reexplain ?? null;
+  return mine?.status === "pending" && now - mine.at > REEXPLAIN_EXPIRE_MS;
+}
+
 /** The failure to show for this window's last request, if it failed. */
 export function reexplainFailure(row: ReexplainRow | null | undefined): string | null {
   const mine = row?.reexplain ?? null;

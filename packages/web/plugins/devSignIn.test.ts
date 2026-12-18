@@ -50,13 +50,18 @@ describe("adminCheckout", () => {
     checkout(main, `CONVEX_SELF_HOSTED_URL=${PROD}\nCONVEX_SELF_HOSTED_ADMIN_KEY=k\n`);
     expect(adminCheckout(tmp(), PROD, path.join(main, ".git"))).toBe(main);
   });
-  test("none when the key is for another deployment, or missing", () => {
+  test("none when the env names another deployment", () => {
     const other = tmp();
     checkout(other, "CONVEX_SELF_HOSTED_URL=https://elsewhere\nCONVEX_SELF_HOSTED_ADMIN_KEY=k\n");
     expect(adminCheckout(other, PROD, null)).toBeNull();
-    const keyless = tmp();
-    checkout(keyless, `CONVEX_SELF_HOSTED_URL=${PROD}\n`);
-    expect(adminCheckout(keyless, PROD, null)).toBeNull();
+  });
+  test("for prod without a key in the env, the main checkout's run.sh, which takes the key from the vault", () => {
+    const main = tmp();
+    checkout(main, "CONVEX_DEPLOYMENT=\n");
+    const worktree = tmp();
+    checkout(worktree, "CONVEX_DEPLOYMENT=\n");
+    expect(adminCheckout(worktree, PROD, path.join(main, ".git"))).toBe(main);
+    expect(adminCheckout(worktree, "https://elsewhere", path.join(main, ".git"))).toBeNull();
   });
 });
 
