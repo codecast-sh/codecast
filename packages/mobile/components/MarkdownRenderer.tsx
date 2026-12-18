@@ -14,6 +14,8 @@ import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import { copyToClipboard } from '@/lib/clipboard';
 import { openLink } from '@/lib/links';
+import { MsgChip } from '@/components/session/MsgChip';
+import { askCiteTarget } from '@codecast/web/lib/askSession';
 // The URL vocabulary is shared with the deep-link router and the plain-text
 // surfaces (lib/linkRoutes) — markdown prose, bash output and a tapped link all
 // recognise and normalise the same thing.
@@ -211,6 +213,9 @@ function renderInlineNode(node: Nodes, ctx: MdCtx, k: string): React.ReactNode {
       return <MentionedCode key={k} value={node.value}><RNText style={style}>{markedRuns(node.value, ctx.found, `${k}h`)}</RNText></MentionedCode>;
     }
     case 'link': {
+      // Ask this session's `msg N`: a chip that jumps to the message (components/session/MsgChip).
+      const cited = askCiteTarget(node.url);
+      if (cited) return <MsgChip key={k} messageId={cited}>{plainText(node)}</MsgChip>;
       // A codecast object URL becomes a rich in-app pill, not an external link
       // (web's EntityAwareLink parity).
       const entityRef = linkedEntity(node.url);
