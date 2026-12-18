@@ -737,6 +737,7 @@ async function keepVersion(ctx: any, row: SecretRow, by: Id<"users">, now: numbe
     has_otp: row.has_otp,
     ...(row.exposed_at ? { exposed_at: row.exposed_at } : {}),
     ...(row.value_digest ? { value_digest: row.value_digest } : {}),
+    current_from: valueVersion(row),
     rotated_at: now,
     rotated_by: by,
     expires_at: now + SECRET_VERSION_TTL_MS,

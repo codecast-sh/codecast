@@ -55,11 +55,12 @@ async function markExposure(ctx: Ctx, row: SecretRow, losers: string[], now: num
   let holders = 0;
   for (const u of losers) if (await held(ctx, row._id, u, since)) holders++;
   if (holders && !row.exposed_at) await ctx.db.patch(row._id, { exposed_at: now });
-  // by_secret orders by rotated_at: each kept value was current from the rotation before it (or the secret's creation) until its own.
+  // Each kept value was current from its stamp until its own rotation; one kept before the stamp takes the rotation before it
+  // (or the secret's creation), which only starts earlier, so it marks more, never less.
   const versions: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", row._id)).collect();
   for (const [i, ver] of versions.entries()) {
     if (ver.expires_at <= now || ver.exposed_at) continue;
-    const from = i > 0 ? versions[i - 1].rotated_at : row.created_at;
+    const from = ver.current_from ?? (i > 0 ? versions[i - 1].rotated_at : row.created_at);
     for (const u of losers) {
       if (await held(ctx, row._id, u, from, ver.rotated_at)) {
         await ctx.db.patch(ver._id, { exposed_at: now });
