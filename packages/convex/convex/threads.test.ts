@@ -9,8 +9,13 @@ import {
   taskThreadParticipants,
   touchThread,
 } from "./threadReads";
-import { dismiss, listMineRows, markAllRead, markRead, unreadByWorkspace, unreadCount } from "./threads";
+import { dismiss, listMineRows, markAllRead, markRead } from "./threads";
 import { ALICE, BOB, CAROL, BOT, TEAM, CHANNEL, CONVERSATION, PERSONAL_CONVERSATION, TASK, TOKEN, users, conversation, context, call, as, rows, rowOf, inbox } from "./testThreads";
+
+// The viewer's threads that wait on them: unread entries marked for_you, as the web badge counts them.
+async function forYouCount(ctx: any): Promise<number> {
+  return (await inbox(ctx, {})).entries.filter((e: any) => e.unread > 0 && e.for_you).length;
+}
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
 // honest when two writes land inside one millisecond.
@@ -226,13 +231,13 @@ describe("touch per kind", () => {
       setLevel(ctx, ALICE, "all");
       await agentPost(ctx, "started", "progress");
       expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 1, for_you: false });
-      expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+      expect(await forYouCount(ctx)).toBe(0);
       // A handoff posts as a review: news, but it asks no one in particular.
       await agentPost(ctx, "Handoff: done", "review");
       expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 2, for_you: false });
       await agentPost(ctx, "@alice which key?", "blocker");
       expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 3, for_you: true });
-      expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(1);
+      expect(await forYouCount(ctx)).toBe(1);
       // The level changed under an already-moved row: the progress note drops
       // out of the unread without a sweep; the review and the blocker stay.
       setLevel(ctx, ALICE, "needs_person");
@@ -360,7 +365,7 @@ describe("task thread membership: earned by a human act, never by identity", () 
     });
     expect(rowOf(ctx, ALICE, "task")).toMatchObject({ last_read_at: 0 });
     expect((await inbox(ctx)).entries).toEqual([]);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
 
     // Alice writes in the thread by hand: her row is hers to keep. An agent
     // reply after that reaches her as unread.
@@ -392,7 +397,7 @@ describe("task thread membership: earned by a human act, never by identity", () 
       participants: [ALICE], activityAt: 100,
     });
     expect((await inbox(ctx)).entries).toEqual([]);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
   });
 });
 
@@ -420,10 +425,10 @@ describe("for_you: a person's reply waits on you, an agent's only when it asks",
     await call(sendMessage, ctx, { channel_id: CHANNEL, content: "me too", thread_root_id: root.message_id });
     await call(sendMessage, as(ctx, BOT), { channel_id: CHANNEL, content: "status: 2 of 5", thread_root_id: root.message_id });
     expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 1, for_you: false });
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
     await call(sendMessage, as(ctx, BOT), { channel_id: CHANNEL, content: "@alice which branch?", thread_root_id: root.message_id });
     expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 2, for_you: true });
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(1);
+    expect(await forYouCount(ctx)).toBe(1);
     await call(markRead, ctx, { kind: "chat", root_key: String(root.message_id) });
     await call(sendMessage, bob, { channel_id: CHANNEL, content: "thoughts?", thread_root_id: root.message_id });
     expect((await inbox(ctx)).entries[0]).toMatchObject({ unread: 1, for_you: true });
@@ -437,21 +442,21 @@ describe("for_you: a person's reply waits on you, an agent's only when it asks",
   });
 });
 
-describe("listMine and unreadCount", () => {
+describe("listMine", () => {
   test("a row whose entity the viewer can no longer see is dropped and not counted", async () => {
     const ctx = await context(ALICE);
     const bob = as(ctx, BOB);
     await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "hey" });
     await call(addConversationComment, as(ctx, ALICE), { conversation_id: CONVERSATION, content: "hey back" });
     expect((await inbox(bob)).entries.length).toBe(1);
-    expect(await call(unreadCount, bob, { team_id: TEAM })).toBe(1);
+    expect(await forYouCount(bob)).toBe(1);
     // Alice locks the conversation private: Bob's row stays, but his inbox
     // and badge no longer show it.
     const conv = ctx.db._tables.conversations.find((c: any) => c._id === CONVERSATION);
     conv.is_private = true;
     conv.team_visibility = undefined;
     expect((await inbox(bob)).entries).toEqual([]);
-    expect(await call(unreadCount, bob, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(bob)).toBe(0);
     expect(rowOf(ctx, BOB, "comment")).toBeDefined();
 
     // The same for a task the viewer was taken off.
@@ -469,8 +474,7 @@ describe("listMine and unreadCount", () => {
     expect(rowOf(ctx, ALICE, "comment").team_id).toBeUndefined();
     const ids = [`comment:${PERSONAL_CONVERSATION}:global`];
     expect((await inbox(ctx, {})).entries.map((e: any) => e._id)).toEqual(ids);
-    expect((await inbox(ctx, { team_id: TEAM })).entries.map((e: any) => e._id)).toEqual(ids);
-    expect(await call(unreadCount, ctx, {})).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
   });
 
   test("one list across every workspace: personal and team threads together, counted and swept together", async () => {
@@ -490,32 +494,25 @@ describe("listMine and unreadCount", () => {
     personal.last_activity_at = replyAt;
     expect(team.team_id).toBe(TEAM);
     expect(personal.team_id).toBeUndefined();
-    // Every caller gets the same list, whatever workspace it names.
     const expected = [`comment:${PERSONAL_CONVERSATION}:global`, `task:${TASK}`].sort();
-    for (const args of [{}, { team_id: TEAM }]) {
-      const entries = (await inbox(ctx, args)).entries;
-      expect(entries.map((e: any) => e._id).sort()).toEqual(expected);
-      // Each entry keeps its workspace, for the card's mark.
-      expect(entries.find((e: any) => e.kind === "task").team_id).toBe(TEAM);
-      expect(entries.find((e: any) => e.kind === "comment").team_id).toBeUndefined();
-    }
+    const entries = (await inbox(ctx, {})).entries;
+    expect(entries.map((e: any) => e._id).sort()).toEqual(expected);
+    // Each entry keeps its workspace, for the card's mark.
+    expect(entries.find((e: any) => e.kind === "task").team_id).toBe(TEAM);
+    expect(entries.find((e: any) => e.kind === "comment").team_id).toBeUndefined();
     // The rows feed the sidebar badge counts is the same list, from anywhere.
     const feed = await call(listMineRows, ctx, {});
     expect(feed.entries.map((e: any) => e._id).sort()).toEqual(expected);
-    expect(await call(listMineRows, ctx, { team_id: TEAM })).toEqual(feed);
-    // The old server badge counts both workspaces' news, from anywhere.
-    expect(await call(unreadCount, ctx, {})).toBe(2);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(2);
-    // The switcher has no workspace to send you to any more.
-    expect(await call(unreadByWorkspace, ctx, { active: "personal" })).toEqual([]);
+    // The badge counts both workspaces' news.
+    expect(await forYouCount(ctx)).toBe(2);
     // A one-workspace sweep (older clients) stays in its workspace...
     await call(markAllRead, ctx, { team_id: TEAM });
-    expect(await call(unreadCount, ctx, {})).toBe(1);
+    expect(await forYouCount(ctx)).toBe(1);
     expect(personal.last_read_at).toBeLessThan(personal.last_activity_at);
     // ...and the Threads page's sweep takes every workspace.
     await call(markAllRead, ctx, { every_workspace: true });
     expect(personal.last_read_at).toBeGreaterThanOrEqual(personal.last_activity_at);
-    expect(await call(unreadCount, ctx, {})).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
   });
 
   test("unread rules: own rows never count, agent rows always do, placeholders never do", async () => {
@@ -544,13 +541,13 @@ describe("listMine and unreadCount", () => {
     await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
     const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "root" });
     await call(sendMessage, bob, { channel_id: CHANNEL, content: "reply", thread_root_id: root.message_id });
-    const first = await inbox(ctx, { team_id: TEAM, limit: 2 });
+    const first = await inbox(ctx, { limit: 2 });
     expect(first.entries.map((e: any) => e.kind)).toEqual(["chat", "task"]);
     expect(first.has_more).toBe(true);
-    const second = await inbox(ctx, { team_id: TEAM, limit: 2, cursor: first.next_cursor });
+    const second = await inbox(ctx, { limit: 2, cursor: first.next_cursor });
     expect(second.entries.map((e: any) => e.kind)).toEqual(["comment"]);
     expect(second.has_more).toBe(false);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(3);
+    expect(await forYouCount(ctx)).toBe(3);
   });
 
   test("the first page names every unread row below it, so a held row read elsewhere can clear", async () => {
@@ -560,16 +557,16 @@ describe("listMine and unreadCount", () => {
     await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
     const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "root" });
     await call(sendMessage, bob, { channel_id: CHANNEL, content: "reply", thread_root_id: root.message_id });
-    const first = await inbox(ctx, { team_id: TEAM, limit: 1 });
+    const first = await inbox(ctx, { limit: 1 });
     expect(first.entries.map((e: any) => e.kind)).toEqual(["chat"]);
     expect(first.older_unread.entries.map((e: any) => e.kind)).toEqual(["task", "comment"]);
     // The scan saw every row, so nothing below it is unknown.
     expect(first.older_unread.floor).toBe(0);
     // Read on another device: the next first page no longer names it.
     await call(markRead, ctx, { kind: "comment", root_key: `${CONVERSATION}:global` });
-    expect((await inbox(ctx, { team_id: TEAM, limit: 1 })).older_unread.entries.map((e: any) => e.kind)).toEqual(["task"]);
+    expect((await inbox(ctx, { limit: 1 })).older_unread.entries.map((e: any) => e.kind)).toEqual(["task"]);
     // Only the first page reconciles; older pages carry none.
-    expect((await inbox(ctx, { team_id: TEAM, limit: 1, cursor: first.next_cursor })).older_unread).toBeUndefined();
+    expect((await inbox(ctx, { limit: 1, cursor: first.next_cursor })).older_unread).toBeUndefined();
   });
 
   test("listMineRows is listMine's first page and older_unread without the payload", async () => {
@@ -577,8 +574,8 @@ describe("listMine and unreadCount", () => {
     const bob = as(ctx, BOB);
     await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
     await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
-    const full = await inbox(ctx, { team_id: TEAM });
-    const rows = await call(listMineRows, ctx, { team_id: TEAM });
+    const full = await inbox(ctx, {});
+    const rows = await call(listMineRows, ctx, {});
     expect(rows).toEqual({ entries: full.entries, has_more: full.has_more, older_unread: full.older_unread });
   });
 });
@@ -612,11 +609,11 @@ describe("markRead and markAllRead", () => {
     const bob = as(ctx, BOB);
     await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
     await call(webAddComment, bob, { short_id: "ct-1", text: "task" });
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(2);
+    expect(await forYouCount(ctx)).toBe(2);
     expect(await call(markAllRead, ctx, { team_id: TEAM, kind: "task" })).toEqual({ marked: 1 });
     expect((await inbox(ctx)).entries.map((e: any) => [e.kind, e.unread])).toEqual([["task", 0], ["comment", 1]]);
     expect(await call(markAllRead, ctx, { team_id: TEAM })).toEqual({ marked: 1 });
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
   });
 });
 
@@ -648,7 +645,7 @@ describe("migration and backfill", () => {
     expect(keys(BOB)).toEqual([`${CONVERSATION}:global`]);
     expect(keys(CAROL)).toEqual([`${CONVERSATION}:msg:messages_1`]);
     for (const r of rows(ctx)) expect(r.last_read_at).toBe(r.last_activity_at);
-    expect(await call(unreadCount, ctx, { team_id: TEAM })).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
     // Re-running changes nothing.
     const before = rows(ctx).length;
     await call(backfillThreadReads, ctx, { kind: "comment" });

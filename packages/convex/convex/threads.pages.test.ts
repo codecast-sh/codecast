@@ -4,8 +4,13 @@ import { addComment as addConversationComment } from "./comments";
 import { webAddComment } from "./tasks";
 import { deleteForWeb, submitComments } from "./artifacts";
 import { backfillThreadReads } from "./threadReads";
-import { markRead, unreadCount } from "./threads";
+import { markRead } from "./threads";
 import { ALICE, BOB, CAROL, TEAM, CHANNEL, CONVERSATION, context, call, as, rows, rowOf, inbox } from "./testThreads";
+
+// The viewer's threads that wait on them: unread entries marked for_you, as the web badge counts them.
+async function forYouCount(ctx: any): Promise<number> {
+  return (await inbox(ctx, {})).entries.filter((e: any) => e.unread > 0 && e.for_you).length;
+}
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
 // honest when two writes land inside one millisecond.
@@ -63,7 +68,7 @@ describe("page kind", () => {
     // The payload never ships commenter emails, and never the artifact's keys.
     expect("author_email" in alice.payload.pages[0].comments[0]).toBe(false);
     expect("owner_key" in alice.payload.pages[0]).toBe(false);
-    expect(await call(unreadCount, ctx, {})).toBe(1);
+    expect(await forYouCount(ctx)).toBe(1);
     expect((await inbox(as(ctx, BOB), {})).entries[0].unread).toBe(0);
   });
 
@@ -91,7 +96,7 @@ describe("page kind", () => {
     // The mention filed Carol's row, but she has not commented: dropped.
     expect(rowOf(ctx, CAROL, "page")).toBeDefined();
     expect((await inbox(as(ctx, CAROL), {})).entries).toEqual([]);
-    expect(await call(unreadCount, as(ctx, CAROL), {})).toBe(0);
+    expect(await forYouCount(as(ctx, CAROL))).toBe(0);
     // Her first comment opens it.
     await submitPageComment(ctx, { token: "page-token-carol", text: "on it" });
     expect((await inbox(as(ctx, CAROL), {})).entries[0].unread).toBe(0);
@@ -111,7 +116,7 @@ describe("page kind", () => {
       expect(r).toMatchObject({ kind: "page", root_key: String(ARTIFACT), artifact_id: ARTIFACT, last_activity_at: 200, last_read_at: 200 });
       expect(r.team_id).toBeUndefined();
     }
-    expect(await call(unreadCount, ctx, {})).toBe(0);
+    expect(await forYouCount(ctx)).toBe(0);
     // Re-running changes nothing.
     const before = rows(ctx).length;
     await call(backfillThreadReads, ctx, { kind: "page" });
@@ -158,10 +163,8 @@ describe("page threads across workspaces", () => {
     // An anonymous reader: nobody from the team is in the discussion.
     const anon = { ...ctx, auth: { async getUserIdentity() { return null; } } };
     await submitPageComment(anon, { name: "", text: "yeah i should arrive here" });
-    for (const args of [{}, { team_id: TEAM }]) {
-      expect((await inbox(ctx, args)).entries.map((e: any) => e._id)).toEqual([`page:${ARTIFACT}`]);
-      expect(await call(unreadCount, ctx, args)).toBe(1);
-    }
+    expect((await inbox(ctx, {})).entries.map((e: any) => e._id)).toEqual([`page:${ARTIFACT}`]);
+    expect(await forYouCount(ctx)).toBe(1);
     expect((await inbox(ctx, {})).entries[0].team_id).toBeUndefined();
   });
 });

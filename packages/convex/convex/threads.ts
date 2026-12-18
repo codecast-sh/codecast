@@ -409,9 +409,6 @@ function inboxQuery(ctx: ReadCtx, userId: Id<"users">) {
 export const listMine = query({
   args: {
     api_token: v.optional(v.string()),
-    // Sent by web clients before Threads listed every workspace (Dec 2026);
-    // the list is the same whatever it names.
-    team_id: v.optional(v.id("teams")),
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
     // Sent by web clients from Oct 24 to Nov 3 2026; every client now reads
@@ -432,8 +429,6 @@ export const listMine = query({
 export const listMineRows = query({
   args: {
     api_token: v.optional(v.string()),
-    // As listMine's: ignored.
-    team_id: v.optional(v.id("teams")),
   },
   handler: async (ctx, args) => {
     const { entries, has_more, older_unread } = await listThreads(ctx, args, false);
@@ -557,61 +552,6 @@ async function entryFor(
     last_reply: await kind.preview(ctx, userId, row, cache),
   };
 }
-
-// The old web badge, kept only for tabs opened before web counted its own
-// Threads list (useThreadUnread); delete it once those have reloaded
-// (ct-112537). It counts the threads that wait on the viewer (forYou) over a
-// bounded scan of the newest-activity rows, in every workspace like the list.
-export const unreadCount = query({
-  args: {
-    api_token: v.optional(v.string()),
-    // Ignored, as listMine's.
-    team_id: v.optional(v.id("teams")),
-    // Sent by web clients from Oct 24 to Nov 3 2026; every client now reads
-    // the same comments, so it changes nothing.
-    comments_from_review: v.optional(v.boolean()),
-  },
-  handler: async (ctx, args) => {
-    const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
-    if (!userId) return 0;
-    return await countForYou(ctx, userId, await inboxQuery(ctx, userId).take(THREAD_BADGE_SCAN));
-  },
-});
-
-/** How many of these thread rows wait on the viewer (forYou). Callers pass
- *  a bounded scan of the newest-activity rows, so a deep unread tail shows a
- *  floor, never a lie. */
-async function countForYou(ctx: ReadCtx, userId: Id<"users">, rows: ThreadRead[]): Promise<number> {
-  const cache = newPageCache();
-  let count = 0;
-  for (const row of rows) {
-    // A kind this deployment does not know yet (mid-rollout) is skipped,
-    // never a crash that blanks the badge.
-    const kind = THREAD_KINDS[row.kind];
-    if (!kind) continue;
-    if (row.last_activity_at <= row.last_read_at) continue;
-    if (!(await kind.access(ctx, userId, row, cache))) continue;
-    // Activity past the mark is the cheap test; the kind's own count is
-    // the honest one — a task row moved by an agent's notes under an
-    // older rule holds nothing the reader's level counts.
-    if ((await kind.unread(ctx, userId, row, cache)).unread === 0) continue;
-    if (!kind.forYou || !(await kind.forYou(ctx, userId, row, cache))) continue;
-    count++;
-  }
-  return count;
-}
-
-// The workspace switcher's thread badges, from before Threads listed every
-// workspace: there is no thread "in another workspace" any more, so it
-// answers none. Kept only for tabs opened before that change; delete it once
-// they have reloaded.
-export const unreadByWorkspace = query({
-  args: {
-    api_token: v.optional(v.string()),
-    active: v.optional(v.union(v.id("teams"), v.literal("personal"))),
-  },
-  handler: async (): Promise<Array<{ team_id: string | null; count: number; newest_at: number }>> => [],
-});
 
 // ── Mutations ───────────────────────────────────────────────────────────────
 
