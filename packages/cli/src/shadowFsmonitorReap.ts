@@ -46,12 +46,6 @@ export function isFsmonitorDaemonCommand(command: string): boolean {
   return DAEMON_RE.test(command.trim());
 }
 
-/** The git directory a daemon's command line names (`--git-dir=X` or `--git-dir X`), if any. */
-export function gitDirFromArgs(command: string): string | null {
-  const m = /\s--git-dir(?:=|\s+)(\S+)/.exec(command);
-  return m ? m[1] : null;
-}
-
 /** GIT_DIR out of a `ps -E` line, which prints the environment after the arguments. */
 export function gitDirFromPsEnv(line: string): string | null {
   const m = /(?:^|\s)GIT_DIR=(\S+)/.exec(line);
@@ -119,15 +113,15 @@ export function planShadowReap(
   return out;
 }
 
-/** Read each daemon's git directory: its argv first, then its environment. */
+/**
+ * Read each daemon's GIT_DIR from its environment, the only place Claude Code
+ * names the shadow directory. Never from argv: ps flattens it, and Claude's
+ * own `-c core.alternateRefsCommand=f() { git --git-dir="$1" ...; }; f` value
+ * holds a `--git-dir` that no parse of flattened text can tell from a real one.
+ */
 export async function readGitDirs(rows: ProcRow[], platform: NodeJS.Platform = process.platform): Promise<Map<number, string>> {
   const dirs = new Map<number, string>();
-  const need: number[] = [];
-  for (const row of rows) {
-    const fromArgs = gitDirFromArgs(row.command);
-    if (fromArgs) dirs.set(row.pid, fromArgs);
-    else need.push(row.pid);
-  }
+  const need = rows.map((r) => r.pid);
   if (need.length === 0) return dirs;
   if (platform === "linux") {
     for (const pid of need) {

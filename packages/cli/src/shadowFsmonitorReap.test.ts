@@ -7,7 +7,6 @@ import { snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import {
   MAX_AGE_MS,
-  gitDirFromArgs,
   gitDirFromEnviron,
   gitDirFromPsEnv,
   isFsmonitorDaemonCommand,
@@ -19,6 +18,9 @@ import {
 const SHADOW = "/private/tmp/claude-501/bash-edit-diff/3f9c2a";
 const DAEMON = "/usr/bin/git fsmonitor--daemon run";
 const WRAPPER = `/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh ${DAEMON}`;
+// A real shadow daemon's command line, from claude 2.1.352 on a Mac (ps -ww -o command=).
+// Its `--git-dir="$1"` sits inside the alternateRefsCommand value; GIT_DIR is only in the env.
+const REAL_DAEMON = `/Applications/Xcode.app/Contents/Developer/usr/bin/git -c protocol.ext.allow=never -c core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f -c submodule.recurse=false -c log.showSignature=false -c format.pretty=medium -c mailmap.blob= -c gc.auto=0 -c maintenance.auto=false -c diff.autoRefreshIndex=false -c hook.applypatch-msg.enabled=false -c hook.pre-commit.enabled=false -c hook.post-index-change.enabled=false --literal-pathspecs -c core.hooksPath=/dev/null -c core.fsmonitor= -c core.askPass= -c core.quotePath=false -c core.safecrlf=false fsmonitor--daemon run`;
 const NOW = Date.parse("Fri Dec 18 12:00:00 2026");
 const started = (msAgo: number) => new Date(NOW - msAgo).toString().slice(0, 24).replace(/\s+/g, " ");
 
@@ -50,12 +52,14 @@ describe("recognising the daemon", () => {
   });
 
   test("reads the git directory from argv, ps -E and /proc environ", () => {
-    expect(gitDirFromArgs(`git --git-dir=${SHADOW} fsmonitor--daemon run`)).toBe(SHADOW);
-    expect(gitDirFromArgs(`git --git-dir ${SHADOW} fsmonitor--daemon run`)).toBe(SHADOW);
-    expect(gitDirFromArgs(DAEMON)).toBeNull();
     expect(gitDirFromPsEnv(`${DAEMON} TERM=xterm GIT_DIR=${SHADOW} GIT_WORK_TREE=/Users/a/src/codecast`)).toBe(SHADOW);
     expect(gitDirFromPsEnv(`${DAEMON} MY_GIT_DIR=${SHADOW}`)).toBeNull();
     expect(gitDirFromEnviron(`HOME=/h\0GIT_DIR=${SHADOW}\0X=1\0`)).toBe(SHADOW);
+  });
+
+  test("Claude Code's real daemon command line: recognised, and its GIT_DIR read from the env, not the -c value", () => {
+    expect(isFsmonitorDaemonCommand(REAL_DAEMON)).toBe(true);
+    expect(gitDirFromPsEnv(`${REAL_DAEMON} TMPDIR=/var/folders/x GIT_DIR=${SHADOW} GIT_WORK_TREE=/Users/a/src/app`)).toBe(SHADOW);
   });
 });
 
@@ -92,10 +96,15 @@ describe("planShadowReap", () => {
   });
 });
 
-// Real processes, shaped like the daemon: a symlink named `git` runs perl on a
-// script file named `fsmonitor--daemon`, so ps shows `<dir>/git
-// fsmonitor--daemon run` with GIT_DIR in its environment. (Rewriting perl's $0
-// instead would overwrite the environment block it reads from.)
+// Real processes, shaped like the daemon: perl, started with argv0 `<dir>/git`
+// and Claude Code's own arguments (alternateRefsCommand included), so ps shows
+// the real command line while GIT_DIR sits only in the environment.
+const CLAUDE_DAEMON_ARGS = [
+  "-c", "protocol.ext.allow=never",
+  "-c", `core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f`,
+  "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=",
+  "fsmonitor--daemon", "run",
+];
 describe("one pass against real processes", () => {
   const children: ChildProcess[] = [];
   const dirs: string[] = [];
@@ -105,8 +114,8 @@ describe("one pass against real processes", () => {
   });
 
   function fakeDaemon(bin: string, gitDir: string): ChildProcess {
-    const child = spawn(path.join(bin, "git"), ["fsmonitor--daemon", "run"], {
-      cwd: bin,
+    const child = spawn(Bun.which("perl")!, [path.join(bin, "sleep.pl"), ...CLAUDE_DAEMON_ARGS], {
+      argv0: path.join(bin, "git"),
       env: { ...process.env, GIT_DIR: gitDir },
       stdio: "ignore",
     });
@@ -123,13 +132,12 @@ describe("one pass against real processes", () => {
     fs.mkdirSync(other, { recursive: true });
     const bin = path.join(root, "bin");
     fs.mkdirSync(bin);
-    fs.symlinkSync(Bun.which("perl")!, path.join(bin, "git"));
-    fs.writeFileSync(path.join(bin, "fsmonitor--daemon"), "sleep 600;\n");
+    fs.writeFileSync(path.join(bin, "sleep.pl"), "sleep 600;\n");
     const doomed = fakeDaemon(bin, shadow);
     const kept = fakeDaemon(bin, other);
     const ours = new Set([doomed.pid!, kept.pid!]);
     const table = async () => (await snapshotProcessTableAsync()).filter((p) => ours.has(p.pid) || p.pid === process.pid || p.pid === 1);
-    await pollUntil(async () => (await table()).filter((p) => isFsmonitorDaemonCommand(p.command)).length === 2, "fake daemons rename themselves");
+    await pollUntil(async () => (await table()).filter((p) => isFsmonitorDaemonCommand(p.command)).length === 2, "fake daemons show in the process table");
 
     const dirsRead = await readGitDirs((await table()).filter((p) => ours.has(p.pid)));
     expect(dirsRead.get(doomed.pid!)).toBe(shadow);
