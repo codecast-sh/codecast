@@ -23007,8 +23007,9 @@ workflow
 workflow
   .command("cancel <run>")
   .description("Stop a run: it ends as failed (\"Cancelled by user\"), its open decision is withdrawn, its station sessions stop, and its task says so. <run> is the task (ct-N) or plan (pl-N) it is bound to, or a run id")
+  .option("--reason <words>", "Why it stops (superseded by a newer run, stuck at a station, started on the wrong change, the change dropped): kept on the run with the session that stopped it")
   .option("--json", "Machine-readable output")
-  .action(async (ref: string, options: { json?: boolean }) => {
+  .action(async (ref: string, options: { json?: boolean; reason?: string }) => {
     await (await import("./workflow/runsCli.js")).cancelRun({ getCliEndpoint, detectCurrentSessionId }, ref, options);
   });
 

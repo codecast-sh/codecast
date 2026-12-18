@@ -44,6 +44,19 @@ describe("a task named alone, its work already committed", () => {
     expect(await taskChange(top, "change-ct-4102", "ct-4102", "jx7abc1", noEdits)).toEqual({ branch: "codecast/sidebar", found: "its commits ahead of origin/main name ct-4102" });
   });
 
+  // ct-114124: the newest of two was another worker's backup branch naming the same task; five runs started on it.
+  test("names every branch tied to the task when there are several and the checkout is on none, rather than take the newest", async () => {
+    git("checkout", "-q", "-b", "codecast/polish-matching");
+    commit("a.ts", "fix(web): matching polish (ct-4102)");
+    git("checkout", "-q", "-b", "polish-backup-r5", "main");
+    commit("b.ts", "wip: backup of the polish (ct-4102)");
+    git("checkout", "-q", "main");
+    const several = await committedTaskBranch(top, "ct-4102");
+    expect(several && "several" in several ? [...several.several].sort() : several).toEqual(["codecast/polish-matching", "polish-backup-r5"]);
+    git("checkout", "-q", "codecast/polish-matching");
+    expect(await committedTaskBranch(top, "ct-4102")).toEqual({ branch: "codecast/polish-matching", found: "its commits ahead of origin/main name ct-4102" });
+  });
+
   test("never takes a branch nothing ties to the task, though the checkout is on it and it is ahead", async () => {
     git("checkout", "-q", "-b", "codecast/flowtask");
     commit("a.ts", "fix(web): another task's work (ct-999)");

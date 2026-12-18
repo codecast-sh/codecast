@@ -59,7 +59,7 @@ export async function callingSubject(deps: Pick<FlowDeps, "cliPost">, asker: str
  * is that session's change as it was: while the session still holds edits of its own here (`hasOwnEdits`), those are
  * frozen onto it again, so the edits it made since are not left out. `found` says how a committed branch was found.
  */
-export async function taskChange(top: string, worktree: string, task: string, callingSession: string | undefined, hasOwnEdits: (session: string) => Promise<boolean>): Promise<{ branch: string; found?: string } | { session: string } | null> {
+export async function taskChange(top: string, worktree: string, task: string, callingSession: string | undefined, hasOwnEdits: (session: string) => Promise<boolean>): Promise<{ branch: string; found?: string } | { session: string } | { several: string[] } | null> {
   const known = [`codecast/${worktree}`, `line-${task}`, `codecast/line-${task}`].find((b) => spawnSync("git", ["-C", top, "rev-parse", "--verify", "--quiet", b]).status === 0);
   if (known === `codecast/${worktree}` && callingSession && (await hasOwnEdits(callingSession))) return { session: callingSession };
   if (known) return { branch: known };
@@ -71,12 +71,13 @@ export async function taskChange(top: string, worktree: string, task: string, ca
 
 /**
  * The local branch a task's work is already committed on: one whose own commits ahead of upstream name the task, or
- * whose name carries the task's id while it holds commits of its own (the checkout's own branch first, else the
- * newest). A commit upstream already holds under another sha (a rebase landing) is not the branch's own, so work that
+ * whose name carries the task's id while it holds commits of its own: the checkout's own branch, else the one such
+ * branch. Several, none of them the checkout's, are `several`, never a guess: the newest was another worker's backup
+ * branch naming the same task, and five runs started on it were cancelled (ct-114124). A commit upstream already holds under another sha (a rebase landing) is not the branch's own, so work that
  * landed is never shipped again. A branch nothing ties to the task is never taken. Workers that committed their work
  * had to pass it with --branch by hand (ct-112973).
  */
-export async function committedTaskBranch(top: string, task: string): Promise<{ branch: string; found: string } | null> {
+export async function committedTaskBranch(top: string, task: string): Promise<{ branch: string; found: string } | { several: string[] } | null> {
   const run = (...args: string[]) => { const r = spawnSync("git", ["-C", top, ...args], { encoding: "utf-8" }); return r.status === 0 ? String(r.stdout).trim() : ""; };
   const { upstreamRef } = await import("./land/shipCheckout.js");
   const upstream = await upstreamRef(top).catch(() => null);
@@ -92,6 +93,7 @@ export async function committedTaskBranch(top: string, task: string): Promise<{ 
   const own = (branch: string, ...filter: string[]) => run("log", "--cherry-pick", "--right-only", "--no-merges", "-E", ...filter, "--format=%H", "-n", "1", `${upstream}...${branch}`);
   const taken = branches.filter((b) => (holding.has(b) && own(b, grep)) || (names.test(b) && own(b)));
   const here = run("symbolic-ref", "--quiet", "--short", "HEAD");
+  if (taken.length > 1 && !taken.includes(here)) return { several: taken };
   const branch = taken.includes(here) ? here : taken[0];
   if (!branch) return null;
   return { branch, found: names.test(branch) && !holding.has(branch) ? `its name carries ${task}` : `its commits ahead of ${upstream} name ${task}` };
