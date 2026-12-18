@@ -112,7 +112,7 @@ One row per secret in `secrets`:
 | `status` | `ready` or `requested` (a request with no value yet) |
 | `fingerprint` | first 4 and last 4 of a key, so a person can tell which one is stored without revealing it |
 | `ask_first` | an agent's read needs a person's approval, once per session (see Ask first) |
-| `touch_id` | revealing it, approving an Ask first read of it and turning either guard off take a passkey (see Touch ID); independent of `ask_first` |
+| `touch_id` | revealing it, approving an Ask first read of it and turning either guard off take a passkey (see Passkeys); independent of `ask_first` |
 | `has_otp`, `version_count` | stored when the value is written, so metadata never decrypts: whether a login holds a 2FA seed, and how many previous values `secret_versions` keeps |
 | `value_updated_at` | when the value last changed (create, rotate, fill, refresh, restore): the version a sign-in's write-back names, always past the one it replaces, so two writes in one millisecond still differ. `updated_at` also moves on a metadata edit and is for display |
 | bookkeeping | `created_by`, `updated_by`, `updated_at`, `rotated_at`, `last_used_at`, `last_used_by_session`, `use_count`, `short_id` (`sec-N`); a request's first asker in `requested_by` and `requested_from_conversation`, every later asking session in `also_requested_from` |
@@ -163,7 +163,7 @@ inherit this.
   re-keyed into another workspace fails to decrypt rather than leaking.
 - Queries return metadata only. Values leave the backend through three
   actions, each writing an event first: `reveal` (a signed-in person, for one
-  secret; Touch ID for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
+  secret; a passkey for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
   session) and `redactionValues` (an api token, the daemon's redaction feed:
   a `redaction_sync` the first time each value reaches each user, not a use).
 - Values never sync into the web store, IndexedDB, or a transcript. The web
@@ -245,7 +245,7 @@ team's redaction version.
 changes its value, name, env, sites or access, or deletes it
 (`heldForPerson`); a token sets access only where a value first lands (create,
 request, fill) and may switch a guard on. A widening goes through the
-consequential confirm, takes a passkey on a Touch ID secret, and is held in an
+consequential confirm, takes a passkey on a secret with Passkey on, and is held in an
 agent-driven tab; a change that would leave nobody able to manage the secret
 is refused. A sign-in saved again from the person's own Chrome at their ask on
 the web counts as theirs (`captureAskedFor`). All of it ends in
@@ -285,7 +285,7 @@ restricted secret from a session holding input from someone without use on it
 files the Ask first card ("… · holds input from Bob, without access"), and an
 approval covers only the people it named. Who approves any read card needs use
 on every secret it covers and is never a person it names. The boundary for a
-secret that must survive a hostile message is Ask first with Touch ID.
+secret that must survive a hostile message is Ask first with a passkey.
 
 **Asking for access.** A read of a secret its caller cannot use says who
 manages it and how to ask. `cast vault request <locked name> --why` (or Ask for
@@ -294,7 +294,7 @@ asker runs, a decision on that session addressed to the secret's managers
 (`lib/secretAccessAsks.ts`), else a notice to them. Addressing only routes it:
 Give needs manage or the admin override, a person signed in, never the asker,
 a role, a policy or a session answering for them, with the `approve` passkey
-on a Touch ID secret or an override. **Give for this session** writes an
+on a passkey secret or an override. **Give for this session** writes an
 approval (`via: "give"`) covering that session and the sessions it launches
 under the same account; **Give always** adds a use grant; **Decline** holds the
 asker's asks for that secret for a day. The answer is read from the option's
@@ -355,7 +355,7 @@ events and notices.
   palette (`components/secrets/PaletteSecrets.tsx`, `matchPaletteSecrets`):
   Enter opens it in the Vault, and Copy value, Copy password and Copy 2FA
   code copy without opening the page, through the same `secrets.reveal` (and
-  Touch ID) as the panel. A tab an agent drives gets no copy rows.
+  passkey) as the panel. A tab an agent drives gets no copy rows.
 - **Mobile.** Settings, then Vault: the list with open requests on top, each
   fillable in place. A vault-ready message renders as a compact system line,
   as on web.
@@ -367,8 +367,8 @@ events and notices.
   shows a value.
 - **CLI.** `cast vault` (list), `add`, `rotate`, `fill`, `get`, `run`, `env`,
   `otp`, `request`, `rm`, `show`, `save-signin`, `restore`, `ask-first`,
-  `touch-id`. JSON with `--json` on every verb. `ls` and `show` print the
-  health state, `+2fa`, `ask-first`, `touch-id` and how many earlier values
+  `passkey`. JSON with `--json` on every verb. `ls` and `show` print the
+  health state, `+2fa`, `ask-first`, `passkey` and how many earlier values
   are kept.
 - **Browser.** `cast browser open` injects a matching saved sign-in into the
   Chrome the session drives (the human's own through the extension, or the
@@ -509,7 +509,7 @@ and the browser's sign-in alike) that includes an Ask first secret this
 conversation has no approval for returns no values. It files one decision
 for every such secret of the read together through `askCore` on the asking
 conversation, "<asker> asks to use <a>, <b> and <c>" (the asking session's
-title, else its short id), so one Approve, and at most one Touch ID, opens
+title, else its short id), so one Approve, and at most one passkey, opens
 the whole set (a secret already waiting on an open decision stays on it)
 with Approve for this session / Deny, category `access` (a keyword may pin
 another category a person must answer), and returns `SecretNeedsApproval`: the
@@ -549,22 +549,22 @@ and a read attach only a session the caller owns
 (`isConversationOwner`): a teammate's shared session is never woken,
 notified or blamed by them.
 
-### Touch ID
+### Passkeys
 
 Signed in is not enough for the presses that open a guarded secret, because
 an agent can drive the person's own signed-in Chrome (`cast browser`) and the
 server cannot tell its clicks from theirs. A passkey assertion (Touch ID, Face
 ID or a security key) is what a script cannot produce, so a secret can carry
-Touch ID as its own switch (`touch_id`, `secrets.setTouchId`), separate from
-Ask first: Ask first says who must approve an agent's read, Touch ID says how
-a person's press proves it is theirs. With Touch ID on, revealing the value,
+Passkey as its own switch (`touch_id`, `secrets.setTouchId`), separate from
+Ask first: Ask first says who must approve an agent's read, Passkey says how
+a person's press proves it is theirs. With Passkey on, revealing the value,
 approving an Ask first decision that covers it and switching either guard off
 each take an assertion; with it off, those are one press (an agent-driven tab
 still holds them, `lib/agentTabGuard`). Removing a passkey and adding a second
 one always take one (decision sd-1359). Deny and dismiss stay one press, and
 switching either guard on needs nothing (the panel's switch, or `cast vault
-touch-id <name> on`; off is refused from a token, as for Ask first). Secrets made before the split have
-Touch ID off. The decision an Ask first read files carries `touch_id` while
+passkey <name> on`; off is refused from a token, as for Ask first). Secrets made before the split have
+Passkey off. (`cast vault touch-id` still works as a hidden alias of `passkey`, and the stored field and the `/cli/vault/touch-id` route keep their names.) The decision an Ask first read files carries `touch_id` while
 one of its secrets has it on (`askFirstGate`, kept in step by `setTouchId`),
 which is how every client knows whether its Approve asks
 (`approveNeedsPresence` in `shared/contracts/commandRun.ts`).
@@ -599,10 +599,10 @@ which is how every client knows whether its Approve asks
   patch's gate and writes to no row). The string is in no query, no
   challenge and no `/confirm` URL, so an agent holding the person's session
   token can watch the challenge turn granted but cannot spend it.
-- The gates (`lib/presence.ts`): `secrets.reveal` of a Touch ID secret
+- The gates (`lib/presence.ts`): `secrets.reveal` of a passkey secret
   (`recordReads`, before the reveal is recorded), `setAskFirst` off on a
-  Touch ID secret and `setTouchId` off (so the web's dispatch side effects
-  too), an Approve of a decision covering a Touch ID secret through
+  passkey secret and `setTouchId` off (so the web's dispatch side effects
+  too), an Approve of a decision covering a passkey secret through
   `resolve` or the dispatch rail (`secretApprovalRefusal` checks, `settleSecretApproval` uses
   it up), `passkeys.remove`, and an enrollment when a passkey exists, which
   spends its add_passkey grant when it begins (`openChallenge`, recorded as
@@ -625,7 +625,7 @@ which is how every client knows whether its Approve asks
   never its email. The web runs the ceremony inline.
 - The first passkey needs no grant, since there is nothing to assert with,
   and confirms as soon as it is set up. Every add and remove is emailed
-  ("Touch ID was added", `emails/templates.ts passkeyAdded`) and noticed
+  ("A passkey was added", `emails/templates.ts passkeyAdded`) and noticed
   (`passkey_changed`, on the bell and pushed to the phone, under no mute
   switch). The web refuses to start enrollment in an agent-driven tab
   (`agentTabGuard`).
@@ -637,9 +637,9 @@ which is how every client knows whether its Approve asks
   Approve of an Ask first decision wherever it renders (`useApproveGate`,
   inside `useDecisionAnswer` for the queue card, the dock and the hosted
   card), and Ask first off after its confirm. With no passkey a toast offers
-  Set up Touch ID, then a second press for the assertion. In the desktop app
+  Add passkey, then a second press for the assertion. In the desktop app
   the same calls open `/confirm` in the system browser and wait on the
-  challenge. Settings > Accounts lists passkeys (rename, Remove with Touch ID,
+  challenge. Settings > Accounts lists passkeys (rename, Remove with a passkey,
   or one press for a grant-less one, Add, and how long a new one waits). A
   cancelled confirm answers `NOT_CONFIRMED` and sends nothing.
 
@@ -687,7 +687,7 @@ decrypting anything, and the Add dialog and every value editor show
 (`hooks/useSameValue.tsx`). The value goes only to that action, which stores
 and records nothing, so it answers a signed-in person's page only (it takes no
 api token, so no agent can probe values by guessing) and never names a secret
-behind Ask first or Touch ID, whose value only a gated reveal confirms; a
+behind Ask first or Passkey, whose value only a gated reveal confirms; a
 restored old value clears the digest. Values stored
 before digests existed get one from `packages/convex/run.sh
 secretDigests:run '{"dry":false,"auto":true}'` (dry by default, idempotent).
@@ -760,7 +760,7 @@ use it.
   handoffs) or what an agent reads by itself (a task, a doc, a PR comment) are
   not counted. A session give stands when someone without access writes into
   the session after it (nobody there could approve a re-ask), and the Vault's
-  own ready and declined lines record no input. Ask first with Touch ID is the
+  own ready and declined lines record no input. Ask first with a passkey is the
   boundary.
 - People who never had use hold no known-value redaction for a restricted
   secret: a value pasted from an old `.env` syncs with only credential-shape

@@ -74,7 +74,7 @@ backend stores it in a Vault entry of its own, named after the server
 (`lib/managedSecret.ts`). The Vault treats a managed entry as not there:
 
 - `findSecret` and `rowsFor` drop it, so `show`, `events`, `reveal`, a CLI read,
-  `rotate`, `restore`, `updateMeta`, Ask first, Touch ID, `remove` and every
+  `rotate`, `restore`, `updateMeta`, Ask first, Passkey, `remove` and every
   approval path answer "No secret ..." to every member and to the admin alike;
 - the Vault page's list and the redaction list the daemon fetches never carry it;
 - its short id is on no row the registry returns, and the Vault keeps no events
