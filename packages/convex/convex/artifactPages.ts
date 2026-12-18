@@ -1274,18 +1274,18 @@ ${PAGE_VIEWS_JS}
       ok.appendChild(el("div","__cc_okt",(na?"Sent ":"Posted ")+ready.length+(ready.length===1?" comment":" comments")));
       ok.appendChild(el("div","__cc_oks",na
         ?(r.delivered?"The agent has it. This page reloads when it publishes a new version."
-          :"Posted, but the agent's session could not be reached. "+(ownerKey?"Use \\u201CSend all\\u201D later.":"The owner can send it later."))
+          :"Posted, but the agent's session could not be reached. "+(steerRole()==="owner"?"Use \\u201CSend all\\u201D later.":"The owner can send it later."))
         :"Now part of this page's discussion."));
       cpanel.appendChild(ok);
       if(na&&r.delivered){awaitAgent();}
       refreshSaved(function(){setTimeout(function(){if(!cpanel.hidden)renderC();},1600);});
     },function(){if(errBox)errBox.textContent="Network error — your drafts are kept";syncSend();});
   };
-  // "Send all" (owner-only): flush the discussion's unsent comments to the
-  // session in one batch message.
+  // "Send all" (owner-only: the #o= key, or the owning account signed in):
+  // flush the discussion's unsent comments to the session in one batch message.
   var sendAll=function(btn){
     btn.disabled=true;btn.textContent="Sending…";
-    api("/cli/artifacts/comment",{slug:CC.slug,deliver_pending:true,owner_key:ownerKey})
+    api("/cli/artifacts/comment",{slug:CC.slug,deliver_pending:true,owner_key:ownerKey||undefined,identity_token:idTok||undefined})
     .then(function(r){
       if(!r||r.error){btn.textContent="Failed";setTimeout(function(){if(!cpanel.hidden)renderC();},1600);return;}
       if(r.delivered)awaitAgent();
@@ -1353,7 +1353,10 @@ ${PAGE_VIEWS_JS}
         top.insertBefore(tb,top.lastChild.previousSibling);
       }
       var ta=document.createElement("textarea");ta.className="__cc_ta";ta.placeholder="Write your comment…";ta.value=d.text;ta.rows=2;
-      ta.addEventListener("input",function(){d.text=ta.value;syncSend();});
+      // A draft shows whole, however long: one that came back from sign-in
+      // may not be the viewer's own, and is sent as written.
+      var grow=function(){if(ta.scrollHeight>0){ta.style.height="auto";ta.style.height=ta.scrollHeight+"px";}};
+      ta.addEventListener("input",function(){d.text=ta.value;grow();syncSend();});
       wireMentions(ta);
       card.appendChild(ta);
       if(steerRole()){
@@ -1366,6 +1369,7 @@ ${PAGE_VIEWS_JS}
         card.appendChild(lab);
       }
       body.appendChild(card);
+      grow();
     });
     var addrow=el("div","__cc_addrow");
     var pinB=iconBtn("__cc_btn",pinSvg,"Pin on page");
@@ -1404,7 +1408,7 @@ ${PAGE_VIEWS_JS}
     // Owner call to action: comments from people who may steer the agent
     // (the owner, teammates) that have not reached it yet.
     var pend=pendingCount();
-    if(pend>0&&ownerKey&&CC.hasAgent){
+    if(pend>0&&steerRole()==="owner"){
       var pr=el("div","__cc_pendrow");
       pr.style.display="flex";pr.style.alignItems="center";pr.style.gap="8px";pr.style.color="var(--cc-dim)";
       pr.appendChild(el("span",null,pend+" not sent to the agent"));
@@ -1455,7 +1459,7 @@ ${PAGE_VIEWS_JS}
           var st=el("span","__cc_stag "+(fixedIn?"__cc_done":"__cc_sent"),fixedIn?"addressed in v"+fixedIn:"sent to agent");
           st.title=fixedIn?"Sent to the agent on v"+c.version+"; v"+fixedIn+" was published after it":"Sent to the agent that made this page";
           hd.appendChild(st);
-        }else if(ownerKey&&CC.hasAgent&&c.role){hd.appendChild(el("span","__cc_stag __cc_pend","unsent"));}
+        }else if(steerRole()==="owner"&&c.role){hd.appendChild(el("span","__cc_stag __cc_pend","unsent"));}
         row.appendChild(hd);
         if(!isReply&&posFor(parseAnchor(c))){
           var jb=el("button","__cc_jump");jb.type="button";jb.innerHTML=jumpSvg;
@@ -1573,14 +1577,16 @@ ${PAGE_VIEWS_JS}
     });
   }
   // Drafts back from sign-in: in the list again, with the discussion open on
-  // them, once the identity they came with has loaded. Nothing proves the
-  // viewer wrote them (a crafted sign-in link can carry any), so none starts
-  // out going to the page's agent: the owner turns that on per draft.
+  // them, once the identity they came with has loaded. They take the same
+  // "Send to agent" default as a draft typed now: an owner signs in to steer
+  // the agent, and drafts that came back unmarked posted as discussion only.
+  // A crafted sign-in link can fill the box, but each draft shows in full
+  // above the button, and nothing posts until the owner presses it.
   var restoreCarried=function(){
     var back=carried;carried=[];
     if(!cpanel)return;
     back.forEach(function(c){
-      if(c&&typeof c.text==="string"&&c.text.trim())drafts.push({id:"d"+(++dSeq),text:c.text,anchor:c.anchor&&typeof c.anchor==="object"?c.anchor:null,agent:false,agentSet:true});
+      if(c&&typeof c.text==="string"&&c.text.trim())drafts.push({id:"d"+(++dSeq),text:c.text,anchor:c.anchor&&typeof c.anchor==="object"?c.anchor:null,agent:steerRole()==="owner"});
     });
     if(drafts.length){renderPins();openC(drafts.length-1);syncSend();}
   };
