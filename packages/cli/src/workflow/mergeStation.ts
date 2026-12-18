@@ -65,9 +65,10 @@ import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type Re
 import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
 import { rebaseOnto } from "./rebaseOnto";
-import { landingCi, type LandingCiArgs } from "./landingCi";
 import { diffsInteract } from "./diffsInteract";
-import { LANDING_HOLDER, RUN_TRAILER, batchMates, stackMates, waitingLanding, withRunTrailer, withdrawnMates, type LineOutcome, type StackedMate } from "./landBatch";
+import type { LandingCiArgs } from "./landingCi";
+import { judgeLanding } from "./landSplit";
+import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7; line: string };
 
@@ -343,9 +344,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     let tip = head;
     let pushedDirect = "";
     let landedOnto = "";
-    // The landings that went with this one (landBatch.ts), for the deploy record and the log.
-    let carried: StackedMate[] = [];
-    const batchNames = (batch: StackedMate[]) => `${runName(args.runId, process.env.task_id)}, ${mateNames(batch)}`;
+    let carried: StackedMate[] = []; // the landings that went with this one (landBatch.ts), for the deploy record
     rounds: for (let round = 1; ; round++) {
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
@@ -452,26 +451,12 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         }
       }
 
-      // With the repository's landing gate on, the landings waiting directly behind this one go with it (landBatch.ts):
-      // stacked on its tip in line order, judged together by one CI run on the top, deployed once from the top and
-      // pushed with it. Red lands nothing, and each of them keeps its place in line.
-      // The gate's answer the batch was made on is the one CI judges it by: a second read could say off and land it untested.
-      let top = tip, batch: StackedMate[] = [], gate: { on: true; name: string | null } | null = null;
-      if (pr === null && args.repository && !unleased) {
-        const read = await batchMates({ post: args.post, repository: args.repository, exec, at, onto, runId: args.runId, log });
-        gate = read.gate;
-        if (read.mates.length) ({ top, stacked: batch } = stackMates({ exec, at, onto, top: tip, mates: read.mates, log, undone: (base, landing, from) => undoneChanges(exec, at, base, landing, { head: from }).map((u) => u.file) }));
-        if (batch.length) {
-          log(`landing ${batch.length + 1} together on ${into} at ${short(onto)}, CI once on ${short(top)}: ${batchNames(batch)}`);
-          git(at, "checkout", "-q", "--detach", top);
-        }
-      }
-      // Until a red batch is split, what fails on it may be another landing's: the line says whose were in it.
-      const inBatch = batch.length ? ` (on a batch of ${batch.length + 1} landings: ${batchNames(batch)}; it may be another landing's)` : "";
-      // With the repository's landing gate on, only a tip its CI pool passed lands, judged before any step goes out.
+      // With the landing gate on, the landings behind this one go with it, judged by CI before any step goes out (landSplit.ts).
+      let top = tip, batch: StackedMate[] = [], names = "";
       if (pr === null) {
-        const red = await landingCi({ repository: args.repository, runId: args.runId, tip: top, ...(unmarked && !batch.length ? { unmarked } : {}), ...(gate ? { gate } : {}), ...(batch.length ? { batch: batchNames(batch) } : {}), onto, at, post: args.post, exec, log, taskId: process.env.task_id, ...args.landingCi });
-        if (red) return await fail(red.code, red.line);
+        const judged = await judgeLanding({ batching: !unleased, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: process.env.task_id, log, ci: args.landingCi });
+        if ("code" in judged) return await fail(judged.code, judged.line);
+        ({ top, stacked: batch, names } = judged);
         if (latest() !== onto) { log(`${into} moved while CI ran on ${short(top)}; onto it again`); continue; }
       }
       // The before-merge steps the change's files call for, run from the rebased tree: the client lands on the
@@ -481,8 +466,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       // A batch's steps are those every change in it calls for, sent once from its top.
       const steps = deploysFor(main.steps, batch.length ? lines(git(at, "diff", "--name-only", "--no-renames", onto, top).stdout) : files);
       if (steps.length && unleased) return await fail(2, needsLease(steps));
-      // Set up from what the steps run on: installed again when its dependency files differ from the tree's last setup
-      // (a later round's batch can take a mate that bumps one), so a step never deploys with the versions main lacks.
+      // Installed again when a dependency file differs from the tree's last setup (a later round's batch can bump one).
       if (steps.length) {
         const stale = !!setUpFrom && lines(git(at, "diff", "--name-only", setUpFrom, top).stdout).some((f) => DEPENDENCY_FILE.test(f));
         await work.setup(stale);
@@ -496,7 +480,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
         if (r.code !== 0) {
           if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }
-          return await fail(2, `before-merge step ${step.name} failed (exit ${r.code})${inBatch}: ${tail(r.output) || "no output"}`);
+          return await fail(2, `before-merge step ${step.name} failed (exit ${r.code})${names ? ` (on a batch of ${batch.length + 1} landings: ${names}; it may be another landing's)` : ""}: ${tail(r.output) || "no output"}`);
         }
         deployed.set(step.name, { step, tip: top });
       }
@@ -510,10 +494,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         // because the default branch moved is another round onto it.
         if (!(await leaseHeld())) return await fail(2, lostLease("the landing"));
         if (unleased) log(`warning: landing without the repository's turn: ${unleased}`);
-        // A mate whose run stopped waiting after it was stacked goes out of the batch: the next round stacks again
-        // from the line and CI runs on that top.
-        const gone = withdrawnMates(exec, at, batch);
-        if (gone.length) { log(`${mateNames(gone)} stopped waiting after ${gone.length > 1 ? "they were" : "it was"} stacked; the batch is made again without ${gone.length > 1 ? "them" : "it"}`); continue; }
+        // A mate whose run stopped waiting after it was stacked goes out: the next round stacks again and CI runs on that top.
+        const withdrawn = batchWithdrawn(exec, at, batch);
+        if (withdrawn) { log(withdrawn); continue; }
         const push = pushDefaultBranch(exec, at, { tip: top, into, repository: args.repository, tokenCommand: args.pushTokenCommand });
         if (push.status !== 0) {
           // Matched against the whole refusal: git prints the line naming a non-fast-forward before four advice hints,
@@ -524,8 +507,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         }
         pushedDirect = top;
         landedOnto = onto;
-        carried = batch;
-        if (batch.length) log(`${into} is at ${short(top)} with ${batchNames(batch)}`);
+        if ((carried = batch).length) log(`${into} is at ${short(top)} with ${names}`);
       }
       break;
     }
@@ -534,8 +516,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     if (unleased && pr !== null) log(`warning: merging without the repository's turn: ${unleased}`);
     const landed = pr === null ? { sha: pushedDirect } : mergePullRequest(exec, at, { pr: String(pr), branch, head, into, wait: args.wait });
     if ("reason" in landed) return await fail(2, landed.reason);
-    // In a batch this landing's own commit is its tip, under the mates' on the pushed top: merge.json and the run's
-    // merge name it, and the deploys name the top they went out from.
+    // In a batch this landing's own commit is its tip, under the mates' on the pushed top: merge.json names it.
     const mine = pr === null ? tip : landed.sha;
     const landedUrl = pr === null ? commitUrl(args.repository, mine) : url;
     writeMergeJson(args, landedUrl, mine);
@@ -555,9 +536,8 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       for (const o of sent.outcomes) if (!o.ok) log(`merged, but ${o.step.name} failed again from ${short(o.sha)}: production runs it at ${short(again[0].tip)} (${tail(o.output ?? "")})`);
       outcomes.push(...sent.outcomes);
     }
-    const commits = carried.length ? [{ sha: tip, run: args.runId, task: process.env.task_id, from: landedOnto }, ...carried.map((b) => ({ sha: b.commit, run: b.mate.run, task: b.mate.task, from: `${b.commit}~${b.count}` }))]
-      .map((c) => ({ sha: c.sha, message: `${git(at, "log", "-1", "--format=%s", c.sha).stdout.trim()} (${runName(c.run, c.task)})`, files: lines(git(at, "diff", "--name-only", "--no-renames", c.from, c.sha).stdout).length })) : [];
-    return await recordLanded(args, afterLease, landedUrl, mine, outcomes, { from: pr === null ? landedOnto : `${landed.sha}^` }, commits.length ? { commits, pushed: landed.sha } : undefined);
+    return await recordLanded(args, afterLease, landedUrl, mine, outcomes, { from: pr === null ? landedOnto : `${landed.sha}^` },
+      batchPass(exec, at, { tip, onto: landedOnto, runId: args.runId, task: process.env.task_id }, carried, landed.sha));
   } finally {
     await lease.release();
     offSignals();
@@ -730,20 +710,11 @@ function writeMergeJson(args: MergeStationArgs, url: string, sha: string): void 
   noteLanded(sha);
 }
 
-/** One landing a batch carried, as a ship pass lists its commits: the run and task go in the message. */
-type ShipPassCommit = { sha: string; message: string; files: number };
-/** A batch's landings and the sha it pushed, for its one ship pass. */
-type ShipPassBatch = { commits: ShipPassCommit[]; pushed: string };
-const runName = (run: string, task?: string) => (task ? `${task} (run ${run})` : `run ${run}`);
-/** The mates stacked in a batch, by task and run, in the order they sit on it. */
-const mateNames = (batch: StackedMate[]) => batch.map((b) => runName(b.mate.run, b.mate.task)).join(", ");
-
 /** Each step's target recorded as deployed at the sha it went out from (deploys.md DP11, as `cast ship checkout`
  *  records its pass), one record per sha, so Deploy sees what production runs. */
 async function recordDeploys(args: MergeStationArgs, url: string, steps: Outcome[], log: Log, batch?: ShipPassBatch): Promise<void> {
   const targeted = steps.filter((s) => s.step.target);
-  // A batch's pass, naming every landing it carried, is written once, at the sha it pushed, whether or not a step
-  // deployed there; a step sent again from main after the push gets a pass of its own, with no commits.
+  // A batch's pass, naming every landing it carried, is written once at the sha it pushed, deployed there or not.
   const shas = [...new Set([...(batch ? [batch.pushed] : []), ...targeted.map((s) => s.sha)])];
   for (const sha of args.repository ? shas : []) {
     const commits = batch && sha === batch.pushed ? batch.commits : [];

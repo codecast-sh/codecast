@@ -3,8 +3,9 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "../proc.js";
 import { T, setup } from "./mergeStation.testkit";
-import { defaultExec } from "../lineMerge";
+import { defaultExec, type Exec } from "../lineMerge";
 import { withRunTrailer } from "./landBatch";
+import { MATE_HOLDER, RUN, fast, holderClone, line, mate, mateLands, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 
 // The waiting half of Land as a merge queue (landBatch.ts): a `cast ship land` that waits in line leaves its head on
 // land/<runId> and a note naming it, and stops waiting when a holder ahead landed it (its Codecast-Run trailer on main:
@@ -13,22 +14,8 @@ import { withRunTrailer } from "./landBatch";
 
 delete process.env.task_id;
 
-type Setup = ReturnType<typeof setup>;
-const RUN = "run_1";
-const fast = { line: { pollMs: 20, checkMs: 0 } };
 const inLine = { held: false, holder: "the landing of 0123456789 (run run_0) on host-2", since: Date.now(), expires_at: Date.now() + 600_000, position: 2 };
 const held = () => ({ held: true, expires_at: Date.now() + 600_000 });
-
-const onOrigin = (s: Setup, ref: string) => spawnSync("git", ["--git-dir", s.origin, "rev-parse", "-q", "--verify", ref], { encoding: "utf-8" }).stdout.trim();
-
-/** A clone on another machine, as a holder's Land works in. */
-let clones = 0;
-function holderClone(s: Setup): string {
-  const dir = join(s.root, `holder-${clones++}`);
-  s.git(s.root, "clone", "-q", s.origin, dir);
-  for (const [k, v] of [["user.name", "Holder"], ["user.email", "holder@example.com"]]) s.git(dir, "config", k, v);
-  return dir;
-}
 
 /** A holder ahead in line lands its own change and the waiting run's land/<runId> on top, carried with the run's trailer
  *  (step 2's batch, done by hand). Returns the commit that carries the run. */
@@ -55,7 +42,7 @@ function holderStacks(s: Setup, change = `refs/heads/land/${RUN}`, runId = RUN):
   s.git(dir, "cherry-pick", "FETCH_HEAD");
   s.git(dir, "commit", "-q", "--amend", "-m", `${s.git(dir, "log", "-1", "--format=%B", "HEAD")}\n\nCodecast-Run: ${runId}`);
   const sha = s.git(dir, "rev-parse", "HEAD");
-  s.git(dir, "push", "-q", "origin", `${sha}:refs/heads/holder-stack-${clones}`);
+  s.git(dir, "push", "-q", "origin", `${sha}:refs/heads/holder-stack-${sha.slice(0, 10)}`);
   return sha;
 }
 
@@ -307,38 +294,6 @@ describe("cast ship land's run trailer", () => {
 // directly behind it onto its own tip, runs CI once on the top, sends the before-merge steps once from the top and
 // pushes it; each mate then finds itself on main by its trailer and lands with no steps of its own.
 describe("cast ship land holding the lease: a batch", () => {
-  const MATE_HOLDER = (sha: string, run: string) => `the landing of ${sha.slice(0, 10)} (run ${run}) on host-${run}`;
-  /** A landing waiting in line: its commits on a branch off main, pushed to land/<run>, and its place with its note. */
-  function mate(s: Setup, run: string, commits: Array<[string, string]>, task?: string) {
-    const dir = holderClone(s);
-    for (const [file, text] of commits) {
-      s.write(dir, file, text);
-      s.git(dir, "add", file);
-      s.git(dir, "commit", "-q", "-m", `${run}: ${file}`);
-    }
-    const sha = s.git(dir, "rev-parse", "HEAD");
-    s.git(dir, "push", "-q", "origin", `${sha}:refs/heads/land/${run}`);
-    return { run, sha, count: commits.length, place: { holder: MATE_HOLDER(sha, run), since: Date.now(), note: JSON.stringify({ v: 1, run, ...(task ? { task } : {}), branch: `land/${run}`, sha }) } };
-  }
-  /** The line as the holder reads it, and a pool that passes every run (or fails, given "failure"). */
-  function line(s: Setup, waiting: Array<{ holder: string; since: number; note?: string }>, conclusion = "success", onRequest?: (n: number) => void) {
-    const asks: string[] = [];
-    const reads: number[] = [];
-    s.answers["/cli/ci/gate"] = () => ({ on: true, name: "acme-ci" });
-    s.answers["/cli/repo-lease/history"] = () => { reads.push(1); return { repository: "o/r", holder: null, waiting, grants: [] }; };
-    s.answers["/cli/ci/request"] = (b) => { asks.push(b.sha); onRequest?.(asks.length); return { status: "completed", conclusion }; };
-    s.answers["/cli/ci/show"] = () => ({ requests: [], runs: conclusion === "failure" ? [{ kind: "runner", run_kind: "landing", name: "acme-ci", status: "completed", conclusion: "failure", started_at: asks.length, jobs: [{ name: "test-cli", conclusion: "failure", failing: [] }] }] : [] });
-    return { asks, reads };
-  }
-  /** A mate's own station after the holder pushed: it finds its trailer on main before asking the line. */
-  async function mateLands(s: Setup, m: { run: string; sha: string }) {
-    s.git(s.work, "fetch", "-q", "origin", `refs/heads/land/${m.run}`);
-    const runDir = join(s.root, `run-${m.run}`);
-    mkdirSync(runDir, { recursive: true });
-    return s.land(m.sha, { ...fast, runId: m.run, runDir });
-  }
-  const subjects = (s: Setup, range: string) => s.git(s.work, "log", "--reverse", "--format=%s", range).split("\n").filter(Boolean);
-
   test("three landings go together: one CI run and one Convex step from the top, one deploy record naming every run, and each mate lands by its trailer", async () => {
     const s = setup();
     try {
@@ -453,23 +408,6 @@ describe("cast ship land holding the lease: a batch", () => {
     } finally { s.done(); }
   }, T);
 
-  test("CI red on the batch lands nothing: the holder gets the brief (exit 7) and every mate keeps its place", async () => {
-    const s = setup();
-    try {
-      const main = s.main();
-      const head = s.branch("feature.txt", "new\n");
-      const two = mate(s, "run_2", [["two.txt", "two\n"]]);
-      const p = line(s, [two.place], "failure");
-      const r = await s.land(head, fast);
-      expect(r.code).toBe(7);
-      expect(r.line).toContain("failed twice on a batch of landings");
-      expect(r.line).toContain(`run ${RUN}, run run_2. The red may be another landing's in the batch`);
-      expect(p.asks.length).toBe(2);
-      expect(s.originMain()).toBe(main);
-      expect(onOrigin(s, `refs/heads/land/run_2`)).toBe(two.sha);
-      expect(onOrigin(s, `refs/heads/land-red/run_2`)).toBe("");
-    } finally { s.done(); }
-  }, T);
   test("steps run for every file the batch changes: only a mate touches the Convex paths, and the step still goes out once from the top", async () => {
     const s = setup();
     try {
