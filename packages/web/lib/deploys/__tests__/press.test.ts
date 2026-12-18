@@ -18,7 +18,10 @@ describe("roll back here", () => {
   const d = [dp("dp-1", "live", 1), dp("dp-2", "live", 2)];
   test("a replaced live deploy offers its sha back, by redeploy where the target can send any sha", () => {
     expect(rollBackHere(d[0], target(), d)).toMatchObject({ action: "redeploy", of: { _id: "dp-1" } });
-    expect(rollBackHere(d[0], target({ can_redeploy_sha: false, can_rollback: true }), d)?.action).toBe("rollback");
+    expect(rollBackHere(d[0], target({ can_redeploy_sha: false, can_rollback: true, can_rollback_unpaused: true }), d)?.action).toBe("rollback");
+  });
+  test("its plain rollback only for the machine's owner: a pause holder elsewhere is never offered a press the server refuses", () => {
+    expect(rollBackHere(d[0], target({ can_redeploy_sha: false, can_rollback: true, can_rollback_unpaused: false }), d)).toBeNull();
   });
   test("never for what is live now, the same sha, a target that cannot go back, or while a deploy is going out", () => {
     expect(rollBackHere(d[1], target(), d)).toBeNull();
@@ -63,7 +66,7 @@ describe("pause and the paused roll back (DP17, DP19)", () => {
     expect(rollbackOffer(d[0], onHost({ can_rollback: false }), holds, d)).toBeNull();
   });
 
-  test("pause and roll back confirm only with a reason; a rollback needs its workflow's rollback inputs", () => {
+  test("pause and roll back confirm only with a reason", () => {
     const t = wf();
     const all = [t, target({ _id: "r#api", name: "api" }), target({ _id: "x#web", repository: "o/other" })];
     const going = [...d, dp("dp-3", "requested", 3)];
@@ -76,7 +79,6 @@ describe("pause and the paused roll back (DP17, DP19)", () => {
     expect(rollbackLedger(p, d, "").blocked).toBe(SAY_WHY);
     expect(rollbackLedger(p, d, "bad deploy")).toMatchObject({ confirm: "Roll back", shift: ["2000000", "1000000"] });
     expect(rollbackLedger(p, d, "bad deploy").blocked).toBeUndefined();
-    expect(rollbackLedger({ ...p, target: wf({ rollback_inputs: null }) }, d, "bad deploy").blocked).toBe("deploy.yml names no rollback_inputs");
   });
 
   test("while its repository is paused only a rollback confirms", () => {

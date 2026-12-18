@@ -198,8 +198,8 @@ export function DeploysBoard(p: DeploysBoardProps) {
             <button type="button" className="dpp-back" aria-haspopup="dialog" onClick={() => p.onRollback(backPaused)} data-deploy-rollback={t.name}>
               <RotateCcw className="w-3 h-3" aria-hidden />Roll back to {short(backPaused.of.sha)}
             </button>
-          ) : !t.workflow && back && (t.can_redeploy_sha || t.can_rollback) && !n.open ? (
-            <button type="button" className="dpp-back" onClick={() => p.onPress({ target: t, action: t.can_rollback ? "rollback" : "redeploy", of: back })} data-deploy-rollback={t.name}>
+          ) : !t.workflow && back && (t.can_redeploy_sha || t.can_rollback_unpaused) && !n.open ? (
+            <button type="button" className="dpp-back" onClick={() => p.onPress({ target: t, action: t.can_rollback_unpaused ? "rollback" : "redeploy", of: back })} data-deploy-rollback={t.name}>
               <RotateCcw className="w-3 h-3" aria-hidden />Roll back to {short(back.sha)}
             </button>
           ) : null}

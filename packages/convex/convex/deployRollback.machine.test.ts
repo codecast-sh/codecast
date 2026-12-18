@@ -177,12 +177,15 @@ describe("a pause holder rolls back a target that runs on someone else's line ho
 
   test("can_rollback says what is accepted: the pause holder and the host's owner yes, anyone else no", async () => {
     const asBo = async (ctx: any) => (await (view as any)._handler(ctx, { api_token: BO_TOKEN, team_id: TEAM, target: "production" })).targets[0];
+    const ways = (row: any) => [row.can_rollback, row.can_rollback_unpaused];
     const admin = await hosts("admin");
-    expect((await asBo(admin.ctx)).can_rollback).toBe(true);
+    // Bo holds the pause: codecast's rollback is his, the host's own command sent plainly (unpaused) is not.
+    expect(ways(await asBo(admin.ctx))).toEqual([true, false]);
+    await expect((request as any)._handler(admin.ctx, { api_token: BO_TOKEN, team_id: TEAM, target: "production", action: "rollback" })).rejects.toThrow(/runs on the machine that published it/);
     const member = await hosts("member");
     // Ana holds no pause, but the hosts are hers: their own rollback command is hers to send.
-    expect((await viewOf(member.ctx, "production"))[0].can_rollback).toBe(true);
-    expect((await asBo(member.ctx)).can_rollback).toBe(false);
+    expect(ways((await viewOf(member.ctx, "production"))[0])).toEqual([true, true]);
+    expect(ways(await asBo(member.ctx))).toEqual([false, false]);
     // What Bo, a member who holds no pause, is refused: codecast's rollback, and the host's own command sent as him.
     await expect((rollback as any)._handler(member.ctx, { api_token: BO_TOKEN, team_id: TEAM, repository: REPO, reason: "drill" })).rejects.toThrow(/held by/);
     await expect((request as any)._handler(member.ctx, { api_token: BO_TOKEN, team_id: TEAM, target: "production", action: "rollback" })).rejects.toThrow(/runs on the machine that published it/);

@@ -29,7 +29,10 @@ export type DeployTargetRow = {
   unless?: string[];
   can_deploy: boolean;
   can_redeploy_sha: boolean;
+  /** The viewer can roll it back some way: codecast's rollback (a pause holder), or its own command on their machine. */
   can_rollback: boolean;
+  /** The machine is the viewer's: its own rollback command goes there as a plain press, with no pause. */
+  can_rollback_unpaused?: boolean;
   device_id: string | null;
   publisher_user_id: string;
   /** No checkout declared it: the page knows it only from its deploy records (no queue, no press). */
