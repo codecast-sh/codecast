@@ -103,14 +103,15 @@ export async function passAfterCall(ctx: { db: any; scheduler?: any }, userId: I
 /**
  * A worker: a Task-tool subagent, or a session another session started to do
  * part of its work (`cast spawn`, a role's hand included), unless a person took
- * it over from that session (parent_released_at), subagent or not. A plan
- * handoff or a fork (parent_message_uuid) is the person's own session from
- * there. A worker's work is its parent's: it never reaches the pass nor stands
- * on a priority's list.
+ * it over from that session (parent_released_at) or owns it beside it
+ * (owner_user_id, the session_owners cache), subagent or not. A plan handoff or
+ * a fork (parent_message_uuid) is the person's own session from there. A
+ * worker's work is its parent's: it never reaches the pass nor stands on a
+ * priority's list.
  */
 export const isWorker = (c: Pick<Doc<"conversations">, WorkerFields>): boolean =>
-  !c.parent_released_at && (!!c.is_subagent || (!!c.parent_conversation_id && !c.parent_message_uuid));
-type WorkerFields = "is_subagent" | "parent_conversation_id" | "parent_message_uuid" | "parent_released_at";
+  !c.parent_released_at && !c.owner_user_id && (!!c.is_subagent || (!!c.parent_conversation_id && !c.parent_message_uuid));
+type WorkerFields = "is_subagent" | "parent_conversation_id" | "parent_message_uuid" | "parent_released_at" | "owner_user_id";
 
 /**
  * Whether a person drives the session: not a role's standing session, a
