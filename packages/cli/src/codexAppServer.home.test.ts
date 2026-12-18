@@ -174,4 +174,3 @@ setInterval(() => {}, 1000);
     expect(await server.rateLimitsRead()).toBeNull();
   });
 });
-
