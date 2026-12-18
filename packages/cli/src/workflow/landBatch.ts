@@ -154,10 +154,8 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     if (refs.has(`refs/heads/${branch}`)) onOrigin = true;
     if (refs.has(`refs/heads/${red}`)) {
       const brief = readRed();
-      if (brief) {
-        if (o.task) o.exec("cast", ["task", "comment", o.task, brief, "-t", "blocker"], o.cwd);
-        return (outcome = { red: brief });
-      }
+      // The holder that left the marker put its brief on the task as a blocker already (landSplit.ts).
+      if (brief) return (outcome = { red: brief });
     }
     const tip = refs.get(`refs/heads/${o.into}`);
     if (!tip || tip === searched) return null;
@@ -329,13 +327,14 @@ export const batchNames = (runId: string, task: string | undefined, stacked: Sta
  *  stackMates took, checked out at the `top` for CI and the before-merge steps. `gate` is the answer it was made under,
  *  for landingCi to judge it by; `names` says which runs went together (empty with no batch), for the log, the red
  *  brief and the failure line, since until a red batch is split what fails on it may be another landing's. */
-export async function makeBatch(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[] }): Promise<{ top: string; stacked: StackedMate[]; gate: { on: true; name: string | null } | null; names: string }> {
+export async function makeBatch(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[] }): Promise<{ top: string; stacked: StackedMate[]; gate: { on: true; name: string | null } | null; names: string } | { failed: string }> {
   const read = await batchMates(o);
   const { top, stacked } = read.mates.length ? stackMates({ ...o, top: o.tip, mates: read.mates }) : { top: o.tip, stacked: [] };
   const names = stacked.length ? batchNames(o.runId, o.task, stacked) : "";
   if (stacked.length) {
     o.log(`landing ${stacked.length + 1} together on ${o.into} at ${short(o.onto)}, CI once on ${short(top)}: ${names}`);
-    o.exec("git", ["checkout", "-q", "--detach", top], o.at);
+    const out = o.exec("git", ["checkout", "-q", "--detach", top], o.at);
+    if (out.status !== 0) return { failed: `could not check out the batch's top ${short(top)} (${tail(out.stderr)}); nothing landed` };
   }
   return { top, stacked, gate: read.gate, names };
 }

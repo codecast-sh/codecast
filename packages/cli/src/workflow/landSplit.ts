@@ -26,6 +26,7 @@ export async function judgeLanding(o: {
 }): Promise<{ code: 2 | 7; line: string } | Kept> {
   const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head }).map((u) => u.file);
   const made = o.batching && o.repository ? await makeBatch({ ...o, repository: o.repository, undone }) : { top: o.tip, stacked: [], gate: null, names: "" };
+  if ("failed" in made) return { code: 2, line: made.failed };
   const prefixes = made.stacked.length ? [o.tip, ...made.stacked.slice(0, -1).map((b) => b.commit)] : undefined;
   const red = await landingCi({ repository: o.repository, runId: o.runId, tip: made.top, ...(o.unmarked ? { unmarked: o.unmarked } : {}), ...(made.gate ? { gate: made.gate } : {}),
     ...(prefixes ? { prefixes } : {}), onto: o.onto, at: o.at, post: o.post, exec: o.exec, log: o.log, taskId: o.task, ...o.ci });
@@ -83,13 +84,18 @@ export async function blameBatch(o: {
     o.log(`${why}; no landing is blamed, and ${below} land`);
     return land();
   };
-  const land = (): Kept => {
+  // The steps run from this checkout: one that failed would deploy the red top under the kept stack's name.
+  const land = (): { code: 2; line: string } | Kept => {
     const top = stack[landed - 1], stacked = o.stacked.slice(0, landed - 1);
-    o.exec("git", ["checkout", "-q", "--detach", top], o.at);
+    const out = o.exec("git", ["checkout", "-q", "--detach", top], o.at);
+    if (out.status !== 0) return { code: 2, line: `could not check out ${short(top)}, the batch's longest green stack (${tail(out.stderr)}); nothing landed` };
     return { top, stacked, names: stacked.length ? batchNames(o.runId, o.task, stacked) : "" };
   };
 
   if (first.state === "unjudged") return keep(`CI (${runner}) gave no verdict on the first ${landed + 1} of the batch, ${runOf(first)}: ${first.why}`);
+  // A stack red on other tests than the top's says nothing about who made the top red: a flaky test, most likely.
+  const topFails = new Set(failureLabels(failingJobs(o.split.top)));
+  if (!failureLabels(failingJobs(first.show)).some((f) => topFails.has(f))) return keep(`CI (${runner}) failed on the first ${landed + 1} of the batch, ${runOf(first)}, on other tests than the batch's top`);
   const main = await o.post("/cli/ci/show", { repository: o.repository, sha: o.onto }).catch((): Show => ({}));
   if (redOnlyWhereMainIs(first.show, main)) return keep(`CI (${runner}) failed on the first ${landed + 1} of the batch, ${runOf(first)}, only where main at ${short(o.onto)} fails too`);
 
@@ -102,10 +108,12 @@ export async function blameBatch(o: {
   const culprit = o.stacked[landed - 1];
   const brief = redBrief(first.show, { tip: first.sha, onto: o.onto }, runner,
     `${red} this change stacked on ${below}, ${runOf(first)}, while those were green, so they land without it.`);
+  const kept = land();
+  if ("code" in kept) return kept;
   const made = marker(o.exec, o.at, culprit.commit, brief);
   const pushed = "sha" in made ? o.exec("git", ["push", "-q", "--no-verify", "--force", "origin", `${made.sha}:refs/heads/${redBranch(culprit.mate.run)}`], o.at) : null;
   if (!pushed || pushed.status !== 0) o.log(`${runName(culprit.mate.run, culprit.mate.task)} made the batch red, but its brief could not be left on ${redBranch(culprit.mate.run)} (${"failed" in made ? made.failed : tail(pushed!.stderr)}); its own turn runs CI on it again`);
   if (culprit.mate.task) o.exec("cast", ["task", "comment", culprit.mate.task, brief, "-t", "blocker"], o.at);
   o.log(`${runName(culprit.mate.run, culprit.mate.task)} is the first red in the batch, ${runOf(first)}; ${below} land, and the landings after it keep their places`);
-  return land();
+  return kept;
 }
