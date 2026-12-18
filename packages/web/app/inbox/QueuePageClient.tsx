@@ -29,6 +29,7 @@ import { ActivityFeed } from "../../components/ActivityFeed";
 import { EmptyState } from "../../components/EmptyState";
 import { useFirstRun } from "../../lib/firstRun";
 import { PlanContextPanel } from "../../components/PlanContextPanel";
+import { usePlanChipId } from "../../hooks/usePlanChipId";
 import { TriggerContextPanel } from "../../components/TriggerContextPanel";
 import { stashAfterSend } from "../../store/undoActions";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
@@ -189,7 +190,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
     () => conversation ? <ConversationSharePopover conversation={conversation} canManage={isOwnSession} /> : null,
     [conversation, isOwnSession],
   );
-  const activePlanId = (conversation as any)?.active_plan_id;
+  const planChipId = usePlanChipId(convId, conversation as any);
   const convSessionId = (conversation as any)?.session_id;
   const agentTaskId = (conversation as any)?.agent_task_id;
   const subHeaderContent = useMemo(() => <>
@@ -202,9 +203,9 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
       sessionId={convSessionId}
       agentTaskId={agentTaskId}
     />
-    {activePlanId && <PlanContextPanel planId={activePlanId} />}
+    {planChipId && <PlanContextPanel planId={planChipId} />}
     {/* A run's own session shows its run as the flow strip under the header (SessionFlowContext), never a second rail chip. */}
-  </>, [convId, convSessionId, agentTaskId, activePlanId]);
+  </>, [convId, convSessionId, agentTaskId, planChipId]);
 
   if (!conversation) {
     return <ConversationPlaceholder id={sessionId} />;
