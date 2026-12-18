@@ -6,7 +6,7 @@ const listMine = makeFunctionReference<"query">("machineResources:listMine");
 const getMine = makeFunctionReference<"query">("machineResources:getMine");
 const requestIdlePark = makeFunctionReference<"mutation">("machineResources:requestIdlePark");
 import { hashToken } from "./apiTokens";
-import { ATTENDANCE_REREAD_MS, ATTENDED_AFTER_MESSAGE_MS, nextOverloadAlert, OVERLOAD_QUIET_MS, overloadAlertDue, overloadMessage, storeResourceSnapshot, validateResourceSnapshot } from "./machineResources";
+import { ATTENDANCE_REREAD_MS, ATTENDANCE_REREADS_PER_REPORT, ATTENDED_AFTER_MESSAGE_MS, nextOverloadAlert, OVERLOAD_QUIET_MS, overloadAlertDue, overloadMessage, storeResourceSnapshot, validateResourceSnapshot } from "./machineResources";
 import type { MachineResourceSnapshot } from "@codecast/shared/contracts";
 
 const modules = {
@@ -258,6 +258,40 @@ test("a report reads a session's conversation once per reread window, so the ses
   expect((await report(now + ATTENDANCE_REREAD_MS + 60_000)).unattended_sessions).toEqual(["s"]);
   const row = await t.run(ctx => ctx.db.query("machine_resources").first());
   expect(row?.session_attendance).toEqual([{ session_id: "s", conversation_id, unattended: true, at: now + ATTENDANCE_REREAD_MS + 60_000 }]);
+});
+
+test("stale verdicts are read again a few per report, oldest first, through the cached conversation, never the heartbeat-rewritten managed row", async () => {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const sessions = ["s1", "s2", "s3", "s4", "s5"];
+  const { user, convs } = await t.run(async ctx => {
+    const id = await ctx.db.insert("users", {});
+    await ctx.db.insert("devices", { user_id: id, device_id: "mac", label: "Mac", platform: "darwin", last_seen: now });
+    const convs: Record<string, any> = {};
+    for (const s of sessions) {
+      convs[s] = await ctx.db.insert("conversations", {
+        user_id: id, agent_type: "claude_code", session_id: s, status: "active", message_count: 0, started_at: now, updated_at: now, is_private: true,
+      } as any);
+      await ctx.db.insert("managed_sessions", { session_id: s, conversation_id: convs[s], user_id: id, pid: 1, started_at: now, last_heartbeat: now, agent_status: "working" });
+    }
+    return { user: id, convs };
+  });
+  const report = (at: number) => t.run(ctx => storeResourceSnapshot(ctx, user, {
+    ...sample(at),
+    processes: sessions.map((s, i) => ({ pid: 100 + i, name: "claude", cpu: 1, rss: 1, sessionId: s })),
+  } as MachineResourceSnapshot, at));
+  expect((await report(now)).unattended_sessions).toEqual([]);
+  // Every session goes unattended, and its managed row is gone: a reread that still finds the conversation went through the cached id.
+  await t.run(async ctx => {
+    for (const s of sessions) await ctx.db.patch(convs[s], { is_subagent: true });
+    for (const row of await ctx.db.query("managed_sessions").collect()) await ctx.db.delete(row._id);
+  });
+  const later = now + ATTENDANCE_REREAD_MS + 60_000;
+  expect((await report(later)).unattended_sessions).toHaveLength(ATTENDANCE_REREADS_PER_REPORT);
+  // The rest are now the oldest verdicts, so the next report reads them.
+  expect((await report(later + 60_000)).unattended_sessions!.sort()).toEqual(sessions);
+  const row = await t.run(ctx => ctx.db.query("machine_resources").first());
+  expect(row?.session_attendance?.every(a => a.conversation_id === convs[a.session_id])).toBe(true);
 });
 
 test("one device's report reads alone, scoped to its owner", async () => {
