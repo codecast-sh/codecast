@@ -197,6 +197,17 @@ const headersEditor = require("./accessHeadersWindow").createHeadersEditor({
   vault: headerVault,
   customServer: CUSTOM_SERVER,
 });
+// Codecast > Client Certificate…: the identity a self-hosted server's proxy
+// asks for, picked once and remembered per server origin (clientCertificate.js).
+const certEditor = require("./clientCertificateMain").installClientCertificates({
+  app,
+  BrowserWindow,
+  dialog,
+  session,
+  settings: settingsFile,
+  relaunch: () => { app.relaunch(); app.exit(0); },
+  customServer: CUSTOM_SERVER,
+});
 const SHELL_ORIGINS = shellOrigins({ localDev: LOCAL_DEV_ALLOWED, baseUrl: BASE_URL });
 
 // local.codecast.sh resolves to 127.0.0.1 and is served with a locally
@@ -3300,6 +3311,7 @@ function buildAppMenu() {
         { label: "Use Another Server…", click: () => serverSwitch.choose() },
         ...(CUSTOM_SERVER ? [{ label: "Use codecast.sh", click: () => serverSwitch.reset() }] : []),
         ...(CUSTOM_SERVER ? [{ label: "Access Headers…", click: () => headersEditor.edit() }] : []),
+        ...(CUSTOM_SERVER ? [{ label: "Client Certificate…", click: () => certEditor.edit() }] : []),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
