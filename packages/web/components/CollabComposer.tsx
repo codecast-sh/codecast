@@ -374,7 +374,7 @@ export const CollabComposer = memo(function CollabComposer({
       // <user-message from="Name">, never an unknown-session relay.
       // A joint turn goes as typed: the server checks each part against its author's draft.
       const sent = together ? body : await expandMentions(body);
-      const res = await sendToSession({ to: convId, body: sent, direct: true, ...(queue ? { queue: true } : {}) });
+      const res = await sendToSession({ to: convId, body: sent, direct: true, ...(together ? {} : { typed: mine }), ...(queue ? { queue: true } : {}) });
       if (together) claimSent(candidates);
       setMessage("");
       setHintFailed(false);

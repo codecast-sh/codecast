@@ -1031,7 +1031,7 @@ export async function performSessionSend(
   // standing session behind `cast role wake`); it skips the `to` lookup.
   // `name`: what a send from no session reads as (the daemon's checkout sweep); a session or another person names itself.
   // `token_id`: the API token the sender came through, for the audit of a send that claims the session.
-  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens"> }
+  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string }
 ): Promise<{
   // null when the send waits as a suggestion for the owner (suggestion_id).
   message_id: Id<"pending_messages"> | null;
@@ -1223,7 +1223,7 @@ export async function performSessionSend(
     // No sender session means a person typed this (a link collaborator's
     // composer, a detached `cast send`). A raw send is the model/effort
     // picker's slash command, a gesture rather than a message.
-    human: !fromRef && !args.raw,
+    human: !fromRef && !args.raw, ...(args.direct && !fromRef && !args.raw && !args.token_id ? composerChannel(args.typed) : {}),
     queue: !!args.queue && !!args.direct,
     // Only a session hands work over out of sight; a person's send always shows the session.
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,
@@ -1287,7 +1287,7 @@ export const sendSessionMessage = mutation({
     client_id: v.optional(v.string()),
     api_token: v.optional(v.string()),
     raw: v.optional(v.boolean()),
-    direct: v.optional(v.boolean()),
+    direct: v.optional(v.boolean()), typed: v.optional(v.string()), // typed: a direct send's own words, from a signed-in composer (composerChannel)
     // false = hold the send when the target is killed or idle past the prompt
     // cache lifetime (the CLI's default); true or absent = deliver regardless.
     wake: v.optional(v.boolean()),

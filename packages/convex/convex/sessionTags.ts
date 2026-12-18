@@ -56,19 +56,22 @@ async function tell(ctx: Ctx, conversation: Doc<"conversations">, actor: Id<"use
 }
 
 /** A tagged teammate who cannot see the session waits beside the runner's composer, as a request naming who tagged them. */
-async function askRunner(ctx: Ctx, conversation: Doc<"conversations">, person: Doc<"users">, by: Id<"users">): Promise<void> {
+// Whether the runner has a new request to hear about: a refused or revoked
+// request stays as the runner left it, and a repeat tag by the same person adds nothing.
+async function askRunner(ctx: Ctx, conversation: Doc<"conversations">, person: Doc<"users">, by: Id<"users">): Promise<boolean> {
   const now = Date.now();
   const row = await ctx.db.query("collab_grants").withIndex("by_conversation_grantee", (q: any) => q.eq("conversation_id", conversation._id).eq("grantee_user_id", person._id)).first();
-  const ask = { status: "requested" as const, tagged_by: by, updated_at: now };
   if (row) {
-    if (row.status !== "granted") await ctx.db.patch(row._id, ask);
-    return;
+    if (row.status !== "requested" || String(row.tagged_by) === String(by)) return false;
+    await ctx.db.patch(row._id, { tagged_by: by, updated_at: now });
+    return true;
   }
   await ctx.db.insert("collab_grants", {
-    conversation_id: conversation._id, grantee_user_id: person._id, owner_user_id: conversation.user_id,
+    conversation_id: conversation._id, grantee_user_id: person._id, owner_user_id: conversation.user_id, status: "requested", tagged_by: by, updated_at: now,
     grantee_name: person.name ?? person.github_username ?? undefined, grantee_image: person.image ?? person.github_avatar_url ?? undefined,
-    created_at: now, ...ask,
+    created_at: now,
   });
+  return true;
 }
 
 /** A person's send from a composer (enqueuePendingMessage): tell whom its typed words tag. */
@@ -83,9 +86,10 @@ export async function tagFromSend(ctx: Ctx, conversation: Doc<"conversations">, 
     if (await reachable(ctx, person._id, conversation)) await tell(ctx, conversation, writerId, person._id, `${writer} tagged you into "${titleOf(conversation)}"`, words);
     else unseen.push(person);
   }
-  for (const person of unseen) await askRunner(ctx, conversation, person, writerId);
-  if (unseen.length && String(writerId) !== String(conversation.user_id)) {
-    const names = unseen.map(display).join(", ");
+  const asked: Doc<"users">[] = [];
+  for (const person of unseen) if (await askRunner(ctx, conversation, person, writerId)) asked.push(person);
+  if (asked.length && String(writerId) !== String(conversation.user_id)) {
+    const names = asked.map(display).join(", ");
     await tell(ctx, conversation, writerId, conversation.user_id, `${writer} tagged ${names} into "${titleOf(conversation)}", who can't see it yet`);
   }
 }

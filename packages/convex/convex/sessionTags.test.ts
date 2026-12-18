@@ -121,6 +121,29 @@ describe("tagging a teammate into a session", () => {
     expect(await typeable(t, cy, session)).toBe(false);
   });
 
+  test("a teammate's send from the collaborator composer tags too", async () => {
+    const { t, cy, dee, session } = await world({ is_private: false, team_visibility: "full" });
+    const direct = (body: string, typed?: string) =>
+      t.withIdentity({ subject: `${dee}|session` }).mutation(api.pendingMessages.sendSessionMessage, { to: String(session), body, direct: true, ...(typed ? { typed } : {}) });
+    await direct("@[Cy Ray @cyray] from a program");
+    expect(await told(t, cy)).toHaveLength(0);
+    await direct("@[Cy Ray @cyray] can you check this?", "@[Cy Ray @cyray] can you check this?");
+    expect(await told(t, cy)).toMatchObject([{ type: "mention", message: 'Dee tagged you into "Fix the cart"' }]);
+  });
+
+  test("tagging the same person again asks the runner once, and a refusal stands", async () => {
+    const { t, ada, cy, dee, session } = await world({ is_private: true });
+    await t.run(async (ctx: any) => { await ctx.db.insert("session_owners", { conversation_id: session, user_id: dee, added_by: ada, added_at: 1 }); });
+    await send(t, dee, session, "@[Cy Ray @cyray] look");
+    await send(t, dee, session, "@[Cy Ray @cyray] look again");
+    expect(await told(t, ada)).toHaveLength(1);
+    const [grant] = await requests(t, ada, session);
+    await t.withIdentity({ subject: `${ada}|session` }).mutation(api.collab.decideSendAccess, { grant_id: grant.grant_id, allow: false });
+    await send(t, dee, session, "@[Cy Ray @cyray] please");
+    expect(await told(t, ada)).toHaveLength(1);
+    expect(await requests(t, ada, session)).toEqual([]);
+  });
+
   test("only a person's typed words tag, on the session's team, and never someone off it", async () => {
     const { t, ada, cy, out, session } = await world({ is_private: false, team_visibility: "full" });
     await send(t, ada, session, "@[Cy Ray @cyray] from a program", null);
