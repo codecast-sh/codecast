@@ -6,6 +6,7 @@ import {
   describeRecovery,
   renderUsageReport,
   USAGE_WARN_PERCENT,
+  withHolderMeters,
 } from "./usageCommand";
 
 const now = 1_800_000_000_000;
@@ -536,5 +537,48 @@ describe("cast usage --all --json row shape", () => {
     const [row] = buildAccountUsage([{ name: "bare", usage: { fetched_at: now } }], now);
     expect(row!.reading).toBe("unknown");
     expect(row!.reason).toContain("no limit windows");
+  });
+});
+
+describe("pool copies read their holder's meter", () => {
+  const week = (percent: number, fetched_at: number) => ({ fetched_at, session: { percent: 0, resets_at: now + 2 * H }, weekly: { percent, resets_at: now + 30 * H } });
+
+  // jx7bvat:484: every pool-* row read "no usage reading from the daemon yet" and counted as an auto-switch target,
+  // because this machine's daemon never polls a copy it is not running.
+  test("a copy with no local reading takes the holder's, so a spent one is no longer a switch target", () => {
+    const profiles = withHolderMeters(
+      [
+        { name: "work", email: "w@x.com", active: true, usage: week(40, now - 60_000) },
+        { name: "pool-arc", email: "arc@x.com", pool_share_id: "sh1" },
+        { name: "pool-riley", email: "riley@x.com", pool_share_id: "sh2" },
+      ],
+      [
+        { _id: "sh1", email: "arc@x.com", usage: week(100, now - 5 * 60_000) },
+        { _id: "sh2", email: "riley@x.com", usage: week(12, now - 5 * 60_000) },
+      ],
+    );
+    const rows = buildAccountUsage(profiles, now);
+    expect(rows.map((r) => [r.name, r.status, r.switch_target])).toEqual([
+      ["work", "active", false],
+      ["pool-arc", "exhausted", false],
+      ["pool-riley", "headroom", true],
+    ]);
+    expect(rows.find((r) => r.name === "pool-riley")?.reason).toBeUndefined();
+  });
+
+  test("the newer reading stands, and own accounts and copies the server does not list are left alone", () => {
+    const own = { name: "spare", email: "s@x.com", usage: week(20, now - H) };
+    const probed = { name: "pool-arc", email: "arc@x.com", pool_share_id: "sh1", usage: week(30, now - 60_000) };
+    const stale = { name: "pool-cam", email: "cam@x.com", pool_share_id: "sh2", usage: week(90, now - 2 * H), retry: { failures: 2, failed_at: now - H, retry_at: now + H, reason: "429" } };
+    const gone = { name: "pool-old", email: "old@x.com", pool_share_id: "sh9" };
+    const out = withHolderMeters([own, probed, stale, gone], [
+      { _id: "sh1", email: "arc@x.com", usage: week(80, now - H) },
+      { _id: "sh2", email: "cam@x.com", usage: week(10, now - 60_000) },
+      { _id: "sh3", email: "s@x.com", usage: week(99, now) },
+    ]);
+    expect(out[0]).toBe(own);
+    expect(out[1]).toBe(probed);
+    expect(out[2]).toEqual({ name: "pool-cam", email: "cam@x.com", pool_share_id: "sh2", usage: week(10, now - 60_000) });
+    expect(out[3]).toBe(gone);
   });
 });
