@@ -107,7 +107,7 @@ export function AnswerControls({
   look: AnswerLook;
   /** The option a non-blocking ask goes ahead with if nobody answers. */
   proceedingWith?: number;
-  /** Options that take Touch ID before they answer; they carry a lock. */
+  /** Options that take a passkey before they answer; they carry a lock. */
   guarded?: (index: number) => boolean;
 }) {
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
