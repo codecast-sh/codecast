@@ -199,17 +199,30 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     const bin = path.join(wt, "bin");
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, "cast"), `#!/bin/sh\n[ "$1 $2" = "ws path" ] && echo "${wt}"\n`, { mode: 0o755 });
+    // The script calls `bun` by name; the running bun may be installed under another one (bunx's bun.exe).
+    fs.symlinkSync(process.execPath, path.join(bin, "bun"));
     const checkFile = path.join(wt, "scripts/ci/local-main-check.ts");
     fs.mkdirSync(path.dirname(checkFile), { recursive: true });
     const outcome = path.join(wt, "outcome");
-    // The change's head, and the run directory where the last Local CI that ran wrote which head it judged.
-    const git = (...args: string[]) => spawnSync("git", ["-C", wt, ...args], { encoding: "utf8", env: { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", PATH: "/usr/bin:/bin" } }).stdout.trim();
+    // The change, one commit off main, and the run directory where the last Local CI that ran wrote which change it
+    // judged: its patch, which outlives the new commit each round's freeze makes.
+    const gitEnv = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", PATH: "/usr/bin:/bin" };
+    const git = (...args: string[]) => spawnSync("git", ["-C", wt, ...args], { encoding: "utf8", env: gitEnv }).stdout.trim();
     git("init", "-q");
-    git("commit", "-q", "--allow-empty", "-m", "the change");
+    git("commit", "-q", "--allow-empty", "-m", "main");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    fs.writeFileSync(path.join(wt, "change.txt"), "the change\n");
+    git("add", "change.txt");
+    git("commit", "-q", "-m", "the change");
+    const changeId = () => spawnSync("bash", ["-c", `git -C ${wt} diff origin/main HEAD | git patch-id --stable | cut -d' ' -f1`], { encoding: "utf8", env: gitEnv }).stdout.trim();
     const runDir = path.join(wt, "run");
     fs.mkdirSync(runDir);
-    const judged = (head: string) => fs.writeFileSync(path.join(runDir, "local-ci.head"), `${head}\n`);
-    judged(git("rev-parse", "HEAD"));
+    // The last round recorded which change it judged and on which main.
+    const judged = (head: string) => {
+      fs.writeFileSync(path.join(runDir, "local-ci.head"), `${head}\n`);
+      fs.writeFileSync(path.join(runDir, "local-ci.main"), `${git("rev-parse", "origin/main")}\n`);
+    };
+    judged(changeId());
     const run = (ctx: Record<string, string>, checkExit = 0) => {
       fs.rmSync(outcome, { force: true });
       const r = spawnSync("bash", ["-c", expandScriptVars(g.nodes.get("local_ci")!.script!, { worktree: "w", run_dir: runDir, default_branch: "main", task_id: "ct-1", ...ctx })], { encoding: "utf8", env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, CHECK_EXIT: String(checkExit), CAST_STATION_OUTCOME: outcome } });
@@ -222,15 +235,26 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
       expect(run(unmoved, 1)).toEqual({ status: 1, out: args, carried: false });
       expect(run(unmoved, 0)).toEqual({ status: 0, out: args, carried: true });
       expect(run(unmoved, 2)).toEqual({ status: 0, out: `${args}\nThe check against main gave no verdict, so Local CI does not hold the change, and CI on main judges it once it lands.`, carried: true });
+      // The round froze the change again onto a newer main: a new commit, the same change, still judged against main.
+      // What main fails too carries it on; a file that passes on the newer main may be one main fixed since that
+      // round, so rather than red, Local CI runs again in full there.
+      const change = git("rev-parse", "HEAD");
+      git("checkout", "-q", "origin/main");
+      git("commit", "-q", "--allow-empty", "-m", "main moved");
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
+      git("cherry-pick", change);
+      expect(git("rev-parse", "HEAD")).not.toBe(change);
+      expect(run(unmoved, 0)).toEqual({ status: 0, out: args, carried: true });
+      expect(run(unmoved, 1)).toEqual({ status: 0, out: `${args}\nMain moved since the round that found these failures, so Local CI runs again in full on the newest main.\nLocal CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.`, carried: true });
       for (const ctx of [{ sent_back_from: "checks_fix", "checks_fix.moved": "true" }, { sent_back_from: "fix_conflict", "checks_fix.moved": "false" }, {}] as Array<Record<string, string>>) {
         expect(run(ctx).out).toBe("Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.");
       }
-      // Results of another head (a round that waited out its slot ran nothing), or none: Local CI runs in full.
+      // Results of another change (a round that waited out its slot ran nothing), or none: Local CI runs in full.
       for (const head of ["0000000000000000000000000000000000000000", ""]) {
         judged(head);
         expect(run(unmoved).out).toBe("Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.");
       }
-      judged(git("rev-parse", "HEAD"));
+      judged(changeId());
       fs.rmSync(checkFile);
       expect(run(unmoved)).toEqual({ status: 0, out: "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands.", carried: true });
     } finally {

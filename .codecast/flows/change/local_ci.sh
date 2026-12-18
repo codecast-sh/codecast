@@ -4,7 +4,8 @@
 #           judges the change once it lands; or back from a fix that changed nothing, when no test that failed is shown
 #           to be the change's (scripts/ci/local-main-check.ts asks main's CI, then runs each failing file on main)
 #   exit 1  red: the session the change came from fixes it, and Local CI runs again; back from a fix that changed
-#           nothing, red again when a failing test passes on main (ct-112846: the session's word no longer carries it)
+#           nothing, red again when a failing test passes on main (ct-112846: the session's word no longer carries it),
+#           while main is where that round ran it; on a newer main, Local CI runs again in full
 # Land pushes the change rebased onto the newest main, so a change whose branch is behind runs in a scratch workspace
 # holding exactly that tree. Run as committed, a branch cut before main fixed a red whole-tree guard (a ratchet) failed
 # on main's old red, and its session spent its fix turns arguing the failure was not its own (ct-111729). Where the
@@ -15,21 +16,29 @@ carry() { [ -z "$1" ] || echo "$1"; [ -z "$CAST_STATION_OUTCOME" ] || echo carri
 wt="$(cast ws path $worktree 2>/dev/null)"
 { [ -n "$wt" ] && cd "$wt"; } || carry "Local CI did not run: the run has no worktree on this machine. CI on main judges the change once it lands."
 # Back from a fix that changed nothing, the last local-ci.json is the only record of that round, so it is read before
-# the rm below; a red one's failing test files are judged against main. It counts only when it judged this head
-# (local-ci.head): a round that waited out its slot never ran, and left an older round's results behind.
-change_head="$(git rev-parse HEAD 2>/dev/null)"
+# the rm below; a red one's failing test files are judged against main. It counts only when it judged this change
+# (local-ci.head): a round that waited out its slot never ran, and left an older round's results behind. The change
+# is its patch (git patch-id of its diff from where it leaves main), never its commit: every round freezes the change
+# again onto the newest main, a new commit each time, so a head never matched the last round's and an unchanged
+# change ran Local CI in full every round, red on the same load-only timeouts until its fixes ran out (ct-114137).
+change_head="$(git diff "$(git merge-base "origin/$default_branch" HEAD 2>/dev/null)" HEAD 2>/dev/null | git patch-id --stable | cut -d' ' -f1)"
+# The same change on a newer main is not the same round, though: main may have fixed a file it failed then. So the
+# round also records the main it ran on (local-ci.main), and a red from the check counts only on that main.
+main_head="$(git rev-parse "origin/$default_branch" 2>/dev/null)"
 if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ] && [ -n "${change_head}" ] \
   && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ]; then
   [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
   bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id"
   checked=$?
   [ "${checked}" -eq 0 ] && carry ""
-  [ "${checked}" -eq 1 ] && exit 1
-  carry "The check against main gave no verdict, so Local CI does not hold the change, and CI on main judges it once it lands."
+  [ "${checked}" -eq 1 ] && [ "$(cat "$run_dir/local-ci.main" 2>/dev/null)" = "${main_head}" ] && exit 1
+  [ "${checked}" -eq 1 ] || carry "The check against main gave no verdict, so Local CI does not hold the change, and CI on main judges it once it lands."
+  echo "Main moved since the round that found these failures, so Local CI runs again in full on the newest main."
 fi
 [ -f scripts/ci/local.ts ] || carry "Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands."
 rm -f "$run_dir/local-ci.json"
 echo "${change_head}" > "$run_dir/local-ci.head"
+echo "${main_head}" > "$run_dir/local-ci.main"
 base=$diff_base
 onto="${base:-origin/$default_branch}"
 
