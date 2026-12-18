@@ -30,6 +30,8 @@ export function TagRequests({ conversationId }: { conversationId: string }) {
   const granted = rows.filter((r) => r.status === 'granted');
   if (!tagged.length && !granted.length) return null;
 
+  // Bring in's own label shows only for a bring-in; a Dismiss in flight just holds both buttons.
+  const busyOn = (r: Row) => busy === r.grant_id || busy === `bring:${r.grant_id}`;
   const act = (id: string, run: () => Promise<unknown>, failed: string) => {
     setBusy(id);
     void run().catch(() => showNotice(failed)).finally(() => setBusy(null));
@@ -42,7 +44,7 @@ export function TagRequests({ conversationId }: { conversationId: string }) {
       { text: l.keep ?? 'Cancel', style: 'cancel' },
       {
         text: l.confirm,
-        onPress: () => act(r.grant_id, () => useInboxStore.getState().bringIntoSession(conversationId, [String(r.grantee_user_id)])
+        onPress: () => act(`bring:${r.grant_id}`, () => useInboxStore.getState().bringIntoSession(conversationId, [String(r.grantee_user_id)])
           .then((res: any) => showNotice(res?.error ?? (res?.brought?.length ? `Brought in ${name}` : `${name} is no longer on this team`))), `Couldn't bring in ${name}`),
       },
     ]);
@@ -55,10 +57,10 @@ export function TagRequests({ conversationId }: { conversationId: string }) {
           <RNText style={styles.text} numberOfLines={2}>{tagRequestWords(r, meId)}</RNText>
           {r.can_bring_in ? (
             <>
-              <TouchableOpacity style={[styles.button, busy === r.grant_id && styles.busy]} disabled={busy === r.grant_id} onPress={() => bringIn(r)} accessibilityRole="button">
-                <RNText style={styles.buttonText}>{busy === r.grant_id ? 'Bringing in…' : 'Bring in'}</RNText>
+              <TouchableOpacity style={[styles.button, busyOn(r) && styles.busy]} disabled={busyOn(r)} onPress={() => bringIn(r)} accessibilityRole="button">
+                <RNText style={styles.buttonText}>{busy === `bring:${r.grant_id}` ? 'Bringing in…' : 'Bring in'}</RNText>
               </TouchableOpacity>
-              <TouchableOpacity disabled={busy === r.grant_id} onPress={() => act(r.grant_id, () => decide({ grant_id: r.grant_id as any, allow: false }), "Couldn't dismiss the request")} accessibilityRole="button" hitSlop={8}>
+              <TouchableOpacity disabled={busyOn(r)} onPress={() => act(r.grant_id, () => decide({ grant_id: r.grant_id as any, allow: false }), "Couldn't dismiss the request")} accessibilityRole="button" hitSlop={8}>
                 <RNText style={styles.dismiss}>Dismiss</RNText>
               </TouchableOpacity>
             </>
