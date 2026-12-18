@@ -96,4 +96,17 @@ export const conversationZhCN: Record<string, string> = {
   "via {name}": "通过 {name}",
   "Link copied!": "链接已复制",
   "Failed to copy link": "复制链接失败",
+  // The "Since you looked" tile under the stopped-here line, and its menu and settings.
+  "Since you looked": "自你上次查看以来",
+  "{count} new": "{count} 条新消息",
+  "{count} waiting": "{count} 项待处理",
+  "Waiting on you": "等你处理",
+  "What the agent did": "智能体做了什么",
+  "What changed": "有什么变化",
+  "Use my default": "使用我的默认设置",
+  "Always for this session": "此会话始终显示",
+  "Off for this session": "此会话关闭",
+  "Always": "始终",
+  "From N new": "新消息达到 N 条时",
+  "New messages": "新消息数",
 };

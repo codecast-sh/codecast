@@ -2006,7 +2006,7 @@ import { showsModern } from "../lib/modernStyle";
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
 export type AnchorPanelTarget = { kind: "anchor"; id: string } | { kind: "session"; id: string };
 
-export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionStarts").StartsClientUI & {
+export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionStarts").StartsClientUI & import("../lib/recapSetting").RecapClientUI & {
   theme?: "light" | "dark";
   // Sessions whose canvas is on (lib/sessionCanvas): conversation id → the
   // page the person pinned, null for "the latest page". Absent is off.

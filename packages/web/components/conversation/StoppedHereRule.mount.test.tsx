@@ -8,6 +8,7 @@ import type { StoppedHere } from "../../lib/stoppedHere";
 
 let visit: StoppedHere | null = null;
 mock.module("../../hooks/useStoppedHere", () => ({ useStoppedHere: () => visit }));
+mock.module("./RecapTile", () => ({ RecapTile: () => <i data-recap-stub /> }));
 const { useStoppedHereRule } = await import("../../hooks/useStoppedHereRule");
 const { firstDrawnIndex, showLocalNewRule } = await import("../../lib/stoppedHere");
 

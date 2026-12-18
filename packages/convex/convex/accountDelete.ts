@@ -26,6 +26,7 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["pending_messages", "by_user_status", "from_user_id"],
   ["managed_sessions", "by_user_id", "user_id"],
   ["side_answers", "by_user", "user_id"],
+  ["session_recaps", "by_user_created", "user_id"],
   ["priorities", "by_user_workspace_status", "user_id"],
   ["priority_pass_runs", "by_user_workspace_started", "user_id"],
   ["priority_pass_schedules", "by_user_workspace", "user_id"],
