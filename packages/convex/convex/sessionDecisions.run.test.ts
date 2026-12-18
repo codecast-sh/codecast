@@ -126,7 +126,8 @@ test("--on sends the run to the machine it names: the laptop managing a cloud ho
 
   // The cloud host's folder does not exist on the laptop, so the run carries none.
   const laptop = await askOn("laptop");
-  expect((await row(laptop.id)).run).toMatchObject({ device_id: "dev-mac" });
+  // The card names the machine, since it is not the one the agent sits on.
+  expect((await row(laptop.id)).run).toMatchObject({ device_id: "dev-mac", machine: "Ana Mac" });
   expect((await row(laptop.id)).run.cwd).toBeUndefined();
   await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: laptop.id, status: "answered", answer_index: 0, grant: await seedPresence(t, ana, "approve", String(laptop.id)) });
   expect((await commands())[0]).toMatchObject({ command: "run_cast", target_device_id: "dev-mac" });
@@ -134,7 +135,9 @@ test("--on sends the run to the machine it names: the laptop managing a cloud ho
   expect((await row((await askOn("dev-mac")).id)).run.device_id).toBe("dev-mac");
   expect((await row((await askOn("macOS - Ana Mac")).id)).run.device_id).toBe("dev-mac");
   // Naming the session's own machine keeps its folder.
-  expect((await row((await askOn("dev-host")).id)).run).toMatchObject({ device_id: "dev-host", cwd: "/home/ana/repo" });
+  const home = (await row((await askOn("dev-host")).id)).run;
+  expect(home).toMatchObject({ device_id: "dev-host", cwd: "/home/ana/repo" });
+  expect(home.machine).toBeUndefined();
   expect((await askOn("nowhere-machine")).error).toMatch(/--on: Unknown device "nowhere-machine"/);
 });
 

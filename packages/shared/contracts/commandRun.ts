@@ -27,9 +27,11 @@ export interface CommandRun {
   /** The words after `cast`, exactly as the machine runs them. */
   argv: string[];
   state: CommandRunState;
-  /** The machine that runs it: the asking session's. */
+  /** The machine that runs it: the one `--on` named, else the asking session's. */
   device_id?: string;
-  /** Where it runs: the asking session's project folder, so workspace and repo resolve as they would for the agent. */
+  /** That machine's name, set only when it is not the asking session's own, so the card says where Yes runs it. */
+  machine?: string;
+  /** Where it runs: the asking session's project folder when it runs on that session's machine, so workspace and repo resolve as they would for the agent; absent elsewhere. */
   cwd?: string;
   exit_code?: number;
   /** Combined stdout and stderr, the tail when long (MAX_RUN_OUTPUT). */

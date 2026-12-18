@@ -10,6 +10,7 @@ import { decisionAnswerClientId, parseDecisionAnswer } from "@codecast/shared/co
 import type { Doc, Id } from "../_generated/dataModel";
 import { isSessionOwner } from "../sessionOwners";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./deviceSelector";
+import { deviceDisplayName } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 type Row = { _id: Id<"session_decisions">; conversation_id: Id<"conversations">; options: Array<{ label: string }>; run?: CommandRun };
@@ -43,16 +44,18 @@ export function runDeviceFor(on: string | undefined, asking: string | undefined,
 }
 
 /**
- * The run a run card carries while it waits: the command, the machine it runs on (runDeviceFor), and the asking session's
- * folder when it runs on that session's own machine; elsewhere the folder does not exist, so it starts in the machine's default.
+ * The run a run card carries while it waits: the command, the machine it runs on (runDeviceFor), named when it is not the
+ * asking session's own so the card can say so, and the session's folder only on that session's machine (it does not exist elsewhere).
  */
 export async function waitingRun(ctx: Ctx, userId: Id<"users">, conversation: Pick<Doc<"conversations">, "owner_device_id" | "git_root" | "project_path">, argv: string[], on: string | undefined, now: number): Promise<CommandRun | { error: string }> {
-  const target = on?.trim()
-    ? runDeviceFor(on, conversation.owner_device_id, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect())
-    : { device_id: conversation.owner_device_id };
+  const devices: DeviceSelectorRow[] = on?.trim() ? await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect() : [];
+  const target = runDeviceFor(on, conversation.owner_device_id, devices);
   if ("error" in target) return target;
-  const cwd = target.device_id === conversation.owner_device_id ? conversation.git_root ?? conversation.project_path : undefined;
-  return { argv, state: "waiting", device_id: target.device_id, ...(cwd ? { cwd } : {}), at: now };
+  const home = target.device_id === conversation.owner_device_id;
+  const cwd = home ? conversation.git_root ?? conversation.project_path : undefined;
+  const away = home ? undefined : devices.find((d) => d.device_id === target.device_id);
+  const machine = away ? deviceDisplayName({ ...away, label: away.label ?? away.device_id, platform: away.platform ?? "" }) : undefined;
+  return { argv, state: "waiting", device_id: target.device_id, ...(machine ? { machine } : {}), ...(cwd ? { cwd } : {}), at: now };
 }
 
 const approves = (row: Row, verdict: Verdict) => verdict.status === "answered" && approvesCommandRun(row, verdict.answer_index ?? -1);
