@@ -800,6 +800,15 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
       },
     },
   },
+  setTeamRecordHuddles: {
+    spec: {
+      label: (ctx) => `Turned recording every huddle ${ctx.args[1] ? "on" : "off"}`,
+      inverse: (ctx) => {
+        const before = teamRow(ctx.before, ctx.args[0] as string);
+        return before ? [call("setTeamRecordHuddles", ctx.args[0], !!before.record_huddles)] : null;
+      },
+    },
+  },
   setTeamWorkspaceAgent: {
     spec: {
       label: () => "Changed the workspace's agent",
