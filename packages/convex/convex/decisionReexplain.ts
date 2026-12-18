@@ -16,13 +16,15 @@
 // that went away; `claim` lets only one of them ask the model. A rewrite
 // always starts from the card's words as a reader sees them (cardWords: the
 // asker's explanation and its attached document). `settle` puts the rewrite in
-// the row with a fingerprint of those words; restoreCore deletes it (Original).
+// the row with a fingerprint of those words; restoreCore clears it (Original).
 // A rewrite is shown only while the card still says what it was written from,
 // so any writer of the card's words (cast decide edit, a re-ask, a secret
 // approval refreshing its question) retires it; edit and re-ask also clear
 // every reader's row (clearReexplains). A retired rewrite reaches the reader as
 // `cleared` under its own client id, never as nothing, so a window still
-// marking that request as rewriting sees it answered and offers the buttons.
+// marking that request as rewriting sees it answered and offers the buttons,
+// and a stale copy of the card that still holds the rewrite loses to it
+// (freshestReexplain).
 
 import { v } from "convex/values";
 import { action, internalAction, internalMutation } from "./functions";
@@ -123,7 +125,7 @@ export async function restoreCore(ctx: MutationCtx, userId: Id<"users">, args: {
   const row = await readableCard(ctx, userId, args.decision);
   if ("error" in row) return row;
   const mine = await readerEntry(ctx, row._id, userId);
-  if (mine) await ctx.db.delete(mine._id);
+  if (mine && mine.status !== "cleared") await ctx.db.patch(mine._id, { status: "cleared", text: undefined, error: undefined, source: undefined });
   return { ok: true };
 }
 
