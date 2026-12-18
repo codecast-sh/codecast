@@ -291,3 +291,13 @@ describe("dormantRailActivities — cast sessions splits Dormant as the rail doe
     expect(rows[0].activity).toEqual({ state: "sleeping", flavor: "waiting", words: "waiting on @ashot", text: "waiting on @ashot" });
   });
 });
+
+// A Ship run's parker (cli workflow/subjectPark.ts) reads claude_backend off this row to leave an Agent SDK subject
+// alone; without it every run asked to park its SDK subject every 5 minutes and the server refused each ask.
+describe("tallyInboxRows — the Agent SDK host reaches the CLI row", () => {
+  test("an SDK session's row says sdk, a tmux one's says null", () => {
+    const { rows } = tally([session({ _id: "sdk", claude_backend: "sdk" }), session({ _id: "tmux", claude_backend: null })], true);
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r.claude_backend]));
+    expect(byId).toEqual({ sdk: "sdk", tmux: null });
+  });
+});

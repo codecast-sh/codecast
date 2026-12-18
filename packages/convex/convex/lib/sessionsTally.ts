@@ -156,6 +156,9 @@ export function tallyInboxRows(
     is_pinned: boolean;
     is_live: boolean;
     is_unresponsive: boolean;
+    // "sdk" while the session runs in an Agent SDK host, which has no tmux pane: a Ship run's parker reads it so it
+    // never asks to park one (cli workflow/subjectPark.ts parkable).
+    claude_backend: "sdk" | null;
     awaiting_input: boolean;
     // Waiting in the work queue (start_queue_key): it reads dormant, but `--until` keeps waiting until it starts.
     start_queued: boolean;
@@ -276,6 +279,7 @@ export function tallyInboxRows(
       is_pinned: !!s.is_pinned,
       is_live,
       is_unresponsive: !!s.is_unresponsive,
+      claude_backend: s.claude_backend === "sdk" ? "sdk" : null,
       awaiting_input: !!s.awaiting_input,
       start_queued: s.start_queue_key != null,
       blocked_on: s.pending_api_error ? (s.pending_api_error_kind ?? "error") : null,

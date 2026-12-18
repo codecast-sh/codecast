@@ -40,7 +40,7 @@ describe("parkable", () => {
   const settled = { work_state: "dormant", is_live: true, agent_status: "idle" };
   test("a settled live pane is parkable; an SDK session, a parked one and a working one are not", () => {
     expect(parkable(settled)).toBe(true);
-    expect(parkable({ ...settled, backend: "sdk" })).toBe(false);
+    expect(parkable({ ...settled, claude_backend: "sdk" })).toBe(false);
     expect(parkable({ ...settled, agent_status: "hibernated" })).toBe(false);
     expect(parkable({ ...settled, work_state: "working" })).toBe(false);
   });
