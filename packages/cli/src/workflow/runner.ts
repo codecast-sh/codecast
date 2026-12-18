@@ -501,7 +501,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
     onTaskWait: (what) => waiting({ ...on, since: Date.now(), note: `Waiting on ${what}; goes on when ${subject.shortId} next ends a turn` }),
   }).then((o) => (o === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, `session ${subject.shortId}'s change`) : o));
   // A turn that changed nothing and disputed nothing is not checked again where the station holds unchanged (subjectHold.ts).
-  const outcome = await (await import("./subjectHold.js")).holdUnchanged({ hold: !!node.hold_unchanged, nodeId: node.id, context, subject, sentAt, taskId: options.taskId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, since: Date.now(), note }), count: async () => (await subjectRow((route, body) => cliCall(options, route, body), subject))?.message_count ?? 0, first: await answer(row.message_count ?? 0, sentAt, true), again: (count) => answer(count, Date.now(), false) });
+  const outcome = await (await import("./subjectHold.js")).holdUnchanged({ hold: !!node.hold_unchanged, nodeId: node.id, context, subject, sentAt, taskId: options.taskId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, since: Date.now(), note }), tell: (body) => cliCall(options, "/cli/messages/send", { to: subject.conversationId, ...(options.runSession ? { from: options.runSession } : {}), body, wake: true }), count: async () => (await subjectRow((route, body) => cliCall(options, route, body), subject))?.message_count ?? 0, first: await answer(row.message_count ?? 0, sentAt, true), again: (count) => answer(count, Date.now(), false) });
   return waiting(null).then(() => outcome);
 }
 
