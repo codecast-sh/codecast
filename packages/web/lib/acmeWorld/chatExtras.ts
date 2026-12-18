@@ -5,7 +5,7 @@
 // these sit beside the core's. Mobile's Metro reaches this file, so imports stay relative.
 
 import type { AcmePart } from "./parts";
-import { CALL_ID, CALL_SUMMARY } from "./calls";
+import { CALL_DIGEST, CALL_ID } from "./calls";
 import { HOUR, MIN, PEOPLE, SESSIONS, TEAM_ID, cid } from "./world";
 
 const ENG = "hero-ch-eng";
@@ -27,7 +27,7 @@ const line = (now: number, id: string, o: { who: { _id: string }; ago: number; c
 
 export const ENG_EXTRAS = (now: number) => [
   // The huddle's digest, posted when it ended yesterday.
-  line(now, "hero-m-digest", { who: PEOPLE.me, ago: 22 * HOUR - 14 * MIN, content: CALL_SUMMARY, extra: { call: { transcript_id: CALL_ID } } }),
+  line(now, "hero-m-digest", { who: PEOPLE.me, ago: 22 * HOUR - 14 * MIN, content: CALL_DIGEST, extra: { call: { transcript_id: CALL_ID } } }),
   // A thread under the session's answer.
   line(now, "hero-m-t1", { who: PEOPLE.sarah, ago: 90_000, content: "Can it replay the two from last night once it ships, or do I file them by hand?", extra: { thread_root_id: ROOT } }),
   line(now, "hero-m-t2", {
