@@ -447,8 +447,10 @@ async function executeSessionNode(
 // which names what a stage found, goes to the session the change came from as a
 // message in its own thread; the run waits for that session to work on it and
 // settle, then freezes its change again, so the stages after read it as it is
-// now. A run whose change came from no session has nobody to send it to, and
-// stops here with what the stage found.
+// now. A run whose change came from no session (a subagent started it, so nobody
+// stands in for it: ct-101911) gives the brief to a hand of its own in the run's
+// worktree, then freezes the change again the same way, rather than ending and
+// leaving its caller to start push, CI and review over for each finding.
 async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions): Promise<NodeOutcome> {
   const subject = subjectOf(context);
   const found = context["stop_reason"] ? ` ${context["stop_stage"] || "The stage"} said: ${context["stop_reason"]}` : "";
@@ -456,10 +458,20 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   const checkout = checkoutChangeOf(context["run_dir"]);
   const named = checkout ? writersNamed(checkout, `${context["stop_reason"] ?? ""}\n${expandAgentPrompt(node.prompt ?? "", graph, context)}`, await findingRoots(cwd, context["worktree"])) : null;
   if (named?.writers.length) return briefWriters(node, graph, context, cwd, options, named.writers, named.unclaimed);
-  if (!subject) {
+  // A checkout's change is other sessions' shared tree: with no subject, nobody hears what its writers did not write.
+  if (!subject && checkout) {
     context["last_error"] = `This run's change came from no session, so nobody can work on what the run found.${found}`;
     context["station_dead"] = node.id;
     return "failure";
+  }
+  if (!subject) {
+    const tree = (await runWorktreePath(cwd, context["worktree"])) ?? cwd;
+    console.log(`${c.dim}  this run's change came from no session, so a hand of the run's works on what it found${c.reset}`);
+    await recordBriefTree(cwd, context);
+    const sentAt = Date.now();
+    const outcome = await waitOnStation(node, graph, context, tree, options);
+    if (outcome !== "success") return outcome;
+    return refreezeAfterFix(node, graph, context, cwd, options, sentAt, "the change");
   }
   const row = await subjectRow((route, body) => cliCall(options, route, body), subject);
   if (!row) {
@@ -496,6 +508,11 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   });
   await waiting(null);
   if (outcome !== "success") return outcome;
+  return refreezeAfterFix(node, graph, context, cwd, options, sentAt, `session ${subject.shortId}'s change`);
+}
+
+/** After a fix station's turn (the subject's or a hand's), the run freezes the change again from its checkout and worktree. */
+async function refreezeAfterFix(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions, sentAt: number, whose: string): Promise<NodeOutcome> {
   try {
     const { refreezeSessionChange, resumeAfterFix } = await import("./flowChange.js");
     const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { since: sentAt, resume: resumeAfterFix(graph, node.id, options.taskId) });
@@ -512,7 +529,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
     // Whether the turn changed the change, for a route that skips a stage the same change would only fail again.
     context[`${node.id}.moved`] = String(moved);
   } catch (err) {
-    context["last_error"] = `Could not freeze session ${subject.shortId}'s change again: ${refreezeWords(err, graph, options)}`;
+    context["last_error"] = `Could not freeze ${whose} again: ${refreezeWords(err, graph, options)}`;
     context["station_dead"] = node.id;
     return "failure";
   }

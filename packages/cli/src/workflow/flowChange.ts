@@ -738,8 +738,10 @@ async function refuseCommittedCredentials(root: string, last: string, head: stri
 export async function refreezeSessionChange(root: string, runDir: string, worktreePath: string | null, opts: { roster?: Roster; since?: number; resume?: string | null } = {}): Promise<{ change: FrozenChange; moved: boolean; held: FrozenChange["held"] }> {
   const { readFrozenChange, writeFrozenChange } = await import("./flowChangeFile.js");
   const before = readFrozenChange(runDir);
-  if (!before || (!before.session && before.source !== "checkout")) throw new Error("The run's change did not come from a session, so there is no session's change to freeze again");
+  if (!before) throw new Error("The run has no frozen change to freeze again");
   const rebuilt = rebuiltFrom(before);
+  // A named branch, task or pull request is the change whoever fixed it (a hand of the run's, when no session made it).
+  if (rebuilt && !before.session && before.source !== "checkout") throw new Error("The run's change did not come from a session, so there is no session's change to freeze again");
   // A named branch is the change: a session that moved the worktree off it (to fix the change from elsewhere) pushed the fix there.
   const on = !rebuilt && worktreePath ? await gitTry(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : before.branch;
   if (on !== before.branch) {
