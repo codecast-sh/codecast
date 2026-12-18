@@ -129,7 +129,7 @@ export function ContextChatInput({
     const store = useInboxStore.getState();
     if (conversationId) {
       const clientId = store.addOptimisticMessage(conversationId, fullMessage);
-      store.sendMessage(conversationId, fullMessage, undefined, clientId);
+      store.sendMessage(conversationId, fullMessage, undefined, clientId, undefined, text);
       finish(conversationId);
       return;
     }

@@ -30,6 +30,7 @@ import { TypingIndicator } from "./chat/TypingIndicator";
 import { rosterIdentity } from "../hooks/useTeamRoster";
 import type { ChatMember } from "../lib/chatViews";
 import { AvatarImg } from "../lib/avatarCache";
+import { TagRequestCard } from "./SessionTagReview";
 import type { ConversationData } from "./conversation/types";
 import type { ReactNode } from "react";
 import { useSharedDraft, useSharedDraftStatus, typingEditors } from "../hooks/useSharedDraft";
@@ -613,7 +614,10 @@ export const CollabRequestBanner = memo(function CollabRequestBanner({
     <div className="bg-sol-bg pt-1.5">
       <div className="mx-auto conv-col px-2 sm:px-4 pb-1.5 space-y-1.5">
         {suggestions.map((r) => <GuestSuggestionCard key={r._id} suggestion={r} />)}
-        {pending.map((r) => (
+        {pending.filter((r) => r.tagged_by).map((r) => (
+          <TagRequestCard key={r.grant_id} conversationId={conversationId} request={r} meId={meId} avatar={<Avatar name={r.grantee_name} image={r.grantee_image} />} busy={busyId === r.grant_id} onDismiss={() => act(() => decide({ grant_id: r.grant_id, allow: false }), r.grant_id)} />
+        ))}
+        {pending.filter((r) => !r.tagged_by).map((r) => (
           <div key={r.grant_id} className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-sol-cyan/30 bg-sol-cyan/10 shadow-lg">
             <Avatar name={r.grantee_name} image={r.grantee_image} />
             <span className="text-xs text-sol-text flex-1 min-w-0 truncate">

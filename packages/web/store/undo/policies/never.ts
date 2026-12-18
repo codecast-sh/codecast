@@ -108,7 +108,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   reexplainDecision: never("send: the rewrite goes to the model at once; Original puts the asker's words back"),
   reexplainRefused: LOCAL_ECHO,
   restoreDecisionContext: never("the way back is Re-explain again"),
-  tagIntoSession: never("send: the person is told at once, as a text message is"),
+  bringIntoSession: never("share: the person is told at once; Revoke beside the composer takes it back"),
   askSideQuestion: never("send: the question goes to the model at once; its answer is private to the asker"),
   dropSideAnswer: LOCAL_ECHO,
   deleteDecisionComment: DELETE,

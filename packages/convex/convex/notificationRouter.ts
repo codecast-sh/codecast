@@ -124,6 +124,52 @@ function isNotificationEnabled(
 export const SUBSCRIPTION_VIA = v.union(v.literal("human"), v.literal("agent"));
 export type SubscriptionVia = "human" | "agent";
 
+type SubscriptionReason = "creator" | "assignee" | "mentioned" | "commenter" | "watching";
+
+/** Follow an entity, or re-engage a muted follow (ensureSubscribed), from inside any mutation. */
+export async function ensureSubscription(
+  ctx: { db: any },
+  args: { user_id: Id<"users">; entity_type: string; entity_id: string; reason: SubscriptionReason; via?: SubscriptionVia },
+) {
+  const existing = await ctx.db
+    .query("entity_subscriptions")
+    .withIndex("by_user_entity", (q: any) =>
+      q
+        .eq("user_id", args.user_id)
+        .eq("entity_type", args.entity_type)
+        .eq("entity_id", args.entity_id)
+    )
+    .first();
+
+  if (existing) {
+    const patch: Record<string, unknown> = {};
+    // A human act on a row an agent (or legacy write) enrolled upgrades it:
+    // the person has now shown attention. Never downgrade human to agent.
+    if (args.via === "human" && existing.via !== "human") patch.via = "human";
+    // Re-engagement clears a mute (a handoff or an explicit unwatch): the
+    // person's own human act, or attention directed AT them — an assignment
+    // or a mention — whoever typed it. Agent acts never unmute.
+    if (
+      existing.muted &&
+      (args.via === "human" || args.reason === "assignee" || args.reason === "mentioned")
+    ) {
+      patch.muted = false;
+    }
+    if (Object.keys(patch).length > 0) await ctx.db.patch(existing._id, patch);
+    return existing._id;
+  }
+
+  return await ctx.db.insert("entity_subscriptions", {
+    user_id: args.user_id,
+    entity_type: args.entity_type,
+    entity_id: args.entity_id,
+    reason: args.reason,
+    ...(args.via ? { via: args.via } : {}),
+    muted: false,
+    created_at: Date.now(),
+  });
+}
+
 export const ensureSubscribed = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -138,45 +184,7 @@ export const ensureSubscribed = internalMutation({
     ),
     via: v.optional(SUBSCRIPTION_VIA),
   },
-  handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query("entity_subscriptions")
-      .withIndex("by_user_entity", (q: any) =>
-        q
-          .eq("user_id", args.user_id)
-          .eq("entity_type", args.entity_type)
-          .eq("entity_id", args.entity_id)
-      )
-      .first();
-
-    if (existing) {
-      const patch: Record<string, unknown> = {};
-      // A human act on a row an agent (or legacy write) enrolled upgrades it:
-      // the person has now shown attention. Never downgrade human to agent.
-      if (args.via === "human" && existing.via !== "human") patch.via = "human";
-      // Re-engagement clears a mute (a handoff or an explicit unwatch): the
-      // person's own human act, or attention directed AT them — an assignment
-      // or a mention — whoever typed it. Agent acts never unmute.
-      if (
-        existing.muted &&
-        (args.via === "human" || args.reason === "assignee" || args.reason === "mentioned")
-      ) {
-        patch.muted = false;
-      }
-      if (Object.keys(patch).length > 0) await ctx.db.patch(existing._id, patch);
-      return existing._id;
-    }
-
-    return await ctx.db.insert("entity_subscriptions", {
-      user_id: args.user_id,
-      entity_type: args.entity_type,
-      entity_id: args.entity_id,
-      reason: args.reason,
-      ...(args.via ? { via: args.via } : {}),
-      muted: false,
-      created_at: Date.now(),
-    });
-  },
+  handler: async (ctx, args) => ensureSubscription(ctx, args),
 });
 
 // The durable "handed off / not following" marker on one (user, entity). A

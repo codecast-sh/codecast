@@ -6377,6 +6377,8 @@ export default defineSchema({
       v.literal("denied"),
       v.literal("revoked")
     ),
+    // A request someone's @-tag made for a teammate who cannot see the session (sessionTags.ts): who tagged them.
+    tagged_by: v.optional(v.id("users")),
     // Snapshot of the requester so the approve/deny card renders without a join.
     grantee_name: v.optional(v.string()),
     grantee_image: v.optional(v.string()),

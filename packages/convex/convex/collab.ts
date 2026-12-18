@@ -206,16 +206,21 @@ export const collabRequests = query({
       .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
       .collect();
 
-    return grants
+    const shown = grants
       .filter((g: any) => g.status === "requested" || g.status === "granted")
-      .sort((a: any, b: any) => b.updated_at - a.updated_at)
-      .map((g: any) => ({
+      .sort((a: any, b: any) => b.updated_at - a.updated_at);
+    return await Promise.all(shown.map(async (g: any) => {
+      // A request an @-tag made (sessionTags.ts): who tagged them, so the card offers Bring in.
+      const by = g.status === "requested" && g.tagged_by ? await ctx.db.get(g.tagged_by) : null;
+      return {
         grant_id: g._id,
         grantee_user_id: g.grantee_user_id,
         grantee_name: g.grantee_name,
         grantee_image: g.grantee_image,
         status: g.status,
         updated_at: g.updated_at,
-      }));
+        ...(g.status === "requested" && g.tagged_by ? { tagged_by: String(g.tagged_by), tagged_by_name: (by as any)?.name || (by as any)?.github_username || "Someone" } : {}),
+      };
+    }));
   },
 });

@@ -1,7 +1,8 @@
-// Tagging a person into a session (sessionTags.ts): the composer's
-// `@[Name @github]` tells that teammate, who can then open the session and type
-// into it. A teammate who cannot see a private session is not told until an
-// owner brings them in; anyone else's tag of them is only reported back.
+// Tagging a person into a session (sessionTags.ts): a send whose typed words
+// name `@[Name @github]` tells that teammate, from any composer, and they can
+// open the session and type into it. A teammate who cannot see a private
+// session waits as a request beside the runner's composer until the runner
+// brings them in; Revoke ends what the bring-in gave.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -29,8 +30,17 @@ async function world(conv: Record<string, unknown>) {
   return { t, ...ids };
 }
 
-const tag = (t: any, user: string, args: unknown[]) =>
-  t.withIdentity({ subject: `${user}|session` }).mutation(api.dispatch.dispatch, { action: "tagIntoSession", args });
+let sends = 0;
+// A composer's send: the typed words ride as `typed` (composerChannel), as the web and phone composers send them.
+const send = (t: any, user: string, session: string, text: string, typed: string | null = text) =>
+  t.withIdentity({ subject: `${user}|session` }).mutation(api.dispatch.dispatch, { action: "sendMessage", args: [String(session), text, null, `c${++sends}`, null, typed] });
+const bring = (t: any, user: string, session: string, ids: string[]) =>
+  t.withIdentity({ subject: `${user}|session` }).mutation(api.dispatch.dispatch, { action: "bringIntoSession", args: [String(session), ids] });
+const requests = (t: any, user: string, session: string) => t.withIdentity({ subject: `${user}|session` }).query(api.collab.collabRequests, { conversation_id: String(session) });
+const reads = (t: any, user: any, session: any) => t.run(async (ctx: any) => {
+  const { checkConversationAccess } = await import("./privacy");
+  return checkConversationAccess(ctx, user, await ctx.db.get(session));
+});
 const told = (t: any, user: string) => t.run(async (ctx: any) => (await ctx.db.query("notifications").collect()).filter((n: any) => String(n.recipient_user_id) === String(user)));
 const typeable = (t: any, user: any, session: any) => t.run(async (ctx: any) => {
   const { canSendProductMessage } = await import("./pendingMessages");
@@ -55,8 +65,7 @@ describe("what a session's words tag", () => {
 describe("tagging a teammate into a session", () => {
   test("on a team session: they are told, follow it, and can already type", async () => {
     const { t, ada, cy, session } = await world({ is_private: false, team_visibility: "full" });
-    const res = await tag(t, ada, [String(session), "@[Cy Ray @cyray] can you look at the retry path?", []]);
-    expect(res.result ?? res).toMatchObject({ tagged: [{ id: String(cy), name: "Cy Ray" }], need_access: [] });
+    await send(t, ada, session, "@[Cy Ray @cyray] can you look at the retry path?");
     const notes = await told(t, cy);
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({ type: "mention", message: 'Ada tagged you into "Fix the cart"', conversation_id: session });
@@ -64,63 +73,68 @@ describe("tagging a teammate into a session", () => {
     expect(subs.some((s: any) => String(s.user_id) === String(cy) && s.entity_id === String(session))).toBe(true);
     expect(await typeable(t, cy, session)).toBe(true);
     expect(await told(t, ada)).toHaveLength(0);
+    expect(await requests(t, ada, session)).toEqual([]);
   });
 
-  test("on a private session: not told until an owner brings them in, then they can read and type", async () => {
+  test("on a private session: a request waits beside the runner's composer; bringing them in tells them, and Revoke ends reading and typing", async () => {
     const { t, ada, cy, session } = await world({ is_private: true });
-    const asked = await tag(t, ada, [String(session), "@[Cy Ray @cyray] look", []]);
-    expect(asked.result ?? asked).toMatchObject({ tagged: [], need_access: [{ id: String(cy) }], can_bring_in: true });
+    await send(t, ada, session, "@[Cy Ray @cyray] look");
     expect(await told(t, cy)).toHaveLength(0);
     expect(await typeable(t, cy, session)).toBe(false);
-    const brought = await tag(t, ada, [String(session), "@[Cy Ray @cyray] look", [String(cy)]]);
-    expect(brought.result ?? brought).toMatchObject({ tagged: [{ id: String(cy) }], need_access: [] });
+    const [ask] = await requests(t, ada, session);
+    expect(ask).toMatchObject({ grantee_user_id: cy, status: "requested", tagged_by: String(ada), tagged_by_name: "Ada" });
+    expect(await told(t, ada)).toHaveLength(0);
+
+    const res = await bring(t, ada, session, [String(cy)]);
+    expect(res.result ?? res).toMatchObject({ brought: [{ id: String(cy), name: "Cy Ray" }] });
     expect(await told(t, cy)).toHaveLength(1);
+    expect((await told(t, cy))[0].message).toBe('Ada brought you into "Fix the cart"');
     expect(await typeable(t, cy, session)).toBe(true);
-    // Revoke beside the owner's composer ends reading as well as typing.
-    const grant = await t.run(async (ctx: any) => (await ctx.db.query("collab_grants").collect()).find((g: any) => String(g.grantee_user_id) === String(cy)));
-    await t.withIdentity({ subject: `${ada}|session` }).mutation(api.collab.revokeSendAccess, { grant_id: grant._id });
+    expect(await reads(t, cy, session)).not.toBe("denied");
+
+    await t.withIdentity({ subject: `${ada}|session` }).mutation(api.collab.revokeSendAccess, { grant_id: ask.grant_id });
     expect(await typeable(t, cy, session)).toBe(false);
-    const reads = await t.run(async (ctx: any) => {
-      const { checkConversationAccess } = await import("./privacy");
-      return checkConversationAccess(ctx, cy, await ctx.db.get(session));
-    });
-    expect(reads).toBe("denied");
+    expect(await reads(t, cy, session)).toBe("denied");
   });
 
-  test("a co-owner, who has no Revoke, cannot bring anyone in", async () => {
+  test("a bring-in takes over a comment mention's read grant, so Revoke ends that reading too", async () => {
+    const { t, ada, cy, session } = await world({ is_private: true });
+    await t.run(async (ctx: any) => { await ctx.db.insert("conversation_read_grants", { conversation_id: session, user_id: cy, granted_by: ada, source: "mention", created_at: 1 }); });
+    await bring(t, ada, session, [String(cy)]);
+    const [grant] = await requests(t, ada, session);
+    await t.withIdentity({ subject: `${ada}|session` }).mutation(api.collab.revokeSendAccess, { grant_id: grant.grant_id });
+    expect(await reads(t, cy, session)).toBe("denied");
+  });
+
+  test("someone else's tag tells the runner, who alone can bring them in", async () => {
     const { t, ada, cy, dee, session } = await world({ is_private: true });
     await t.run(async (ctx: any) => { await ctx.db.insert("session_owners", { conversation_id: session, user_id: dee, added_by: ada, added_at: 1 }); });
-    const res = await tag(t, dee, [String(session), "@[Cy Ray @cyray] look", [String(cy)]]);
-    expect(res.result ?? res).toMatchObject({ tagged: [], need_access: [{ id: String(cy) }], can_bring_in: false, bring_in_blocked: "not_owner" });
+    await send(t, dee, session, "@[Cy Ray @cyray] look");
+    const [note] = await told(t, ada);
+    expect(note).toMatchObject({ message: 'Dee tagged Cy Ray into "Fix the cart", who can\'t see it yet', conversation_id: session });
+    expect(await requests(t, ada, session)).toMatchObject([{ grantee_user_id: cy, tagged_by: String(dee), tagged_by_name: "Dee" }]);
+    const refused = await bring(t, dee, session, [String(cy)]);
+    expect(refused.result ?? refused).toMatchObject({ error: "Only the person running this session can bring people in" });
     expect(await typeable(t, cy, session)).toBe(false);
   });
 
-  test("a bring-in tells only the people it names: the rest were told by the first tag", async () => {
-    const { t, ada, cy, dee, session } = await world({ is_private: true });
-    await t.run(async (ctx: any) => { await ctx.db.insert("session_owners", { conversation_id: session, user_id: dee, added_by: ada, added_at: 1 }); });
-    const first = await tag(t, ada, [String(session), "@[Cy Ray @cyray] @[Dee]", []]);
-    expect(first.result ?? first).toMatchObject({ tagged: [{ id: String(dee) }], need_access: [{ id: String(cy) }] });
-    await tag(t, ada, [String(session), "@[Cy Ray @cyray] @[Dee]", [String(cy)]]);
-    expect(await told(t, dee)).toHaveLength(1);
-    expect(await told(t, cy)).toHaveLength(1);
-  });
-
-  test("someone who is not an owner cannot bring anyone in, and a non-teammate is never reached", async () => {
-    const { t, ada, cy, dee, out, session } = await world({ is_private: true });
-    await t.run(async (ctx: any) => {
-      await ctx.db.insert("collab_grants", { conversation_id: session, grantee_user_id: cy, owner_user_id: ada, status: "granted", created_at: 1, updated_at: 1 });
-      await ctx.db.insert("conversation_read_grants", { conversation_id: session, user_id: cy, granted_by: ada, source: "mention", created_at: 1 });
-    });
-    const res = await tag(t, cy, [String(session), "@[Dee] and @out", [String(dee), String(out)]]);
-    expect(res.result ?? res).toMatchObject({ tagged: [], need_access: [{ id: String(dee) }], can_bring_in: false });
-    expect(await typeable(t, dee, session)).toBe(false);
-    expect(await told(t, out)).toHaveLength(0);
-  });
-
-  test("someone who cannot send into the session tags nobody", async () => {
-    const { t, cy, out, session } = await world({ is_private: true });
-    const res = await tag(t, out, [String(session), "@[Cy Ray @cyray]", [String(cy)]]);
-    expect(res.result ?? res).toMatchObject({ error: "You cannot send into this session" });
+  test("only a person's typed words tag, on the session's team, and never someone off it", async () => {
+    const { t, ada, cy, out, session } = await world({ is_private: false, team_visibility: "full" });
+    await send(t, ada, session, "@[Cy Ray @cyray] from a program", null);
     expect(await told(t, cy)).toHaveLength(0);
+    await send(t, ada, session, "@out have a look");
+    expect(await told(t, out)).toHaveLength(0);
+    const personal = await t.run(async (ctx: any) => ctx.db.insert("conversations", { user_id: ada, owner_user_id: ada, title: "Mine", session_id: "s2", agent_type: "claude_code", status: "active", message_count: 1, started_at: 1, updated_at: 1 } as any));
+    await send(t, ada, personal, "@[Cy Ray @cyray] look");
+    expect(await told(t, cy)).toHaveLength(0);
+    const refused = await bring(t, ada, personal, [String(cy)]);
+    expect(refused.result ?? refused).toMatchObject({ error: "A personal session has no team to bring anyone into" });
+  });
+
+  test("a bring-in reaches only teammates on the session's team", async () => {
+    const { t, ada, out, session } = await world({ is_private: true });
+    const res = await bring(t, ada, session, [String(out)]);
+    expect(res.result ?? res).toMatchObject({ brought: [] });
+    expect(await typeable(t, out, session)).toBe(false);
   });
 });

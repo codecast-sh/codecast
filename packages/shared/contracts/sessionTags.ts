@@ -2,8 +2,8 @@
 // with @ in a session's composer is told, can open the session and type into
 // it. The composer's picker writes a person as `@[Name @github]` (or `@[Name]`
 // when they have no GitHub login); a bare `@github` typed by hand counts too.
-// The server (convex sessionTags.ts) resolves these against the session's team;
-// the composer reads the same refs to know whether a send tags anyone.
+// The send path (convex sessionTags.ts tagFromSend) resolves these against the
+// session's team, for a send from any composer.
 
 export type SessionTagRefs = { handles: string[]; names: string[] };
 
@@ -50,14 +50,3 @@ export function taggedPeople<P extends Person>(text: string, people: readonly P[
   }
   return pool.filter((p) => picked.has(p));
 }
-
-/** The result of a tag (the dispatch side effect tagIntoSession). */
-export type SessionTagResult = {
-  tagged: Array<{ id: string; name: string }>;
-  /** Tagged people who cannot see this private session, so were not told. */
-  need_access: Array<{ id: string; name: string }>;
-  /** Whether the writer may bring them in: the session's runner, the owner who can revoke it beside their composer. */
-  can_bring_in: boolean;
-  /** Why not, when not. */
-  bring_in_blocked?: "not_owner";
-};

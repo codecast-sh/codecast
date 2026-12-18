@@ -1,4 +1,4 @@
-// The review before an owner brings a tagged teammate into a session they
+// The review before the runner brings a tagged teammate into a session they
 // cannot see (convex sessionTags.ts): it shares the session, so never one bare
 // press (AGENTS.md, consequential presses).
 import { tActive } from "@codecast/shared/i18n";
@@ -13,7 +13,7 @@ export function sessionBringInLedger(people: string[], session: string): SwitchL
     rows: [
       { k: tActive("Who"), v: people.join(", "), tone: "warn" },
       { k: tActive("They can"), v: tActive("Read all of it and type into it"), tone: "warn" },
-      { k: tActive("They get"), v: tActive("Your message, as a notification") },
+      { k: tActive("They get"), v: tActive("A notification that opens it") },
       { k: tActive("Everyone else"), v: tActive("Still can't see it"), tone: "ok" },
       { k: tActive("To undo"), v: tActive("Revoke beside your composer ends both") },
     ],

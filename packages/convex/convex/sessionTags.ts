@@ -1,30 +1,30 @@
-// Tagging a person into a session (ct-112021, Cam's idea 2). A send whose words
-// name a teammate with @ (shared/contracts/sessionTags.ts) tells that teammate:
-// "Ashot tagged you into <session>", on the bell and as a push, opening the
-// session, where they see the agent working and can type. The composer fires
-// the dispatch side effect `tagIntoSession` right after the send.
+// Tagging a person into a session (ct-112021, Cam's idea 2). A person's send
+// whose typed words name a teammate with @ (shared/contracts/sessionTags.ts)
+// tells that teammate: "Ashot tagged you into <session>", on the bell and as a
+// push, opening the session, where they see the agent working and can type.
+// Every composer's send reaches enqueuePendingMessage, which calls tagFromSend,
+// so the web, the phone and every other composer tag the same way.
 //
-// A teammate who cannot type into the session is not told by a tag alone: a
-// note that opens nothing is a dead end. The answer says who, and whether the
-// writer may bring them in. Only the session's runner may (the owner who sees
-// Revoke beside their composer), on a session routed to a team the person is
-// on, and only after confirming (`bring_in` names them): that gives them the
-// session to read (a `bring_in` conversation_read_grants row) and to send into
-// (an approved collab_grants row). Revoke (collab.revokeSendAccess) ends both.
+// A teammate who cannot see a private session is not told by a tag alone: a
+// note that opens nothing is a dead end. Their tag becomes a request beside the
+// runner's composer (a `requested` collab_grants row naming who tagged them),
+// and when someone else tagged them the runner is told. Only the runner may
+// bring them in, after confirming (`bringIntoSession`): the session to read (a
+// `bring_in` conversation_read_grants row) and to send into (the request,
+// granted). Revoke beside the runner's composer (collab.revokeSendAccess) ends both.
 
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
 import { checkConversationAccess, isTeamMember } from "./privacy";
 import { canSendProductMessage } from "./pendingMessages";
-import { emitNotification } from "./notificationRouter";
+import { emitNotification, ensureSubscription } from "./notificationRouter";
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { internal } from "./_generated/api";
-import { taggedPeople, type SessionTagResult } from "@codecast/shared/contracts/sessionTags";
+import { hasSessionTagRefs, taggedPeople } from "@codecast/shared/contracts/sessionTags";
 
 const SNIPPET = 160;
+type Ctx = { db: any; scheduler?: any };
 
 /** The people the writer may tag: the session's team. A personal session has nobody else to tell. */
-async function candidates(ctx: MutationCtx, conversation: Doc<"conversations">): Promise<Doc<"users">[]> {
+async function candidates(ctx: Ctx, conversation: Doc<"conversations">): Promise<Doc<"users">[]> {
   if (!conversation.team_id) return [];
   const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", conversation.team_id)).collect();
   const users = await Promise.all(members.map((m: any) => ctx.db.get(m.user_id) as Promise<Doc<"users"> | null>));
@@ -32,74 +32,101 @@ async function candidates(ctx: MutationCtx, conversation: Doc<"conversations">):
 }
 
 /** Whether a tag reaches them: they can type into it (or, on a hosted session only its owner drives, read it). */
-async function reachable(ctx: MutationCtx, userId: Id<"users">, conversation: Doc<"conversations">): Promise<boolean> {
-  if (await canSendProductMessage(ctx, userId, conversation)) return true;
-  return isHostedAgentType(conversation.agent_type) && !!(await checkConversationAccess(ctx, userId, conversation));
+async function reachable(ctx: Ctx, userId: Id<"users">, conversation: Doc<"conversations">): Promise<boolean> {
+  if (await canSendProductMessage(ctx as any, userId, conversation)) return true;
+  return isHostedAgentType(conversation.agent_type) && (await checkConversationAccess(ctx as any, userId, conversation)) !== "denied";
 }
 
-/** An owner's confirmed bring-in: the session to read and to send into. */
-async function bringIn(ctx: MutationCtx, conversation: Doc<"conversations">, userId: Id<"users">, by: Id<"users">, person: Doc<"users">): Promise<void> {
-  const now = Date.now();
-  const read = await ctx.db.query("conversation_read_grants").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", conversation._id).eq("user_id", userId)).first();
-  if (!read) await ctx.db.insert("conversation_read_grants", { conversation_id: conversation._id, user_id: userId, granted_by: by, source: "bring_in", created_at: now });
-  const send = await ctx.db.query("collab_grants").withIndex("by_conversation_grantee", (q: any) => q.eq("conversation_id", conversation._id).eq("grantee_user_id", userId)).first();
-  const granted = { status: "granted" as const, updated_at: now };
-  if (send) await ctx.db.patch(send._id, granted);
-  else await ctx.db.insert("collab_grants", {
-    conversation_id: conversation._id, grantee_user_id: userId, owner_user_id: conversation.user_id,
-    grantee_name: person.name ?? person.github_username ?? undefined, grantee_image: person.image ?? person.github_avatar_url ?? undefined,
-    created_at: now, ...granted,
+const display = (u: Doc<"users"> | null) => u?.name || u?.github_username || "Someone";
+const titleOf = (c: Doc<"conversations">) => c.title?.trim() || "a session";
+
+async function tell(ctx: Ctx, conversation: Doc<"conversations">, actor: Id<"users">, to: Id<"users">, message: string, body?: string): Promise<void> {
+  await ensureSubscription(ctx, { user_id: to, entity_type: "conversation", entity_id: String(conversation._id), reason: "mentioned", via: "human" });
+  await emitNotification(ctx as any, {
+    event_type: "mention",
+    actor_user_id: actor,
+    entity_type: "conversation",
+    entity_id: String(conversation._id),
+    conversation_id: conversation._id,
+    direct_recipient_id: to,
+    message,
+    push_subtitle: titleOf(conversation),
+    ...(body ? { push_body: body.length > SNIPPET ? `${body.slice(0, SNIPPET - 1)}…` : body } : {}),
   });
 }
 
-const display = (u: Doc<"users">) => u.name || u.github_username || "Someone";
-
-export async function tagCore(
-  ctx: MutationCtx,
-  writerId: Id<"users">,
-  args: { conversation_id: string; content: string; bring_in?: string[] },
-): Promise<SessionTagResult | { error: string }> {
-  const id = ctx.db.normalizeId("conversations", args.conversation_id);
-  const conversation = id ? await ctx.db.get(id) : null;
-  if (!conversation) return { error: "This session could not be found" };
-  if (!(await canSendProductMessage(ctx, writerId, conversation))) return { error: "You cannot send into this session" };
-  const people = taggedPeople(args.content, await candidates(ctx, conversation), String(writerId));
-  const owns = String(conversation.user_id) === String(writerId);
-  const result: SessionTagResult = { tagged: [], need_access: [], can_bring_in: owns, ...(owns ? {} : { bring_in_blocked: "not_owner" as const }) };
-  if (!people.length) return result;
-  const writer = await ctx.db.get(writerId);
-  const title = conversation.title?.trim() || "a session";
-  const words = args.content.trim().replace(/\s+/g, " ");
-  const bring = new Set(args.bring_in ?? []);
-  // A bring-in follows the first tag of the same words: only the people it names, so nobody is told twice.
-  for (const person of bring.size ? people.filter((p) => bring.has(String(p._id))) : people) {
-    if (!(await reachable(ctx, person._id, conversation))) {
-      const mayBring = result.can_bring_in && bring.has(String(person._id)) && (await isTeamMember(ctx, person._id, conversation.team_id!));
-      if (!mayBring) {
-        result.need_access.push({ id: String(person._id), name: display(person) });
-        continue;
-      }
-      await bringIn(ctx, conversation, person._id, writerId, person);
-    }
-    await ctx.runMutation(internal.notificationRouter.ensureSubscribed, { user_id: person._id, entity_type: "conversation", entity_id: String(conversation._id), reason: "mentioned", via: "human" });
-    await emitNotification(ctx, {
-      event_type: "mention",
-      actor_user_id: writerId,
-      entity_type: "conversation",
-      entity_id: String(conversation._id),
-      conversation_id: conversation._id,
-      direct_recipient_id: person._id,
-      message: `${writer ? display(writer) : "Someone"} tagged you into "${title}"`,
-      push_subtitle: title,
-      push_body: words.length > SNIPPET ? `${words.slice(0, SNIPPET - 1)}…` : words,
-    });
-    result.tagged.push({ id: String(person._id), name: display(person) });
+/** A tagged teammate who cannot see the session waits beside the runner's composer, as a request naming who tagged them. */
+async function askRunner(ctx: Ctx, conversation: Doc<"conversations">, person: Doc<"users">, by: Id<"users">): Promise<void> {
+  const now = Date.now();
+  const row = await ctx.db.query("collab_grants").withIndex("by_conversation_grantee", (q: any) => q.eq("conversation_id", conversation._id).eq("grantee_user_id", person._id)).first();
+  const ask = { status: "requested" as const, tagged_by: by, updated_at: now };
+  if (row) {
+    if (row.status !== "granted") await ctx.db.patch(row._id, ask);
+    return;
   }
-  return result;
+  await ctx.db.insert("collab_grants", {
+    conversation_id: conversation._id, grantee_user_id: person._id, owner_user_id: conversation.user_id,
+    grantee_name: person.name ?? person.github_username ?? undefined, grantee_image: person.image ?? person.github_avatar_url ?? undefined,
+    created_at: now, ...ask,
+  });
+}
+
+/** A person's send from a composer (enqueuePendingMessage): tell whom its typed words tag. */
+export async function tagFromSend(ctx: Ctx, conversation: Doc<"conversations">, writerId: Id<"users">, typed: string): Promise<void> {
+  if (!hasSessionTagRefs(typed)) return;
+  const people = taggedPeople(typed, await candidates(ctx, conversation), String(writerId));
+  if (!people.length) return;
+  const writer = display(await ctx.db.get(writerId));
+  const words = typed.trim().replace(/\s+/g, " ");
+  const unseen: Doc<"users">[] = [];
+  for (const person of people) {
+    if (await reachable(ctx, person._id, conversation)) await tell(ctx, conversation, writerId, person._id, `${writer} tagged you into "${titleOf(conversation)}"`, words);
+    else unseen.push(person);
+  }
+  for (const person of unseen) await askRunner(ctx, conversation, person, writerId);
+  if (unseen.length && String(writerId) !== String(conversation.user_id)) {
+    const names = unseen.map(display).join(", ");
+    await tell(ctx, conversation, writerId, conversation.user_id, `${writer} tagged ${names} into "${titleOf(conversation)}", who can't see it yet`);
+  }
+}
+
+/** The runner's confirmed bring-in: the session to read and to send into, for teammates on its team. */
+export async function bringInCore(
+  ctx: Ctx,
+  runnerId: Id<"users">,
+  args: { conversation_id: string; user_ids: string[] },
+): Promise<{ brought: Array<{ id: string; name: string }> } | { error: string }> {
+  const id = ctx.db.normalizeId("conversations", args.conversation_id);
+  const conversation: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;
+  if (!conversation) return { error: "This session could not be found" };
+  if (String(conversation.user_id) !== String(runnerId)) return { error: "Only the person running this session can bring people in" };
+  if (!conversation.team_id) return { error: "A personal session has no team to bring anyone into" };
+  const runner = display(await ctx.db.get(runnerId));
+  const brought: Array<{ id: string; name: string }> = [];
+  const now = Date.now();
+  for (const raw of args.user_ids) {
+    const userId = ctx.db.normalizeId("users", raw);
+    const person: Doc<"users"> | null = userId ? await ctx.db.get(userId) : null;
+    if (!person || !(await isTeamMember(ctx as any, person._id, conversation.team_id))) continue;
+    // The read grant is the bring-in's own, so Revoke ends it: one a comment mention made is taken over.
+    const read = await ctx.db.query("conversation_read_grants").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", conversation._id).eq("user_id", person._id)).first();
+    if (read) await ctx.db.patch(read._id, { source: "bring_in", granted_by: runnerId });
+    else await ctx.db.insert("conversation_read_grants", { conversation_id: conversation._id, user_id: person._id, granted_by: runnerId, source: "bring_in", created_at: now });
+    const send = await ctx.db.query("collab_grants").withIndex("by_conversation_grantee", (q: any) => q.eq("conversation_id", conversation._id).eq("grantee_user_id", person._id)).first();
+    if (send) await ctx.db.patch(send._id, { status: "granted", updated_at: now });
+    else await ctx.db.insert("collab_grants", {
+      conversation_id: conversation._id, grantee_user_id: person._id, owner_user_id: conversation.user_id,
+      grantee_name: person.name ?? person.github_username ?? undefined, grantee_image: person.image ?? person.github_avatar_url ?? undefined,
+      status: "granted", created_at: now, updated_at: now,
+    });
+    await tell(ctx, conversation, runnerId, person._id, `${runner} brought you into "${titleOf(conversation)}"`);
+    brought.push({ id: String(person._id), name: display(person) });
+  }
+  return { brought };
 }
 
 /** The dispatch side effect (dispatch.ts). A refusal is returned, not thrown: the outbox would redrive a throw forever. */
 export const SESSION_TAG_SIDE_EFFECTS: Record<string, (ctx: any, userId: Id<"users">, args: any) => Promise<unknown>> = {
-  tagIntoSession: async (ctx, userId, [conversationId, content, bringInIds]: [string, string, string[] | undefined]) =>
-    tagCore(ctx, userId, { conversation_id: conversationId, content, bring_in: Array.isArray(bringInIds) ? bringInIds.map(String) : undefined }),
+  bringIntoSession: async (ctx, userId, [conversationId, userIds]: [string, string[]]) =>
+    bringInCore(ctx, userId, { conversation_id: conversationId, user_ids: Array.isArray(userIds) ? userIds.map(String) : [] }),
 };

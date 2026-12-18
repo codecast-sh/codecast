@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import type { WakeCause } from "@codecast/shared/contracts/assistant";
 import { isConversationSafetyBlocked } from "./conversationSafety";
+import { tagFromSend } from "./sessionTags";
 
 type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
@@ -206,6 +207,8 @@ export async function insertEnqueuedPendingMessage(
   if (!fields.held) await nameUntitledSession(ctx, conversation, fields.content);
   // A first message held while its session waits to start names it now.
   if (!fields.held) await titleWaitingSession(ctx, conversation);
+  // A person's own typed words @-naming a teammate tell them, from every composer (sessionTags.ts).
+  if (fields.channel === "composer" && fields.typedText) await tagFromSend(ctx, conversation, fields.fromUserId, fields.typedText);
   return id;
 }
 
