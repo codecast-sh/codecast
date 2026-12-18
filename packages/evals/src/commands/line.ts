@@ -65,7 +65,6 @@ export function lineSurfaces(base: string, named: string[], proven: Freeze[], ro
   return [...picked, ...(extra.length ? pickSurfaces([...new Set(extra)]) : [])];
 }
 
-/** With any guard, both sides replay only the proven and guard freezes; without, every freeze of their surfaces. */
 /**
  * The surfaces a line run skips, each with its reason. Nothing to replay,
  * nothing to measure by: the surface is skipped, visibly, rather than failed
@@ -89,6 +88,7 @@ export function skippedSurfaces(metas: SurfaceMeta[], freezesOf: (id: string) =>
   return out;
 }
 
+/** With any guard, both sides replay only the proven and guard freezes; without, every freeze of their surfaces. */
 export const chosenFreezes = (proven: Freeze[], guards: Freeze[]): string[] | undefined => (guards.length ? [...proven, ...guards].map((f) => f.id) : undefined);
 
 const tsFile = (p: string): string | undefined => [`${p}.ts`, p, join(p, 'index.ts')].find((c) => existsSync(c) && statSync(c).isFile());
