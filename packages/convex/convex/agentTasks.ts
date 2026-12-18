@@ -2202,11 +2202,13 @@ export async function applyTaskUpdate(
   // `person`: a person's edit through a door (web, CLI, the role's tune),
   // held to who may change what the trigger runs (assertMayRewrite).
   actor: { userId: Id<"users">; source: "cli" | "web"; person?: boolean },
-): Promise<{ ok: boolean; changed: string[] }> {
+): Promise<{ ok: boolean; changed: string[]; status?: string }> {
   // `--every` restates the schedule type; one equal to the current one changes nothing.
   const whileRunning = task.status === "running" && Object.entries(args).every(([k, value]) =>
     value === undefined || RUNNING_SAFE_FIELDS.has(k) || (k === "schedule_type" && value === task.schedule_type));
-  if (task.status !== "scheduled" && task.status !== "paused" && !whileRunning) return { ok: false, changed: [] };
+  // The refusal names the status, so the CLI can say what the trigger takes:
+  // a running one takes a few fields, an ended one takes nothing.
+  if (task.status !== "scheduled" && task.status !== "paused" && !whileRunning) return { ok: false, changed: [], status: task.status };
 
   const patch: Record<string, unknown> = {};
   if (args.title !== undefined) patch.title = args.title.trim() || task.title;

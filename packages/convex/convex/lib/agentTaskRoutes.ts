@@ -430,7 +430,7 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
           target_session_ref: body.target_session_ref,
           created_by_session_ref: body.created_by_session_ref,
         });
-        return new Response(JSON.stringify({ success: result.ok, changed: result.changed }), {
+        return new Response(JSON.stringify({ success: result.ok, changed: result.changed, status: result.status }), {
           status: 200,
           headers: { "Content-Type": "application/json", ...corsHeaders },
         });
