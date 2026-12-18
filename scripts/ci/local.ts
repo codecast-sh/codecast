@@ -576,7 +576,7 @@ const alive = (pid: number) => {
 };
 
 /** Stop a process and everything under it: TERM, then KILL whatever is left after five seconds. */
-async function stopTree(pid: number): Promise<void> {
+export async function stopTree(pid: number): Promise<void> {
   const all = [pid, ...descendants([pid])];
   for (const p of all) try { process.kill(p, "SIGTERM"); } catch {}
   for (let i = 0; i < 50 && all.some(alive); i++) await Bun.sleep(100);

@@ -10,7 +10,7 @@ import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, 
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { sessionRun } from "./lib/prioritySessionGate";
 import { passTiming } from "./priorityPassSweep";
-import { linkedSessionState } from "./lib/prioritySessionState";
+import { linkedSessionState, settledDone } from "./lib/prioritySessionState";
 import { itemStateOfSession, orderItems } from "@codecast/shared/contracts/priorityDerive";
 import { isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityItem, type PriorityItemState, type PriorityLinkRef, type PriorityList, type PriorityRow, type PrioritySession, type PrioritySessionItem, type PrioritySessionState, type PriorityStatus } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -400,6 +400,7 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
       title: c.title ?? "",
       state: itemStateOfSession(session_state),
       session_state,
+      ...(session_state === "killed" && settledDone(c) ? { finished: true as const } : {}),
       last_active_at: roundActive(c.updated_at),
       mine: f.mine,
       started_by_viewer: String(c.user_id) === String(r.viewer),
