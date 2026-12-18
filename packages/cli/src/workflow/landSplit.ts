@@ -1,0 +1,111 @@
+// A red batch split (ct-112403, step 3 of 4; design https://codecast.sh/a/E5J8l4xfbdaG §3 step 5), ported from Union's
+// landBatch red handling (union-mobile line.ts: the probes, redMarker, batchRedVerdict).
+//
+// CI failed twice on a batch's top (landBatch.ts), so landingCi.ts ran CI once on every shorter stack at once: the
+// holder's own tip, then the holder with its first mate, and so on. Main takes the longest stack proven green, and the
+// first red one is blamed on the landing it added: the holder exits 7 with the brief, a mate gets the brief as a marker
+// commit on land-red/<run> (its waiting station reads it, landBatch.ts waitingLanding, and exits 7), with a blocker on
+// its task. Landings after it get nothing and keep their places. A stack with no verdict, or red only where main is red
+// too, blames nobody: the green stacks below it still land, and with none the holder exits 2 as when the pool does not
+// answer.
+import * as fs from "node:fs";
+import os from "node:os";
+import * as path from "node:path";
+import { undoneChanges, type Exec } from "../lineMerge.js";
+import { failingJobs, failureLabels, landingCi, redBrief, type LandingCiArgs, type Probe, type Show } from "./landingCi";
+import { batchNames, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
+
+type Kept = { top: string; stacked: StackedMate[]; names: string };
+
+/** A direct landing's turn at CI: the batch made behind its tip (landBatch.ts makeBatch) when `batching`, judged by
+ *  landingCi.ts, split when it is red twice (blameBatch). What lands, or the station's exit and line. */
+export async function judgeLanding(o: {
+  batching: boolean; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string | null | undefined;
+  exec: Exec; at: string; into: string; onto: string; tip: string; unmarked?: string; runId: string; task?: string;
+  log: (line: string) => void; ci?: Pick<LandingCiArgs, "sleep" | "now" | "budgetMs">;
+}): Promise<{ code: 2 | 7; line: string } | Kept> {
+  const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head }).map((u) => u.file);
+  const made = o.batching && o.repository ? await makeBatch({ ...o, repository: o.repository, undone }) : { top: o.tip, stacked: [], gate: null, names: "" };
+  const prefixes = made.stacked.length ? [o.tip, ...made.stacked.slice(0, -1).map((b) => b.commit)] : undefined;
+  const red = await landingCi({ repository: o.repository, runId: o.runId, tip: made.top, ...(o.unmarked ? { unmarked: o.unmarked } : {}), ...(made.gate ? { gate: made.gate } : {}),
+    ...(prefixes ? { prefixes } : {}), onto: o.onto, at: o.at, post: o.post, exec: o.exec, log: o.log, taskId: o.task, ...o.ci });
+  if (!red) return made;
+  if ("code" in red) return red;
+  return blameBatch({ ...o, repository: o.repository!, stacked: made.stacked, split: red.split });
+}
+
+const short = (sha: string) => sha.slice(0, 10);
+const tail = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-3).join(" | ");
+
+/** Where a stack's verdict can be read: the run's page, else the command that shows it. */
+const runOf = (p: Probe) => {
+  const run = (p.show.runs ?? []).filter((x) => x.kind === "runner" && x.run_kind === "landing").sort((x, y) => y.started_at - x.started_at)[0];
+  return `${run?.url ?? `\`cast ci show ${p.sha}\``} (${short(p.sha)} as ${p.branch})`;
+};
+
+/** Every failing test of the red stack fails on main's own run of `onto` too: no landing in the batch made it red. */
+export function redOnlyWhereMainIs(red: Show, main: Show): boolean {
+  const failing = failureLabels(failingJobs(red));
+  const onMain = new Set(failureLabels(failingJobs(main, "main")));
+  return failing.length > 0 && failing.every((f) => onMain.has(f));
+}
+
+/** A commit with `commit`'s tree whose parent is `commit` and whose message is `brief`: what a waiting Land reads
+ *  as CI's verdict on it (landBatch.ts readRed). */
+function marker(exec: Exec, at: string, commit: string, brief: string): { sha: string } | { failed: string } {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "land-red-"));
+  try {
+    const file = path.join(scratch, "message");
+    fs.writeFileSync(file, `${brief}\n`);
+    const made = exec("git", ["commit-tree", `${commit}^{tree}`, "-p", commit, "-F", file], at);
+    return made.status === 0 ? { sha: made.stdout.trim() } : { failed: tail(made.stderr) };
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** What lands of a batch red twice on its top, given CI on each shorter stack (`probes`, the holder's own tip first):
+ *  the longest stack proven green, checked out, with the mates in it; or the holder's exit when none is. */
+export async function blameBatch(o: {
+  exec: Exec; at: string; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string;
+  runId: string; task?: string; onto: string; tip: string; stacked: StackedMate[];
+  split: { top: Show; probes: Probe[]; runner: string }; log: (line: string) => void;
+}): Promise<{ code: 2 | 7; line: string } | Kept> {
+  const { runner } = o.split;
+  const stack = [o.tip, ...o.stacked.map((b) => b.commit)];
+  const verdicts: Probe[] = [...o.split.probes, { sha: stack.at(-1)!, branch: `land/${o.runId}`, state: "failed", show: o.split.top }];
+  let landed = 0;
+  while (verdicts[landed].state === "passed") landed++;
+  const first = verdicts[landed];
+  const below = landed ? `the first ${landed} (${batchNames(o.runId, o.task, o.stacked.slice(0, landed - 1))})` : "";
+  const keep = (why: string): { code: 2 | 7; line: string } | Kept => {
+    if (!landed) return { code: 2, line: `${why}; no landing is blamed and nothing landed` };
+    o.log(`${why}; no landing is blamed, and ${below} land`);
+    return land();
+  };
+  const land = (): Kept => {
+    const top = stack[landed - 1], stacked = o.stacked.slice(0, landed - 1);
+    o.exec("git", ["checkout", "-q", "--detach", top], o.at);
+    return { top, stacked, names: stacked.length ? batchNames(o.runId, o.task, stacked) : "" };
+  };
+
+  if (first.state === "unjudged") return keep(`CI (${runner}) gave no verdict on the first ${landed + 1} of the batch, ${runOf(first)}: ${first.why}`);
+  const main = await o.post("/cli/ci/show", { repository: o.repository, sha: o.onto }).catch((): Show => ({}));
+  if (redOnlyWhereMainIs(first.show, main)) return keep(`CI (${runner}) failed on the first ${landed + 1} of the batch, ${runOf(first)}, only where main at ${short(o.onto)} fails too`);
+
+  const red = `CI (${runner}) failed twice on a batch of ${stack.length} landings stacked onto main at ${short(o.onto)} (${short(stack.at(-1)!)}), then on`;
+  if (!landed) {
+    const brief = redBrief(first.show, { tip: first.sha, onto: o.onto }, runner, `${red} this change alone, ${runOf(first)}, so nothing landed. The landings behind it keep their places.`);
+    if (o.task) o.exec("cast", ["task", "comment", o.task, brief, "-t", "blocker"], o.at);
+    return { code: 7, line: brief };
+  }
+  const culprit = o.stacked[landed - 1];
+  const brief = redBrief(first.show, { tip: first.sha, onto: o.onto }, runner,
+    `${red} this change stacked on ${below}, ${runOf(first)}, while those were green, so they land without it.`);
+  const made = marker(o.exec, o.at, culprit.commit, brief);
+  const pushed = "sha" in made ? o.exec("git", ["push", "-q", "--no-verify", "--force", "origin", `${made.sha}:refs/heads/${redBranch(culprit.mate.run)}`], o.at) : null;
+  if (!pushed || pushed.status !== 0) o.log(`${runName(culprit.mate.run, culprit.mate.task)} made the batch red, but its brief could not be left on ${redBranch(culprit.mate.run)} (${"failed" in made ? made.failed : tail(pushed!.stderr)}); its own turn runs CI on it again`);
+  if (culprit.mate.task) o.exec("cast", ["task", "comment", culprit.mate.task, brief, "-t", "blocker"], o.at);
+  o.log(`${runName(culprit.mate.run, culprit.mate.task)} is the first red in the batch, ${runOf(first)}; ${below} land, and the landings after it keep their places`);
+  return land();
+}
