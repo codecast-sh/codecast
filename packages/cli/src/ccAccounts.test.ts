@@ -386,6 +386,19 @@ describe("migrateLegacyProfileNames (sandboxed $HOME)", () => {
     expect(migrateLegacyProfileNames()).toEqual([]);
   });
 
+  it("keeps the name of a profile whose store sessions run on", () => {
+    seed({ almostcandid: { email: "claude1@almostcandid.com" } }, ["almostcandid"]);
+    const login = JSON.stringify({
+      claudeAiOauth: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3_600_000 },
+    });
+    writeProfileStoreCredentials("almostcandid", login);
+
+    expect(migrateLegacyProfileNames()).toEqual([]);
+
+    expect(readProfileStoreCredentials("almostcandid")).toBe(login);
+    expect(accountSourcePrefix("almostcandid")).toContain(accountLaunchFilePath("almostcandid"));
+  });
+
   it("skips index-only rows whose secret is missing", () => {
     seed({ almostcandid: { email: "claude1@almostcandid.com" } }, []);
     expect(migrateLegacyProfileNames()).toEqual([]);
