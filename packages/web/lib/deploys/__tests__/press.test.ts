@@ -37,7 +37,9 @@ describe("roll back here", () => {
 
 describe("pause and the paused roll back (DP17, DP19)", () => {
   const d = [dp("dp-1", "live", 1), dp("dp-2", "live", 2)];
-  const wf = (over: Partial<DeployTargetRow> = {}) => target({ workflow: "deploy.yml", rollback_inputs: { components: "backend-web" }, ...over });
+  const wf = (over: Partial<DeployTargetRow> = {}) => target({ workflow: "deploy.yml", rollback_inputs: { components: "backend-web" }, can_rollback: true, ...over });
+  // A target its line host runs, with a rollback command, on a machine that is not the viewer's (Union's production).
+  const onHost = (over: Partial<DeployTargetRow> = {}) => target({ name: "production", rollback: "./deploy.sh --rollback --sha $sha", can_redeploy_sha: false, can_rollback: true, ...over });
   const holds = production();
 
   test("a workflow target goes back only through codecast's rollback, offered to a viewer who holds the pause", () => {
@@ -49,6 +51,16 @@ describe("pause and the paused roll back (DP17, DP19)", () => {
     expect(rollbackOffer(d[1], wf(), holds, d)).toBeNull();
     // It queues behind a deploy going out instead of waiting for it.
     expect(rollbackOffer(d[0], wf(), holds, [...d, dp("dp-3", "running", 3)])).toMatchObject({ of: { _id: "dp-1" } });
+    // Only where the server says the viewer can roll it back.
+    expect(rollbackOffer(d[0], wf({ can_rollback: false }), holds, d)).toBeNull();
+  });
+
+  test("a target a line host runs goes back through codecast's rollback for a pause holder, whoever's machine it is", () => {
+    const p = rollbackOffer(d[0], onHost(), holds, d);
+    expect(p).toMatchObject({ target: { name: "production" }, of: { _id: "dp-1" } });
+    expect(rollbackLedger(p!, d, "bad deploy").blocked).toBeUndefined();
+    expect(rollbackOffer(d[0], onHost(), production({ can_pause: false }), d)).toBeNull();
+    expect(rollbackOffer(d[0], onHost({ can_rollback: false }), holds, d)).toBeNull();
   });
 
   test("pause and roll back confirm only with a reason; a rollback needs its workflow's rollback inputs", () => {

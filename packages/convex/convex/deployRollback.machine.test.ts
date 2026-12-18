@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { publish } from "./deployTargets";
+import { publish, request, view } from "./deployTargets";
 import { recordDeployMarker, report } from "./deploys";
 import { rollback } from "./deployRollback";
-import { machineStoppedSend } from "./deploySenders";
-import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { machineStoppedSend, sweepUnclaimedSends, UNCLAIMED_MS } from "./deploySenders";
+import { BO, BO_TOKEN, ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
 
 // Union's production target as it runs on its own line host: no workflow, a rollback command the machine runs.
 const PROD = {
@@ -112,5 +112,80 @@ describe("rolling back a target a machine runs (DP19)", () => {
     const { t, ctx } = await liveAtTwo();
     t.deploy_targets[0].rollback = undefined;
     await expect((rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "drill" })).rejects.toThrow(/cannot send a rollback/);
+  });
+});
+
+// Union's production runs on its line hosts, which are not the person rolling back's (drill ct-100367, 2026-12-18: the
+// pause stood, and the rollback from a laptop was refused as "not yours"). Ana owns and publishes from the line hosts;
+// Bo, a team admin, rolls back from his own laptop.
+describe("a pause holder rolls back a target that runs on someone else's line host", () => {
+  const PRIMARY = "aaaa1111c0ffee01";
+  const STANDBY = "bbbb2222c0ffee02";
+  const ON_HOSTS = { ...PROD, machine: "aaaa1111", standby: ["bbbb2222"] };
+  const NO_ROOM = "Stopped at Send: device short of memory: could not make worktree deploy-production in time.";
+
+  async function hosts(boRole: "admin" | "member" = "admin") {
+    const t = await seed();
+    t.team_memberships.find((m: any) => m.user_id === BO).role = boRole;
+    t.devices.push(
+      { _id: "dev_l3", user_id: ME, device_id: PRIMARY, label: "Linux - union-line-3", last_seen: NOW },
+      { _id: "dev_l5", user_id: ME, device_id: STANDBY, label: "Linux - union-line-5", last_seen: NOW },
+    );
+    const ctx = ctxFor(t);
+    for (const [device, root] of [[PRIMARY, "/srv/l3"], [STANDBY, "/srv/l5"]]) await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [ON_HOSTS], device_id: device, root });
+    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }, { n: 2, files: ["api/b.ts"] }], NOW - 60_000);
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 50_000 });
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(2), repository: REPO, source: "m", at: NOW - 40_000 });
+    return { t, ctx };
+  }
+  const commandOf = (t: Record<string, any[]>, d: any) => t.daemon_commands.find((c: any) => c._id === d.send_command);
+
+  test("it is queued on the publishing host as that host's owner, recorded as the asker's rollback of the earlier deploy", async () => {
+    const { t, ctx } = await hosts();
+    const before = t.deploys.length;
+    const r = await (rollback as any)._handler(ctx, { api_token: BO_TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
+    const rb = t.deploys.find((d: any) => d.short_id === r.deploy);
+    const back = t.deploys.find((d: any) => d.sha === sha(1) && d.action !== "rollback");
+    expect(rb).toMatchObject({ status: "requested", action: "rollback", rollback_of: back.short_id, sha: sha(1), previous_sha: sha(2), device_id: PRIMARY, started_by: { user_id: BO, name: "Bo" } });
+    expect(commandOf(t, rb)).toMatchObject({ command: "line_deploy", user_id: ME, target_device_id: PRIMARY });
+    expect(JSON.parse(commandOf(t, rb).args)).toEqual({ deploy: r.deploy, root: "/srv/l3" });
+    // The host's runner reports on that same row, and it goes live as the rollback: no deploy row of its own.
+    await (report as any)._handler(ctx, { api_token: TOKEN, deploy: r.deploy, status: "running", sha: sha(1), device_id: PRIMARY });
+    await (report as any)._handler(ctx, { api_token: TOKEN, deploy: r.deploy, status: "live", sha: sha(1), device_id: PRIMARY });
+    expect(t.deploys.length).toBe(before + 1);
+    expect(t.deploys.find((d: any) => d.short_id === r.deploy)).toMatchObject({ status: "live", action: "rollback", rollback_of: back.short_id });
+  });
+
+  test("a host too busy to send it moves it to the standby, still as the host's owner", async () => {
+    const { t, ctx } = await hosts();
+    const r = await (rollback as any)._handler(ctx, { api_token: BO_TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
+    const moved = await (report as any)._handler(ctx, { api_token: TOKEN, deploy: r.deploy, status: "failed", note: NO_ROOM, device_id: PRIMARY });
+    expect(moved).toMatchObject({ status: "requested", moved_to: "union-line-5" });
+    const rb = t.deploys.find((d: any) => d.short_id === r.deploy);
+    expect(rb).toMatchObject({ status: "requested", action: "rollback", device_id: STANDBY });
+    expect(commandOf(t, rb)).toMatchObject({ command: "line_deploy", user_id: ME, target_device_id: STANDBY });
+  });
+
+  test("a host that is down (nothing picks the send up) moves it to the standby", async () => {
+    const { t, ctx } = await hosts();
+    const r = await (rollback as any)._handler(ctx, { api_token: BO_TOKEN, team_id: TEAM, repository: REPO, reason: "drill" });
+    const rb = t.deploys.find((d: any) => d.short_id === r.deploy);
+    rb.created_at = Date.now() - UNCLAIMED_MS - 1000;
+    expect((await (sweepUnclaimedSends as any)._handler(ctx, {})).moved).toEqual([`${r.deploy} to union-line-5`]);
+    expect(commandOf(t, rb)).toMatchObject({ user_id: ME, target_device_id: STANDBY });
+  });
+
+  test("can_rollback says what is accepted: the pause holder and the host's owner yes, anyone else no", async () => {
+    const asBo = async (ctx: any) => (await (view as any)._handler(ctx, { api_token: BO_TOKEN, team_id: TEAM, target: "production" })).targets[0];
+    const admin = await hosts("admin");
+    expect((await asBo(admin.ctx)).can_rollback).toBe(true);
+    const member = await hosts("member");
+    // Ana holds no pause, but the hosts are hers: their own rollback command is hers to send.
+    expect((await viewOf(member.ctx, "production"))[0].can_rollback).toBe(true);
+    expect((await asBo(member.ctx)).can_rollback).toBe(false);
+    // What Bo, a member who holds no pause, is refused: codecast's rollback, and the host's own command sent as him.
+    await expect((rollback as any)._handler(member.ctx, { api_token: BO_TOKEN, team_id: TEAM, repository: REPO, reason: "drill" })).rejects.toThrow(/held by/);
+    await expect((request as any)._handler(member.ctx, { api_token: BO_TOKEN, team_id: TEAM, target: "production", action: "rollback" })).rejects.toThrow(/runs on the machine that published it/);
+    expect(member.t.daemon_commands.filter((c: any) => c.command === "line_deploy")).toEqual([]);
   });
 });
