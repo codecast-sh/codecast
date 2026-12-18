@@ -783,6 +783,31 @@ inputs (ct-56832). Where that sandbox cannot apply (`prompt-dry-run.ts
 --isolation-check` says why), agent reps run one at a time in a lane beside
 the call reps, and the time estimate counts them that way.
 
+An agent surface whose meta sets `sharePromptCache` (guidance) runs each
+freeze's reps back to back in one slot, freezes side by side. Claude Code
+writes the run's own paths (its memory folder, its CLAUDE.md, its working
+directory) near the top of the prompt, so a rep at a fresh path shared no
+prompt cache past the tool list with any other: every guidance rep paid to
+write its whole CLAUDE.md and seeded transcript into the cache again, at twice
+the input price, which was 80% of what a guidance check cost (ct-113950). Such
+a rep now runs at a seat, a path under `EVALS_HOME/scratch/seats` named by
+everything the prompt's start depends on, and is moved into its run folder
+when it ends, so the next rep of the same prompt reads that start from the
+cache. The cache keeps the hour Claude Code asks for: a five-minute one is
+cheaper to write, but on a loaded machine the harness's own setup and
+teardown between two reps outlast it, and every rep wrote the prefix again.
+A seeded freeze whose working directory is a live checkout gets little from
+this: Claude Code puts that checkout's live `git status` in the prompt ahead
+of the shared part, and it changes whenever anyone edits the repo. Seed new
+freezes in a frozen tree under `EVALS_HOME/trees`.
+
+`./evals line` reads a surface's base side from an earlier run set rather than
+running it again when that set ran, within the last three days and after each
+freeze's label last changed, enough non-dirty reps of every freeze on the same
+surface sources, freeze and model (`reusableBase`). Main's reps do not change
+between edits to a branch, so a second proof against the same base pays only
+for its branch side. `--rerun-base` runs the base anyway.
+
 Two spawned triggers keep it current. Both are `--spawn` (not `--safe`) and
 `--model sonnet`:
 
