@@ -6310,16 +6310,16 @@ async function bindSessionToConversation(conversationId: string, sessionId: stri
   void getGitLocation(cwd).then((git) => pushSessionIdBinding(conversationId, sessionId, cwd, git?.repoRoot || git?.root, git?.remoteUrl));
 }
 
-/**
- * Bind and register a session that runs on the Claude SDK backend. Like a
- * codex app-server thread it has no pane, so it stays out of
- * resumeSessionCache (the pane health sweep would read it as dead).
- */
 /** A new host resumed this session (a send, `cast wake`): the resume grace keeps the pass from parking it again at once, as for a pane. */
 export function noteSdkResume(sessionId: string): void {
   lastResumeAt.set(sessionId, Date.now());
 }
 
+/**
+ * Bind and register a session that runs on the Claude SDK backend. Like a
+ * codex app-server thread it has no pane, so it stays out of
+ * resumeSessionCache (the pane health sweep would read it as dead).
+ */
 async function bindSdkSession(conversationId: string, sessionId: string, cwd: string): Promise<void> {
   const replaced = buildReverseConversationCache(readConversationCache())[conversationId];
   if (replaced && replaced !== sessionId) stopManagedSessionHeartbeat(replaced);
