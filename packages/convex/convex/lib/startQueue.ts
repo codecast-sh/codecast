@@ -13,6 +13,7 @@ import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } fro
 import { claudeProfileStart } from "../sessionLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
 import { restartSlotClock } from "./fleetSlots";
+import { ownDevice } from "./ownDevice";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -490,15 +491,7 @@ export async function enqueueStartSession(
   });
 }
 
-/** The caller's own device row, or a thrown error: every device-targeted
- *  command below is for a machine the caller owns. */
-/** The user's own device row by device id, or null: the one ownership test every device-targeted write uses. */
-export async function ownDevice(ctx: { db: any }, userId: Id<"users">, deviceId: string) {
-  return await ctx.db
-    .query("devices")
-    .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId))
-    .first();
-}
+export { ownDevice };
 
 /** Each queued row's place (1 = next), by conversation id. */
 export function placesOf(rows: Doc<"conversations">[]): Map<string, number> {
