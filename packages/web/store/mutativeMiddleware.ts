@@ -620,7 +620,6 @@ export const UNORDERED_DELETES: Readonly<Record<string, string>> = {
   setDeviceShares: "device_shares rows; setDeviceShares itself creates them, drawn as the roster row's shared_team_ids",
   removeChatChannelMember: "channel membership by (channel, user); addChatChannelMembers creates them, drawn as the rail row's member_ids",
   removeChatChannelAgent: "channel agent by (channel, agent); addChatChannelAgents creates them, drawn as the rail row's agents",
-  restoreDecisionContext: "the reader's rewrite by (decision, user); reexplainDecision creates it, drawn as the decision row's reexplain",
   // C: session owner rows, keyed by (session, person); no args carry their
   // ids. applySessionOwners creates them, and inserts the client's owners row
   // when none is held. Listing these as deletes would put an outbox read on
