@@ -9,7 +9,7 @@ import {
   withLiveRanks, writeOrRestore,
   type PriorityRow,
 } from "../priorities";
-import { buildModels, lastDays } from "../priorityList";
+import { buildModels, closedFinished, lastDays, sessionRowStatus } from "../priorityList";
 import { priorityPlaceReader } from "../../store/priorityOrder";
 
 describe("buildModels: each item's state", () => {
@@ -57,6 +57,19 @@ describe("buildModels: each item's state", () => {
     expect(m.done.map((l) => l.short_id).sort()).toEqual(["ct-2", "jx7killed"]);
     expect(m.open.find((l) => l.short_id === "jx7working")!.href).toBe("/conversation/lead-conv");
     expect(m.open.find((l) => l.short_id === "ct-1")!.href).toBe("/tasks/ct-1");
+  });
+
+  test("a closed session that was done when it closed draws the finished check; one closed unfinished draws Closed's cross", () => {
+    const finished = { ...sess("killed"), id: "c-fin", short_id: "jx7fin", finished: true } as PriorityItem;
+    const m = models([finished, sess("killed"), sess("done")]);
+    const line = (id: string) => [...m.open, ...m.done].find((l) => l.short_id === id)!;
+    expect([line("jx7fin").state, sessionRowStatus(line("jx7fin")).mark, closedFinished(line("jx7fin"))]).toEqual(["done", "done", true]);
+    expect([line("jx7killed").state, sessionRowStatus(line("jx7killed")).mark, closedFinished(line("jx7killed"))]).toEqual(["done", "killed", false]);
+    // Done but still in the inbox (its result not yet read) keeps the inbox's own Done mark.
+    expect([line("jx7done").state, closedFinished(line("jx7done"))]).toEqual(["delivered", false]);
+    // The inbox drawing it closed changes nothing: finished is the session's own word.
+    const drawn = models([finished], () => ({ mark: "killed", asks: false, target: "c-fin" }));
+    expect(closedFinished(drawn.done[0])).toBe(true);
   });
 });
 
