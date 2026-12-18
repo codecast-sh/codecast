@@ -546,6 +546,28 @@ describe("folding long lists", () => {
   });
 });
 
+describe("codecast's direct path, its check beside Local CI and the review (ct-112846)", () => {
+  test("the side-by-side round runs the Check step, and its one fix is Check's", () => {
+    const st = (node_id: string, status: string) => ({ node_id, status, started_at: 1 });
+    const round = run("r1", { track: "direct", current_node_id: "direct_checks", node_statuses: [st("direct_checks", "running"), st("direct_typecheck", "running")] });
+    expect(trackFor(round).map((s) => s.word)).toEqual(["Check", "Review", "Land"]);
+    expect(stepper(round)[0]).toBe("active");
+    const fixing = run("r2", { track: "direct", current_node_id: "checks_fix", node_statuses: [st("direct_typecheck", "failed"), st("checks_fix", "running")] });
+    expect(stepper(fixing)[0]).not.toBe("idle");
+  });
+
+  test("its one fix says what it fixes: a red check or Local CI as check failures, a review alone as review findings", () => {
+    const st = (node_id: string, status: string) => ({ node_id, status, started_at: 1 });
+    const fix = (red: string | null, extra: Record<string, unknown> = {}) => runState(run("r", {
+      track: "direct", current_node_id: "checks_fix", current_node_label: "Fix findings",
+      node_statuses: [st("direct_typecheck", red === "direct_typecheck" ? "failed" : "completed"), st("local_ci", red === "local_ci" ? "failed" : "completed"), st("direct_review", "completed"), st("checks_fix", "running")], ...extra,
+    })).word;
+    expect(fix("local_ci")).toBe("Fixing check failures");
+    expect(fix("direct_typecheck")).toBe("Fixing check failures");
+    expect(fix(null, { review_verdict: { verdict: "changes", at: 1 } })).toBe("Fixing review findings");
+  });
+});
+
 describe("a run at Local CI names it on its track (pl-1077 polish 6)", () => {
   test("its CI step reads Local CI while it is there, and CI again once it moves on", () => {
     const st = (node_id: string, status: string) => ({ node_id, status, started_at: 1 });

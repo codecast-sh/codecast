@@ -177,7 +177,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     if (initialQuery) store.setDraft(sid, { draft_message: initialQuery }, { seed: true });
     if (context?.deviceId && sid !== resumeStubId) store.setSessionTargetDevice(sid, context.deviceId, { picked: true });
     if (context?.linkedTask && sid !== resumeStubId) bindComposeTask(store, sid, context.linkedTask);
-    if (context?.start && sid !== resumeStubId) bindComposeStart(store, sid, context.start);
+    if ((context?.start || context?.linkedTask) && sid !== resumeStubId) bindComposeStart(store, sid, context.linkedTask ? { ...context.start, task_start: true } : context.start!);
     // The app in front when the screenshot was framed hints at its workspace (ComposeStartRow).
     if (shot?.app) store.stampStubStart(sid, { hint: shot.app });
     if (context?.launch && sid !== resumeStubId) bindComposeLaunch(store, sid, context.launch);
