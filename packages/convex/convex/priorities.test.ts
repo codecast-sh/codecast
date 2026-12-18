@@ -291,6 +291,29 @@ describe("reads", () => {
     expect(states.jx7agan).toBe("idle");
   });
 
+  test("a closed session says it finished when its last word was done; one closed while blocked or mid-work does not", async () => {
+    const { t, as, ada, acme, ws, p1 } = await world();
+    await t.run(async (ctx) => {
+      const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
+        user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
+        started_at: NOW, updated_at: NOW - 1000, message_count: 3, is_private: false, team_visibility: "full", status: "active",
+        priority_id: p1, ...fields,
+      } as any);
+      // Pinned done, then dismissed; settled done, then closed; pinned blocked, then dismissed; closed with no word.
+      await conv("jx7pind", { thread_state_status: "done", thread_state_at: NOW - 1000, last_turn_at: NOW - 2000, inbox_dismissed_at: NOW });
+      await conv("jx7setd", { settle_verdict: "done", settle_verdict_at: NOW, inbox_killed_at: NOW });
+      await conv("jx7blkd", { thread_state_status: "blocked", thread_state_at: NOW - 1000, last_turn_at: NOW - 2000, inbox_dismissed_at: NOW });
+      await conv("jx7bare", { inbox_killed_at: NOW });
+    });
+    const [row] = await rowsOf(as(ada), { workspace: ws });
+    const of = (short_id: string) => row.items.find((i: any) => i.short_id === short_id);
+    for (const id of ["jx7pind", "jx7setd"]) expect(of(id)).toMatchObject({ state: "done", session_state: "killed", finished: true });
+    for (const id of ["jx7blkd", "jx7bare"]) {
+      expect(of(id)).toMatchObject({ state: "done", session_state: "killed" });
+      expect(of(id).finished).toBeUndefined();
+    }
+  });
+
   test("show names the closed sessions one of whose commits reached main; not a closed one whose commits never did, nor a live one; the list never says", async () => {
     const { t, as, ada, acme, ws, p1 } = await world();
     const ids = await t.run(async (ctx) => {
