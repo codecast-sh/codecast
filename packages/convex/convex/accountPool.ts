@@ -655,6 +655,23 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
 }
 
 /**
+ * The pool copies one of the caller's machines holds, each with the meter
+ * auto-switch ranks it on (poolUsageOverlay), for `cast usage`. A copy the
+ * caller may no longer draw is left out, as the overlay leaves it out.
+ */
+export const poolMetersForDevice = query({
+  args: { api_token: v.optional(v.string()), device_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) return null;
+    const device = (await ownerDevices(ctx, userId)).find((d) => d.device_id === args.device_id);
+    const copies = (device?.cc_accounts?.profiles ?? []).filter((p) => p.pool_share_id);
+    const overlaid = await poolUsageOverlay(ctx, userId, copies);
+    return overlaid.map((p) => ({ name: p.name, pool_share_id: p.pool_share_id, usage: p.usage ?? null }));
+  },
+});
+
+/**
  * Every account in the pools of the viewer's teams, and the viewer's own
  * accounts in no team's pool (team_id null: their machines alone), with the
  * contributor, the sealer's meter, how many machines hold a copy, and who

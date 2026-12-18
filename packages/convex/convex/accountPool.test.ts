@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { dispatch } from "./dispatch";
-import { listPool, PoolReads, performSetAccountDevices, performSetAccountShares, poolForDevice, poolUsageOverlay, storePoolCopies, poolProfileName, SEALER_STALE_MS } from "./accountPool";
+import { listPool, PoolReads, performSetAccountDevices, performSetAccountShares, poolForDevice, poolMetersForDevice, poolUsageOverlay, storePoolCopies, poolProfileName, SEALER_STALE_MS } from "./accountPool";
 import { ensurePersonalShares } from "./lib/personalShares";
 import { fallbackProfiles } from "./ccAccountsShared";
 import { rollUpUsage } from "./messages";
@@ -221,6 +221,23 @@ describe("sharing an account into the team's pool", () => {
     owned.usage = usage(44);
     await share(db, []);
     expect(await poolUsageOverlay({ db }, JASON as any, jasonProfiles)).toHaveLength(1);
+  });
+
+  test("cast usage reads a machine's pool copies through the overlay: the holder's meter, and no copy it may not draw", async () => {
+    const db = fixture();
+    await share(db);
+    const shareId = db._tables.account_shares[0]._id;
+    const jason = db._tables.devices.find((d: any) => d.device_id === "jason-laptop");
+    jason.cc_accounts.profiles.push(
+      { name: "pool-claude4", email: "claude4@x.com", pool_share_id: shareId },
+      { name: "pool-gone", email: "gone@x.com", pool_share_id: "account_shares_gone" },
+    );
+    const meters = (db: Db) => (poolMetersForDevice as any)._handler(as(db, JASON), { device_id: "jason-laptop" });
+    const rows = await meters(db);
+    expect(rows.map((r: any) => [r.name, r.usage?.session?.percent])).toEqual([["pool-claude4", 12]]);
+    await share(db, []);
+    expect(await meters(db)).toEqual([]);
+    expect(await (poolMetersForDevice as any)._handler(as(db, JASON), { device_id: "someone-elses" })).toEqual([]);
   });
 
   test("overlaying several machines in one query reads each holder's devices and each team once", async () => {
