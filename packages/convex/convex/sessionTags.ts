@@ -2,7 +2,7 @@
 // whose typed words name a teammate with @ (shared/contracts/sessionTags.ts)
 // tells that teammate: "Ashot tagged you into <session>", on the bell and as a
 // push, opening the session, where they see the agent working and can type.
-// Every composer's send reaches enqueuePendingMessage, which calls tagFromSend,
+// Every composer's send reaches enqueuePendingMessage, which schedules tagSent,
 // so the web, the phone and every other composer tag the same way.
 //
 // A teammate who cannot see a private session is not told by a tag alone: a
@@ -14,6 +14,8 @@
 // granted). Revoke beside the runner's composer (collab.revokeSendAccess) ends both.
 
 import type { Doc, Id } from "./_generated/dataModel";
+import { internalMutation } from "./functions";
+import { v } from "convex/values";
 import { checkConversationAccess, isTeamMember } from "./privacy";
 import { canSendProductMessage } from "./pendingMessages";
 import { emitNotification, ensureSubscription } from "./notificationRouter";
@@ -102,6 +104,15 @@ export async function tagFromSend(ctx: Ctx, conversation: Doc<"conversations">, 
     await tell(ctx, conversation, writerId, conversation.user_id, `${writer} tagged ${names} into "${titleOf(conversation)}", who can't see it yet`);
   }
 }
+
+/** Scheduled by the send path (pendingMessageWrites), right after the message is in. */
+export const tagSent = internalMutation({
+  args: { conversation_id: v.id("conversations"), writer_id: v.id("users"), typed: v.string() },
+  handler: async (ctx, args) => {
+    const conversation = await ctx.db.get(args.conversation_id);
+    if (conversation) await tagFromSend(ctx, conversation, args.writer_id, args.typed);
+  },
+});
 
 /** The runner's confirmed bring-in: the session to read and to send into, for teammates on its team. */
 export async function bringInCore(

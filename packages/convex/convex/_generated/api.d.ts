@@ -1084,6 +1084,7 @@ import type * as sessionQuerySuggest from "../sessionQuerySuggest.js";
 import type * as sessionReads from "../sessionReads.js";
 import type * as sessionRelease from "../sessionRelease.js";
 import type * as sessionSendBackfill from "../sessionSendBackfill.js";
+import type * as sessionTags from "../sessionTags.js";
 import type * as sessionThreads from "../sessionThreads.js";
 import type * as sessionTransfer from "../sessionTransfer.js";
 import type * as sessionViews from "../sessionViews.js";
@@ -2282,6 +2283,7 @@ declare const fullApi: ApiFromModules<{
   sessionReads: typeof sessionReads;
   sessionRelease: typeof sessionRelease;
   sessionSendBackfill: typeof sessionSendBackfill;
+  sessionTags: typeof sessionTags;
   sessionThreads: typeof sessionThreads;
   sessionTransfer: typeof sessionTransfer;
   sessionViews: typeof sessionViews;

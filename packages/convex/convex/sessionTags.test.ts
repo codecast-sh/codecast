@@ -32,8 +32,13 @@ async function world(conv: Record<string, unknown>) {
 
 let sends = 0;
 // A composer's send: the typed words ride as `typed` (composerChannel), as the web and phone composers send them.
-const send = (t: any, user: string, session: string, text: string, typed: string | null = text) =>
-  t.withIdentity({ subject: `${user}|session` }).mutation(api.dispatch.dispatch, { action: "sendMessage", args: [String(session), text, null, `c${++sends}`, null, typed] });
+// The tag runs as its own scheduled mutation right after the send (sessionTags.tagSent).
+const settle = async (t: any) => { await new Promise((done) => setTimeout(done, 5)); await t.finishInProgressScheduledFunctions(); };
+const send = async (t: any, user: string, session: string, text: string, typed: string | null = text) => {
+  const res = await t.withIdentity({ subject: `${user}|session` }).mutation(api.dispatch.dispatch, { action: "sendMessage", args: [String(session), text, null, `c${++sends}`, null, typed] });
+  await settle(t);
+  return res;
+};
 const bring = (t: any, user: string, session: string, ids: string[]) =>
   t.withIdentity({ subject: `${user}|session` }).mutation(api.dispatch.dispatch, { action: "bringIntoSession", args: [String(session), ids] });
 const requests = (t: any, user: string, session: string) => t.withIdentity({ subject: `${user}|session` }).query(api.collab.collabRequests, { conversation_id: String(session) });
@@ -123,8 +128,10 @@ describe("tagging a teammate into a session", () => {
 
   test("a teammate's send from the collaborator composer tags too", async () => {
     const { t, cy, dee, session } = await world({ is_private: false, team_visibility: "full" });
-    const direct = (body: string, typed?: string) =>
-      t.withIdentity({ subject: `${dee}|session` }).mutation(api.pendingMessages.sendSessionMessage, { to: String(session), body, direct: true, ...(typed ? { typed } : {}) });
+    const direct = async (body: string, typed?: string) => {
+      await t.withIdentity({ subject: `${dee}|session` }).mutation(api.pendingMessages.sendSessionMessage, { to: String(session), body, direct: true, ...(typed ? { typed } : {}) });
+      await settle(t);
+    };
     await direct("@[Cy Ray @cyray] from a program");
     expect(await told(t, cy)).toHaveLength(0);
     await direct("@[Cy Ray @cyray] can you check this?", "@[Cy Ray @cyray] can you check this?");
