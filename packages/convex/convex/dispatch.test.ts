@@ -1159,34 +1159,6 @@ describe("thread read side effects: both arg shapes", () => {
     expect(calls).toEqual([]);
   });
 
-  test("markAllThreadsRead with no args sweeps everything", async () => {
-    const { ctx, calls } = makeCtx();
-    await run(ctx, "markAllThreadsRead", []);
-    expect(calls).toEqual([{ name: "threads:markAllRead", args: {} }]);
-  });
-
-  test("markAllThreadsRead forwards a valid team and kind, drops invalid ones", async () => {
-    const { ctx, calls } = makeCtx();
-    await run(ctx, "markAllThreadsRead", [TEAM, "comment"]);
-    await run(ctx, "markAllThreadsRead", ["team-stub", "channel"]);
-    expect(calls).toEqual([
-      { name: "threads:markAllRead", args: { team_id: TEAM, kind: "comment" } },
-      { name: "threads:markAllRead", args: {} },
-    ]);
-  });
-
-  test("a legacy one-argument call is chat's sweep; \"all\" is the explicit unscoped one", async () => {
-    const { ctx, calls } = makeCtx();
-    await run(ctx, "markAllThreadsRead", [TEAM]); // old bundle: chat only
-    await run(ctx, "markAllThreadsRead", [TEAM, "all"]);
-    await run(ctx, "markAllThreadsRead", [null, "page"]);
-    expect(calls).toEqual([
-      { name: "threads:markAllRead", args: { team_id: TEAM, kind: "chat" } },
-      { name: "threads:markAllRead", args: { team_id: TEAM } },
-      { name: "threads:markAllRead", args: { kind: "page" } },
-    ]);
-  });
-
   test("markThreadRead forwards the page kind", async () => {
     const { ctx, calls } = makeCtx();
     const ART = "a".repeat(32);

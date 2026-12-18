@@ -3311,20 +3311,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (kind !== "all" && !(THREAD_KIND_NAMES as readonly string[]).includes(kind)) return;
     return await ctx.runMutation!(api.threads.markAllRead, { every_workspace: true, ...(kind === "all" ? {} : { kind }) });
   },
-  // One workspace's sweep, for tabs (and outboxes) from before; delete once reloaded.
-  markAllThreadsRead: async (ctx, _userId, args: [string?] | [string | null | undefined, (ThreadKind | "all")?]) => {
-    const teamId = args[0] ?? undefined;
-    // A one-argument call is the legacy chat-only sweep (old bundles and
-    // persisted outbox entries). The unscoped every-kind sweep is opt-in: the
-    // new client sends the explicit "all" sentinel.
-    const kind = args.length === 1 ? "chat" : args[1];
-    return await ctx.runMutation!(api.threads.markAllRead, {
-      ...(teamId && isServerId(teamId) ? { team_id: teamId as Id<"teams"> } : {}),
-      ...(kind && kind !== "all" && ["chat", "comment", "task", "page"].includes(kind)
-        ? { kind: kind as ThreadKind }
-        : {}),
-    });
-  },
   // The web's optimistic page reply: one comment onto a published page's
   // discussion, deduped server-side on (artifact, client_id) so an outbox
   // retry cannot double-post. Identity resolves from the caller's session.
