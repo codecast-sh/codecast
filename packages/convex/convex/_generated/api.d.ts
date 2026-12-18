@@ -1180,6 +1180,7 @@ import type * as userMessagesFilter from "../userMessagesFilter.js";
 import type * as userSends from "../userSends.js";
 import type * as users from "../users.js";
 import type * as vaultAccess from "../vaultAccess.js";
+import type * as secretValuesSchema from "../secretValuesSchema.js";
 import type * as vaultAccessSchema from "../vaultAccessSchema.js";
 import type * as vaultMirror from "../vaultMirror.js";
 import type * as vendorCoverage from "../vendorCoverage.js";
@@ -2377,6 +2378,7 @@ declare const fullApi: ApiFromModules<{
   userSends: typeof userSends;
   users: typeof users;
   vaultAccess: typeof vaultAccess;
+  secretValuesSchema: typeof secretValuesSchema;
   vaultAccessSchema: typeof vaultAccessSchema;
   vaultMirror: typeof vaultMirror;
   vendorCoverage: typeof vendorCoverage;
