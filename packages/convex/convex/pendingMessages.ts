@@ -56,6 +56,7 @@ export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { composerSendContent, jointTurnVouched } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
+import { codexProfileStamp, sameCodexProfileStamp } from "./lib/pendingCodexProfile";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
 export {
@@ -1936,9 +1937,8 @@ export async function collectDeliverableForOwner(
     const conversation = await conversations.get(id);
     if (!conversation) continue;
     if (canSee(message, conversation, ownerUserId, deviceId)) {
-      // Stamped here so delivery can refuse a leftover Codex app-server thread
-      // after an in-place switch. The conversation row is already loaded.
-      owned.push({ ...message, conversation_agent_type: conversation.agent_type ?? null });
+      // Stamped here (the row is already loaded) so delivery can refuse a leftover Codex thread after an in-place switch, and runs under its profile.
+      owned.push({ ...message, conversation_agent_type: conversation.agent_type ?? null, ...codexProfileStamp(conversation, ownerUserId) });
     }
   }
   // A row queued before the stamp, or for a device the conversation has left, can be older than all of these: each
@@ -1948,7 +1948,7 @@ export async function collectDeliverableForOwner(
   for (const [id, head] of oldest) {
     const [older] = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
       q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
-    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type });
+    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type, ...sameCodexProfileStamp(head) });
   }
   return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
 }

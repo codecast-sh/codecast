@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
+import { codexProfileRefused } from "./codexProfileLaunch.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
@@ -60,6 +61,7 @@ function harness() {
     conversationForbidsResurrection: async () => state.forbidden,
     syncServiceRef: sync, deviceId: () => "local", isRemoteDevice: () => false,
     log: () => {}, logDelivery: () => {}, claudeProfileRefused,
+    codexProfileRefusedLazy: async (err: unknown, otherwise: (err: unknown) => false) => codexProfileRefused(err, () => {}, otherwise),
     resumeInnerForTests: async (...args: Parameters<Resume>) => {
       events.push(`launch:${args[0]}:${state.account}`);
       return hooks.launch(...args);

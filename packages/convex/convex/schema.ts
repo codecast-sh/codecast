@@ -28,7 +28,7 @@ import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator
 import { cardReadFields } from "./lib/cardReaders";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
-import { claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
+import { claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, codexProfileInventoryValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
 import { metricValidator } from "./lib/metricSeries";
 import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
@@ -955,6 +955,11 @@ export default defineSchema({
     // the profile model picked at create, when one was.
     claude_profile: v.optional(v.string()),
     claude_profile_model: v.optional(v.string()),
+    // The Codex profile this session launches under: an id from
+    // devices.codex_profiles, never a path or a login. The daemon resolves it on
+    // its own disk at every launch. `codex_profile_model` is the model picked at create.
+    codex_profile: v.optional(v.string()),
+    codex_profile_model: v.optional(v.string()),
     // True when the machine chose `cc_account` (the account its sessions ran
     // on at launch or at a switch), absent when a person named it
     // (`--account`). An automatic pin follows the machine's account on the
@@ -3825,6 +3830,9 @@ export default defineSchema({
     // Claude provider ids and their allowlisted model metadata on this machine.
     // Optional and independently hash-gated; never credentials, URLs or paths.
     claude_profiles: v.optional(claudeProfileInventoryValidator),
+    // The same for the saved Codex accounts a session can run under: ids and
+    // model ids only, hash-gated apart from the Claude report.
+    codex_profiles: v.optional(codexProfileInventoryValidator),
     // What a person named, drew and colored each of those profiles (web-set,
     // by profile id; convex/claudeProfileLooks.ts). Never reported by a daemon.
     claude_profile_looks: v.optional(claudeProfileLooksValidator),

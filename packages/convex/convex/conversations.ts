@@ -24,6 +24,7 @@ import { cloudPlacementFor,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
+import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, claudeProfileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
@@ -1136,7 +1137,7 @@ export function conversationForAccess<T extends Record<string, any>>(
   }
   if (access === "team") {
     // Owner-only: the transfer row, and the provider profile named on the owner's machine.
-    const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, ...teamConversation } = conversation;
+    const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, ...teamConversation } = conversation;
     return teamConversation as T;
   }
   const publicConversation: Record<string, any> = { ...conversation };
@@ -2283,7 +2284,7 @@ export const getProjectInfo = query({
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
       cc_account: conv.cc_account ?? null,
       // The owner's machine-local profile: a teammate who can read the session never gets it.
-      ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model } : {}),
+      ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model, codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model } : {}),
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
@@ -2713,7 +2714,7 @@ export const getConversationWithMeta = query({
       peer_transfer: isOwner ? (conversationLight as any).peer_transfer ?? null : null,
       // Explicit null for the owner too: a profile cleared on the server (a blank
       // session set back to Default) must clear it in an open tab's merged row.
-      ...(isOwner ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null } : {}),
+      ...(isOwner ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null, codex_profile: conversation.codex_profile ?? null, codex_profile_model: conversation.codex_profile_model ?? null } : {}),
       is_own: !!isOwner,
       // A share-link viewer reads but may not fork or steer: forkFromMessage
       // admits owners and team members only, so the web hides those actions.
@@ -6069,6 +6070,7 @@ export const forkConversation = mutation({
       project_path: original.project_path,
       model: original.model,
       ...claudeProfileCarry(original, authUserId, original.agent_type),
+      ...codexProfileCarry(original, authUserId, original.agent_type),
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -6363,7 +6365,7 @@ export const forkFromMessage = mutation({
     // to the parent's owner device (it has the JSONL and the checkout). Falls
     // back to project-root routing when the parent has no live owner.
     // A fork under the source's provider profile stays on the source's machine, or is refused here.
-    const profileTarget = await claudeProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id);
+    const profileTarget = await claudeProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id) ?? await codexProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id);
     const ownerTarget = profileTarget ?? args.cloud_device_id ?? await resolveOwnerDevice(ctx, userId, {
       projectPath: original.project_path,
       gitRoot: original.git_root,
@@ -6407,6 +6409,7 @@ export const forkFromMessage = mutation({
       project_path: forkProjectPath,
       model: isAgentSwitch ? undefined : original.model,
       ...claudeProfileCarry(original, userId, daemonAgentType),
+      ...codexProfileCarry(original, userId, daemonAgentType),
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -8652,6 +8655,7 @@ export async function stampInboxViewerFields(
   row.owned_by_me = !!myOwnerRow;
   // The profile is the runner's machine setup: only their row carries it (INBOX_OWNER_ROW_FIELDS), and a session with none keeps the row it always had.
   if (conv.claude_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model ?? null });
+  if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;

@@ -19,10 +19,10 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
 import { spawn } from "./proc.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { machineCodexHome } from "./codexAuthDecode.js";
 
 export interface CodexUsageWindow {
   percent: number;
@@ -62,7 +62,7 @@ const TAIL_BYTES = 256 * 1024;
 const RATE_LIMIT_FILE_CANDIDATES = 4;
 
 export function codexHome(): string {
-  return process.env.CODECAST_CODEX_HOME || path.join(os.homedir(), ".codex");
+  return machineCodexHome();
 }
 
 function cachePath(): string {
@@ -247,6 +247,30 @@ export function parseRateLimitsReadResult(
   return snap;
 }
 
+/** Probe processes alive now, by the home they run in (resolved path). A probe is a `codex app-server` of its
+ *  own and can rotate the grant's refresh token, so a profile's pool server must not start in a home while one
+ *  lives there (two processes, one refresh token). */
+const probesAlive = new Map<string, Set<Promise<void>>>();
+
+/** Undefined when no usage probe is running in `home`, else a promise that resolves once none is, or after
+ *  `boundMs` (a probe that will not die is not worth blocking a delivery for). */
+export function codexHomeProbesEnded(home: string, boundMs = 10_000): Promise<void> | undefined {
+  const key = path.resolve(home);
+  if (!probesAlive.get(key)?.size) return undefined;
+  return (async () => {
+    const deadline = Date.now() + boundMs;
+    // A probe started while waiting joins: look again until none is left.
+    for (let alive = probesAlive.get(key); alive?.size; alive = probesAlive.get(key)) {
+      const left = deadline - Date.now();
+      if (left <= 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const bound = new Promise<void>((resolve) => { timer = setTimeout(resolve, left); });
+      await Promise.race([Promise.all([...alive]), bound]);
+      clearTimeout(timer);
+    }
+  })();
+}
+
 /** One JSON-RPC round trip against a short-lived `codex app-server`:
  * initialize → account/rateLimits/read → kill. Resolves null on any failure
  * (missing binary, logged out, timeout) — callers fall back to rollout logs. */
@@ -275,6 +299,20 @@ export function fetchRateLimitsViaAppServer(
       });
     } catch {
       return resolve(null);
+    }
+    if (opts.codexHome) {
+      const key = path.resolve(opts.codexHome);
+      const ended = new Promise<void>((over) => {
+        child.once("exit", () => over());
+        child.once("error", () => over());
+      }).then(() => {
+        const alive = probesAlive.get(key);
+        alive?.delete(ended);
+        if (alive && !alive.size) probesAlive.delete(key);
+      });
+      let alive = probesAlive.get(key);
+      if (!alive) probesAlive.set(key, (alive = new Set()));
+      alive.add(ended);
     }
     let buf = "";
     let done = false;

@@ -17,13 +17,9 @@ import {
   type ClaudeProviderProfile,
   type DeviceClaudeProfileInventory,
 } from "@codecast/shared/contracts/modelOptions";
+import { createInventoryReporter } from "./profileShared.js";
 import { claudeConfigDirsAsync, defaultClaudeConfigDir, rememberClaudeProfileDir } from "./claudeConfigDirs.js";
 
-// Only a few small JSON files are read, so a new profile shows up in minutes.
-const REFRESH_MS = 5 * 60 * 1000;
-// The liveness floor: a server upgraded after it acked a report it ignored
-// gets it within the hour. An unchanged resend writes nothing there.
-const RESEND_MS = 60 * 60 * 1000;
 const MAX_SETTINGS_BYTES = 1024 * 1024;
 
 type SettingsRecord = Record<string, unknown>;
@@ -137,47 +133,17 @@ export async function collectClaudeProfileInventory(home?: string): Promise<Devi
   return { hash: hashClaudeProviderProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true, live_profile: true };
 }
 
-let cached: DeviceClaudeProfileInventory | null = null;
-let lastCollectedAt = 0;
-let lastSentHash: string | null = null;
-let lastSentAt = 0;
-let inFlight: Promise<void> | null = null;
+const reporter = createInventoryReporter(collectClaudeProfileInventory);
 
 /** Recollect in the background when the cache is stale. A result rides the next
  *  heartbeat. The returned promise never rejects; only tests wait for it. */
-export function ensureClaudeProfileInventoryFresh(): Promise<void> {
-  if (inFlight) return inFlight;
-  if (Date.now() - lastCollectedAt < REFRESH_MS) return Promise.resolve();
-  inFlight = collectClaudeProfileInventory()
-    .then((inventory) => {
-      cached = inventory;
-    })
-    // A local read failure retries after the normal refresh interval.
-    .catch(() => {})
-    .finally(() => {
-      lastCollectedAt = Date.now();
-      inFlight = null;
-    });
-  return inFlight;
-}
+export const ensureClaudeProfileInventoryFresh = (): Promise<void> => reporter.ensureFresh();
 
 /** The report to attach to this beat: a changed one, or the last one again
- *  once the server has not been sent it for RESEND_MS. */
-export function pendingClaudeProfileInventoryPayload(): DeviceClaudeProfileInventory | undefined {
-  if (!cached) return undefined;
-  return cached.hash !== lastSentHash || Date.now() - lastSentAt >= RESEND_MS ? cached : undefined;
-}
+ *  once the server has not been sent it for the resend floor. */
+export const pendingClaudeProfileInventoryPayload = (): DeviceClaudeProfileInventory | undefined => reporter.pending();
 
-export function markClaudeProfileInventorySent(hash: string): void {
-  lastSentHash = hash;
-  lastSentAt = Date.now();
-}
+export const markClaudeProfileInventorySent = (hash: string): void => reporter.markSent(hash);
 
 /** Tests only: forget both the collected report and its delivery marker. */
-export function resetClaudeProfileInventoryForTests(): void {
-  cached = null;
-  lastCollectedAt = 0;
-  lastSentHash = null;
-  lastSentAt = 0;
-  inFlight = null;
-}
+export const resetClaudeProfileInventoryForTests = (): void => reporter.reset();

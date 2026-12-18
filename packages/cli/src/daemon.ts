@@ -51,7 +51,7 @@ import { raiseThreadToInteractiveQos } from "./threadQos.js";
 import { countingSemaphore } from "./semaphore.js";
 import { poolFile } from "./sim/pool.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
-import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, settledCodexRecord, type PersistedCodexThread } from "./codexTurnRecovery.js";
+import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
 import { ProcessLineage } from "./processLineage.js";
 import {
@@ -79,6 +79,10 @@ import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
+import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
+import type { CodexProfileServers } from "./codexProfileServers.js";
+import type { CodexHomePin } from "./profileShared.js";
+export { buildAppServerStreamingTailMessages };
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
 import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilityPayloadSent, pendingCapabilityContents, markCapabilityContentsSent, startCapabilitySourceWatcher, recordConvergenceSignals } from "./capabilities/heartbeat.js";
@@ -259,6 +263,7 @@ import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSe
 import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
 import {
   CodexAppServer,
+  type CodexAppServerOptions,
   threadForkTimeoutMsForBytes,
   threadItemsToMessages,
   type ApprovalPolicy,
@@ -5622,7 +5627,7 @@ async function maintainCodexUsageSnapshot(reason: string, opts: { force?: boolea
     // live now, and which panes are still spending a different one.
     await reconcileCodexPaneRegistry();
     noteStaleCodexPanes();
-    const res = await refreshCodexUsageSnapshots(opts.force ? { minIntervalMs: 0 } : {});
+    const res = await refreshCodexUsageSnapshots({ ...(opts.force ? { minIntervalMs: 0 } : {}), onLoginSettled: reconcileCodexProfileServers, pooled: (name) => codexProfilePool?.rateLimitReader(name) });
     if (res.probed.length > 0 || res.failed.length > 0) {
       const failNote = res.failed.length
         ? ` failed=${res.failed.map((f) => `${f.name}(${f.reason})`).join(",")}`
@@ -5947,6 +5952,9 @@ async function sendHeartbeat(): Promise<void> {
   // Separate field: an older heartbeat route ignores it without rejecting the beat.
   ensureClaudeProfileInventoryFresh();
   const claudeProfileInventory = pendingClaudeProfileInventoryPayload();
+  const codexProfiles = await import("./codexProfileInventory.js");
+  void codexProfiles.ensureCodexProfileInventoryFresh();
+  const codexProfileInventory = codexProfiles.pendingCodexProfileInventoryPayload();
   // Capability inventory (skills/plugins/MCP): same ride — background scan,
   // hash-gated, with an hourly liveness floor. See capabilities/heartbeat.ts.
   ensureCapabilityInventoryFresh();
@@ -6054,6 +6062,7 @@ async function sendHeartbeat(): Promise<void> {
         model_inventory: modelInventory,
         // Claude provider ids and models only: on change, and hourly.
         claude_profiles: claudeProfileInventory,
+        codex_profiles: codexProfileInventory,
         capability_state: capabilityPayload,
         capability_contents: capabilityContents,
         // This machine's place on its tailnet (peer-transport.md); null when it is on none.
@@ -6091,6 +6100,7 @@ async function sendHeartbeat(): Promise<void> {
     void claimDeviceAccountIfNeeded();
     if (modelInventory) markModelInventorySent(modelInventory.hash);
     if (claudeProfileInventory) markClaudeProfileInventorySent(claudeProfileInventory.hash);
+    if (codexProfileInventory) codexProfiles.markCodexProfileInventorySent(codexProfileInventory.hash);
     if (capabilityPayload) markCapabilityPayloadSent(capabilityPayload.hash);
     if (capabilityContents) markCapabilityContentsSent(capabilityContents.map((c) => c.hash));
     markHarnessChangesSent(harnessChanges);
@@ -7759,6 +7769,8 @@ async function executeRemoteCommand(
           break;
         }
         const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
+        const codexLaunch = agentType === "codex" ? await import("./codexProfileLaunch.js") : null;
+        const codexProfile = codexLaunch ? await codexLaunch.codexProfileLaunchFor(syncServiceRef, conversationId, codexLaunch.requestedCodexProfile(parsed)) : null; // the same for Codex
         // One backend per conversation. A cross-agent reconfigure (Codex<->Claude)
         // or a same-agent restart enqueues a fresh start_session; tear down whatever
         // backend is currently bound BEFORE spawning so the prior agent's app-server
@@ -7924,12 +7936,22 @@ async function executeRemoteCommand(
         let codexThreadId: string | null = null;
         const codexPermissions = codexPermissionsFromArgs(binaryArgs);
         const codexApprovalPolicy = codexPermissions.approvalPolicy;
+        const codexModel = codexProfile ? codexProfile.model : requestedModelOpt?.cliAlias;
+        let codexProfileFailure: string | undefined;
         const activeCodexAppServer = agentType === "codex"
-          ? await readyCodexAppServer().catch((err) => {
-              log(`[codex-app-server] login refresh before session start failed: ${err instanceof Error ? err.message : String(err)}`);
+          ? await readyCodexAppServer(conversationId, codexProfile).catch((err) => {
+              const reason = err instanceof Error ? err.message : String(err);
+              if (codexProfile) codexProfileFailure = reason;
+              else log(`[codex-app-server] login refresh before session start failed: ${reason}`);
               return null;
             })
           : null;
+        if (codexProfile && !activeCodexAppServer) {
+          // A profile has no terminal pane to fall back to: that would run on the machine's login.
+          error = codexProfileFailure ?? (await import("./codexProfileServers.js")).profileServerMessage(codexProfile.id);
+          if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(logConvexFailure);
+          break;
+        }
         if (agentType === "codex" && activeCodexAppServer) {
           try {
             const sandbox = codexPermissions.sandbox;
@@ -7940,7 +7962,7 @@ async function executeRemoteCommand(
                 sandbox,
                 approvalPolicy: codexApprovalPolicy,
                 ...(builtContext ? { developerInstructions: builtContext.text } : {}),
-                ...(requestedModelOpt?.cliAlias ? { model: requestedModelOpt.cliAlias } : {}),
+                ...(codexModel ? { model: codexModel } : {}),
                 ...(requestedEffort && (CODEX_EFFORT_LEVELS as readonly string[]).includes(requestedEffort)
                   ? { config: { model_reasoning_effort: requestedEffort } }
                   : {}),
@@ -8205,13 +8227,13 @@ async function executeRemoteCommand(
             pressedAt,
             now: Date.now(),
             lastInjectedAt: Math.max(lastInjectedAt ?? 0, turnStartedAt ?? 0) || null,
-            turnActive: !!activeTurnId && !!codexAppServerInstance?.running,
+            turnActive: !!activeTurnId && !!codexServerFor(conversationId)?.running,
           });
           if (verdict.action === "skip") {
             skipEscape(verdict, `app-server thread ${escapeThreadId.slice(0, 8)}`);
             break;
           }
-          await codexAppServerInstance!.turnInterrupt(escapeThreadId, activeTurnId!);
+          await codexServerFor(conversationId)!.turnInterrupt(escapeThreadId, activeTurnId!);
           result = "escape_interrupted";
           log(`[REMOTE] Interrupted app-server turn ${activeTurnId!.slice(0, 8)} on thread ${escapeThreadId.slice(0, 8)}`);
           break;
@@ -8964,6 +8986,7 @@ async function executeRemoteCommand(
         }
         // Before the first write or teardown below, so a refused resume leaves the session as it was.
         if (fromConvexAgentType(parsed.agent_type) === "claude" && (error = await claudeProfileProblem(syncServiceRef, conversationId, carriedClaudeProfile(parsed)))) break;
+        if (fromConvexAgentType(parsed.agent_type) === "codex" && (error = await (await import("./codexProfileLaunch.js")).codexResumeProblem(syncServiceRef, parsed, conversationId, recordedCodexProfile(conversationId)))) break;
         if (conversationId) {
           folderFetchFailures.forgetConversation(conversationId);
           (await import("./sessionTransfer.js")).forgetSessionFetchFailures(conversationId);
@@ -9282,7 +9305,7 @@ async function executeRemoteCommand(
           let forkTimeoutMs = 0;
           let forkFailed = false;
           try {
-            const activeCodexAppServer = await readyCodexAppServer();
+            const activeCodexAppServer = await readyCodexAppServer(conversationId);
             if (!activeCodexAppServer) {
               throw new Error("Codex app-server is unavailable; cannot import fork history");
             }
@@ -9295,7 +9318,7 @@ async function executeRemoteCommand(
               break;
             }
             const { jsonl, sessionId: importSessionId } = generateCodexJsonl(exportData, { sessionId: randomUUID(), cwd });
-            const { filePath: importPath } = writeCodexSession(jsonl, importSessionId, "codecast-fork");
+            const { filePath: importPath } = writeCodexSession(jsonl, importSessionId, "codecast-fork", (await import("./codexThreadHome.js")).ownHomeOf(codexProfilePool?.pinOf(conversationId))); // a profile's fork history goes to its own home
             const importBytes = fs.statSync(importPath).size;
             setPosition(importPath, importBytes);
             const { approvalPolicy, sandbox } = resolveCodexPermissionDefaults(config);
@@ -20785,20 +20808,16 @@ const codexPermissionPending = new Set<string>(); // sessionIds currently waitin
 const codexPermissionRunning = new Set<string>(); // sessionIds with an in-flight tmux capture
 
 let codexAppServerInstance: CodexAppServer | null = null;
+let codexServerOptions: CodexAppServerOptions | null = null;
+let codexProfilePool: CodexProfileServers | null = null;
+/** The server a conversation's thread runs in: its profile's, else the machine's own. */
+const codexServerFor = (conversationId?: string): CodexAppServer | null => (conversationId && codexProfilePool?.serverOf(conversationId)) || codexAppServerInstance;
+/** What this machine's record of a conversation's Codex thread says its profile is: a profile, null for none, undefined with no record. */
+const recordedCodexProfile = (conversationId?: string): CodexHomePin | null | undefined => recordedCodexPin(conversationId ? persistedAppServerThreads.get(conversationId) : undefined);
+/** codexProfileRefused, loaded on first use: a resume that failed for a profile is a failed resume, nothing else changes. */
+const codexProfileRefusedLazy = async (err: unknown, otherwise: (err: unknown) => false): Promise<false> => (await import("./codexProfileLaunch.js")).codexProfileRefused(err, logDelivery, otherwise);
 type AppServerThreadEntry = { threadId: string; conversationId: string; cwd?: string; approvalPolicy?: ApprovalPolicy; sandbox?: PersistedCodexThread["sandbox"] };
 type PersistedAppServerThreadRecord = PersistedCodexThread;
-type AppServerStreamingPartial = { itemId: string; content: string };
-type AppServerPartialMessage = AppServerStreamingPartial;
-type AppServerTurnProgress = {
-  threadId: string;
-  model?: string;
-  items: ThreadItem[];
-  lastSyncedSignature?: string;
-  partials: Map<string, AppServerPartialMessage>;
-  partialOrder: string[];
-  partialFlushTimer?: ReturnType<typeof setTimeout>;
-  syncChain?: Promise<void>;
-};
 const appServerThreads = new Map<string, AppServerThreadEntry>();
 const appServerConversations = new Map<string, string>();
 // Claude conversations that run through the Agent SDK in a host process instead
@@ -20814,21 +20833,46 @@ const appServerRecoveryRetryAt = new Map<string, number>();
 const appServerRecoveringThreads = new Set<string>();
 let appServerShuttingDown = false;
 
+/** The server a thread operation belongs to (selectCodexServer). A live thread, while no profile server
+ *  runs (a pool made by a plain selection holds none), can only be on the machine's own and loads no profile
+ *  module. A thread's profile comes from its record, the profile its pending message carried, else one server read (codexProfileLaunch.ts). */
+async function selectCodexServerFor(conversationId?: string, profile?: ResolvedCodexProfile | null): Promise<CodexAppServer | null> {
+  if (profile === undefined && !codexProfilePool?.all().length && conversationId && appServerConversations.has(conversationId)) return codexAppServerInstance;
+  const [servers, home] = await Promise.all([import("./codexProfileServers.js"), import("./codexThreadHome.js")]);
+  const pool = codexProfilePool ??= servers.createCodexProfilePool({
+    options: () => codexServerOptions!, main: () => codexAppServerInstance, log, live: (id) => appServerConversations.has(id),
+    onReady: () => codexRecoveryQueue?.request(true), retireThreads: retireAppServerThreads,
+    sessionError: (id, message) => { syncServiceRef?.setSessionError(id, message).catch(logConvexFailure); },
+  });
+  return servers.selectCodexServer({
+    pool, main: () => codexAppServerInstance, live: (id) => appServerConversations.has(id), settleMain: settleCodexMain,
+    resolve: (id) => home.resolveThreadProfile(syncServiceRef, id, persistedAppServerThreads.get(id), log),
+  }, conversationId, profile);
+}
+
+/** Stops the profile servers whose home moved or went away (never throws), so the account that just became the machine's login never runs in two homes: every path to main settles through settleCodexMain. */
+const reconcileCodexProfileServers = async (): Promise<void> => { if (codexProfilePool?.all().length) await (await import("./codexProfileServers.js")).reconcileProfileServers(codexProfilePool, log).catch(() => {}); };
+async function settleCodexMain(): Promise<unknown> { if (codexProfilePool?.all().length && codexAppServerInstance?.loginChanged()) await reconcileCodexProfileServers(); return codexAppServerInstance?.restartIfAuthChanged(); }
+
 /** New threads and turns must use the login currently on disk. Codex keeps
  * the account identity it started with in memory, so a browser login for a
  * different account requires an orderly app-server restart. Wait for recovery
  * before sending to an existing thread in the replacement process. */
-async function readyCodexAppServer(conversationId?: string): Promise<CodexAppServer | null> {
-  const server = codexAppServerInstance;
+async function readyCodexAppServer(conversationId?: string, profile?: ResolvedCodexProfile | null): Promise<CodexAppServer | null> {
+  // A conversation under a Codex profile gets that profile's server or an error, never the machine's own.
+  const server = appServerShuttingDown ? null : await selectCodexServerFor(conversationId, profile);
   if (!server || appServerShuttingDown) return null;
-  await server.restartIfAuthChanged();
+  await (server === codexAppServerInstance ? settleCodexMain() : server.restartIfAuthChanged());
   // Fresh threads can start while unrelated saved conversations recover. A
   // message for an existing saved thread needs its binding before turn/start.
   if (conversationId && persistedAppServerThreads.has(conversationId) && !appServerConversations.has(conversationId)) {
     appServerRecoveryRetryAt.delete(conversationId);
     await codexRecoveryQueue?.demand(conversationId);
   }
-  return server.running && !appServerShuttingDown ? server : null;
+  // Recovery may have moved the thread to a profile's server (a login switch). A pinned profile is only its own server: one stopped meanwhile is null, never the machine's login.
+  const pin = conversationId ? codexProfilePool?.pinOf(conversationId) : undefined;
+  const target = !conversationId ? server : pin?.home === "profile" ? codexProfilePool!.serverOf(conversationId) ?? null : pin || server === codexAppServerInstance ? codexAppServerInstance : null;
+  return target?.running && !appServerShuttingDown ? target : null;
 }
 
 export function isSupersededAppServerSession(
@@ -21061,9 +21105,10 @@ async function teardownConversationBackendsLive(
     persistedThreadId: persisted?.threadId,
     interruptActiveTurn: opts.interruptActiveTurn
       ? async (threadId: string) => {
-          if (!codexAppServerInstance?.running) return;
+          const server = codexServerFor(conversationId);
+          if (!server?.running) return;
           const activeTurnId = findActiveTurnForThread(threadId) ?? persisted?.activeTurnId;
-          if (activeTurnId) await codexAppServerInstance.turnInterrupt(threadId, activeTurnId);
+          if (activeTurnId) await server.turnInterrupt(threadId, activeTurnId);
         }
       : undefined,
     onLog: log,
@@ -21219,6 +21264,26 @@ function clearAppServerTurnProgress(turnId: string): void {
   appServerTurnProgress.delete(turnId);
 }
 
+/** A server that exits takes only its own threads with it: the machine's own
+ *  server never retires a profile's, nor a profile's server the machine's. */
+function retireAppServerThreads(owns: (conversationId: string) => boolean): void {
+  const gone = [...appServerThreads].filter(([, entry]) => owns(entry.conversationId));
+  if (appServerThreads.size > 0 || appServerConversations.size > 0) {
+    log(`[codex-app-server] clearing ${gone.length} live thread registration(s) after exit`);
+    // Notify every affected conversation that its session has stopped
+    // before wiping the maps, so the UI doesn't stay stuck on "working"
+    for (const [threadId, entry] of gone) {
+      if (syncServiceRef) sendAgentStatus(syncServiceRef, entry.conversationId, threadId, "stopped");
+      stopManagedSessionHeartbeat(threadId);
+    }
+  }
+  if (gone.length === appServerThreads.size) return clearLiveAppServerThreadRegistrations();
+  for (const [threadId, entry] of gone) {
+    removeAppServerThreadRegistration(appServerThreads, appServerConversations, entry.conversationId, threadId);
+    for (const [turnId, progress] of appServerTurnProgress) if (progress.threadId === threadId) clearAppServerTurnProgress(turnId);
+  }
+}
+
 function clearLiveAppServerThreadRegistrations(): void {
   appServerThreads.clear();
   appServerConversations.clear();
@@ -21240,78 +21305,6 @@ function buildAppServerProgressSignature(messages: RawMessage[]): string {
     subtype: message.subtype,
     model: message.model,
   })));
-}
-
-export function buildAppServerStreamingTailMessages(
-  completedItems: ThreadItem[],
-  partials: AppServerStreamingPartial[],
-): RawMessage[] {
-  const items: ThreadItem[] = [...completedItems];
-  for (const partial of partials) {
-    items.push({
-      type: "agentMessage",
-      id: partial.itemId,
-      text: partial.content,
-      phase: null,
-    });
-  }
-  const messages = threadItemsToMessages(items) as RawMessage[];
-  const tail = messages[messages.length - 1];
-  if (!tail) return [];
-  if (
-    tail.role === "assistant" &&
-    !tail.content.trim() &&
-    !tail.thinking?.trim() &&
-    !tail.images?.length &&
-    !tail.toolCalls &&
-    !tail.toolResults
-  ) {
-    return [];
-  }
-  return [tail];
-}
-
-function rememberAppServerPartialStart(progress: AppServerTurnProgress, item: ThreadItem): void {
-  if (item.type !== "agentMessage") return;
-  const existing = progress.partials.get(item.id);
-  if (!existing) {
-    progress.partialOrder.push(item.id);
-  }
-  progress.partials.set(item.id, {
-    itemId: item.id,
-    content: existing?.content ?? item.text ?? "",
-  });
-}
-
-function appendAppServerPartialDelta(progress: AppServerTurnProgress, itemId: string, delta: string): void {
-  if (!delta) return;
-  const existing = progress.partials.get(itemId);
-  if (!existing) {
-    progress.partialOrder.push(itemId);
-  }
-  progress.partials.set(itemId, {
-    itemId,
-    content: (existing?.content ?? "") + delta,
-  });
-}
-
-function removeAppServerPartial(progress: AppServerTurnProgress, itemId: string): void {
-  if (!progress.partials.delete(itemId)) return;
-  progress.partialOrder = progress.partialOrder.filter((id) => id !== itemId);
-  if (progress.partials.size === 0 && progress.partialFlushTimer) {
-    clearTimeout(progress.partialFlushTimer);
-    progress.partialFlushTimer = undefined;
-  }
-}
-
-function buildAppServerPartialMessages(progress: AppServerTurnProgress): RawMessage[] {
-  const partials: AppServerStreamingPartial[] = [];
-  for (const itemId of progress.partialOrder) {
-    const partial = progress.partials.get(itemId);
-    if (!partial) continue;
-    partials.push(partial);
-  }
-  return buildAppServerStreamingTailMessages(progress.items, partials);
 }
 
 function scheduleAppServerPartialSync(
@@ -21420,10 +21413,11 @@ function policyForPersist(
   threadId: string,
   previous?: PersistedCodexThread,
 ): SandboxPolicy | null | undefined {
+  const server = codexServerFor(appServerThreads.get(threadId)?.conversationId);
   return persistedPolicyFor({
-    pending: !!codexAppServerInstance?.hasPendingPolicyChange(threadId),
-    invalidated: !!codexAppServerInstance?.isPolicyInvalidated(threadId),
-    live: codexAppServerInstance?.policyForThread(threadId),
+    pending: !!server?.hasPendingPolicyChange(threadId),
+    invalidated: !!server?.isPolicyInvalidated(threadId),
+    live: server?.policyForThread(threadId),
     previous: previous?.sandboxPolicy,
   });
 }
@@ -21454,9 +21448,16 @@ function registerAppServerConversation(
     threadId, updatedAt, cwd: opts.cwd, approvalPolicy: opts.approvalPolicy,
     sandbox: sandboxPolicy === undefined ? opts.sandbox ?? carried?.sandbox : undefined,
     sandboxPolicy,
+    ...pinnedProfile(conversationId, carried),
   });
   persistAppServerThreadRegistrations();
 }
+
+/** The profile and home kind a conversation's thread is started under, to keep in its record (never a path). */
+const pinnedProfile = (conversationId: string, carried?: PersistedCodexThread): Pick<PersistedCodexThread, "profile" | "profileUnreadable"> => {
+  const profile = codexProfilePool?.pinOf(conversationId) ?? carried?.profile;
+  return profile ? { profile } : carried?.profileUnreadable ? { profileUnreadable: true } : {};
+};
 
 /** Keeps a stopped thread resumable on demand: its record stays, its turn is no longer in flight. */
 function settlePersistedAppServerConversation(conversationId: string): void {
@@ -21465,6 +21466,12 @@ function settlePersistedAppServerConversation(conversationId: string): void {
   appServerRecoveryRetryAt.delete(conversationId);
   if (record.activeTurnId) persistedAppServerThreads.set(conversationId, settledCodexRecord(record, record.activeTurnId));
   persistAppServerThreadRegistrations();
+}
+
+/** A thread its profile's server calls missing may only be in the wrong home (a login switch moved the account): its rollout is copied across and the record kept, a few times at most. */
+async function adoptedFromOtherHome(conversationId: string, record: PersistedCodexThread | undefined): Promise<{ keep: boolean; error?: string }> {
+  const pin = codexProfilePool?.pinOf(conversationId) ?? record?.profile;
+  return pin && record ? (await import("./codexThreadHome.js")).adoptMissingThread(pin, record, log, (error) => { syncServiceRef?.setSessionError(conversationId, error, { force: true }).catch(logConvexFailure); }) : { keep: false };
 }
 
 function forgetPersistedAppServerConversation(conversationId: string): void {
@@ -21507,6 +21514,7 @@ function markAppServerConversationResumable(
     approvalPolicy: liveEntry?.approvalPolicy ?? carried?.approvalPolicy,
     sandbox: sandboxPolicy === undefined ? liveEntry?.sandbox ?? carried?.sandbox : undefined,
     sandboxPolicy,
+    ...pinnedProfile(conversationId, carried),
   });
   return persistAppServerThreadRegistrations();
 }
@@ -21560,15 +21568,17 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
         if (hasPendingMessages && appServerConversations.has(conversationId)) continue;
       }
       const policy = record.approvalPolicy ?? resolveCodexPermissionDefaults(activeConfig).approvalPolicy;
-      const response = await server.threadResume(codexResumeParams(record, policy));
-      if (appServerShuttingDown || !server.running || persistedAppServerThreads.get(conversationId) !== record || pendingAgentSwitches.has(conversationId)) continue;
-      registerAppServerConversation(conversationId, record.threadId, {
-        cwd: record.cwd,
-        updatedAt: record.updatedAt,
-        persist: false,
-        approvalPolicy: policy,
-        sandbox: record.sandbox,
-      });
+      // The thread lives in its profile's home: only that profile's server can resume it.
+      const target = await selectCodexServerFor(conversationId) ?? server;
+      const response = await target.threadResume(codexResumeParams(record, policy));
+      if (appServerShuttingDown || !target.running || persistedAppServerThreads.get(conversationId) !== record || pendingAgentSwitches.has(conversationId)) continue;
+      delete record.adoptMisses; // a resume that worked ends a run of misses
+      registerAppServerConversation(conversationId, record.threadId, { cwd: record.cwd, updatedAt: record.updatedAt, persist: false, approvalPolicy: policy, sandbox: record.sandbox });
+      const pin = codexProfilePool?.pinOf(conversationId); // the home it was resumed in, after a login switch moved it
+      if (pin && (record.profile?.id !== pin.id || record.profile.home !== pin.home)) {
+        record.profile = pin; delete record.profileUnreadable;
+        persistAppServerThreadRegistrations();
+      }
       log(`[codex-app-server] resumed thread ${record.threadId.slice(0, 8)} policy=${response.sandbox?.type ?? "server-default"} approvalPolicy=${policy}`);
       // The server row that names this thread may be gone (reaped while the
       // daemon was down). Heartbeats only refresh a row that exists, and the
@@ -21587,7 +21597,7 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
             persistedAppServerThreads.set(conversationId, next);
             persistAppServerThreadRegistrations();
           },
-          start: (input) => server.turnStart(input),
+          start: (input) => target.turnStart(input),
         });
         if (action === "exhausted") throw new Error(`Codex could not continue after ${MAX_CODEX_RECOVERY_ATTEMPTS} recovery attempts. The saved conversation is intact; send a message to retry.`);
         if (action === "continue") {
@@ -21603,8 +21613,9 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
         appServerRecoveringThreads.delete(record.threadId);
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (isMissingAppServerThreadError(err)) {
+      const adopt = isMissingAppServerThreadError(err) ? await adoptedFromOtherHome(conversationId, record) : undefined;
+      const message = adopt?.error ?? (err instanceof Error ? err.message : String(err)); // a thread let go says so once, clearly
+      if (adopt && !adopt.keep) {
         dropped++;
         forgetPersistedAppServerConversation(conversationId);
       } else {
@@ -21645,6 +21656,7 @@ function loadPersistedAppServerThreadRegistrations(): void {
         sandboxPolicy: record.sandboxPolicy,
         activeTurnId: record.activeTurnId,
         recoveryAttempts: record.recoveryAttempts,
+        ...loadedThreadProfile(record),
       });
       loaded++;
     }
@@ -26270,7 +26282,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
         return resumeInFlight.get(sessionId) === promise ? out : "superseded";
       },
     };
-    const resumed = await (resumeInnerForTests ?? autoResumeSessionInner)(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, resumeOpts).catch((err) => claudeProfileRefused(err, logDelivery));
+    const resumed = await (resumeInnerForTests ?? autoResumeSessionInner)(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, resumeOpts).catch((err) => codexProfileRefusedLazy(err, (other) => claudeProfileRefused(other, logDelivery)));
     if (resumed && resumeInFlight.get(sessionId) === promise) clearHibernationPark(sessionId, conversationId);
     if (resumed && opts?.userInitiated && conversationId) clearResumeFailures(conversationId, logDelivery);
     return resumed;
@@ -26992,6 +27004,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     ({ resumeId: sessionId, resumeCmd, resumeAccountPrefix, resumeAccount } = await buildClaudeResumeCommand({ sessionId, cwd, jsonlPath, jsonlContent, config, conversationId, permissionMode: opts?.permissionMode }));
   }
 
+  if (agentType === "codex") await (await import("./codexProfileLaunch.js")).refuseCodexProfilePane(syncServiceRef, conversationId, recordedCodexProfile(conversationId)); // a pane would run on the machine's login
   const tmuxSession = resumeTmuxName(agentType, sessionId, slug);
 
   // Check if this session already has a healthy agent running (avoid killing + recreating).
@@ -27665,7 +27678,7 @@ async function recoverBlankCodexForDelivery(
   projectPath: string | null,
   config: Config,
 ): Promise<boolean> {
-  const server = await readyCodexAppServer();
+  const server = await readyCodexAppServer(conversationId);
   const unavailable = () => !server?.running || pendingSessionStarts.has(conversationId)
     || appServerConversations.has(conversationId) || persistedAppServerThreads.has(conversationId);
   if (unavailable()) return false;
@@ -28307,6 +28320,7 @@ async function deliverMessageIntoSession(
         const input: Array<{ type: "text"; text: string }> = [{ type: "text", text: content }];
         await deliveryStep(messageId, "admit_app_server", admit);
         await readyServer.turnStart({ threadId: appServerThreadId, input });
+        delete persistedAppServerThreads.get(conversationId)?.adoptMisses; // the thread answered: misses no longer run in a row
         // turn/start answered: the turn is Codex's. The user turn the daemon
         // writes for it below is its echo, by the uuid it is written under.
         const userTurn = buildCodexUserTurnMessage(content, messageId, Date.now());
@@ -28343,7 +28357,7 @@ async function deliverMessageIntoSession(
         // (2026-09-04); the recovery sweep re-resumes anything genuinely lost.
         if (isMissingAppServerThreadError(err)) {
           removeAppServerThreadRegistration(appServerThreads, appServerConversations, conversationId, appServerThreadId);
-          forgetPersistedAppServerConversation(conversationId);
+          if (!(await adoptedFromOtherHome(conversationId, persistedAppServerThreads.get(conversationId))).keep) forgetPersistedAppServerConversation(conversationId);
         }
         logDelivery(`[codex-app-server] delivery failed, falling back to tmux: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -33865,7 +33879,7 @@ async function main(): Promise<void> {
     },
   });
 
-  codexAppServerInstance = new CodexAppServer({
+  codexServerOptions = {
     log,
     defaultPermissions: () => resolveCodexPermissionDefaults(activeConfig),
     onApproval: async (threadId: string, approval: ApprovalRequest) => {
@@ -33897,7 +33911,8 @@ async function main(): Promise<void> {
         return true;
       }
     },
-  });
+  };
+  codexAppServerInstance = new CodexAppServer(codexServerOptions);
 
   codexRecoveryQueue = new CodexRecoveryQueue(
     rehydratePersistedAppServerThreads,
@@ -33908,18 +33923,7 @@ async function main(): Promise<void> {
   const appServerRecoveryTimer = setInterval(() => codexRecoveryQueue?.request(), 30_000);
   appServerRecoveryTimer.unref();
 
-  codexAppServerInstance.on("exited", () => {
-    if (appServerThreads.size > 0 || appServerConversations.size > 0) {
-      log(`[codex-app-server] clearing ${appServerThreads.size} live thread registration(s) after exit`);
-      // Notify every active conversation that its session has stopped
-      // before wiping the maps, so the UI doesn't stay stuck on "working"
-      for (const [threadId, entry] of appServerThreads) {
-        sendAgentStatus(syncService, entry.conversationId, threadId, "stopped");
-        stopManagedSessionHeartbeat(threadId);
-      }
-    }
-    clearLiveAppServerThreadRegistrations();
-  });
+  codexAppServerInstance.on("exited", () => retireAppServerThreads((conversationId) => !codexProfilePool?.serverOf(conversationId)));
 
   codexAppServerInstance.on("turnCompleted", async (threadId: string, turnId: string, messages: any[], status: string, turnError?: { message?: string } | null) => {
     const entry = appServerThreads.get(threadId);
@@ -33933,7 +33937,7 @@ async function main(): Promise<void> {
       if (status === "failed") {
         const message = turnError?.message || "Codex turn failed without an error message";
         if (message.includes("Your access token could not be refreshed because you have since logged out or signed in to another account")) {
-          codexAppServerInstance?.noteAuthRefreshFailure();
+          codexServerFor(entry.conversationId)?.noteAuthRefreshFailure();
         }
         logError(`[codex-app-server] turn ${turnId.slice(0, 8)} failed`, new Error(message), threadId);
         await syncService.setSessionError(entry.conversationId, message, { force: true });
@@ -33982,6 +33986,7 @@ async function main(): Promise<void> {
         updatedAt: Date.now(),
         activeTurnId: turnId,
         recoveryAttempts: appServerRecoveringThreads.has(threadId) ? previous?.recoveryAttempts : 0,
+        ...pinnedProfile(entry.conversationId, previous?.threadId === threadId ? previous : undefined),
       });
       persistAppServerThreadRegistrations();
       appServerRecoveryRetryAt.delete(entry.conversationId);
@@ -34188,6 +34193,8 @@ async function main(): Promise<void> {
                 registerThread({ conversationId, threadId, cwd, approvalPolicy, sandbox }) {
                   registerAppServerConversation(conversationId, threadId, { cwd, approvalPolicy, sandbox, persist: true });
                 },
+                // This driver starts threads on the machine's own server only: a Codex profile runs in its own.
+                refuse: async (conversationId) => (await import("./codexProfileLaunch.js")).codexFencedRuntimeRefusal(syncServiceRef, conversationId, recordedCodexProfile(conversationId)),
                 async inspectThread(threadId) {
                   if (!codexAppServerInstance?.running) return "unknown";
                   return appServerThreads.has(threadId) ? "alive" : "unknown";
@@ -34615,6 +34622,7 @@ async function main(): Promise<void> {
         try {
           const rawAgent = typeof msg.conversation_agent_type === "string" ? msg.conversation_agent_type : undefined;
           const agentType = rawAgent ? fromConvexAgentType(rawAgent) : undefined;
+          if (msg.conversation_codex_profile !== undefined && (agentType ?? "codex") === "codex") (await import("./codexProfileLaunch.js")).noteCodexProfileOfMessage(msg.conversation_id, msg); // the profile rides the message: no server read to learn it
           const timeoutMs = deliveryTimeoutMsFor(messageContent, agentType, DELIVERY_TIMEOUT_MS);
           messagesInFlight.set(msg._id, { ts: Date.now(), conversationId: msg.conversation_id, ttlMs: timeoutMs + IN_FLIGHT_GRACE_MS, owner });
           // Read by the SDK delivery for this attempt only: whoever owns the message when the attempt ends clears it.
@@ -35190,6 +35198,7 @@ async function main(): Promise<void> {
       dirEventWatcher.stop();
     }
     codexAppServerInstance?.stop();
+    codexProfilePool?.stopAll();
     opencodeServerInstance?.stop();
 
     // Drain the retry queue before stopping it. The ops survive a restart

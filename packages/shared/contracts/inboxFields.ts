@@ -127,7 +127,7 @@ export const INBOX_ROW_FIELDS = [
 // The server strips both from a non-owner's cargo (syncLog.projectAction), and
 // the client is a second layer: a change to either refetches the row instead
 // (planSessions), which is viewer-aware.
-export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model"] as const;
+export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model"] as const;
 
 // The row fields only a row under the owners model carries (underOwnersModel),
 // so an un-flagged row has exactly the shape it had before the model: the

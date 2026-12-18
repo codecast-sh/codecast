@@ -361,6 +361,14 @@ export async function refreshCodexUsageSnapshots(
     // each account is read through its own auth.json. Throwing a
     // CloudApiError here is what drives the per-account backoff.
     backendFetch?: (codexHomeDir: string) => Promise<Omit<CodexUsageSnapshot, "models"> | null>;
+    // Called once the profile store is in step with the live login, before any
+    // probe: a server running under a profile's own copy of the grant that is
+    // now the live one has to stop first (one grant, one process).
+    onLoginSettled?: () => void | Promise<void>;
+    // A profile that has an app-server of its own running (the daemon's pool) must not get a second one in its
+    // home: a probe can rotate the grant's refresh token under the first. This returns how to read that profile's
+    // limits through the running server, and the probe takes it instead of starting a process.
+    pooled?: (name: string) => (() => Promise<any | null>) | undefined;
   } = {},
 ): Promise<CodexUsageRefreshSummary> {
   const now = opts.now ?? Date.now();
@@ -382,6 +390,7 @@ export async function refreshCodexUsageSnapshots(
   } catch {
     /* enrollment is best-effort; probing still works without a profile */
   }
+  await Promise.resolve(opts.onLoginSettled?.()).catch(() => {});
 
   const active = activeCodexSummary();
   const activeKey = active.account_id || active.email;
@@ -393,7 +402,7 @@ export async function refreshCodexUsageSnapshots(
   const knownKeys = new Set<string>();
   let wrote = false;
 
-  const probe = async (label: string, key: string, home?: string, models?: boolean) => {
+  const probe = async (label: string, key: string, home?: string, models?: boolean, read?: () => Promise<any | null>) => {
     knownKeys.add(key);
     const prev = cache.accounts[key];
     if (prev && now - prev.fetched_at < minInterval) {
@@ -402,7 +411,7 @@ export async function refreshCodexUsageSnapshots(
     }
     let snap: CodexUsageSnapshot | null = null;
     try {
-      snap = parseRateLimitsReadResult(await rpcFetch(home), now);
+      snap = parseRateLimitsReadResult(await (read ? read() : rpcFetch(home)), now);
     } catch {
       snap = null;
     }
@@ -504,7 +513,7 @@ export async function refreshCodexUsageSnapshots(
       knownKeys.add(key);
       continue;
     }
-    await probe(name, key, profileDir(name));
+    await probe(name, key, profileDir(name), false, opts.pooled?.(name));
   }
 
   if (wrote) {
