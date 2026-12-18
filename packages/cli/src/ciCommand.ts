@@ -9,6 +9,9 @@ import { apiPost, apiUpload, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { checkoutRepository } from "./checkoutWords.js";
 import { logTail, parseRunnerVerdict, type RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
+import { parseDuration } from "@codecast/shared/time";
+import { execFileSync } from "./proc.js";
+import { failureLines, failureReport, gitHistory, NO_HISTORY, type CiLeaseRow, type CiRunRow, type History } from "./ciFailures.js";
 
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 /** `cast ci record` exit when the stored run stands over the one sent: nothing was written. */
@@ -75,6 +78,20 @@ export function showLines(r: any): string[] {
     for (const o of others) out.push(`  ${o.name} (${o.kind}): ${o.status === "completed" ? o.conclusion : o.status}${o.url ? `  ${o.url}` : ""}`);
   }
   return out;
+}
+
+/** Verdicts this far before the window are read too, as the bases its first red runs are compared with. */
+const BASE_MARGIN_MS = 3 * 86_400_000;
+
+/** The repository's history from this checkout's git, when this is a checkout of it; else none. */
+function historyFor(repository: string, since: number): { history: History; from: string | null } {
+  const cwd = process.env.CODECAST_CWD || process.cwd();
+  if (checkoutRepository(cwd)?.toLowerCase() !== repository.toLowerCase()) return { history: NO_HISTORY, from: null };
+  const git = (args: string[]) => {
+    try { return execFileSync("git", args, { cwd, encoding: "utf-8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] }); } catch { return null; }
+  };
+  const ref = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])?.trim() || "origin/main";
+  return { history: gitHistory(ref, git, since), from: ref };
 }
 
 export function registerCiCommand(program: Command, deps: PublishDeps): void {
@@ -196,6 +213,35 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       try {
         const r = await apiPost(deps, "/cli/ci/show", { repository: repositoryOf(opts.repo), sha }, { read: true, exitOnError: false });
         console.log(opts.json ? JSON.stringify(r, null, 2) : showLines(r).join("\n"));
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("failures")
+    .description("Every red CI pool verdict in a window, each under the cause that made it red (own, flaky, main-red, infra), and the jobs and tests that cost the most reds no change caused")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--since <window>", "How far back (7d, 24h, 2w)", "7d")
+    .option("--json", "Machine-readable output, every red run with its units")
+    .action(async (opts) => {
+      try {
+        const repository = repositoryOf(opts.repo);
+        const since = Date.now() - parseDuration(opts.since);
+        // Keyed by verdict: a row updated between two pages is read twice, and the later read stands.
+        const runs = new Map<string, CiRunRow>();
+        let leases: CiLeaseRow[] = [];
+        let cursor: string | null = null;
+        for (;;) {
+          const r = await apiPost(deps, "/cli/ci/failures", { repository, since: since - BASE_MARGIN_MS, cursor }, { read: true, exitOnError: false });
+          for (const run of r.runs as CiRunRow[]) runs.set(`${run.sha}|${run.name}|${run.run_kind}`, run);
+          if (!cursor) leases = r.leases ?? [];
+          if (r.done) break;
+          cursor = r.cursor;
+        }
+        // Main's order and each change's files come from git; outside a checkout of the repository they are unknown.
+        const { history, from } = historyFor(repository, since - BASE_MARGIN_MS);
+        const report = failureReport([...runs.values()], leases, history, since);
+        if (opts.json) { console.log(JSON.stringify({ repository, history: from, ...report }, null, 2)); return; }
+        console.log(failureLines(report, repository).join("\n"));
+        if (!from) console.log(`\nNot run from a checkout of ${repository}: main's order is read from start times and no change's files are known, so own and flaky are told apart less well.`);
       } catch (err) { fail(err); }
     });
 
