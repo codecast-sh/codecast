@@ -6315,6 +6315,11 @@ async function bindSessionToConversation(conversationId: string, sessionId: stri
  * codex app-server thread it has no pane, so it stays out of
  * resumeSessionCache (the pane health sweep would read it as dead).
  */
+/** A new host resumed this session (a send, `cast wake`): the resume grace keeps the pass from parking it again at once, as for a pane. */
+export function noteSdkResume(sessionId: string): void {
+  lastResumeAt.set(sessionId, Date.now());
+}
+
 async function bindSdkSession(conversationId: string, sessionId: string, cwd: string): Promise<void> {
   const replaced = buildReverseConversationCache(readConversationCache())[conversationId];
   if (replaced && replaced !== sessionId) stopManagedSessionHeartbeat(replaced);
@@ -33360,6 +33365,7 @@ async function main(): Promise<void> {
       if (cwd) void bindSdkSession(convId, next, cwd).catch((err) => log(`[claude-sdk] rebind failed: ${err instanceof Error ? err.message : String(err)}`));
     },
     resumed: (convId, sessionId) => {
+      noteSdkResume(sessionId);
       const cwd = claudeSdkBackend?.specFor(convId)?.cwd;
       if (cwd) void bindSdkSession(convId, sessionId, cwd).catch((err) => log(`[claude-sdk] rebind after resume failed: ${err instanceof Error ? err.message : String(err)}`));
     },
