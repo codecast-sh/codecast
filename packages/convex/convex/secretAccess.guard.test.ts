@@ -39,6 +39,7 @@ const JUDGED: Record<string, string> = {
   "secrets.ts": "findSecret takes a required need; list/show/events/reads judge every row by role",
   "vaultAccess.ts": "setAccess and the access queries judge manage or the admin override",
   "lib/secretAccessWrites.ts": "internal to access changes: exposure marks and the redaction feed's people",
+  "lib/secretFeed.ts": "the redaction feed's rows, judged by role in feedRow; liveVersions serves callers that judged first",
   "secretDigests.ts": "skips restricted rows",
   "signinAutofill.ts": "skips restricted rows",
   "passkeys.ts": "presenceSubject judges the role the action needs",

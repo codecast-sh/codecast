@@ -11,6 +11,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import { displayName } from "./displayNames";
+import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import {
   accessOf,
   atLeast,
@@ -21,6 +22,7 @@ import {
   roleIn,
   ROLE_LABEL,
   type GrantRole,
+  type AccessSummary,
   type SecretAccess,
   type VaultRole,
 } from "@codecast/shared/contracts/secretAccess";
@@ -274,3 +276,25 @@ export const accessInputOf = (a: StoredAccess): AccessInput => ({
   team: a.team,
   grants: a.grants.map((g) => ({ to: g.to.group ? { group: String(g.to.group) } : { user: String(g.to.user) }, role: g.role })),
 });
+
+/** What one viewer may see of a row beyond its metadata: their role, who has access, the asks they may answer. */
+export type RowView = { role: VaultRole; access?: AccessSummary; asks?: SecretMeta["access_asks"] };
+
+const nameFrom = (ctx: any, names: Map<string, string>) => async (id: Id<"users">) => names.get(String(id)) ?? displayName(await ctx.db.get(id));
+
+export async function viewOf(ctx: any, row: SecretRow, judge: VaultJudge, names: Map<string, string>): Promise<RowView> {
+  const role = judge.roleOf(row);
+  if (!isRestricted(row.access as any)) return { role };
+  const access = await accessSummary(ctx, row, nameFrom(ctx, names));
+  // An ask is its asker's and its answerers': the managers and the admins.
+  const answers = role === "manage" || judge.isAdminOf(row);
+  const open = (await ctx.db.query("secret_access_asks").withIndex("by_secret_user", (q: any) => q.eq("secret_id", row._id)).collect())
+    .filter((a: Doc<"secret_access_asks">) => !a.declined_at && (answers || String(a.user_id) === String(judge.userId)));
+  const asks = await Promise.all(open.map(async (a: Doc<"secret_access_asks">) => ({
+    by: String(a.user_id), by_name: await nameFrom(ctx, names)(a.user_id), why: a.why, at: a.at, mine: String(a.user_id) === String(judge.userId),
+    decision_id: a.decision_id ? String(a.decision_id) : undefined,
+    // The asking session, by short id, so an answerer can open it before giving it the secret.
+    session: a.conversation_id ? ((await ctx.db.get(a.conversation_id)) as Doc<"conversations"> | null)?.short_id ?? undefined : undefined,
+  })));
+  return { role, access, ...(asks.length ? { asks } : {}) };
+}
