@@ -38,6 +38,8 @@ export interface LineFlags {
   base: string;
   surfaces?: string;
   freeze?: string[];
+  /** Freezes run beside the proven ones as guards; given any, the run holds only the proven and guard freezes. */
+  guard?: string[];
   reps?: number;
   model?: string;
   budget?: number;
@@ -62,6 +64,9 @@ export function lineSurfaces(base: string, named: string[], proven: Freeze[], ro
   const extra = proven.map(surfaceOf).filter((id) => !picked.some((m) => m.id === id));
   return [...picked, ...(extra.length ? pickSurfaces([...new Set(extra)]) : [])];
 }
+
+/** With any guard, both sides replay only the proven and guard freezes; without, every freeze of their surfaces. */
+export const chosenFreezes = (proven: Freeze[], guards: Freeze[]): string[] | undefined => (guards.length ? [...proven, ...guards].map((f) => f.id) : undefined);
 
 const tsFile = (p: string): string | undefined => [`${p}.ts`, p, join(p, 'index.ts')].find((c) => existsSync(c) && statSync(c).isFile());
 
@@ -329,14 +334,17 @@ export async function repsSurface(meta: SurfaceMeta, freezes: Freeze[], proven: 
 export async function runLine(flags: LineFlags, sources: EvalSources): Promise<number> {
   const store = sources.freezes!;
   const all = await store.list();
-  const proven = (flags.freeze ?? []).map((p) => {
+  const resolveFreeze = (flag: string) => (p: string) => {
     const hits = all.filter((f) => f.id.startsWith(p));
-    if (hits.length !== 1) throw new Error(`--freeze ${p} matches ${hits.length} freezes`);
+    if (hits.length !== 1) throw new Error(`${flag} ${p} matches ${hits.length} freezes`);
     return hits[0]!;
-  });
+  };
+  const proven = (flags.freeze ?? []).map(resolveFreeze('--freeze'));
+  const guards = (flags.guard ?? []).map(resolveFreeze('--guard'));
+  const only = chosenFreezes(proven, guards);
   const named = (flags.surfaces ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const sha = mergeBase(flags.base);
-  const metas = lineSurfaces(flags.base, named, proven);
+  const metas = lineSurfaces(flags.base, named, [...proven, ...guards]);
   const freezesOf = (id: string) => all.filter((f) => surfaceOf(f) === id);
   // Nothing to replay, nothing to measure by: the surface is skipped, visibly,
   // rather than failed forever. A proven freeze always runs, snapshot or not.
@@ -375,7 +383,7 @@ export async function runLine(flags: LineFlags, sources: EvalSources): Promise<n
       for (const why of baseFailure.values()) console.log(fmt.warning(why));
       const ready = ids.filter((id) => !baseFailure.has(id));
       if (ready.length) {
-        const r = spawnSync('bun', [join(tool, 'packages', 'evals', 'src', 'index.ts'), ...checkArgs(ready, batches.base, { reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, notes: 'line base run' })], { cwd: wt, stdio: 'inherit', env: { ...process.env, CODECAST_EVALS_REPO_ROOT: wt } });
+        const r = spawnSync('bun', [join(tool, 'packages', 'evals', 'src', 'index.ts'), ...checkArgs(ready, batches.base, { freeze: only, reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, notes: 'line base run' })], { cwd: wt, stdio: 'inherit', env: { ...process.env, CODECAST_EVALS_REPO_ROOT: wt } });
         if (r.status !== 0) {
           const exit = r.status ?? r.signal ?? r.error?.message;
           const scored = new Map(await Promise.all(ready.map(async (id) => [id, (await surfaceRuns(id)).filter((x) => x.batch === batches.base && x.status !== 'unscored').length] as const)));
@@ -393,7 +401,7 @@ export async function runLine(flags: LineFlags, sources: EvalSources): Promise<n
       dropBaseTree(wt);
     }
     console.log(fmt.bold(`\nbranch (${repsFile.head.sha.slice(0, 9)}${repsFile.head.dirty ? ', with the checkout' : ''}): ${ids.join(', ')}`));
-    await runCheck(ids, { reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, batch: batches.branch, state: false, notes: 'line branch run' }, sources);
+    await runCheck(ids, { freeze: only, reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, batch: batches.branch, state: false, notes: 'line branch run' }, sources);
   }
   for (const meta of metas) {
     const why = skipped.get(meta.id);
@@ -422,6 +430,7 @@ export function registerLine(program: Command, sources: EvalSources): void {
     .requiredOption('--base <ref>', 'the branch point, e.g. origin/main (its merge base with HEAD is used)')
     .option('--surfaces <ids>', 'comma separated (default: the surfaces whose sources differ from the base)')
     .option('--freeze <id>', 'a proven freeze, failing on the base, that must pass on the branch (repeatable, prefix ok)', (v: string, all: string[]) => [...all, v], [] as string[])
+    .option('--guard <id>', 'a freeze that must not get worse, run beside the proven ones; given any, only the proven and guard freezes run (repeatable, prefix ok)', (v: string, all: string[]) => [...all, v], [] as string[])
     .option('--reps <n>', 'reps per freeze per side (default: the surface meta)', positiveNumber('--reps', true))
     .option('--model <id>', 'ablate the model under test on both sides')
     .option('--budget <usd>', 'per side, as check', positiveNumber('--budget'))

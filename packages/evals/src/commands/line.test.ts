@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlink
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { borrowNodeModules, checkArgs, dropBaseTree, pinMissingImports, prepareTreeAt } from './line';
+import type { Freeze } from '@platform/evals';
+
+import { borrowNodeModules, checkArgs, chosenFreezes, dropBaseTree, pinMissingImports, prepareTreeAt } from './line';
 
 // The base worktree runs this checkout's eval tool against the base's prod
 // code. A tool import the base cannot satisfy reads this checkout's module; a
@@ -102,6 +104,16 @@ describe('checkArgs', () => {
 
   test('a bisect probe: its freezes, the bisect cadence, the stop file and the time left', () => {
     expect(checkArgs(['settle'], 'x~abc', { freeze: ['f1', 'f2'], reps: 3, cadence: 'bisect', stopFile: '/h/stop', maxMinutes: 9, notes: 'bisect x' })).toEqual(['check', 'settle', '--batch', 'x~abc', '--no-state', '--freeze', 'f1', '--freeze', 'f2', '--reps', '3', '--cadence', 'bisect', '--stop-file', '/h/stop', '--max-minutes', '9', '--notes', 'bisect x']);
+  });
+});
+
+describe('chosenFreezes', () => {
+  const f = (id: string) => ({ id }) as Freeze;
+  test('no guard: no filter, so every freeze of the surfaces runs beside the proven ones', () => {
+    expect(chosenFreezes([f('p1')], [])).toBeUndefined();
+  });
+  test('any guard: only the proven and guard freezes run, on both sides', () => {
+    expect(chosenFreezes([f('p1')], [f('g1'), f('g2')])).toEqual(['p1', 'g1', 'g2']);
   });
 });
 
