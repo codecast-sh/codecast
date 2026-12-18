@@ -429,6 +429,7 @@ import type * as lib_expoPushMessage from "../lib/expoPushMessage.js";
 import type * as lib_externalAuthor from "../lib/externalAuthor.js";
 import type * as lib_fileChangeBody from "../lib/fileChangeBody.js";
 import type * as lib_findingStanding from "../lib/findingStanding.js";
+import type * as lib_fleetSlots from "../lib/fleetSlots.js";
 import type * as lib_flowMapLabels from "../lib/flowMapLabels.js";
 import type * as lib_flowRoute from "../lib/flowRoute.js";
 import type * as lib_folderExportLate from "../lib/folderExportLate.js";
@@ -1615,6 +1616,7 @@ declare const fullApi: ApiFromModules<{
   "lib/externalAuthor": typeof lib_externalAuthor;
   "lib/fileChangeBody": typeof lib_fileChangeBody;
   "lib/findingStanding": typeof lib_findingStanding;
+  "lib/fleetSlots": typeof lib_fleetSlots;
   "lib/flowMapLabels": typeof lib_flowMapLabels;
   "lib/flowRoute": typeof lib_flowRoute;
   "lib/folderExportLate": typeof lib_folderExportLate;
