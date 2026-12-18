@@ -12,6 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import { atomicWriteFile } from "./atomicWrite.js";
+import { createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileAnswers.js";
 import { FLEET_GATE_ACCOUNT } from "./ccAccounts.js";
 import { claudeProjectsDirs } from "./claudeConfigDirs.js";
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
@@ -23,7 +24,7 @@ import { watchNewClaudeConfigDirs } from "./sessionWatcher.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
 /** A session's profile: its id, and the profile model picked at create. */
-export type ClaudeProfileChoice = { id: string; model?: string };
+export type ClaudeProfileChoice = ProfileChoice;
 
 export type ClaudeProfileLaunch = ClaudeProfileChoice & {
   /** `<config dir>/projects`: where this session's transcripts live. */
@@ -39,12 +40,8 @@ export type ClaudeProfileLaunch = ClaudeProfileChoice & {
 /** The conversation row fields a profile is read from. */
 export type ClaudeProfileRow = { claude_profile?: string | null; claude_profile_model?: string | null };
 
-/** The server calls this needs, as SyncService has them. `strict` makes a read
- *  that failed throw, instead of answering null as a conversation without a row. */
-export type ClaudeProfileServer = {
-  getProjectInfo?: (conversationId: string, opts?: { strict?: boolean }) => Promise<ClaudeProfileRow | null>;
-  setSessionError?: (conversationId: string, error?: string) => Promise<void>;
-} | null | undefined;
+/** The server calls this needs, as SyncService has them. */
+export type ClaudeProfileServer = ProfileServer<ClaudeProfileRow>;
 
 /** The message names the id and nothing about the machine. Terminal for a
  *  message being delivered: a retry finds the same missing profile. */
@@ -72,52 +69,15 @@ export class ClaudeProfileLookupError extends Error {
 // session under a Claude account it does not run on.
 const INHERITED_ACCOUNT_ENV = [...STORE_OUTRANKING_ENV, "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CODECAST_CC_ACCOUNT"];
 
-const MEMO_FILE = "claude-profile-sessions.json";
-const MEMO_LIMIT = 500;
-
-/** What this machine last heard the server say per conversation: its profile,
- *  or null for none. Absent means never asked. */
-function readMemo(): Record<string, ClaudeProfileChoice | null> {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(defaultConfigDir(), MEMO_FILE), "utf8"));
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-/** Written only when the entry changes, so a steady state writes nothing. */
-function remember(conversationId: string, choice: ClaudeProfileChoice | null): void {
-  const memo = readMemo();
-  const { [conversationId]: old, ...rest } = memo;
-  const next = choice && { id: choice.id, ...(choice.model ? { model: choice.model } : {}) };
-  if (old !== undefined && JSON.stringify(old) === JSON.stringify(next)) return;
-  const entries = [...Object.entries(rest), [conversationId, next] as const].slice(-MEMO_LIMIT);
-  fs.mkdirSync(defaultConfigDir(), { recursive: true });
-  atomicWriteFile(path.join(defaultConfigDir(), MEMO_FILE), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
-}
-
-// What this machine last heard the server say a conversation's profile is:
-// the memo (profile or none, on disk) and `unprofiled` (none, in process). A
-// conversation can gain or lose a profile after it launches (the new-session
-// picker reconfigures a blank session) and a command that told this machine
-// can expire or go to another machine, so either can be stale. They answer
-// only when the server row cannot be read: every launch reads the row, and
-// the row is the answer. Every answer, from a row read or from the profile a
-// start_session or resume carries, goes through recordAnswer.
-const unprofiled = new WeakMap<object, Set<string>>();
-
-/** What the server last said a conversation's profile is (null for none): kept
- *  in the memo and, for none, in `unprofiled`. A row read and a command's own
- *  args are the same kind of answer. */
-function recordAnswer(server: ClaudeProfileServer, conversationId: string, answer: ClaudeProfileChoice | null): void {
-  remember(conversationId, answer);
-  if (!server) return;
-  const none = unprofiled.get(server) ?? new Set<string>();
-  if (answer) none.delete(conversationId);
-  else none.add(conversationId);
-  unprofiled.set(server, none);
-}
+// The memo and the in-process record of what the server last said a
+// conversation's profile is (profileAnswers.ts). Every answer, from a row read
+// or from the profile a start_session or resume carries, goes through recordAnswer.
+const answers = createProfileAnswers<ClaudeProfileRow>({
+  memoFile: "claude-profile-sessions.json",
+  fromRow: (row) => row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null,
+  lookupError: () => new ClaudeProfileLookupError(),
+});
+const recordAnswer = answers.record;
 
 /** The profile a conversation runs under, or null. The server row is the
  *  record: it is read (strictly) at every launch, and each answer it gives is
@@ -126,34 +86,7 @@ function recordAnswer(server: ClaudeProfileServer, conversationId: string, answe
  *  a failed read (an expired login included) never turns a profile session
  *  into a default account one, and never stops a session known to have no
  *  profile. */
-export async function conversationClaudeProfile(
-  server: ClaudeProfileServer,
-  conversationId: string | undefined,
-  /** The row a caller already read: null when the server has none, undefined
-   *  (or left out) when it could not be read, which asks again. */
-  known?: ClaudeProfileRow | null,
-): Promise<ClaudeProfileChoice | null> {
-  if (!conversationId) return null;
-  const memo = readMemo()[conversationId];
-  let row: ClaudeProfileRow | null = known ?? null;
-  let failed = false;
-  if (known === undefined && server?.getProjectInfo) {
-    try {
-      row = await server.getProjectInfo(conversationId, { strict: true });
-    } catch {
-      failed = true;
-    }
-  }
-  if (!row) {
-    if (!failed) return memo ?? null;
-    if (server && unprofiled.get(server)?.has(conversationId)) return null;
-    if (memo !== undefined) return memo;
-    throw new ClaudeProfileLookupError();
-  }
-  const answer = row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null;
-  recordAnswer(server, conversationId, answer);
-  return answer;
-}
+export const conversationClaudeProfile = answers.conversationProfile;
 
 /** A profile found on this machine's disk, nothing written. */
 export type ResolvedClaudeProfile = ClaudeProfileChoice & {
