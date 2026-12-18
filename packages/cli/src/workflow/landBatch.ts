@@ -221,21 +221,17 @@ const localRef = (runId: string) => `refs/codecast/${landBranch(runId)}`;
  * that is not a landing with a valid note: a pull request's merge or a deploy keeps its turn between landings, and a
  * landing from a cast with no note lands in its own. A landing whose land/<runId> on origin is no longer the commit its
  * note names (it moved on, or left) is passed over and keeps its place. Each mate's commit is fetched to
- * refs/codecast/land/<runId> for stackMates. None when the line or the gate cannot be read: the holder lands alone.
- * `gate` is the gate's answer when it was on, for landingCi to judge the batch by the same answer.
+ * refs/codecast/land/<runId> for stackMates. None when the line cannot be read: the holder lands alone. Called only
+ * with the gate on, as the station read it once for the round (landSplit.ts judgeLanding).
  */
-export async function batchMates(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; onto: string; runId: string; log: (line: string) => void }): Promise<{ gate: { on: true; name: string | null } | null; mates: Mate[] }> {
+export async function batchMates(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; onto: string; runId: string; log: (line: string) => void }): Promise<Mate[]> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   let places: Array<{ holder: string; note?: string }>;
-  let gate: { on: true; name: string | null } | null = null;
   try {
-    const read = await o.post("/cli/ci/gate", { repository: o.repository });
-    if (read?.on !== true) return { gate: null, mates: [] };
-    gate = { on: true, name: read.name ?? null };
     places = (await o.post("/cli/repo-lease/history", { repository: o.repository, limit: 1 }))?.waiting ?? [];
   } catch (err) {
     o.log(`the landing line could not be read, so this landing goes alone: ${err instanceof Error ? err.message : String(err)}`);
-    return { gate, mates: [] };
+    return [];
   }
   // A landing a batch ahead already found red (landSplit.ts) has its brief waiting and is about to leave the line.
   const reds = new Set(lines(git("ls-remote", "origin", "refs/heads/land-red/*").stdout).map((l) => l.split(/\s+/)[1]));
@@ -257,7 +253,7 @@ export async function batchMates(o: { post: (path: string, body: Record<string, 
     if (git("merge-base", "--is-ancestor", note.sha, o.onto).status === 0) { git("update-ref", "-d", localRef(note.run)); continue; }
     mates.push({ ...note, holder: place.holder });
   }
-  return { gate, mates };
+  return mates;
 }
 
 /** The stacked mates whose land/<runId> on origin is no longer the commit their note named (their run stopped
@@ -327,16 +323,16 @@ export const batchNames = (runId: string, task: string | undefined, stacked: Sta
  *  stackMates took, checked out at the `top` for CI and the before-merge steps. `gate` is the answer it was made under,
  *  for landingCi to judge it by; `names` says which runs went together (empty with no batch), for the log, the red
  *  brief and the failure line, since until a red batch is split what fails on it may be another landing's. */
-export async function makeBatch(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[] }): Promise<{ top: string; stacked: StackedMate[]; gate: { on: true; name: string | null } | null; names: string } | { failed: string }> {
-  const read = await batchMates(o);
-  const { top, stacked } = read.mates.length ? stackMates({ ...o, top: o.tip, mates: read.mates }) : { top: o.tip, stacked: [] };
+export async function makeBatch(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[] }): Promise<{ top: string; stacked: StackedMate[]; names: string } | { failed: string }> {
+  const mates = await batchMates(o);
+  const { top, stacked } = mates.length ? stackMates({ ...o, top: o.tip, mates }) : { top: o.tip, stacked: [] };
   const names = stacked.length ? batchNames(o.runId, o.task, stacked) : "";
   if (stacked.length) {
     o.log(`landing ${stacked.length + 1} together on ${o.into} at ${short(o.onto)}, CI once on ${short(top)}: ${names}`);
     const out = o.exec("git", ["checkout", "-q", "--detach", top], o.at);
     if (out.status !== 0) return { failed: `could not check out the batch's top ${short(top)} (${tail(out.stderr)}); nothing landed` };
   }
-  return { top, stacked, gate: read.gate, names };
+  return { top, stacked, names };
 }
 
 /** Why the batch cannot be pushed as stacked, or null: a mate whose run stopped waiting after it was stacked. */

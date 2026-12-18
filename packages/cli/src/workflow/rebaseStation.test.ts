@@ -370,16 +370,15 @@ process.exit(await runLanded(process.cwd(), o as any));
   // ct-112910 failed Land twice: flow-check's exit 2 (no machine had room for the typecheck) read as a failed check.
   const noMachine = "echo 'flow-check: cast check exited 75 again with no verdict; exiting 2 (Not checked here): no machine could check cli: this one (its typecheck queue stayed full)'; exit 2";
 
-  test("a check no machine could run, where the landing CI gate judges what lands: the rebased branch goes on and is pushed", () => {
+  test("with the landing CI gate on the check does not run: the rebased branch goes on, pushed, for the landing CI to judge", () => {
     fs.writeFileSync(path.join(root, "gate-on"), "");
     landOnMain("other.txt", "y\n", "someone else's change");
-    const r = station(noMachine);
+    const ran = path.join(root, "check-ran");
+    const r = station(`touch ${JSON.stringify(ran)}; echo lint found 4 problems; exit 3`);
     expect(r.code).toBe(0);
     expect(r.json).toMatchObject({ rebased: true, landed: false });
     expect(r.json.why).toContain("not checked here: the landing CI judges it");
-    expect(r.comments).toContain("no machine could run the project's check, so the landing CI judges the rebased branch");
-    expect(r.comments).toContain("no machine could check cli");
-    expect(r.comments).not.toContain("no longer fits");
+    expect(fs.existsSync(ran)).toBe(false);
     git(work, "fetch", "-q", "origin");
     expect(git(work, "rev-parse", "origin/codecast/line-ct-1")).toBe(git(work, "rev-parse", "HEAD"));
     expect(git(work, "rev-list", "--count", "HEAD..origin/main")).toBe("0");
@@ -395,16 +394,6 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(r.json.why).toContain("no machine could check cli");
     expect(r.comments).toContain("ship decides on the branch as it was");
     expect(r.comments).not.toContain("no longer fits");
-    expect(git(work, "rev-parse", "HEAD")).toBe(before);
-  });
-
-  test("any other non-zero exit is still a failed check, whatever the gate", () => {
-    fs.writeFileSync(path.join(root, "gate-on"), "");
-    const before = git(work, "rev-parse", "HEAD");
-    landOnMain("other.txt", "y\n", "someone else's change");
-    const r = station("echo lint found 4 problems; exit 3");
-    expect(r.code).toBe(1);
-    expect(r.comments).toContain("no longer fits the default branch");
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
   });
 
