@@ -43,11 +43,14 @@ export async function requestTargetDeployCore(
   if (!args.here && !viaGithub && (!t.device_id || !t.root)) throw new Error(`No machine publishes ${name}, so nothing can run it`);
   // Codecast's rollback pauses production first and names what ends it (deployRollback.rollbackCore, DP19).
   if (viaGithub && action === "rollback" && !args.paused) throw new Error(`A rollback of ${name} pauses production first: cast line deploy rollback --reason "<why>", or Roll back on the Deploys page`);
-  // The machine runs it as whoever asks, and only its owner can send it commands (enqueueConfigCommand). Refused before
-  // anything is written: a deploy written first stays "requested" with nothing to run it once an automatic send catches
-  // the throw, and refuses every send after it (codecast's cli target, 2026-12-16).
+  // Only a machine's owner can send it commands (enqueueConfigCommand), so a send goes as whoever asks, and must be
+  // theirs. Codecast's rollback (paused first, by someone deployRollback found holds the pause) goes as the target's
+  // publisher, as an automatic send does: whoever holds the pause rolls back from any machine (drill ct-100367).
+  // Refused before anything is written: a deploy written first stays "requested" with nothing to run it once an
+  // automatic send catches the throw, and refuses every send after it (codecast's cli target, 2026-12-16).
+  const sender: Id<"users"> = action === "rollback" && args.paused ? t.publisher_user_id : userId;
   const notYours = (why: string) => new Error(`${name} runs on the machine that published it, ${NOT_YOUR_MACHINE}: ask its owner, or run \`cast line deploy --target ${name} --go\` there (${why})`);
-  if (!args.here && !viaGithub && !(await ownDevice(ctx, userId, t.device_id!))) throw notYours("That machine is not yours: only its owner can send it commands");
+  if (!args.here && !viaGithub && !(await ownDevice(ctx, sender, t.device_id!))) throw notYours("That machine is not yours: only its owner can send it commands");
   const deploys = await targetDeploys(ctx, workspace, name);
   const open = deploys.find((d) => (d.status === "requested" || d.status === "running") && (!d.repository || d.repository === t.repository));
   // A rollback queues behind what is going out instead of being refused: on GitHub's queue, or, for codecast's own
@@ -140,7 +143,7 @@ export async function requestTargetDeployCore(
   else if (!args.here) {
     try {
       // Named on the deploy, so a send no daemon picks up can move to a standby machine (deploySenders.ts).
-      const command = await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
+      const command = await enqueueConfigCommand(ctx, sender, "line_deploy", JSON.stringify({ deploy: shortId, root: t.root }), t.device_id, args.request_id);
       await ctx.db.patch(id, { send_command: command });
     } catch (err) {
       throw notYours(err instanceof Error ? err.message : String(err));

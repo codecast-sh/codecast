@@ -327,7 +327,21 @@ export async function publisherOf(ctx: any, t: Pick<Doc<"deploy_targets">, "publ
 }
 
 /** One target's state: live, going out, recent history, and what waits on main. */
-export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">) {
+/**
+ * Whether the viewer can roll a target back, as the CLI and the Deploys page are answered (deployRollback,
+ * deployTargetRequest): a pause holder through codecast's rollback, which pauses first, on a target whose deploys run as
+ * a workflow with rollback_inputs or that a machine runs with a rollback command; the machine's owner through the
+ * target's own rollback command.
+ */
+async function canRollBack(ctx: any, t: Doc<"deploy_targets">, viewer: Id<"users"> | undefined, pauseHolder: boolean): Promise<boolean> {
+  if (t.runs !== "here") return false;
+  if (t.workflow) return pauseHolder && !!t.rollback_inputs;
+  if (!t.rollback || !t.device_id || !t.root) return false;
+  const device = viewer ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", viewer).eq("device_id", t.device_id)).first() : null;
+  return pauseHolder || !!device;
+}
+
+export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false) {
   const deploys = await targetDeploys(ctx, t.workspace, t.name);
   const deploysHere = deploys.filter((d) => !d.repository || d.repository === t.repository);
   const live = liveDeployOf(deploysHere) ?? null;
@@ -369,7 +383,7 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     unless: t.unless ?? [],
     can_deploy: t.runs === "here" && !!t.command && !!t.device_id && !!t.root,
     can_redeploy_sha: t.runs === "here" && canRedeploySha(t),
-    can_rollback: t.runs === "here" && !!t.rollback,
+    can_rollback: await canRollBack(ctx, t, viewer, pauseHolder),
     device_id: t.device_id ?? null,
     publisher_user_id: String(t.publisher_user_id),
     publisher: await publisherOf(ctx, t),

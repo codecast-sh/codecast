@@ -3,8 +3,8 @@
 // review (components/deploys/DeployPress) and the phone's deploy screen both
 // read these, so the two ask with the same facts and send the same request.
 // Pause, Lift and the paused Roll back (deploys.md DP17, DP19) are presses too:
-// a target whose deploys run as a workflow goes back only through codecast's
-// rollback, which pauses production first and says why.
+// a pause holder rolls a target back through codecast's rollback, which pauses
+// production first and says why; a workflow target goes back only that way.
 // Pure of DOM: the phone imports it.
 import { useInboxStore } from "../../store/inboxStore";
 import { isRefusedDispatchError } from "../../store/mutativeMiddleware";
@@ -71,14 +71,15 @@ export function rollBackHere(d: TeamDeployRow, target: DeployTargetRow | undefin
 
 // ── Pause, Lift and the paused Roll back (DP17, DP19) ──────────────────────
 
-/** Roll back a workflow target to an earlier live deploy: it pauses production, and its task says what ends the pause. */
+/** Roll back a target to an earlier live deploy: it pauses production, and its task says what ends the pause. */
 export type RollbackPress = { target: DeployTargetRow; of: TeamDeployRow };
 
-/** Codecast's Roll back to `d` (the header's, with the deploy before the live one, or a row's "Roll back here"): only
- *  on a target whose deploys run as a workflow, for a viewer who holds the pause (the target's production says), to a
- *  deploy that went live on another sha. It queues behind whatever is going out, so a deploy going out does not stop it. */
+/** Codecast's Roll back to `d` (the header's, with the deploy before the live one, or a row's "Roll back here"): on a
+ *  target the viewer can roll back (a workflow's, or one a machine runs with a rollback command, sent there whoever's
+ *  machine it is), for a viewer who holds the pause (the target's production says), to a deploy that went live on
+ *  another sha. It queues behind whatever is going out, so a deploy going out does not stop it. */
 export function rollbackOffer(d: TeamDeployRow | null, target: DeployTargetRow | undefined, production: DeployProductionRow | undefined, deploys: ReadonlyArray<TeamDeployRow>): RollbackPress | null {
-  if (!d || !target?.workflow || !production?.can_pause || d.status !== "live" || !d.sha) return null;
+  if (!d || !target?.can_rollback || !production?.can_pause || d.status !== "live" || !d.sha) return null;
   const n = targetNow(target, deploys);
   if (d._id === n.live?._id || d.sha === n.live?.sha) return null;
   return { target, of: d };
@@ -132,7 +133,7 @@ export function rollbackLedger(p: RollbackPress, deploys: ReadonlyArray<TeamDepl
     rows,
     confirm: "Roll back",
     keep: "Not now",
-    ...(!t.rollback_inputs ? { blocked: `${t.workflow} names no rollback_inputs` } : !reason.trim() ? { blocked: SAY_WHY } : {}),
+    ...(t.workflow && !t.rollback_inputs ? { blocked: `${t.workflow} names no rollback_inputs` } : !reason.trim() ? { blocked: SAY_WHY } : {}),
   };
 }
 

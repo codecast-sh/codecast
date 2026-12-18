@@ -194,12 +194,12 @@ export const view = query({
     const ws = parseWorkspaceKey(workspace);
     const teamId = ws?.type === "team" ? ws.teamId : null;
     const rows = (await targetRows(ctx, workspace, args.repository ? repositoryArg(args.repository) : undefined)).filter((r) => !args.target || r.name === args.target);
-    const targets = [];
-    for (const t of rows) targets.push(await targetState(ctx, t, userId));
-    // Production's controls, once per repository (DP17): its standing pause and whether the viewer may pause, lift
-    // and roll back.
     // A personal workspace has no pause controls: pausing is a team's.
     const holder = teamId ? await pauseHolderOf(ctx, userId, teamId) : null;
+    const targets = [];
+    for (const t of rows) targets.push(await targetState(ctx, t, userId, !!holder));
+    // Production's controls, once per repository (DP17): its standing pause and whether the viewer may pause, lift
+    // and roll back.
     const productions: Array<{ repository: string; pause: DeployPauseView | null; can_pause: boolean; can_lift: boolean }> = [];
     for (const repository of new Set(rows.map((t) => t.repository))) {
       const p = await activePauseOf(ctx, workspace, repository);

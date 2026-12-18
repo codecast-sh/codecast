@@ -2,7 +2,7 @@
 // published it, or on its `machine` pin; its `standby` machines take a send that machine cannot. One short of room to
 // make its tree fails the Send before its command runs, and one whose daemon does not pick the send up leaves it at
 // requested: either moves the deploy, the same dp-N, to the next machine that has published the target, is the
-// asker's and is online, instead of failing it. Ten of Union's sends failed in a day on one busy Mac (dp-5914 to
+// sender's and is online, instead of failing it. Ten of Union's sends failed in a day on one busy Mac (dp-5914 to
 // dp-6201), and one waited two hours on a runner that never took it (dp-5862), while another host could have sent each.
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
@@ -66,12 +66,15 @@ const nameOf = (device: any, id: string) => (typeof device?.label === "string" ?
 
 /**
  * Move deploy `d`, which its machine could not take for `why`, to its target's next machine: the first sender it has
- * not been on that is the asker's and online. The machine it leaves never runs it: its command, if no daemon has
+ * not been on that is the sender's and online. The machine it leaves never runs it: its command, if no daemon has
  * picked it up, is closed. The deploy goes back to requested with no run, so the new machine's run is its own.
  * Returns the machine it went to, or null when none can take it, and then the caller goes on as before.
  */
 export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<string | null> {
-  const userId = d.started_by?.user_id;
+  // The send moves as whoever it went as: the asker, or the target's publisher for a send that went as them (an
+  // automatic send, a pause holder's rollback).
+  const left: Doc<"daemon_commands"> | null = d.send_command ? await ctx.db.get(d.send_command) : null;
+  const userId = left?.user_id ?? d.started_by?.user_id;
   if (!d.device_id || d.sent_at || !userId || !d.repository) return null;
   const t: Doc<"deploy_targets"> | undefined = (await ctx.db
     .query("deploy_targets")
@@ -85,7 +88,6 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
     if (!device || now - (device.last_seen ?? 0) > ONLINE_MS) continue;
     const from = nameOf(await ownDevice(ctx, userId, d.device_id), d.device_id);
     const to = nameOf(device, s.device_id);
-    const left = d.send_command ? await ctx.db.get(d.send_command) : null;
     if (left && !left.executed_at && !left.claimed_at) await ctx.db.patch(left._id, { executed_at: now, error: `${d.short_id} moved to ${to}` });
     const command: Id<"daemon_commands"> = await enqueueConfigCommand(ctx, userId, "line_deploy", JSON.stringify({ deploy: d.short_id, root: s.root }), s.device_id);
     await ctx.db.patch(d._id, {
