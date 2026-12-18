@@ -760,7 +760,7 @@ export { answerLabel, normalizeVerdict, verdictOfRow, type Verdict };
 
 // signed_in: a person answering from the app with their own sign-in (the
 // web's resolve and dispatch rail), never through an api token, which the
-// session that asked holds too. presence: the grant string a Touch ID
+// session that asked holds too. presence: the grant string a passkey
 // confirmation handed that person's client (passkeys.ts presenceBegin). Only
 // Vault's Ask first reads them (secretApprovalRefusal).
 export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; signed_in?: boolean; presence?: string };
@@ -796,7 +796,7 @@ async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy)
 
 // Every refusal a resolve path checks before it writes: a hosted
 // conversation's question is its owner's, and a Vault Ask first decision is a
-// signed-in person's, whose Approve takes Touch ID (secretApprovalRefusal,
+// signed-in person's, whose Approve takes a passkey (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
 export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
   return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
@@ -2181,7 +2181,7 @@ export const showForCli = query({
 
 // The web's resolve: a person in asked_user_ids (or the legacy owner) answers
 // or dismisses. Delivery stays on the client (store answerDecision). `grant`:
-// the Touch ID grant string an Ask first Approve spends.
+// the passkey grant string an Ask first Approve spends.
 export const resolve = mutation({
   args: {
     decision_id: v.id("session_decisions"),

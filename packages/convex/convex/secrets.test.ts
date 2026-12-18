@@ -250,7 +250,7 @@ test("Ask first: an agent's read files one decision for the session, Approve let
   expect(rewritten[0].question).toBe("Wire up billing asks to use stripe-live");
   // No session to approve: refused, never silently read.
   expect(await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-live"], purpose: "get" })).toMatchObject({ error: expect.stringMatching(/Ask first/) });
-  // A person's reveal on the web takes Touch ID, one grant per reveal.
+  // A person's reveal on the web takes a passkey, one grant per reveal.
   expect(isPresenceRequired(await as(ana).action(api.secrets.reveal, { ref: "stripe-live" }))).toBe(true);
   const grant = await touch(t, as, ana, "reveal", "stripe-live");
   expect(await as(ana).action(api.secrets.reveal, { ref: "stripe-live", grant })).toEqual({ payload: { value: STRIPE } });
@@ -487,7 +487,7 @@ test("Ask first is a person's control: a token cannot turn it off or answer its 
   // The person, signed in, approves and turns it off.
   await answer(t, as, ana, decision, 0);
   expect((await read(t, ["stripe-live"])).secrets[0].payload).toEqual({ value: STRIPE });
-  // With Touch ID on, off takes it too: the signed-in browser may be an agent's.
+  // With Passkey on, off takes it too: the signed-in browser may be an agent's.
   await as(ana).mutation(api.secrets.setTouchId, { ref: "stripe-live", touch_id: true });
   expect(isPresenceRequired(await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-live", ask_first: false }))).toBe(true);
   const touched = await touch(t, as, ana, "ask_first_off", "stripe-live");
@@ -1006,7 +1006,7 @@ test("an Ask first value its user already holds stays in their feed until a new 
   await as(ana).action(api.secrets.rotate, { ref: "stripe-live", payload: { value: "sk_" + "test_rotatedVALUE000111222333" } });
   const after = (await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values.map((x: any) => x.value);
   expect(after).toEqual([STRIPE]);
-  // A person's Touch ID reveal reaches their screen, not their agents: the feed, which the agent's token reads, still lacks it.
+  // A person's passkey reveal reaches their screen, not their agents: the feed, which the agent's token reads, still lacks it.
   const v0 = await version(t);
   const grant = await touch(t, as, ana, "reveal", "stripe-live");
   expect((await as(ana).action(api.secrets.reveal, { ref: "stripe-live", grant })).payload).toEqual({ value: "sk_" + "test_rotatedVALUE000111222333" });

@@ -964,7 +964,7 @@ export const remove = mutation({
  * approval for that session (cliRead files the decision). Anyone may turn it
  * on, a token included; turning it off takes a person signed in to the app,
  * since an api token is what the gated agent itself holds, and, when the
- * secret has Touch ID on, an ask_first_off grant (passkeys.ts), spent with the
+ * secret has Passkey on, an ask_first_off grant (passkeys.ts), spent with the
  * `grant` string the person's confirmation handed their client. The web's
  * dispatch side effect calls this.
  */
@@ -990,17 +990,17 @@ export const setAskFirst = mutation({
 });
 
 /**
- * Touch ID on or off, independent of Ask first. On, revealing the value,
+ * Passkey on or off, independent of Ask first. On, revealing the value,
  * approving an Ask first read of it and turning either guard off take a
  * passkey. Anyone may turn it on; off takes a person signed in to the app and
  * a touch_id_off grant. Open Ask first decisions follow the switch, so their
- * Approve asks (or stops asking) for Touch ID at once.
+ * Approve asks (or stops asking) for a passkey at once.
  */
 export const setTouchId = mutation({
   args: { api_token: v.optional(v.string()), ref: v.string(), touch_id: v.boolean(), grant: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const userId = args.touch_id ? await requireCaller(ctx, args.api_token) : await getAuthUserId(ctx);
-    if (!userId) return { error: "Only a person turns Touch ID off: switch it off in the secret's panel on the Vault page" };
+    if (!userId) return { error: "Only a person turns Passkey off: switch it off in the secret's panel on the Vault page" };
     const row = await findSecret(ctx, userId, args.ref, "manage");
     if ("error" in row) return row;
     if (!!row.touch_id !== args.touch_id) {
@@ -1289,7 +1289,7 @@ export const recordReads = internalMutation({
     conversation_id: v.optional(v.id("conversations")),
     purpose: v.optional(purposeValidator),
     why: v.optional(v.string()),
-    // revealed: the Touch ID grant string a Touch ID secret's reveal spends.
+    // revealed: the passkey grant string a passkey secret's reveal spends.
     grant: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<SecretNeedsApproval | { error: string } | null> => {
@@ -1298,7 +1298,7 @@ export const recordReads = internalMutation({
     const held = await readGate(ctx, args.user_id, rows, args.kind, args.conversation_id, args.purpose ?? "get", args.why);
     if (held) return held;
     if (args.kind === "revealed") {
-      // A reveal of a Touch ID secret takes a passkey: the click may be an agent driving the person's own browser.
+      // A reveal of a passkey secret takes a passkey: the click may be an agent driving the person's own browser.
       for (const id of args.ids) {
         const row = await ctx.db.get(id);
         const refusal = row?.touch_id ? await consumePresence(ctx, args.user_id, "reveal", String(row._id), args.grant) : null;
@@ -1368,8 +1368,8 @@ async function openRows(ctx: any, rows: ({ name: string; workspace: string } & V
 /**
  * One secret's value for a signed-in person on the web. The reveal is
  * recorded before the value leaves. An Ask first secret's reveal spends a
- * reveal grant for it (passkeys.ts) with the `grant` string its Touch ID
- * confirmation handed this caller, so the press needs Touch ID.
+ * reveal grant for it (passkeys.ts) with the `grant` string its passkey
+ * confirmation handed this caller, so the press needs a passkey.
  */
 export const reveal = action({
   args: { ref: v.string(), grant: v.optional(v.string()) },

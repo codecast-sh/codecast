@@ -67,10 +67,10 @@ export async function seed() {
 
 export const read = (t: any, refs: string[], extra: Record<string, unknown> = {}) =>
   t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs, conversation: "jx7ana1", purpose: "run", ...extra });
-/** The Touch ID grant string a person's press on the web carries, for one secret. */
+/** The passkey grant string a person's press on the web carries, for one secret. */
 export const touch = async (t: any, as: (u: string) => any, user: string, action: "reveal" | "ask_first_off" | "touch_id_off", ref: string) =>
   seedPresence(t, user, action, (await as(user).query(api.secrets.show, { ref }))._id);
-/** A person answers on the web, signed in: the only way an Ask first decision settles. An Approve comes with its Touch ID grant. */
+/** A person answers on the web, signed in: the only way an Ask first decision settles. An Approve comes with its passkey grant. */
 export const answer = async (t: any, as: (u: string) => any, user: string, decision: string, index: number) => {
   const row = await t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === decision));
   const grant = row.options[index]?.label === APPROVE_FOR_SESSION ? await seedPresence(t, user, "approve", String(row._id)) : undefined;

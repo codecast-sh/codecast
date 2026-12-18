@@ -79,7 +79,7 @@ export const pendingApproval = async (ctx: Ctx, decisionId: Id<"session_decision
 
 /**
  * A card the Vault filed and settles by its words: an Ask first read the
- * person confirms with Touch ID, or an access ask whose answer is read from
+ * person confirms with a passkey, or an access ask whose answer is read from
  * its option labels. Its asker's session may not rewrite it (edit, or the
  * same question asked again), or reordering the options would turn a Decline
  * into a give. Returns what it is, for the refusal.
@@ -90,7 +90,7 @@ export async function vaultFiled(ctx: Ctx, decisionId: Id<"session_decisions">):
   return ask ? "An access ask is filed by the Vault and" : null;
 }
 
-/** Whether approving these takes Touch ID: one of their secrets has it on. One grant covers the whole decision. */
+/** Whether approving these takes a passkey: one of their secrets has it on. One grant covers the whole decision. */
 const needsTouchId = async (ctx: Ctx, approvals: Doc<"secret_approvals">[]) => (await Promise.all(approvals.map((a) => ctx.db.get(a.secret_id)))).some((s: any) => !!s?.touch_id);
 
 const mayApproveAll = async (ctx: Ctx, approvals: Doc<"secret_approvals">[], userId: Id<"users"> | undefined) =>
@@ -107,7 +107,7 @@ const approves = (row: { options?: Array<{ label: string }> }, verdict: Verdict)
  * its dispatch rail): an answer through an api token may be the gated agent
  * answering its own question, from its own shell with no session named, and
  * a teammate viewing the session is not the person whose secret it opens.
- * Approving one that covers a secret with Touch ID on also takes an approve
+ * Approving one that covers a secret with Passkey on also takes an approve
  * grant for the decision (passkeys.ts), since an agent may be driving the
  * person's signed-in browser, spent with the grant string the answer carries
  * (`by.presence`); a Deny or a dismissal stays one press. With no verdict the answer is taken to approve.
@@ -212,7 +212,7 @@ export function approvalContext(rows: SecretRow[], purpose: SecretReadPurpose, w
 
 /**
  * Rewrite an open Ask first decision to the secrets it still waits on: its
- * question and context name only those, and it asks for Touch ID only while
+ * question and context name only those, and it asks for Passkey only while
  * one of them has it on. False when none is left, so the caller withdraws it.
  */
 export async function refreshApprovalDecision(ctx: Ctx, decisionId: Id<"session_decisions">): Promise<boolean> {

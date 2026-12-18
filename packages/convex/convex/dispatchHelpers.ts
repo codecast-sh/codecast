@@ -14,7 +14,7 @@ import { canAccessPlan, canAccessTask, workspaceForConversation, workspaceForRes
 
 export type HandlerCtx = { db: any; storage?: any; runMutation?: any; runQuery?: any };
 
-// The Touch ID grant string an Ask first Approve carries beside its answer
+// The passkey grant string an Ask first Approve carries beside its answer
 // (the store's answerDecision input), handed to the decision patch's gate. It
 // rides the action's arguments, never a row field, so it is stored nowhere.
 export function answerPresence(action: string, args: any): string | undefined {

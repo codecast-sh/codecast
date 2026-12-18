@@ -75,7 +75,7 @@ export function rpIdFor(origin: string): string {
 
 /** The relying party a ceremony runs for: the caller's origin's, which must be one passkeys run on, or the web's when it names none (a desktop or phone handing off). */
 function ceremonyRp(origin?: string): { rp_id: string } | { error: string } {
-  if (origin && !passkeyOrigins().has(origin)) return { error: `Touch ID runs on ${siteUrl()} only` };
+  if (origin && !passkeyOrigins().has(origin)) return { error: `Passkeys run on ${siteUrl()} only` };
   return { rp_id: rpIdFor(origin ?? siteUrl()) };
 }
 
@@ -207,7 +207,7 @@ async function presenceSubject(ctx: any, userId: Id<"users">, action: PresenceAc
     const id = ctx.db.normalizeId("session_decisions", target);
     const row = id ? await ctx.db.get(id) : null;
     if (!row) return missing;
-    // A run card from a client that still confirms Run with Touch ID (runPresenceLabel; removed by ct-111135).
+    // A run card from a client that still confirms Run with a passkey (runPresenceLabel; removed by ct-111135).
     if (row.run) {
       const label = await runPresenceLabel(ctx, row, userId);
       return label ? { label } : missing;
@@ -222,7 +222,7 @@ async function presenceSubject(ctx: any, userId: Id<"users">, action: PresenceAc
     }
     if (String(row.user_id) !== String(userId)) return missing;
     const approvals = await pendingApprovals(ctx, row._id);
-    if (!approvals.length) return { error: "Only an Ask first read or a Run card takes Touch ID" };
+    if (!approvals.length) return { error: "Only an Ask first read or a Run card takes a passkey" };
     const [conversation, ...secrets] = await Promise.all([ctx.db.get(approvals[0].conversation_id), ...approvals.map((a) => ctx.db.get(a.secret_id))]);
     const names = secrets.filter(Boolean).map((s: any) => s.name);
     return names.length && conversation ? { label: `${names.join(", ")} for ${conversation.short_id ?? "a session"}` } : missing;
@@ -260,7 +260,7 @@ export const openChallenge = internalMutation({
       }
     } else {
       const here = passkeys.filter((p) => p.rp_id === args.rp_id);
-      if (!here.length) return { error: "Set up Touch ID first: you have no passkey here yet", needs_passkey: true };
+      if (!here.length) return { error: "Add a passkey first: you have none here yet", needs_passkey: true };
       if (!here.some((p) => confirmsFor(p, args.rp_id))) return { error: OTHER_SITE };
       const subject = await presenceSubject(ctx, args.user_id, args.action!, args.target!);
       if ("error" in subject) return subject;
@@ -297,7 +297,7 @@ export const registrationBegin = action({
   args: { origin: v.optional(v.string()), grant: v.optional(v.string()) },
   handler: async (ctx, args): Promise<any> => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { error: "Sign in to codecast to set up Touch ID" };
+    if (!userId) return { error: "Sign in to codecast to add a passkey" };
     const rp = ceremonyRp(args.origin);
     if ("error" in rp) return rp;
     return await ctx.runMutation(internal.passkeys.openChallenge, { user_id: userId, purpose: "register", challenge: random32(), rp_id: rp.rp_id, grant: args.grant });
@@ -316,7 +316,7 @@ export const presenceBegin = action({
   args: { action: actionValidator, target: v.optional(v.string()), origin: v.optional(v.string()) },
   handler: async (ctx, args): Promise<any> => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { error: "Sign in to codecast to confirm with Touch ID" };
+    if (!userId) return { error: "Sign in to codecast to confirm with a passkey" };
     const target = args.action === "add_passkey" ? String(userId) : args.target;
     if (!target) return { error: "Name what to confirm: the secret, the decision or the passkey" };
     const rp = ceremonyRp(args.origin);
@@ -400,7 +400,7 @@ export const storePasskey = internalMutation({
         settings_url: `${siteUrl()}/settings/accounts`,
       });
     }
-    await tellOwner(ctx, userId, `Touch ID added: ${args.name}`);
+    await tellOwner(ctx, userId, `Passkey added: ${args.name}`);
     return { id: String(id), name: args.name, first: !existing.length };
   },
 });
@@ -555,7 +555,7 @@ export const remove = mutation({
     const refusal = await consumePresence(ctx, got.userId, "remove_passkey", String(got.row._id), args.grant);
     if (refusal) return { error: refusal };
     await ctx.db.delete(got.row._id);
-    await tellOwner(ctx, got.userId, `Touch ID removed: ${got.row.name}`);
+    await tellOwner(ctx, got.userId, `Passkey removed: ${got.row.name}`);
     return { removed: true, id: args.id };
   },
 });

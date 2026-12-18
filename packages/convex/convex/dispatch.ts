@@ -2327,10 +2327,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // A decline names "requested": a request filled since then is kept (secrets.remove).
   removeSecret: async (ctx, userId, [id, only]: [string, "requested" | undefined]) =>
     liveSecretWrite(ctx, id, () => (ctx as any).runMutation(api.secrets.remove, { ref: id, ...(only ? { only } : {}) })),
-  // `grant`: the Touch ID grant string turning it off spends.
+  // `grant`: the passkey grant string turning it off spends.
   setSecretAskFirst: async (ctx, userId, [id, askFirst, grant]: [string, boolean, string?]) =>
     liveSecretWrite(ctx, id, () => (ctx as any).runMutation(api.secrets.setAskFirst, { ref: id, ask_first: askFirst, grant })),
-  // `grant`: the Touch ID grant string turning it off spends.
+  // `grant`: the passkey grant string turning it off spends.
   setSecretTouchId: async (ctx, userId, [id, touchId, grant]: [string, boolean, string?]) =>
     liveSecretWrite(ctx, id, () => (ctx as any).runMutation(api.secrets.setTouchId, { ref: id, touch_id: touchId, grant })),
   addIssueSyncSource: async (ctx, userId, [opts]: [any]) => {

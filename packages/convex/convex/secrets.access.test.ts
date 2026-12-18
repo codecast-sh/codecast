@@ -72,7 +72,7 @@ test("a group grant gives use; removing the person narrows, and a value they hel
   // Only an admin edits groups; adding to a group that reaches a restricted secret takes a passkey.
   await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: { team: "none", grants: [{ to: { group: String(s.payments) }, role: "use" }] } });
   const refused = await s.as(s.dee).mutation(api.vaultAccess.setGroupMember, { group_id: s.payments, user_id: s.ben, member: true });
-  expect(refused.error).toMatch(/presence_required|Touch ID|passkey/i);
+  expect(refused.error).toMatch(/presence_required|passkey/i);
   const grant = await seedPresence(s.t, String(s.dee), "access", String(s.payments));
   expect(await s.as(s.dee).mutation(api.vaultAccess.setGroupMember, { group_id: s.payments, user_id: s.ben, member: true, grant })).toMatchObject({ changed: true });
   expect((await benRead(s.t, ["stripe-live"])).secrets[0].payload.value).toBe(LIVE);
@@ -115,7 +115,7 @@ test("a change that leaves nobody to manage it is refused; an admin's override t
   expect(orphan.error).toMatch(/nobody who can manage/);
   const keeps = { team: "none" as const, grants: [{ to: { user: String(s.ana) }, role: "manage" as const }, { to: { user: String(s.dee) }, role: "use" as const }] };
   const bare = await s.as(s.dee).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: keeps });
-  expect(bare.error).toMatch(/presence_required|Touch ID|passkey/i);
+  expect(bare.error).toMatch(/presence_required|passkey/i);
   const grant2 = await seedPresence(s.t, String(s.dee), "access", made.id);
   const ok = await s.as(s.dee).mutation(api.vaultAccess.setAccess, { ref: made.short_id, grant: grant2, access: { team: "none", grants: [{ to: { user: String(s.ana) }, role: "manage" }, { to: { user: String(s.dee) }, role: "use" }] } });
   expect(ok).toMatchObject({ changed: true });

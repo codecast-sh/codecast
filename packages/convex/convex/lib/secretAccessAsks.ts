@@ -113,7 +113,7 @@ const labelOf = (row: { options?: Array<{ label: string }> }, verdict: Verdict) 
  * Why `by` may not resolve this access ask, or null. A give is a manager's (or
  * an admin's override, with a passkey), a person signed in, never the asker,
  * never a role, a policy, a session or `--for-human`; a passkey too when the
- * secret has Touch ID on. A decline or a dismissal is any manager's. The
+ * secret has Passkey on. A decline or a dismissal is any manager's. The
  * asking session withdrawing its own question needs nothing.
  */
 export async function accessAskRefusal(
@@ -136,7 +136,7 @@ export async function accessAskRefusal(
   const label = verdict ? labelOf(row, verdict) : undefined;
   const gives = !verdict || label === GIVE_FOR_SESSION;
   // The same passkey every surface's Approve runs: `approve` on this decision (passkeys.ts presenceSubject).
-  // A decision card asks for a passkey only when the secret has Touch ID on, so an admin's override from a card
+  // A decision card asks for a passkey only when the secret has Passkey on, so an admin's override from a card
   // that sent none is pointed at the Asked for card on the Vault page, which asks for one.
   if (gives && !manages && !by.presence) return `You give ${secret.name} as an admin override: give it from Asked for on the Vault page, which confirms with your passkey`;
   if (gives && (!manages || secret.touch_id)) return await presenceRefusal(ctx, by.user_id, "approve", String(row._id), by.presence as any);

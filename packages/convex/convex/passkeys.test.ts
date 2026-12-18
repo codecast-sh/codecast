@@ -1,4 +1,4 @@
-// Passkeys and presence grants (vault.md "Touch ID"), driven by a software
+// Passkeys and presence grants (vault.md "Passkeys"), driven by a software
 // authenticator that produces real registration and assertion responses: the
 // first passkey enrolls freely and confirms at once, a second spends a grant,
 // and removing any takes one; an assertion grants one action
@@ -92,7 +92,7 @@ test("the first passkey enrolls with no grant and confirms at once; a second spe
   const mails = await scheduledMails(t);
   expect(mails).toHaveLength(1);
   expect(mails[0].args[0]).toMatchObject({ email: "ana@example.com", passkey_name: "MacBook Touch ID" });
-  expect((await notices(t)).map((n: any) => [String(n.recipient_user_id), n.message])).toEqual([[ana, "Touch ID added: MacBook Touch ID"]]);
+  expect((await notices(t)).map((n: any) => [String(n.recipient_user_id), n.message])).toEqual([[ana, "Passkey added: MacBook Touch ID"]]);
 
 
   // A second passkey is one more way to confirm as Ana, so it takes the first.
@@ -157,7 +157,7 @@ test("a first enrollment that a passkey overtook cannot store a second without a
   expect((await as(ana).query(api.passkeys.list, {})).map((p: any) => p.name)).toEqual(["Ana's Mac"]);
 });
 
-test("a first passkey confirms at once, and removing it takes Touch ID like any other", async () => {
+test("a first passkey confirms at once, and removing it takes a passkey like any other", async () => {
   const { t, as, ana, acme } = await seed();
   const mine = await softAuthenticator();
   await enroll(as(ana), mine, "Mine");
@@ -167,7 +167,7 @@ test("a first passkey confirms at once, and removing it takes Touch ID like any 
   expect(isPresenceRequired(await as(ana).mutation(api.passkeys.remove, { id }))).toBe(true);
   const { grant } = await confirm(t, as(ana), mine, "remove_passkey", id);
   expect(await as(ana).mutation(api.passkeys.remove, { id, grant })).toMatchObject({ removed: true });
-  expect((await notices(t)).map((n: any) => n.message)).toContain("Touch ID removed: Mine");
+  expect((await notices(t)).map((n: any) => n.message)).toContain("Passkey removed: Mine");
 });
 
 test("enrollment from a page that is not the web's origin is refused", async () => {
@@ -185,8 +185,8 @@ test("the local dev origins take no ceremony on a deployment that has not opted 
   await enroll(as(ana), auth);
   const live = await askFirstSecret(t, as, ana, acme);
   for (const origin of ["https://local.codecast.sh", "http://localhost:3200"]) {
-    expect((await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live, origin })).error).toMatch(/runs on https:\/\/codecast.sh only/);
-    expect((await as(ana).action(api.passkeys.registrationBegin, { origin })).error).toMatch(/runs on https:\/\/codecast.sh only/);
+    expect((await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live, origin })).error).toMatch(/Passkeys run on https:\/\/codecast.sh only/);
+    expect((await as(ana).action(api.passkeys.registrationBegin, { origin })).error).toMatch(/Passkeys run on https:\/\/codecast.sh only/);
   }
   // An assertion made on local.codecast.sh for a challenge begun on the web is refused.
   const begun = await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live, origin: ORIGIN });
@@ -459,7 +459,7 @@ test("removing a passkey takes a grant for it; renaming does not", async () => {
   expect((await as(ana).query(api.passkeys.list, {})).map((p: any) => p.name)).toEqual(["MacBook Touch ID"]);
 });
 
-test("pressing Run on a run card runs it in one press, with no Touch ID, and only for the asking session's person", async () => {
+test("pressing Run on a run card runs it in one press, with no passkey, and only for the asking session's person", async () => {
   const { t, as, ana, ben } = await seed();
   const asked = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "List tasks?", options: [], run: "cast task ls -q 'Inline CLI approval'" });
   const id = String(asked.id);
@@ -471,7 +471,7 @@ test("pressing Run on a run card runs it in one press, with no Touch ID, and onl
   expect(row.run.state).not.toBe("waiting");
 });
 
-test("an older client that still confirms Run with Touch ID gets its challenge, and its answer runs the command", async () => {
+test("an older client that still confirms Run with a passkey gets its challenge, and its answer runs the command", async () => {
   const { t, as, ana, ben } = await seed();
   const auth = await softAuthenticator();
   await enroll(as(ana), auth);
