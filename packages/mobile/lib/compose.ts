@@ -28,7 +28,7 @@ export function openCompose(seed: string | null = null, images: ComposeImage[] =
  * the task as its linked object.
  */
 export function linkedCreateArgs(start: SessionStart | null, task: ComposeTask | null): SessionStart & { linked_object?: { type: 'task'; id: string } } {
-  return { ...(start ?? {}), ...(task ? { linked_object: { type: 'task' as const, id: task._id } } : {}) };
+  return { ...(start ?? {}), ...(task ? { linked_object: { type: 'task' as const, id: task._id }, task_start: true } : {}) };
 }
 
 export function closeCompose() {

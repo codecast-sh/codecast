@@ -29,7 +29,7 @@ import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
-import { RANK_COLUMN, ageLabel, itemActionable, itemAgeAt, itemTitle, localDayKey, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, closedFinished, itemActionable, itemAgeAt, itemTitle, localDayKey, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { pageTimeline } from "../../lib/priorityTimeline";
 import type { PriorityCallEntry } from "@codecast/shared/contracts/priorities";
 import { CallHistoryEntry } from "./CallHistoryEntry";
@@ -134,7 +134,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   );
 });
 
-/** A finished item that ended without its work done (a dropped task, a session closed before it shipped): its node is the ✕. */
+/** A finished item that ended without its work done (a dropped task, a session closed before it was done or shipped): its node is the ✕. */
 const closedUnfinished = (item: ItemLine) => (item.kind === "task" ? item.status === "dropped" : item.kind === "session" && sessionRowStatus(item).mark === "killed");
 
 /** A page's completed items as the Completed timeline draws them (components/priorities/timelineParts): its header, then each local day's items on the spine, newest first. */
@@ -290,7 +290,9 @@ const ITEM_CARD_GAP = 12;
 
 /** An item's mark: a session's inbox mark, a task's status icon, the plan glyph. No word sits beside any of them, so the legend lists each (Mark labeled). */
 export function ItemMark({ item }: { item: ItemLine }) {
-  if (item.kind === "session") return <SessionStatusMark status={sessionRowStatus(item).mark} size={12} />;
+  if (item.kind === "session") return closedFinished(item)
+    ? <SessionStatusMark status="done" markId="priority.finished" className="!text-sol-green" size={12} />
+    : <SessionStatusMark status={sessionRowStatus(item).mark} size={12} />;
   if (item.kind === "plan") return <Mark id="entity.plan"><MapIcon className={cn("size-3.5", item.state === "done" ? "text-sol-text-dim" : "text-sol-violet")} aria-hidden /></Mark>;
   const v = taskVisual(item.status);
   const Icon = v.icon;
