@@ -50,6 +50,18 @@ export function reexplainPending(row: ReexplainRow | null | undefined): boolean 
   return mine?.client_id !== row.reexplain_req;
 }
 
+/**
+ * The newer of two copies of the viewer's request: a card can be held both as
+ * a list row and as an opened detail, fed by different queries, and the one a
+ * page draws from may be a row whose feed is not mounted there. A later request
+ * wins; for the same one, a settled copy wins over a pending one.
+ */
+export function freshestReexplain(a: ReexplainState | null | undefined, b: ReexplainState | null | undefined): ReexplainState | null {
+  if (!a || !b) return a ?? b ?? null;
+  if (a.client_id !== b.client_id) return a.at >= b.at ? a : b;
+  return a.status === "pending" ? b : a;
+}
+
 /** The viewer's rewrite to show in place of the asker's words, unless they went back to the original. */
 export function reexplainText(row: ReexplainRow | null | undefined): string | null {
   const mine = row?.reexplain ?? null;

@@ -3,7 +3,7 @@ import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
 import { requestCore, restoreCore, settle, viewerReexplain, clearReexplains, claim } from "./decisionReexplain";
 import { reexplainRequest } from "./lib/decisionReexplainPrompt";
-import { reexplainFailure, reexplainOverdue, reexplainPending, reexplainText, REEXPLAIN_EXPIRE_MS } from "@codecast/shared/contracts/decisionReexplain";
+import { freshestReexplain, reexplainFailure, reexplainOverdue, reexplainPending, reexplainText, REEXPLAIN_EXPIRE_MS } from "@codecast/shared/contracts/decisionReexplain";
 
 // Re-explain on a decision card (decisionReexplain.ts): a reader who can see
 // the card asks for its explanation in other words and gets a rewrite of their
@@ -203,6 +203,18 @@ describe("the reader's view of a request", () => {
     expect(reexplainPending({ reexplain: mine({ status: "cleared" }), reexplain_req: "r1" })).toBe(false);
     expect(reexplainFailure({ reexplain_req: "r1", reexplain: mine({ status: "failed", error: "Took too long" }) })).toBe("Took too long");
     expect(reexplainFailure({ reexplain: mine({ status: "failed" }) })).toBeNull();
+  });
+
+  test("of two copies of the card, the later request wins, and for the same one the settled copy", () => {
+    const old = mine({ client_id: "r1", status: "pending", at: 1 });
+    const fresh = mine({ client_id: "r2", status: "pending", at: 5 });
+    const landed = mine({ client_id: "r2", status: "done", at: 5, text: "Plain." });
+    expect(freshestReexplain(old, fresh)).toBe(fresh);
+    expect(freshestReexplain(fresh, old)).toBe(fresh);
+    expect(freshestReexplain(fresh, landed)).toBe(landed);
+    expect(freshestReexplain(landed, fresh)).toBe(landed);
+    expect(freshestReexplain(null, old)).toBe(old);
+    expect(freshestReexplain(undefined, null)).toBeNull();
   });
 
   test("a request still running past its expiry is overdue", () => {

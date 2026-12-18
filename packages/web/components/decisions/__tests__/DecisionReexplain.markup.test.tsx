@@ -93,4 +93,18 @@ describe("Re-explain row", () => {
     held = { dec1: asking };
     expect(draw(asking)).toMatch(/Rewriting….*data-reexplain-elapsed="true">[45]s</);
   });
+
+  test("a page drawn from a list row its feed no longer updates still shows the rewrite the opened detail carries", () => {
+    const stale = card({ reexplain: { client_id: "r1", style: "again", status: "pending", at: Date.now() - 1000 } });
+    const landed = card({ reexplain: { client_id: "r1", style: "again", status: "done", at: Date.now() - 1000, text: "Plain words." } });
+    held = { dec1: stale };
+    details = { dec1: { _id: "dec1", decision: landed } };
+    const detail = { doc: null, ladder: [], asked_users: [] } as any;
+    const html = renderToStaticMarkup(<DecisionBody decision={stale} detail={detail} />);
+    expect(html).toContain("Plain words.");
+    expect(html).toContain("Rewritten for you by AI");
+    expect(html).not.toContain("Rewriting…");
+    held = {};
+    details = {};
+  });
 });
