@@ -532,7 +532,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
   const status = statusVisual(taskStatusOf(data as any, taskStatuses), taskStatuses);
   // A line problem (learning-loop.md LL6) leads with its summary, its record folded.
   const isProblem = !!(data as any).cause;
-  const head = { data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close: () => { if (isInline && onClose) onClose(); else navClose(); }, onPickAgent: () => openCmd("agent_run") };
+  const head = { data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close: () => { if (isInline && onClose) onClose(); else navClose(); } };
   const titleEdit: TaskTitleEdit = { editing: editingTitle, draft: titleDraft, setDraft: setTitleDraft, commit: commitTitle, cancel: () => setEditingTitle(false), start: startEditTitle, inputRef: titleRef };
 
   return (

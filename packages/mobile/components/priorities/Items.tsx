@@ -26,7 +26,7 @@ import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivity';
-import { onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { closedFinished, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { itemsTimeline } from '@codecast/web/lib/priorityTimeline';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
@@ -217,7 +217,9 @@ function useShipping(item: ItemLine, now: number): ShippingActivity | null {
 /** An item's mark: a session's inbox mark, a task's status disc, the plan glyph. */
 export function ItemMark({ item }: { item: ItemLine }) {
   const Theme = useTheme();
-  if (item.kind === 'session') return <SessionStatusMark status={sessionRowStatus(item).mark} size={12} />;
+  if (item.kind === 'session') return closedFinished(item)
+    ? <SessionStatusMark status="done" color="var(--sol-class-green)" size={12} />
+    : <SessionStatusMark status={sessionRowStatus(item).mark} size={12} />;
   if (item.kind === 'plan') return <Feather name="map" size={13} color={item.state === 'done' ? Theme.textDim : Theme.violet} />;
   return <TaskStatusMark status={item.status} size={13} />;
 }
