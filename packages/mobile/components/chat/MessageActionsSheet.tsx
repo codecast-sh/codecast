@@ -91,7 +91,7 @@ export function MessageActionsSheet({
           {!!message.content && (
             <SheetRow icon="i-cursor" label="Select text" onPress={() => { onClose(); openSelectText(readableText(message.content)); }} />
           )}
-          {own && (
+          {own && !message.call && (
             <SheetRow icon="pencil" label="Edit message" onPress={() => act({ kind: 'edit' })} />
           )}
           {own && (
