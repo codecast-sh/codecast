@@ -287,7 +287,7 @@ export function profileServerLog(log: (line: string) => void, profile: { id: str
 /** Ties a profile's server to the daemon: its thread events reach the daemon's
  *  handlers, a ready server wakes the recovery queue, and an exit retires the
  *  threads that were running in it (and only those). */
-export function wireProfileServer(server: CodexAppServer, profileId: string, deps: {
+export function wireProfileServer(server: CodexAppServer, profile: { id: string; home: string }, deps: {
   main: () => CodexAppServer | null;
   onReady: () => void;
   retireThreadsOf: (server: CodexAppServer) => void;
@@ -297,7 +297,9 @@ export function wireProfileServer(server: CodexAppServer, profileId: string, dep
   if (main) forwardCodexEvents(server, main);
   server.on("ready", deps.onReady);
   server.on("exited", () => deps.retireThreadsOf(server));
-  server.on("error", (err: Error) => deps.log(`[codex-app-server:${profileId}] error: ${err.message}`));
+  // A Codex error can quote the profile's home (a path it could not read): it goes through the same filter as every other line.
+  const log = profileServerLog(deps.log, profile);
+  server.on("error", (err: Error) => log(`[codex-app-server:${profile.id}] error: ${err.message}`));
   return server;
 }
 
@@ -317,7 +319,7 @@ export function createCodexProfilePool(deps: {
 }): CodexProfileServers {
   const pool: CodexProfileServers = new CodexProfileServers((profile) => wireProfileServer(
     new CodexAppServer({ ...deps.options(), log: profileServerLog(deps.log, profile), codexHome: profile.home }),
-    profile.id,
+    profile,
     { main: deps.main, onReady: deps.onReady, log: deps.log, retireThreadsOf: (server) => deps.retireThreads((id) => pool.serverOf(id) === server) },
   ), {
     live: deps.live,

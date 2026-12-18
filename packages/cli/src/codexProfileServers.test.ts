@@ -557,7 +557,7 @@ describe("wiring a profile's server to the daemon", () => {
     const main = new FakeServer(undefined, true);
     const profile = new FakeServer("/homes/work", true);
     const calls: string[] = [];
-    wireProfileServer(profile as unknown as CodexAppServer, "work", {
+    wireProfileServer(profile as unknown as CodexAppServer, { id: "work", home: "/homes/work" }, {
       main: () => main as unknown as CodexAppServer,
       onReady: () => calls.push("ready"),
       retireThreadsOf: (server) => calls.push(server === (profile as unknown) ? "retire work" : "retire other"),
@@ -570,6 +570,19 @@ describe("wiring a profile's server to the daemon", () => {
     // The machine's own exit is none of its business.
     main.emit("exited", 1, null);
     expect(calls).toHaveLength(3);
+  });
+
+  test("an error that quotes the profile's home is logged without it", () => {
+    const profile = new FakeServer("/homes/work", true);
+    const lines: string[] = [];
+    wireProfileServer(profile as unknown as CodexAppServer, { id: "work", home: "/homes/work" }, {
+      main: () => null,
+      onReady: () => {},
+      retireThreadsOf: () => {},
+      log: (line) => lines.push(line),
+    });
+    profile.emit("error", new Error("cannot read /homes/work/auth.json"));
+    expect(lines).toEqual(["[codex-app-server:work] error: cannot read <home>/auth.json"]);
   });
 
   test("log lines carry the profile id and never the home path", () => {
