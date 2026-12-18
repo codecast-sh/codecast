@@ -40,7 +40,7 @@ export function runnerMainCiRun(
 }
 
 /** The team whose rows the caller reads and writes for a repository: the one recordCommitCi routes it to. */
-async function teamFor(ctx: any, args: { api_token?: string; team_id?: Id<"teams">; repository: string }) {
+export async function teamFor(ctx: any, args: { api_token?: string; team_id?: Id<"teams">; repository: string }) {
   const userId = await requireUserOrToken(ctx, args.api_token);
   const repository = repositoryArg(args.repository);
   const team = args.team_id ?? (await deployTeamFor(ctx, userId, repository));
