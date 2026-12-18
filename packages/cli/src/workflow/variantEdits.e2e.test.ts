@@ -59,6 +59,15 @@ describe("a fan-out", () => {
     expect(flow(FAN().replace("digraph base {", `digraph base {\n  graph [takes="task,branch"]`), `a [when="nothing/**"]`)).toThrow("a is a branch of the checks fan-out");
   });
 
+  test("a station before the fan-out, where the refusals send it, runs ahead of both branches", async () => {
+    const g = flow(FAN(), `lint [before="checks", shape=parallelogram, script="echo lint >> ${log}"]`)();
+    expect(validateWorkflow(g)).toEqual([]);
+    expect(await runWorkflow(g, { cwd: dir })).toBe("completed");
+    const order = ran();
+    expect(order[0]).toBe("lint");
+    expect(order.slice(1, 3).sort()).toEqual(["a", "b"]);
+  });
+
   test("a station after the join runs after both branches, and the run says so in order", async () => {
     const g = flow(FAN(), `lint [after="read", shape=parallelogram, script="echo lint >> ${log}"]`)();
     expect(validateWorkflow(g)).toEqual([]);
