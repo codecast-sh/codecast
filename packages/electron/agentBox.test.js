@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { mergeAgentBox, placeAgentBox, BOX_SIZE, WINDOW_LIST_JXA, parseWindowList, windowUnder, targetLabel, lookArgs, readLook, boxDisplayPoint } = require("./agentBox");
+const { mergeAgentBox, placeAgentBox, BOX_SIZE, WINDOW_LIST_JXA, parseWindowList, windowUnder, targetLabel, lookArgs, readLook, boxDisplayPoint, boxWindowId } = require("./agentBox");
 
 test("off unless turned on, and a junk position is dropped", () => {
   assert.deepEqual(mergeAgentBox(undefined), { enabled: false, x: null, y: null });
@@ -33,11 +33,20 @@ test("the window list keeps ordinary app windows, front to back", () => {
   assert.deepEqual(parseWindowList("not json"), []);
 });
 
-test("dropped on a window: the frontmost one under its centre, never Codecast's own or a sliver", () => {
+test("dropped on a window: the frontmost one under its centre, never the box itself or a sliver", () => {
   const rows = parseWindowList(LIST);
-  assert.equal(windowUnder(rows, { x: 530, y: 312 }, [10])?.app, "Slack");
-  assert.equal(windowUnder(rows, { x: 100, y: 100 }, [10])?.app, "Google Chrome");
-  assert.equal(windowUnder(rows, { x: 1900, y: 1100 }, [10]), null);
+  assert.equal(windowUnder(rows, { x: 530, y: 312 }, 9)?.app, "Slack");
+  assert.equal(windowUnder(rows, { x: 100, y: 100 }, 9)?.app, "Google Chrome");
+  assert.equal(windowUnder(rows, { x: 1900, y: 1100 }, 9), null);
+});
+
+test("dropped on a Codecast window, it names that window, not the one hidden behind it", () => {
+  const withInbox = JSON.parse(LIST);
+  withInbox.splice(1, 0, { id: 11, pid: 10, app: "Codecast", title: "Inbox", layer: 0, b: { X: 200, Y: 150, Width: 1200, Height: 800 } });
+  const rows = parseWindowList(JSON.stringify(withInbox));
+  assert.deepEqual(windowUnder(rows, { x: 530, y: 312 }, 9)?.id, 11);
+  assert.equal(boxWindowId("window:2196:0"), 2196);
+  assert.equal(boxWindowId(""), null);
 });
 
 test("the page learns only the window's name; looking targets that one window by id", () => {

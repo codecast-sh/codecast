@@ -19,7 +19,7 @@ type Failure = { error: "permission"; grant: AgentBoxGrant } | { error: "locked"
 const failureLabel = (f: Failure) =>
   f.error === "permission"
     ? f.grant === "accessibility" ? "Accessibility access is off" : "Screen access is off"
-    : { locked: "The screen is locked", gone: "That window closed", helper: "Couldn't see it" }[f.error];
+    : { locked: "The screen is locked", gone: "No window under the box", helper: "Couldn't see it" }[f.error];
 
 // A window picture takes ~150 ms; the looking state stays at least this long
 // so a capture is always seen, never a flicker.
@@ -50,7 +50,8 @@ export function AgentBox() {
     setFailure(null);
     const [r] = await Promise.all([agentBoxLook(), new Promise((done) => setTimeout(done, LOOK_SEEN_MS))]);
     setLooking(false);
-    if ("error" in r && r.error !== "busy") {
+    // "changed": another window came up under the box; it now names that one, and Look again takes it.
+    if ("error" in r && r.error !== "busy" && r.error !== "changed") {
       setFailure(r as Failure);
       if (r.error === "gone") setTarget(null);
     }
