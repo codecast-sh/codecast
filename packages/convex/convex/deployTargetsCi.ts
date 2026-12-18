@@ -167,7 +167,7 @@ function decidesOn(workspace: string, ciWorkflow: string | null | undefined, r: 
 /**
  * Run a repository's auto-deploy check now (deployTargets.autoDeployTargets, for that repository alone) rather than
  * at the 10-minute cron, which stays as the backstop: when a run one of its auto targets decides on finishes (`ci`),
- * when main moves, and when one of their deploys ends. The check is one mutation, so a burst of kicks asks for at most
+ * when main moves, when one of their deploys ends, and when the repository's production pause lifts. The check is one mutation, so a burst of kicks asks for at most
  * one deploy: the first asks, and every later one finds it open. A run no auto target reads kicks nothing.
  */
 export async function kickAutoDeploy(ctx: any, repository: string, ci?: CiRowKey & { started_at?: number }): Promise<void> {

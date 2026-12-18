@@ -827,7 +827,8 @@ the repository's targets: `deployTargets.request` refuses a deploy or a
 redeploy while one stands, and auto targets wait. It records who paused, why
 and when, and what ends it: nothing, when the person who paused or the
 Release Captain lifts it, or a commit green on main (a rollback's, DP18).
-A lifted pause is kept as the record (`lifted_at`, `lifted_by`).
+A lifted pause is kept as the record (`lifted_at`, `lifted_by`), and the
+lift runs the auto-deploy check at once, so what the pause held goes out then.
 
 A pause also stops what it catches going out (`deployDispatch.cancelForPause`):
 on a workflow target, a deploy still queued and a run not yet at rollout
