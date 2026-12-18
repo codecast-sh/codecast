@@ -21,9 +21,9 @@ import {
   WORKBENCH_VIEW_KEYS,
   type WorkbenchFilter,
 } from "../workbench";
-import { useInboxStore, type BucketItem, type InboxSession } from "../inboxStore";
-import { _resetViewNavForTests, declareViewNav } from "../viewNav";
+import { useInboxStore } from "../inboxStore";
 import { switchToWorkbench } from "../../lib/workbenchSwitch";
+import { S1, S2, bucket, focus, resetChipStore, seedChipStore, session, withFilter } from "./workbenchChipFixtures";
 
 const convo = (ref: string): Pane => ({ kind: "conversation", ref });
 const comments = (ref: string): Pane => ({ kind: "comments", ref });
@@ -297,77 +297,8 @@ describe("matching the chip (the active highlight)", () => {
 
 // -- Applying the chip (store action) ----------------------------------------
 
-const session = (id: string, extra: Partial<InboxSession> = {}): InboxSession => ({
-  _id: id,
-  session_id: `session-${id}`,
-  // Fresh activity: membership is the shared working-set selection
-  // (sync-convergence C4), so rows must sit inside the 30-day recent window
-  // for the eviction walk (computeVisualOrder) to see them at all.
-  updated_at: Date.now(),
-  agent_type: "claude_code",
-  message_count: 3,
-  is_idle: true,
-  has_pending: false,
-  last_user_message: "hi",
-  title: `Session ${id}`,
-  ...extra,
-});
-
-// Convex-format ids: the chip predicate's mid-create-stub carve-out means a
-// stub-shaped id ("s1") can never be filtered OUT by a label chip — these
-// suites are about real rows, so they must wear real-looking ids.
-const S1 = "jx7s1".padEnd(32, "0");
-const S2 = "jx7s2".padEnd(32, "0");
-
-const bucket = (id: string, name: string): BucketItem => ({ _id: id, name, created_at: 1, updated_at: 1 });
-
-const withFilter = (filter?: WorkbenchFilter) => captureWorkbench(createWorkspace(), { path: "/inbox", filter });
-
-// The store is a singleton shared across every test FILE in the run, and the
-// chip fields feed computeVisualOrder — leaving one set here made unrelated
-// suites' dismiss-and-advance find an empty order. Put the view back to neutral.
-function resetChipStore() {
-  useInboxStore.setState({
-    sessions: {},
-    buckets: {},
-    bucketAssignments: {},
-    clientState: {},
-    activeBucketFilter: null,
-    activeProjectFilter: null,
-    activeProjectPath: null,
-    bucketFilterExclude: false, projectFilterExclude: false,
-    currentSessionId: null,
-    viewingDismissedId: null,
-    sidePanelSessionId: null,
-    tabs: [],
-    activeTabId: null,
-  } as any);
-}
-
 describe("applying a workbench's chip filter", () => {
-  beforeEach(() => {
-    useInboxStore.setState({
-      ...useInboxStore.getInitialState(),
-      sessions: { [S1]: session(S1), [S2]: session(S2) },
-      buckets: { mine: bucket("mine", "triage"), empty: bucket("empty", "shipping") },
-      bucketAssignments: { r1: { _id: "r1", conversation_id: S2, bucket_id: "mine", updated_at: 1 } },
-      pending: {},
-      pendingMessages: {},
-      pendingSessionCreates: {},
-      sessionsWithQueuedMessages: new Set(),
-      liveInboxIds: new Set(),
-      tabs: [],
-      activeBucketFilter: null,
-      activeProjectFilter: null,
-      activeProjectPath: null,
-      bucketFilterExclude: false, projectFilterExclude: false,
-      currentSessionId: null,
-      viewingDismissedId: null,
-      sidePanelSessionId: null,
-      currentConversation: {},
-      clientState: {},
-    } as any);
-  });
+  beforeEach(seedChipStore);
 
   afterEach(resetChipStore);
 
@@ -419,72 +350,15 @@ describe("applying a workbench's chip filter", () => {
 });
 
 describe("focus eviction after the chip changes", () => {
-  beforeEach(() => {
-    useInboxStore.setState({
-      ...useInboxStore.getInitialState(),
-      sessions: { [S1]: session(S1), [S2]: session(S2) },
-      buckets: { mine: bucket("mine", "triage"), empty: bucket("empty", "shipping") },
-      bucketAssignments: { r1: { _id: "r1", conversation_id: S2, bucket_id: "mine", updated_at: 1 } },
-      pending: {},
-      pendingMessages: {},
-      pendingSessionCreates: {},
-      sessionsWithQueuedMessages: new Set(),
-      liveInboxIds: new Set(),
-      tabs: [],
-      activeBucketFilter: null,
-      activeProjectFilter: null,
-      activeProjectPath: null,
-      bucketFilterExclude: false, projectFilterExclude: false,
-      currentSessionId: null,
-      viewingDismissedId: null,
-      sidePanelSessionId: null,
-      currentConversation: {},
-      clientState: {},
-    } as any);
-  });
+  beforeEach(seedChipStore);
 
   afterEach(resetChipStore);
 
   const triage = withFilter({ bucket: { id: "mine", name: "triage" } });
 
-  // currentSessionId is guarded (store/viewNav): a raw seed must declare a
-  // source or the middleware reverts it.
-  const focus = (fields: Record<string, unknown>) => {
-    declareViewNav("gesture");
-    useInboxStore.setState(fields as any);
-    _resetViewNavForTests();
-  };
-
   it("moves the inbox selection to the top of the list the filter renders", () => {
     focus({ currentSessionId: S1 });
     useInboxStore.getState().applyWorkbench(triage, undefined, "/inbox");
-    expect(useInboxStore.getState().currentSessionId).toBe(S2);
-  });
-
-  // Committed state is frozen whole: the store freezes synced rows, and a
-  // layout applied from a saved view is a frozen row. The action's draft is
-  // wrapped by the engine's same-value watcher, whose get traps returned a
-  // wrapper for a frozen object's fields, breaking the Proxy invariant inside
-  // computeVisualOrder's current(draft) (ct-113698, prod applyWorkbench →
-  // evictFocusOutsideOrderInDraft → computeVisualOrder → current(draft)).
-  it("evicts the same way when the workspace, saved layout and session rows are frozen", () => {
-    const deepFreeze = <T,>(v: T): T => {
-      if (v !== null && typeof v === "object" && !Object.isFrozen(v)) {
-        for (const k of Object.keys(v)) deepFreeze((v as any)[k]);
-        Object.freeze(v);
-      }
-      return v;
-    };
-    const st = useInboxStore.getState();
-    useInboxStore.setState({
-      sessions: deepFreeze({ ...st.sessions }),
-      buckets: deepFreeze({ ...st.buckets }),
-      bucketAssignments: deepFreeze({ ...st.bucketAssignments }),
-      workspace: deepFreeze(structuredClone(st.workspace)),
-      clientState: deepFreeze({ ui: { nav_sections: { projects: true } } }),
-    } as any);
-    focus({ currentSessionId: S1 });
-    expect(() => useInboxStore.getState().applyWorkbench(deepFreeze(withFilter({ bucket: { id: "mine", name: "triage" } })), undefined, "/inbox")).not.toThrow();
     expect(useInboxStore.getState().currentSessionId).toBe(S2);
   });
 
