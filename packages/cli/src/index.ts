@@ -17069,12 +17069,6 @@ async function taskAction(action: string, id: string, successMsg: string, extra?
   }
 }
 
-/**
- * Turn whatever the user (or an agent) typed into a trigger's Convex id.
- * Accepts, in order: the short id ("tr-42" — what we print and what agents
- * quote), a full Convex id, or a trailing chunk of one (the pre-short-id
- * handle, still in old prompts and scrollback).
- */
 // Why `cast trigger update` changed nothing, by the status the server names.
 // An ended trigger takes no edit and no completion, so pointing it at
 // `cast trigger complete --again-in` cost a turn on a refusal (jx7b9eg:2375).
@@ -17086,6 +17080,12 @@ function triggerUpdateRefusal(id: string, status: string | undefined): string {
   return `${id} was not updated: only a scheduled or paused trigger takes this edit, and ${running} (cast trigger show ${id} says which it is)`;
 }
 
+/**
+ * Turn whatever the user (or an agent) typed into a trigger's Convex id.
+ * Accepts, in order: the short id ("tr-42" — what we print and what agents
+ * quote), a full Convex id, or a trailing chunk of one (the pre-short-id
+ * handle, still in old prompts and scrollback).
+ */
 async function resolveTaskId(config: any, siteUrl: string, idInput: string): Promise<string> {
   const input = idInput.trim();
   // Every failure here ends the command with exit 1: a caller that went on
