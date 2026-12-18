@@ -3,11 +3,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CodexAppServer } from "./codexAppServer.js";
+import { machineCodexHome } from "./codexAuthDecode.js";
+import { codexHomeOfKind } from "./codexProfileInventory.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const roots: string[] = [];
 const servers: CodexAppServer[] = [];
 const saved = process.env.CODEX_HOME;
+const savedOverride = process.env.CODECAST_CODEX_HOME;
 
 function tmp(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-app-server-home-"));
@@ -28,6 +31,8 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
   if (saved === undefined) delete process.env.CODEX_HOME;
   else process.env.CODEX_HOME = saved;
+  if (savedOverride === undefined) delete process.env.CODECAST_CODEX_HOME;
+  else process.env.CODECAST_CODEX_HOME = savedOverride;
 });
 
 describe("CodexAppServer under another CODEX_HOME", () => {
@@ -54,6 +59,34 @@ describe("CodexAppServer under another CODEX_HOME", () => {
     server.start();
     await pollUntil(() => fs.existsSync(seen) && fs.readFileSync(seen, "utf8") !== "", "the fake codex to start");
     expect(fs.readFileSync(seen, "utf8")).toBe(path.join(root, "machine-home"));
+  });
+
+  test("the machine's own server runs in the home every answer about the machine's home names", async () => {
+    const root = tmp();
+    const { binary, seen } = fakeCodex(root);
+    const cases: Array<[string, { codex?: string; override?: string }]> = [
+      ["nothing set", {}],
+      ["CODEX_HOME set", { codex: path.join(root, "codex-home") }],
+      ["CODECAST_CODEX_HOME set", { override: path.join(root, "override-home") }],
+      ["both set", { codex: path.join(root, "codex-home"), override: path.join(root, "override-home") }],
+    ];
+    for (const [label, env] of cases) {
+      fs.rmSync(seen, { force: true });
+      if (env.codex) process.env.CODEX_HOME = env.codex;
+      else delete process.env.CODEX_HOME;
+      if (env.override) process.env.CODECAST_CODEX_HOME = env.override;
+      else delete process.env.CODECAST_CODEX_HOME;
+      const server = new CodexAppServer({ log: () => {}, codexBinary: binary });
+      servers.push(server);
+      server.on("error", () => {});
+      server.start();
+      await pollUntil(() => fs.existsSync(seen) && fs.readFileSync(seen, "utf8") !== "", `the fake codex to start (${label})`);
+      // Codex falls back to ~/.codex when its environment names no home.
+      const ran = fs.readFileSync(seen, "utf8");
+      expect([label, codexHomeOfKind("work", "machine")]).toEqual([label, ran === "unset" ? path.join(os.homedir(), ".codex") : ran]);
+      expect(machineCodexHome()).toBe(codexHomeOfKind("work", "machine"));
+      server.stop();
+    }
   });
 
   test("a login change in the machine's home does not restart a profile's server, one in its own home does", async () => {

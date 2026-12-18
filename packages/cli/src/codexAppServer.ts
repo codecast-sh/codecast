@@ -366,7 +366,7 @@ export class CodexAppServer extends EventEmitter {
     this.onApproval = opts.onApproval;
     this.codexBinary = opts.codexBinary || "codex";
     this.defaultPermissions = opts.defaultPermissions;
-    this.codexHome = opts.codexHome;
+    this.codexHome = opts.codexHome ?? (process.env.CODECAST_CODEX_HOME || undefined); // the machine's own server runs where machineCodexHome() says
     this.reviveMinMs = opts.reviveDelayMs ?? REVIVE_MIN_MS;
     this.reviveDelay = this.reviveMinMs;
   }

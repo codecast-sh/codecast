@@ -50,9 +50,9 @@ export function codexProfileHomeKind(name: string): ProfileHomeKind {
 }
 
 /** The home of a profile's threads of one kind. The machine's own home is
- *  resolved as codexAccounts does (codexHome(): CODECAST_CODEX_HOME, else
- *  ~/.codex), because that is the home whose login decides which profile is
- *  "active" here. */
+ *  resolved as the machine's own app-server runs (machineCodexHome(): CODECAST_CODEX_HOME,
+ *  else CODEX_HOME, else ~/.codex), the same home whose login decides which
+ *  profile is "active" here. */
 export function codexHomeOfKind(name: string, kind: ProfileHomeKind): string {
   return kind === "machine" ? codexHome() : profileDir(name);
 }

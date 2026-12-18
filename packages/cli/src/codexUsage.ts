@@ -19,10 +19,10 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
 import { spawn } from "./proc.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { machineCodexHome } from "./codexAuthDecode.js";
 
 export interface CodexUsageWindow {
   percent: number;
@@ -62,7 +62,7 @@ const TAIL_BYTES = 256 * 1024;
 const RATE_LIMIT_FILE_CANDIDATES = 4;
 
 export function codexHome(): string {
-  return process.env.CODECAST_CODEX_HOME || path.join(os.homedir(), ".codex");
+  return machineCodexHome();
 }
 
 function cachePath(): string {

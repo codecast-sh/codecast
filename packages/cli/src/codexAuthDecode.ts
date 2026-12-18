@@ -81,12 +81,20 @@ export function decodeCodexAuth(raw: string | null): CodexAuthSummary {
   return summary;
 }
 
+/** The home the machine's own Codex runs in, which is the one place every "the machine's home" answer comes from
+ *  (the daemon's own app-server, the login that decides which profile is active, usage, and a thread's rollout copies):
+ *  CODECAST_CODEX_HOME (an override for Codecast and the server it starts), else the CODEX_HOME Codex itself honors,
+ *  else ~/.codex. */
+export function machineCodexHome(): string {
+  return process.env.CODECAST_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+}
+
 /** Codex caches the login identity when app-server starts. A later `codex
  * login` can replace auth.json while that process still holds the old account.
  * Only the identity matters here: ordinary token rotation for the same account
  * is handled by Codex itself. Undefined means an unreadable or partial file,
  * which is not evidence that the account changed. */
-export function codexAuthIdentity(home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")): string | undefined {
+export function codexAuthIdentity(home = machineCodexHome()): string | undefined {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(home, "auth.json"), "utf-8");
