@@ -245,6 +245,26 @@ describe("fallbacks", () => {
     expect(container().querySelector("[data-recap-tile]")).toBeNull();
   });
 
+  test("a note being written again keeps showing its old bullets, with no skeleton", async () => {
+    recap = { status: "pending", mode: "messages", bullets, point: 1 };
+    await show();
+    expect(text()).toContain("Raised the retry cap to 8");
+    expect(text()).toContain("All sync tests pass");
+    expect(container().querySelector("[data-recap-loading]")).toBeNull();
+  });
+
+  test("a rewrite that failed still shows the old note, and a failed first note still draws nothing", async () => {
+    recap = { status: "failed", mode: "messages", bullets, point: 1 };
+    await show();
+    expect(container().querySelector("[data-recap-tile]")).not.toBeNull();
+    expect(text()).toContain("Raised the retry cap to 8");
+    expect(container().querySelector("[data-recap-loading]")).toBeNull();
+    await React.act(async () => root.unmount());
+    recap = { status: "failed", mode: null, bullets: [], point: 1 };
+    await show();
+    expect(container().querySelector("[data-recap-tile]")).toBeNull();
+  });
+
   test("a note with nothing to say draws no tile, but one the person pressed open stays", async () => {
     recap = { status: "ready", mode: "messages", bullets: [], point: 1 };
     await show();

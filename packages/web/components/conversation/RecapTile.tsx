@@ -33,13 +33,15 @@ function RecapBody({ conversationId, visit, open, setOpen }: { conversationId: s
   const waiting = useSessionWaiting(conversationId);
   // A press on the header keeps the tile: an empty note that goes away by itself must not take what was just pressed with it.
   const [pressed, setPressed] = useState(false);
-  // A note the model could not write (or an error) leaves the tile with what is waiting, and nothing to wait for.
-  const failed = recap?.status === "failed";
-  const ready = recap?.status === "ready";
   const did = recap?.bullets.filter((b) => b.group === "did") ?? [];
   const changed = recap?.bullets.filter((b) => b.group === "changed") ?? [];
+  // A note the model could not write (or an error) leaves the tile with what is waiting, and nothing to wait for.
+  // A note being written again, or one whose rewrite failed, still holds its old bullets: those are drawn, never a skeleton.
+  const failed = recap?.status === "failed" && !did.length && !changed.length;
+  const ready = recap?.status === "ready";
+  const hasBullets = did.length > 0 || changed.length > 0;
   if (failed && !waiting.length) return null;
-  if (open && ready && !pressed && !waiting.length && !did.length && !changed.length) return null;
+  if (open && ready && !pressed && !waiting.length && !hasBullets) return null;
   const count = newCountLabel(visit);
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
@@ -55,14 +57,14 @@ function RecapBody({ conversationId, visit, open, setOpen }: { conversationId: s
         {count && <span className="text-meta text-sol-text-dim">{t("{count} new", { count })}</span>}
         {waiting.length > 0 && <span className="ml-auto rounded-full bg-sol-orange/15 px-2 text-meta text-sol-orange" data-recap-waiting-count>{t("{count} waiting", { count: waiting.length })}</span>}
       </button>
-      {open && (waiting.length > 0 || !ready || did.length > 0 || changed.length > 0) && (
+      {open && (waiting.length > 0 || !ready || hasBullets) && (
         <div className="flex flex-col gap-3 border-t border-sol-border px-3 py-2.5">
           {waiting.length > 0 && (
             <Group title={t("Waiting on you")} data-recap-group="waiting">
               {waiting.map((item) => <WaitingRow key={item.key} item={item} />)}
             </Group>
           )}
-          {!ready && !failed && <Skeleton />}
+          {!ready && !failed && !hasBullets && <Skeleton />}
           {did.length > 0 && <Group title={t("What the agent did")} data-recap-group="did">{did.map((b, i) => <Bullet key={i} bullet={b} conversationId={conversationId} />)}</Group>}
           {changed.length > 0 && <Group title={t("What changed")} data-recap-group="changed">{changed.map((b, i) => <Bullet key={i} bullet={b} conversationId={conversationId} />)}</Group>}
         </div>

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
+import { noteEvictedRows } from "../store/idbCollectionDiff";
 import { useSyncCollection } from "./useSyncCollection";
 import { useWatchEffect } from "./useWatchEffect";
 
@@ -23,6 +24,8 @@ type RecapAsk = { ok: true; empty?: true } | { error: string } | null | undefine
  *  session has been open for RECAP_DWELL_MS, and only when the server has none,
  *  has a failed one, or says the note is out of date. `enabled` is the tile
  *  being due and open: off, nothing is fed and nothing is asked.
+ *  When the server answers null the row it cached is dropped (the store and
+ *  its disk copy), so a deleted or unshared session keeps no note.
  *  null: not asked yet; undefined: still loading. A refused or empty ask, a
  *  failed read, or a backend without the function answers a failed note
  *  (the tile keeps only what is waiting on the person).
@@ -50,8 +53,18 @@ export function useRecap(conversationId: string | undefined, point: number, enab
     }, RECAP_DWELL_MS);
     return () => clearTimeout(timer);
   }, [enabled, askKey]);
-  const mine = row && row.point === point ? row : undefined;
-  if (mine && mine.status !== "failed") return mine;
+  // The server answered null: it holds no note for this person and visit (a deleted or unshared session, a row pruned). A cached row is not that note; drop it, from disk too.
+  const gone = answer === null;
+  useWatchEffect(() => {
+    if (!gone || !conversationId) return;
+    const st = useInboxStore.getState() as any;
+    if (!st.sessionRecaps?.[conversationId]) return;
+    if (st.syncRole === "host") noteEvictedRows("sessionRecaps", [conversationId]);
+    st.dropRows("sessionRecaps", [conversationId]);
+  }, [gone, conversationId]);
+  const mine = !gone && row && row.point === point ? row : undefined;
+  // A failed rewrite keeps the old bullets: that note is still the best the person has.
+  if (mine && (mine.status !== "failed" || mine.bullets.length > 0)) return mine;
   if (error || (refused !== null && refused === key)) return { status: "failed", mode: null, bullets: [], point };
   return mine ?? (answer === null ? null : undefined);
 }
