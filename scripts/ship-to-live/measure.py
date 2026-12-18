@@ -8,7 +8,7 @@ Usage: python3 measure.py [--data DIR] [--out FILE] [--days 7] [--trend-days 14]
 One run = one change-flow run (workflow_name == "change"). Repo comes from the run's project_path.
 Start = run created_at (the Ship press). Live:
   codecast repo: the Deploy segment's Live station completed (every target the change touched is live).
-  union repo: Land's Merged station completed (landed on main); deploy.yml lag reported beside it.
+  union repo: Land's Merged station completed (landed on main); landing → deployed reported beside it (codecast's deploys rows).
 
 node_statuses keep only each station's LAST visit (started_at/completed_at) plus a visit count, so:
   - time inside a station's last visit is attributed to that station;
@@ -16,7 +16,7 @@ node_statuses keep only each station's LAST visit (started_at/completed_at) plus
     station was visited more than once, a gap may hold earlier visits as well as waiting; such runs are
     flagged `multi` and their gaps are reported apart from single-pass runs' gaps.
 """
-import json, sys, time, re, subprocess, collections, os
+import json, sys, time, re, collections, os
 
 import argparse
 ap = argparse.ArgumentParser()
@@ -30,7 +30,6 @@ NOW = int(time.time() * 1000)
 CUT = NOW - DAYS * 86400_000
 # Runs are read back past the trend's first day, so a slow run that reached Live on it is counted.
 READ_CUT = NOW - (max(DAYS, TREND_DAYS) + 3) * 86400_000
-UNION_REPO = os.environ.get("UNION_REPO", os.path.expanduser("~/code/union-mobile"))
 
 def jl(name):
     with open(os.path.join(DATA, name)) as f:
@@ -39,7 +38,6 @@ def jl(name):
 runs = jl("workflow_runs.jsonl")
 grants = jl("repo_lease_grants.jsonl")
 ci_leases = jl("ci_leases.jsonl")
-deploys = json.load(open(os.path.join(DATA, "union_deploys.json")))
 dps = {d["short_id"]: d for d in jl("deploys.jsonl")}
 
 def repo_of(r):
@@ -241,25 +239,34 @@ def codecast_targets(r):
     if out: max(out, key=lambda t: t["live_ms"])["critical"] = True
     return out or None
 
-# Union deploy lag: earliest successful deploy.yml run created at/after landing whose head contains the commit.
-ok_deploys = sorted([d for d in deploys if d["conclusion"] == "success"], key=lambda d: d["createdAt"])
-def iso_ms(s):
-    import datetime
-    return int(datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp() * 1000)
-deploy_sets = {}
-def commits_in(head):
-    if head not in deploy_sets:
-        p = subprocess.run(["git", "-C", UNION_REPO, "rev-list", head, f"--since={TREND_DAYS + 10} days ago"], capture_output=True, text=True)
-        deploy_sets[head] = set(p.stdout.split()) if p.returncode == 0 else None
-    return deploy_sets[head]
+# Union deploy lag, read from codecast's deploys rows (deploy.yml dispatches and the deploys codecast sent), never from
+# GitHub: gh and git keep their token in the login keychain, which cron cannot read. A deploy of sha S carries the landed
+# commit X when its commits list names X, or when X landed no later than S did. Union's main only fast-forwards, one
+# landing at a time under the repo lease, so landing order is ancestry. A row's commits list can miss commits of its
+# range, so the list alone undercounts. S's landing time is the run that landed it, else the latest landing its list
+# names. The deploy must go live after the landing. "Sent" is when the deploy was sent (sent_at, else created_at): a
+# row codecast queued before the landing is sent after it.
+union_live_deploys = sorted([d for d in dps.values() if (d.get("repository") or "").lower() == "union-ai/union-mobile"
+                             and d["target"] == "production" and d["status"] == "live"], key=lambda d: d.get("live_at") or d["updated_at"])
+landed_at = {}
+for r in runs:
+    if repo_of(r) != "union": continue
+    t = live_at(r, "union")
+    sha = t and merged_sha(r)
+    if sha: landed_at[sha] = min(t, landed_at.get(sha, t))
+def tip_landed(d):
+    if d.get("sha") in landed_at: return landed_at[d["sha"]]
+    known = [landed_at[c["sha"]] for c in d.get("commits") or [] if c.get("sha") in landed_at]
+    return max(known) if known else None
 def deploy_lag(sha, landed):
     if not sha: return None
-    for d in ok_deploys:
-        t = iso_ms(d["createdAt"])
-        if t < landed - 60_000: continue
-        cs = commits_in(d["headSha"])
-        if cs and sha in cs:
-            return {"deploy_run": d["databaseId"], "dispatched_ms": t - landed, "deployed_ms": iso_ms(d["updatedAt"]) - landed}
+    for d in union_live_deploys:
+        done = d.get("live_at") or d["updated_at"]
+        if done < landed: continue
+        tip = tip_landed(d)
+        if any(c.get("sha") == sha for c in d.get("commits") or []) or (tip is not None and landed <= tip):
+            sent = d.get("sent_at") or d["created_at"]
+            return {"deploy_run": d["short_id"], "dispatched_ms": max(0, sent - landed), "deployed_ms": done - landed}
     return {"deploy_run": None}
 
 rows = []
@@ -395,7 +402,7 @@ def agg(repo):
         out["deploy"] = {"n": len(got), "undeployed": sum(1 for d in dl if not d.get("deploy_run")),
                          "dispatch_p50": pct([d["dispatched_ms"] for d in got], 50), "dispatch_p90": pct([d["dispatched_ms"] for d in got], 90),
                          "deployed_p50": pct([d["deployed_ms"] for d in got], 50), "deployed_p90": pct([d["deployed_ms"] for d in got], 90),
-                         "data_from": min((d["createdAt"] for d in deploys), default=None)}
+                         "data_from": min((d["created_at"] for d in union_live_deploys), default=None)}
         out["retests"] = sorted(collections.Counter(x["retests"] for x in live).items())
         out["retests_all"] = sorted(collections.Counter(x["retests"] for x in rs).items())
         out["merge_tries"] = sorted(collections.Counter(x["merge_tries"] for x in live).items())

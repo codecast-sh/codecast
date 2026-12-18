@@ -174,9 +174,9 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 {stale}
 <div class=grid>
 {headline(c, "Codecast", "Live = every deploy target the change touched is live")}
-{headline(u, "Union", f"Live = landed on main. Then a deploy.yml dispatch: p50 {m(ud['dispatch_p50'])}, p90 {m(ud['dispatch_p90'])} after landing; finished p50 {m(ud['deployed_p50'])}")}
+{headline(u, "Union", f"Live = landed on main. Then a production deploy: sent p50 {m(ud['dispatch_p50'])}, p90 {m(ud['dispatch_p90'])} after landing; live p50 {m(ud['deployed_p50'])}, p90 {m(ud['deployed_p90'])}. {ud['n']} landings matched to a deploy, {ud['undeployed']} not deployed yet")}
 </div>
-{src("prod <code>workflow_runs</code> (change flow), run created_at → the Live station's completed_at (Codecast: Deploy's Live; Union: Land's Merged). Union deploy: GitHub deploy.yml runs, the first successful one whose head holds the landed commit", "runs.csv total_min, end", "data.json codecast|union: p50_ms, p90_ms, per_change, union.deploy")}
+{src("prod <code>workflow_runs</code> (change flow), run created_at → the Live station's completed_at (Codecast: Deploy's Live; Union: Land's Merged). Union deploy: prod <code>deploys</code> (union-mobile production), the first one live after the landing whose commits name the landed commit or whose sha landed after it (main only fast-forwards); sent = sent_at, else created_at", "runs.csv total_min, end", "data.json codecast|union: p50_ms, p90_ms, per_change, union.deploy")}
 
 <h2>Daily trend, last {o['trend_days']} days</h2>
 {trend_svg()}
@@ -221,7 +221,7 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 <h2>How this is measured</h2>
 <ul class=sub>
 <li>Start is the run's creation (the Ship press). Each station's time is its <i>last</i> visit: a run keeps one start and end per station. Earlier rounds show as "Before X: earlier rounds + waiting", together with waiting between stations. Runs with no fix round ({c['single_pass']['n']} + {u['single_pass']['n']}) break down exactly.</li>
-<li>Lease waits come from the lease ledger (from {lease_from}). CI queue and run time come from the CI pool's leases, matched by commit. Codecast deploy times come from the deploys the Deploy segment named. Union deploys come from GitHub's deploy.yml runs.</li>
+<li>Lease waits come from the lease ledger (from {lease_from}). CI queue and run time come from the CI pool's leases, matched by commit. Codecast deploy times come from the deploys the Deploy segment named. Union deploys come from the same deploys table (production target).</li>
 <li>Not split: Codecast Local CI slot wait vs run (kept on each runner Mac), and a fix session's queue vs work. Trip counts are lower bounds for runs resumed with visits reset ({c['visits_reset_runs']} + {u['visits_reset_runs']}).</li>
 <li>Source: <code>scripts/ship-to-live/</code> in codecast-sh/codecast (fetch.sh → measure.py → page.py, refresh.sh runs all three and republishes).</li>
 </ul>
