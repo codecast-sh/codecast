@@ -13,15 +13,15 @@
 export type AccessHeader = { name: string; value: string };
 
 export const MAX_ACCESS_HEADERS = 8;
-const MAX_NAME_LENGTH = 128;
-const MAX_VALUE_LENGTH = 4096;
+export const MAX_NAME_LENGTH = 128;
+export const MAX_VALUE_LENGTH = 4096;
 
 // RFC 9110 token characters.
-const NAME_SHAPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+export const NAME_SHAPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 // Visible ASCII, space and tab: no CR, LF, NUL or other control characters.
-const VALUE_SHAPE = /^[\t\x20-\x7e]+$/;
+export const VALUE_SHAPE = /^[\t\x20-\x7e]+$/;
 
-const REFUSED = new Set(['authorization', 'cookie', 'host', 'origin', 'connection', 'upgrade', 'content-type', 'content-length', 'transfer-encoding']);
+export const REFUSED_NAMES = new Set(['authorization', 'cookie', 'host', 'origin', 'connection', 'upgrade', 'content-type', 'content-length', 'transfer-encoding']);
 
 /** Why `name` cannot be an access header, or null when it can. */
 export function headerNameError(name: string): string | null {
@@ -29,7 +29,7 @@ export function headerNameError(name: string): string | null {
   if (!n) return 'Enter a header name';
   if (n.length > MAX_NAME_LENGTH || !NAME_SHAPE.test(n)) return `${n.slice(0, 40)} is not a header name`;
   const lower = n.toLowerCase();
-  if (REFUSED.has(lower) || lower.startsWith('sec-websocket-')) return `${n} can't be an access header`;
+  if (REFUSED_NAMES.has(lower) || lower.startsWith('sec-websocket-')) return `${n} can't be an access header`;
   return null;
 }
 
