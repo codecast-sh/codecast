@@ -363,28 +363,37 @@ describe("an infra run under a lease goes again once on another host", () => {
   // A job the runner cannot run (an action it does not know) makes the run infra, the runner's failure.
   const INFRA_YML = "name: CI\non:\n  push: { branches: [main] }\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: someone/unknown-action@v1\n";
 
-  async function leaseRun(attempt: number) {
-    const dir = path.join(tmp, `requeue-${attempt}`);
+  // A green job whose verdict the store then refuses: the runner throws after the run, as a host's broken upload does.
+  const GREEN_YML = "name: CI\non:\n  push: { branches: [main] }\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n";
+
+  async function leaseRun(attempt: number, o: { tag?: string; yml?: string; storeFails?: boolean; posts?: string[] } = {}) {
+    const name = `requeue${o.tag ?? ""}-${attempt}`;
+    const dir = path.join(tmp, name);
     mkdirSync(path.join(dir, ".github", "workflows"), { recursive: true });
     const g = (...a: string[]) => sh("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]).out;
     g("init", "-q", "-b", "main");
-    writeFileSync(path.join(dir, ".github", "workflows", "ci.yml"), INFRA_YML);
+    writeFileSync(path.join(dir, ".github", "workflows", "ci.yml"), o.yml ?? INFRA_YML);
     g("add", ".");
     g("commit", "-qm", "ci");
     const sha = g("rev-parse", "HEAD");
-    const toml = path.join(dir, "..", `requeue-${attempt}.ci.toml`);
+    const toml = path.join(dir, "..", `${name}.ci.toml`);
     writeFileSync(toml, 'repository = "o/fixture"\n');
-    const out = path.join(tmp, `requeue-out-${attempt}`);
-    const posts: string[] = [];
+    const out = path.join(tmp, `${name}-out`);
+    const posts = o.posts ?? [];
     const recorded: string[] = [];
-    const home = path.join(tmp, `requeue-home-${attempt}`);
+    const home = path.join(tmp, `${name}-home`);
     const prev = process.env.HOME;
     process.env.HOME = home;
     try {
       const code = await runCi(sha, { repo: dir, unsandboxed: true, out, config: toml, os: "linux", lease: `${sha.slice(0, 12)}-abc`, attempt }, {
         readVault: async () => ({}), repositoryOf: () => "o/fixture", log: () => {},
         // A heartbeat records the in-progress verdict (logs: false); only the finished one carries its logs.
-        record: async (file, o) => { if (o.logs) recorded.push(file); return { written: true }; },
+        record: async (file, r) => {
+          if (!r.logs) return { written: true };
+          if (o.storeFails) throw new Error("log upload returned no id");
+          recorded.push(file);
+          return { written: true };
+        },
         post: async (route, body) => { posts.push(`${route.split("/").pop()} ${body.conclusion ?? ""}`.trim()); return {}; },
       });
       return { code, posts, recorded, out, sha, home };
@@ -408,6 +417,21 @@ describe("an infra run under a lease goes again once on another host", () => {
     expect(posts.filter((p) => p !== "heartbeat")).toEqual(["finish infra"]);
     expect(recorded).toEqual([path.join(out, "verdict.json")]);
     expect(JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")).conclusion).toBe("infra");
+  }, 60_000);
+
+  test("a runner that throws on the first attempt gives the lease back the same way, rather than ending it infra", async () => {
+    const { code, posts, recorded, out, sha, home } = await leaseRun(1, { tag: "-throw", yml: GREEN_YML, storeFails: true });
+    expect(code).toBe(2);
+    expect(posts.filter((p) => p !== "heartbeat")).toEqual(["release"]);
+    expect(recorded).toEqual([]);
+    expect(readdirSync(path.dirname(out)).some((n) => n.startsWith(`${path.basename(out)}.infra-`))).toBe(true);
+    expect(existsSync(path.join(home, ".codecast", "ci-pool", "avoid", `${sha}-linux`))).toBe(true);
+  }, 60_000);
+
+  test("a runner that throws on the retry still ends the lease infra and fails", async () => {
+    const posts: string[] = [];
+    await expect(leaseRun(2, { tag: "-throw", yml: GREEN_YML, storeFails: true, posts })).rejects.toThrow("log upload returned no id");
+    expect(posts.filter((p) => p !== "heartbeat")).toEqual(["finish infra"]);
   }, 60_000);
 });
 
