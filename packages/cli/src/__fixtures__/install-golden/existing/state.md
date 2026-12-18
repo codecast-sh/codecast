@@ -47,7 +47,7 @@ Pin a short state on this session saying where the work stands. The human sees i
 **End every turn by declaring who acts next** with `--status`. It decides where the session files in the inbox:
 
 - `blocked`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
-- `done`: the work you were asked for is delivered. Word follow-ups (yours or another session's) as suggestions, never a decision or question for the person; if the work waits on them, you are `blocked`.
+- `done`: the work you were asked for is delivered, so the reply asks nothing: end on a statement, and name follow-ups as next steps, not offers awaiting a yes. If it waits on them, you are `blocked`.
 - `dormant`: a wake the system can check resumes you (a trigger you armed, a worker or background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait set on another task). Only when you can **name the wake** in the text; if you can't, you are `blocked`.
 - `working` (the default): still moving.
 
