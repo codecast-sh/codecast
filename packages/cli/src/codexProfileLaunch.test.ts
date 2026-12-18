@@ -210,18 +210,44 @@ describe("a server that cannot be read", () => {
     expect(asked).toBe(1);
   });
 
-  test("the memo keeps every profile answer past its limit and lets the oldest answers of none go first", async () => {
+  test("the memo keeps the newest 500 answers, and drops a profile answer nothing confirmed for 90 days", async () => {
     const memo = path.join(process.env.CODECAST_DIR!, "codex-profile-sessions.json");
-    const full: Record<string, unknown> = { keep: { id: "work" } };
-    for (let i = 0; i < 499; i++) full[`none-${i}`] = null;
+    const day = 24 * 60 * 60 * 1000;
+    const recentAt = Date.now() - 80 * day;
+    const full: Record<string, unknown> = {
+      stale: { id: "work", at: Date.now() - 100 * day },
+      recent: { id: "work", model: "gpt-5.5-codex", at: recentAt },
+      legacy: { id: "work" }, // written before answers were stamped
+    };
+    for (let i = 0; i < 497; i++) full[`none-${i}`] = null;
     fs.writeFileSync(memo, JSON.stringify(full));
     await codexProfileLaunchFor(server({}), "newest", null);
     const entries = JSON.parse(fs.readFileSync(memo, "utf8"));
+    expect(entries.stale).toBeUndefined(); // aged out
+    expect(entries.recent).toEqual({ id: "work", model: "gpt-5.5-codex", at: recentAt }); // used within 90 days: kept as it was
+    expect(entries.legacy).toEqual({ id: "work", at: expect.any(Number) }); // counts from now
     expect(Object.keys(entries)).toHaveLength(500);
-    expect(entries.keep).toEqual({ id: "work" });
-    expect(entries["none-0"]).toBeUndefined();
-    expect(entries["none-1"]).toBeNull();
-    expect(entries.newest).toBeNull();
+    expect(entries["none-0"]).toBeNull();
+    // Past the cap the oldest go first, profile answers too.
+    await codexProfileLaunchFor(server({}), "newer", null);
+    await codexProfileLaunchFor(server({}), "newest-2", null);
+    const trimmed = JSON.parse(fs.readFileSync(memo, "utf8"));
+    expect(Object.keys(trimmed)).toHaveLength(500);
+    expect(trimmed.recent).toBeUndefined();
+    expect(trimmed["newest-2"]).toBeNull();
+  });
+
+  test("a profile answer used lately is kept and stamped again, and the answer itself comes back without its stamp", async () => {
+    const memo = path.join(process.env.CODECAST_DIR!, "codex-profile-sessions.json");
+    const day = 24 * 60 * 60 * 1000;
+    fs.writeFileSync(memo, JSON.stringify({ c1: { id: "work", model: "gpt-5.5-codex", at: Date.now() - 89 * day } }));
+    await conversationCodexProfile(server({ c1: { codex_profile: "work", codex_profile_model: "gpt-5.5-codex" } }), "c1");
+    expect(Date.now() - JSON.parse(fs.readFileSync(memo, "utf8")).c1.at).toBeLessThan(60_000);
+    expect(await conversationCodexProfile(server({ c1: "unreadable" }), "c1")).toEqual({ id: "work", model: "gpt-5.5-codex" });
+    // Confirmed again at once: nothing is written.
+    const written = fs.statSync(memo).ino;
+    await conversationCodexProfile(server({ c1: { codex_profile: "work", codex_profile_model: "gpt-5.5-codex" } }), "c1");
+    expect(fs.statSync(memo).ino).toBe(written);
   });
 });
 

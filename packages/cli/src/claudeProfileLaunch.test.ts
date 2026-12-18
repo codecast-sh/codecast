@@ -222,7 +222,47 @@ describe("which profile a conversation has", () => {
   test("a later answer from the server replaces the remembered one", async () => {
     await conversationClaudeProfile(server({}), "conv1");
     expect(await conversationClaudeProfile(server({ claude_profile: "claude-go" }), "conv1", { claude_profile: "claude-go" })).toEqual({ id: "claude-go", model: undefined });
-    expect(JSON.parse(fs.readFileSync(memoFile(), "utf8"))).toEqual({ conv1: { id: "claude-go" } });
+    expect(JSON.parse(fs.readFileSync(memoFile(), "utf8"))).toEqual({ conv1: { id: "claude-go", at: expect.any(Number) } });
+  });
+
+  test("the memo keeps the newest 500 answers, and drops a profile answer nothing confirmed for 90 days", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const full: Record<string, unknown> = {
+      stale: { id: "claude-go", at: Date.now() - 100 * day },
+      recent: { id: "claude-go", at: Date.now() - 80 * day },
+      legacy: { id: "claude-go" }, // written before answers were stamped
+    };
+    for (let i = 0; i < 497; i++) full[`none-${i}`] = null;
+    fs.mkdirSync(path.dirname(memoFile()), { recursive: true });
+    fs.writeFileSync(memoFile(), JSON.stringify(full));
+    await claudeProfileLaunchFor(server({}), "newest", null);
+    const entries = JSON.parse(fs.readFileSync(memoFile(), "utf8"));
+    expect(entries.stale).toBeUndefined(); // aged out
+    expect(entries.recent).toEqual({ id: "claude-go", at: full.recent && (full.recent as { at: number }).at }); // used within 90 days: kept as it was
+    expect(entries.legacy).toEqual({ id: "claude-go", at: expect.any(Number) }); // counts from now
+    expect(Object.keys(entries)).toHaveLength(500); // 3 profile + 496 none + newest, after the aged one left
+    expect(entries["none-0"]).toBeNull();
+    // Past the cap the oldest go first, profile answers too (as this memo always did).
+    await claudeProfileLaunchFor(server({}), "newer", null);
+    await claudeProfileLaunchFor(server({}), "newest-2", null);
+    const trimmed = JSON.parse(fs.readFileSync(memoFile(), "utf8"));
+    expect(Object.keys(trimmed)).toHaveLength(500);
+    expect(trimmed.stale).toBeUndefined();
+    expect(trimmed.recent).toBeUndefined();
+    expect(trimmed["newest-2"]).toBeNull();
+  });
+
+  test("an answer the server confirms again is stamped again once a day, so a conversation in use is kept", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    fs.mkdirSync(path.dirname(memoFile()), { recursive: true });
+    fs.writeFileSync(memoFile(), JSON.stringify({ conv1: { id: "claude-go", at: Date.now() - 89 * day } }));
+    await conversationClaudeProfile(server({ claude_profile: "claude-go" }), "conv1", { claude_profile: "claude-go" });
+    const touched = JSON.parse(fs.readFileSync(memoFile(), "utf8")).conv1.at;
+    expect(Date.now() - touched).toBeLessThan(60_000);
+    // Confirmed again at once: nothing is written.
+    const written = fs.statSync(memoFile()).ino;
+    await conversationClaudeProfile(server({ claude_profile: "claude-go" }), "conv1", { claude_profile: "claude-go" });
+    expect(fs.statSync(memoFile()).ino).toBe(written);
   });
 
   test("a start command that names none does not ask the server", async () => {
@@ -457,7 +497,7 @@ describe("a check that starts nothing", () => {
     const svc = server({ claude_profile: "claude-go" });
     expect(await claudeProfileProblem(svc, "conv1")).toBeUndefined();
     // What a restart whose build then cannot read the row relies on.
-    expect(JSON.parse(fs.readFileSync(memo, "utf8"))).toEqual({ conv1: { id: "claude-go" } });
+    expect(JSON.parse(fs.readFileSync(memo, "utf8"))).toEqual({ conv1: { id: "claude-go", at: expect.any(Number) } });
     const written = fs.statSync(memo).ino;
     expect(await claudeProfileProjectsDir(svc, "conv1")).toBe(path.join(profileDir, "projects"));
     expect((await resolveClaudeProfile(svc, "conv1"))?.dir).toBe(profileDir);

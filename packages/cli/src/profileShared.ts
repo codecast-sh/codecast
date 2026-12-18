@@ -41,7 +41,19 @@ export type ProfileServer<Row> = {
   setSessionError?: (conversationId: string, error?: string) => Promise<void>;
 } | null | undefined;
 
+/** The memo keeps the newest of this many answers (what Claude's memo always kept)... */
 const MEMO_LIMIT = 500;
+/** ...and lets a profile answer go once no launch or read has confirmed it for this long. */
+const MEMO_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+/** An answer that is confirmed again is stamped again at most this often, so a steady state writes nothing. */
+const MEMO_TOUCH_MS = 24 * 60 * 60 * 1000;
+
+/** What the memo file holds per conversation: a profile answer with when it was last confirmed, or null for none. */
+type MemoEntry = (ProfileChoice & { at?: number }) | null;
+
+/** The answer without its stamp. */
+const choiceOf = (entry: MemoEntry | undefined): ProfileChoice | null | undefined =>
+  entry ? { id: entry.id, ...(entry.model ? { model: entry.model } : {}) } : entry;
 
 export interface ProfileAnswers<Row> {
   /** Every answer, from a row read or from the profile a start_session or
@@ -71,7 +83,7 @@ export function createProfileAnswers<Row>(opts: {
   /** What this machine last heard the server say per conversation: its profile,
    *  or null for none. Absent means never asked. `unreadable` is a memo file that
    *  exists and cannot be parsed: what it held is unknown. */
-  const readMemo = (): { entries: Record<string, ProfileChoice | null>; unreadable: boolean } => {
+  const readMemo = (): { entries: Record<string, MemoEntry>; unreadable: boolean } => {
     let text: string;
     try {
       text = fs.readFileSync(memoPath(), "utf8");
@@ -92,14 +104,16 @@ export function createProfileAnswers<Row>(opts: {
     const { entries: memo, unreadable } = readMemo();
     if (unreadable) return;
     const { [conversationId]: old, ...rest } = memo;
-    const next = choice && { id: choice.id, ...(choice.model ? { model: choice.model } : {}) };
-    if (old !== undefined && JSON.stringify(old) === JSON.stringify(next)) return;
-    // Past the limit the oldest answers of "no profile" go first: a profile
-    // entry is the only record that a conversation must not run on the
-    // machine's login, so one is never evicted.
-    const all = [...Object.entries(rest), [conversationId, next] as const];
-    let over = all.length - MEMO_LIMIT;
-    const entries = all.filter(([, answer], i) => !(over > 0 && answer === null && i < all.length - 1 && over--));
+    const now = Date.now();
+    const next: MemoEntry = choice && { id: choice.id, ...(choice.model ? { model: choice.model } : {}), at: now };
+    const stamped = typeof old?.at === "number" ? old.at : undefined;
+    if (old !== undefined && JSON.stringify(choiceOf(old)) === JSON.stringify(choiceOf(next)) && (old === null || (stamped !== undefined && now - stamped < MEMO_TOUCH_MS))) return;
+    // A profile answer from before answers were stamped counts from now. One nothing has confirmed for 90 days goes
+    // (the conversation is gone or long idle: its next launch reads the row), then only the newest 500 answers stay.
+    const all = [...Object.entries(rest), [conversationId, next] as const]
+      .map(([id, entry]): [string, MemoEntry] => [id, entry && typeof entry.at !== "number" ? { ...entry, at: now } : entry])
+      .filter(([, entry]) => !entry || now - (entry.at as number) < MEMO_MAX_AGE_MS);
+    const entries = all.slice(-MEMO_LIMIT);
     fs.mkdirSync(defaultConfigDir(), { recursive: true });
     atomicWriteFile(memoPath(), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
   };
@@ -125,7 +139,7 @@ export function createProfileAnswers<Row>(opts: {
     if (!conversationId) return null;
     if (known === undefined && recorded) return recorded;
     const { entries } = readMemo();
-    const memo = entries[conversationId];
+    const memo = choiceOf(entries[conversationId]);
     // The record and the last answer agree on none: no read. Sound only because a Codex conversation's
     // codex_profile never changes after the conversation is created (no mutation patches it, reconfigureSession
     // takes none, a fork is a new row). The Claude path, whose profile can change, passes no record and never
