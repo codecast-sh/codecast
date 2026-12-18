@@ -49,6 +49,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:_userMsgsProbed": "window",
   "store/inboxStore.ts:_idbHydrating": "window",
   "store/inboxStore.ts:hydrationEpoch": "window",
+  "store/inboxStore.ts:cacheHydration": { shared: "the boot hydration's promise, read only by startSyncReplication, which the sim never calls" },
   // A server-deleted session the prune skipped while it was open: per-store hide state.
   "store/inboxStore.ts:deferredDeletedSessions": "window",
   // A Vault Approve's answer message, held until that window's own answerDecision dispatch lands.

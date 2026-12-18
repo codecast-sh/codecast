@@ -121,7 +121,9 @@ describe("startSyncReplication", () => {
     state._drainOutbox = () => { drains++; };
     jest.useFakeTimers();
     try {
-      startSyncReplication({ eligible: false, principalId: "userA" });
+      // The solo wait starts when the window asks a host, after its disk cache lands.
+      startSyncReplication({ eligible: false, principalId: "userA", hydrated: Promise.resolve() });
+      await Promise.resolve();
       jest.advanceTimersByTime(9000);
       expect(useInboxStore.getState().syncRole).toBe("host");
       expect(drains).toBe(1);

@@ -121,7 +121,13 @@ All messages carry `{hostId, seq}`. Followers track `lastSeq`; a gap or a new
 
 Follower boot: hydrate from IDB read-only, subscribe and buffer, `hello`,
 apply snapshot batches, replay buffered updates past the snapshot seq, then
-publish that the follower is synced. Read-only holds from the moment
+publish that the follower is synced. The `hello` waits for hydration to land,
+deferred collections included (`whenCacheHydrated`, at most
+`SOLO_FALLBACK_MS`): a snapshot applied over a cold store changes every row it
+carries, and on a busy account its 394 batches held the main thread for about
+4 s while the IndexedDB reads that paint a page waited behind them (ct-113945).
+After hydration most snapshot rows match what disk put there and no-op. The
+solo wait starts at the `hello`. Read-only holds from the moment
 replication starts: until the role is settled a window persists only its
 per-window keys, so neither its own feeders (it boots as host) nor the
 host's snapshot rewrite the shared slice. A window that ends up host, by
