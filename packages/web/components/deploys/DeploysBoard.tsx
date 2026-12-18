@@ -171,7 +171,7 @@ export function DeploysBoard(p: DeploysBoardProps) {
   useWatchEffect(() => (focusKey ? landFocus() : undefined), [focusKey]);
 
   const back = mixed ? null : rollbackTarget(n.history, n.live);
-  const backPaused = t.workflow ? rollbackOffer(back, t, production, p.deploys) : null;
+  const backPaused = rollbackOffer(back, t, production, p.deploys);
   const waiting = t.queue.commits;
   const showShipping = !t.record_only || !!p.personal;
   return (
