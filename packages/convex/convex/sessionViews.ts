@@ -12,7 +12,10 @@ import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { VIEW_RETENTION_MS, VIEW_STALE_MS, recordView, viewEnd, type ViewCloseReason } from "./lib/sessionViews";
+import { isMachineDeliveredMessage } from "@codecast/shared/contracts";
+import { canAccessConversation } from "./lib/access";
+import { approxMessageBytes, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
+import { VIEW_RETENTION_MS, VIEW_STALE_MS, previousVisit, recordView, viewEnd, type ViewCloseReason } from "./lib/sessionViews";
 
 /** The phone app's report: the session its foregrounded session screen shows,
  *  or none once it leaves that screen (`hidden` when the app went to the
@@ -79,6 +82,101 @@ export const viewedSince = query({
       views.push({ at: row.since, ...viewEnd(row, now), session: shortIds.get(id)!, conversation_id: id, surface: row.surface });
     }
     return { views, next: page.isDone ? null : page.continueCursor };
+  },
+});
+
+// How many of the person's views of one session the reader looks through, how
+// many new messages it counts before it says "99+", and how many message rows
+// and bytes it walks to count them (a session of mostly tool-only turns reaches
+// the scan limits long before it has 99 messages with text: then the count is a
+// floor and `more` says so).
+const VISIT_ROWS = 50;
+const NEW_COUNT_MAX = 99;
+const NEW_COUNT_SCAN = 300;
+
+/** `surface` is the device the person last read it on, or PROMPT_SURFACE when
+ *  the point is a prompt they wrote (a terminal the view log never sees), which
+ *  names no device. */
+export type PreviousVisit = { until: number; surface: string; new_count: number; more: boolean };
+export const PROMPT_SURFACE = "prompt";
+
+/** Where the caller stopped reading a session, on any of their devices, and
+ *  how many messages came after (the "you stopped here" line in the
+ *  transcript). Reads only the caller's own rows, like `viewedSince`; the rule
+ *  for which view counts is `previousVisit` in lib/sessionViews.ts. A prompt
+ *  the caller wrote after that view (from a terminal, which the view log never
+ *  sees) proves they had read everything before it, as the device-local "New"
+ *  rule treats it, so the point moves up to their latest one (and names no
+ *  device: the surface is "prompt", not where the older view was). `client_id` is
+ *  the asking client's presence id, so its own open row ends now and another
+ *  device's open row counts. Null when no earlier view qualifies or nothing
+ *  came after the point. A message is a prompt, or an assistant turn: replies
+ *  with text and no user row between them (a prompt, a task notification) are
+ *  one turn, as a person reads them. */
+export const previousVisitOf = query({
+  args: { conversation_id: v.id("conversations"), client_id: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<PreviousVisit | null> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const conversation = await ctx.db.get(args.conversation_id);
+    if (!conversation || !(await canAccessConversation(ctx, userId, conversation))) return null;
+    const rows = await ctx.db
+      .query("session_views")
+      .withIndex("by_user_conversation", (q) => q.eq("user_id", userId).eq("conversation_id", args.conversation_id))
+      .order("desc")
+      .take(VISIT_ROWS);
+    const visit = previousVisit(rows, Date.now(), args.client_id);
+    if (!visit) return null;
+    // Each walk below reads at most NEW_COUNT_SCAN rows and MESSAGE_SCAN_BYTE_LIMIT bytes.
+    const budget = () => {
+      let rowsRead = 0;
+      let bytes = 0;
+      return {
+        room: () => rowsRead < NEW_COUNT_SCAN && bytes < MESSAGE_SCAN_BYTE_LIMIT,
+        walk: (m: Doc<"messages">) => { rowsRead++; bytes += approxMessageBytes(m as any); },
+      };
+    };
+    // The person's latest prompt after the view, newest first, through the prompt index.
+    let until = visit.until;
+    let ownPrompt = false;
+    const promptScan = budget();
+    const promptsAfter = ctx.db
+      .query("messages")
+      .withIndex("by_conversation_nav_prompt", (q) => q.eq("conversation_id", args.conversation_id).eq("nav_prompt", true).gt("timestamp", until))
+      .order("desc");
+    for await (const m of promptsAfter) {
+      if (!promptScan.room()) break;
+      promptScan.walk(m);
+      // A notice codecast or another session delivered under the person's id is not something they typed.
+      if (String(m.from_user_id ?? conversation.user_id) === String(userId) && !isMachineDeliveredMessage(m.content)) { until = m.timestamp; ownPrompt = true; break; }
+    }
+    // Then what came after the point, oldest first. What a person reads as a
+    // message: a prompt, or an agent turn, a run of replies with text that no
+    // user row breaks (a prompt, a task or monitor notification, a continue
+    // notice). Tool results don't break a turn, and they and tool-only turns
+    // are not counted.
+    const scan = budget();
+    let more = false;
+    let count = 0;
+    let inTurn = false; // a reply with text was counted and no user row has come since
+    const after = ctx.db
+      .query("messages")
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id).gt("timestamp", until));
+    for await (const m of after) {
+      if (count > NEW_COUNT_MAX) break;
+      if (!scan.room()) { more = true; break; }
+      scan.walk(m);
+      if (m.role === "user") {
+        if (m.nav_prompt) count++;
+        if (m.nav_prompt || !m.tool_results?.length) inTurn = false;
+      } else if (m.role === "assistant" && !inTurn && (!!m.content?.trim() || !!m.encrypted_content)) {
+        count++;
+        inTurn = true;
+      }
+    }
+    // Nothing with text inside the scan window, but rows beyond it: there is news, its count unknown.
+    if (count === 0 && !more) return null;
+    return { ...visit, ...(ownPrompt ? { surface: PROMPT_SURFACE } : {}), until, new_count: Math.min(count, NEW_COUNT_MAX), more: more || count > NEW_COUNT_MAX };
   },
 });
 

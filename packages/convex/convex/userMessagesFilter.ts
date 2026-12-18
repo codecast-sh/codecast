@@ -148,6 +148,11 @@ export function toNavigatorRow(m: FilterableMessage): FilteredUserMessage {
   };
 }
 
+// The most bytes a bounded walk over message rows deserializes before it stops
+// (summed approxMessageBytes): orgHealth's turn scan and the "you stopped here"
+// count both walk with it.
+export const MESSAGE_SCAN_BYTE_LIMIT = 1_500_000;
+
 // Roughly how much of the 1s user-JS budget one message document costs. That
 // budget is spent on BYTES — deserializing the document and serializing the
 // answer — so the scan stops on this, not on a document count alone. Measured

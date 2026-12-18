@@ -20,7 +20,7 @@ import { computeReportingPeople } from "./orgGoals";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { activityPlanOf, computeStale, type ActivityCommit, type ActivitySession } from "./lib/orgActivity";
 import { isActiveTask } from "@codecast/shared/tasks";
-import { approxMessageBytes, isNavigableUserMessage } from "./userMessagesFilter";
+import { approxMessageBytes, isNavigableUserMessage, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
 import { roleCharterOf } from "./lib/roleCharter";
 import { teamRooms } from "./chatAccess";
 import { roleReportsOf } from "./orgPeople";
@@ -167,7 +167,7 @@ export const NAV_PROMPT_LIVE_SINCE = Date.UTC(2026, 10, 5, 12);
 /** The unflagged walk's ceilings: tool results dominate the user range, so the
  *  walk is bounded by documents and by bytes deserialized, not by wakes found. */
 export const TURNS_SCAN_DOC_LIMIT = 3000;
-export const TURNS_SCAN_BYTE_LIMIT = 1_500_000;
+export const TURNS_SCAN_BYTE_LIMIT = MESSAGE_SCAN_BYTE_LIMIT;
 export async function readTurnsSince(ctx: Ctx, role: any, since: number): Promise<number[]> {
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
   if (!anchor?.conversation_id) return [];

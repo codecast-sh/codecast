@@ -7,6 +7,7 @@ import { INPUT_ACTIVE_MS } from "@codecast/convex/convex/presenceState";
 import { getIdleMs, installDesktopInputTracker, isElectron } from "../lib/desktop";
 import { isConvexId, mountedPathname, useInboxStore } from "../store/inboxStore";
 import { sessionFocusKind } from "../lib/inboxRouting";
+import { presenceClientId } from "../lib/presenceClientId";
 
 import { useWatchEffect } from "./useWatchEffect";
 // Tell the server a human is at this desktop surface (pushRouter.reportPresence).
@@ -196,16 +197,14 @@ export function usePresenceReporter() {
   const viewingRef = useRef(viewing);
   viewingRef.current = viewing;
   const reporterRef = useRef<ReturnType<typeof createPresenceReporter> | null>(null);
-  // This window, for the view log: one id for as long as the window lives. A
-  // ref, so an effect re-run (auth flipping, a new mutation handle) keeps the
-  // window's open row instead of leaving it to go stale beside a new one.
-  const clientIdRef = useRef<string | null>(null);
 
   useWatchEffect(() => {
     if (typeof window === "undefined" || !isAuthenticated) return;
     installDesktopInputTracker();
-    // (randomUUID exists only in a secure context; a LAN dev server is not one.)
-    const clientId = (clientIdRef.current ??= crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+    // This window, for the view log: one id for as long as the window lives, so
+    // an effect re-run (auth flipping, a new mutation handle) keeps the window's
+    // open row instead of leaving it to go stale beside a new one.
+    const clientId = presenceClientId();
     const surface = isElectron() ? "desktop" : "web";
 
     const reporter = createPresenceReporter({

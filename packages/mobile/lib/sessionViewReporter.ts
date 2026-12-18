@@ -58,3 +58,22 @@ export function createSessionViewReporter(deps: SessionViewReporterDeps) {
     },
   };
 }
+
+/** The view reports this client sent and has not seen land yet. A read that
+ *  must see the visit that just ended as closed waits for them: mutations from
+ *  one client commit in order, so once the last one lands, every hide before
+ *  it has too (iOS can hold a hide until the app resumes). A report that fails
+ *  still counts as settled, and the wait never outlasts `limitMs`, so an
+ *  offline client reads anyway. */
+export function createReportTracker(limitMs: number, wait: (ms: number) => Promise<void>) {
+  let last: Promise<unknown> = Promise.resolve();
+  return {
+    track<T>(report: Promise<T>): Promise<T> {
+      last = report.catch(() => {});
+      return report;
+    },
+    settled(): Promise<void> {
+      return Promise.race([last.then(() => {}), wait(limitMs)]);
+    },
+  };
+}

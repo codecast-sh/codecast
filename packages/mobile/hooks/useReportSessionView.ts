@@ -9,22 +9,34 @@ import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { isConvexId, useInboxStore } from "@codecast/web/store/inboxStore";
-import { createSessionViewReporter } from "@/lib/sessionViewReporter";
+import { createReportTracker, createSessionViewReporter } from "@/lib/sessionViewReporter";
 import { msSinceTouch } from "@/lib/lastTouch";
 
 // One client for this app process: the server keeps one open row per client.
 // Made on first use, after the crypto polyfill (lib/polyfills) is in.
 let clientId: string | null = null;
+/** This app process's id in the view log, for a read that must tell its own
+ *  open row from another device's (sessionViews.previousVisitOf). */
+export function sessionViewClientId(): string {
+  return (clientId ??= (globalThis as any).crypto.randomUUID() as string);
+}
+const reports = createReportTracker(3_000, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+/** Resolves once this client's view reports sent so far have landed (or after
+ *  a few seconds): a read after a return waits for it, so the visit that just
+ *  ended is closed in the log when it is read. */
+export function sessionViewReportsSettled(): Promise<void> {
+  return reports.settled();
+}
 let sendReport: ((args: { client_id: string; surface: string; viewing_conversation_id?: Id<"conversations">; hidden?: boolean; idle_ms?: number; ended_at?: number }) => Promise<unknown>) | null = null;
 const reporter = createSessionViewReporter({
   send: ({ viewing, hidden, idleMs, at }) => {
-    clientId ??= (globalThis as any).crypto.randomUUID() as string;
-    sendReport?.({
-      client_id: clientId,
+    const sent = sendReport?.({
+      client_id: sessionViewClientId(),
       surface: Platform.OS,
       ...(viewing ? { viewing_conversation_id: viewing as Id<"conversations">, idle_ms: idleMs } : { ended_at: at }),
       ...(hidden ? { hidden } : {}),
-    }).catch(() => {});
+    });
+    if (sent) reports.track(sent).catch(() => {});
   },
   now: Date.now,
   idleMs: () => msSinceTouch(),

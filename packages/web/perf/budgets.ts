@@ -51,7 +51,7 @@ async function twice(): Promise<Report[]> {
   return out;
 }
 
-await test("switch", "a warm conversation switch fetches no history and opens the same 15 subscriptions each way", async () => {
+await test("switch", "a warm conversation switch fetches no history and opens the same 16 subscriptions each way", async () => {
   await setup("switch");
   // A third switch two minutes later on the wall clock: every age the pane
   // draws is measured from the fixtures' instant, so a slow host that lets a
@@ -63,8 +63,9 @@ await test("switch", "a warm conversation switch fetches no history and opens th
     expect({ ...pick(r, ["convexQueries", "convexActions", "convexSubscribes", "storeWrites", "domMutations"]), asked: r.detail.query }).toEqual({
       // A cached window of 200 rows needs no snapshot, backfill or reread.
       convexQueries: 0, convexActions: 0, asked: [],
-      // The destination's live queries (tail, meta, watermark, pane chrome).
-      convexSubscribes: 15,
+      // The destination's live queries (tail, meta, watermark, pane chrome),
+      // and the "you stopped here" read, which ends once it is answered.
+      convexSubscribes: 16,
       // Two writes that change no key: each wakes every subscriber for nothing.
       storeWrites: 2,
       // The pane swaps its subtrees; nothing else on the page moves. Six rows
