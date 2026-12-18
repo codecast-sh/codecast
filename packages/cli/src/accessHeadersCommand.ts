@@ -51,7 +51,19 @@ function requireHttps(origin: string): void {
   throw new AccessHeadersError(`${origin} is not https, so a header would cross the network in clear text. Use the server's https address, like https://convex.example.com`);
 }
 
-function save(configDir: string, servers: Map<string, readonly AccessHeader[]>): void {
+/** Origins in the file as stored that a rewrite drops: a hand-edited `http://` address off this machine, which is never read. Names only, never a value. */
+function droppedOrigins(configDir: string): string[] {
+  try {
+    const servers = (JSON.parse(fs.readFileSync(accessHeadersPath(configDir), "utf-8")) as { servers?: unknown })?.servers;
+    if (!servers || typeof servers !== "object" || Array.isArray(servers)) return [];
+    return Object.keys(servers).map((url) => originOf(url)).filter((origin): origin is string => !!origin && !isSendableOrigin(origin));
+  } catch {
+    return [];
+  }
+}
+
+function save(configDir: string, servers: Map<string, readonly AccessHeader[]>, log: (line: string) => void): void {
+  for (const origin of droppedOrigins(configDir)) log(`Dropped the headers for ${origin}: an http address off this machine would send them in clear text.`);
   const file = accessHeadersPath(configDir);
   const kept = new Map([...servers].filter(([, rows]) => rows.length > 0));
   if (kept.size === 0) {
@@ -78,7 +90,7 @@ export async function runHeadersSet(name: string, opts: { server?: string }, dep
   const check = validateAccessHeaders([...rows, { name, value }]);
   if (!check.ok) throw new AccessHeadersError(check.error);
   servers.set(origin, check.headers);
-  save(dir, servers);
+  save(dir, servers, deps.log);
   deps.log(`Saved ${name.trim()} for ${origin}.`);
   if (firstUse) deps.log(APPLY);
 }
@@ -91,7 +103,7 @@ export async function runHeadersRm(name: string, opts: { server?: string }, deps
   const left = rows.filter((h) => h.name.toLowerCase() !== name.trim().toLowerCase());
   if (left.length === rows.length) return deps.log(`No header named ${name.trim()} is set for ${origin}.`);
   servers.set(origin, left);
-  save(dir, servers);
+  save(dir, servers, deps.log);
   deps.log(`Removed ${name.trim()} for ${origin}.`);
 }
 

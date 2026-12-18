@@ -101,6 +101,17 @@ describe("cast server headers", () => {
     expect([...readAccessHeaders(dir).keys()].sort()).toEqual(["http://127.0.0.1:3210", "http://[::1]", "https://convex.example.com"]);
   });
 
+  test("a rewrite says which hand-edited http entry it drops, by origin only", async () => {
+    const entry = [{ name: "X-Token", value: SECRET }];
+    fs.writeFileSync(file(), JSON.stringify({ version: 1, servers: { "http://convex.example.com": entry, [SERVER]: entry } }));
+    await runHeadersSet("X-Other", {}, deps("other"));
+    expect(lines.filter((l) => l.startsWith("Dropped"))).toEqual(["Dropped the headers for http://convex.example.com: an http address off this machine would send them in clear text."]);
+    expect(lines.join("\n")).not.toContain(SECRET);
+    lines = [];
+    await runHeadersRm("X-Other", {}, deps());
+    expect(lines.some((l) => l.startsWith("Dropped"))).toBe(false);
+  });
+
   test("a state directory made for the file is private to its owner", async () => {
     if (process.platform === "win32") return;
     const fresh = path.join(dir, "fresh", ".codecast");
