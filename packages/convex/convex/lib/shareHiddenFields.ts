@@ -12,6 +12,8 @@ export const SHARE_HIDDEN_CONVERSATION_FIELDS = [
   "claude_profile_model",
   "codex_profile",
   "codex_profile_model",
+  "opencode_profile",
+  "opencode_profile_model",
   "cc_account",
   "cc_account_auto",
   "cc_account_model_pin",
