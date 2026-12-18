@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { findSelfParented } from "./debugTmp";
+import { findSelfParented, unnestSelfParented } from "./debugTmp";
 
 // Kept beside debugTmp.ts's TEMPORARY finder, and deleted with it.
 describe("findSelfParented", () => {
@@ -25,5 +25,20 @@ describe("findSelfParented", () => {
     }
     expect(pages).toBeGreaterThan(1);
     expect(found).toEqual([expect.objectContaining({ id: "mine_child", has_cli_flags: true, has_subagent_description: false })]);
+  });
+
+  test("unnestSelfParented with parentOnly clears the self-link and keeps the person's dismissal and flags", async () => {
+    const db = await makeFakeDb({ conversations: [
+      { _id: "late", user_id: "u", session_id: "s1", parent_conversation_id: "late", is_subagent: true, inbox_dismissed_at: 5, cli_flags: "--model x" },
+      { _id: "born", user_id: "u", session_id: "s2", parent_conversation_id: "born", is_subagent: true, inbox_dismissed_at: 5, cli_flags: "--model x" },
+    ] });
+    const run = (args: any) => (unnestSelfParented as any)._handler({ db }, args);
+    expect((await run({ ids: ["late"], dryRun: false, parentOnly: true })).fixed).toEqual(["late"]);
+    expect(await db.get("late")).toMatchObject({ inbox_dismissed_at: 5, cli_flags: "--model x" });
+    expect((await db.get("late")).parent_conversation_id).toBeUndefined();
+    expect((await db.get("late")).is_subagent).toBeUndefined();
+    await run({ ids: ["born"], dryRun: false });
+    expect((await db.get("born")).inbox_dismissed_at).toBeUndefined();
+    expect((await db.get("born")).cli_flags).toBeUndefined();
   });
 });
