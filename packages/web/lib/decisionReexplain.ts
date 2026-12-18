@@ -4,9 +4,12 @@
 // decisionReexplain.ts) and the row's echo carries it. The card's words for
 // everyone else never change.
 
-import { reexplainFailure, reexplainPending, reexplainText, type ReexplainState, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
+import { reexplainFailure, reexplainOverdue, reexplainPending, reexplainText, type ReexplainState, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
+import type { ConvexReactClient } from "convex/react";
+import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
 import { settleEchoedSend } from "./decisionDiscussion";
+import { useNowWhen } from "../hooks/useCoarseNow";
 
 function newReexplainId(): string {
   const id = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -19,11 +22,19 @@ const held = (decisionId: string) => {
   return !!(s.sessionDecisions[decisionId] ?? s.decisionDetails[decisionId]);
 };
 
-/** Ask for the card in other words. Resolves with the refusal, if the server refused. */
-export function reexplainDecision(decisionId: string, style: ReexplainStyle): Promise<string | null> {
+/**
+ * Ask for the card in other words. Resolves with the refusal, if the server refused.
+ * The outbox carries the request; `client` also runs it at once (convex
+ * decisionReexplain.run), so the rewrite never waits on the server's scheduler
+ * queue. Without a client, or if that call fails, the scheduled fallback writes it.
+ */
+export function reexplainDecision(decisionId: string, style: ReexplainStyle, client?: Pick<ConvexReactClient, "action"> | null): Promise<string | null> {
   if (!held(decisionId)) return Promise.resolve(null);
   const store = useInboxStore.getState();
-  return settleEchoedSend(store.reexplainDecision(decisionId, style, newReexplainId()), () => useInboxStore.getState().reexplainRefused(decisionId));
+  const clientId = newReexplainId();
+  const sent = store.reexplainDecision(decisionId, style, clientId);
+  client?.action(api.decisionReexplain.run, { decision: decisionId, style, client_id: clientId }).catch(() => {});
+  return settleEchoedSend(sent, () => useInboxStore.getState().reexplainRefused(decisionId));
 }
 
 /** Put the asker's own words back on the card. */
@@ -46,5 +57,7 @@ export function useViewerReexplain(row: { _id?: string; reexplain?: ReexplainSta
   });
   const [req, off] = (marks ?? "|").split("|");
   const view = { reexplain: row?.reexplain ?? null, reexplain_req: req || null, reexplain_off: off || null };
+  const now = useNowWhen((t) => (reexplainOverdue(view, t) ? "overdue" : ""), 5_000);
+  if (reexplainOverdue(view, now)) return { text: null, pending: false, failure: "Took too long", live: marks !== null };
   return { text: reexplainText(view), pending: reexplainPending(view), failure: reexplainFailure(view), live: marks !== null };
 }

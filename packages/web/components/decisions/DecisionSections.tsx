@@ -14,6 +14,8 @@ import { AskingSession, CategoryNote, HolderLine } from "./DecisionParties";
 import { DecisionProposalOrigin } from "../org/ProposalAuthorPill";
 import { proposalRefInContext } from "../org/staffingModel";
 import { modernPill } from "../ui/modernLook";
+import { DecisionReexplain } from "./DecisionReexplain";
+import { useViewerReexplain } from "../../lib/decisionReexplain";
 
 // A decision reads the same wherever it is answered: the queue's sheet
 // (SessionDecisionCard) and the decision page (DecisionDocument) both draw
@@ -92,14 +94,19 @@ export function hasDecisionBody(decision: SessionDecisionItem, detail: DecisionD
  *  the team's comments between the words and the report. */
 export function DecisionBody({ decision, detail, report = true }: { decision: SessionDecisionItem; detail: DecisionDetailItem; report?: boolean }) {
   const doc = gateDoc(detail.doc?.content ?? "") || undefined;
+  // Re-explain (ct-112021): on an open card the viewer's own rewrite reads in place of the asker's words, the buttons under it.
+  const reexplains = decision.status === "pending" && !decision.card && !decision.priority_card;
+  const rewrite = useViewerReexplain(decision).text;
   if (!hasDecisionBody(decision, detail)) return null;
+  const context = (reexplains && rewrite) || decision.context_md;
   return (
     <>
-      {decision.context_md && (
-        <div className="decision-body text-sol-text" data-decision-context><MarkdownRenderer content={decision.context_md} /></div>
+      {context && (
+        <div className="decision-body text-sol-text" data-decision-context><MarkdownRenderer content={context} /></div>
       )}
+      {reexplains && (decision.context_md || doc) && <DecisionReexplain decision={decision} />}
       {doc && (
-        <div className={`decision-body text-sol-text ${decision.context_md ? "mt-4 border-t border-sol-border/70 pt-4" : ""}`} data-decision-doc><MarkdownRenderer content={doc} /></div>
+        <div className={`decision-body text-sol-text ${context ? "mt-4 border-t border-sol-border/70 pt-4" : ""}`} data-decision-doc><MarkdownRenderer content={doc} /></div>
       )}
       {report && <DecisionReport decision={decision} className="mt-4" />}
     </>
