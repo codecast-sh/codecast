@@ -168,6 +168,44 @@ describe("codexAccounts", () => {
       expect(readProfileIndex().profiles.dev.account_id).toBe("acct-1");
     });
 
+    it("never starts a second app-server in a profile home that has one: the pooled profile is read through its server, the others are probed as before", async () => {
+      writeActiveAuth(authJson({ email: "dev@footage.com", accountId: "acct-2", plan: "plus" }));
+      saveCodexProfile("footage");
+      writeActiveAuth(authJson({ email: "dev@work.com", accountId: "acct-3" }));
+      saveCodexProfile("work");
+      writeActiveAuth(authJson());
+      const probedHomes: (string | undefined)[] = [];
+      const asked: string[] = [];
+      const res = await refreshCodexUsageSnapshots({
+        now: NOW,
+        rpcFetch: async (home) => (probedHomes.push(home), rpcResult(15)),
+        backendFetch: async () => null,
+        pooled: (name) => {
+          asked.push(name);
+          return name === "work" ? async () => rpcResult(61) : undefined;
+        },
+      });
+      // No process of the probe's own ran in work's home...
+      expect(probedHomes).not.toContain(profileDir("work"));
+      expect(probedHomes.sort()).toEqual([profileDir("footage"), process.env.CODECAST_CODEX_HOME].sort());
+      // ...and its snapshot still updated, from the server that holds the grant.
+      expect(res.probed.sort()).toEqual(["active", "footage", "work"]);
+      expect(readUsageCache().accounts["acct-3"].weekly?.percent).toBe(61);
+      expect(readUsageCache().accounts["acct-2"].weekly?.percent).toBe(15);
+      expect(asked).toContain("footage");
+      // A pooled server that answers nothing keeps the old snapshot and is reported, never replaced by a probe of its own.
+      probedHomes.length = 0;
+      const next = await refreshCodexUsageSnapshots({
+        now: NOW + 10 * 60_000,
+        rpcFetch: async (home) => (probedHomes.push(home), rpcResult(20)),
+        backendFetch: async () => null,
+        pooled: (name) => (name === "work" ? async () => null : undefined),
+      });
+      expect(probedHomes).not.toContain(profileDir("work"));
+      expect(next.failed.map((f) => f.name)).toEqual(["work"]);
+      expect(readUsageCache().accounts["acct-3"].weekly?.percent).toBe(61);
+    });
+
     it("tells its caller the profile store is in step with the login after the resnapshot and before any probe", async () => {
       writeActiveAuth(authJson({ lastRefresh: "2026-07-30T00:00:00Z" }));
       saveCodexProfile("dev");

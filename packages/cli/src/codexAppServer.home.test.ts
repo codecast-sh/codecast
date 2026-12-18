@@ -98,3 +98,47 @@ setInterval(() => {}, 1000);
     expect(server.running).toBe(true);
   });
 });
+
+describe("rate limits through a running server", () => {
+  /** A codex that answers the handshake and account/rateLimits/read from one process, and records every start. */
+  function rateLimitCodex(root: string, answer: string): { binary: string; starts: string } {
+    const starts = path.join(root, "starts");
+    const binary = path.join(root, "codex-limits");
+    fs.writeFileSync(binary, `#!${process.execPath}
+require("fs").appendFileSync(${JSON.stringify(starts)}, "x");
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  if (request.method === "account/rateLimits/read") process.stdout.write(JSON.stringify(${answer}) + "\\n");
+  else process.stdout.write(JSON.stringify({ id: request.id, result: { userAgent: "fake" } }) + "\\n");
+});
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+    return { binary, starts };
+  }
+
+  test("reads the limits from the process it already runs, starting none of its own", async () => {
+    const root = tmp();
+    const { binary, starts } = rateLimitCodex(root, '{ id: request.id, result: { rateLimits: { limitId: "codex", planType: "pro" } } }');
+    const server = new CodexAppServer({ log: () => {}, codexBinary: binary, codexHome: path.join(root, "profile-home") });
+    servers.push(server);
+    const ready = new Promise<void>((resolve) => server.once("ready", () => resolve()));
+    server.start();
+    await ready;
+    expect(await server.rateLimitsRead()).toEqual({ rateLimits: { limitId: "codex", planType: "pro" } });
+    expect(fs.readFileSync(starts, "utf8")).toBe("x");
+  });
+
+  test("a refusal, or a server that is not running, reads as null", async () => {
+    const root = tmp();
+    const { binary } = rateLimitCodex(root, '{ id: request.id, error: { message: "not signed in" } }');
+    const server = new CodexAppServer({ log: () => {}, codexBinary: binary, codexHome: path.join(root, "profile-home") });
+    servers.push(server);
+    expect(await server.rateLimitsRead()).toBeNull();
+    const ready = new Promise<void>((resolve) => server.once("ready", () => resolve()));
+    server.start();
+    await ready;
+    expect(await server.rateLimitsRead()).toBeNull();
+  });
+});
+

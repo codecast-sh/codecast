@@ -295,3 +295,7 @@ test("a pending message hands the profile it carries to its delivery, ahead of t
   expect(source.slice(source.lastIndexOf("\n", note), note)).toContain('msg.conversation_codex_profile !== undefined && (agentType ?? "codex") === "codex"');
   expect(note).toBeLessThan(source.indexOf("attempt = deliverMessage(", note));
 });
+
+test("the usage probe reads a profile with a pool server through that server instead of starting its own", () => {
+  expect(source).toContain("onLoginSettled: reconcileCodexProfileServers, pooled: (name) => codexProfilePool?.rateLimitReader(name) }");
+});

@@ -8,6 +8,7 @@
 // error, not a fallback.
 
 import * as path from "path";
+import { codexHomeProbesEnded } from "./codexUsage.js";
 import { CodexAppServer, type CodexAppServerOptions } from "./codexAppServer.js";
 import { collectCodexProfileHomes, onCodexProfileHomes } from "./codexProfileInventory.js";
 import { CodexProfileUnavailableError, type ResolvedCodexProfile } from "./codexProfileLaunch.js";
@@ -83,6 +84,13 @@ export class CodexProfileServers {
     const { server } = entry;
     if (server.binaryMissing) return null;
     if (server.running) return server;
+    // A usage probe may be running its own app-server in this home: it ends before the profile's server starts.
+    const probing = codexHomeProbesEnded(profile.home);
+    if (probing) {
+      await probing;
+      if (server.binaryMissing) return null;
+      if (server.running) return server;
+    }
     server.start();
     return await new Promise<CodexAppServer | null>((resolve) => {
       const done = (value: CodexAppServer | null): void => {
@@ -132,6 +140,14 @@ export class CodexProfileServers {
   drainOf(conversationId: string): Promise<void> | undefined {
     const pin = this.bound.get(conversationId);
     return pin?.home === "profile" ? this.entries.get(pin.id)?.retiring : undefined;
+  }
+
+  /** For the usage probe: how to read a profile's rate limits through its server in the pool, undefined when it has
+   *  none. A probe starts its own `codex app-server` in the home it asks about and can rotate the grant's refresh
+   *  token, so it must not run beside the pool's: it reads through this one (null while the server is not up). */
+  rateLimitReader(profileId: string): (() => Promise<unknown | null>) | undefined {
+    const server = this.entries.get(profileId)?.server;
+    return server && (() => (server.running ? server.rateLimitsRead() : Promise.resolve(null)));
   }
 
   all(): CodexAppServer[] {

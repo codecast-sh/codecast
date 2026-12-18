@@ -652,6 +652,12 @@ export class CodexAppServer extends EventEmitter {
     else this.pendingPolicyCounts.delete(threadId);
   }
 
+  /** The account/rateLimits/read a usage probe makes, through this running server (null on any failure), so a
+   *  probe never starts a second app-server in a home that already has one (codexUsage.ts). */
+  rateLimitsRead(): Promise<unknown | null> {
+    return this.sendRequest("account/rateLimits/read", {}, 20_000).then((result) => result ?? null, () => null);
+  }
+
   async turnInterrupt(threadId: string, turnId: string): Promise<void> {
     await this.sendRequest("turn/interrupt", { threadId, turnId }, DEFAULT_TIMEOUT_MS);
   }

@@ -3,6 +3,10 @@ import { EventEmitter } from "node:events";
 import type { CodexAppServer } from "./codexAppServer.js";
 import { CodexProfileServerError, CodexProfileServers, forwardCodexEvents, profileServerLog, reconcileProfileServers, selectCodexServer, wireProfileServer, type RetireReason } from "./codexProfileServers.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
+import { fetchRateLimitsViaAppServer } from "./codexUsage.js";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { CodexProfileUnavailableError, type ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
@@ -17,6 +21,7 @@ class FakeServer extends EventEmitter {
     if (this.comesUp) queueMicrotask(() => { this.running = true; this.emit("ready"); });
   }
   stop(): void { this.stops++; this.running = false; }
+  async rateLimitsRead(): Promise<unknown> { return { readFrom: this.home }; }
   /** Turns in flight: drainTurns waits for finishTurns(), or rejects as a stuck turn does. */
   turns = 0;
   drainFails = false;
@@ -59,6 +64,29 @@ describe("CodexProfileServers", () => {
     expect(made).toHaveLength(1);
     expect(made[0].home).toBe("/homes/work");
     expect(made[0].starts).toBe(1);
+  });
+
+  test("a profile's server starts only after a usage probe in its home has ended, and another profile's does not wait", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "probe-race-"));
+    try {
+      // A stand-in for `codex app-server` that never answers: the probe lives until its own timeout kills it.
+      const binary = path.join(dir, "codex");
+      fs.writeFileSync(binary, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+      const { servers, made } = pool();
+      const probe = fetchRateLimitsViaAppServer({ codexBinary: binary, codexHome: "/homes/work", timeoutMs: 600 });
+      let probeResolved = false;
+      void probe.then(() => { probeResolved = true; });
+      const waiting = servers.ensure(work);
+      const other = await servers.ensure({ id: "other", home: "/homes/other" });
+      expect(other).not.toBeNull();
+      expect(probeResolved).toBe(false);
+      expect(made.find((m) => m.home === "/homes/work")?.starts).toBe(0);
+      await waiting;
+      expect(probeResolved).toBe(true);
+      expect(made.find((m) => m.home === "/homes/work")?.starts).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("two profiles run two servers", async () => {
@@ -288,6 +316,37 @@ describe("a profile server on its way out", () => {
     made[0].finishTurns();
     await pass;
     expect(made.map((m) => m.stops)).toEqual([1, 1]);
+  });
+});
+
+describe("rateLimitReader", () => {
+  test("a profile with a server in the pool is read through that server, one without has no reader", async () => {
+    const { servers, made } = pool();
+    expect(servers.rateLimitReader("work")).toBeUndefined();
+    await servers.ensure(work);
+    expect(await servers.rateLimitReader("work")!()).toEqual({ readFrom: "/homes/work" });
+    expect(servers.rateLimitReader("home")).toBeUndefined();
+    expect(made).toHaveLength(1); // reading starts nothing
+  });
+
+  test("a server that is not up reads as null, and a stopped one has no reader", async () => {
+    const { servers, made } = pool();
+    await servers.ensure(work);
+    made[0].running = false;
+    expect(await servers.rateLimitReader("work")!()).toBeNull();
+    servers.stop("work", "idle");
+    expect(servers.rateLimitReader("work")).toBeUndefined();
+  });
+
+  test("a server on its way out is still the profile's only process, so it is read, not probed", async () => {
+    const { servers, made } = pool();
+    await servers.ensure(work);
+    made[0].turns = 1;
+    const stopping = servers.stopWhenIdle("work", "idle");
+    expect(await servers.rateLimitReader("work")!()).toEqual({ readFrom: "/homes/work" });
+    made[0].finishTurns();
+    await stopping;
+    expect(servers.rateLimitReader("work")).toBeUndefined();
   });
 });
 

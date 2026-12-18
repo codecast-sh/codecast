@@ -5627,7 +5627,7 @@ async function maintainCodexUsageSnapshot(reason: string, opts: { force?: boolea
     // live now, and which panes are still spending a different one.
     await reconcileCodexPaneRegistry();
     noteStaleCodexPanes();
-    const res = await refreshCodexUsageSnapshots({ ...(opts.force ? { minIntervalMs: 0 } : {}), onLoginSettled: reconcileCodexProfileServers });
+    const res = await refreshCodexUsageSnapshots({ ...(opts.force ? { minIntervalMs: 0 } : {}), onLoginSettled: reconcileCodexProfileServers, pooled: (name) => codexProfilePool?.rateLimitReader(name) });
     if (res.probed.length > 0 || res.failed.length > 0) {
       const failNote = res.failed.length
         ? ` failed=${res.failed.map((f) => `${f.name}(${f.reason})`).join(",")}`
