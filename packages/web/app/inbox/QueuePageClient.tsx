@@ -29,6 +29,8 @@ import { ActivityFeed } from "../../components/ActivityFeed";
 import { EmptyState } from "../../components/EmptyState";
 import { useFirstRun } from "../../lib/firstRun";
 import { PlanContextPanel } from "../../components/PlanContextPanel";
+import { usePriorityPinLine } from "../../hooks/usePriorityPinLine";
+import { threadStateShown } from "@codecast/shared/contracts";
 import { TriggerContextPanel } from "../../components/TriggerContextPanel";
 import { stashAfterSend } from "../../store/undoActions";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
@@ -192,6 +194,13 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
   const activePlanId = (conversation as any)?.active_plan_id;
   const convSessionId = (conversation as any)?.session_id;
   const agentTaskId = (conversation as any)?.agent_task_id;
+  // A session bound to its priority's own plan already names that priority in
+  // the line under its pinned state: a plan chip of the same name in the
+  // header would show it twice, so the line stands alone while it shows.
+  const priorityLine = usePriorityPinLine(convId);
+  const planIsPriorityLine = !!activePlanId && priorityLine?.plan_id === String(activePlanId)
+    && threadStateShown(conversation as any, (conversation as any)?.message_count ?? 0);
+  const planChipId = planIsPriorityLine ? null : activePlanId;
   const subHeaderContent = useMemo(() => <>
     {/* Every viewer of the conversation sees its triggers, a teammate's
         session included: webListForConversation returns foreign rows and
@@ -202,9 +211,9 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
       sessionId={convSessionId}
       agentTaskId={agentTaskId}
     />
-    {activePlanId && <PlanContextPanel planId={activePlanId} />}
+    {planChipId && <PlanContextPanel planId={planChipId} />}
     {/* A run's own session shows its run as the flow strip under the header (SessionFlowContext), never a second rail chip. */}
-  </>, [convId, convSessionId, agentTaskId, activePlanId]);
+  </>, [convId, convSessionId, agentTaskId, planChipId]);
 
   if (!conversation) {
     return <ConversationPlaceholder id={sessionId} />;
