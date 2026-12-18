@@ -4,7 +4,7 @@
 // decisionReexplain.ts) and the row's echo carries it. The card's words for
 // everyone else never change.
 
-import { freshestReexplain, reexplainFailure, reexplainOverdue, reexplainPending, reexplainText, type ReexplainState, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
+import { reexplainFailure, reexplainOverdue, reexplainPending, reexplainText, type ReexplainState, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
 import type { ConvexReactClient } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
@@ -48,19 +48,15 @@ export function restoreDecisionContext(decisionId: string): Promise<string | nul
  * words), whether one is coming or failed, and whether the card is one the
  * store holds (a fixture, as the marketing hero draws, is not, and gets no
  * buttons). This window's marks are read from the record that holds them (the
- * queue row, else the opened detail: store decisionReexplainSlice), and the
- * request from whichever copy of the card is newest (freshestReexplain).
+ * queue row, else the opened detail: store decisionReexplainSlice).
  */
 export function useViewerReexplain(row: { _id?: string; reexplain?: ReexplainState | null } | null | undefined) {
   const marks = useInboxStore((s) => {
     const m = row?._id ? (s.sessionDecisions[row._id] ?? s.decisionDetails[row._id]) : null;
     return m ? `${m.reexplain_req ?? ""}|${m.reexplain_off ?? ""}` : null;
   });
-  // Each copy the store holds of the card (queue or team row, opened detail): whichever was fed last carries the answer.
-  const listed = useInboxStore((s) => (row?._id ? s.sessionDecisions[row._id]?.reexplain ?? null : null));
-  const opened = useInboxStore((s) => (row?._id ? s.decisionDetails[row._id]?.decision?.reexplain ?? null : null));
   const [req, off] = (marks ?? "|").split("|");
-  const view = { reexplain: freshestReexplain(freshestReexplain(row?.reexplain, listed), opened), reexplain_req: req || null, reexplain_off: off || null };
+  const view = { reexplain: row?.reexplain ?? null, reexplain_req: req || null, reexplain_off: off || null };
   const now = useNowWhen((t) => (reexplainOverdue(view, t) ? "overdue" : ""), 5_000);
   if (reexplainOverdue(view, now)) return { text: null, pending: false, failure: "Took too long", live: marks !== null };
   return { text: reexplainText(view), pending: reexplainPending(view), failure: reexplainFailure(view), live: marks !== null };

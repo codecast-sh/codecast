@@ -5,7 +5,7 @@
 // side effect clears the reader's rewrite. Both marks are this window's alone,
 // never sent. Spread into the store (inboxStore).
 import { asyncAction, sync } from "./mutativeMiddleware";
-import { freshestReexplain, type ReexplainState } from "@codecast/shared/contracts/decisionReexplain";
+import type { ReexplainState } from "@codecast/shared/contracts/decisionReexplain";
 
 /** The Re-explain fields on a decision row (SessionDecisionItem). */
 export type ReexplainRowFields = {
@@ -42,7 +42,7 @@ export function createDecisionReexplainSlice(): DecisionReexplainSliceActions {
     restoreDecisionContext: asyncAction(function (this: any, decisionId: string) {
       const marks = marksOf(this, decisionId);
       if (!marks) return;
-      const mine = freshestReexplain(this.sessionDecisions[decisionId]?.reexplain, this.decisionDetails[decisionId]?.decision?.reexplain);
+      const mine = this.sessionDecisions[decisionId]?.reexplain ?? this.decisionDetails[decisionId]?.decision?.reexplain;
       if (mine) marks.reexplain_off = mine.client_id;
       marks.reexplain_req = undefined;
     }) as DecisionReexplainSliceActions["restoreDecisionContext"],

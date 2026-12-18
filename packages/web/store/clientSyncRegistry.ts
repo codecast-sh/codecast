@@ -367,7 +367,9 @@ export const CLIENT_SYNC_REGISTRY = {
     // `reask_at` is this window's mark that it asked the decision's run again (store reaskDecision): the server never
     // sends it, so a push keeps it and it holds no lock waiting for an echo; a refused re-ask clears it.
     // `reexplain_req` and `reexplain_off` are the same kind of window-only marks, for Re-explain (store decisionReexplainSlice).
-    sync: { preserveFields: ["team_workspace", "reask_at", "reexplain_req", "reexplain_off"] },
+    // `reexplain` is the viewer's rewrite, joined from decision_reexplains: it changes with no scalar on the row, so it
+    // is compared by content, or a landed rewrite never reaches the card.
+    sync: { preserveFields: ["team_workspace", "reask_at", "reexplain_req", "reexplain_off"], deepFields: ["reexplain"] },
     persistence: { kind: "collection", key: "sessionDecisions" },
     hydration: { phase: "deferred" },
     localFirst: true,
