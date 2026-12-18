@@ -8,9 +8,9 @@ import { v } from "convex/values";
 /** Spread into the conversations table. */
 export const subagentFleetFields = {
   // The subagent fleet (subagentFleet.ts, shared/contracts/subagentFleet):
-  // a `cast spawn --subagent` row holds a slot ("running") or waits for one
-  // ("queued"); absent once the worker ends or for rows the fleet never
-  // counted. `subagent_slot_at` orders the queue, `subagent_slot_device` is
+  // a `cast spawn --subagent` row waits for a slot ("queued"); once it
+  // starts, its slot is a subagent_slots row and these fields are cleared.
+  // "running" is only on rows that took a slot before that table existed. `subagent_slot_at` orders the queue, `subagent_slot_device` is
   // the machine it counts against, `subagent_caps` the limits it was
   // spawned under, and `subagent_queued_start` the start a queued row runs
   // when a slot frees.
