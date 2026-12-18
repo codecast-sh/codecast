@@ -175,7 +175,7 @@ export const readWindow = internalQuery({
       }
       const last = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id)).order("desc").first();
       if (last) coveredAt = Math.max(coveredAt, last.timestamp);
-      if (last && last.timestamp > args.point && conversation.idle_summary) entries.push({ at: last.timestamp, message_id: last._id, text: `Where it stands now: ${conversation.idle_summary}` });
+      if (last && last.timestamp > args.point && conversation.idle_summary) entries.push({ at: last.timestamp, message_id: last._id, text: `Overall state of the session, not only this stretch: ${conversation.idle_summary}` });
     }
     return { title: conversation.title || "Untitled session", lines, more, entries, newestOnly: !!args.tail && more, coveredAt };
   },
@@ -194,30 +194,36 @@ export const settle = internalMutation({
     }))),
     error_code: v.optional(v.string()),
     covered_at: v.optional(v.number()),
+    /** The ask (the row's `created_at` when it was made) this answer is for. Optional for jobs scheduled before it existed. */
+    ask: v.optional(v.number()),
   },
-  handler: async (ctx, { id, ...result }) => {
+  handler: async (ctx, { id, ask, ...result }) => {
     // The conversation may have been deleted, and its rows purged, mid-answer.
     const row = await ctx.db.get(id);
     if (!row || row.status !== "pending") return;
+    // A newer ask has the row now: this answer belongs to the one before it.
+    if (ask !== undefined && row.created_at !== ask) return;
     await ctx.db.patch(id, { ...result, status: result.bullets ? "ready" : "failed", generated_at: Date.now() });
   },
 });
 
 export const expire = internalMutation({
-  args: { id: v.id("session_recaps") },
+  args: { id: v.id("session_recaps"), ask: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const r = await ctx.db.get(args.id);
-    if (r?.status === "pending") await ctx.db.patch(args.id, { status: "failed", error_code: "TIMEOUT", generated_at: Date.now() });
+    // Each ask schedules its own timer: one from an earlier ask must not fail the ask that came after it.
+    if (r?.status === "pending" && (args.ask === undefined || r.created_at === args.ask)) await ctx.db.patch(args.id, { status: "failed", error_code: "TIMEOUT", generated_at: Date.now() });
   },
 });
 
 /** Write one pending recap for the person who asked it. */
 export const generate = internalAction({
-  args: { id: v.id("session_recaps") },
+  args: { id: v.id("session_recaps"), ask: v.optional(v.number()) },
   handler: async (ctx, args): Promise<void> => {
-    const r: Doc<"session_recaps"> | null = await ctx.runQuery((internal as any).sessionRecaps.row, args);
-    if (!r || r.status !== "pending") return;
-    const fail = (error_code: string) => ctx.runMutation((internal as any).sessionRecaps.settle, { id: args.id, error_code });
+    const r: Doc<"session_recaps"> | null = await ctx.runQuery((internal as any).sessionRecaps.row, { id: args.id });
+    if (!r || r.status !== "pending" || (args.ask !== undefined && r.created_at !== args.ask)) return;
+    const ask = r.created_at;
+    const fail = (error_code: string) => ctx.runMutation((internal as any).sessionRecaps.settle, { id: args.id, ask, error_code });
     try {
       const read = (tail?: boolean): Promise<Window> => ctx.runQuery((internal as any).sessionRecaps.readWindow, { user_id: r.user_id, conversation_id: r.conversation_id, point: r.point, ...(tail ? { tail } : {}) });
       let win = await read();
@@ -243,7 +249,7 @@ export const generate = internalAction({
       });
       if (!answer.reply) return void (await fail("MODEL_FAILED"));
       const bullets = groundBullets(answer.reply.text, byLine);
-      await ctx.runMutation((internal as any).sessionRecaps.settle, { id: args.id, mode: useEntries ? "summaries" : "messages", bullets, covered_at: win.coveredAt });
+      await ctx.runMutation((internal as any).sessionRecaps.settle, { id: args.id, ask, mode: useEntries ? "summaries" : "messages", bullets, covered_at: win.coveredAt });
     } catch (error) {
       console.error("Session recap failed:", error instanceof ConvexError ? error.data : error);
       await fail("FAILED");

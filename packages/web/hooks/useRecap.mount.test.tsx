@@ -19,7 +19,15 @@ afterAll(() => closeDomWindow(dom));
 
 const React = await import("react");
 const { create } = await import("zustand");
-const store = create<any>(() => ({ sessionRecaps: {} }));
+const dropped: Array<[string, string[]]> = [];
+const store = create<any>((set) => ({
+  sessionRecaps: {},
+  // The store's own dropRows, as far as the hook can tell: the rows leave the collection.
+  dropRows: (key: string, ids: string[]) => {
+    dropped.push([key, ids]);
+    set((s: any) => ({ [key]: Object.fromEntries(Object.entries(s[key]).filter(([id]) => !ids.includes(id))) }));
+  },
+}));
 mock.module("../store/inboxStore", () => ({ ...realInboxStore, useInboxStore: store }));
 
 type Feed = { data: any; error?: Error };
@@ -69,6 +77,7 @@ beforeEach(() => {
   feed = { data: undefined };
   feeds.length = 0;
   asks.length = 0;
+  dropped.length = 0;
   askResult = async () => ({ ok: true });
   enabled = true;
   seen = undefined;
@@ -180,6 +189,41 @@ describe("useRecap", () => {
     expect(seen).toMatchObject({ status: "failed", bullets: [] });
     await tick(RECAP_DWELL_MS * 2);
     expect(asks).toEqual([]);
+  });
+
+  test("a null answer drops the session's cached note and never paints it", async () => {
+    store.setState({ sessionRecaps: { [CONV]: { _id: CONV, conversation_id: CONV, ...ready } } });
+    await render();
+    expect(seen).toMatchObject({ status: "ready" });
+    // A null answer syncs nothing (the feeder's select gives no rows), so the cached row is still there until the hook drops it.
+    feed = { data: null };
+    await render();
+    expect(seen).toBeNull();
+    expect(dropped).toEqual([["sessionRecaps", [CONV]]]);
+    expect(store.getState().sessionRecaps).toEqual({});
+    // Nothing cached, nothing to drop: a second null answer drops nothing more.
+    await render();
+    expect(dropped).toHaveLength(1);
+  });
+
+  test("a failed rewrite keeps its old bullets in view, and a note being rewritten shows them too", async () => {
+    await answer({ ...ready, status: "pending" });
+    expect(seen).toMatchObject({ status: "pending", bullets: [{ text: "Raised the cap" }] });
+    await answer({ ...ready, status: "failed" });
+    expect(seen).toMatchObject({ status: "failed", bullets: [{ text: "Raised the cap" }] });
+    // Still asked again (the server decides when), and nothing was dropped.
+    await tick(RECAP_DWELL_MS);
+    expect(asks).toHaveLength(1);
+    expect(dropped).toEqual([]);
+    // The retry refused (rate limited): the old note stays, not the empty failed placeholder.
+    askResult = async () => ({ error: "rate limited" });
+    store.setState({ sessionRecaps: {} });
+    await React.act(async () => root.unmount());
+    root = createRoot(document.getElementById("root")!);
+    await answer({ ...ready, status: "failed" });
+    await tick(RECAP_DWELL_MS);
+    expect(asks).toHaveLength(2);
+    expect(seen).toMatchObject({ status: "failed", bullets: [{ text: "Raised the cap" }] });
   });
 
   test("a second visit's point starts over: its own ask, its own wait", async () => {
