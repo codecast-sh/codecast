@@ -12,7 +12,7 @@ import { useState } from "react";
 import { Plus, Trash2, Users, X } from "lucide-react";
 import Link from "next/link";
 import { useInboxStore } from "../../../store/inboxStore";
-import { activeTeamIdOf, teamMembersOf } from "../../../lib/activeTeam";
+import { activeTeamIdOf, isAdminOfTeam, teamMembersOf } from "../../../lib/activeTeam";
 import { peopleOf } from "@codecast/shared/team/memberKind";
 import { useSyncVaultGroups, useVaultGroups, type VaultGroup } from "../../../hooks/useSyncSecrets";
 import { useSyncTeamMembers } from "../../../hooks/useSyncTeamMembers";
@@ -165,9 +165,8 @@ export default function VaultGroupsPage() {
   useSyncTeamMembers(teamId);
   const groups = useVaultGroups(teamId);
   const members = useInboxStore((s) => teamMembersOf(s));
-  const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const roster = peopleOf(members).map((m: any) => ({ _id: String(m._id), name: m.name || m.github_username || m.email || "Someone" })).sort((a, b) => a.name.localeCompare(b.name));
-  const admin = (members as any[]).some((m) => String(m._id) === me && m.role === "admin");
+  const admin = useInboxStore((s) => isAdminOfTeam(s, teamId));
   const agentTab = useAgentDrivenTab();
   const edits = admin && !agentTab;
   const createVaultGroup = useInboxStore((s) => s.createVaultGroup);
@@ -177,7 +176,7 @@ export default function VaultGroupsPage() {
   const [change, setChange] = useState<Change | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  if (!teamId) return <p className="mx-auto max-w-3xl px-1 text-sm text-sol-text-muted">{t("Switch to a team to see its Vault groups.")}</p>;
+  if (!teamId) return <p className="mx-auto max-w-3xl px-1 text-sm text-sol-text-muted">{t("No team selected")}</p>;
 
   return (
     <SettingsPanel>
@@ -199,7 +198,7 @@ export default function VaultGroupsPage() {
           </button>
         </form>
       )}
-      {!admin && <p className="text-[12.5px] text-sol-text-muted">{t("Your team's admins edit groups.")}</p>}
+      {!admin && <span className="self-start rounded border border-sol-border/60 px-1.5 py-px text-[12px] text-sol-text-dim" data-vault-groups-readonly>{t("Read only · admins edit")}</span>}
       {error && <p className="text-[12.5px] text-sol-red" data-vault-group-error>{error}</p>}
       {groups.length === 0 ? (
         <p className="text-[12.5px] text-sol-text-dim">{t("No groups yet.")}</p>
