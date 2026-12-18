@@ -50,26 +50,41 @@ function runsOf(exec: Exec, at: string, rev: string): string[] {
   return r.status === 0 ? r.stdout.split(/\s+/).filter(Boolean) : [];
 }
 
+/** Who wrote and who committed `rev`, and when, as the environment that makes git write a commit with the same: a
+ *  commit made again from the same tree, parents and message with it is the same sha, on any machine, at any time. */
+function identityOf(exec: Exec, at: string, rev: string): Record<string, string> | null {
+  const who = exec("git", ["log", "-1", "--date=raw", "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd", rev], at).stdout.replace(/\n$/, "").split("\0");
+  if (who.length !== 6) return null;
+  const [an, ae, ad, cn, ce, cd] = who;
+  return { GIT_AUTHOR_NAME: an, GIT_AUTHOR_EMAIL: ae, GIT_AUTHOR_DATE: ad, GIT_COMMITTER_NAME: cn, GIT_COMMITTER_EMAIL: ce, GIT_COMMITTER_DATE: cd };
+}
+
+/** `rev`'s message in a file under `scratch`, with `runId`'s trailer added when `runId` is given. */
+function messageFile(exec: Exec, at: string, rev: string, scratch: string, runId?: string): { file: string } | { failed: string } {
+  const file = path.join(scratch, "message");
+  const msg = exec("git", ["log", "-1", "--format=%B", rev], at);
+  if (msg.status !== 0) return { failed: tail(msg.stderr) };
+  fs.writeFileSync(file, msg.stdout);
+  if (!runId) return { file };
+  const added = exec("git", ["interpret-trailers", "--in-place", "--if-exists", "addIfDifferent", "--trailer", `${RUN_TRAILER}: ${runId}`, file], at);
+  return added.status === 0 ? { file } : { failed: tail(added.stderr) };
+}
+
 /** The tree's HEAD with `runId`'s trailer on its message: amended when it lacks one (its tree, parents and author kept),
  *  as it is when it has it (a rebase keeps the message, so a later round finds it already there). The amend keeps the
  *  commit's committer and date too, and runs no hook, so the same commit marked again (a retry, another machine) is
- *  the same sha: a CI pass of it still counts, and a holder that marks a mate gets the commit the mate would. */
+ *  the same sha: a CI pass of it still counts. */
 export function withRunTrailer(exec: Exec, at: string, runId: string): { sha: string } | { failed: string } {
   const git = (...a: string[]) => exec("git", a, at);
   if (runsOf(exec, at, "HEAD").includes(runId)) return { sha: git("rev-parse", "HEAD").stdout.trim() };
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "land-trailer-"));
   try {
-    const file = path.join(scratch, "message");
-    const msg = git("log", "-1", "--format=%B", "HEAD");
-    if (msg.status !== 0) return { failed: tail(msg.stderr) };
-    fs.writeFileSync(file, msg.stdout);
-    const added = git("interpret-trailers", "--in-place", "--if-exists", "addIfDifferent", "--trailer", `${RUN_TRAILER}: ${runId}`, file);
-    if (added.status !== 0) return { failed: tail(added.stderr) };
-    const who = git("log", "-1", "--date=raw", "--format=%cn%x00%ce%x00%cd", "HEAD").stdout.trim().split("\0");
-    if (who.length !== 3) return { failed: `the committer of ${short(git("rev-parse", "HEAD").stdout.trim())} could not be read` };
-    const [name, email, date] = who;
-    const amended = exec("git", ["-c", "core.hooksPath=/dev/null", "commit", "-q", "--amend", "--no-verify", "--allow-empty", "--cleanup=verbatim", "-F", file], at,
-      { GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: date });
+    const msg = messageFile(exec, at, "HEAD", scratch, runId);
+    if ("failed" in msg) return msg;
+    const who = identityOf(exec, at, "HEAD");
+    if (!who) return { failed: `the committer of ${short(git("rev-parse", "HEAD").stdout.trim())} could not be read` };
+    const amended = exec("git", ["-c", "core.hooksPath=/dev/null", "commit", "-q", "--amend", "--no-verify", "--allow-empty", "--cleanup=verbatim", "-F", msg.file], at,
+      { GIT_COMMITTER_NAME: who.GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL: who.GIT_COMMITTER_EMAIL, GIT_COMMITTER_DATE: who.GIT_COMMITTER_DATE });
     if (amended.status !== 0) return { failed: tail(amended.stderr || amended.stdout) };
     return { sha: git("rev-parse", "HEAD").stdout.trim() };
   } finally {
@@ -182,4 +197,107 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
       git("push", "-q", "--no-verify", "origin", "--delete", branch);
     },
   };
+}
+
+// ── The holder's half (step 2): the landings waiting behind it go with it ───────────────────────────────────────────
+
+/** How many landings one batch carries, the holder's own included (Union's BATCH_MAX, Ashot sd-6876: start with 4). */
+export const BATCH_MAX = 4;
+/** How a landing's holder text starts on the repository's lease (mergeStation.ts), so the line's landings read apart
+ *  from a pull request's merge or a checkout's deploy, which keep their own turn. */
+export const LANDING_HOLDER = "the landing of ";
+
+/** A landing waiting in line, as its note names it. */
+export type Mate = LandingNote & { holder: string };
+/** A mate carried onto the batch: `commit` is its last commit there, carrying its run's trailer, with its `count`
+ *  commits directly below it, each one of its own in order, so its run finds where it starts (`landed~count`). */
+export type StackedMate = { mate: Mate; commit: string; count: number };
+
+const NOTE_SHA = /^[0-9a-f]{40}$/;
+const localRef = (runId: string) => `refs/codecast/${landBranch(runId)}`;
+
+/**
+ * The landings to stack behind the holder's own: those waiting directly behind it (`/cli/repo-lease/history`, the
+ * line `cast repo leases` shows), in line order, up to BATCH_MAX - 1, and only with the repository's landing gate on,
+ * since CI on the batch's top is what judges each of them on the combined tree. The batch stops at the first place
+ * that is not a landing with a valid note: a pull request's merge or a deploy keeps its turn between landings, and a
+ * landing from a cast with no note lands in its own. A landing whose land/<runId> on origin is no longer the commit its
+ * note names (it moved on, or left) is passed over and keeps its place. Each mate's commit is fetched to
+ * refs/codecast/land/<runId> for stackMates. None when the line or the gate cannot be read: the holder lands alone.
+ */
+export async function batchMates(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; onto: string; runId: string; log: (line: string) => void }): Promise<Mate[]> {
+  const git = (...a: string[]) => o.exec("git", a, o.at);
+  let places: Array<{ holder: string; note?: string }>;
+  try {
+    const gate = await o.post("/cli/ci/gate", { repository: o.repository });
+    if (gate?.on !== true) return [];
+    places = (await o.post("/cli/repo-lease/history", { repository: o.repository, limit: 1 }))?.waiting ?? [];
+  } catch (err) {
+    o.log(`the landing line could not be read, so this landing goes alone: ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  }
+  const mates: Mate[] = [];
+  for (const place of places) {
+    if (mates.length >= BATCH_MAX - 1 || !place.holder?.startsWith(LANDING_HOLDER)) break;
+    let note: LandingNote | null = null;
+    try { note = place.note ? JSON.parse(place.note) : null; } catch { note = null; }
+    if (note?.v !== 1 || !note.run || note.run === o.runId || !note.branch || note.branch !== landBranch(note.run) || !NOTE_SHA.test(note.sha ?? "")) break;
+    const who = note.task ?? `run ${note.run}`;
+    const fetched = git("fetch", "-q", "--no-write-fetch-head", "origin", `+refs/heads/${note.branch}:${localRef(note.run)}`);
+    const at = fetched.status === 0 ? git("rev-parse", "-q", "--verify", localRef(note.run)).stdout.trim() : "";
+    if (at !== note.sha) {
+      o.log(`${who} waits in line, but origin's ${note.branch} is ${at ? `at ${short(at)}, not` : "not"} the ${short(note.sha)} its note names; it keeps its place`);
+      git("update-ref", "-d", localRef(note.run));
+      continue;
+    }
+    if (git("merge-base", "--is-ancestor", note.sha, o.onto).status === 0) { git("update-ref", "-d", localRef(note.run)); continue; }
+    mates.push({ ...note, holder: place.holder });
+  }
+  return mates;
+}
+
+/**
+ * `mates` stacked in line order onto `top`, the holder's own marked tip: each mate's own commits (from where it left
+ * `onto` to its note's sha), one by one in order, each carried by git's three-way merge with its own message, author
+ * and committer (so the same mate stacked again on the same tip is the same commits), its last one with the mate's
+ * Codecast-Run trailer. Nothing comes between a mate's commits and none is squashed or dropped, even one that adds
+ * nothing to the stack, so the mate's run finds its start `count` commits below its trailer. A mate with a merge
+ * among its commits, one that conflicts with what is already stacked, or one that would set back what the stack
+ * holds (undoneChanges) is left out and keeps its place in line. Writes commits only: the tree's checkout is untouched.
+ */
+export function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[] }): { top: string; stacked: StackedMate[] } {
+  const git = (...a: string[]) => o.exec("git", a, o.at);
+  const stacked: StackedMate[] = [];
+  let top = o.top;
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "land-stack-"));
+  try {
+    for (const mate of o.mates) {
+      const who = mate.task ?? `run ${mate.run}`;
+      const skip = (why: string) => o.log(`${who} stays out of the batch and keeps its place in line: ${why}`);
+      const since = git("merge-base", mate.sha, o.onto).stdout.trim();
+      const own = lines(git("rev-list", "--reverse", "--topo-order", `${since}..${mate.sha}`).stdout);
+      if (!since || !own.length) { skip(`${short(mate.sha)} has no commits of its own on ${short(o.onto)}`); continue; }
+      if (lines(git("rev-list", "--merges", `${since}..${mate.sha}`).stdout).length) { skip("its commits include a merge"); continue; }
+      let at = top, why = "";
+      for (const [i, c] of own.entries()) {
+        const merged = mergeTree(o.exec, o.at, at, c, { mergeBase: `${c}^` });
+        if (!merged || merged.conflicts.length) { why = merged ? `it conflicts with the batch ahead of it in ${merged.conflicts.join(", ")}` : `git could not merge ${short(c)}`; break; }
+        const msg = messageFile(o.exec, o.at, c, scratch, i === own.length - 1 ? mate.run : undefined);
+        const ident = identityOf(o.exec, o.at, c);
+        if ("failed" in msg || !ident) { why = "failed" in msg ? msg.failed : `${short(c)}'s author could not be read`; break; }
+        const made = o.exec("git", ["commit-tree", merged.tree, "-p", at, "-F", msg.file], o.at, ident);
+        if (made.status !== 0) { why = tail(made.stderr); break; }
+        at = made.stdout.trim();
+      }
+      if (why) { skip(why); continue; }
+      const undone = o.undone(top, at, mate.sha);
+      if (undone.length) { skip(`it would set back what the batch holds in ${undone.join(", ")}`); continue; }
+      stacked.push({ mate, commit: at, count: own.length });
+      top = at;
+    }
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+    for (const mate of o.mates) git("update-ref", "-d", localRef(mate.run));
+  }
+  return { top, stacked };
 }
