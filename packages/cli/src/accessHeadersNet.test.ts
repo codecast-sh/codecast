@@ -8,7 +8,9 @@ import { ConvexClient } from "convex/browser";
 import { WebSocketServer } from "ws";
 import { recoveringWebSocket } from "@codecast/shared/network";
 import { cliFetch } from "./cliHttp.js";
-import { fileHeaderSource, headerWebSocket, headersForUrl, installAccessHeaders, withAccessHeaders } from "./accessHeadersNet.js";
+import { fileHeaderSource, headerWebSocket, headersForUrl, installAccessHeaders, knownServerOrigins, withAccessHeaders } from "./accessHeadersNet.js";
+import { ClientCertError, clientCertSource } from "./clientCertNet.js";
+import { CLIENT_CERT_FIX_COMMAND, classifyRetryError } from "./retryQueue.js";
 import { ACCESS_HEADERS_FILE, serializeAccessHeaders, type HeadersByOrigin } from "./accessHeadersStore.js";
 
 // Fake values, built at run time: no real token shape lives in the source.
@@ -308,5 +310,221 @@ describe("a value is never printed", () => {
     const printed = lines.join("\n");
     expect(printed).not.toContain(SECRET);
     expect(printed).not.toContain(ID);
+  });
+});
+
+describe("a client certificate that cannot be opened", () => {
+  const ORIGIN = "https://convex.example.com";
+  const unreadable = () => clientCertSource(() => new Map([[ORIGIN, { cert: "/nowhere/moved.pem", key: "/nowhere/moved.key" }]]));
+  /** A runtime WebSocket that records how it was opened. */
+  const recorded: Array<{ url: string; options: unknown }> = [];
+  class Recording {
+    constructor(url: string | URL, options?: unknown) {
+      recorded.push({ url: String(url), options });
+    }
+    addEventListener() {}
+  }
+
+  test("never throws out of a socket's constructor: Convex reconnects from a timer, where a throw ends the daemon", () => {
+    const err = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      recorded.length = 0;
+      const Socket = headerWebSocket(Recording as unknown as typeof WebSocket, () => new Map(), unreadable());
+      // Opened more than once, as reconnects do: it says why once, and opens without the certificate each time.
+      expect(() => new Socket(`wss://convex.example.com/api/1/sync`)).not.toThrow();
+      expect(() => new Socket(`wss://convex.example.com/api/1/sync`)).not.toThrow();
+      expect(recorded.length).toBe(2);
+      for (const r of recorded) expect(JSON.stringify(r.options ?? null)).not.toContain("tls");
+      const said = err.mock.calls.map((c) => String(c[0]));
+      expect(said.length).toBe(1);
+      expect(said[0]).toContain(ORIGIN);
+      expect(said[0]).toContain("/nowhere/moved.pem");
+      expect(said[0]).toContain(`cast server cert set --server ${ORIGIN}`);
+    } finally {
+      err.mockRestore();
+    }
+  });
+
+  test("a failure that is not a certificate's is not swallowed", () => {
+    const certs = { ...unreadable(), tlsFor: () => { throw new TypeError("a bug"); } };
+    const Socket = headerWebSocket(Recording as unknown as typeof WebSocket, () => new Map(), certs);
+    expect(() => new Socket(`wss://convex.example.com/x`)).toThrow("a bug");
+  });
+});
+
+describe("what a socket says about a certificate, and when it says it again", () => {
+  const ORIGIN = "https://convex.example.com";
+  class Events {
+    static all: Events[] = [];
+    handlers = new Map<string, Array<(e: unknown) => void>>();
+    constructor(_url: string | URL, _options?: unknown) {
+      Events.all.push(this);
+    }
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      this.handlers.set(type, [...(this.handlers.get(type) ?? []), fn]);
+    }
+    fire(type: string) {
+      for (const fn of this.handlers.get(type) ?? []) fn({});
+    }
+  }
+  const rig = () => {
+    Events.all = [];
+    const state = { openable: false, reason: "rejected for one reason", entry: false };
+    const certs = {
+      entryFor: () => (state.entry ? ({ cert: "/c.pem", key: "/k.pem" } as const) : null),
+      knows: () => true,
+      tlsFor: () => {
+        if (!state.openable) throw new ClientCertError(`The client certificate file for ${ORIGIN} can't be opened`);
+        return { cert: "c", key: "k" };
+      },
+      explain: () => new ClientCertError(`${ORIGIN}: ${state.reason}`),
+      rejected: async () => null,
+    };
+    const Socket = headerWebSocket(Events as unknown as typeof WebSocket, () => new Map(), certs);
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    const said = () => spy.mock.calls.map((c) => String(c[0]));
+    return { state, said, spy, connect: () => new Socket(`wss://convex.example.com/sync`) as unknown as Events };
+  };
+
+  test("a line is said once per origin and reason, whatever the runtime's wording: a renewed certificate that is turned down says so after the 'can't be opened' line", () => {
+    const r = rig();
+    try {
+      r.connect();
+      r.connect();
+      expect(r.said()).toEqual([`The client certificate file for ${ORIGIN} can't be opened`]);
+      r.state.openable = true;
+      const a = r.connect();
+      a.fire("error");
+      r.connect().fire("error");
+      expect(r.said()).toEqual([`The client certificate file for ${ORIGIN} can't be opened`, `${ORIGIN}: rejected for one reason`]);
+      // The runtime's wording changes on every attempt (a port, a count): the reason is the same, so nothing more is said and nothing accumulates.
+      for (let i = 0; i < 50; i++) {
+        r.state.reason = `rejected for reason number ${i}`;
+        r.connect().fire("error");
+      }
+      expect(r.said().length).toBe(2);
+      // A different reason (the origin now has a certificate set, so it is rejected, not merely needed) is said.
+      r.state.entry = true;
+      r.connect().fire("error");
+      r.connect().fire("error");
+      expect(r.said().length).toBe(3);
+    } finally {
+      r.spy.mockRestore();
+    }
+  });
+
+  test("a connection that opens starts the origin over, so a later rejection with the same words is said again", () => {
+    const r = rig();
+    try {
+      r.state.openable = true;
+      r.connect().fire("error");
+      r.connect().fire("error");
+      expect(r.said().length).toBe(1);
+      r.connect().fire("open");
+      r.connect().fire("error");
+      expect(r.said().length).toBe(2);
+    } finally {
+      r.spy.mockRestore();
+    }
+  });
+});
+
+describe("an error names the hop that failed, not the first URL", () => {
+  const FIRST = "https://first.example.com";
+  const SECOND = "https://second.example.com";
+  const NGINX = "<html><head><title>400 No required SSL certificate was sent</title></head></html>";
+  const html400 = (url: string) => {
+    const res = new Response(NGINX, { status: 400, headers: { "content-type": "text/html" } });
+    // A response the runtime built after following a redirect carries the last hop's URL.
+    Object.defineProperty(res, "url", { value: url });
+    return res;
+  };
+
+  test("a native redirect from a server that is not known to one that is: the 400 page is read as the second server's", async () => {
+    const certs = clientCertSource(() => new Map(), Date.now, () => [SECOND]);
+    const f = withAccessHeaders((async () => html400(`${SECOND}/api`)) as unknown as typeof fetch, () => new Map(), certs);
+    const err = await f(`${FIRST}/start`).catch((e) => e);
+    expect(err).toBeInstanceOf(ClientCertError);
+    expect(err.message).toContain(SECOND);
+    expect(err.message).not.toContain(FIRST);
+  });
+
+  test("a redirect between two known servers is followed one hop at a time, so the failing hop's address is the one in the error", async () => {
+    const certs = clientCertSource(() => new Map(), Date.now, () => [FIRST, SECOND]);
+    const calls: string[] = [];
+    const base = (async (url: string) => {
+      calls.push(String(url));
+      if (String(url).startsWith(FIRST)) return new Response(null, { status: 302, headers: { location: `${SECOND}/next` } });
+      throw Object.assign(new Error("fetch failed"), { code: "EPROTO", path: `${FIRST}/start` });
+    }) as unknown as typeof fetch;
+    const err = await withAccessHeaders(base, () => new Map(), certs)(`${FIRST}/start`).catch((e) => e);
+    expect(calls).toEqual([`${FIRST}/start`, `${SECOND}/next`]);
+    expect(err).toBeInstanceOf(ClientCertError);
+    expect(err.message).toContain(SECOND);
+    expect(err.message).not.toContain(FIRST);
+  });
+
+  test("a request to a server the CLI does not know goes out untouched, whatever it answers", async () => {
+    const certs = clientCertSource(() => new Map(), Date.now, () => [SECOND]);
+    const boom = new TypeError("fetch failed");
+    const f = withAccessHeaders((async () => { throw boom; }) as unknown as typeof fetch, () => new Map(), certs);
+    expect(await f(`${FIRST}/x`).catch((e) => e)).toBe(boom);
+  });
+});
+
+describe("the servers the CLI knows without a certificate", () => {
+  test("include the managed policy's server, which the daemon reads over config.json's, and get the hint a raw EPROTO would not", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-known-policy-"));
+    const saved = process.env.CONVEX_URL;
+    delete process.env.CONVEX_URL;
+    try {
+      let now = 0;
+      const known = knownServerOrigins(dir, () => new Map(), () => now);
+      expect([...known()]).toEqual([]);
+      // The effective policy the daemon writes (managedPolicy.ts writeEffectivePolicyFile): values and sources.
+      fs.writeFileSync(path.join(dir, "managed-policy.json"), JSON.stringify({ values: { convex_url: "https://managed.example.com", web_url: "https://managed-web.example.com", auto_update: "on" }, sources: {} }));
+      now += 5000;
+      expect([...known()]).toEqual(["https://managed.example.com", "https://managed-web.example.com"]);
+
+      // An EPROTO to that server is said as a certificate matter, which the retry queue holds and never drops.
+      const certs = clientCertSource(() => new Map(), () => now, known);
+      const said = certs.explain("https://managed.example.com/api", Object.assign(new Error("fetch failed"), { code: "EPROTO" }));
+      expect(said).toBeInstanceOf(ClientCertError);
+      expect(said!.message).toContain(`${CLIENT_CERT_FIX_COMMAND} https://managed.example.com`);
+      expect(classifyRetryError(said!.message)).toBe("network");
+      expect(certs.explain("https://unmanaged.example.com/api", Object.assign(new Error("fetch failed"), { code: "EPROTO" }))).toBeNull();
+
+      fs.writeFileSync(path.join(dir, "managed-policy.json"), "{ not json");
+      now += 5000;
+      expect([...known()]).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env.CONVEX_URL;
+      else process.env.CONVEX_URL = saved;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+
+  test("are the configured Convex and web addresses, CONVEX_URL and every origin with access headers, read again when config.json moves", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-known-"));
+    const saved = process.env.CONVEX_URL;
+    delete process.env.CONVEX_URL;
+    try {
+      let now = 0;
+      const known = knownServerOrigins(dir, () => new Map([["https://headers.example.com", pairs()]]), () => now);
+      expect([...known()]).toEqual(["https://headers.example.com"]);
+      fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ convex_url: "https://convex.example.com", web_url: "https://web.example.com", auth_token: "x" }));
+      now += 5000;
+      expect([...known()]).toEqual(["https://convex.example.com", "https://web.example.com", "https://headers.example.com"]);
+      process.env.CONVEX_URL = "https://env.example.com";
+      expect([...known()]).toContain("https://env.example.com");
+      fs.writeFileSync(path.join(dir, "config.json"), "{ not json");
+      now += 5000;
+      expect([...known()]).not.toContain("https://convex.example.com");
+    } finally {
+      if (saved === undefined) delete process.env.CONVEX_URL;
+      else process.env.CONVEX_URL = saved;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

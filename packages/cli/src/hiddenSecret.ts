@@ -6,12 +6,15 @@ import { readStdinBody } from "./sendBody.js";
 
 /** Read a secret from the tty with echo suppressed, so a pasted key never shows on
  *  screen or lands in shell history. Falls back to piped stdin for scripting. */
-export async function promptHiddenSecret(promptText: string, readStdin: () => string = () => readStdinBody()): Promise<string> {
+export async function promptHiddenSecret(promptText: string, readStdin: () => string = () => readStdinBody(), opts: { keepSpaces?: boolean } = {}): Promise<string> {
+  // keepSpaces is for a passphrase, where a leading or trailing space is part of it: only the line ending goes.
+  const finish = (value: string) => (opts.keepSpaces ? value : value.trim());
   if (!process.stdin.isTTY) {
     // Piped or redirected from a file: read the first line of stdin. A
     // synchronous read of fd 0 sees a regular file too; Bun's process.stdin
     // stream ends at once on a file fd after the CLI's startup.
-    return readStdin().split("\n")[0].trim();
+    const first = readStdin().split("\n")[0];
+    return opts.keepSpaces ? first.replace(/\r$/, "") : first.trim();
   }
   process.stdout.write(promptText);
   const stdin = process.stdin;
@@ -28,7 +31,7 @@ export async function promptHiddenSecret(promptText: string, readStdin: () => st
           stdin.setRawMode?.(wasRaw ?? false);
           stdin.pause();
           process.stdout.write("\n");
-          resolve(value.trim());
+          resolve(finish(value));
           return;
         } else if (ch === "\x03") { // Ctrl-C
           stdin.setRawMode?.(wasRaw ?? false);

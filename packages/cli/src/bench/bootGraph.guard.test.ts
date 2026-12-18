@@ -111,11 +111,16 @@ describe("command groups stay off the boot graph", () => {
     // configDir.ts and the shared header rules: on a machine with an access
     // headers file it wraps the process's fetch and WebSocket before anything
     // opens a connection, so every verb, the fast path included, sends them.
-    // Node builtins and those leaves only; the command that writes the file
-    // stays behind the `server` group.
+    // Plus clientCertStore.ts, the same wrapper's client certificate file
+    // format. The half that presents the identity (clientCertNet.ts) is
+    // required only when a client-certs file exists, and only a .p12 needs the
+    // opener (clientCertP12.ts, with node-forge), both off this graph.
+    // Node builtins and those leaves only; the commands that write the files
+    // stay behind the `server` group.
     expect([...graph.nodes.keys()].map(rel).sort()).toEqual([
       "packages/cli/src/accessHeadersBoot.ts", "packages/cli/src/accessHeadersNet.ts", "packages/cli/src/accessHeadersStore.ts",
-      "packages/cli/src/bunIsolation.ts", "packages/cli/src/config/configDir.ts", "packages/cli/src/fastPath.ts", "packages/cli/src/keychainLock.ts",
+      "packages/cli/src/bunIsolation.ts", "packages/cli/src/clientCertStore.ts",
+      "packages/cli/src/config/configDir.ts", "packages/cli/src/fastPath.ts", "packages/cli/src/keychainLock.ts",
       "packages/cli/src/main.ts", "packages/cli/src/proc.ts", "packages/cli/src/slowSync.ts", "packages/cli/src/syncStdio.ts",
       "packages/cli/src/workers/bridge.ts", "packages/shared/contracts/accessHeaders.ts",
     ]);

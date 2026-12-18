@@ -68,6 +68,8 @@ export class AuthExpiredError extends Error {
  */
 export function isAuthError(error: any): boolean {
   const full = (error?.message || String(error)).toLowerCase();
+  // A client certificate that cannot be used (clientCertNet.ts) is not the token: a server named auth.corp and "It expired on" would read as "auth ... expired", pausing every call until `cast auth`, which cannot help. Its text names the command that fixes it (the retry queue's CLIENT_CERT_FIX_COMMAND, held equal to it by clientCertNet.test.ts); this file imports nothing, so the text is repeated.
+  if (error?.name === "ClientCertError" || full.includes("cast server cert set --server")) return false;
   const uncaught = /uncaught (?:convex)?error: ([^\n]*)/.exec(full);
   const message = uncaught ? uncaught[1] : full;
 
