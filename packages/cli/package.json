@@ -1,6 +1,6 @@
 {
   "name": "@codecast/cli",
-  "version": "1.1.511",
+  "version": "1.1.512",
   "description": "Sync coding agent conversations to a shared Convex database",
   "license": "MIT",
   "type": "module",
