@@ -217,6 +217,7 @@ export default function ChatChannelScreen() {
         createdAt: msg.createdAt,
         pendingAgent: msg.agentStatus === 'thinking' || msg.agentStatus === 'streaming',
         deleted: !!msg.deletedAt,
+        standalone: !!msg.call,
         view: msg,
       })),
       { now, lastReadAt: entryReadAtRef.current?.at, viewerId },
