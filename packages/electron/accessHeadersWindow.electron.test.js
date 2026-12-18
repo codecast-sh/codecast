@@ -18,24 +18,29 @@ const os = require("node:os");
 
 const PROBE = () => `
 const { app, BrowserWindow } = require("electron");
+// The page closes its window when it answers. With no listener Electron quits
+// then, which can beat the report below out of the process.
+app.on("window-all-closed", () => {});
+const report = (out, code) => process.stdout.write("PROBE " + JSON.stringify(out) + "\\n", () => app.exit(code));
 const { askHeaders } = require(${JSON.stringify(join(__dirname, "accessHeadersWindow.js"))});
 const form = JSON.parse(process.argv[process.argv.length - 1]);
 app.whenReady().then(async () => {
   const asked = askHeaders(BrowserWindow, { saved: [], convex: "" });
   const win = BrowserWindow.getAllWindows()[0];
   await new Promise((resolve) => win.webContents.once("did-finish-load", resolve));
-  await win.webContents.executeJavaScript(\`(() => {
+  // Saving navigates, and main closes the window on that, which can come before
+  // this call reports back. So it is not awaited: the answer is the signal.
+  win.webContents.executeJavaScript(\`(() => {
     const form = \${JSON.stringify(form)};
     while (document.getElementById("rows").children.length < form.rows.length) document.getElementById("add").click();
     const rows = document.getElementById("rows").children;
     form.rows.forEach((r, i) => { rows[i].children[0].value = r.name; rows[i].children[1].value = r.value; });
     document.getElementById("convex").value = form.convex;
     document.getElementById("form").requestSubmit();
-  })()\`);
+  })()\`).catch((e) => report({ error: String(e) }, 1));
   const answer = await Promise.race([asked, new Promise((resolve) => setTimeout(() => resolve("no answer"), 20000))]);
-  process.stdout.write("PROBE " + JSON.stringify(answer) + "\\n");
-  app.exit(0);
-}).catch((e) => { process.stdout.write("PROBE " + JSON.stringify({ error: String(e) }) + "\\n"); app.exit(1); });
+  report(answer, 0);
+}).catch((e) => report({ error: String(e) }, 1));
 `;
 
 function runProbe(form) {
