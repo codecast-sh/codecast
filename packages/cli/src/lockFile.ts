@@ -44,8 +44,9 @@ function lockFileAgeMs(lockFile: string): number {
 
 /**
  * Who holds an existing lock file: its live holder's pid, "stale" when the
- * holder is dead or held it past `staleMs` (SIGKILL leaves no release), or
- * "young" for an unreadable file too new to be abandoned.
+ * holder is dead or held it past `staleMs` (SIGKILL leaves no release),
+ * "young" for an unreadable file too new to be abandoned, or "gone" when it was
+ * released since the caller's create failed.
  *
  * Why "young": create/write/close is three syscalls, so the winner of the
  * O_EXCL race publishes an EMPTY file for a moment. Reading that as "no pid,
@@ -53,6 +54,12 @@ function lockFileAgeMs(lockFile: string): number {
  * its own — two processes then both believe they hold it, which a 4-process
  * 15-round stress reproduced 4 times. An unreadable file OLDER than the grace
  * is still a corpse.
+ *
+ * Why "gone": a released lock is free, not stale. Judging it stale sent a
+ * waiter on to reclaim it, and its rename then moved a newcomer's live lock
+ * aside; the newcomer released into an empty path and the link back restored
+ * its lock with no one left to remove it, so every waiter timed out behind a
+ * live pid (real.test.ts's 8-writer claim test, red twice in CI at 10.2s).
  */
 function lockHolder(lockFile: string, staleMs: number): Holder {
   let holder: { pid?: number; at?: number } | null = null;
@@ -61,13 +68,17 @@ function lockHolder(lockFile: string, staleMs: number): Holder {
   } catch {
     /* unreadable — a corpse, or a holder still mid-write */
   }
-  if (!holder && lockFileAgeMs(lockFile) < HOLDER_STAMP_GRACE_MS) return "young";
+  if (!holder) {
+    const ageMs = lockFileAgeMs(lockFile);
+    if (ageMs === Number.POSITIVE_INFINITY) return "gone";
+    if (ageMs < HOLDER_STAMP_GRACE_MS) return "young";
+  }
   holder ??= {};
   const stale = !holder.pid || !isPidAlive(holder.pid) || !holder.at || Date.now() - holder.at > staleMs;
   return stale ? "stale" : holder.pid!;
 }
 
-type Holder = number | "stale" | "young";
+type Holder = number | "stale" | "young" | "gone";
 
 // A reclaim is a re-read and an unlink. A claim on it older than this was left
 // by a waiter killed between the two (or its pid has since been reused).
@@ -219,6 +230,7 @@ export function withFileLockSync<T>(lockFile: string, fn: () => T, opts: { waitM
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + waitMs;
   const pause = new Int32Array(new SharedArrayBuffer(4));
+  let sawGone = false;
   let stamp: string;
   for (;;) {
     try {
@@ -229,6 +241,11 @@ export function withFileLockSync<T>(lockFile: string, fn: () => T, opts: { waitM
       break;
     } catch {
       const holder = lockHolder(lockFile, staleMs);
+      // Released since our create failed: take it at once (a free path that keeps failing waits like any other).
+      if (holder === "gone" && !sawGone) {
+        sawGone = true;
+        continue;
+      }
       if (holder === "stale" && breakStaleLock(lockFile, staleMs)) continue;
       if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs));
       Atomics.wait(pause, 0, 0, 5);
@@ -266,6 +283,7 @@ export async function acquireFileLock(lockFile: string, opts: FileLockOptions = 
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + waitMs;
   let announced = false;
+  let sawGone = false;
   for (;;) {
     try {
       const fd = fs.openSync(lockFile, "wx", 0o600);
@@ -301,6 +319,16 @@ export async function acquireFileLock(lockFile: string, opts: FileLockOptions = 
       // A holder mid-write: wait for its stamp instead of stealing (lockHolder).
       if (holder === "young") {
         await sleep(20);
+        continue;
+      }
+      // Released since our create failed: take it at once. A path that stays free while create keeps failing (an
+      // unwritable directory) waits between tries and gives up at the deadline.
+      if (holder === "gone") {
+        if (sawGone) {
+          if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs, opts.describe));
+          await sleep(20);
+        }
+        sawGone = true;
         continue;
       }
       if (holder === "stale") {
