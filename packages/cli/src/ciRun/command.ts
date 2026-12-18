@@ -157,6 +157,14 @@ async function releaseLease(lease: Lease | undefined, deps: Deps): Promise<void>
   await deps.post?.("/cli/ci/lease/release", lease.key).catch((err) => deps.log(`lease release failed: ${err instanceof Error ? err.message : String(err)}`));
 }
 
+/** An infra first attempt, recorded nowhere: its directory set aside, this host leaving the sha alone a while, the lease queued again. */
+async function requeue(out: string, sha: string, lane: string, host: string, lease: Lease, deps: Deps): Promise<void> {
+  const aside = existsSync(out) ? setAside(out) : null;
+  markAvoid(sha, lane);
+  await releaseLease(lease, deps);
+  deps.log(`${sha.slice(0, 12)}: infra on ${host}; queued again for another host, not recorded${aside ? ` (kept in ${aside})` : ""}`);
+}
+
 async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: Lease, concluded: (c: string) => void = () => {}): Promise<number> {
   const repoDir = path.resolve(opts.repo ?? process.env.CODECAST_CWD ?? process.cwd());
   const lane: JobOs = opts.os ?? (process.platform === "darwin" ? "darwin" : "linux");
@@ -204,8 +212,8 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
       }).catch((err) => deps.log(`lease heartbeat failed: ${err instanceof Error ? err.message : String(err)}`));
     }, 30_000);
   }
-  try {
   const out = path.resolve(opts.out ?? (opts.unsandboxed ? path.join(os.tmpdir(), "castci", id) : path.join(os.homedir(), "ci", "runs", `${sha}-${lane}${opts.workflow ? `-${path.basename(opts.workflow).replace(/\.ya?ml$/, "")}` : ""}`)));
+  try {
   // A sha run again here (a retry, a lease taken back) starts from an empty verdict directory: job logs append, and
   // the last run's lines would read as this run's failures.
   for (const stale of ["jobs", "runner.log", "verdict.json", "not-triggered.txt", "admission.json", "resources.json"]) rmSync(path.join(out, stale), { recursive: true, force: true });
@@ -297,10 +305,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   // An infra first attempt goes again on another host before anything is recorded (Union's dispatcher does the same):
   // its directory is set aside, this host leaves the sha alone for a while, and the lease goes back on the queue.
   if (lease?.key && !lease.lost && requeueInfra({ conclusion: verdict.conclusion, attempt: opts.attempt, enabled: config.host.requeue_infra, partial: !!only })) {
-    const aside = setAside(out);
-    markAvoid(sha, lane);
-    await releaseLease(lease, deps);
-    deps.log(`${sha.slice(0, 12)}: infra on ${host}; queued again for another host, not recorded (kept in ${aside})`);
+    await requeue(out, sha, lane, host, lease, deps);
     concluded("infra");
     return RUN_EXIT.infra;
   }
@@ -312,6 +317,15 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   } else if (only) deps.log("partial run (--only): not recorded");
   concluded(verdict.conclusion ?? "infra");
   return RUN_EXIT[verdict.conclusion ?? "infra"];
+  } catch (err) {
+    // A runner that threw (its host, the verdict store) judged nothing: like an infra verdict, a lease's first attempt
+    // goes again on another host rather than ending infra.
+    if (!lease?.key || lease.lost || lease.released || !requeueInfra({ conclusion: "infra", attempt: opts.attempt, enabled: config.host.requeue_infra, partial: !!opts.only })) throw err;
+    deps.log(`${sha.slice(0, 12)}: the runner failed on ${host}: ${err instanceof Error ? err.message : String(err)}`);
+    stopRun();
+    await requeue(out, sha, lane, host, lease, deps);
+    concluded("infra");
+    return RUN_EXIT.infra;
   } finally {
     if (leaseTimer) clearInterval(leaseTimer);
   }
