@@ -384,7 +384,7 @@ The desktop app is an Electron shell that loads your web dashboard with native O
 
 You don't need your own build to use the desktop app with a self-hosted server. In the app menu, choose Codecast > Use Another Server and enter your web app's address (`https://yourdomain.com`). A dialog names the address and asks you to confirm, since that site gets the same native access the app gives codecast.sh. The app then relaunches on your server. Codecast > Use codecast.sh, shown while a custom server is active, switches back.
 
-Only the menu can change the server: no link or web page can. `CODECAST_URL`, when set, still wins over the menu choice. If your server sits behind Cloudflare Access or Pangolin, see [Behind Cloudflare Access or Pangolin](#behind-cloudflare-access-or-pangolin) for the Access Headers menu item.
+Only the menu can change the server: no link or web page can. `CODECAST_URL`, when set, still wins over the menu choice. If your server sits behind Cloudflare Access or Pangolin, see [Behind Cloudflare Access or Pangolin](#behind-cloudflare-access-or-pangolin) for the Access Headers menu item, and [Behind a proxy that asks for a client certificate](#behind-a-proxy-that-asks-for-a-client-certificate) for the Client Certificate one.
 
 ### Build for local use
 
@@ -576,6 +576,34 @@ Machines on your tailnet need no token if they skip the proxy. With split DNS, `
 One limit on the desktop app. Apps you install in Codecast and browser panes run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
 
 Two limits on the phone. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers yet, so a conversation loads its new rows when the app opens instead of before.
+
+### Behind a proxy that asks for a client certificate
+
+A proxy can ask every client for a certificate (nginx `ssl_verify_client on`, Cloudflare Access with mTLS, Caddy client auth). The desktop app, the CLI and the daemon can present one. It is the same identity a browser would send, and it comes on top of the access headers above and your Convex sign-in. The phone app does not present one yet.
+
+Every client presents the certificate only to the server's exact origin (scheme, host and port), never after a redirect to another origin, and never writes a key or passphrase to a log, an error or a report. One identity is kept per origin. A setup with no certificate behaves as before.
+
+**Desktop app.** Install your certificate where the operating system keeps them (Keychain Access on macOS, the Windows certificate store, the NSS database on Linux), then choose the server (Codecast > Use Another Server). The first time the server asks for a certificate, the app opens a list of the ones the system offers, even when there is only one, so an unrelated identity (a corporate one, say) is never sent without your say. It remembers the choice for that server's origin by the certificate's fingerprint, and from then on answers the request with it: for the app's windows and the live-query socket (the app's own main process makes no request to your server). The key never leaves the system store. The app answers only for your server's web address and for the Convex address you entered under Access Headers (it is a different host if it is a separate site, such as `https://convex.yourdomain.com`). If only a certificate guards that Convex host, open Access Headers, enter the Convex address and leave the headers empty: the address is saved by itself and the app restarts. Only the app's own windows get the certificate. A browser pane, an installed app and any other site get no certificate at all (the app answers them with none and never opens the list for them), so a page you browse cannot use your identity to reach your server. The same holds for any other site that asks for a client certificate while you use a self-hosted server: it gets none, in a pane too. Codecast > **Client Certificate** shows the identity it remembers and has **Choose Again**, which forgets it and restarts the app. Choosing another server, or Use codecast.sh, forgets the choice. How a refusal looks depends on the proxy. One that ends the TLS handshake (Caddy, Envoy, a TLS terminator) makes the page fail to load, and the app then names the server and points to this menu item. One that finishes the handshake and answers with its own page does not: nginx `ssl_verify_client on` shows `400 Bad Request` with `No required SSL certificate was sent` or `The SSL certificate error`, and Cloudflare Access with mTLS shows a 403 page. The app cannot tell those pages from any other error page and shows them as they came, so when you see one, check the identity in Codecast > Client Certificate, and that the certificate is installed, has not expired and is signed by the CA the proxy trusts.
+
+**CLI and daemon.** Give the certificate and key (PEM files) or a `.p12`. The passphrase of a `.p12` or of an encrypted key is read from a file, from stdin or from a hidden prompt, and there is no flag that takes it as a value:
+
+```bash
+cast config convex_url https://convex.yourdomain.com
+cast server cert set --cert ~/certs/me.pem --key ~/certs/me.key
+cast server cert set --p12 ~/certs/me.p12 --passphrase-file ~/certs/me.pass
+printf '%s' "$PASS" | cast server cert set --p12 ~/certs/me.p12 --passphrase-stdin    # from a script
+cast server cert show                                                                  # paths, subject and expiry, never a key or passphrase
+cast server cert rm
+cast restart                                                                           # once, after the first certificate: a running daemon picks the file up on its next start
+```
+
+The certificate applies to your configured `convex_url` origin (a server your organization sets through managed policy counts as configured). Add `--server <url>` for another origin, such as the web app's. The address must be https. The files stay where you keep them: `cast` reads them when a request needs them, so a certificate you renew in place is used without a restart. What is stored is their paths, and the passphrase if there is one, in `~/.codecast/client-certs.json`, mode 0600 (on Windows the file is private through your profile folder's permissions), next to your sign-in and apart from `config.json`. `set` opens the identity first, so a wrong passphrase, or a key that is not the certificate's, is refused then and nothing is saved. A `.p12` is opened in memory, and no decrypted copy is written. `cast` and the daemon present the certificate on every HTTP request and on the Convex socket to that origin, and to the `curl` call `cast cloud` makes to it (curl gets the file paths and the passphrase on stdin, never in its arguments).
+
+When the server turns the connection down, the error names the server and the command to run: a certificate that was not accepted points to `cast server cert show` and `cast server cert set --server <origin>`. A proxy that ends the TLS handshake (Caddy, Envoy) makes the connection fail, and a server you have no certificate for shows the `set` command with its `--cert`, `--key` and `--p12` options, but only for your configured server (`convex_url` and `web_url`) and the servers you set access headers for, never for any other https host `cast` talks to. nginx `ssl_verify_client on` finishes the handshake and answers `400` with an HTML page (`No required SSL certificate was sent`, or `The SSL certificate error` for a certificate its CA did not sign): for those servers `cast` reads that page and gives the same error, naming the server and the command, and every other 400 is shown as it came. Cloudflare Access with mTLS answers `403`, which `cast` cannot tell from any other 403: if one comes back for a server that has a certificate, run `cast server cert show` to see that it opens and has not expired, then check the certificate against the rule in Cloudflare. A dropped connection keeps its own error and gets the same hint after it. The Convex socket is one of those: Bun reports a rejected certificate there only as `Connection ended`, so for a server that has a certificate set `cast` says that as a likely rejection, once for each distinct reason. The daemon holds what it was sending and tries again, so a certificate you are renewing never loses a conversation's sync.
+
+The certificate is presented only by the installed `codecast` binary (Bun). The npm package runs on Node, which ignores it: `cast server cert set` and `show` warn you when that is the copy running, and a server that needs a certificate does not work with the npm package.
+
+The paths in the table above are called by browsers, OAuth providers and webhook senders, which cannot present your certificate. Keep them outside the proxy's certificate check, as you keep them outside its token check.
 
 ---
 
@@ -823,7 +851,7 @@ The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 | `web_url` | Web dashboard URL |
 | `auth_token` | User auth token (set by `cast auth`) |
 
-`cast config` lists every key and sets one: `cast config <key> <value>`. Headers for an access proxy are not config keys: see `cast server headers` under [Behind Cloudflare Access or Pangolin](#behind-cloudflare-access-or-pangolin).
+`cast config` lists every key and sets one: `cast config <key> <value>`. Headers for an access proxy are not config keys: see `cast server headers` under [Behind Cloudflare Access or Pangolin](#behind-cloudflare-access-or-pangolin). Nor is a client certificate: see `cast server cert` under [Behind a proxy that asks for a client certificate](#behind-a-proxy-that-asks-for-a-client-certificate).
 
 ### CLI Deploy (`packages/cli/.env.deploy`)
 
