@@ -23428,7 +23428,8 @@ program.hook('preAction', (thisCommand, actionCommand) => {
   if (process.env.DEBUG_CLI) {
     console.error(`[DEBUG] preAction hook: cmd=${cmdName} args=${args}`);
   }
-  // `mcp connect` is an agent's MCP server: it posts to the backend itself and starts nothing beside it.
+  // `mcp connect` is an agent's MCP server and `server headers` sets what sign-in itself needs: neither starts anything beside it.
+  if (actionCommand.parent?.parent?.name() === 'server') return;
   if (cmdName === 'connect' && actionCommand.parent?.name() === 'mcp') return;
   const internalCmds = ['start', 'stop', 'status', 'daemon', 'codecast', '_daemon', '_watchdog', 'auth', 'login', 'update', 'agent-context', 'config', 'register', 'unregister', 'relay'];
   if (!internalCmds.includes(cmdName)) {

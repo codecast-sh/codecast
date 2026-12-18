@@ -151,4 +151,17 @@ still the definition a person approved, only for a session of that workspace,
 and every call is logged without its arguments or its answer.`,
     load: () => import("./mcpCommand.js").then((m) => m.registerMcpCommand),
   },
+  {
+    token: "server",
+    description: `Your self-hosted server: the headers its access proxy wants
+
+  cast server headers ls                       Each server with headers set and their names, never a value
+  cast server headers set <name> [--server u]  The value comes from a hidden prompt or stdin, never an argument
+  cast server headers rm <name> [--server u]
+
+For a server behind Cloudflare Access (CF-Access-Client-Id, CF-Access-Client-Secret) or Pangolin
+(P-Access-Token-Id, P-Access-Token). They are kept in ~/.codecast/access-headers.json, mode 0600,
+and sent only to that server's exact origin, never after a redirect to another one.`,
+    load: () => import("./accessHeadersCommand.js").then((m) => m.registerServerCommand),
+  },
 ];

@@ -157,7 +157,7 @@ test("a confirmed server is stored as its origin and the app relaunches", async 
   assert.match(confirm.detail, /native access/);
   assert.equal(confirm.buttons[confirm.defaultId], "Cancel", "Cancel is the default");
   assert.equal(confirm.cancelId, confirm.defaultId);
-  assert.deepEqual(r.writes, [{ customServer: "https://codecast.example.com" }]);
+  assert.deepEqual(r.writes, [{ customServer: "https://codecast.example.com", customServerAccess: undefined }]);
   assert.equal(r.relaunches(), 1);
 });
 
@@ -188,12 +188,20 @@ test("with CODECAST_URL set, choosing a server only says the variable wins", asy
   assert.deepEqual(r.writes, []);
 });
 
+test("choosing the server this run already loads writes nothing, so its saved access headers stay", async () => {
+  const r = rig({ reply: `set:${encodeURIComponent("https://codecast.example.com/inbox")}`, confirm: 1, current: "https://codecast.example.com" });
+  await r.sw.choose();
+  assert.deepEqual(r.writes, []);
+  assert.equal(r.boxes.length, 0, "no confirm is shown");
+  assert.equal(r.relaunches(), 0);
+});
+
 test("Use codecast.sh clears the stored server after a confirm that defaults to Cancel", async () => {
   const r = rig({ reply: "cancel", confirm: 1, current: "https://codecast.example.com" });
   await r.sw.reset();
   const box = r.boxes[0];
   assert.equal(box.buttons[box.defaultId], "Cancel");
-  assert.deepEqual(r.writes, [{ customServer: undefined }]);
+  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined }]);
   assert.equal(r.relaunches(), 1);
 
   const none = rig({ reply: "cancel", confirm: 1, current: null });
@@ -205,7 +213,7 @@ test("Use codecast.sh clears the stored server after a confirm that defaults to 
 test("typing codecast.sh on a custom server goes back to codecast.sh", async () => {
   const r = rig({ reply: `set:${encodeURIComponent("codecast.sh")}`, confirm: 1, current: "https://codecast.example.com" });
   await r.sw.choose();
-  assert.deepEqual(r.writes, [{ customServer: undefined }]);
+  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined }]);
 });
 
 test("a second press while the window is open opens no second window", async () => {
