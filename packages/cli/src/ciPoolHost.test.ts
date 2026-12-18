@@ -193,7 +193,7 @@ describe("the CI pool's daemon tick", () => {
   });
 
   /** A repository whose main carries `ci.toml`, mirrored, with one commit queued; HOME is the test's own. */
-  function hostWorld(name: string, ciToml: string) {
+  function hostWorld(name: string, ciToml: string, running: Array<{ sha: string; host: string; status: string }> = []) {
     const dir = mkdtempSync(path.join(tmp, `${name}-`));
     const origin = path.join(dir, "origin");
     mkdirSync(path.join(origin, ".codecast"), { recursive: true });
@@ -208,7 +208,7 @@ describe("the CI pool's daemon tick", () => {
     const post = async (route: string, body: any) => {
       calls.push(route.split("/").pop()!);
       if (route.endsWith("/enqueue") || route.endsWith("/register-pool")) return {};
-      if (route.endsWith("/pending")) return { leases: [{ sha, event: "push" }] };
+      if (route.endsWith("/pending")) return { leases: [{ sha, event: "push" }], running };
       if (route.endsWith("/claim")) return { claimed: true, lease: { sha: body.sha, attempts: 2 } };
       throw new Error(`unexpected ${route}`);
     };
@@ -285,8 +285,8 @@ describe("the CI pool's daemon tick", () => {
     expect(started).toHaveLength(1);
   });
 
-  test("a sha this host gave back after an infra run is left for another host", async () => {
-    const w = hostWorld("avoid", "");
+  test("a sha this host gave back after an infra run is left for another host awake on the lane", async () => {
+    const w = hostWorld("avoid", "", [{ sha: "c".repeat(40), host: "line-3", status: "running" }]);
     const started: string[][] = [];
     await withHome(w.home, async () => {
       markAvoid(w.sha, "linux");
@@ -295,6 +295,19 @@ describe("the CI pool's daemon tick", () => {
       expect(w.calls).not.toContain("claim");
       expect(started).toEqual([]);
     });
+  });
+
+  test("with no other host awake on the lane, a sha this host gave back is taken at once, not after AVOID_MS", async () => {
+    for (const running of [[], [{ sha: "c".repeat(40), host: "line-2", status: "running" }]]) {
+      const w = hostWorld("alone", "", running);
+      const started: string[][] = [];
+      await withHome(w.home, async () => {
+        markAvoid(w.sha, "linux");
+        await tickCiPool({ marker: w.marker, post: w.post, log: () => {}, spawnRun: (a) => { started.push(a); return process.pid; } });
+        expect(w.calls).toContain("claim");
+        expect(started).toHaveLength(1);
+      });
+    }
   });
 
   test("a wrong ci.toml on main stops the host taking runs, and says so", async () => {

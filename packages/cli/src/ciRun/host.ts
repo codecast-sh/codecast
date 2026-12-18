@@ -9,7 +9,8 @@
 // - Admission: a run starts only while MemAvailable, memory pressure (full avg60) and CPU pressure (some avg60) are
 //   within ci.toml's [host] thresholds; otherwise it is refused with the readings, and the pool tick leaves the lease.
 // - Requeue once: a lease run that ends infra on its first attempt gives the sha back unrecorded and marks it here,
-//   so this host leaves it to another for AVOID_MS (a lone host takes its own retry after that).
+//   so this host leaves it to another for AVOID_MS while another host holds a live run on the lane (ciPoolHost.ts); a
+//   host with none awake beside it takes its own retry at once.
 
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import os from "node:os";
