@@ -3,7 +3,8 @@
 // full, and the merge of an isolated worker's changes into its parent's
 // checkout when it finishes done.
 //
-// A worker's slot lives on its own row (`subagent_slot`). Three things move it:
+// A running worker's slot is a subagent_slots row; a queued one is "queued" on
+// the worker's conversation (`subagent_slot`). Three things move it:
 //   spawn    spawn.createSessionFromCli files the row queued, then drains the
 //            queue, which starts it at once when its limits have room
 //   end      a done or blocked declaration (cast state, cast task done,

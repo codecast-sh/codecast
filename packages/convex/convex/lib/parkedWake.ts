@@ -149,7 +149,10 @@ async function hasHeldWorker(ctx: { db: any }, convId: Id<"conversations">): Pro
 }
 
 /** How many of a session's slotless children the "worker" stamp reads, newest
- *  first. Agent-tool children are slotless too, so the read is bounded. */
+ *  first. Agent-tool children are slotless too, so the read is bounded. A
+ *  running worker reads slotless as well (its slot is a subagent_slots row),
+ *  but the scan only runs when the session has none: hasHeldWorker stamps
+ *  "worker" first. */
 const SLEEPING_WORKER_SCAN = 50;
 
 /** A worker under this session gave its fleet slot up to sleep, pinned dormant

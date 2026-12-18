@@ -3,10 +3,11 @@
  * once, the queue a spawn joins when either limit is full, and what happened
  * to an isolated worker's changes when it finished.
  *
- * A subagent spawned with `cast spawn --subagent` takes a slot. The slot is the
- * row's own field (`subagent_slot`): "running" while the worker holds it,
- * "queued" while it waits, absent once the worker ends (done, blocked or
- * killed) or for rows the fleet never counted.
+ * A subagent spawned with `cast spawn --subagent` takes a slot. While it waits
+ * the slot is the row's own field (`subagent_slot`: "queued"); while the worker
+ * runs it is a `subagent_slots` row, and the field is absent. Both are gone once
+ * the worker ends (done, blocked or killed). Workers that started before that
+ * table may still read "running" on their own row until they end.
  *
  * Two limits, each owned by whoever it protects. The per-session limit is the
  * spawner's (`cast config subagents.per_session 6` where it runs) and rides on
