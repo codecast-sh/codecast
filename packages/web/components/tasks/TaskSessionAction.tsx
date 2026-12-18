@@ -5,7 +5,8 @@
 // finished and is theirs. The session lands in the sidebar and the surface
 // stays where it is: the button turns into the session's chip, so the next
 // task can be started from the same place (the end of a session that filed
-// several follow-ups).
+// several follow-ups). The caret beside it opens the new-session composer on
+// the task, for a start with every pick a new session has (ship it among them).
 
 import { useCallback, useState } from "react";
 import { ChevronDown, Loader2 } from "lucide-react";
@@ -18,6 +19,7 @@ import { AgentTypeIcon } from "../AgentTypeIcon";
 import { EntityIdPill } from "../EntityIdPill";
 import { RevealHostCtx } from "../../lib/revealHost";
 import { useEntityResolution } from "../../lib/entityDisplay";
+import { openTaskCompose, type ComposeTask } from "../../lib/taskCompose";
 import { filerWorksTask, orderTaskSessions, sessionHoldsTask, taskSessionAction, type TaskSessionRead } from "../../lib/taskSessionAction";
 
 function agentLabelOf(agentType: string): string {
@@ -94,15 +96,16 @@ function useTaskSessionAction(task: { _id?: string; conversation_ids?: string[] 
 }
 
 /** Start or Resume, in the shape of the surface's other buttons (28px, 8px
- *  radius, 12px semibold), with the agent's own glyph. `onPick` adds a caret
- *  that opens the agent picker for a new session with another agent. */
-export function TaskSessionButton({ action, shortId, session, onPick, onPressed }: {
+ *  radius, 12px semibold), with the agent's own glyph. Its caret opens the
+ *  new-session composer bound to the task, for a new session with every pick
+ *  (agent, machine, checkout, ship it): lib/taskCompose. */
+export function TaskSessionButton({ action, task, session, onPressed }: {
   action: "start" | "resume";
-  shortId: string;
+  task: ComposeTask;
   session: TaskSessionRead | null;
-  onPick?: () => void;
   onPressed: (conversationId: string) => void;
 }) {
+  const shortId = task.short_id;
   const defaultAgent = useDefaultAgentType();
   const [busy, setBusy] = useState(false);
   const agentType = action === "resume" ? session?.agentType ?? defaultAgent : defaultAgent;
@@ -148,17 +151,16 @@ export function TaskSessionButton({ action, shortId, session, onPick, onPressed 
           : <AgentTypeIcon agentType={agentType} className="h-3.5 w-3.5" mono />}
         {busy ? "Starting" : verb}
       </button>
-      {onPick && (
-        <button
-          type="button"
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); onPick(); }}
-          title="Start with another agent"
-          aria-label="Start with another agent"
-          className="inline-flex items-center border-l border-white/25 px-1.5 hover:bg-white/10"
-        >
-          <ChevronDown className="h-3.5 w-3.5" />
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); openTaskCompose(task, { agentType }); }}
+        data-task-session-options
+        title="Start with options: agent, machine, checkout, ship it"
+        aria-label="Start with options"
+        className="inline-flex items-center border-l border-white/25 px-1.5 hover:bg-white/10"
+      >
+        <ChevronDown className="h-3.5 w-3.5" />
+      </button>
     </span>
   );
 }
@@ -166,14 +168,14 @@ export function TaskSessionButton({ action, shortId, session, onPick, onPressed 
 /** The task page header's control: Start or Resume, then the session's chip
  *  once pressed. Nothing while a session holds the task (its section below
  *  the header shows it). */
-export function TaskHeadSessionControl({ task, onPick }: { task: any; onPick?: () => void }) {
+export function TaskHeadSessionControl({ task }: { task: any }) {
   const { probes, worker, action, pressedId, onPressed } = useTaskSessionAction(task);
   return (
     <>
       {probes}
       {pressedId
         ? <SessionChip id={pressedId} />
-        : action && task.short_id && <TaskSessionButton action={action} shortId={task.short_id} session={worker} onPick={onPick} onPressed={onPressed} />}
+        : action && task.short_id && <TaskSessionButton action={action} task={task} session={worker} onPressed={onPressed} />}
     </>
   );
 }
@@ -192,7 +194,7 @@ export function TaskCardBand({ task, open }: { task: any; open: React.ReactNode 
         )}
       </span>
       <span className="inline-flex shrink-0 items-center gap-1.5">
-        {action && task.short_id && <TaskSessionButton action={action} shortId={task.short_id} session={worker} onPressed={onPressed} />}
+        {action && task.short_id && <TaskSessionButton action={action} task={task} session={worker} onPressed={onPressed} />}
         {open}
       </span>
     </div>

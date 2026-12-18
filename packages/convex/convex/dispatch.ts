@@ -48,8 +48,8 @@ import { resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember,
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
-import { addDepCore, removeDepCore, resolveAssigneeToUserId, recalcPlanProgress, subscribeUser } from "./tasks";
-import { resolveWorkerParentConversation, resolveTaskGitContext } from "./lib/taskLaunch";
+import { addDepCore, notePickupOnIssue, removeDepCore, resolveAssigneeToUserId, recalcPlanProgress, subscribeUser } from "./tasks";
+import { resolveWorkerParentConversation, resolveTaskGitContext, withTaskBrief } from "./lib/taskLaunch";
 import { api, internal } from "./_generated/api";
 import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
 import { VAULT_SIDE_EFFECTS } from "./dispatchVault";
@@ -1173,7 +1173,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; /** Started to do the linked task (SessionStart). */ task_start?: boolean; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
     // Fire and forget: this same create, out of sight, with the request as its first turn (spawn.ts).
     if (opts.fire_and_forget && !isHostedAgentType(opts.agent_type)) return await createFireAndForget(ctx, userId, opts, (rest) => SIDE_EFFECTS.createSession(ctx, userId, [rest]));
     // A hosted conversation (the simple lane's assistant) runs in this
@@ -1441,10 +1441,18 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (handThread) await handThreadToSession(ctx as any, userId, (await ctx.db.get(conversationId))!, handThread);
     // Started from a priority: mapped to it, after any task link, so the priority the person chose wins.
     await linkStartedSession(ctx, userId, conversationId, opts);
+    // Started to do the task (a composer opened on it), as spawnSessionForTask starts one: its issue hears a
+    // session took it and its first message carries the brief (withTaskBrief). A chat about the task is neither.
+    const startedTask = opts.task_start ? linkedTask : null;
+    if (startedTask) {
+      await ctx.db.patch(conversationId, { task_start: true });
+      await notePickupOnIssue(ctx, startedTask, conversationId);
+    }
 
     const daemonType = fromConvexAgentType(agentType);
-    // Per-session model/effort, stamped on the row and passed to the start.
-    const launch = await stampLaunchModel(ctx, conversationId, agentType, opts);
+    // Per-session model/effort, stamped on the row and passed to the start: what the composer picked, else the
+    // task's own execution hints on a start to do it (task-graph.md TG8).
+    const launch = await stampLaunchModel(ctx, conversationId, agentType, { model: opts.model ?? startedTask?.model, effort: opts.effort ?? startedTask?.effort });
     // A cloud session starts nowhere yet: the browser cannot SSH, so an online
     // local daemon prepares the host (wake, refresh the checkout, acquire a
     // worktree) and then places the row, and placement is what enqueues the
@@ -1577,7 +1585,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     const stampQuotes = quoteClientIds && clientId ? quoteClientIds : undefined;
     const waiting = await quotesWaiting(ctx, conversation._id, stampQuotes);
     const queued = await enqueuePendingMessage(ctx, conversation, userId, {
-      content: await composerSendContent(ctx, conversation._id, userId, content),
+      content: await withTaskBrief(ctx, conversation, await composerSendContent(ctx, conversation._id, userId, content), clientId),
       image_storage_ids: imageIds?.length ? (imageIds as any) : undefined,
       client_id: clientId,
       human: true,

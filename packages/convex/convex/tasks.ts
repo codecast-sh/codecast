@@ -4140,21 +4140,17 @@ export async function spawnSessionForTask(
     queueable: true,
   });
 
-  // S7: tell the provider issue that a session took it, exactly once per
-  // spawn. Written as a normal task comment and pushed outward by the same
-  // schedulePushComment every other outbound comment uses, so the link lands
-  // in both places and there is no second outbound path to keep true.
-  if (task.external) {
-    const commentId = await insertTaskComment(ctx, task._id, {
-      author: "codecast",
-      text: `Codecast session ${shortId} picked this up: ${webBaseUrl()}/conversation/${conversationId}`,
-      comment_type: "note",
-      conversation_id: conversationId,
-    });
-    await schedulePushComment(ctx, task, commentId);
-  }
+  await notePickupOnIssue(ctx, task, conversationId);
 
   return { conversationId, sessionId };
+}
+
+/** S7: tell the provider issue a session took it, once per start (this spawn, or dispatch createSession on a task):
+ *  a task comment pushed outward by the one schedulePushComment path, so the link lands in both places. */
+export async function notePickupOnIssue(ctx: any, task: any, conversationId: Id<"conversations">): Promise<void> {
+  if (!task.external) return;
+  const text = `Codecast session ${conversationId.toString().slice(0, 7)} picked this up: ${webBaseUrl()}/conversation/${conversationId}`;
+  await schedulePushComment(ctx, task, await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "note", conversation_id: conversationId }));
 }
 
 export const assignToAgent = mutation({

@@ -63,8 +63,13 @@ type StartFolderState = PriorityRowsState & {
 
 /** The Start folder for priority `shortId` off the store, or null (lib/priorityStartFolder startFolderFor). */
 export function startFolderInStore(st: StartFolderState, shortId: string): StartFolder | null {
+  return workspaceStartFolderInStore(st, priorityWorkspaceIn(st, shortId));
+}
+
+/** The Start folder for a workspace (`team:<id>`) off the store, or null: a team task's start uses it too (lib/taskCompose). */
+export function workspaceStartFolderInStore(st: StartFolderState, workspace: string | undefined): StartFolder | null {
   const key = settingsDataKey("directoryMappings", st.currentUser?._id ? String(st.currentUser._id) : null);
   const rules = (key ? st.settingsData?.[key]?.value : undefined) as FolderRule[] | undefined;
   const roster = (st.machineRoster ?? []) as MachineCandidate[];
-  return startFolderFor(priorityWorkspaceIn(st, shortId), rules, (st.recentProjects ?? []).map((p) => p.path), (p) => pathOnMyMachines(roster, p));
+  return startFolderFor(workspace, rules, (st.recentProjects ?? []).map((p) => p.path), (p) => pathOnMyMachines(roster, p));
 }
