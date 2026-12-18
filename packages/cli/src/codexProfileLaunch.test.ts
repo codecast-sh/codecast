@@ -198,6 +198,17 @@ describe("a server that cannot be read", () => {
     expect(fs.readFileSync(memo, "utf8")).toBe('{"c1": {"id": "wor');
   });
 
+  test("a pane resume that carries the conversation's profile reads no conversation row", async () => {
+    let asked = 0;
+    const counting = { getProjectInfo: async () => { asked++; throw new Error("offline"); } };
+    await expect(refuseCodexProfilePane(counting, "c1", undefined, { id: "work" })).rejects.toBeInstanceOf(CodexProfilePaneError);
+    await expect(refuseCodexProfilePane(counting, "c1", undefined, null)).resolves.toBeUndefined();
+    expect(asked).toBe(0);
+    // A command that does not say asks the conversation, as before.
+    await expect(refuseCodexProfilePane(counting, "c1", undefined, undefined)).rejects.toBeInstanceOf(CodexProfileLookupError);
+    expect(asked).toBe(1);
+  });
+
   test("a thread this machine has a record of answers from that record, without asking the server", async () => {
     let asked = 0;
     const counting = { getProjectInfo: async () => { asked++; throw new Error("offline"); } };

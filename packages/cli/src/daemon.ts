@@ -79,7 +79,7 @@ import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
-import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
+import type { CodexProfileChoice, ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexProfileServers } from "./codexProfileServers.js";
 import type { CodexHomePin } from "./profileShared.js";
 export { buildAppServerStreamingTailMessages };
@@ -8979,6 +8979,7 @@ async function executeRemoteCommand(
           ...USER_RESUME,
           ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
           ...(typeof parsed.effort === "string" ? { effort: parsed.effort } : {}),
+          ...(fromConvexAgentType(parsed.agent_type) === "codex" ? { codexProfile: (await import("./codexProfileLaunch.js")).carriedCodexProfile(parsed) } : {}),
         };
         if (!sessionId) {
           error = "Missing session_id";
@@ -24871,6 +24872,8 @@ export type ResumeOptions = {
   duringBackendSwitch?: boolean;
   /** The permission mode the session ran in on the backend it leaves (a backend switch), kept on resume. */
   permissionMode?: string;
+  /** The codex profile the resume command carried (null: none, undefined: it did not say): a pane resume reads no conversation row for it. */
+  codexProfile?: CodexProfileChoice | null;
   /**
    * Launch the client's native fork of this parent session (registry `forkCmd`)
    * under the new id instead of resuming an existing transcript. The parent's
@@ -27004,7 +27007,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     ({ resumeId: sessionId, resumeCmd, resumeAccountPrefix, resumeAccount } = await buildClaudeResumeCommand({ sessionId, cwd, jsonlPath, jsonlContent, config, conversationId, permissionMode: opts?.permissionMode }));
   }
 
-  if (agentType === "codex") await (await import("./codexProfileLaunch.js")).refuseCodexProfilePane(syncServiceRef, conversationId, recordedCodexProfile(conversationId)); // a pane would run on the machine's login
+  if (agentType === "codex") await (await import("./codexProfileLaunch.js")).refuseCodexProfilePane(syncServiceRef, conversationId, recordedCodexProfile(conversationId), opts?.codexProfile); // a pane would run on the machine's login
   const tmuxSession = resumeTmuxName(agentType, sessionId, slug);
 
   // Check if this session already has a healthy agent running (avoid killing + recreating).
