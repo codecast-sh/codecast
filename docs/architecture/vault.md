@@ -230,8 +230,8 @@ locked. `use` reads the value everywhere (reveal, `get`, `run`, `env`, `otp`,
 sign-in) and holds it in the redaction feed. `manage` adds rotate, fill,
 restore, edit, the guards, delete and access. Team admins hold no role by
 being admins: they read any restricted secret's activity and can always change
-its access (the override), which takes a passkey, notifies its managers and
-is recorded, so no secret is left unmanageable. The person who creates a
+its access (the override), which takes a passkey, notifies its managers
+(of who gained or lost use or manage) and is recorded, so no secret is left unmanageable. The person who creates a
 secret, and the one who fills a request, keep manage.
 
 **The judge.** `lib/secretAccess.ts` `vaultAccessFor` reads the caller's
@@ -266,7 +266,10 @@ the Access section show "Old value out" with Rotate.
 **The redaction feed** holds a restricted secret's current value for every
 user with use, and for anyone whose agents read the current value, until the
 next value. A person who lost use and held only a daemon copy stops receiving
-it. `recordRedactionSync` judges every row again before a value leaves.
+it. A kept value goes to someone without use only when it reached them while
+it was current, from the rotation before it (or the secret's creation) until
+its own, the window `markExposure` uses too. `recordRedactionSync` judges every
+row again before a value leaves.
 
 **Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`
 records, once per session and person, everyone other than the session's runner
@@ -293,8 +296,12 @@ a role, a policy or a session answering for them, with the `approve` passkey
 on a Touch ID secret or an override. **Give for this session** writes an
 approval (`via: "give"`) covering that session and the sessions it launches
 under the same account; **Give always** adds a use grant; **Decline** holds the
-asker's asks for that secret for a day. The Access section lists live session
-gives with their time left and ×.
+asker's asks for that secret for a day. The answer is read from the option's
+label, so the asker's session cannot edit the card or ask its question again
+over it (`vaultFiled`, as for an Ask first card). The Access section lists live
+session gives with their time left and ×. An agent's `cast vault request` card
+for a secret its viewer cannot use rests as a locked line naming who can use
+it, linked to its Vault detail.
 
 **Leaving.** `endMembership` removes the person's grants, group rows and asks
 in the team, settles each restricted secret as a narrowing, and tells the
@@ -492,7 +499,8 @@ env or sites (`askFirstRefusal` in `secrets.ts`), since a live key swapped for
 one the agent chose sends the next run's payments or traffic to that key's
 owner. A person does all of these on the Vault page. A sign-in's cookie
 write-back (`refresh`) from a token lands only while one of the user's own
-sessions holds an approval to read it. Declining an open request stays open
+sessions holds an approval to read it; on a restricted sign-in, only after one
+of the user's agents signed in with or read its current value. Declining an open request stays open
 to anyone, since a request holds no value.
 
 An agent's read (`secrets.cliRead`, so `get`, `run`, `env`, `otp`, `cast dev`
