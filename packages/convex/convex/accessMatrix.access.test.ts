@@ -44,7 +44,7 @@ const HOOK_FEEDS: Record<(typeof MATRIX_KEYS)[number], string[]> = {
 // Shrink it by adding a case; never grow it to get a new feed past the test.
 const NOT_YET_COVERED = new Set([
   "expectations.overview", "lineTrial.cards", "lineTrial.projects", "lineTrial.runs",
-  "modObjects.webList", "initiatives.webList", "agentDefinitions.list", "secrets.list", "vaultAccess.listGroups",
+  "modObjects.webList", "initiatives.webList", "agentDefinitions.list", "secrets.list",
   "agentDefinitions.listChains", "issueSync.listSources", "workflows.webList", "workflows.webGet",
   "workflows.webGetBySlug", "workflows.webPool", "workflow_runs.graphOfRun", "signals.webList",
   "signals.forTask", "lineWorkspace.labels", "lineWorkspace.deploys", "lineTimeline.page",
@@ -112,6 +112,7 @@ const FEED_CASES: Record<string, (ids: Ids) => Record<string, unknown>[]> = {
   "ingest.groupTransitions": (ids) => Object.values(ids.groupRefs).map((group) => ({ group })),
   "replays.browse": listArgs,
   "ingest.listGroups": listArgs,
+  "vaultAccess.listGroups": (ids) => [{ team_id: ids.T }, { team_id: ids.O }],
   "ingest.getGroup": (ids) => Object.values(ids.groupRefs).map((group) => ({ group })),
   "ingest.listEvents": listArgs,
   "replays.list": listArgs,
@@ -196,7 +197,7 @@ async function seed(t: ReturnType<typeof convexTest>) {
     };
     let n = 0;
     const base = (place: string) => ({ title: `${place} row`, created_at: now, updated_at: now });
-    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {}, mcpServers: {}, mcpServerTools: {}, orgWaiting: {} };
+    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {}, mcpServers: {}, mcpServerTools: {}, orgWaiting: {}, vaultGroups: {} };
     const groupRefs: Record<string, string> = {};
     const runSessions: Record<string, string> = {};
     for (const [place, p] of Object.entries(placements)) {
@@ -271,6 +272,8 @@ async function seed(t: ReturnType<typeof convexTest>) {
         // A shared MCP server and one of its tools: always a team's, so only the team placements exist.
         const server = await db.insert("mcp_servers", { workspace: p.workspace, team_id: p.team_id, short_id: `mcp-${++n}`, name: `srv-${place}`, url: "https://mcp.example.com/x", auth_header: "Authorization", auth_scheme: "Bearer", created_by: p.user_id, created_at: now, updated_at: now } as any);
         rows.mcpServers[place] = server;
+        // A Vault group is always a team's, so only the team placements exist.
+        rows.vaultGroups[place] = await db.insert("team_groups", { team_id: p.team_id, name: `grp-${place}`, created_by: p.user_id, created_at: now } as any);
         rows.mcpServerTools[place] = await db.insert("mcp_server_tools", { server_id: server, workspace: p.workspace, name: "list_groups", definition_hash: "h", enabled: false } as any);
         rows.teamDeploys[place] = await db.insert("deploys", { short_id: `dp-${++n}`, workspace: p.workspace, target: "web", repository: "acme/app", status: "live", trigger: "person", source: "test", event_ids: [], carries: [], created_at: now, updated_at: now } as any);
       }
@@ -296,6 +299,7 @@ const EXPECTED_FOR: Record<string, Record<Who, string[]>> = {
   pipelines: { ...EXPECTED, owner: ["team"] },
   mcpServers: { ...EXPECTED, owner: ["team"] },
   mcpServerTools: { ...EXPECTED, owner: ["team"] },
+  vaultGroups: { ...EXPECTED, owner: ["team"] },
   repoIcons: { ...EXPECTED, owner: ["personal", "team"] },
   checkouts: { ...EXPECTED, owner: ["team"] },
 };
