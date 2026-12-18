@@ -218,12 +218,15 @@ export function checkoutsPage(rows: readonly CheckoutRow[], now: number, titleOf
 }
 
 /** The figures the page leads with. */
+/** The checkouts stuck levelling onto main: what a card's "checkouts stuck" counts and the narrowed section lists. */
+export const stuckCheckouts = <R extends Pick<CheckoutRow, "level">>(rows: readonly R[]): R[] => rows.filter((r) => r.level.state === "stuck");
+
 export function checkoutsSummary(rows: readonly CheckoutRow[]): CheckoutsSummary {
   return {
     checkouts: rows.length,
     machines: new Set(rows.map((r) => r.device_id)).size,
     holdingWork: rows.filter((r) => (r.ahead ?? 0) > 0 || r.uncommitted.total > 0).length,
-    stuck: rows.filter((r) => r.level.state === "stuck").length,
+    stuck: stuckCheckouts(rows).length,
     behind: rows.filter((r) => (r.behind ?? 0) > 0).length,
   };
 }

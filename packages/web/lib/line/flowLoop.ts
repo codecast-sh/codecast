@@ -9,9 +9,20 @@ import type { FlowMap } from "@codecast/shared/contracts/flowMap";
 import { segmentTopOf } from "@codecast/shared/contracts/flowPool";
 import type { AppFlow } from "./flowPool";
 import type { OwnedFlow } from "./ownedFlows";
+import { signalCounts } from "./pipeline";
 
 type Run = { _id: string; status: string; workflow_slug?: string; current_node_id?: string | null };
 type Deploy = { status: string; live_at?: number | null; created_at: number; workspace?: string };
+
+/** The deploys a Loop figure counts and its list shows: going out now, live in the last day, failed in the last day. */
+export const DEPLOY_SHOWS = ["going", "live", "failed"] as const;
+export type DeployShow = (typeof DEPLOY_SHOWS)[number];
+export const isDeployShow = (v: string | null | undefined): v is DeployShow => (DEPLOY_SHOWS as readonly string[]).includes(v ?? "");
+export function deploysIn<D extends Deploy>(deploys: ReadonlyArray<D>, show: DeployShow, now: number): D[] {
+  if (show === "going") return deploys.filter((d) => d.status !== "live" && d.status !== "failed");
+  if (show === "live") return deploys.filter((d) => d.status === "live" && (d.live_at ?? d.created_at) > now - LOOP_DAY_MS);
+  return deploys.filter((d) => d.status === "failed" && d.created_at > now - LOOP_DAY_MS);
+}
 
 export const LOOP_DAY_MS = 86_400_000;
 const LIVE = new Set(["pending", "running", "paused"]);
@@ -46,8 +57,6 @@ const CHECK_SEGMENTS = ["check", "review", "eval", "decide"];
 const SHIPPING = /^(ship|land|deploy)/;
 /** Stations where a change waits to go in: landing and merging. */
 const LANDING = /^(ship|land|merge|push|ready_to_land|rebase)$/;
-/** Stations where a change goes out. */
-const DEPLOYING = /^(deploy|wait_for_live)$/;
 
 /** The checks: the segments the Change flow runs before it lands (a new judge joins on its own), else the usual four. */
 function checkSlugs(library: ReadonlyArray<AppFlow>): string[] {
@@ -56,10 +65,23 @@ function checkSlugs(library: ReadonlyArray<AppFlow>): string[] {
   return (changeUses.length ? changeUses : CHECK_SEGMENTS).filter((slug) => bySlug.has(slug));
 }
 
+/** The live runs standing where a change waits to go in: what the Loop's Land counts and its run list (`land`) lists. */
+export function runsLanding<R extends Run>(runs: ReadonlyArray<R>): R[] {
+  return runs.filter((r) => LIVE.has(r.status) && LANDING.test(segmentTopOf(r.current_node_id ?? "")));
+}
+
 /** The live runs standing at one of the checks: what the Loop's Checks count counts and its run list lists. */
 export function runsAtChecks<R extends Run>(runs: ReadonlyArray<R>, library: ReadonlyArray<AppFlow>): R[] {
   const slugs = new Set(checkSlugs(library));
   return runs.filter((r) => LIVE.has(r.status) && slugs.has(segmentTopOf(r.current_node_id ?? "")));
+}
+
+/** The live runs of a person's session shipping through a flow (one that takes a branch, outside the line's lanes): what
+ *  the Loop's "A person's session" counts and its run list (lane `people`) lists. */
+export function runsOfPeople<R extends Run>(runs: ReadonlyArray<R>, library: ReadonlyArray<AppFlow>, map: FlowMap | null): R[] {
+  const bySlug = new Map(library.map((f) => [f.slug, f]));
+  const lineSlugs = new Set((map?.lanes ?? []).map((l) => l.key));
+  return runs.filter((r) => LIVE.has(r.status) && !!r.workflow_slug && !lineSlugs.has(r.workflow_slug) && !!bySlug.get(r.workflow_slug)?.takes.includes("branch"));
 }
 
 export function flowLoop(o: {
@@ -74,11 +96,9 @@ export function flowLoop(o: {
 }): FlowLoop {
   const { map, now } = o;
   const bySlug = new Map(o.library.map((f) => [f.slug, f]));
-  const lineSlugs = new Set((map?.lanes ?? []).map((l) => l.key));
-  // A person's change rides a flow that takes a branch or a session's edits; the line's runs ride its lanes.
-  const personFlow = (slug: string | undefined) => !!slug && !lineSlugs.has(slug) && !!bySlug.get(slug)?.takes.includes("branch");
   const live = o.runs.filter((r) => LIVE.has(r.status));
-  const mine = live.filter((r) => personFlow(r.workflow_slug));
+  // A person's change rides a flow that takes a branch or a session's edits; the line's runs ride its lanes.
+  const mine = runsOfPeople(o.runs, o.library, map);
   const stationOf = (r: Run) => segmentTopOf(r.current_node_id ?? "");
 
   const checks: LoopCheck[] = checkSlugs(o.library).flatMap((slug) => {
@@ -97,7 +117,7 @@ export function flowLoop(o: {
 
   return {
     rules: {
-      sources: { feeds: sources.filter((s) => s.route !== "unfiled").length, silent: sources.filter((s) => s.state !== "flowing").length, unfiled: sources.filter((s) => s.route === "unfiled").length },
+      sources: (({ total, silent, unfiled }) => ({ feeds: total, silent, unfiled }))(signalCounts(sources)),
       owners: { roles: owned.length, projects: owned.reduce((n, f) => n + f.projects.length, 0) },
       skills: { prompts: liveFlows.reduce((n, f) => n + f.stations.filter((s) => s.kind === "agent").length, 0) },
       gates: { checks: checks.filter((c) => !c.person).length, people: checks.filter((c) => c.person).length },
@@ -112,10 +132,10 @@ export function flowLoop(o: {
     line: { running: laneSum("running"), waiting: laneSum("waiting"), stalled: laneSum("stalled") },
     checks,
     ship: {
-      landing: live.filter((r) => LANDING.test(stationOf(r))).length,
-      going: o.deploys.filter((d) => d.status !== "live" && d.status !== "failed").length + live.filter((r) => DEPLOYING.test(stationOf(r))).length,
-      liveToday: o.deploys.filter((d) => d.status === "live" && (d.live_at ?? d.created_at) > now - LOOP_DAY_MS).length,
-      failedToday: o.deploys.filter((d) => d.status === "failed" && d.created_at > now - LOOP_DAY_MS).length,
+      landing: runsLanding(o.runs).length,
+      going: deploysIn(o.deploys, "going", now).length,
+      liveToday: deploysIn(o.deploys, "live", now).length,
+      failedToday: deploysIn(o.deploys, "failed", now).length,
       watching: map?.header.watching ?? 0,
     },
     back: { regressed: map?.header.regressed ?? 0, reopened: shipped.filter((s) => !!s.reopenedBy).length },

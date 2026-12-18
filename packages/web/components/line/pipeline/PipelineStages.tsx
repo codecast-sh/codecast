@@ -12,24 +12,30 @@ import { useCheckouts, useSyncCheckouts } from "../../../hooks/useSyncCheckouts"
 import { teamWorkspaceKey } from "../../../lib/workspaceScope";
 import { useInboxStore } from "../../../store/inboxStore";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
-import { pipelineHref, type PipelineModel } from "../../../lib/line/pipelineModel";
+import { pipelineHref, targetsIn, type PipelineModel, type PipelinePlace } from "../../../lib/line/pipelineModel";
+import { stuckCheckouts } from "../../../lib/line/checkoutsModel";
 import { PipelineDiagram } from "./PipelineDiagram";
 
 const teamOf = (workspace: string | null) => (workspace?.startsWith("team:") ? workspace.slice(5) : null);
 
-/** A pipeline's state in figures: changes in flight, commits waiting on main, deploys going out. */
-function Figures({ model, stuckCheckouts }: { model: PipelineModel; stuckCheckouts: number }) {
-  const going = model.main.targets.filter((t) => t.going && !t.going.stuck).length;
-  const stuck = model.main.targets.filter((t) => t.going?.stuck).length;
-  const failed = model.main.targets.filter((t) => t.tone === "failed").length;
+/** A pipeline's state in figures: changes in flight, commits waiting on main, deploys going out, what is stuck or
+ *  failed. Each opens the pipeline's page at the list it counts; a figure with nothing to count is left out. */
+export function Figures({ model, stuckCheckouts: stuckN }: { model: PipelineModel; stuckCheckouts: number }) {
+  const going = targetsIn(model, "going").length;
+  const stuck = targetsIn(model, "stuck").length;
+  const failed = targetsIn(model, "failed").length;
+  const fig = (n: number | string, words: string, place: PipelinePlace, key: string, bad = false) => (
+    <Link className="rpl-fig" href={pipelineHref(model.repository, place)} data-on={!bad && n ? "" : undefined} data-tone={bad ? "bad" : undefined} data-rpl-fig={key}><b className="lw-num">{n}</b> {words}</Link>
+  );
+  const waiting = model.main.reading && !model.main.waiting ? "…" : model.main.waiting;
   return (
     <span className="rpl-figs">
-      <span className="rpl-fig" data-on={model.change.inFlight ? "" : undefined}><b className="lw-num">{model.change.inFlight}</b> in flight</span>
-      <span className="rpl-fig" data-on={model.main.waiting ? "" : undefined}><b className="lw-num">{model.main.reading && !model.main.waiting ? "…" : model.main.waiting}</b> waiting on main</span>
-      <span className="rpl-fig" data-on={going ? "" : undefined}><b className="lw-num">{going}</b> going out</span>
-      {stuck ? <span className="rpl-fig" data-tone="bad"><b className="lw-num">{stuck}</b> {stuck === 1 ? "deploy" : "deploys"} stuck</span> : null}
-      {failed ? <span className="rpl-fig" data-tone="bad"><b className="lw-num">{failed}</b> failed</span> : null}
-      {stuckCheckouts ? <span className="rpl-fig" data-tone="bad"><b className="lw-num">{stuckCheckouts}</b> {stuckCheckouts === 1 ? "checkout" : "checkouts"} stuck</span> : null}
+      {model.change.inFlight ? fig(model.change.inFlight, "in flight", { open: "flight" }, "flight") : null}
+      {waiting ? fig(waiting, "waiting on main", { open: "main" }, "main") : null}
+      {going ? fig(going, "going out", { open: "targets", targets: "going" }, "going") : null}
+      {stuck ? fig(stuck, stuck === 1 ? "deploy stuck" : "deploys stuck", { open: "targets", targets: "stuck" }, "stuck", true) : null}
+      {failed ? fig(failed, "failed", { open: "targets", targets: "failed" }, "failed", true) : null}
+      {stuckN ? fig(stuckN, stuckN === 1 ? "checkout stuck" : "checkouts stuck", { checkouts: "stuck" }, "checkouts", true) : null}
     </span>
   );
 }
@@ -41,7 +47,7 @@ export const PipelinesStage = memo(function PipelinesStage({ workspace, strip = 
   // Each card counts its repo's stuck checkouts: the team's checkouts feed once here.
   useSyncCheckouts(teamWorkspaceKey(teamOf(workspace)));
   const checkouts = useCheckouts(teamWorkspaceKey(teamOf(workspace)));
-  const stuckIn = (repo: string) => checkouts.filter((c) => c.repository === repo.toLowerCase() && c.level.state === "stuck").length;
+  const stuckIn = (repo: string) => stuckCheckouts(checkouts.filter((c) => c.repository === repo.toLowerCase())).length;
   // The strip stands under the title whatever the list holds.
   if (!ready && !models.length) return <div className="rpl-landing">{strip}<div className="lw-skeleton" aria-busy><i style={{ width: "70%" }} /><i style={{ width: "54%" }} /></div></div>;
   if (!models.length) return <div className="rpl-landing">{strip}<div className="rpl-empty"><b>{failed ? `Pipelines ${failed}` : workspace?.startsWith("team:") ? "No pipelines published" : "Pipelines belong to a team"}</b></div></div>;
@@ -56,9 +62,10 @@ export const PipelinesStage = memo(function PipelinesStage({ workspace, strip = 
             <span className="rpl-card-repo">{m.repository}</span>
             <Figures model={m} stuckCheckouts={stuckIn(m.repository)} />
           </header>
-          <Link href={pipelineHref(m.repository)} className="rpl-card-body" aria-label={`Open ${m.name}'s pipeline`}>
+          {/* Each station's pill opens the pipeline at that station; the card's name opens it whole. */}
+          <div className="rpl-card-body">
             <PipelineDiagram model={m} pipeline={pipelines[i]} teamId={teamOf(workspace)} compact />
-          </Link>
+          </div>
         </article>
       ))}
     </div>

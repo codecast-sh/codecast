@@ -17,7 +17,7 @@ import { History, Radar, Settings2 } from "lucide-react";
 import type { FlowMapLane, FlowMapSource } from "@codecast/shared/contracts/flowMap";
 import { useFlowMapRow } from "../../../../../hooks/useFlowMap";
 import { useOpsSources, useSyncOpsSources } from "../../../../../hooks/useSyncOps";
-import { OUTCOME_LABELS, OUTCOME_ORDER, SIGNAL_GROUPS, routeWords, signalCounts, signalRowState, sinceWords } from "../../../../../lib/line/pipeline";
+import { OUTCOME_LABELS, OUTCOME_ORDER, SIGNAL_GROUPS, isSignalShow, routeWords, signalCounts, signalRowState, signalsIn, sinceWords, type SignalShow } from "../../../../../lib/line/pipeline";
 import type { LineSelectionPatch } from "../../../../../lib/line/lineWorkspaceUrl";
 import { opsHref, opsViewHref, opsViewOf } from "../../../../ops/opsPaths";
 import { SETUP_HREF } from "../../../../ops/parts";
@@ -69,11 +69,15 @@ function opensOf(s: FlowMapSource, ops: ReadonlyMap<string, OpsSourceRow>): Line
   return null;
 }
 
-const SignalsList = memo(function SignalsList({ space, select, href, workspace }: LineViewProps) {
+const SignalsList = memo(function SignalsList({ space, select, href, workspace, selection }: LineViewProps) {
   const map = useFlowMapRow(space);
   const opsRows = useOpsSources();
   const ops = useMemo(() => new Map(opsRows.map((o) => [o._id, o])), [opsRows]);
   const counts = useMemo(() => signalCounts(map?.sources ?? []), [map]);
+  // The state the address narrows the list to (`show=`): each count above opens the sources it counts.
+  const show = isSignalShow(selection.show) ? selection.show : null;
+  const listed = useMemo(() => signalsIn(map?.sources ?? [], show), [map, show]);
+  const count = (key: SignalShow, tone: string, words: string) => <Count n={counts[key]} tone={tone} words={words} on={show === key} to={{ href: href({ show: show === key ? null : key }), go: () => select({ show: show === key ? null : key }) }} show={key} />;
   const openOps = useOpenInOps();
   // The one health reading per event source (ops/sourceHealth.ts): a row whose source needs a fix says so with the fix.
   const health = useSourceHealthMap();
@@ -83,11 +87,11 @@ const SignalsList = memo(function SignalsList({ space, select, href, workspace }
     <div className="sg" data-signals={map.sources.length}>
       <header className="sg-bar">
         <span className="sg-counts">
-          <Count n={counts.flowing} tone="ok" words="flowing" />
-          <Count n={counts.quiet} tone="calm" words="quiet" />
-          <Count n={counts.stopped} tone="bad" words="silent" />
-          <Count n={counts.off} tone="warn" words="off the flow" />
-          <Count n={counts.unfiled} tone="bad" words="not filed" />
+          {count("flowing", "ok", "flowing")}
+          {count("quiet", "calm", "quiet")}
+          {count("silent", "bad", "silent")}
+          {count("off", "warn", "off the flow")}
+          {count("unfiled", "bad", "not filed")}
         </span>
         <span className="sg-legend" aria-label="Problem outcomes">
           {OUTCOME_ORDER.map((k) => <span key={k}><i data-o={k} aria-hidden />{OUTCOME_LABELS[k]}</span>)}
@@ -107,7 +111,7 @@ const SignalsList = memo(function SignalsList({ space, select, href, workspace }
           </tr>
         </thead>
         {SIGNAL_GROUPS.map((g) => {
-          const rows = map.sources.filter((s) => s.group === g.key);
+          const rows = listed.filter((s) => s.group === g.key);
           if (!rows.length) return null;
           return (
             <tbody key={g.key} data-signals-group={g.key}>
@@ -141,9 +145,14 @@ function OpsChip() {
   );
 }
 
-function Count({ n, tone, words }: { n: number; tone: string; words: string }) {
+/** A state's count, opening the sources in it (again, every source). */
+function Count({ n, tone, words, on, to, show }: { n: number; tone: string; words: string; on: boolean; to: { href: string; go: () => void }; show: SignalShow }) {
   if (!n) return null;
-  return <span className="sg-count" data-tone={tone}><i aria-hidden /><b className="lw-num">{n}</b> {words}</span>;
+  return (
+    <a className="sg-count" data-tone={tone} aria-current={on ? "true" : undefined} href={to.href} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); to.go(); }} data-signals-show={show}>
+      <i aria-hidden /><b className="lw-num">{n}</b> {words}
+    </a>
+  );
 }
 
 function SourceRow({ s, lanes, now, to, select, href, openOps, health, source }: { s: FlowMapSource; lanes: FlowMapLane[]; now: number; to: LineSelectionPatch | string | null; select: LineViewProps["select"]; href: LineViewProps["href"]; openOps: (href: string) => void; health?: SourceHealth; source?: OpsSource }) {

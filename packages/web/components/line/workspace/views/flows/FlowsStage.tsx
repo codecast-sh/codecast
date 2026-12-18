@@ -29,7 +29,7 @@ import { FlowList } from "./FlowList";
 import { FlowLoop } from "./FlowLoop";
 import { VolumePage } from "./VolumePage";
 import { useFlowLoop } from "../../../../../hooks/useFlowLoop";
-import { runsAtChecks } from "../../../../../lib/line/flowLoop";
+import { runsAtChecks, runsLanding, runsOfPeople } from "../../../../../lib/line/flowLoop";
 import { FlowActivity, type ActivityFilter } from "./FlowActivity";
 import { useFlowLibrary, type FlowRun } from "../../../../../hooks/useFlowLibrary";
 import type { LineViewProps } from "../types";
@@ -43,14 +43,14 @@ const STAGE_VIEW_KEY = "codecast.flows.stageView";
 const readStageView = (): StageView => { try { const v = localStorage.getItem(STAGE_VIEW_KEY); return STAGE_VIEWS.find((x) => x === v && x !== "volume") ?? "loop"; } catch { return "loop"; } };
 
 /** The whole loop, its data read only while it shows. */
-function LoopPane({ space, workspace, href, select, liveKey, onRuns }: { space: string | null; workspace: LineViewProps["workspace"]; href: LineViewProps["href"]; select: LineViewProps["select"]; liveKey: string | null; onRuns: (f: ActivityFilter) => void }) {
+function LoopPane({ space, workspace, href, select, liveKey, onRuns }: { space: string | null; workspace: LineViewProps["workspace"]; href: LineViewProps["href"]; select: LineViewProps["select"]; liveKey: string | null; onRuns: (f: ActivityFilter, lane?: string | null) => void }) {
   const { loop, rates } = useFlowLoop(space, workspace);
   return <FlowLoop loop={loop} rates={rates} href={href} select={select} liveKey={liveKey} onRuns={onRuns} />;
 }
 
 export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
   const { space, select, href, workspace, model, selection } = props;
-  const { live, runsOf, flows } = useFlowLibrary(space);
+  const { live, runsOf, flows, runs: allRuns } = useFlowLibrary(space);
   const map = useFlowMapRow(space);
   const [full, setFull] = useState(false);
   // The page opens on the whole loop; the flows one by one are a press away, and the choice is kept on this device.
@@ -59,23 +59,37 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
   // a shared link all land on the run list, whatever view this device keeps.
   const activity = (selection.activity ?? "all") as ActivityFilter;
   const view: StageView = selection.view === "volume" ? "volume" : selection.activity ? "flows" : kept;
-  const pickView = (v: StageView, to: ActivityFilter = "all") => {
+  const pickView = (v: StageView, to: ActivityFilter = "all", lane: string | null = null) => {
     if (v === "volume") return select({ view: "volume" });
     setKept(v);
     try { localStorage.setItem(STAGE_VIEW_KEY, v); } catch { /* private mode */ }
     const next = v === "flows" ? to : null;
-    if (selection.view === "volume") select({ view: "line", mode: "map", activity: next });
-    else if (next !== selection.activity) select({ activity: next });
+    if (selection.view === "volume") select({ view: "line", mode: "map", activity: next, lane, at: null });
+    else if (next !== selection.activity || lane !== selection.lane || selection.at) select({ activity: next, lane, at: null });
   };
   const setActivity = (f: ActivityFilter) => select({ activity: f });
-  const showRuns = (f: ActivityFilter) => pickView("flows", f);
-  // The runs of every flow in the live family, for the activity rail, each named by its flow when the family has more than one.
+  // A count opens the run list narrowed to what it counted: a filter, a flow of the family (lane) and a station (at).
+  const showRuns = (f: ActivityFilter, lane: string | null = null) => pickView("flows", f, lane);
   const laneLabel = useMemo(() => new Map((map?.lanes ?? []).map((l) => [l.key, l.label])), [map?.lanes]);
+  const byId = useMemo(() => new Map((allRuns as FlowRun[]).map((r) => [r._id, r])), [allRuns]);
+  // The runs the Loop counts (flows of the library), so its landing, checks and people counts and their lists read one set.
+  const libRuns = useMemo(() => [...runsOf.values()].flat(), [runsOf]);
+  const landingRuns = useMemo(() => runsLanding(libRuns), [libRuns]);
+  const people = useMemo(() => runsOfPeople(libRuns, flows, map), [libRuns, flows, map]);
+  const narrowed = useMemo(() => {
+    const lane = selection.lane, at = selection.at;
+    if (!lane && !at) return null;
+    const steps = lane === "off" ? map?.off.steps : map?.lanes.find((l) => l.key === lane)?.steps ?? map?.lanes.flatMap((l) => l.steps);
+    const laneWords = lane === "off" ? "Outside the live flows" : lane === "live" ? "Live flows" : lane === "people" ? "A person's session" : lane === "checks" ? "At the checks" : lane ? laneLabel.get(lane) ?? lane : null;
+    const atWords = at ? steps?.find((x) => x.id === at)?.label ?? flows.find((f) => f.slug === at)?.label ?? at : null;
+    return [laneWords, atWords].filter(Boolean).join(" · ");
+  }, [selection.lane, selection.at, map, laneLabel, flows]);
+  // The runs of every flow in the live family, for the activity rail, each named by its flow when the family has more than one.
   const runs = useMemo(() => {
     const keys = map?.lanes.length ? map.lanes.map((l) => l.key) : live?.flow.slug ? [live.flow.slug] : [];
     return keys.flatMap((k) => runsOf.get(k) ?? []);
   }, [map?.lanes, live, runsOf]);
-  const atCheck = useMemo(() => runsAtChecks([...runsOf.values()].flat(), flows), [runsOf, flows]);
+  const atCheck = useMemo(() => runsAtChecks(libRuns, flows), [libRuns, flows]);
   // The drawn flow's live runs by station, keyed by its graph's node ids (and by label, for a station the graph names
   // under another id), so the map badges each step that holds work.
   const drawnLane = map?.lanes.find((l) => processKeyOf(l.key) === model.graphKey) ?? null;
@@ -124,7 +138,7 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
         <b>{drawnLane.label}</b>
         {drawnFigs.running ? <span><b className="lw-num">{drawnFigs.running}</b> running</span> : null}
         {drawnFigs.waiting ? <a data-tone="you" href={href({ view: "foryou", process: model.graphKey, step: null, show: null })} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); select({ view: "foryou", process: model.graphKey, step: null, show: null }); }}><b className="lw-num">{drawnFigs.waiting}</b> on a person</a> : null}
-        {drawnFigs.stalled ? <a data-tone="bad" href={href({ activity: "stalled" })} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); setFull(false); setActivity("stalled"); }} data-flows-full-stalled=""><b className="lw-num">{drawnFigs.stalled}</b> stalled</a> : null}
+        {drawnFigs.stalled ? <a data-tone="bad" href={href({ activity: "stalled", lane: drawnLane.key, at: null })} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); setFull(false); select({ activity: "stalled", lane: drawnLane.key, at: null }); }} data-flows-full-stalled=""><b className="lw-num">{drawnFigs.stalled}</b> stalled</a> : null}
       </span>
     ) : null}
     <button type="button" className="lwg-btn fs-full-btn" data-ghost="" aria-pressed={full} onClick={() => setFull(!full)} title={full ? "Back to every flow (Esc)" : "Full view"} aria-label={full ? "Exit full view" : "Full view"} data-flows-full={full ? "on" : "off"}>
@@ -152,7 +166,7 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
         {map ? <FlowList map={map} drawn={model.graphKey} select={select} href={href} /> : null}
         {/* In full view the map moves to the window's own layer (FullView); its place here stays, so leaving puts it back. */}
         <div className="fs-map" data-mode={selection.mode}>{full ? null : <ProcessView {...props} expand={expand} live={liveAt} />}</div>
-        <FlowActivity runs={runs} atCheck={atCheck} flowLabel={flowLabel} now={workspace.now} href={href} filter={activity} onFilter={setActivity} />
+        <FlowActivity runs={runs} byId={byId} map={map} lane={selection.lane} at={selection.at} narrowed={narrowed} onWiden={() => select({ lane: null, at: null })} atCheck={atCheck} landing={landingRuns} people={people} flowLabel={flowLabel} now={workspace.now} href={href} filter={activity} onFilter={setActivity} />
       </div>
       <section className="fll-live fs-work" id="fs-queue"><LiveFlowWork live={live} workspace={workspace} href={href} /></section>
       </>}

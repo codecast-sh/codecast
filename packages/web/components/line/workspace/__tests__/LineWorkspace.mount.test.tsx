@@ -106,8 +106,8 @@ test("the bare address is the team's pipelines; with no live flow the Flows stag
   search = "";
   const landing = await mount(React.createElement(LineWorkspace));
   expect(openSection()).toBe("pipelines");
-  // The strip under the title: the decisions figure opens the Decisions page narrowed to the flows.
-  expect(landing.host.querySelector("[data-flows-fig='decisions']")?.getAttribute("href")).toBe("/decisions?tab=team&source=flows");
+  // The strip under the title: the decisions figure opens the viewer's flow decisions, its team state the team's.
+  expect(landing.host.querySelector("[data-flows-fig-n='decisions']")?.getAttribute("href")).toBe("/decisions?source=flows");
   await act(async () => { landing.root.unmount(); });
   search = "view=flows";
   const lib = await mount(React.createElement(LineWorkspace));

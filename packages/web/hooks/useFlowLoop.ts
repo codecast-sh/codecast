@@ -22,6 +22,13 @@ const RATES = makeFunctionReference<"query">("landedChanges:summary");
 type Deploy = { status: string; live_at?: number | null; created_at: number };
 const deploySig = (d: Deploy) => `${d.status}|${d.live_at ?? ""}`;
 
+/** Feeder and reader: a workspace's deploys, the ones the Loop counts and the deploy list it opens reads. */
+export function useTeamDeploys<D extends Deploy = Deploy>(space: string | null | undefined): D[] {
+  const team = space?.startsWith("team:") ? space.slice(5) : null;
+  useSyncDeployTargets(teamWorkspaceKey(team));
+  return useWorkspaceCollection<D>("teamDeploys", deploySig as (d: D) => string, space ?? null);
+}
+
 /** A sample measured: changes merged, how many have settled (their window has passed), and the share of those no later fix traced back to. */
 const measure = (rows: ReadonlyArray<{ merged?: number; passed?: number; settled: number; regretted: number }>): Measured => {
   const n = rows.reduce((t, r) => t + (r.merged ?? r.passed ?? 0), 0);
@@ -35,8 +42,7 @@ export function useFlowLoop(space: string | null | undefined, workspace: LineWor
   const { flows, runsOf, live } = useFlowLibrary(space);
   const map = useFlowMapRow(space);
   const owned = useOwnedFlows(workspace);
-  useSyncDeployTargets(teamWorkspaceKey(team));
-  const deploys = useWorkspaceCollection<Deploy>("teamDeploys", deploySig, space ?? null);
+  const deploys = useTeamDeploys(space);
   // The rates enrich two places (autonomy, each check); a backend without them answers nothing and the places stay empty.
   const { data } = useQueryNoThrow(RATES, team ? { team_id: team } : "skip");
   const now = workspace.now;

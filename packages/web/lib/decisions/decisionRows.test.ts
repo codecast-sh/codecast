@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { arrangeDecisions, decisionKindOf, decisionOwner, decisionView, filterCounts, inTab, tabCounts, viewFields } from "./decisionRows";
+import { arrangeDecisions, decisionKindOf, decisionOwner, decisionView, filterCounts, flowDecisionCount, inTab, tabCounts, viewFields } from "./decisionRows";
+import { flowDecisionsHref } from "./decisionSet";
 
 // The Decisions list's model: one owner per decision, the tabs, the filters,
 // the groups (Unassigned always drawn in the Team view by owner) and the
@@ -144,5 +145,22 @@ describe("Every flow", () => {
     expect(arrangeDecisions(rows, view, ctx).items.map((d) => d._id).sort()).toEqual(["f1", "f2"]);
     const counts = Object.fromEntries(filterCounts(rows, decisionView({ tab: "team" }), "u1", NOW, "source"));
     expect(counts).toEqual({ session: 1, "Fix flow": 1, "A flow": 1, flows: 2 });
+  });
+});
+
+describe("the Flows strip's decision counts", () => {
+  const mine = row("m", { workflow_run_id: "r1", holder: { kind: "user", id: "u1" }, asked_user_ids: ["u1"], in_queue: true });
+  const rows = {
+    mine: [mine, row("ms", { holder: { kind: "user", id: "u1" }, asked_user_ids: ["u1"], in_queue: true })],
+    workspace: [mine, row("t", { workflow_run_id: "r2", holder: { kind: "user", id: "u2" }, asked_user_ids: ["u2"], in_queue: false }), row("ts", { asked_user_ids: [] })],
+  };
+  test("each count is the length of the list its link opens", () => {
+    for (const who of ["me", null] as const) {
+      const q = new URL(flowDecisionsHref({ who }), "https://x").searchParams;
+      const view = decisionView({ tab: q.get("tab"), source: q.get("source") });
+      const tab = view.tab as "mine" | "team";
+      expect(flowDecisionCount(rows, tab, "u1", NOW)).toBe(arrangeDecisions(tab === "mine" ? rows.mine : rows.workspace, view, ctx).items.length);
+    }
+    expect([flowDecisionCount(rows, "mine", "u1", NOW), flowDecisionCount(rows, "team", "u1", NOW)]).toEqual([1, 2]);
   });
 });

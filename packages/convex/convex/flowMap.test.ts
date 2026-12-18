@@ -5,7 +5,7 @@ import { makeFakeDb, schemaIndexes } from "./testDb";
 import * as flowMap from "./flowMap";
 import { foldRollup, recountFrom } from "./flowMap";
 import { FUNNEL_DAYS } from "@codecast/shared/contracts/lineFunnel";
-import { DAY_MS, STALLED_MS, normalDay, problemOutcome, sourceState, utcDayKey, windowDays } from "@codecast/shared/contracts/flowMap";
+import { DAY_MS, STALLED_MS, flowMapCount, flowMapRuns, normalDay, problemOutcome, sourceState, utcDayKey, windowDays, type FlowMapRunFilter } from "@codecast/shared/contracts/flowMap";
 
 // The flow map (flowMap.ts): the hourly rollup of a workspace's sources and
 // problems, and the view the Flows page reads from it and from the live rows.
@@ -233,11 +233,27 @@ describe("rollup then forTeam", () => {
     const spine = map.lanes[0];
     // The work stations, in graph order; a command station shows only while a run stands at it.
     expect(spine.steps).toEqual([
-      { id: "investigate", label: "Investigate", running: 0, stalled: 0, waiting: 0 },
-      { id: "build", label: "Build", running: 2, stalled: 1, waiting: 1 },
-      { id: "decide", label: "Decide", running: 0, stalled: 0, waiting: 1 },
+      { id: "investigate", label: "Investigate", running: 0, stalled: 0, waiting: 0, runs: [] },
+      { id: "build", label: "Build", running: 2, stalled: 1, waiting: 1, runs: [{ id: "workflow_runs_8", stand: "waiting" }, { id: "workflow_runs_2", stand: "stalled" }, { id: "workflow_runs_1", stand: "moving" }] },
+      { id: "decide", label: "Decide", running: 0, stalled: 0, waiting: 1, runs: [{ id: "workflow_runs_3", stand: "waiting" }] },
     ]);
-    expect(map.off).toEqual({ running: 1, stalled: 1, steps: [{ id: "rebase", label: "Rebase", running: 1, stalled: 1, waiting: 1 }] });
+    expect(map.off).toEqual({ running: 1, stalled: 1, steps: [{ id: "rebase", label: "Rebase", running: 1, stalled: 1, waiting: 1, runs: [{ id: "workflow_runs_4", stand: "stalled" }, { id: "workflow_runs_7", stand: "waiting" }] }] });
+  });
+
+  test("every count of runs names the runs its list opens", async () => {
+    const map = (await rolledMap())!;
+    const ids = (f: FlowMapRunFilter) => flowMapRuns(map, f)!.map((r) => r.id).sort();
+    // The header's stalled: the family's and the runs outside it, the run list's Stalled.
+    expect(ids({ stand: "stalled" })).toEqual(["workflow_runs_2", "workflow_runs_4"]);
+    expect(ids({ stand: "stalled" }).length).toBe(map.liveFlow!.stalled + map.off.stalled);
+    expect(ids({ stand: "running" }).length).toBe(map.liveFlow!.running + map.off.running);
+    expect(ids({ lane: "off", stand: "waiting" })).toEqual(["workflow_runs_7"]);
+    expect(ids({ lane: "agentwatch", at: "build" })).toEqual(["workflow_runs_1", "workflow_runs_2", "workflow_runs_8"]);
+    for (const lane of [null, "live", "off", "agentwatch", "agentwatch-system"]) {
+      for (const stand of [null, "running", "stalled", "waiting", "moving", "live"] as const) {
+        for (const at of [null, "build", "decide", "rebase"]) expect(flowMapRuns(map, { lane, stand, at })!.length).toBe(flowMapCount(map, { lane, stand, at }));
+      }
+    }
   });
 
   test("a run of an older version of a live flow stands in that flow's lane", async () => {

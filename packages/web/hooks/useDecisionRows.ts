@@ -9,6 +9,9 @@ import type { SessionDecisionItem } from "../store/inboxStore";
 import { useCollectionRows } from "./useCollectionRows";
 import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
 import { inViewerQueue, isParkedDecision } from "../lib/decisionQueue";
+import { flowDecisionCount } from "../lib/decisions/decisionRows";
+import { useSyncTeamDecisions } from "./useSyncSessionDecisions";
+import { useInboxStore } from "../store/inboxStore";
 
 /** What a row of the list shows and is arranged by. */
 export const decisionRowSig = (d: SessionDecisionItem): string => [
@@ -29,4 +32,13 @@ export function useDecisionRows(): { workspace: SessionDecisionItem[]; mine: Ses
   const where = useMemo(() => (d: SessionDecisionItem) => inViewerQueue(d) || (listed(d) && (inWorkspaceList(d, key) || isParkedDecision(d))), [key]);
   const rows = useCollectionRows<SessionDecisionItem>("sessionDecisions", { where, sig: decisionRowSig });
   return useMemo(() => ({ workspace: rows.filter((d) => listed(d) && inWorkspaceList(d, key)), mine: rows, workspaceKey: key }), [rows, key]);
+}
+
+/** The flows' decisions for the viewer and for the team, each counted as the Decisions page lists it under that tab with
+ *  Source set to Flows, so the figure that opens the list shows its length. */
+export function useFlowDecisionCounts(now: number): { mine: number; team: number } {
+  const rows = useDecisionRows();
+  useSyncTeamDecisions(rows.workspaceKey);
+  const me = useInboxStore((s) => s.currentUser?._id ?? null);
+  return useMemo(() => ({ mine: flowDecisionCount(rows, "mine", me, now), team: flowDecisionCount(rows, "team", me, now) }), [rows, me, now]);
 }

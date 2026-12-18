@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { FlowDiagram } from "../../widgets/FlowDiagram";
 import { PipelineStrip } from "../PipelineDiagram";
 import { PipelineTrack } from "../PipelineTrack";
@@ -18,7 +19,7 @@ test("a change on a station is counted on the full drawing and on the strip", ()
   const m = pipelineModel(example, [run("a", "ci"), run("b", "merge")]);
   const full = renderToStaticMarkup(<FlowDiagram flow={m.change.drawn} diagram={m.change.diagram} marks={m.change.marks} quietRoutes onPick={() => {}} />);
   expect(full.match(/data-mark="here"[^>]*>1 here</g)?.length).toBe(2);
-  const strip = renderToStaticMarkup(<PipelineStrip model={m} />);
+  const strip = renderToStaticMarkup(<MemoryRouter><PipelineStrip model={m} /></MemoryRouter>);
   expect(strip).toContain("1 here");
   // One label per station: the group reads by its own name on the strip too.
   expect(strip).toContain("CI and review");

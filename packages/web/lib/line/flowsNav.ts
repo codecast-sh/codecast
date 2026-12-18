@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import { flowDecisionsHref } from "../decisions/decisionSet";
 import { PIPELINE_LABELS, type PipelineStage, type StageFigure } from "./pipeline";
+import type { LineSelectionPatch } from "./lineWorkspaceUrl";
 
 export type FlowsSectionKey = "pipelines" | Exclude<PipelineStage, "decisions">;
 
@@ -25,20 +26,24 @@ export function flowsSections(figures: Record<PipelineStage, StageFigure>, at: P
   });
 }
 
-export type StripFigure = { key: PipelineStage; href: string; n: number | null; unit: string; states: Array<{ words: string; bad: boolean }> };
+export type StripFigure = { key: PipelineStage; href: string; n: number | null; unit: string; states: Array<{ words: string; bad: boolean; href: string }> };
 
-/** The strip under a Flows page's title: each stage's number and what is wrong or waiting with it, each opening its
- *  section (the decisions figure the Decisions page's flows). Calm and live states stay in their sections. */
-export function flowsStrip(figures: Record<PipelineStage, StageFigure>, hrefOf: (stage: PipelineStage) => string): StripFigure[] {
+/** The strip under a Flows page's title: each stage's number and what is wrong or waiting with it, each opening the list
+ *  it counts (`to`, through `patchHref`), else its section (the decisions figure the Decisions page's flows). Calm and
+ *  live states stay in their sections. */
+export function flowsStrip(figures: Record<PipelineStage, StageFigure>, hrefOf: (stage: PipelineStage) => string, patchHref: (patch: LineSelectionPatch) => string): StripFigure[] {
   const order: PipelineStage[] = ["decisions", "volume", "signals", "problems", "flows", "shipped"];
   return order.map((key) => {
     const f = figures[key];
+    const home = key === "decisions" ? flowDecisionsHref({}) : hrefOf(key);
+    // The decisions live on the Decisions page, so their figures go there straight, not through the old address.
+    const go = (to: LineSelectionPatch) => (key === "decisions" ? flowDecisionsHref(to) : patchHref(to));
     return {
       key,
-      href: key === "decisions" ? flowDecisionsHref({}) : hrefOf(key),
+      href: f.to ? go(f.to) : home,
       n: f.n,
       unit: f.unit,
-      states: f.state.filter((s) => s.tone === "bad" || s.tone === "warn" || s.tone === "ask" || key === "problems").map((s) => ({ words: s.words, bad: s.tone === "bad" })),
+      states: f.state.filter((s) => s.tone === "bad" || s.tone === "warn" || s.tone === "ask" || key === "problems").map((s) => ({ words: s.words, bad: s.tone === "bad", href: s.to ? go(s.to) : home })),
     };
   });
 }

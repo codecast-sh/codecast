@@ -41,58 +41,66 @@ function Fig({ n, label, to, tone }: { n: number; label: string; to?: Go; tone?:
   return to ? <a className="lp-fig" data-tone={tone} href={to.href} onClick={follow(to)}>{body}</a> : <span className="lp-fig" data-tone={tone}>{body}</span>;
 }
 
+/** A rule: its name opens where it is set; each figure under it opens what it counts. */
 function Rule({ name, to, children }: { name: string; to: Go; children: ReactNode }) {
   return (
-    <a className="lp-rule" href={to.href} onClick={follow(to)}>
-      <span className="lp-rule-name">{name}</span>
+    <div className="lp-rule">
+      <a className="lp-rule-name" href={to.href} onClick={follow(to)}>{name}</a>
       <span className="lp-rule-val">{children}</span>
-    </a>
+    </div>
   );
 }
 
 export function FlowLoop({ loop, rates, href, select, liveKey, onRuns }: {
-  loop: Loop; rates: LoopRates; href: LineViewProps["href"]; select: LineViewProps["select"]; liveKey: string | null; onRuns: (filter: ActivityFilter) => void;
+  loop: Loop; rates: LoopRates; href: LineViewProps["href"]; select: LineViewProps["select"]; liveKey: string | null; onRuns: (filter: ActivityFilter, lane?: string | null) => void;
 }) {
   const at = (patch: LineSelectionPatch): Go => ({ href: href(patch), go: () => select(patch) });
-  const signals = at({ view: "signals", sig: null, stage: null, item: null, source: null });
-  const forYou = at({ view: "foryou" });
+  const signals = at({ view: "signals", show: null, sig: null, stage: null, item: null, source: null });
+  const signalsIn = (show: string) => at({ view: "signals", show, sig: null, stage: null, item: null, source: null });
+  const deploys = (show: string) => at({ view: "deploys", show, deploy: null });
   const library = (item: string | null) => at({ view: "flows", item, run: null });
   const shipped = at({ view: "shipped" });
   // The flows' run list, its filter in the address so the link keeps it and opens the list, not this device's kept view.
-  const runList = (f: ActivityFilter): Go => ({ href: href({ view: "line", mode: "map", activity: f }), go: () => onRuns(f) });
-  const runs = runList("flight");
-  const stalled = runList("stalled");
+  // The line's counts are the live family's (lane "live"); the checks and landing count every flow's runs.
+  const runList = (f: ActivityFilter, lane: string | null = null): Go => ({ href: href({ view: "line", mode: "map", activity: f, lane, at: null }), go: () => onRuns(f, lane) });
+  const runs = runList("flight", "live");
+  const stalled = runList("stalled", "live");
   // One count per stage, each opening the list it counts; each repeats a number drawn below or in the nav.
   const stages: Array<{ name: string; n: number; unit: string; to: Go }> = [
     { name: "Signals", n: loop.signals.today, unit: "today", to: signals },
     { name: "Triage", n: loop.problems.open, unit: "open", to: at({ view: "problems", status: null }) },
-    { name: "Build", n: loop.line.running + loop.line.waiting + loop.line.stalled, unit: "in flight", to: runs },
+    // Running already holds the stalled runs (FlowMapStep.running).
+    { name: "Build", n: loop.line.running + loop.line.waiting, unit: "in flight", to: runs },
     { name: "Checks", n: loop.checks.reduce((n, c) => n + c.at, 0), unit: "at a check", to: runList("check") },
     { name: "Ship and watch", n: loop.ship.watching, unit: "watching", to: shipped },
   ];
   const r = loop.rules;
+  const org: Go = { href: "/org" };
+  const skills = liveKey ? at({ view: "line", graph: liveKey, mode: "table", step: null }) : library(null);
+  const gates = library(null);
+  const autonomy: Go = { href: lineSettingsHref({ section: "starts" }) };
   return (
     <section className="lp" aria-label="The whole loop" data-flow-loop="">
       {/* The rules people set, each over the stage it governs. */}
       <div className="lp-row lp-rules">
         <Rule name="Sources to watch" to={signals}>
-          <Fig n={r.sources.feeds} label="feeding" />
-          <Fig n={r.sources.silent} label="silent" tone="bad" />
-          <Fig n={r.sources.unfiled} label="not filed" tone="bad" />
+          <Fig n={r.sources.feeds} label={r.sources.feeds === 1 ? "feed" : "feeds"} to={signals} />
+          <Fig n={r.sources.silent} label="silent" tone="bad" to={signalsIn("silent")} />
+          <Fig n={r.sources.unfiled} label="not filed" tone="bad" to={signalsIn("unfiled")} />
         </Rule>
-        <Rule name="Goals and owners" to={{ href: "/org" }}>
-          <Fig n={r.owners.roles} label={r.owners.roles === 1 ? "owner" : "owners"} />
-          <Fig n={r.owners.projects} label={r.owners.projects === 1 ? "project" : "projects"} />
+        <Rule name="Goals and owners" to={org}>
+          <Fig n={r.owners.roles} label={r.owners.roles === 1 ? "owner" : "owners"} to={org} />
+          <Fig n={r.owners.projects} label={r.owners.projects === 1 ? "project" : "projects"} to={org} />
         </Rule>
-        <Rule name="Skills" to={liveKey ? at({ view: "line", graph: liveKey, mode: "table", step: null }) : library(null)}>
-          <Fig n={r.skills.prompts} label={r.skills.prompts === 1 ? "prompt" : "prompts"} />
+        <Rule name="Skills" to={skills}>
+          <Fig n={r.skills.prompts} label={r.skills.prompts === 1 ? "prompt" : "prompts"} to={skills} />
         </Rule>
-        <Rule name="Review and gates" to={library(null)}>
-          <Fig n={r.gates.checks} label={r.gates.checks === 1 ? "check" : "checks"} />
-          <Fig n={r.gates.people} label={r.gates.people === 1 ? "person gate" : "person gates"} tone="you" />
+        <Rule name="Review and gates" to={gates}>
+          <Fig n={r.gates.checks} label={r.gates.checks === 1 ? "check" : "checks"} to={gates} />
+          <Fig n={r.gates.people} label={r.gates.people === 1 ? "person gate" : "person gates"} tone="you" to={gates} />
         </Rule>
-        <Rule name="Autonomy" to={{ href: lineSettingsHref({ section: "starts" }) }}>
-          <span className="lp-fig lp-fig-wrap"><b className="lw-num">{r.autonomy.merging}</b> of {r.autonomy.roles} roles merge without a person</span>
+        <Rule name="Autonomy" to={autonomy}>
+          <a className="lp-fig lp-fig-wrap" href={autonomy.href}><b className="lw-num">{r.autonomy.merging}</b> of {r.autonomy.roles} roles merge without a person</a>
           {/* The measured rate that earns a role its merge (ct-87140), by the way the change came in. */}
           {rates ? (
             <span className="lp-rates" data-loop-rates="">
@@ -131,25 +139,25 @@ export function FlowLoop({ loop, rates, href, select, liveKey, onRuns }: {
           <div className="lp-step">
             <a className="lp-step-name" href={library("change").href} onClick={follow(library("change"))}>Ships through a flow</a>
             <span className="lp-figs">
-              <Fig n={loop.person.running} label="running" tone="live" />
-              <Fig n={loop.person.waiting} label="on a person" tone="you" to={forYou} />
+              <Fig n={loop.person.running} label="running" tone="live" to={runList("running", "people")} />
+              <Fig n={loop.person.waiting} label="on a person" tone="you" to={runList("you", "people")} />
             </span>
           </div>
         </div>
         <div className="lp-box lp-lane" data-lane="line">
           <span className="lp-lane-k"><CircleDot className="lp-icon" aria-hidden />The line, from signals</span>
-          <a className="lp-step" href={at({ view: "problems", status: "notstarted" }).href} onClick={follow(at({ view: "problems", status: "notstarted" }))}>
-            <span className="lp-step-name">Triage</span>
+          <div className="lp-step">
+            <a className="lp-step-name" href={at({ view: "problems", status: null }).href} onClick={follow(at({ view: "problems", status: null }))}>Triage</a>
             <span className="lp-figs">
-              <Fig n={loop.problems.queued} label="queued" />
-              <Fig n={loop.problems.open} label="open" />
+              <Fig n={loop.problems.queued} label="queued" to={at({ view: "problems", status: "notstarted" })} />
+              <Fig n={loop.problems.open} label="open" to={at({ view: "problems", status: null })} />
             </span>
-          </a>
+          </div>
           <div className="lp-step">
             <button type="button" className="lp-step-name lp-name-btn" onClick={runs.go}>Build</button>
             <span className="lp-figs">
-              <Fig n={loop.line.running} label="running" tone="live" />
-              <Fig n={loop.line.waiting} label="on a person" tone="you" to={forYou} />
+              <Fig n={loop.line.running} label="running" tone="live" to={runList("running", "live")} />
+              <Fig n={loop.line.waiting} label="on a person" tone="you" to={runList("you", "live")} />
               <Fig n={loop.line.stalled} label="stalled" tone="bad" to={stalled} />
             </span>
           </div>
@@ -165,8 +173,8 @@ export function FlowLoop({ loop, rates, href, select, liveKey, onRuns }: {
                   {c.person ? <User className="lp-icon lp-icon-person" aria-label="A person decides" /> : <ListChecks className="lp-icon" aria-label="Automated check" />}
                   <a className="lp-step-name" href={library(c.slug).href} onClick={follow(library(c.slug))}>{c.label}</a>
                   <span className="lp-figs">
-                    <Fig n={c.at - c.waiting} label="here" tone="live" />
-                    <Fig n={c.waiting} label="on a person" tone="you" to={forYou} />
+                    <Fig n={c.at} label="here" tone="live" to={at({ view: "line", mode: "map", activity: "check", lane: null, at: c.slug })} />
+                    <Fig n={c.waiting} label="on a person" tone="you" to={at({ view: "line", mode: "map", activity: "you", lane: "checks", at: c.slug })} />
                   </span>
                   {/* Its miss rate: how often a change it passed came back (ct-87140). */}
                   {rates ? <span className="lp-miss" data-loop-miss={c.slug}><span className="lp-rate-k">Missed</span> <Rate m={rates.checks.get(c.slug) ?? { n: 0, settled: 0, rate: null }} none="none passed yet" tone="bad" /></span> : null}
@@ -178,18 +186,18 @@ export function FlowLoop({ loop, rates, href, select, liveKey, onRuns }: {
 
         {/* 5. In, out, and watched. */}
         <div className="lp-box lp-ship">
-          <Link className="lp-step" href="/deploys">
-            <span className="lp-step-name">Land</span>
-            <span className="lp-figs"><Fig n={loop.ship.landing} label="waiting to merge" tone="you" /></span>
-          </Link>
-          <Link className="lp-step" href="/deploys">
-            <span className="lp-step-name">Deploy</span>
+          <div className="lp-step">
+            <Link className="lp-step-name" href="/deploys">Land</Link>
+            <span className="lp-figs"><Fig n={loop.ship.landing} label="waiting to merge" tone="you" to={runList("land")} /></span>
+          </div>
+          <div className="lp-step">
+            <Link className="lp-step-name" href="/deploys">Deploy</Link>
             <span className="lp-figs">
-              <Fig n={loop.ship.going} label="going out" tone="live" />
-              <Fig n={loop.ship.liveToday} label="live today" />
-              <Fig n={loop.ship.failedToday} label="failed" tone="bad" />
+              <Fig n={loop.ship.going} label="going out" tone="live" to={deploys("going")} />
+              <Fig n={loop.ship.liveToday} label="live today" to={deploys("live")} />
+              <Fig n={loop.ship.failedToday} label="failed" tone="bad" to={deploys("failed")} />
             </span>
-          </Link>
+          </div>
           <a className="lp-step" href={shipped.href} onClick={follow(shipped)}>
             <span className="lp-step-name">Watch</span>
             <span className="lp-figs"><Fig n={loop.ship.watching} label="watching" /></span>

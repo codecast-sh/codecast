@@ -32,5 +32,5 @@ export function useFlowLibrary(space: string | null | undefined) {
     }
     return m;
   }, [runs, flows]);
-  return { lib, flows, live, runsOf };
+  return { lib, flows, live, runsOf, runs };
 }

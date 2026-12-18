@@ -94,3 +94,14 @@ export function useTaskRuns<R extends { task_id?: unknown; created_at?: number }
   const rows = useWorkflowRuns(where) as R[];
   return useMemo(() => [...rows].sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0)), [rows]);
 }
+
+/** workflow_runs.byIds answers at most this many (RUNS_BY_IDS_MAX). */
+const BY_IDS_MAX = 200;
+
+/** Feeder: the runs a list names that the store does not hold yet (a stalled run left every windowed feed long ago),
+ *  asked for by id, so a count's list shows every run it counts. */
+export function useSyncRunsByIds(missing: ReadonlyArray<string>) {
+  const key = [...missing].sort().slice(0, BY_IDS_MAX).join(",");
+  const args = useMemo(() => (key ? { ids: key.split(",") } : "skip"), [key]);
+  return useSyncCollection("workflowRuns", api.workflow_runs.byIds, args as { ids: string[] } | "skip");
+}

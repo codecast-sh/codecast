@@ -1,13 +1,15 @@
 "use client";
 // The Flows stage's list of live flows (FlowsStage): one row per flow of the
 // live family, then the runs off it and the sources that file nowhere. A row
-// names the flow and its role, counts what runs, what waits on a person (a
-// link to For you on that flow) and what stalled, and names only the stations
-// holding work, each opening that station. Pressing a row draws its map.
+// names the flow and its role, counts what runs, what waits on a person and
+// what stalled, and names only the stations holding work. Every count opens
+// the run list narrowed to the runs it counts (activity, lane, at in the
+// address). Pressing a row draws its map.
 import { useState, type MouseEvent } from "react";
 import type { FlowMap, FlowMapLane, FlowMapStep } from "@codecast/shared/contracts/flowMap";
 import { processKeyOf } from "../../../../../lib/line/lineGraphs";
 import type { LineSelectionPatch } from "../../../../../lib/line/lineWorkspaceUrl";
+import type { ActivityFilter } from "./FlowActivity";
 import type { LineViewProps } from "../types";
 
 /** The stations a row names before "+N". */
@@ -16,6 +18,9 @@ const ROLE: Record<FlowMapLane["kind"], string> = { spine: "Main", variant: "Var
 
 type Go = { href: string; go: () => void };
 const follow = (to: Go) => (e: MouseEvent) => { e.stopPropagation(); if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); to.go(); };
+/** The run list a count opens: its filter, narrowed to a lane and, for a station's chip, that station. */
+export const runListPatch = (activity: ActivityFilter, lane: string, at: string | null = null): LineSelectionPatch => ({ view: "line", mode: "map", activity, lane, at, step: null });
+
 const sum = (steps: FlowMapStep[], k: "running" | "stalled" | "waiting") => steps.reduce((n, s) => n + s[k], 0);
 /** Stations holding any live run, in the flow's order. */
 const hot = (steps: FlowMapStep[]) => steps.filter((s) => s.running || s.waiting || s.stalled);
@@ -26,7 +31,8 @@ const busiest = (busy: FlowMapStep[]) => {
 };
 
 export function FlowList({ map, drawn, select, href }: { map: FlowMap; drawn: string; select: LineViewProps["select"]; href: LineViewProps["href"] }) {
-  const signals: LineSelectionPatch = { view: "signals", sig: null, stage: null, item: null, source: null };
+  const signals: LineSelectionPatch = { view: "signals", show: "unfiled", sig: null, stage: null, item: null, source: null };
+  const runsOf = (lane: string) => (activity: ActivityFilter, at: string | null = null): Go => { const p = runListPatch(activity, lane, at); return { href: href(p), go: () => select(p) }; };
   const unfiled = map.sources.filter((s) => s.route === "unfiled");
   const off = map.off.steps;
   return (
@@ -38,15 +44,13 @@ export function FlowList({ map, drawn, select, href }: { map: FlowMap; drawn: st
           return (
             <FlowRow key={lane.key} laneKey={lane.key} name={lane.label} role={ROLE[lane.kind]} steps={lane.steps} current={key === drawn}
               draw={{ href: href({ graph: key, step: null }), go: () => select({ graph: key, step: null }) }}
-              onPerson={{ href: href({ view: "foryou", process: key, step: null, show: null }), go: () => select({ view: "foryou", process: key, step: null, show: null }) }}
-              openStep={(id) => ({ href: href({ graph: key, step: id }), go: () => select({ graph: key, step: id }) })}
-              sources={lane.sources.length} />
+              runs={runsOf(lane.key)} sources={lane.sources.length} />
           );
         })}
       </ul>
       {off.length || unfiled.length ? (
         <ul className="fs-list-rest">
-          {off.length ? <FlowRow laneKey="off" name="Outside the live flows" steps={off} current={false} /> : null}
+          {off.length ? <FlowRow laneKey="off" name="Outside the live flows" steps={off} current={false} runs={runsOf("off")} /> : null}
           {unfiled.length ? (
             <li data-flow-lane="unfiled">
               <a className="fs-row fs-row-link" href={href(signals)} onClick={follow({ href: href(signals), go: () => select(signals) })} title={unfiled.map((s) => s.label).join(", ")}>
@@ -61,9 +65,9 @@ export function FlowList({ map, drawn, select, href }: { map: FlowMap; drawn: st
   );
 }
 
-function FlowRow({ laneKey, name, role, steps, current, draw, onPerson, openStep, sources }: {
-  laneKey: string; name: string; role?: string; steps: FlowMapStep[]; current: boolean; draw?: Go; onPerson?: Go;
-  openStep?: (id: string) => Go; sources?: number;
+function FlowRow({ laneKey, name, role, steps, current, draw, runs, sources }: {
+  laneKey: string; name: string; role?: string; steps: FlowMapStep[]; current: boolean; draw?: Go;
+  runs: (activity: ActivityFilter, at?: string | null) => Go; sources?: number;
 }) {
   const running = sum(steps, "running");
   const waiting = sum(steps, "waiting");
@@ -71,9 +75,9 @@ function FlowRow({ laneKey, name, role, steps, current, draw, onPerson, openStep
   const busy = hot(steps);
   const [all, setAll] = useState(false);
   const idle = !running && !waiting && !stalled;
-  // The stalled count opens the station holding most of them.
-  const worst = stalled && openStep ? [...steps].sort((a, b) => b.stalled - a.stalled)[0] : null;
-  const stalledTo = worst ? openStep!(worst.id) : null;
+  const fig = (n: number, words: string, to: Go, tone?: "you" | "bad", attr?: Record<string, number>) => (
+    <a data-tone={tone} href={to.href} onClick={follow(to)} {...attr}><b className="lw-num">{n}</b> {words}</a>
+  );
   const head = (
     <>
       <span className="fs-row-top">
@@ -82,13 +86,9 @@ function FlowRow({ laneKey, name, role, steps, current, draw, onPerson, openStep
         {role ? <span className="fs-row-role">{role}</span> : null}
       </span>
       <span className="fs-row-figs">
-        {running ? <span><b className="lw-num">{running}</b> running</span> : null}
-        {waiting ? (onPerson
-          ? <a data-tone="you" href={onPerson.href} onClick={follow(onPerson)} data-flow-lane-person={waiting}><b className="lw-num">{waiting}</b> on a person</a>
-          : <span data-tone="you"><b className="lw-num">{waiting}</b> on a person</span>) : null}
-        {stalled ? (stalledTo
-          ? <a data-tone="bad" href={stalledTo.href} onClick={follow(stalledTo)} data-flow-lane-stalled={stalled}><b className="lw-num">{stalled}</b> stalled</a>
-          : <span data-tone="bad"><b className="lw-num">{stalled}</b> stalled</span>) : null}
+        {running ? fig(running, "running", runs("running"), undefined, { "data-flow-lane-running": running }) : null}
+        {waiting ? fig(waiting, "on a person", runs("you"), "you", { "data-flow-lane-person": waiting }) : null}
+        {stalled ? fig(stalled, "stalled", runs("stalled"), "bad", { "data-flow-lane-stalled": stalled }) : null}
         {idle ? <span>Idle{sources ? ` · ${sources} ${sources === 1 ? "source" : "sources"}` : ""}</span> : null}
       </span>
     </>
@@ -103,10 +103,8 @@ function FlowRow({ laneKey, name, role, steps, current, draw, onPerson, openStep
             const tone = s.stalled ? "bad" : s.waiting ? "you" : undefined;
             const body = <><span className="fs-hot-l">{s.label}</span><b className="lw-num" data-tone={tone}>{s.running + s.waiting}</b></>;
             const title = [s.running ? `${s.running} running` : null, s.waiting ? `${s.waiting} on a person` : null, s.stalled ? `${s.stalled} stalled` : null].filter(Boolean).join(" · ");
-            const to = openStep?.(s.id);
-            return to
-              ? <a key={s.id} className="fs-hot-s" data-tone={tone} href={to.href} onClick={follow(to)} title={title} data-flow-step={s.id}>{body}</a>
-              : <span key={s.id} className="fs-hot-s" data-tone={tone} title={title} data-flow-step={s.id}>{body}</span>;
+            const to = runs("flight", s.id);
+            return <a key={s.id} className="fs-hot-s" data-tone={tone} href={to.href} onClick={follow(to)} title={title} data-flow-step={s.id}>{body}</a>;
           })}
           {busy.length > HOT_SHOWN ? <button type="button" className="fs-hot-more" aria-expanded={all} onClick={(e) => { e.stopPropagation(); setAll(!all); }} data-flow-hot-more="">{all ? "Fewer" : `+${busy.length - HOT_SHOWN}`}</button> : null}
         </span>

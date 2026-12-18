@@ -10,6 +10,7 @@ mock.module("../CheckoutsSection", () => ({ CheckoutsSection: () => null }));
 mock.module("../../../ShareControl", () => ({ ShareControl: () => null }));
 
 const { renderToStaticMarkup } = await import("react-dom/server");
+const { MemoryRouter } = await import("react-router");
 const { PipelineDiagram } = await import("../PipelineDiagram");
 const { PIPELINE_FIXTURES } = await import("../../../../lib/line/__tests__/pipelines.fixture.generated");
 const { pipelineModel } = await import("../../../../lib/line/pipelineModel");
@@ -34,7 +35,7 @@ test("each main target opens on Deploys at its deploy: going, else failed, else 
       ],
     },
   } as any;
-  const html = renderToStaticMarkup(<PipelineDiagram model={model} pipeline={example as any} teamId="T1" />).replace(/&amp;/g, "&");
+  const html = renderToStaticMarkup(<MemoryRouter><PipelineDiagram model={model} pipeline={example as any} teamId="T1" /></MemoryRouter>).replace(/&amp;/g, "&");
   const links = [...html.matchAll(/<a href="([^"]*)"[^>]*data-pv-target="([^"]+)"/g)].map((x) => [x[2], x[1]]);
   expect(links).toEqual([
     ["web", "/deploys?team=T1&repo=example-org%2Fexample-app&target=web&deploy=dp-7"],
@@ -48,7 +49,7 @@ test("each main target opens on Deploys at its deploy: going, else failed, else 
 test("a personal pipeline's targets are not links: Deploys belong to a team", () => {
   const m = pipelineModel(example);
   const model = { ...m, main: { waiting: 0, targets: [{ policy: "auto", runs: "here", waiting: 0, groups: [], live: { deploy: "dp-3", version: null, at: 1 }, going: null, failed: null, name: "web", tone: "current" }] } } as any;
-  const html = renderToStaticMarkup(<PipelineDiagram model={model} pipeline={example as any} teamId={null} />);
+  const html = renderToStaticMarkup(<MemoryRouter><PipelineDiagram model={model} pipeline={example as any} teamId={null} /></MemoryRouter>);
   expect(html).toContain('data-pv-target="web"');
   expect(html).not.toMatch(/<a [^>]*data-pv-target/);
 });

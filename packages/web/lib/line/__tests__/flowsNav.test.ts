@@ -35,7 +35,7 @@ describe("the Flows sections the sidebar nests", () => {
 
 describe("the strip under a Flows page's title", () => {
   test("each figure with what is wrong or waiting, the decisions figure opening the Decisions page's flows", () => {
-    const strip = flowsStrip(figures, hrefOf);
+    const strip = flowsStrip(figures, hrefOf, () => "/patch");
     expect(strip.map((x) => [x.key, x.n, x.states.map((st) => `${st.words}${st.bad ? "!" : ""}`)])).toEqual([
       ["decisions", 3, ["5 for the team"]],
       ["volume", 312, ["23 unread"]],

@@ -8,6 +8,8 @@
 
 /* The figures a pipeline leads with. */
 .rpl-figs { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--lw-fs-xs); color: var(--lw-ink-3); }
+.rpl-fig { color: inherit; text-decoration: none; }
+.rpl-fig:hover { text-decoration: underline; text-underline-offset: 2px; }
 .rpl-fig b { font-size: var(--lw-fs-sm); color: var(--lw-ink-3); margin-right: 3px; }
 .rpl-fig[data-on] { color: var(--lw-ink-2); }
 .rpl-fig[data-on] b { color: var(--lw-ink); }
@@ -365,3 +367,8 @@ a.pd-row:hover .pd-run-title { text-decoration: underline; }
 .rpl-compose-track .pt-fork { padding: 0 12px; }
 .pd-row[data-tone="failed"] .pd-dim, .pd-row[data-tone="stuck"] .pd-dim { color: var(--lw-bad); }
 .pd-note[data-tone="bad"] { border-left-color: var(--lw-bad); background: color-mix(in srgb, var(--lw-bad) 9%, transparent); }
+.ck-figs a { text-decoration: none; }
+.ck-figs a:hover, .ck-all:hover { text-decoration: underline; text-underline-offset: 2px; }
+.ck-figs a[aria-current="true"] { text-decoration: underline; }
+.ck-all { margin-left: 10px; font-weight: 500; color: var(--lw-ink-3); text-decoration: none; }
+a.pt-pill { text-decoration: none; color: inherit; }

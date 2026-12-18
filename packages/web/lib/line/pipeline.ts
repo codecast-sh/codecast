@@ -51,35 +51,36 @@ export function pipelineHome(stage: PipelineStage, live = true): LineSelectionPa
 
 export type StageTone = "ok" | "live" | "ask" | "warn" | "bad" | "calm";
 /** One stage in the nav: its number with its unit, and its state in a few words, toned. */
-/** `bad`: what of the stage is wrong (runs stalled, deploys regressed), when any is: the one count the sidebar shows, in red. */
-export type StageFigure = { n: number | null; unit: string; state: Array<{ words: string; tone: StageTone }>; bad?: number };
+/** `bad`: what of the stage is wrong (runs stalled, deploys regressed), when any is: the one count the sidebar shows, in red.
+ *  `to`: the list the number counts, when it is not the stage's home; a state's `to`, the list its words count. */
+export type StageFigure = { n: number | null; unit: string; to?: LineSelectionPatch; state: Array<{ words: string; tone: StageTone; to?: LineSelectionPatch }>; bad?: number };
 
-/** The nav's five figures. `forYou` is the For you view's own count, so the number and the list agree. A stage the
- *  map has not answered for reads null. */
-export function pipelineFigures(map: FlowMap | null, forYou: number): Record<PipelineStage, StageFigure> {
+/** The nav's five figures. `decisions`: the flows' decisions on the Decisions page's Mine and Team tabs, so each number
+ *  and the list it opens agree. A stage the map has not answered for reads null. */
+export function pipelineFigures(map: FlowMap | null, decisions: { mine: number; team: number }): Record<PipelineStage, StageFigure> {
   const src = map?.sources ?? [];
-  const unfiled = src.filter((s) => s.route === "unfiled").length;
-  const off = src.filter((s) => s.route === "off").length;
-  const stopped = src.filter((s) => s.state === "stopped" && s.route !== "unfiled").length;
+  const sc = signalCounts(src);
+  const signals = (show: SignalShow): LineSelectionPatch => ({ view: "signals", show, sig: null, stage: null, item: null, source: null });
   const signalState: StageFigure["state"] = [
     // "Silent", not "stopped" or "down": a signal kind that went quiet, never the Ops home's Source down (an event source that cannot deliver).
-    ...(stopped ? [{ words: `${stopped} silent`, tone: "bad" as const }] : []),
-    ...(unfiled ? [{ words: `${unfiled} not filed`, tone: "bad" as const }] : []),
-    ...(off ? [{ words: `${off} off the flow`, tone: "warn" as const }] : []),
+    ...(sc.silent ? [{ words: `${sc.silent} silent`, tone: "bad" as const, to: signals("silent") }] : []),
+    ...(sc.unfiled ? [{ words: `${sc.unfiled} not filed`, tone: "bad" as const, to: signals("unfiled") }] : []),
+    ...(sc.off ? [{ words: `${sc.off} off the flow`, tone: "warn" as const, to: signals("off") }] : []),
   ];
   const live = map?.liveFlow ?? null;
   const stalled = (live?.stalled ?? 0) + (map?.off.stalled ?? 0);
+  const runList = (activity: string): LineSelectionPatch => ({ view: "line", mode: "map", activity, lane: null, at: null });
   const flowState: StageFigure["state"] = !map ? [] : !live ? [{ words: "no live flow", tone: "calm" }]
     : [
       live.hold ? { words: `${live.label} held`, tone: "warn" as const } : { words: `${live.label} ${live.on ? "on" : "off"}`, tone: live.on ? ("live" as const) : ("calm" as const) },
-      ...(stalled ? [{ words: `${stalled} stalled`, tone: "bad" as const }] : []),
+      ...(stalled ? [{ words: `${stalled} stalled`, tone: "bad" as const, to: runList("stalled") }] : []),
     ];
   const h = map?.header;
   return {
-    signals: { n: map ? src.length : null, unit: src.length === 1 ? "feed" : "feeds", state: map && src.length ? (signalState.length ? signalState : [{ words: "all flowing", tone: "ok" }]) : [] },
+    signals: { n: map ? sc.total : null, unit: src.length === 1 ? "feed" : "feeds", state: map && src.length ? (signalState.length ? signalState : [{ words: "all flowing", tone: "ok" }]) : [] },
     problems: { n: h ? h.problemsOpen : null, unit: "open", state: h ? [{ words: `${h.problemsScored.toLocaleString()} scored`, tone: "ok" }] : [] },
-    flows: { n: map ? (live?.running ?? 0) + (map.off.running ?? 0) : null, unit: "running", state: flowState, ...(stalled ? { bad: stalled } : {}) },
-    decisions: { n: forYou, unit: "for you", state: h ? [{ words: `${h.decisionsForTeam.toLocaleString()} for the team`, tone: h.decisionsForTeam ? "ask" : "calm" }] : [] },
+    flows: { n: map ? (live?.running ?? 0) + (map.off.running ?? 0) : null, unit: "running", to: runList("running"), state: flowState, ...(stalled ? { bad: stalled } : {}) },
+    decisions: { n: decisions.mine, unit: "for you", to: { view: "foryou", who: "me" }, state: [{ words: `${decisions.team.toLocaleString()} for the team`, tone: decisions.team ? "ask" : "calm", to: { view: "foryou", who: null } }] },
     volume: volumeFigure(map),
     shipped: { n: h ? h.watching : null, unit: "watching", state: h ? [h.regressed ? { words: `${h.regressed.toLocaleString()} regressed`, tone: "bad" } : { words: "none regressed", tone: "ok" }] : [], ...(h?.regressed ? { bad: h.regressed } : {}) },
   };
@@ -114,14 +115,28 @@ export const SIGNAL_GROUPS: ReadonlyArray<{ key: FlowMapGroup; label: string }> 
 export type SignalRowState = FlowMapState | "unfiled";
 export const signalRowState = (s: Pick<FlowMapSource, "state" | "route">): SignalRowState => (s.route === "unfiled" ? "unfiled" : s.state);
 
-/** The counts above the table: by state, and the sources whose problems leave the live flow. */
-export function signalCounts(sources: ReadonlyArray<FlowMapSource>): { flowing: number; quiet: number; stopped: number; off: number; unfiled: number } {
-  const c = { flowing: 0, quiet: 0, stopped: 0, off: 0, unfiled: 0 };
-  for (const s of sources) {
-    if (s.route === "unfiled") { c.unfiled++; continue; }
-    c[s.state]++;
-    if (s.route === "off") c.off++;
-  }
+/** The states a source can be read in, each one of Signals' filters (`show=` in the address). A source that files no
+ *  problems is "unfiled" whatever its pace; "off" is a filed source whose problems leave the live flow, and also counts
+ *  under its pace. */
+export const SIGNAL_SHOWS = ["flowing", "quiet", "silent", "off", "unfiled"] as const;
+export type SignalShow = (typeof SIGNAL_SHOWS)[number];
+export const isSignalShow = (v: string | null | undefined): v is SignalShow => (SIGNAL_SHOWS as readonly string[]).includes(v ?? "");
+
+/** Whether a source is in a state: the one reading every count of sources and every filtered list of them uses. */
+export function signalIn(s: Pick<FlowMapSource, "state" | "route">, show: SignalShow): boolean {
+  if (show === "unfiled") return s.route === "unfiled";
+  if (s.route === "unfiled") return false;
+  if (show === "off") return s.route === "off";
+  return (show === "silent" ? "stopped" : show) === s.state;
+}
+
+/** The sources in a state, or every one when none is named. */
+export const signalsIn = <S extends Pick<FlowMapSource, "state" | "route">>(sources: ReadonlyArray<S>, show: SignalShow | null): S[] => (show ? sources.filter((s) => signalIn(s, show)) : [...sources]);
+
+/** Every source, and how many are in each state: what the Signals bar, the nav's figure and the Loop's rule count. */
+export function signalCounts(sources: ReadonlyArray<Pick<FlowMapSource, "state" | "route">>): Record<SignalShow, number> & { total: number } {
+  const c = { total: sources.length } as Record<SignalShow, number> & { total: number };
+  for (const k of SIGNAL_SHOWS) c[k] = signalsIn(sources, k).length;
   return c;
 }
 

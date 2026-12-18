@@ -28,7 +28,8 @@ describe("the whole loop", () => {
   });
 
   test("the rules: sources, owners, prompts in the live flows, checks and person gates, how many roles merge on their own", () => {
-    expect(loop.rules).toEqual({ sources: { feeds: 1, silent: 1, unfiled: 1 }, owners: { roles: 2, projects: 3 }, skills: { prompts: 2 }, gates: { checks: 3, people: 1 }, autonomy: { merging: 1, roles: 2 } });
+    // Sources read as the strip reads them (signalCounts): every source feeds; one that files nothing is not filed, not silent.
+    expect(loop.rules).toEqual({ sources: { feeds: 2, silent: 0, unfiled: 1 }, owners: { roles: 2, projects: 3 }, skills: { prompts: 2 }, gates: { checks: 3, people: 1 }, autonomy: { merging: 1, roles: 2 } });
   });
 
   test("the two ways in: a person's change on a flow that takes a branch, the line on its lanes", () => {

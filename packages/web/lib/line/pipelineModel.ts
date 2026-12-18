@@ -372,8 +372,37 @@ export function agoWords(ts: number, now: number): string {
   return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
 }
 
-/** One pipeline's own address (pipeline.md PL6). */
-export const pipelineHref = (repository: string) => `/flows/pipeline?repo=${encodeURIComponent(repository)}`;
+/** The targets a card's figure counts and the drawer it opens lists: going out, stuck going out, failed. */
+export const TARGET_SHOWS = ["going", "stuck", "failed"] as const;
+export type TargetShow = (typeof TARGET_SHOWS)[number];
+export const TARGET_SHOW_WORDS: Record<TargetShow, string> = { going: "Going out", stuck: "Deploys stuck", failed: "Failed" };
+export function targetsIn(model: Pick<PipelineModel, "main">, show: TargetShow): MainTarget[] {
+  return model.main.targets.filter((t) => (show === "going" ? !!t.going && !t.going.stuck : show === "stuck" ? !!t.going?.stuck : t.tone === "failed"));
+}
+
+/** What a pipeline's page has open, in its address: the drawer (the changes in flight, what waits on main, the targets
+ *  a figure counts, a station) and the checkouts narrowed to the stuck ones. */
+export type PipelinePlace = { open?: "flight" | "main" | "targets" | `station:${"change" | "release"}:${string}` | null; targets?: TargetShow | null; checkouts?: "stuck" | null };
+
+export function readPipelinePlace(search: { get(key: string): string | null } | null | undefined): PipelinePlace {
+  const open = search?.get("open") ?? null;
+  const targets = search?.get("targets") ?? null;
+  return {
+    open: open === "flight" || open === "main" || open === "targets" || /^station:(change|release):.+/.test(open ?? "") ? (open as PipelinePlace["open"]) : null,
+    targets: (TARGET_SHOWS as readonly string[]).includes(targets ?? "") ? (targets as TargetShow) : null,
+    checkouts: search?.get("checkouts") === "stuck" ? "stuck" : null,
+  };
+}
+
+/** One pipeline's own address (pipeline.md PL6), with what it has open. */
+export const pipelineHref = (repository: string, place: PipelinePlace = {}) => {
+  const extra = [
+    place.open ? `open=${encodeURIComponent(place.open)}` : null,
+    place.open === "targets" && place.targets ? `targets=${place.targets}` : null,
+    place.checkouts ? `checkouts=${place.checkouts}` : null,
+  ].filter(Boolean);
+  return `/flows/pipeline?repo=${encodeURIComponent(repository)}${extra.map((x) => `&${x}`).join("")}${place.checkouts ? "#checkouts" : ""}`;
+};
 
 /** The edits sessions in this repo were started to make: each session's first message opens with its `cast flow edit`
  *  commands (editSessionMessage). A session ended without shipping them stops proposing. */

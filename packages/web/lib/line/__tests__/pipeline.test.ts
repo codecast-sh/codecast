@@ -60,19 +60,20 @@ describe("the pipeline nav", () => {
     expect(["1", "2", "x"].map(pipelineStageForGoKey)).toEqual([null, null, null]);
   });
 
-  test("the figures read the map, and For you the viewer's own count", () => {
-    const f = pipelineFigures(MAP, 28);
+  test("the figures read the map, and the decisions the Decisions page's own counts", () => {
+    const f = pipelineFigures(MAP, { mine: 28, team: 25 });
     expect(f.signals.n).toBe(7);
     expect(f.signals.state.map((s) => s.words)).toEqual(["1 silent", "2 not filed", "2 off the flow"]);
     expect(f.problems).toMatchObject({ n: 5_013, unit: "open" });
     expect(f.flows.n).toBe(63);
-    expect(f.flows.state).toEqual([{ words: "Union fix flow on", tone: "live" }, { words: "13 stalled", tone: "bad" }]);
-    expect(f.decisions).toMatchObject({ n: 28, state: [{ words: "25 for the team", tone: "ask" }] });
+    expect(f.flows.state).toEqual([{ words: "Union fix flow on", tone: "live" }, { words: "13 stalled", tone: "bad", to: { view: "line", mode: "map", activity: "stalled", lane: null, at: null } }]);
+    expect(f.signals.state.map((s) => s.to?.show)).toEqual(["silent", "unfiled", "off"]);
+    expect(f.decisions).toMatchObject({ n: 28, to: { view: "foryou", who: "me" }, state: [{ words: "25 for the team", tone: "ask", to: { view: "foryou", who: null } }] });
     expect(f.shipped.state).toEqual([{ words: "none regressed", tone: "ok" }]);
   });
 
   test("before the map answers, a stage reads no number rather than zero", () => {
-    const f = pipelineFigures(null, 3);
+    const f = pipelineFigures(null, { mine: 3, team: 0 });
     expect([f.signals.n, f.problems.n, f.flows.n, f.shipped.n]).toEqual([null, null, null, null]);
     expect(f.decisions.n).toBe(3);
   });
@@ -80,7 +81,7 @@ describe("the pipeline nav", () => {
 
 describe("Signals", () => {
   test("counts by state, and a source that files nothing counts as not filed whatever its pace", () => {
-    expect(signalCounts(MAP.sources)).toEqual({ flowing: 2, quiet: 2, stopped: 1, off: 2, unfiled: 2 });
+    expect(signalCounts(MAP.sources)).toEqual({ total: 7, flowing: 2, quiet: 2, silent: 1, off: 2, unfiled: 2 });
   });
 
   test("where a source goes, in its row's words", () => {

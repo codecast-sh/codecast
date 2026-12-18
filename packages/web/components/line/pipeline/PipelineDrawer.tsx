@@ -15,7 +15,7 @@ import { useFlowStations } from "../../../lib/line/flowStations";
 import { stationView } from "../../../lib/line/stationView";
 import { routeTail, type SideRoute } from "../../../lib/line/flowDiagram";
 import { editKindWords, editStation, groupsOf, meaningfulCommand, opsFor, type EditOp } from "../../../lib/line/pipelineEdit";
-import { agoWords, laneStationDetails, pipelineStation, stationRuns, WHO_WORDS, type PipelineLane, type PipelineModel } from "../../../lib/line/pipelineModel";
+import { agoWords, laneStationDetails, pipelineStation, stationRuns, targetsIn, TARGET_SHOW_WORDS, WHO_WORDS, type PipelineLane, type PipelineModel, type TargetShow } from "../../../lib/line/pipelineModel";
 import { flightByStation, releaseFailure, STALL_MS, targetWords, waitingSessions } from "../../../lib/line/pipelineView";
 import type { AppFlow } from "../../../lib/line/flowPool";
 import type { Pipeline } from "../../../lib/line/pipelineTypes";
@@ -150,15 +150,17 @@ function Runs({ title, rows, now }: { title: string; rows: Array<{ run: Pipeline
 }
 
 /** What waits on main: each target in words, then the sessions whose commits wait, most first. */
-export function MainDetails({ model, teamId }: { model: PipelineModel; teamId: string | null }) {
+/** `only`: the targets one figure counts (going out, stuck, failed), alone, with nothing else of main. */
+export function MainDetails({ model, teamId, only = null }: { model: PipelineModel; teamId: string | null; only?: TargetShow | null }) {
   const now = useCoarseNow(60_000);
   const sessions = waitingSessions(model);
+  const targets = only ? targetsIn(model, only) : model.main.targets;
   return (
-    <div className="pd-body">
+    <div className="pd-body" data-pd-targets={only ?? undefined} data-pd-targets-n={targets.length}>
       <div className="pd-crumb">main</div>
-      <h2 className="pd-title">Waiting to ship</h2>
-      <div className="pd-sec">Targets</div>
-      {model.main.targets.map((t) => {
+      <h2 className="pd-title">{only ? `${TARGET_SHOW_WORDS[only]} · ${targets.length}` : "Waiting to ship"}</h2>
+      {only ? null : <div className="pd-sec">Targets</div>}
+      {targets.map((t) => {
         // A failed or going target opens that deploy; otherwise the target's deploys.
         const deploy = t.going?.deploy ?? t.failed?.deploy ?? null;
         const href = deploysFocusHref({ team: teamId, repository: model.repository, target: t.name, focus: deploy ? { kind: "deploy", id: deploy } : null });
@@ -168,11 +170,13 @@ export function MainDetails({ model, teamId }: { model: PipelineModel; teamId: s
           </Link>
         );
       })}
-      <div className="pd-sec">By session · {sessions.length}</div>
-      {sessions.map((s) => {
-        const body = <><span className="pd-run-title" title={s.title}>{s.subject ?? s.title}</span><span className="pd-dim">{s.commits} {s.commits === 1 ? "commit" : "commits"}</span></>;
-        return s.conversationId ? <Link key={s.key} href={`/conversation/${s.conversationId}`} className="pd-row">{body}</Link> : <div key={s.key} className="pd-row">{body}</div>;
-      })}
+      {only ? null : <>
+        <div className="pd-sec">By session · {sessions.length}</div>
+        {sessions.map((s) => {
+          const body = <><span className="pd-run-title" title={s.title}>{s.subject ?? s.title}</span><span className="pd-dim">{s.commits} {s.commits === 1 ? "commit" : "commits"}</span></>;
+          return s.conversationId ? <Link key={s.key} href={`/conversation/${s.conversationId}`} className="pd-row">{body}</Link> : <div key={s.key} className="pd-row">{body}</div>;
+        })}
+      </>}
     </div>
   );
 }

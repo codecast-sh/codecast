@@ -9,10 +9,11 @@
 // lib/line/pipelineView.ts; this only draws.
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ShareControl } from "../../ShareControl";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useEditWhere } from "../../../hooks/usePipelines";
-import { pipelineCheckout, pipelineHref, type PipelineModel } from "../../../lib/line/pipelineModel";
+import { pipelineCheckout, pipelineHref, readPipelinePlace, TARGET_SHOW_WORDS, type PipelineModel, type PipelinePlace } from "../../../lib/line/pipelineModel";
 import { statTiles, targetWords, trackOf, waitingSessions, type StatTile } from "../../../lib/line/pipelineView";
 import { entityRoute } from "../../../lib/entityLinks";
 import { deploysFocusHref } from "../../../lib/deploys/focus";
@@ -25,7 +26,17 @@ import { CheckoutsSection } from "./CheckoutsSection";
 import "./pipeline.css";
 
 type LaneName = "change" | "release";
-type Open = { kind: "station"; lane: LaneName; id: string } | { kind: "compose"; start: ComposerStart } | { kind: "main" } | { kind: "flight" } | null;
+type Open = { kind: "station"; lane: LaneName; id: string } | { kind: "compose"; start: ComposerStart } | { kind: "main" } | { kind: "flight" } | { kind: "targets" } | null;
+
+/** The drawer an address names (`open=`), the composer aside: a figure's link opens the pipeline at the list it counts. */
+const openOf = (place: PipelinePlace): Open => {
+  const o = place.open;
+  if (!o) return null;
+  if (o === "flight" || o === "main" || o === "targets") return { kind: o };
+  const [, lane, ...id] = o.split(":");
+  return { kind: "station", lane: lane as LaneName, id: id.join(":") };
+};
+const placeOf = (open: Open): PipelinePlace["open"] => (!open || open.kind === "compose" ? null : open.kind === "station" ? `station:${open.lane}:${open.id}` : open.kind);
 
 const LANE_WORDS: Record<LaneName, { title: string; does: string }> = {
   change: { title: "Every change", does: "on its own branch" },
@@ -38,10 +49,26 @@ const avatarOf = (key: string) => AVATAR[[...key].reduce((h, c) => (h * 31 + c.c
 
 /** `strip`: the Flows figures, drawn under the page's title. */
 export const PipelineDiagram = memo(function PipelineDiagram({ model, pipeline, teamId, compact = false, strip = null }: { model: PipelineModel; pipeline: Pipeline; teamId: string | null; compact?: boolean; strip?: ReactNode }) {
-  const [open, setOpen] = useState<Open>(null);
+  // The drawer lives in the address (open=, targets=), so a card's figure opens the page at its list and a copied link
+  // opens as seen; only the composer is this window's own.
+  const search = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const place = useMemo(() => readPipelinePlace(search), [search]);
+  const [composing, setComposing] = useState<Open>(null);
+  const open: Open = composing ?? openOf(place);
+  const setOpen = useCallback((next: Open) => {
+    if (next?.kind === "compose") return setComposing(next);
+    setComposing(null);
+    const q = new URLSearchParams(search?.toString() ?? "");
+    const at = placeOf(next);
+    if (at) q.set("open", at); else q.delete("open");
+    if (next?.kind !== "targets") q.delete("targets");
+    router.replace(`${pathname}?${q.toString()}`, { scroll: false });
+  }, [search, router, pathname]);
   const where = useEditWhere(compact ? null : pipeline);
   const now = useCoarseNow(60_000);
-  const close = useCallback(() => setOpen(null), []);
+  const close = useCallback(() => setOpen(null), [setOpen]);
   const tiles = useMemo(() => statTiles(model, now), [model, now]);
   const tracks = useMemo(() => ({ change: trackOf(model, "change", now), release: trackOf(model, "release", now) }), [model, now]);
   if (compact) return <PipelineStrip model={model} />;
@@ -112,13 +139,15 @@ export const PipelineDiagram = memo(function PipelineDiagram({ model, pipeline, 
         </div>
       </section>
       {lane("release")}
-      <CheckoutsSection pipeline={pipeline} teamId={teamId} />
+      <CheckoutsSection pipeline={pipeline} teamId={teamId} stuckOnly={place.checkouts === "stuck"} />
       {open ? (
-        <PipelineDrawer label={open.kind === "main" ? "Waiting to ship" : open.kind === "flight" ? "Changes in flight" : open.kind === "compose" ? "Edit the pipeline" : "Station"} onClose={close}>
+        <PipelineDrawer label={open.kind === "main" ? "Waiting to ship" : open.kind === "targets" ? TARGET_SHOW_WORDS[place.targets ?? "going"] : open.kind === "flight" ? "Changes in flight" : open.kind === "compose" ? "Edit the pipeline" : "Station"} onClose={close}>
           {open.kind === "station" ? (
             <StationDetails key={`${open.lane}:${open.id}`} lane={open.lane} l={open.lane === "change" ? model.change : model.release} model={model} pipeline={pipeline} id={open.id} onEdit={(op, station) => compose(open.lane, op, station)} />
           ) : open.kind === "main" ? (
             <MainDetails model={model} teamId={teamId} />
+          ) : open.kind === "targets" ? (
+            <MainDetails model={model} teamId={teamId} only={place.targets ?? "going"} />
           ) : open.kind === "flight" ? (
             <FlightDetails model={model} onStation={(id) => setOpen({ kind: "station", lane: "change", id })} />
           ) : (
@@ -137,12 +166,12 @@ export function PipelineStrip({ model }: { model: PipelineModel }) {
   const release = useMemo(() => trackOf(model, "release", now), [model, now]);
   return (
     <div className="pv-strip">
-      <div className="pv-strip-row"><span className="pv-strip-title">Every change</span><PipelineTrack items={change} small /></div>
+      <div className="pv-strip-row"><span className="pv-strip-title">Every change</span><PipelineTrack items={change} small hrefOf={(id) => pipelineHref(model.repository, { open: `station:change:${id}` })} /></div>
       <div className="pv-strip-row" data-row="main">
         <span className="pv-strip-title pv-mono">main</span>
         <span className="pv-targets">{model.main.targets.map((t) => <span key={t.name} className="pv-target" data-tone={t.tone}><i className="pv-led" data-tone={t.tone} aria-hidden /><b>{t.name}</b><span>{targetWords(t, now)}</span></span>)}</span>
       </div>
-      <div className="pv-strip-row"><span className="pv-strip-title">Every release</span><PipelineTrack items={release} small /></div>
+      <div className="pv-strip-row"><span className="pv-strip-title">Every release</span><PipelineTrack items={release} small hrefOf={(id) => pipelineHref(model.repository, { open: `station:release:${id}` })} /></div>
     </div>
   );
 }

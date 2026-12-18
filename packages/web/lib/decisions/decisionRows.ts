@@ -234,3 +234,10 @@ export function arrangeDecisions<T extends Row>(rows: ReadonlyArray<T>, view: De
   }
   return { items: list.flatMap((g) => g.items), groups: list };
 }
+
+/** The flows' decisions on a tab, by the Decisions page's own rules (its tab and its Source filter set to Flows): what
+ *  a count that opens `/decisions?…source=flows` lists. Mine reads the viewer's queue, Team the workspace's rows. */
+export function flowDecisionCount(rows: { mine: ReadonlyArray<Row>; workspace: ReadonlyArray<Row> }, tab: "mine" | "team", me: string | null, now: number): number {
+  const view = decisionView({ tab, source: FLOW_SOURCE });
+  return (tab === "mine" ? rows.mine : rows.workspace).filter((d) => inTab(d, tab, me) && passesFilters(d, view, now)).length;
+}

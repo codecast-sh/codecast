@@ -11,12 +11,15 @@
 // gap a station can go (never inside a fork). The model is
 // lib/line/pipelineView.ts.
 import { Fragment } from "react";
+import Link from "next/link";
 import type { TrackItem, TrackPill } from "../../../lib/line/pipelineView";
 
-export function PipelineTrack({ items, picked = null, onOpen, onAdd, small = false }: {
+export function PipelineTrack({ items, picked = null, onOpen, hrefOf, onAdd, small = false }: {
   items: TrackItem[];
   picked?: string | null;
   onOpen?: (id: string) => void;
+  /** A station's own address: its pill is a link there (the list page's card, which opens the pipeline at it). */
+  hrefOf?: (id: string) => string;
   /** Add a station between two (`after` null: before the first station). */
   onAdd?: (after: string | null, before: string | null) => void;
   small?: boolean;
@@ -34,12 +37,12 @@ export function PipelineTrack({ items, picked = null, onOpen, onAdd, small = fal
             <li className="pt-item pt-fork" aria-label={it.label} title={it.label}>
               {it.count ? <Count n={it.count} stalled={0} names={it.names} fork /> : null}
               <ul className="pt-branches">
-                {it.branches.map((b) => <li key={b.id ?? b.label} className="pt-branch"><Pill p={b} picked={picked} onOpen={onOpen} small={small} /></li>)}
+                {it.branches.map((b) => <li key={b.id ?? b.label} className="pt-branch"><Pill p={b} picked={picked} onOpen={onOpen} hrefOf={hrefOf} small={small} /></li>)}
               </ul>
               {!small && it.off.length ? <span className="pt-off pt-off-fork" title={`Changes can go on to ${it.off.join(", ")}`}>↳ {it.off.join(", ")}</span> : null}
             </li>
           ) : (
-            <li className="pt-item"><Pill p={it} picked={picked} onOpen={onOpen} small={small} /></li>
+            <li className="pt-item"><Pill p={it} picked={picked} onOpen={onOpen} hrefOf={hrefOf} small={small} /></li>
           )}
         </Fragment>
       ))}
@@ -58,7 +61,7 @@ function Count({ n, stalled, names, fork = false }: { n: number; stalled: number
   );
 }
 
-function Pill({ p, picked, onOpen, small }: { p: TrackPill; picked: string | null; onOpen?: (id: string) => void; small: boolean }) {
+function Pill({ p, picked, onOpen, hrefOf, small }: { p: TrackPill; picked: string | null; onOpen?: (id: string) => void; hrefOf?: (id: string) => string; small: boolean }) {
   const body = (
     <>
       {p.kind !== "none" ? <span className="pt-ico" data-kind={p.kind} aria-hidden /> : null}
@@ -69,7 +72,7 @@ function Pill({ p, picked, onOpen, small }: { p: TrackPill; picked: string | nul
   const attrs = { className: "pt-pill", "data-kind": p.kind, "data-proposed": p.proposed ? "" : undefined, "data-skipped": p.skipped ? "" : undefined, "data-failed": p.failed ? "" : undefined, "data-picked": p.id && picked === p.id ? "" : undefined };
   return (
     <span className="pt-station" data-into-main={p.intoMain && !small ? "" : undefined}>
-      {p.id && onOpen ? <button type="button" {...attrs} onClick={() => onOpen(p.id!)} aria-pressed={picked === p.id} data-pt-open={p.id}>{body}</button> : <span {...attrs}>{body}</span>}
+      {p.id && hrefOf ? <Link {...attrs} href={hrefOf(p.id)} data-pt-open={p.id}>{body}</Link> : p.id && onOpen ? <button type="button" {...attrs} onClick={() => onOpen(p.id!)} aria-pressed={picked === p.id} data-pt-open={p.id}>{body}</button> : <span {...attrs}>{body}</span>}
       {p.count ? <Count n={p.count} stalled={p.stalled} names={p.names} /> : null}
       {!small && (p.failed || p.sub || p.off.length) ? (
         <span className="pt-under">

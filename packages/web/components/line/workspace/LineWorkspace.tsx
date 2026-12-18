@@ -14,6 +14,7 @@
 // `/flows` draws this over every project; `/flows/<owner>` draws it for one
 // flow, pinned to a project of its own; a project's Flow tab draws it pinned
 // to that project.
+import { useFlowDecisionCounts } from "../../../hooks/useDecisionRows";
 import { Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -298,21 +299,23 @@ export function LineWorkspace({ projectId: pinned = null, embedded, Frame, space
   // The line app takes its tab's width on every page: the session rail folds to a strip, so nothing unrelated to the
   // line sits beside it. Inside a project's page it claims the width only on For you, where a decision is read.
   useStageWide(!embedded || selection.view === "foryou");
-  const { forYou, processes: picks } = ws;
+  const { processes: picks } = ws;
+  const decisionCounts = useFlowDecisionCounts(ws.now);
   const View = pageFor(selection);
   // The bare address is the team's pipelines (pipeline.md PL6); a role's flow page keeps its overview.
   const landing = !settings && !flow && !embedded && selection.landing;
   const stage = settings || landing ? null : pipelineStageOf(selection);
-  const figures = useMemo(() => pipelineFigures(flowMap, forYou), [flowMap, forYou]);
+  const figures = useMemo(() => pipelineFigures(flowMap, decisionCounts), [flowMap, decisionCounts]);
   // Each section's own address: its stage's home under /flows, keeping the workspace's project and graph, so a section
   // opened from a pipeline's page or settings leaves for it (openStage's rule).
-  const stageHref = useCallback((st: PipelineStage) => {
+  const keepHref = useCallback((patch: LineSelectionPatch) => {
     const keep = new URLSearchParams();
     for (const k of ["project", "graph"]) { const x = search?.get(k); if (x) keep.set(k, x); }
-    return `/flows${lineSelectionSearch(keep, pipelineHome(st, hasLive))}`;
-  }, [search, hasLive]);
+    return `/flows${lineSelectionSearch(keep, patch)}`;
+  }, [search]);
+  const stageHref = useCallback((st: PipelineStage) => keepHref(pipelineHome(st, hasLive)), [keepHref, hasLive]);
   const sections = useMemo(() => flowsSections(figures, stage, landing || pipeline !== null, stageHref), [figures, stage, landing, pipeline, stageHref]);
-  const strip = useMemo(() => <FlowsStrip figures={flowsStrip(figures, stageHref)} />, [figures, stageHref]);
+  const strip = useMemo(() => <FlowsStrip figures={flowsStrip(figures, stageHref, keepHref)} />, [figures, stageHref, keepHref]);
   // The sidebar nests the sections under its Flows row while this page is open; a project's embedded tab feeds nothing.
   useWatchEffect(() => { if (!embedded) useFlowsNav.setState({ sections }); }, [embedded, sections]);
   useWatchEffect(() => () => { if (!embedded) useFlowsNav.setState({ sections: null }); }, [embedded]);
@@ -324,7 +327,9 @@ export function LineWorkspace({ projectId: pinned = null, embedded, Frame, space
   const app = (
     <LineNavProvider nav={nav}>
     <TaskHrefProvider place={problemPlace}>
-      {!unresolved && ws.historyFeeds.map((f) => <HistoryFeed key={f.projectId} projectId={f.projectId} repositories={f.repositories} />)}
+      {/* A page that draws no line (the pipelines landing, a pipeline's page) feeds no line history: 25 projects' three
+          feeds each rode one Convex update with the pipelines feed and held it 15 to 50 s (ct-59105). */}
+      {!unresolved && !drawsNoLine && ws.historyFeeds.map((f) => <HistoryFeed key={f.projectId} projectId={f.projectId} repositories={f.repositories} />)}
       {trialSpaces.map((key) => <TrialFeed key={key} workspace={key} />)}
       {ws.decisionRuns.map((id) => <RunFeed key={id} id={id} />)}
       <div className="lw lw-app" data-line-workspace={projectId ?? "all"} data-line-app data-view={selection.view} data-landing={landing ? "" : undefined}>

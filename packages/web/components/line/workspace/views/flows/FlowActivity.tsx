@@ -3,27 +3,42 @@
 // did, newest first. A run reads as where it stands (at a station, waiting on
 // a person there, stalled there, failed, finished) with its problem and how
 // long ago it moved. The filters narrow to what needs a look (on a person,
-// stalled, failed) and show only when any run is in that state; the counts
-// live on the flow list, read from the flow map. A row opens the run.
+// stalled, failed) and show only when any run is in that state. The live ones
+// (in flight, running, on a person, stalled) list exactly the runs the flow
+// map counted (flowMapRuns), narrowed to a flow (`lane`) and a station (`at`),
+// so every count on the page that opens this list opens the runs it counts. A
+// row opens the run.
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { STALLED_MS } from "@codecast/shared/contracts/flowMap";
+import { X } from "lucide-react";
+import { STALLED_MS, flowMapRuns, type FlowMap, type FlowMapStand } from "@codecast/shared/contracts/flowMap";
 import type { FlowRun } from "../../../../../hooks/useFlowLibrary";
+import { segmentTopOf } from "@codecast/shared/contracts/flowPool";
+import { useSyncRunsByIds } from "../../../../../hooks/useSyncRuns";
 import { ageShort } from "../../../../../lib/lineFlow";
 import type { LineViewProps } from "../types";
 
 /** The rows the rail draws before "Show more". */
 const SHOWN = 40;
+const NO_RUNS: FlowRun[] = [];
 
 export type RunState = "live" | "you" | "stalled" | "failed" | "done";
 const FILTERS: Array<{ key: ActivityFilter; label: string }> = [
   { key: "all", label: "All" },
   { key: "flight", label: "In flight" },
+  { key: "running", label: "Running" },
   { key: "you", label: "On a person" },
   { key: "stalled", label: "Stalled" },
   { key: "failed", label: "Failed" },
   { key: "check", label: "At a check" },
+  { key: "land", label: "Landing" },
 ];
+
+/** The filters the flow map counts, and the stand each lists. */
+const MAP_FILTERS = { flight: "live", running: "running", you: "waiting", stalled: "stalled" } as const;
+type MapFilter = keyof typeof MAP_FILTERS;
+const isMapFilter = (f: string): f is MapFilter => f in MAP_FILTERS;
+const STATE_OF: Record<FlowMapStand, RunState> = { moving: "live", stalled: "stalled", waiting: "you" };
 
 /** Where a run stands now: a paused run waits on a person, a running one unchanged for STALLED_MS is stalled. */
 function runState(r: FlowRun, now: number): RunState {
@@ -45,30 +60,60 @@ function runWords(r: FlowRun, st: RunState): string {
   }
 }
 
-export type ActivityFilter = RunState | "all" | "check" | "flight";
+export type ActivityFilter = RunState | "all" | "check" | "flight" | "running" | "land";
 /** What the Build stage counts as in flight: running, waiting on a person, or stalled. */
 const IN_FLIGHT: ReadonlySet<RunState> = new Set(["live", "you", "stalled"]);
 
 const rowsOf = (runs: FlowRun[], now: number) => runs.map((r) => ({ r, st: runState(r, now) })).sort((a, b) => b.r.updated_at - a.r.updated_at);
 
-/** `filter`/`onFilter`: which runs it lists, held in the address so a count that opens it can narrow it.
- *  `atCheck`: the runs of any flow standing at a check, listed under "At a check". */
-export function FlowActivity({ runs, atCheck, flowLabel, now, href, filter, onFilter: setFilter }: { runs: FlowRun[]; atCheck: FlowRun[]; flowLabel: (r: FlowRun) => string | null; now: number; href: LineViewProps["href"]; filter: ActivityFilter; onFilter: (f: ActivityFilter) => void }) {
+/** `filter`/`onFilter`: which runs it lists, held in the address so a count that opens it can narrow it. `lane`, `at`:
+ *  the flow and station the address narrows the live filters to. `map`: the flow map whose counts the live filters
+ *  list. `runs`: the family's runs, for All, Failed and finished. `byId`: every run the store holds, for the rows the
+ *  map names. `atCheck`, `landing`: the runs of any flow at a check, and waiting to land. */
+/** `narrowed`: the flow and station the list is narrowed to, in words, and `onWiden` drops them. `people`: the live runs
+ *  of a person's session; lane `people` lists them and lane `checks` the runs at a check, `at` naming one, so the
+ *  Loop's counts over those runs open exactly them. */
+export function FlowActivity({ runs, byId, map, lane = null, at = null, narrowed = null, onWiden, atCheck, landing, people = NO_RUNS, flowLabel, now, href, filter, onFilter: setFilter }: { runs: FlowRun[]; byId: ReadonlyMap<string, FlowRun>; map: FlowMap | null; lane?: string | null; at?: string | null; narrowed?: string | null; onWiden?: () => void; atCheck: FlowRun[]; landing: FlowRun[]; people?: FlowRun[]; flowLabel: (r: FlowRun) => string | null; now: number; href: LineViewProps["href"]; filter: ActivityFilter; onFilter: (f: ActivityFilter) => void }) {
   const [more, setMore] = useState(false);
-  const rows = useMemo(() => rowsOf(runs, now), [runs, now]);
-  const checkRows = useMemo(() => rowsOf(atCheck, now), [atCheck, now]);
+  const atStation = (rs: FlowRun[]) => (at ? rs.filter((r) => segmentTopOf(r.current_node_id ?? "") === at) : rs);
+  const pool = lane === "people" ? people : lane === "checks" ? atCheck : null;
+  const rows = useMemo(() => rowsOf(pool ? atStation(pool) : runs, now), [pool, runs, at, now]);
+  // A check's own count (the Loop's "here") narrows At a check to that check.
+  const checkRows = useMemo(() => rowsOf(atStation(atCheck), now), [atCheck, at, now]);
+  const landRows = useMemo(() => rowsOf(landing, now), [landing, now]);
+  // What the flow map counted under each live filter, by id; null from a server that names no runs.
+  const named = useMemo(() => {
+    const out = {} as Record<MapFilter, ReturnType<typeof flowMapRuns>>;
+    for (const k of Object.keys(MAP_FILTERS) as MapFilter[]) out[k] = pool ? null : flowMapRuns(map, { lane, at, stand: MAP_FILTERS[k] });
+    return out;
+  }, [map, lane, at, pool]);
+  const missing = useMemo(() => (isMapFilter(filter) ? (named[filter] ?? []).map((n) => n.id).filter((id) => !byId.has(id)) : []), [filter, named, byId]);
+  useSyncRunsByIds(missing);
   const counts = useMemo(() => {
-    const c: Record<string, number> = { check: checkRows.length };
-    for (const x of rows) { c[x.st] = (c[x.st] ?? 0) + 1; if (IN_FLIGHT.has(x.st)) c.flight = (c.flight ?? 0) + 1; }
+    const c: Record<string, number> = { check: checkRows.length, land: landRows.length };
+    for (const x of rows) {
+      c[x.st] = (c[x.st] ?? 0) + 1;
+      if (IN_FLIGHT.has(x.st)) c.flight = (c.flight ?? 0) + 1;
+      if (x.st === "live" || x.st === "stalled") c.running = (c.running ?? 0) + 1;
+    }
+    for (const k of Object.keys(MAP_FILTERS) as MapFilter[]) if (named[k]) c[k] = named[k]!.length;
     return c;
-  }, [rows, checkRows]);
-  const shownFilters = FILTERS.filter((f) => f.key === "all" || counts[f.key]);
-  const picked = filter !== "all" && !counts[filter] ? "all" : filter;
-  const list = picked === "all" ? rows : picked === "check" ? checkRows : picked === "flight" ? rows.filter((x) => IN_FLIGHT.has(x.st)) : rows.filter((x) => x.st === picked);
+  }, [rows, checkRows, landRows, named]);
+  // A filter the address names stays picked whatever it holds, so a count that opens it never lands on another list.
+  const shownFilters = FILTERS.filter((f) => f.key === "all" || f.key === filter || counts[f.key]);
+  const picked = filter;
+  const list = picked === "all" ? rows
+    : picked === "check" ? checkRows
+    : picked === "land" ? landRows
+    : isMapFilter(picked) && named[picked] ? named[picked]!.flatMap((n) => { const r = byId.get(n.id); return r ? [{ r, st: STATE_OF[n.stand] }] : []; }).sort((a, b) => b.r.updated_at - a.r.updated_at)
+    : picked === "flight" ? rows.filter((x) => IN_FLIGHT.has(x.st))
+    : picked === "running" ? rows.filter((x) => x.st === "live" || x.st === "stalled")
+    : rows.filter((x) => x.st === picked);
   const shown = more ? list : list.slice(0, SHOWN);
+  const waiting = isMapFilter(picked) && named[picked] ? named[picked]!.length - list.length : 0;
   return (
-    <aside className="fs-rail" aria-label="Activity" data-flow-activity={rows.length}>
-      <h2 className="fs-col-h">Activity</h2>
+    <aside className="fs-rail" aria-label="Activity" data-flow-activity={rows.length} data-flow-activity-list={picked} data-flow-activity-n={list.length + waiting}>
+      <h2 className="fs-col-h">Activity{narrowed ? <button type="button" className="lw-chip fs-rail-narrow" onClick={onWiden} title="Every flow" data-flow-activity-narrowed={narrowed}>{narrowed}<X className="w-3 h-3" aria-label="Every flow" /></button> : null}</h2>
       {shownFilters.length > 1 ? (
         <div className="fs-rail-f" role="tablist" aria-label="Show">
           {shownFilters.map((f) => (
@@ -78,7 +123,7 @@ export function FlowActivity({ runs, atCheck, flowLabel, now, href, filter, onFi
           ))}
         </div>
       ) : null}
-      {list.length === 0 ? <p className="fs-none">No runs yet</p> : (
+      {list.length === 0 && !waiting ? <p className="fs-none">No runs yet</p> : (
         <ol className="fs-acts">
           {shown.map(({ r, st }) => {
             const flow = flowLabel(r);
@@ -99,6 +144,7 @@ export function FlowActivity({ runs, atCheck, flowLabel, now, href, filter, onFi
           })}
         </ol>
       )}
+      {waiting > 0 ? <p className="fs-none" aria-busy data-flow-activity-loading={waiting}>Loading {waiting}</p> : null}
       {list.length > SHOWN ? <button type="button" className="fs-more" onClick={() => setMore(!more)}>{more ? "Show fewer" : `Show all ${list.length}`}</button> : null}
     </aside>
   );

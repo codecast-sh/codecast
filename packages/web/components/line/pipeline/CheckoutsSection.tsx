@@ -22,9 +22,9 @@ import { SwitchReview } from "../../consequential/ConsequentialSwitch";
 import { shipLedgerFor } from "../../consequential/shipLedger";
 import { PRESS_WAIT_MS, runThroughMessage } from "../../../lib/line/flowMessages";
 import { approvalOf, shipConfirms } from "../../../lib/ship/approval";
-import { agoWords, drawnFlow, pipelineModel } from "../../../lib/line/pipelineModel";
+import { agoWords, drawnFlow, pipelineHref, pipelineModel } from "../../../lib/line/pipelineModel";
 import { trackOf } from "../../../lib/line/pipelineView";
-import { checkoutsPage, checkoutsSummary, filesByFolder, type CheckoutSessionView, type CheckoutView } from "../../../lib/line/checkoutsModel";
+import { checkoutsPage, checkoutsSummary, filesByFolder, stuckCheckouts, type CheckoutSessionView, type CheckoutView } from "../../../lib/line/checkoutsModel";
 import type { Pipeline } from "../../../lib/line/pipelineTypes";
 import { toldOf } from "@codecast/shared/contracts/checkouts";
 import { PipelineDrawer } from "./PipelineDrawer";
@@ -46,7 +46,8 @@ const fromWords = (c: CheckoutView) =>
 
 const ask = (id: string, who: string) => useInboxStore.getState().askCheckout(id, who, Date.now());
 
-export const CheckoutsSection = memo(function CheckoutsSection({ pipeline, teamId }: { pipeline: Pipeline; teamId: string | null }) {
+/** `stuckOnly`: the section narrowed to the stuck checkouts (`checkouts=stuck`), what a card's figure counts. */
+export const CheckoutsSection = memo(function CheckoutsSection({ pipeline, teamId, stuckOnly = false }: { pipeline: Pipeline; teamId: string | null; stuckOnly?: boolean }) {
   const { ready, error, refused } = useSyncCheckouts(teamWorkspaceKey(teamId));
   const rows = useCheckouts(teamWorkspaceKey(teamId), pipeline.repository);
   const now = useCoarseNow(60_000);
@@ -70,6 +71,9 @@ export const CheckoutsSection = memo(function CheckoutsSection({ pipeline, teamI
   const [shipped, setShipped] = useState<Shipping | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const all = [...page.needs, ...page.ready, ...page.machines.flatMap((m) => [...m.live, ...m.stale.checkouts])];
+  const stuckIds = useMemo(() => new Set(stuckCheckouts(rows).map((r) => r._id)), [rows]);
+  const stuckRows = all.filter((c) => stuckIds.has(c.id));
+  const narrow = (on: boolean) => pipelineHref(pipeline.repository, { checkouts: on ? "stuck" : null });
   const open = openId ? all.find((c) => c.id === openId) ?? null : null;
   const readySessions = page.ready.flatMap((c) => c.finished);
 
@@ -106,13 +110,18 @@ export const CheckoutsSection = memo(function CheckoutsSection({ pipeline, teamI
           <span className="ck-figs">
             <span><b>{summary.machines}</b> {summary.machines === 1 ? "machine" : "machines"}</span>
             <span><b>{summary.holdingWork}</b> holding work</span>
-            {summary.stuck ? <span data-tone="bad"><b>{summary.stuck}</b> stuck</span> : null}
+            {summary.stuck ? <Link href={narrow(!stuckOnly)} data-tone="bad" aria-current={stuckOnly ? "true" : undefined} data-checkouts-stuck={summary.stuck}><b>{summary.stuck}</b> stuck</Link> : null}
           </span>
         ) : null}
       </header>
       {!rows.length ? (
         <div className="ck-empty">
           {!ready ? "Reading checkouts…" : refused ? "Checkouts are not shared in this workspace" : error ? "Checkouts could not be read" : "No machine reports its checkouts of this repository yet"}
+        </div>
+      ) : stuckOnly ? (
+        <div className="ck-group" data-group="stuck" data-checkouts-stuck-list={stuckRows.length}>
+          <div className="ck-group-name">Stuck · {stuckRows.length}<Link className="ck-all" href={narrow(false)} scroll={false}>Every checkout</Link></div>
+          <ul className="ck-rows">{stuckRows.map((c) => <Row key={c.id} c={c} machine onOpen={setOpenId} now={now}><NeedsAction c={c} onOpen={setOpenId} onShip={shipAll} sent={c.finished.every(isSent)} /></Row>)}</ul>
         </div>
       ) : (
         <>
