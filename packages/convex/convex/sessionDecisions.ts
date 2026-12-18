@@ -64,7 +64,7 @@ import { settlePriorityCard } from "./lib/priorityCardApply";
 import { isPriorityCard, priorityCardRefusal, priorityCardVisibleTo } from "./lib/priorityCardAccess";
 import { secretApprovalRefusal, settleSecretApproval, vaultFiled } from "./lib/secretApprovals";
 import { accessAskRefusal, settleAccessAsk } from "./lib/secretAccessAsks";
-import { applyCommandRunReport, commandRunRefusal, settleCommandRun } from "./lib/commandRuns";
+import { applyCommandRunReport, commandRunRefusal, runDeviceFor, settleCommandRun } from "./lib/commandRuns";
 import { RUN_OPTION, RUN_OPTIONS, parseRunCommand, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
@@ -1125,6 +1125,8 @@ export type AskArgs = {
   card?: ChangeCard;
   /** A cast command for a person to run (`cast decide --run`): the line as the agent wrote it, parsed here (commandRun.ts). */
   run?: string;
+  /** Where `run` runs (`cast decide --run --on`): `laptop`, or a machine's label, name or id (runDeviceFor). Absent: the asking session's machine. */
+  run_on?: string;
   blocking?: boolean;
   /** A pointer card: answering resolves it and delivers nothing into the
    *  asking session (a staffing proposal's queue card, org-staffing.md S4). */
@@ -1267,12 +1269,18 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const stack = trialProject ? await trialStackOf(ctx, trialProject, now) : bound.stack;
   if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug, ...args.options.map((o) => o.page_slug)], now);
 
+  const runDevice = parsedRun && args.run_on?.trim()
+    ? runDeviceFor(args.run_on, conversation.owner_device_id, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", auth.userId)).collect())
+    : { device_id: conversation.owner_device_id };
+  if ("error" in runDevice) return runDevice;
+  // The session's folder exists only on its own machine: a run sent elsewhere starts in that machine's default folder.
+  const runCwd = runDevice.device_id === conversation.owner_device_id ? conversation.git_root ?? conversation.project_path : undefined;
   const run: CommandRun | undefined = parsedRun
     ? {
         argv: parsedRun.argv,
         state: "waiting",
-        device_id: conversation.owner_device_id,
-        cwd: conversation.git_root ?? conversation.project_path,
+        device_id: runDevice.device_id,
+        ...(runCwd ? { cwd: runCwd } : {}),
         at: now,
       }
     : undefined;
@@ -1489,6 +1497,7 @@ export const ask = mutation({
     report_slug: v.optional(v.string()),
     card: v.optional(v.any()),
     run: v.optional(v.string()),
+    run_on: v.optional(v.string()),
     blocking: v.optional(v.boolean()),
     default_option: v.optional(v.number()),
     impact: v.optional(v.number()),
