@@ -81,7 +81,8 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
-const TABLES = workspaceKeyedTables(readFileSync(join(DIR, "schema.ts"), "utf8"));
+// A secret's satellite tables live in secretValuesSchema.ts, and stay covered.
+const TABLES = workspaceKeyedTables(["schema.ts", "secretValuesSchema.ts"].map((f) => readFileSync(join(DIR, f), "utf8")).join("\n"));
 const READS = sourceFiles(DIR)
   .map((path) => relative(DIR, path))
   .filter((file) => !EXEMPT_FILES.has(file))
