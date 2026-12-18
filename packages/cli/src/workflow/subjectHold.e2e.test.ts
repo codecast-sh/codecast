@@ -3,9 +3,20 @@
 // (ct-114124). It waits for the change to move, or for the session's note on the task saying why a finding does not hold.
 import { describe, expect, test } from "bun:test";
 import { parseWorkflowSource } from "./parser";
-import { CONV, server, start, useSandbox, world } from "./subjectStation.testkit";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { CONV, git, server, start, useSandbox, world as made } from "./subjectStation.testkit";
 
 useSandbox();
+
+// A repository ignores codecast's own files, as real ones do: the run worktree's setup log is not the session's change.
+const world = (content: string) => {
+  const w = made(content);
+  fs.writeFileSync(path.join(w.root, ".gitignore"), ".codecast/\n");
+  git(w.root, "add", ".gitignore");
+  git(w.root, "commit", "-qm", "ignore codecast");
+  return w;
+};
 
 const holding = (root: string) => parseWorkflowSource(`digraph change {
   graph [label="Change", on_failure=stop]
@@ -19,19 +30,19 @@ const holding = (root: string) => parseWorkflowSource(`digraph change {
   fix_check -> check
 }`, root);
 
-/** The fake server, with what the session does once the run says it holds, and the task's notes. */
-function play(onHold: () => void, notes: () => unknown[] = () => []) {
+/** The fake server, with what the session does a few reads after the run's message says it holds, and the task's comments. */
+function play(onHold?: () => void, notes: () => unknown[] = () => []) {
   const s = server(() => {});
   const inner = globalThis.fetch;
-  // The session's next turn comes a few reads after the run says it holds, as a real one would.
+  // The session's next turn comes a few reads after the hold's message reaches it, as a real one would.
   let bump = 0;
   let after = -1;
   globalThis.fetch = (async (url: any, init: any) => {
     const route = String(url).replace(/^https?:\/\/[^/]+/, "");
     const body = JSON.parse(init?.body || "{}");
     if (route === "/cli/work/context") return new Response(JSON.stringify({ comments: notes() }), { status: 200 });
-    if (route === "/cli/workflow-runs/progress" && /not checked again/.test(body.waiting_on_session?.note ?? "") && after < 0) after = 3;
-    if (route === "/cli/inbox" && after > 0 && --after === 0) { onHold(); bump = 50; }
+    if (onHold && route === "/cli/messages/send" && /did not send your change back/.test(body.body ?? "") && after < 0) after = 3;
+    if (route === "/cli/inbox" && after > 0 && --after === 0) { onHold!(); bump = 50; }
     const res = await inner(url, init);
     if (route !== "/cli/inbox" || !bump) return res;
     const got = await res.json();
@@ -39,7 +50,7 @@ function play(onHold: () => void, notes: () => unknown[] = () => []) {
     return new Response(JSON.stringify(got), { status: 200 });
   }) as typeof fetch;
   const holds = () => s.calls.filter((c) => c.route === "/cli/workflow-runs/progress" && /not checked again/.test(c.body.waiting_on_session?.note ?? ""));
-  return { ...s, holds, briefs: () => s.sent().filter((m) => /^Check failed/.test(m.body)) };
+  return { ...s, holds, told: () => s.sent().filter((m) => /did not send your change back/.test(m.body)), briefs: () => s.sent().filter((m) => /^Check failed/.test(m.body)) };
 }
 
 describe("a subject station that holds an unchanged change", () => {
@@ -50,7 +61,31 @@ describe("a subject station that holds an unchanged change", () => {
     expect(outcome).toBe("completed");
     expect(s.briefs()).toHaveLength(1);
     expect(s.holds().length).toBeGreaterThan(0);
-    expect(s.holds()[0].body.waiting_on_session.note).toContain(`cast task comment ct-9`);
+    // The session is told it is held, and how to go on, in a message that wakes it.
+    expect(s.told()).toHaveLength(1);
+    expect(s.told()[0]).toMatchObject({ to: CONV, wake: true });
+    expect(s.told()[0].body).toContain("cast task comment ct-9");
+  }, 60_000);
+
+  test("a session told it is held that takes no further turn ends the run as held, not as a hand gone quiet", async () => {
+    const { root } = world("bad\n");
+    const s = play();
+    // The session takes no turn after the message, so the wait's quiet window ends it.
+    const { outcome } = await start(root, holding(root), { run: { agentTimeout: 1500 } });
+    expect(outcome).toBe("failed");
+    expect(s.told()).toHaveLength(1);
+    expect(s.briefs()).toHaveLength(1);
+    const said = JSON.stringify(s.calls.filter((c) => /held at fix_check/.test(JSON.stringify(c.body))).map((c) => c.body));
+    expect(said).toContain("neither changed it nor said on ct-9 why it should be checked as it is");
+  }, 60_000);
+
+  test("a comment the session left on the task after the brief, of any kind but progress, sends the change back to be checked", async () => {
+    const { root } = world("bad\n");
+    const s = play(undefined, () => [{ comment_type: "review", conversation_id: CONV, created_at: Date.now(), text: "the check is wrong" }]);
+    const { outcome } = await start(root, holding(root));
+    expect(outcome).toBe("failed");
+    expect(s.told()).toHaveLength(0);
+    expect(s.briefs().length).toBeGreaterThan(1);
   }, 60_000);
 
   test("a note the session left on the task after the brief sends the change back to be checked as it is", async () => {
