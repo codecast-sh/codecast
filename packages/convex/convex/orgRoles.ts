@@ -561,7 +561,6 @@ async function updateRole(
   return { ...updated, ...(overlaps ? { overlaps } : {}), ...(reports_outside.length ? { reports_outside } : {}), ...(took ? { took_over: { ...took, phrase: takeoverPhrase(updated.handle, took, true) } } : {}), ...(handoffs.length ? { handoffs } : {}) };
 }
 
-
 export async function performReparentRole(
   ctx: Ctx,
   userId: Id<"users">,
