@@ -178,6 +178,7 @@ export default function ChatThreadScreen() {
         createdAt: m.createdAt,
         pendingAgent: m.agentStatus === 'thinking' || m.agentStatus === 'streaming',
         deleted: !!m.deletedAt,
+        standalone: !!m.call,
         view: m,
       })),
       { now, viewerId, withoutDays: true },
