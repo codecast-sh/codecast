@@ -14,6 +14,7 @@
     "./contracts": "./contracts/index.ts",
     "./contracts/agentNotice": "./contracts/agentNotice.ts",
     "./contracts/agentAccess": "./contracts/agentAccess.ts",
+    "./contracts/accessHeaders": "./contracts/accessHeaders.ts",
     "./contracts/closeCascade": "./contracts/closeCascade.ts",
     "./contracts/prClearSetting": "./contracts/prClearSetting.ts",
     "./contracts/runsInParent": "./contracts/runsInParent.ts",
