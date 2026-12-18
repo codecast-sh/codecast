@@ -102,3 +102,19 @@ describe("the Loop's person counts open exactly the runs they count", () => {
     expect(total(drawIn("you", "checks", "decide"))).toBe(decide.waiting);
   });
 });
+
+describe("a list narrowed to a flow or a station is narrowed under every filter", () => {
+  const other = [{ ...run("o1", "judge", "review"), status: "failed", updated_at: NOW - 2000 } as FlowRun, run("o2", "judge", "build")];
+  // FlowsStage hands the rail the flow's own runs for a flow lane; the station narrows here, under every filter.
+  const drawFor = (filter: ActivityFilter, runs: FlowRun[], at: string | null) => new JSDOM(renderToStaticMarkup(
+    <MemoryRouter><FlowActivity runs={runs} byId={byId} map={null} lane="onefix" at={at} narrowed="Union fix" atCheck={atCheck} landing={[]} flowLabel={() => null} now={NOW} href={() => "/x"} filter={filter} onFilter={() => {}} /></MemoryRouter>,
+  )).window.document;
+
+  test("Failed and All under a flow's chip list only that flow's runs, at its station when one is named", () => {
+    expect(listed(drawFor("failed", family, null))).toEqual(["e"]);
+    expect(listed(drawFor("all", family, null)).includes("o1")).toBe(false);
+    expect(listed(drawFor("all", [...family, ...other], "review")).sort()).toEqual(["b", "o1"]);
+    expect(listed(drawFor("all", family, "build"))).toEqual(["a"]);
+    expect(total(drawFor("failed", family, "build"))).toBe(0);
+  });
+});

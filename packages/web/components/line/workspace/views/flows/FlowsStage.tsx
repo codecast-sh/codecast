@@ -29,7 +29,7 @@ import { FlowList } from "./FlowList";
 import { FlowLoop } from "./FlowLoop";
 import { VolumePage } from "./VolumePage";
 import { useFlowLoop } from "../../../../../hooks/useFlowLoop";
-import { runsAtChecks, runsLanding, runsOfPeople } from "../../../../../lib/line/flowLoop";
+import { runsAtChecks, runsLanding, runsOfLane, runsOfPeople } from "../../../../../lib/line/flowLoop";
 import { FlowActivity, type ActivityFilter } from "./FlowActivity";
 import { useFlowLibrary, type FlowRun } from "../../../../../hooks/useFlowLibrary";
 import type { LineViewProps } from "../types";
@@ -89,6 +89,7 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
     const keys = map?.lanes.length ? map.lanes.map((l) => l.key) : live?.flow.slug ? [live.flow.slug] : [];
     return keys.flatMap((k) => runsOf.get(k) ?? []);
   }, [map?.lanes, live, runsOf]);
+  const laneRuns = useMemo(() => runsOfLane(selection.lane, runs, runsOf, libRuns), [selection.lane, runs, runsOf, libRuns]);
   const atCheck = useMemo(() => runsAtChecks(libRuns, flows), [libRuns, flows]);
   // The drawn flow's live runs by station, keyed by its graph's node ids (and by label, for a station the graph names
   // under another id), so the map badges each step that holds work.
@@ -169,7 +170,7 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
         {map ? <FlowList map={map} drawn={model.graphKey} select={select} href={href} /> : null}
         {/* In full view the map moves to the window's own layer (FullView); its place here stays, so leaving puts it back. */}
         <div className="fs-map" data-mode={selection.mode}>{full ? null : <ProcessView {...props} expand={expand} live={liveAt} />}</div>
-        <FlowActivity runs={runs} byId={byId} map={map} lane={selection.lane} at={selection.at} narrowed={narrowed} onWiden={() => select({ lane: null, at: null })} atCheck={atCheck} landing={landingRuns} people={people} flowLabel={flowLabel} now={workspace.now} href={href} filter={activity} onFilter={setActivity} />
+        <FlowActivity runs={laneRuns} byId={byId} map={map} lane={selection.lane} at={selection.at} narrowed={narrowed} onWiden={() => select({ lane: null, at: null })} atCheck={atCheck} landing={landingRuns} people={people} flowLabel={flowLabel} now={workspace.now} href={href} filter={activity} onFilter={setActivity} />
       </div>
       <section className="fll-live fs-work" id="fs-queue"><LiveFlowWork live={live} workspace={workspace} href={href} /></section>
       </>}

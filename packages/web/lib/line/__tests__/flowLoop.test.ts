@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { flowLoop, runsAtChecks } from "../flowLoop";
+import { flowLoop, runsAtChecks, runsOfLane } from "../flowLoop";
 
 const NOW = Date.parse("2026-11-06T12:00:00Z");
 const flow = (slug: string, takes: string[], stations: Array<{ id: string; kind: string }>) => ({ slug, label: slug[0].toUpperCase() + slug.slice(1), takes, stations }) as any;
@@ -53,5 +53,17 @@ describe("the whole loop", () => {
     expect(loop.ship).toEqual({ landing: 1, going: 1, liveToday: 1, failedToday: 1, watching: 3 });
     expect(loop.back).toEqual({ regressed: 1, reopened: 1 });
     expect(loop.decisions).toEqual({ you: 2, team: 5 });
+  });
+});
+
+describe("the run list narrowed to a flow", () => {
+  const a = { _id: "a" }, b = { _id: "b" }, c = { _id: "c" };
+  const byFlow = new Map([["onefix", [a, b]], ["judge", [c]]]);
+  test("a flow lists its own runs, live and none the family's, off every other flow's", () => {
+    expect(runsOfLane("judge", [a, b], byFlow, [a, b, c])).toEqual([c]);
+    expect(runsOfLane("live", [a, b], byFlow, [a, b, c])).toEqual([a, b]);
+    expect(runsOfLane(null, [a, b], byFlow, [a, b, c])).toEqual([a, b]);
+    expect(runsOfLane("off", [a, b], byFlow, [a, b, c])).toEqual([c]);
+    expect(runsOfLane("gone", [a, b], byFlow, [a, b, c])).toEqual([]);
   });
 });

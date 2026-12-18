@@ -84,6 +84,15 @@ export function runsOfPeople<R extends Run>(runs: ReadonlyArray<R>, library: Rea
   return runs.filter((r) => LIVE.has(r.status) && !!r.workflow_slug && !lineSlugs.has(r.workflow_slug) && !!bySlug.get(r.workflow_slug)?.takes.includes("branch"));
 }
 
+/** The run list's runs narrowed to the flow the address names (`lane`): one flow's own, the live family's for "live" or
+ *  none named, every other library flow's for "off". The people and checks lanes pool their own, so they get the family. */
+export function runsOfLane<R extends { _id: string }>(lane: string | null, family: R[], byFlow: ReadonlyMap<string, R[]>, all: R[]): R[] {
+  if (!lane || lane === "live" || lane === "people" || lane === "checks") return family;
+  if (lane !== "off") return byFlow.get(lane) ?? [];
+  const inFamily = new Set(family.map((r) => r._id));
+  return all.filter((r) => !inFamily.has(r._id));
+}
+
 export function flowLoop(o: {
   map: FlowMap | null;
   runs: ReadonlyArray<Run>;

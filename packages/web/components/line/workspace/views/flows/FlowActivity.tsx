@@ -77,7 +77,9 @@ export function FlowActivity({ runs, byId, map, lane = null, at = null, narrowed
   const [more, setMore] = useState(false);
   const atStation = (rs: FlowRun[]) => (at ? rs.filter((r) => segmentTopOf(r.current_node_id ?? "") === at) : rs);
   const pool = lane === "people" ? people : lane === "checks" ? atCheck : null;
-  const rows = useMemo(() => rowsOf(pool ? atStation(pool) : runs, now), [pool, runs, at, now]);
+  // Every filter reads the narrowed runs (`runs` arrives narrowed to the address's flow), so All, Failed and finished
+  // list under the chip what the chip says.
+  const rows = useMemo(() => rowsOf(atStation(pool ?? runs), now), [pool, runs, at, now]);
   // A check's own count (the Loop's "here") narrows At a check to that check.
   const checkRows = useMemo(() => rowsOf(atStation(atCheck), now), [atCheck, at, now]);
   const landRows = useMemo(() => rowsOf(landing, now), [landing, now]);
