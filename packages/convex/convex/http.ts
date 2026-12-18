@@ -2470,8 +2470,8 @@ http.route({
         }
       }
 
-      // Claude and Codex provider profiles, each in its own call for the same reason.
-      await recordProfileReports(ctx, { api_token, device_id, claude_profiles: body.claude_profiles, codex_profiles: body.codex_profiles });
+      // Claude, Codex and OpenCode provider profiles, each in its own call for the same reason.
+      await recordProfileReports(ctx, { api_token, device_id, claude_profiles: body.claude_profiles, codex_profiles: body.codex_profiles, opencode_profiles: body.opencode_profiles });
 
       // Capability inventory, when the daemon attached one. Deviation from
       // ct-42826's literal wording (an arg on daemonHeartbeat): forwarding to

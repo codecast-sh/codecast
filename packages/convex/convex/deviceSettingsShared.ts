@@ -167,6 +167,19 @@ export const codexProfileInventoryValidator = v.object({
   })),
 });
 
+/** Machine-local OpenCode profiles: the same shape as the Codex inventory,
+ *  carried apart so an older server ignores the whole field. */
+export const opencodeProfileInventoryValidator = v.object({
+  hash: v.string(),
+  collected_at: v.number(),
+  can_launch: optionalBoolean,
+  live_profile: optionalBoolean,
+  profiles: v.array(v.object({
+    id: v.string(),
+    models: v.array(v.object({ id: v.string(), name: v.optional(v.string()) })),
+  })),
+});
+
 /** sanitizeClaudeProfileInventory for Codex: rebuilt from the keys known here,
  *  an invalid profile or model dropped alone, null when there is no profile list. */
 export function sanitizeCodexProfileInventory(raw: unknown): Omit<DeviceCodexProfileInventory, "hash"> | null {

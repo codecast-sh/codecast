@@ -78,6 +78,7 @@
     "./contracts/modelOptions": "./contracts/modelOptions.ts",
     "./contracts/claudeProfileLook": "./contracts/claudeProfileLook.ts",
     "./contracts/codexProfile": "./contracts/codexProfile.ts",
+    "./contracts/opencodeProfile": "./contracts/opencodeProfile.ts",
     "./contracts/claudeProfileSession": "./contracts/claudeProfileSession.ts",
     "./contracts/ingest": "./contracts/ingest.ts",
     "./contracts/metricMonitor": "./contracts/metricMonitor.ts",
