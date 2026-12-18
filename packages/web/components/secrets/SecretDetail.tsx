@@ -100,7 +100,6 @@ function ChipEditor({ items, implied, onChange, problemOf, placeholder, mono = t
   );
 }
 
-/** Text saved when focus leaves or on ⌘↵, reverted on Esc. */
 /** A list a viewer who does not manage the secret reads: env vars or sites as quiet chips. */
 function ReadList({ items }: { items: string[] }) {
   if (!items.length) return <span className="pt-0.5 text-[12px] text-sol-text-dim">None</span>;
@@ -113,6 +112,7 @@ function ReadList({ items }: { items: string[] }) {
   );
 }
 
+/** Text saved when focus leaves or on ⌘↵, reverted on Esc. */
 function InlineText({ value, onSave, placeholder, problemOf, className, multiline, label }: { value: string; onSave: (v: string) => void; placeholder: string; problemOf?: (v: string) => string | null; className: string; multiline?: boolean; label: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? value;
