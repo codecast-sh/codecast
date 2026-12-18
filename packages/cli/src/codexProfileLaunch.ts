@@ -181,8 +181,9 @@ export class CodexProfilePaneError extends CodexProfileUnavailableError {
   }
 }
 
-export async function refuseCodexProfilePane(server: CodexProfileServer, conversationId: string | undefined, recorded?: CodexProfileChoice | null): Promise<void> {
-  const profile = await resolveCodexProfile(server, conversationId, undefined, undefined, recorded);
+/** `carried` is what a resume command named (carriedCodexProfile): it answers like a start's `requested`, with no conversation read. */
+export async function refuseCodexProfilePane(server: CodexProfileServer, conversationId: string | undefined, recorded?: CodexProfileChoice | null, carried?: CodexProfileChoice | null): Promise<void> {
+  const profile = await resolveCodexProfile(server, conversationId, carried, undefined, recorded);
   if (profile) throw new CodexProfilePaneError(profile.id);
 }
 
