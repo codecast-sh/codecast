@@ -40,7 +40,7 @@ const GRAPH_WALK_TIMEOUT = 60_000;
 type Ceiling = { ceiling: number; step: number };
 const INDEX_FILES: Ceiling = { ceiling: 450, step: 50 }; // 2026-12-16: main sat at 400; bunIsolation.ts, the import-free leaf every entry loads first so a checkout's bunfig.toml and .env stay out (ct-95521)
 const INDEX_KB: Ceiling = { ceiling: 5250, step: 250 }; // 2026-12-17: main sat at 5215.6 after PRIORITIES_CONTEXT moved to a leaf (ct-113629), so the 5500 raise left it a whole step under
-const DAEMON_FILES: Ceiling = { ceiling: 700, step: 100 };
+const DAEMON_FILES: Ceiling = { ceiling: 800, step: 100 }; // 2026-12-18: codex profiles added 8 leaves the daemon itself loads (inventory, launch, server pool, answer memo, partials, auth identity, contract); the graph measured 707 over the old 700
 
 function expectUnderCeiling(measured: number, what: string, { ceiling, step }: Ceiling) {
   expect(ceiling % step, `${what}: a ceiling moves in whole steps of ${step}`).toBe(0);

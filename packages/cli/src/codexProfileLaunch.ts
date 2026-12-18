@@ -138,3 +138,27 @@ export function carriedCodexProfile(args: { codex_profile?: unknown; codex_profi
   if (typeof args.codex_profile !== "string") return undefined;
   return { id: args.codex_profile, model: typeof args.codex_profile_model === "string" ? args.codex_profile_model : undefined };
 }
+
+/** A profile session runs in its profile's app-server and nowhere else. A
+ *  terminal pane would start `codex` on the machine's own login, so a launch
+ *  that would use one is refused. */
+export class CodexProfilePaneError extends CodexProfileUnavailableError {
+  constructor(profileId: string) {
+    super(profileId);
+    this.message = `Codex profile "${profileId}" runs only in the Codex app-server: a pane would start codex on this machine's own login. Check that codex starts on this machine, then try again.`;
+    this.name = "CodexProfilePaneError";
+  }
+}
+
+export async function refuseCodexProfilePane(server: CodexProfileServer, conversationId: string | undefined): Promise<void> {
+  const profile = await resolveCodexProfile(server, conversationId);
+  if (profile) throw new CodexProfilePaneError(profile.id);
+}
+
+/** For a resume's catch: a profile that cannot launch is a failed resume (the
+ *  session already says why), anything else goes to `otherwise`. */
+export function codexProfileRefused(err: unknown, log: (line: string) => void, otherwise: (err: unknown) => false): false {
+  if (!(err instanceof CodexProfileUnavailableError)) return otherwise(err);
+  log(`Not resuming: ${err.message}`);
+  return false;
+}

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { invalidateCodexAccountsCache, profileDir, saveCodexProfile } from "./codexAccounts.js";
+import { profileDir } from "./codexAccounts.js";
+import { codexMachine, fakeToken, type CodexMachine } from "./test-helpers/codexProfileHomes.js";
 import {
   codexProfileHome,
   collectCodexProfileHomes,
@@ -13,58 +14,18 @@ import {
   resetCodexProfileInventoryForTests,
 } from "./codexProfileInventory.js";
 
+let machine: CodexMachine;
 let tmp: string;
-const saved: Record<string, string | undefined> = {};
-
-// Built at runtime: no token-shaped literal is committed.
-function fakeToken(label: string): string {
-  return `${label}-${Buffer.from(label).toString("hex")}`;
-}
-
-function authJson(email: string, accountId: string): string {
-  const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  return JSON.stringify({
-    auth_mode: "chatgpt",
-    tokens: {
-      id_token: `${enc({ alg: "none" })}.${enc({ email })}.sig`,
-      access_token: fakeToken("access"),
-      refresh_token: fakeToken("refresh"),
-      account_id: accountId,
-    },
-    last_refresh: "2026-07-30T00:00:00Z",
-  });
-}
-
-function signIn(email: string, accountId: string): void {
-  fs.mkdirSync(process.env.CODECAST_CODEX_HOME!, { recursive: true });
-  fs.writeFileSync(path.join(process.env.CODECAST_CODEX_HOME!, "auth.json"), authJson(email, accountId));
-  invalidateCodexAccountsCache();
-}
-
-/** A saved profile whose account is no longer the signed-in one. */
-function savedProfile(name: string, email: string, accountId: string, config?: string): void {
-  signIn(email, accountId);
-  saveCodexProfile(name);
-  if (config !== undefined) fs.writeFileSync(path.join(profileDir(name), "config.toml"), config);
-}
 
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-profile-inventory-"));
-  for (const k of ["CODECAST_CODEX_HOME", "CODECAST_DIR"]) saved[k] = process.env[k];
-  process.env.CODECAST_CODEX_HOME = path.join(tmp, "codex");
-  process.env.CODECAST_DIR = path.join(tmp, "codecast");
-  invalidateCodexAccountsCache();
+  machine = codexMachine();
+  tmp = machine.root;
   resetCodexProfileInventoryForTests();
 });
 
-afterEach(() => {
-  for (const k of Object.keys(saved)) {
-    if (saved[k] === undefined) delete process.env[k];
-    else process.env[k] = saved[k];
-  }
-  invalidateCodexAccountsCache();
-  fs.rmSync(tmp, { recursive: true, force: true });
-});
+afterEach(() => machine.restore());
+
+const savedProfile = (name: string, email: string, accountId: string, config?: string): void => machine.saveProfile(name, email, accountId, config);
 
 describe("codex profile inventory", () => {
   test("a machine with no saved account reports no profile", async () => {

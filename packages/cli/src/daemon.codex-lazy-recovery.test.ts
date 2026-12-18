@@ -27,6 +27,8 @@ function fixture() {
         return { thread: { id: threadId }, sandbox: { type: "readOnly" } };
       },
     },
+    // No profile server in these fixtures: the machine's own server serves every conversation.
+    selectCodexServerFor: async () => deps.codexAppServerInstance,
     appServerShuttingDown: false,
     persistedAppServerThreads: saved,
     appServerConversations: live,
