@@ -41,6 +41,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { KindGlyph, Row } from "./parts";
 import { accessLabel } from "@codecast/shared/contracts/secretAccess";
 import { ShareControl } from "../ShareControl";
+import { modernChip } from "../ui/modernLook";
 import { entityRoute } from "@codecast/shared/entities";
 import { SECRET_APPROVAL_TTL_MS } from "@codecast/shared/contracts/secrets";
 
@@ -464,8 +465,49 @@ export function OnlyPicker({ teamId, value, onChange }: { teamId: string; value:
   );
 }
 
+/** Show only the secrets that are not open to the whole team: the ones access decides. */
+function RestrictedFilter({ on, count, onChange }: { on: boolean; count: number; onChange: (on: boolean) => void }) {
+  const t = useT();
+  if (!count && !on) return null;
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={() => onChange(!on)}
+      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-[3px] text-[12px] transition-colors ${on ? "border-sol-blue/60 bg-sol-blue/10 text-sol-text" : "border-sol-border/60 text-sol-text-muted hover:text-sol-text"} ${modernChip({ active: on })}`}
+      aria-label={t("Restricted")}
+      title={t("Restricted: not open to the whole team")}
+      data-vault-restricted={on ? "on" : "off"}
+    >
+      <Lock size={11} />
+      <span className="tabular-nums">{count}</span>
+    </button>
+  );
+}
+
+/** The list's access filters: Restricted, and Can use once there is something restricted to ask it of. */
+export function AccessFilters({ restricted, count, onRestricted, teamId, canUse, onCanUse }: { restricted: boolean; count: number; onRestricted: (on: boolean) => void; teamId: string | null; canUse: CanUsePick | null; onCanUse: (next: CanUsePick | null) => void }) {
+  return (
+    <>
+      <RestrictedFilter on={restricted} count={count} onChange={onRestricted} />
+      {teamId && (count > 0 || canUse) && <CanUseFilter teamId={teamId} value={canUse} onChange={onCanUse} />}
+    </>
+  );
+}
+
+/** A row's mark that people who lost access still hold its value. */
+export function ExposedMark() {
+  const t = useT();
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 text-meta text-sol-orange" title={t("People who lost access still hold this value: rotate it")} data-vault-exposed-mark>
+      <span className="size-1.5 rounded-full bg-sol-orange" />
+      {t("Old value out")}
+    </span>
+  );
+}
+
 /** The list's "Can use" filter: pick a person or a group, see the restricted secrets that open to them. */
-export function CanUseFilter({ teamId, value, onChange }: { teamId: string; value: CanUsePick | null; onChange: (next: CanUsePick | null) => void }) {
+function CanUseFilter({ teamId, value, onChange }: { teamId: string; value: CanUsePick | null; onChange: (next: CanUsePick | null) => void }) {
   const t = useT();
   useSyncVaultGroups(teamId);
   const groups = useVaultGroups(teamId);
