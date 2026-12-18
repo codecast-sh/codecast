@@ -149,6 +149,8 @@ export type PriorityPinLine = {
   rank: number | null;
   critical_done: number;
   critical_total: number;
+  /** The priority's own plan (its spine), when it has one: a session bound to that plan shows this line in place of a plan chip. */
+  plan_id?: string | null;
 };
 
 /** How long after a call ended the /priorities live line names it. */

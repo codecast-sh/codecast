@@ -10,10 +10,25 @@ import {
   threadStateFreshness,
   parseThreadStateStatus,
   hasThreadState,
+  threadStateShown,
   THREAD_STATE_MAX_CHARS,
   THREAD_STATE_AGING_MSGS,
   THREAD_STATE_STALE_MSGS,
 } from "./threadState";
+
+describe("threadStateShown", () => {
+  test("a written state shows, however old, until enough messages pass it", () => {
+    const fields = { thread_state: "Waiting on review", thread_state_at: 1, thread_state_msg_count: 10 };
+    expect(threadStateShown(fields, 10)).toBe(true);
+    expect(threadStateShown(fields, 10 + THREAD_STATE_AGING_MSGS)).toBe(true);
+    expect(threadStateShown(fields, 10 + THREAD_STATE_STALE_MSGS)).toBe(false);
+  });
+
+  test("no state, or only whitespace, shows nothing", () => {
+    expect(threadStateShown(null, 0)).toBe(false);
+    expect(threadStateShown({ thread_state: "  " }, 0)).toBe(false);
+  });
+});
 
 describe("threadStateProseCut", () => {
   test("a long json report past the cap cuts nothing a reader sees", () => {
