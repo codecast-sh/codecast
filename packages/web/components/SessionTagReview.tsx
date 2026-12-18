@@ -7,6 +7,29 @@ import { SwitchReview } from "./consequential/ConsequentialSwitch";
 import { sessionBringInLedger, tagRequestWords, type TagRequest } from "./consequential/sessionBringInLedger";
 import { useInboxStore } from "../store/inboxStore";
 import { useT } from "../hooks/useI18n";
+import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { isConvexId } from "../lib/entityLinks";
+import { api } from "@codecast/convex/convex/_generated/api";
+import type { Id } from "@codecast/convex/convex/_generated/dataModel";
+
+type RequestRow = TagRequest & { grant_id: string; status: string; grantee_image?: string };
+
+/** The tagger's own tags that wait on the runner (collabRequests gives a non-runner only those). */
+export const waitingOnRunner = <R extends { status: string; tagged_by?: unknown; can_bring_in?: boolean }>(rows: R[]): R[] =>
+  rows.filter((r) => r.status === "requested" && r.tagged_by && !r.can_bring_in);
+
+/** Above the collaborator composer: what someone who is not the runner tagged here and who still waits on the runner. */
+export function TaggedWaiting({ conversationId, avatar }: { conversationId: string; avatar: (r: RequestRow) => ReactNode }) {
+  const rows = useQueryNoThrow(api.collab.collabRequests, isConvexId(conversationId) ? { conversation_id: conversationId as Id<"conversations"> } : "skip").data as RequestRow[] | undefined;
+  const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  const waiting = waitingOnRunner(rows ?? []);
+  if (!waiting.length) return null;
+  return (
+    <div className="mx-auto conv-col px-2 sm:px-4 pt-1.5 space-y-1.5">
+      {waiting.map((r) => <TagRequestCard key={r.grant_id} conversationId={conversationId} request={r} meId={meId} avatar={avatar(r)} busy={false} onBringIn={() => {}} onDismiss={() => {}} />)}
+    </div>
+  );
+}
 
 export function TagRequestCard({ conversationId, request: r, meId, avatar, busy, onBringIn, onDismiss }: {
   conversationId: string; request: TagRequest; meId: string | null; avatar: ReactNode; busy: boolean; onBringIn: () => void; onDismiss: () => void;

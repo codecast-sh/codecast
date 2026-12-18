@@ -30,7 +30,7 @@ import { TypingIndicator } from "./chat/TypingIndicator";
 import { rosterIdentity } from "../hooks/useTeamRoster";
 import type { ChatMember } from "../lib/chatViews";
 import { AvatarImg } from "../lib/avatarCache";
-import { TagRequestCard } from "./SessionTagReview";
+import { TagRequestCard, TaggedWaiting } from "./SessionTagReview";
 import { bringIntoSession } from "../lib/sessionTagSend";
 import type { ConversationData } from "./conversation/types";
 import type { ReactNode } from "react";
@@ -491,6 +491,7 @@ export const CollabComposer = memo(function CollabComposer({
   return (
     <div className="bg-sol-bg">
       {isConvexId(conversation._id.toString()) && <SharedQueue conversationId={conversation._id.toString()} canSteerQueue={canSend} />}
+      <TaggedWaiting conversationId={conversation._id.toString()} avatar={(r) => <Avatar name={r.grantee_name} image={r.grantee_image} />} />
       {canSend && <MySuggestions rows={mySuggestions} ownerName={steeringName ?? owner} ownerHere={steering} onSendNow={sendNow} />}
       <CollabPresenceBar
         conversationId={conversation._id.toString()}
