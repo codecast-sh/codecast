@@ -315,3 +315,44 @@ export function stackMates(o: { exec: Exec; at: string; onto: string; top: strin
   }
   return { top, stacked };
 }
+
+const runName = (run: string, task?: string) => (task ? `${task} (run ${run})` : `run ${run}`);
+const mateNames = (batch: StackedMate[]) => batch.map((b) => runName(b.mate.run, b.mate.task)).join(", ");
+
+/** The holder's batch for a round: its own marked `tip` alone (`stacked` empty), or with the mates batchMates and
+ *  stackMates took, checked out at the `top` for CI and the before-merge steps. `gate` is the answer it was made under,
+ *  for landingCi to judge it by; `names` says which runs went together (empty with no batch), for the log, the red
+ *  brief and the failure line, since until a red batch is split what fails on it may be another landing's. */
+export async function makeBatch(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[] }): Promise<{ top: string; stacked: StackedMate[]; gate: { on: true; name: string | null } | null; names: string }> {
+  const read = await batchMates(o);
+  const { top, stacked } = read.mates.length ? stackMates({ ...o, top: o.tip, mates: read.mates }) : { top: o.tip, stacked: [] };
+  const names = stacked.length ? `${runName(o.runId, o.task)}, ${mateNames(stacked)}` : "";
+  if (stacked.length) {
+    o.log(`landing ${stacked.length + 1} together on ${o.into} at ${short(o.onto)}, CI once on ${short(top)}: ${names}`);
+    o.exec("git", ["checkout", "-q", "--detach", top], o.at);
+  }
+  return { top, stacked, gate: read.gate, names };
+}
+
+/** Why the batch cannot be pushed as stacked, or null: a mate whose run stopped waiting after it was stacked. */
+export function batchWithdrawn(exec: Exec, at: string, stacked: StackedMate[]): string | null {
+  const gone = withdrawnMates(exec, at, stacked);
+  if (!gone.length) return null;
+  const many = gone.length > 1;
+  return `${mateNames(gone)} stopped waiting after ${many ? "they were" : "it was"} stacked; the batch is made again without ${many ? "them" : "it"}`;
+}
+
+/** One landing a batch carried, as a ship pass lists its commits: the run and task go in the message. */
+export type ShipPassCommit = { sha: string; message: string; files: number };
+/** A batch's landings and the sha it pushed, for its one ship pass (mergeStation.ts recordDeploys). */
+export type ShipPassBatch = { commits: ShipPassCommit[]; pushed: string };
+
+/** The ship pass of a batch that landed: the holder's own commit (`tip`, on `onto`) and each mate's last commit, each
+ *  with its subject, run and task and how many files it changed; undefined when nothing went with the holder. */
+export function batchPass(exec: Exec, at: string, own: { tip: string; onto: string; runId: string; task?: string }, carried: StackedMate[], pushed: string): ShipPassBatch | undefined {
+  if (!carried.length) return undefined;
+  const git = (...a: string[]) => exec("git", a, at).stdout;
+  const landings = [{ sha: own.tip, run: own.runId, task: own.task, from: own.onto }, ...carried.map((b) => ({ sha: b.commit, run: b.mate.run, task: b.mate.task, from: `${b.commit}~${b.count}` }))];
+  const commits = landings.map((c) => ({ sha: c.sha, message: `${git("log", "-1", "--format=%s", c.sha).trim()} (${runName(c.run, c.task)})`, files: lines(git("diff", "--name-only", "--no-renames", c.from, c.sha)).length }));
+  return { commits, pushed };
+}
