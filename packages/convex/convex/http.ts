@@ -1376,9 +1376,8 @@ http.route({
           gate_node_id: body.gate_node_id,
           to: body.to, // an addressed card (org-staffing.md S31): the named people alone
           card: body.card, // LE11: the change card the decision is about.
-          // `cast decide --run`: a cast command for a person to run (commandRun.ts).
-          run: typeof body.run === "string" ? body.run : undefined,
-          run_on: typeof body.run_on === "string" ? body.run_on : undefined, // `--on`: where it runs (commandRuns.runDeviceFor)
+          // `cast decide --run [--on]`: a cast command for a person to run (commandRun.ts), and the machine it runs on (commandRuns.runDeviceFor).
+          run: typeof body.run === "string" ? body.run : undefined, run_on: typeof body.run_on === "string" ? body.run_on : undefined,
           // LM5: the expectations proposal the decision settles.
           proposal: body.proposal, ...decisionImpactOf(body),
           ...(body.check === true ? { check: true } : {}), // the CLI started the card's readers (decideCheck.ts), so it waits for them

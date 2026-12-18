@@ -42,6 +42,19 @@ export function runDeviceFor(on: string | undefined, asking: string | undefined,
   }
 }
 
+/**
+ * The run a run card carries while it waits: the command, the machine it runs on (runDeviceFor), and the asking session's
+ * folder when it runs on that session's own machine; elsewhere the folder does not exist, so it starts in the machine's default.
+ */
+export async function waitingRun(ctx: Ctx, userId: Id<"users">, conversation: Pick<Doc<"conversations">, "owner_device_id" | "git_root" | "project_path">, argv: string[], on: string | undefined, now: number): Promise<CommandRun | { error: string }> {
+  const target = on?.trim()
+    ? runDeviceFor(on, conversation.owner_device_id, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect())
+    : { device_id: conversation.owner_device_id };
+  if ("error" in target) return target;
+  const cwd = target.device_id === conversation.owner_device_id ? conversation.git_root ?? conversation.project_path : undefined;
+  return { argv, state: "waiting", device_id: target.device_id, ...(cwd ? { cwd } : {}), at: now };
+}
+
 const approves = (row: Row, verdict: Verdict) => verdict.status === "answered" && approvesCommandRun(row, verdict.answer_index ?? -1);
 
 /** Who may press Run: the account the asking session runs as, or one of its owners (a session a bot account runs is answered by its owner). */
