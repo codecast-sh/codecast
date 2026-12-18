@@ -2,7 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { headersPromptUrl, headersAnswer, createHeadersEditor } = require("./accessHeadersWindow");
+const { headersPromptUrl, headersAnswer, createHeadersEditor, ANSWER_SCHEME } = require("./accessHeadersWindow");
 const { createVault, resolveAccess } = require("./accessHeaders");
 
 // Fake values, built at run time: no real token shape lives in the source.
@@ -17,7 +17,7 @@ const fakeSafeStorage = (available = true) => ({
 });
 const answerFor = (form) => `headers:${encodeURIComponent(JSON.stringify(form))}`;
 
-/** A BrowserWindow that answers as the page would: `reply` is the title after "answer:", or "close". */
+/** A BrowserWindow that answers as the page would: `reply` is what follows "codecast-answer:", or "close". */
 function promptWindow(reply) {
   const made = [];
   class Win extends EventEmitter {
@@ -34,7 +34,7 @@ function promptWindow(reply) {
         this.emit("ready-to-show");
         this.emit("page-title-updated", { preventDefault: () => {} }, "Access Headers");
         if (reply === "close") return this.close();
-        this.emit("page-title-updated", { preventDefault: () => {} }, `answer:${reply}`);
+        this.webContents.emit("will-navigate", { preventDefault: () => {} }, `${ANSWER_SCHEME}${reply}`);
       });
     }
     show() {}
@@ -62,13 +62,15 @@ function rig({ reply, confirm = 1, stored = {}, available = true, customServer =
   return { editor, made, boxes, writes, vault, relaunches: () => relaunches };
 }
 
-test("the answer is read off the window title, and nothing else is an answer", () => {
+test("the answer is read off the window's navigation, and nothing else is an answer", () => {
   assert.equal(headersAnswer("Access Headers"), undefined, "the page's own title is no answer");
-  assert.equal(headersAnswer("answer:cancel"), null);
-  assert.deepEqual(headersAnswer(`answer:${answerFor({ rows: [{ name: "A", value: "v", keep: true }], convex: "c" })}`), { convex: "c", rows: [{ name: "A", value: "v", keep: true }] });
-  assert.equal(headersAnswer("answer:headers:%E0%A4%A"), undefined);
-  assert.equal(headersAnswer(`answer:headers:${encodeURIComponent("[]")}`), undefined);
-  assert.equal(headersAnswer("answer:set:x"), undefined);
+  assert.equal(headersAnswer("https://evil.test/"), undefined, "a navigation to a site is no answer");
+  assert.equal(headersAnswer("answer:cancel"), undefined, "the old title form is no answer");
+  assert.equal(headersAnswer(`${ANSWER_SCHEME}cancel`), null);
+  assert.deepEqual(headersAnswer(`${ANSWER_SCHEME}${answerFor({ rows: [{ name: "A", value: "v", keep: true }], convex: "c" })}`), { convex: "c", rows: [{ name: "A", value: "v", keep: true }] });
+  assert.equal(headersAnswer(`${ANSWER_SCHEME}headers:%E0%A4%A`), undefined);
+  assert.equal(headersAnswer(`${ANSWER_SCHEME}headers:${encodeURIComponent("[]")}`), undefined);
+  assert.equal(headersAnswer(`${ANSWER_SCHEME}set:x`), undefined);
   assert.equal(headersAnswer(undefined), undefined);
 });
 

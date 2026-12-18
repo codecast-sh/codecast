@@ -4,9 +4,12 @@
 // opens it: no deep link, page IPC or query string can set a header.
 //
 // The window is a local data: page with no preload, so it has no bridge. It
-// answers through its title ("answer:headers:<json>" or "answer:cancel"), which
-// main reads off page-title-updated, as the address window does
-// (customServer.js). A native confirm names the addresses before anything is
+// answers by navigating to "codecast-answer:headers:<json>" or
+// "codecast-answer:cancel", which main reads off will-navigate and cancels. A
+// window title would be simpler, but Chromium cuts a title at 4096 characters
+// and one long value is as many, so the answer would arrive as broken JSON and
+// Save would do nothing. A navigation URL carries the longest form this window
+// can send. A native confirm names the addresses before anything is
 // saved, and Cancel is its default. The page is handed the names of what is
 // saved, never a value: a saved value's field stays empty with "Saved" in it,
 // and an empty field keeps the saved value.
@@ -14,6 +17,8 @@
 // Saved headers take effect on a relaunch, like the server itself.
 const { MAX_ACCESS_HEADERS, validateAccessHeaders, resolveAccess, sealAccess, savedNames } = require("./accessHeaders");
 const { normalizeServerUrl } = require("./customServer");
+
+const ANSWER_SCHEME = "codecast-answer:";
 
 // JSON that is safe inside a script element: no tag can close it, and the two
 // line separators a script string may not hold are escaped.
@@ -52,7 +57,7 @@ function headersPromptUrl({ saved, convex }) {
 <script>
   const state = ${escapeJson(state)};
   const rows = document.getElementById("rows");
-  const answer = (value) => { document.title = "answer:" + value; };
+  const answer = (value) => { location.href = ${escapeJson(ANSWER_SCHEME)} + value; };
   function addRow(name, saved) {
     if (rows.children.length >= state.max) return;
     const row = document.createElement("div"); row.className = "row";
@@ -82,10 +87,10 @@ function headersPromptUrl({ saved, convex }) {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
-/** What the window's title says: the form, null for Cancel, undefined for no answer yet. */
-function headersAnswer(title) {
-  if (typeof title !== "string" || !title.startsWith("answer:")) return undefined;
-  const said = title.slice("answer:".length);
+/** What a navigation of the window says: the form, null for Cancel, undefined for anything that is no answer. */
+function headersAnswer(url) {
+  if (typeof url !== "string" || !url.startsWith(ANSWER_SCHEME)) return undefined;
+  const said = url.slice(ANSWER_SCHEME.length);
   if (said === "cancel") return null;
   if (!said.startsWith("headers:")) return undefined;
   try {
@@ -119,11 +124,10 @@ function askHeaders(BrowserWindow, state) {
     let answer = null;
     const wc = win.webContents;
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
-    wc.on("will-navigate", (event) => event.preventDefault());
-    win.on("page-title-updated", (event, title) => {
-      const said = headersAnswer(title);
-      if (said === undefined) return;
+    wc.on("will-navigate", (event, url) => {
       event.preventDefault();
+      const said = headersAnswer(url);
+      if (said === undefined) return;
       answer = said;
       if (!win.isDestroyed()) win.close();
     });
@@ -209,4 +213,4 @@ function createHeadersEditor({ BrowserWindow, dialog, settings, relaunch, vault,
   };
 }
 
-module.exports = { headersPromptUrl, headersAnswer, createHeadersEditor, PRESETS };
+module.exports = { headersPromptUrl, headersAnswer, askHeaders, createHeadersEditor, PRESETS, ANSWER_SCHEME };
