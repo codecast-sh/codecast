@@ -722,6 +722,23 @@ describe("send to agent: who may steer the page's session", () => {
     expect(patches.map((p) => p.id).sort()).toEqual(["c1", "c2"]);
   });
 
+  // An owner who opened the page signed out and signed in on it holds no
+  // owner key, only their identity token: their unsent comments must not be
+  // stuck. A teammate's token is not the owner's.
+  test("send all takes the owner's signed-in identity in place of the owner key, and no one else's", async () => {
+    const base = { _table: "artifact_comments", artifact_id: "a1", batch_id: "b", version: 3, status: "open", delivered: false };
+    const fixture = () => [...rows(), { ...base, _id: "c1", author_name: "Owner", author_user_id: "u1", author_role: "owner", text: "mine", created_at: 1 }];
+    const teammate = makeCtx(fixture());
+    const refused = await (deliverPendingComments as any)._handler(teammate.ctx, { slug: artRow.slug, identity_token: "tok-sam" });
+    expect(refused.error).toContain("owner");
+    expect(sends).toHaveLength(0);
+    const owner = makeCtx(fixture());
+    const r = await (deliverPendingComments as any)._handler(owner.ctx, { slug: artRow.slug, identity_token: "tok-own" });
+    expect(r).toMatchObject({ delivered: true, count: 1 });
+    expect(sends[0].body).toContain("mine");
+    expect(owner.patches.map((p) => p.id)).toEqual(["c1"]);
+  });
+
   test("send all derives the role of comments from before author_role, by their verified account", async () => {
     const base = { _table: "artifact_comments", artifact_id: "a1", batch_id: "b", version: 3, status: "open", delivered: false };
     const { ctx, patches } = makeCtx([

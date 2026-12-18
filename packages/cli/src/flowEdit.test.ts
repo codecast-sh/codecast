@@ -20,14 +20,16 @@ const edit = (root: string, req: FlowEditRequest, flow = "change") => { const pl
 const flowFile = (root: string) => fs.readFileSync(path.join(root, ".codecast/flows/change.cast"), "utf8");
 
 describe("cast flow edit change", () => {
-  test("a station added before the review on codecast's own flow runs on the way a fix that changed nothing takes", () => {
+  test("on codecast's own flow a station goes before the side-by-side checks, never among them", () => {
     const own = path.resolve(import.meta.dir, "../../../.codecast/flows");
-    const root = repo(Object.fromEntries(["change.cast", "change/local_ci_fix.md", "change/local_ci.sh"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")])));
-    edit(root, { op: "add", station: "lint", before: "direct_review", run: "bun run lint" });
+    const files = () => Object.fromEntries(["change.cast", "change/checks_fix.md", "change/local_ci.sh"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")]));
+    expect(() => edit(repo(files()), { op: "add", station: "lint", before: "direct_review", run: "bun run lint" })).toThrow(`use the station before the fan-out (before="direct_checks")`);
+    const root = repo(files());
+    edit(root, { op: "add", station: "lint", before: "direct_checks", run: "bun run lint", fix: "checks_fix" });
     const g = parseWorkflowFile(path.join(root, ".codecast/flows/change.cast"));
     const on = (id: string) => g.edges.filter((e) => e.from === id && !/failure/.test(e.condition ?? "")).map((e) => e.to);
-    // Fix Local CI goes back to Local CI, whose pass (at once when the fix changed nothing) leads through Lint to the review.
-    expect([on("local_ci_fix"), on("local_ci"), on("lint")]).toEqual([["local_ci"], ["lint"], ["direct_review"]]);
+    // Every round, the first and each after a fix, passes Lint on its way to the three checks.
+    expect([on("start").includes("lint"), on("checks_fix"), on("lint")]).toEqual([true, ["lint"], ["direct_checks"]]);
   });
 
   test("add creates the project's flow over the library's, one line, and prints the edit object", () => {
