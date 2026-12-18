@@ -75,8 +75,6 @@ type HeadFacts = {
   onOpen?: () => void;
   /** The ✕: the peek's own close, or the page's (hooks/useNavTrail useNavClose). */
   close: () => void;
-  /** Opens the agent picker: the Start button's caret. */
-  onPickAgent?: () => void;
 };
 
 export type TaskTitleEdit = {
@@ -90,7 +88,7 @@ export type TaskTitleEdit = {
 };
 
 /** Classic: the card header, id + badges + watch, with actions. */
-export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, onPickAgent }: HeadFacts) {
+export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close }: HeadFacts) {
   const cost = useTaskCost(data.short_id, data.workspace);
   const linked = useTaskPriority(data);
   return (
@@ -132,7 +130,7 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
               {cost && <TaskCostFact cost={cost} className="px-1.5 py-0.5 rounded bg-sol-bg-alt border border-sol-border/30 text-meta text-sol-text-muted whitespace-nowrap flex-shrink-0" />}
             </div>
             <div className="flex items-center gap-1 flex-shrink-0">
-              <TaskHeadSessionControl task={data} onPick={onPickAgent} />
+              <TaskHeadSessionControl task={data} />
               {isInline && onOpen && (
                 <button onClick={onOpen} className="text-xs px-2 py-1 rounded-md text-sol-text-dim hover:text-sol-cyan hover:bg-sol-bg-alt transition-colors" title="Open full page">Open</button>
               )}
@@ -214,7 +212,7 @@ function PriorityFact({ row }: { row: NonNullable<ReturnType<typeof useTaskPrior
 }
 
 /** Modern: the shared page header, pinned above the task's body. */
-export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit, onPickAgent }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit }) {
+export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit }) {
   const StatusIcon = status.icon;
   const cost = useTaskCost(data.short_id, data.workspace);
   const linked = useTaskPriority(data);
@@ -260,7 +258,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
         </button>
       }
       actions={<>
-        <TaskHeadSessionControl task={data} onPick={onPickAgent} />
+        <TaskHeadSessionControl task={data} />
         {isInline && onOpen && (
           <button type="button" onClick={onOpen} className="h-control-sm rounded-control px-2 text-ui text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text" title="Open full page">Open</button>
         )}
