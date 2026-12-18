@@ -1,3 +1,4 @@
+import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
 /**
@@ -46,3 +47,22 @@ export const deviceStartQueueFields = {
   // machine takes no other queued start for QUEUE_START_SPACING_MS.
   queue_started_at: v.optional(v.number()),
 };
+
+// One row per worker holding a running slot, written only when it takes the
+// slot, restarts its start window and gives the slot back. A spawn reads
+// these to count what runs, never the workers' conversation rows, which every
+// transcript sync rewrites: reading those lost each spawn of a large fan-out
+// to write conflicts. A queued worker waits on its conversation row instead
+// (subagent_slot "queued"), since nothing runs there yet.
+export const subagentSlotsTable = defineTable({
+  user_id: v.id("users"),
+  conversation_id: v.id("conversations"),
+  parent_conversation_id: v.optional(v.id("conversations")),
+  device: v.optional(v.string()),
+  caps: v.object({ per_session: v.number(), per_machine: v.number() }),
+  // When it took the slot, or when its start left the work queue: its start window opens here.
+  at: v.number(),
+})
+  .index("by_user", ["user_id", "at"])
+  .index("by_conversation", ["conversation_id"])
+  .index("by_parent", ["parent_conversation_id"]);
