@@ -159,11 +159,6 @@ export function envPairLabel(names: readonly string[]): string | null {
 
 export type Scope = "all" | "team" | "personal";
 
-/**
- * Rows for the list: the scope, then with `attention` only requests and
- * secrets whose health needs a look, then every query word against name, env
- * vars, sites and note. Requests first, then by name.
- */
 /** A "Can use" pick on the list: a person (with the groups they are in) or a group. */
 export type CanUsePick = { user: string; groups: readonly string[]; name: string } | { group: string; name: string };
 
@@ -176,6 +171,12 @@ export function restrictedOpensTo(r: SecretMeta, pick: CanUsePick): boolean {
   return a.grants.some((g) => (g.to.group ? groups.has(g.to.group) : "user" in pick && g.to.user === pick.user));
 }
 
+/**
+ * Rows for the list: the scope, then with `attention` only requests and
+ * secrets whose health needs a look, with `restricted` only restricted ones,
+ * with `canUse` only those the pick can use (restrictedOpensTo), then every
+ * query word against name, env vars, sites and note. Requests first, then by name.
+ */
 export function filterSecrets(rows: readonly SecretMeta[], opts: { query: string; scope: Scope; team: string | null; personal: string | null; attention?: boolean; restricted?: boolean; canUse?: CanUsePick | null; now?: number }): SecretMeta[] {
   const words = opts.query.toLowerCase().split(/\s+/).filter(Boolean);
   const now = opts.now ?? Date.now();

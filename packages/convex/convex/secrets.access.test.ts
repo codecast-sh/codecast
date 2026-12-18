@@ -292,6 +292,28 @@ test("the feed keeps an older value only for whoever it reached while it was cur
   expect(feed).toContain("payroll-v1-0001");
   expect(feed).not.toContain("payroll-v2-0002");
   expect(feed).not.toContain("payroll-v3-0003");
+  // The oldest kept value purged (expiry) leaves the next one's window where it was.
+  await s.t.run(async (ctx: any) => {
+    const [oldest] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", made.id)).collect();
+    await ctx.db.delete(oldest._id);
+  });
+  expect(JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).not.toContain("payroll-v2-0002");
+});
+
+test("a restore deletes the version it brings back, and the value after it still stays out of a non-holder's feed", async () => {
+  const s = await setup();
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "payroll", kind: "key", payload: { value: "payroll-v1-0001" }, team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
+  expect((await benRead(s.t, [made.short_id])).secrets[0].payload.value).toBe("payroll-v1-0001");
+  await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: onlyAna });
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v2-0002" } });
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
+  const v1 = await s.t.run(async (ctx: any) => (await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", made.id)).collect())[0]);
+  expect(await s.as(s.ana).action(api.secrets.restore, { ref: made.short_id, version: String(v1._id) })).toMatchObject({ short_id: made.short_id });
+  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  expect(feed).not.toContain("payroll-v2-0002");
+  expect(feed).not.toContain("payroll-v3-0003");
 });
 
 test("a teammate's message into a given session leaves the give standing", async () => {
