@@ -79,7 +79,9 @@ export const CHANGE_STEPS: readonly Step[] = [
  * personal Ship reports its check only when it ends.
  */
 export const PERSONAL_STEPS: readonly Step[] = [
-  { word: "Check", stations: ["find_check", "check", "verify", "fix_check", "direct_check", "direct_fix"], forks: ["checks"], fixing: "Fixing check failures" },
+  // Codecast's own direct path runs its check beside Local CI and the review (`direct_checks`), and one fix answers all
+  // three: a red check or Local CI reads as Check's failures, a review's changes alone as the review's (runState).
+  { word: "Check", stations: ["find_check", "check", "verify", "fix_check", "direct_check", "direct_fix", "direct_typecheck", "local_ci", "checks_fix"], forks: ["checks", "direct_checks"], fixing: "Fixing check failures" },
   { word: "Review", stations: ["review", "changes", "rejected", "verdicts", "brief", "fix", "fix_review", "direct_review", "direct_revise"], passes: ["approved"], fixing: "Fixing review findings" },
   // A ship command's own station (`ship__ship`) is followed by its segment's exit (`shipped`, `landed` when already
   // merged); `ship` alone also names the Ship a person picks on a decision card (`decide__ship`), so it lands nothing.
