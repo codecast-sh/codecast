@@ -425,7 +425,13 @@ describe("which programs a tree carries", () => {
     expect(resolveProjects(tree, ["packages/a"], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
     expect(resolveProjects(tree, ["packages/a/tsconfig.json"], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
     expect(resolveProjects(tree, ["a"], path.join(tree, "packages"))).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
-    expect(() => resolveProjects(tree, [os.tmpdir()], tree)).toThrow(/unknown project/);
+    // An empty folder of its own: the shared temp folder can hold another tool's tsconfig.json.
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), "cast-check-bare-"));
+    try {
+      expect(() => resolveProjects(tree, [bare], tree)).toThrow(/unknown project/);
+    } finally {
+      fs.rmSync(bare, { recursive: true, force: true });
+    }
     expect(slugOf("")).toBe("root");
     expect(slugOf("./packages/cli")).toBe("packages-cli");
   });
