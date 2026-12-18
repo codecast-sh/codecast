@@ -35,12 +35,13 @@ class FakeServer extends EventEmitter {
 
 type Retired = { ids: string[]; reason: RetireReason; profile: string; stops: number };
 
-function pool(comesUp = true, live: string[] | null = null) {
+function pool(comesUp = true, live: string[] | null = null, probeWaitMs?: number, onStart?: () => void) {
   const made: FakeServer[] = [];
   const retired: Retired[] = [];
   let clock = 1_000_000;
   const servers = new CodexProfileServers(({ home }) => {
     const server = new FakeServer(home, comesUp);
+    if (onStart) { const start = server.start.bind(server); server.start = () => { onStart(); start(); }; }
     made.push(server);
     return server as unknown as CodexAppServer;
   }, {
@@ -48,6 +49,7 @@ function pool(comesUp = true, live: string[] | null = null) {
     // What the daemon sees: the retire call comes before the server is stopped.
     retire: (ids, reason, profile) => { retired.push({ ids, reason, profile, stops: made.reduce((sum, m) => sum + m.stops, 0) }); },
     now: () => clock,
+    ...(probeWaitMs !== undefined ? { probeWaitMs } : {}),
   });
   return { servers, made, retired, tick: (ms: number) => { clock += ms; } };
 }
@@ -84,6 +86,29 @@ describe("CodexProfileServers", () => {
       await waiting;
       expect(probeResolved).toBe(true);
       expect(made.find((m) => m.home === "/homes/work")?.starts).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a probe that outlives the wait and ignores SIGTERM is killed before the profile's server starts", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "probe-stuck-"));
+    try {
+      // A stand-in for a hung `codex app-server`: it ignores SIGTERM, so the probe's own timeout cannot end it.
+      const binary = path.join(dir, "codex");
+      const pidFile = path.join(dir, "pid");
+      fs.writeFileSync(binary, `#!/bin/sh\ntrap '' TERM\necho $$ > "${pidFile}"\nwhile :; do sleep 0.05; done\n`, { mode: 0o755 });
+      const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      let pid = 0;
+      let aliveAtStart: boolean | undefined;
+      const { servers } = pool(true, null, 300, () => { aliveAtStart = alive(pid); });
+      const probe = fetchRateLimitsViaAppServer({ codexBinary: binary, codexHome: "/homes/work", timeoutMs: 100 });
+      await pollUntil(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "", "the probe wrote its pid");
+      pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      await probe;
+      expect(alive(pid)).toBe(true); // the probe gave up on it, SIGTERM did not end it
+      await servers.ensure(work);
+      expect(aliveAtStart).toBe(false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

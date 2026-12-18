@@ -43,6 +43,8 @@ export interface CodexProfileServersOptions {
    *  live thread in it, so their registrations go with it. */
   retire?: (conversationIds: string[], reason: RetireReason, profileId: string) => void;
   now?: () => number;
+  /** How long a usage probe in the profile's home may keep the server waiting before it is killed. */
+  probeWaitMs?: number;
 }
 
 /** `retiring` is set while the server drains for a stop: it takes no new turn from then on. */
@@ -84,8 +86,8 @@ export class CodexProfileServers {
     const { server } = entry;
     if (server.binaryMissing) return null;
     if (server.running) return server;
-    // A usage probe may be running its own app-server in this home: it ends before the profile's server starts.
-    const probing = codexHomeProbesEnded(profile.home);
+    // A usage probe may be running its own app-server in this home: it has ended (killed, if it would not) before the profile's server starts.
+    const probing = codexHomeProbesEnded(profile.home, this.opts.probeWaitMs);
     if (probing) {
       await probing;
       if (server.binaryMissing) return null;
