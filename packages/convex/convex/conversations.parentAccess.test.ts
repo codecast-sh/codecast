@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
 import {
+  adminLinkChildrenBySessionId,
   createConversation,
   debugConversationVisibility,
   getConversationTree,
@@ -99,6 +100,39 @@ describe("parent links need an owned parent", () => {
     expect(theirs.inbox_dismissed_at).toBeUndefined();
     expect((await db.get(id)).parent_conversation_id).toBeUndefined();
   });
+
+  test("createConversation never makes a session its own parent", async () => {
+    // A session re-synced from inside itself (a flow it started names its
+    // caller as the parent) would nest under itself, hide from every list
+    // that skips children, and wake itself as its own worker at each turn end.
+    const db = await fixture();
+    const id = await run(createConversation, ctx(db), {
+      user_id: ME, agent_type: "claude_code", session_id: "s-mine", api_token: TOKEN,
+      parent_conversation_id: "mine",
+    });
+    expect(id).toBe("mine");
+    const mine = await db.get("mine");
+    expect(mine.parent_conversation_id).toBeUndefined();
+    expect(mine.is_subagent).toBeUndefined();
+    expect(mine.status).toBe("active");
+  });
+
+  test("setParentConversation never makes a session its own parent", async () => {
+    const db = await fixture();
+    await run(setParentConversation, ctx(db), { conversation_id: "mine", parent_conversation_id: "mine", api_token: TOKEN });
+    expect((await db.get("mine")).parent_conversation_id).toBeUndefined();
+  });
+
+  test("adminLinkChildrenBySessionId skips a child that is the parent itself", async () => {
+    const db = await fixture();
+    const r = await run(adminLinkChildrenBySessionId, ctx(db), { parent_session_id: "s-mine", child_session_ids: ["s-mine", "s-child"], api_token: TOKEN });
+    expect(r.results.map((x: any) => x.status)).toEqual(["self", "linked"]);
+    const mine = await db.get("mine");
+    expect(mine.parent_conversation_id).toBeUndefined();
+    expect(mine.inbox_dismissed_at).toBeUndefined();
+    expect((await db.get("mine_child")).parent_conversation_id).toBe("mine");
+  });
+
 
   test("createConversation's plan handoff still completes the caller's own session", async () => {
     const db = await fixture();

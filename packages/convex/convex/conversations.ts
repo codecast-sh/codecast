@@ -1514,7 +1514,10 @@ export const createConversation = mutation({
 
     if (existing) {
       const patch: Record<string, any> = {};
-      if (explicitParentId) {
+      // A session synced from inside itself (a flow it runs names its caller)
+      // names its own row: a row parented to itself hides as a subagent of
+      // nothing and wakes itself as its own worker at every turn end.
+      if (explicitParentId && explicitParentId !== existing._id) {
         if (!existing.parent_conversation_id) {
           patch.parent_conversation_id = explicitParentId;
         }
@@ -8184,6 +8187,7 @@ export const setParentConversation = mutation({
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || conv.user_id !== userId) throw new Error("Not found");
     if (conv.parent_conversation_id) return;
+    if (args.parent_conversation_id === args.conversation_id) return;
     // The parent must be the caller's too (linkSessions' rule): a link to
     // someone else's conversation surfaces its title in the caller's lists.
     const parent = await ctx.db.get(args.parent_conversation_id);
@@ -13533,6 +13537,10 @@ export const adminLinkChildrenBySessionId = mutation({
         .first();
       if (!child) {
         results.push({ session_id: childSessionId, status: "not_found" });
+        continue;
+      }
+      if (child._id === parent._id) {
+        results.push({ session_id: childSessionId, status: "self", conversation_id: child._id });
         continue;
       }
       if (child.parent_conversation_id === parent._id) {
