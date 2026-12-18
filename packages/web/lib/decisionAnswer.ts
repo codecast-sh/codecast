@@ -1,11 +1,13 @@
 import type { DecisionAnswerInput, SessionDecisionItem } from "../store/inboxStore";
+import { verdictOfOption } from "@codecast/shared/contracts/changeCard";
 
 // A decision's answer in progress (decisions-as-documents.md D1 / D4), as kept
 // in the store's `drafts` by useDecisionDraft, and the rules that turn it into
 // the DecisionAnswerInput answerDecision takes. Platform free: web's
 // DecisionAnswerControls and the mobile decision screen both answer through
 // these, so a multi, rank or form validates and sends the same everywhere.
-export type AnswerDraft = { picked: number[]; order: number[]; values: Record<string, any>; otherText: string; otherOpen: boolean };
+// `revising` is the Revise option whose note box is open, `reviseNote` the note typed into it.
+export type AnswerDraft = { picked: number[]; order: number[]; values: Record<string, any>; otherText: string; otherOpen: boolean; revising: number; reviseNote: string };
 
 export type AnswerView = { picked: number[]; order: number[]; values: Record<string, any> };
 
@@ -78,4 +80,14 @@ export function buildDecisionAnswer(
     return { input: { json: out } };
   }
   return null;
+}
+
+/** Whether answering this option sends the builder a note: a Revise ("Revise: tighten the close"), on any decision. */
+export const takesReviseNote = (label: string | undefined): boolean => verdictOfOption(label) === "revise";
+
+/** A Revise answer with the person's note, or null while the note is empty. The note rides as the answer's text,
+ *  after "Revise:", so the agent and the run read it as the verdict plus what to change. */
+export function reviseAnswer(index: number, note: string): DecisionAnswerInput | null {
+  const t = note.trim();
+  return t ? { index, text: `Revise: ${t}` } : null;
 }

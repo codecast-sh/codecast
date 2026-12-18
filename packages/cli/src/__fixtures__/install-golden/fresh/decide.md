@@ -5,21 +5,23 @@
 
 **Never a card:** a review you disagree with, a spent cap, round limit or budget, proof that could not run, a failed tool or check, your own mechanics, what reading answers, a status update, or deleting rebuildable data. Settle disagreements and proof yourself; broken machinery goes to its owner as a task. Never re-ask what `cast decide ls`, a ruling or the project instructions answered; act on it. When the answer deploys, spends, changes access or messages outside the team, pass `--category production|billing|data|access|external|product|limit`, making the card a person's alone; any other is `review` outside a run, open to a granted role.
 
-**Every card carries a published page**, built first: `cast decide brief` says how (your repository may add to it) and `cast decide kit` gives its pieces.
+**Every card carries a published page**, built first: `cast decide brief` says how and `cast decide kit` gives its pieces.
 
 ```bash
-cast decide "<what is being decided, in the business's terms>" \
-  -o "First option :: what happens if chosen" \
-  -o "Second option :: what happens instead" \
-  --impact "<1-5> :: what waits on the answer" \
+cast decide "Ship <what the change does for people>?" \
+  -o "Ship :: what people get, when" \
+  -o "No :: nothing changes" \
+  -o "Revise :: tell the builder what to change" \
+  --impact "<1-5> :: what waits on it" \
   --report page.html --context -  <<'EOF'
-The real case, what it does for people, what cuts against it, what you recommend.
+**What happened:** who found it, when, why it matters. **Before/after:** quoted.
+**How many:** of how many. **Downside:** … **Recommended:** …
 EOF
 ```
 
-A page on behaviour or wording shows before and after, the after from running the change, and every conversation it turns on in full. A batch is one card whose page shows every item whole, answerable all, none or some by name. Independent readers check each card before anyone sees it: fix what they find with `cast decide edit`, and when they find no person is needed, cancel it and decide yourself. A `presenter` subagent can do all of this.
+A page on behaviour or wording shows before and after (the after from running the change) and every conversation it turns on in full. A batch is one card whose page shows every item whole, answerable all, none or some by name. Independent readers check each card before anyone sees it: fix what they find with `cast decide edit`, and when they find no person is needed, cancel it and decide yourself. A `presenter` subagent can do all of this.
 
-**The card is written for someone who was not here.** They know the product and its people, not this session, and read it once on their phone among dozens. Say what each thing is: coined names, shorthand, ids, scores, flow names and session pointers mean nothing to them. The question is one plain sentence they answer cold, about the product and its people. "When a card is declined at checkout, do we retry it or ask for another?" works. Each option says what happens to the people it reaches, then `::` and what sizes it. Claim only what the session established, and mark estimates. After posting, don't repeat the options.
+**The card is written for someone who was not here.** They know the product, not this session, and read it once on a phone. Ids, scores, coined and flow names mean nothing to them. The question is one short sentence: a built change asks "Ship" and what it does for people, answered Ship, No or Revise, each with a clause; any other decision asks its real choice as plainly, each option saying what happens to people, `::` and what sizes it. The context is labelled parts as above, each sentence a fact; detail goes on the page. Claim only what the session established; mark estimates.
 
 **What you need from a person reaches them as a card they answer here, never a command to run or type.** A value only they hold (an email, a date): `cast decide "<question>" --line "<label>"`. A credential or account login: `cast vault request`. A sign-in: `cast browser handoff`. These three need no page. A step only they may take (a grant, a spend, a pairing, an approval): `cast decide "<what Yes does, in plain words>?" --run "cast …" --report page.html` runs it as theirs on Yes, its page saying what Yes does and if it can be undone. A refusal that posted an approval card has asked already: end your turn.
 

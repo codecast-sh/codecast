@@ -2,6 +2,7 @@
 
 import { useTaskHref } from "../../lib/taskHrefContext";
 import { answererNameOf } from "../../lib/decisionLinks";
+import { reviseAnswer } from "../../lib/decisionAnswer";
 export { answererNameOf };
 import { Suspense, lazy, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
@@ -993,9 +994,9 @@ export function ChangeCardAnswer({
     setTimeout(() => noteRef.current?.focus(), 0);
   }, [setNoteOpen, note, suggested, setNote]);
   const sendRevise = useCallback(() => {
-    const t = note.trim();
-    if (!t) { setError(true); noteRef.current?.focus(); return; }
-    onAnswer({ index: indexes.revise, text: `Revise: ${t}` });
+    const input = reviseAnswer(indexes.revise, note);
+    if (!input) { setError(true); noteRef.current?.focus(); return; }
+    onAnswer(input);
   }, [note, onAnswer, indexes.revise]);
   // Ship on a real line run starts the ship itself (commit, push, PR, maybe merge), so it is never one press: every
   // Ship press, by click, digit or the line's return, opens the shared confirm, and only its confirm ships. The

@@ -100,6 +100,31 @@ test("a run's gate takes only its options: no typed answer line, and t opens no 
   unmount();
 });
 
+test("a presenter's Revise opens a note box, sends nothing while empty, and answers the option with the note", async () => {
+  const answers: any[] = [];
+  const shipNoRevise = [{ label: "Ship: retries go live" }, { label: "No: keep one try" }, { label: "Revise: tell the builder what to change" }];
+  const decision: any = { _id: "d-revise", options: shipNoRevise, kind: "single", status: "pending", blocking: true, workflow_run_id: "run2" };
+  const { container, unmount } = await mount(<DecisionAnswerControls decision={decision} onAnswer={(a) => answers.push(a)} />);
+  const rows = Array.from(container.querySelectorAll("[data-option]"));
+  await act(() => { (rows[2] as HTMLElement).click(); });
+  expect(answers).toEqual([]);
+  const box = container.querySelector("[data-revise-note] textarea") as HTMLTextAreaElement;
+  expect(box).not.toBeNull();
+  const send = Array.from(container.querySelectorAll("[data-revise-note] button")).find((b) => b.textContent!.includes("Send back")) as HTMLButtonElement;
+  expect(send.disabled).toBe(true);
+  await act(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Cap retries at three");
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  expect(send.disabled).toBe(false);
+  await act(() => { send.click(); });
+  expect(answers).toEqual([{ index: 2, text: "Revise: Cap retries at three" }]);
+  // Ship still answers in one press.
+  await act(() => { (rows[0] as HTMLElement).click(); });
+  expect(answers[1]).toEqual({ index: 0 });
+  unmount();
+});
+
 test("a permission ask (decide --run) reads Yes and Not now, and answers by the stored option", async () => {
   const answers: any[] = [];
   const decision: any = { _id: "d-run", options: [{ label: "Approve" }, { label: "Decline" }], kind: "single", status: "pending", blocking: true, run: { argv: ["role", "grant"], state: "waiting" } };

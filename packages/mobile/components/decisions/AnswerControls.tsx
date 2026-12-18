@@ -1,7 +1,9 @@
 // A decision's answer controls on the phone, for every kind (web
 // components/decisions/DecisionAnswerControls.tsx): single = tap an option;
 // multi = tick options and send; rank = move the options into an order and
-// send; form = one input per field and send. The draft lives in the store
+// send; form = one input per field and send. A Revise option (a change sent
+// back to its builder) opens a note box under it, and answers with the note
+// once one is typed. The draft lives in the store
 // (useDecisionDraft), so a choice survives the screen closing and every
 // surface answering the same decision sees the same ticks; the rules that
 // turn it into an answer are lib/decisionAnswer's, shared with the web.
@@ -20,7 +22,7 @@ import { openLink } from '@/lib/links';
 import { mixColor } from '@/lib/solColor';
 import type { DecisionAnswerInput, SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 
 export interface AnswerLook {
   text: string;
@@ -116,6 +118,9 @@ export function AnswerControls({
   const kind = decision.kind ?? 'single';
   const view = answerView(decision, draft);
   const setValue = (key: string, v: unknown) => patchDraft((cur) => ({ values: { ...cur.values, [key]: v } }));
+  const revising = kind === 'single' ? draft.revising ?? -1 : -1;
+  const reviseNote = draft.reviseNote ?? '';
+  const sendRevise = (i: number) => { const input = reviseAnswer(i, reviseNote); if (input) onAnswer(input); };
 
   const submit = () => {
     const built = buildDecisionAnswer(decision, view);
@@ -131,12 +136,14 @@ export function AnswerControls({
           const o = options[i];
           if (!o) return null;
           const picked = kind === 'multi' && view.picked.includes(i);
-          const onPress = kind === 'single' ? () => onAnswer({ index: i })
+          const revise = kind === 'single' && takesReviseNote(o.label);
+          const onPress = revise ? () => patchDraft({ revising: revising === i ? -1 : i })
+            : kind === 'single' ? () => onAnswer({ index: i })
             : kind === 'multi' ? () => { void Haptics.selectionAsync().catch(() => {}); setError(null); patchDraft((cur) => togglePicked(cur, i)); }
             : undefined;
           return (
+            <View key={i} style={styles.options}>
             <Press
-              key={i}
               look={look}
               accessibilityRole={kind === 'multi' ? 'checkbox' : 'button'}
               accessibilityState={kind === 'multi' ? { checked: picked } : undefined}
@@ -146,6 +153,7 @@ export function AnswerControls({
                 styles.option,
                 { borderRadius: look.radius, borderColor: look.border, backgroundColor: look.surface },
                 picked && { borderColor: look.picked, backgroundColor: mixColor(look.picked, 8, 'transparent') },
+                revising === i && { borderColor: look.accent },
               ]}
             >
               {kind === 'multi' ? (
@@ -182,6 +190,22 @@ export function AnswerControls({
                 </View>
               ) : null}
             </Press>
+            {revising === i ? (
+              <View style={styles.field}>
+                <TextInput
+                  style={[styles.input, styles.note, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
+                  value={reviseNote}
+                  onChangeText={(t) => patchDraft({ reviseNote: t })}
+                  placeholder={REVISE_PLACEHOLDER}
+                  placeholderTextColor={look.placeholder}
+                  accessibilityLabel={REVISE_PLACEHOLDER}
+                  autoFocus
+                  multiline
+                />
+                <AnswerButton look={look} label={REVISE_SEND} disabled={!reviseNote.trim()} onPress={() => sendRevise(i)} />
+              </View>
+            ) : null}
+            </View>
           );
         })}
       </View>
@@ -217,10 +241,13 @@ export function AnswerControls({
   );
 }
 
+const REVISE_PLACEHOLDER = 'What should the builder change?';
+const REVISE_SEND = 'Send back with this note';
+
 /** The filled send button, in the caller's accent. */
-export function AnswerButton({ label, onPress, look }: { label: string; onPress: () => void; look: AnswerLook }) {
+export function AnswerButton({ label, onPress, look, disabled }: { label: string; onPress: () => void; look: AnswerLook; disabled?: boolean }) {
   return (
-    <Press look={look} accessibilityRole="button" style={[styles.primary, { borderRadius: look.radius, backgroundColor: look.accent }]} onPress={onPress}>
+    <Press look={look} accessibilityRole="button" accessibilityState={disabled ? { disabled } : undefined} disabled={disabled} style={[styles.primary, { borderRadius: look.radius, backgroundColor: look.accent }, disabled && { opacity: 0.4 }]} onPress={onPress}>
       <Text style={[styles.primaryText, { color: look.onAccent }]}>{label}</Text>
     </Press>
   );
@@ -276,6 +303,7 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
   chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: BorderRadius.pill, borderWidth: 1 },
   chipText: { fontSize: 14 },
+  note: { minHeight: 88, textAlignVertical: 'top' },
   input: { fontSize: 15, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 10 },
   primary: { paddingVertical: 14, alignItems: 'center' },
   primaryText: { fontSize: 15, fontWeight: '600' },

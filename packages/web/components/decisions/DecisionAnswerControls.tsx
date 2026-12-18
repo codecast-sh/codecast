@@ -9,7 +9,7 @@ import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./Decisio
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
 import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeCardView";
 import { PassDecision } from "./PassDecision";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
@@ -29,7 +29,8 @@ import { approvalOptionsAsShown } from "@codecast/shared/contracts/assistant";
 // that to while focus is inside the given element (a card in a transcript).
 //
 // A decision about a change card (LE11) answers Ship, Revise or Drop through
-// the card's own controls (ChangeCardAnswer), whatever surface renders it.
+// the card's own controls (ChangeCardAnswer), whatever surface renders it. On
+// any other single, a Revise option opens a note box and answers with the note.
 /** `record` is a card's answer on record in words (cardOutcome's pill); other kinds show theirs on the rows. */
 /** `caption: false` leaves out the card's "X recommended: why" line where the surface already leads with the recommendation. */
 type AnswerControlsProps = Parameters<typeof GenericAnswerControls>[0] & { record?: string; describe?: boolean; caption?: boolean };
@@ -88,6 +89,22 @@ function GenericAnswerControls({
   const answerSingle = useCallback((index: number) => {
     if (!held(index)) gate.answer(index, (presence) => onAnswer({ index, presence }));
   }, [onAnswer, held, gate]);
+  // A Revise option sends the builder a note, so picking it opens a box rather than answering.
+  const revising = kind === "single" && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]?.label) ? draft.revising : -1;
+  const [reviseNote, setReviseNote] = useDecisionDraftText(decision._id, "reviseNote");
+  const reviseRef = useRef<HTMLTextAreaElement>(null);
+  const setRevising = useCallback((index: number) => {
+    patchDraft({ revising: index });
+    if (index >= 0) setTimeout(() => reviseRef.current?.focus(), 0);
+  }, [patchDraft]);
+  const pickSingle = useCallback((index: number) => {
+    if (takesReviseNote(decision.options[index]?.label)) setRevising(revising === index ? -1 : index);
+    else answerSingle(index);
+  }, [decision.options, setRevising, revising, answerSingle]);
+  const sendRevise = useCallback(() => {
+    const input = revising >= 0 ? reviseAnswer(revising, reviseNote) : null;
+    if (input) onAnswer(input);
+  }, [revising, reviseNote, onAnswer]);
   const answerText = useCallback(() => {
     const t = otherText.trim();
     if (!t) return;
@@ -119,7 +136,10 @@ function GenericAnswerControls({
       const target = e.target as HTMLElement | null;
       const editing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable || target.tagName === "SELECT");
       if (editing) {
-        if (target === otherRef.current) {
+        if (target === reviseRef.current) {
+          if (e.key === "Escape") { e.preventDefault(); setRevising(-1); }
+          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRevise(); }
+        } else if (target === otherRef.current) {
           if (e.key === "Escape") { e.preventDefault(); setOtherOpen(false); }
           if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); answerText(); }
         } else if (kind === "form" && e.key === "Enter" && !e.shiftKey && target?.tagName !== "TEXTAREA") {
@@ -131,7 +151,7 @@ function GenericAnswerControls({
         const n = Number(e.key) - 1;
         if (n >= decision.options.length) return;
         e.preventDefault(); e.stopImmediatePropagation();
-        if (kind === "single") answerSingle(n);
+        if (kind === "single") pickSingle(n);
         else if (kind === "multi") togglePick(n);
         return;
       }
@@ -146,7 +166,7 @@ function GenericAnswerControls({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, kind, takesWords, decision.options.length, answerSingle, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
+  }, [keys, keyScope, kind, takesWords, decision.options.length, pickSingle, sendRevise, setRevising, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
 
   const compact = size !== "full";
   const submitBtn = (
@@ -185,8 +205,8 @@ function GenericAnswerControls({
             options={decision.run ? approvalOptionsAsShown(decision.options) : decision.options}
             keys={keys}
             compact={compact}
-            onPick={answerSingle}
-            tone={(n) => (onRecord.includes(n) ? "picked" : onRecord.length === 0 && n === primary && !held(n) ? "primary" : "plain")}
+            onPick={pickSingle}
+            tone={(n) => (onRecord.includes(n) || n === revising ? "picked" : onRecord.length === 0 && n === primary && !held(n) ? "primary" : "plain")}
             tags={tags}
             held={held}
             gated={gate.gated}
@@ -263,7 +283,7 @@ function GenericAnswerControls({
       </div>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, answerSingle, held, gate, move, submit, togglePick, setValue]);
+  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, pickSingle, revising, held, gate, move, submit, togglePick, setValue]);
 
   return (
     <div>
@@ -271,6 +291,30 @@ function GenericAnswerControls({
       {error && <div className="mt-2 text-[12px] text-sol-red">{error}</div>}
       {gate.unanswered !== null && decision.status === "pending" && (
         <div className="mt-2 text-[12px] text-sol-orange" role="status" data-not-answered>Not answered: the passkey was not confirmed. Press it again to answer.</div>
+      )}
+      {revising >= 0 && (
+        <div className="mt-3" data-revise-note>
+          <textarea
+            ref={reviseRef}
+            value={reviseNote}
+            onChange={(e) => setReviseNote(e.target.value)}
+            rows={3}
+            placeholder="What should the builder change?"
+            className="w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50"
+            onKeyDown={(e) => {
+              if (keys) return; // the window listener handles it
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRevise(); }
+              if (e.key === "Escape") setRevising(-1);
+            }}
+          />
+          <div className="flex items-center gap-3 mt-1.5">
+            <Button variant="green" size={compact ? "xs" : "default"} onClick={sendRevise} disabled={!reviseNote.trim()}>
+              {keys && <KeyCap size="xs">return</KeyCap>}
+              <span>Send back with this note</span>
+            </Button>
+            <button onClick={() => setRevising(-1)} className="flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text"><KeyCap size="xs">esc</KeyCap><span>cancel</span></button>
+          </div>
+        </div>
       )}
       {otherOpen && (
         <div className="mt-3">

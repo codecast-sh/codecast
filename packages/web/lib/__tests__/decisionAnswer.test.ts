@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { answerView, buildDecisionAnswer, moveInOrder, togglePicked } from "../decisionAnswer";
+import { answerView, buildDecisionAnswer, moveInOrder, reviseAnswer, takesReviseNote, togglePicked } from "../decisionAnswer";
 
 const opts = [{ label: "A" }, { label: "B" }, { label: "C" }] as any;
 
@@ -39,5 +39,13 @@ describe("decisionAnswer", () => {
 
   test("single has no submit", () => {
     expect(buildDecisionAnswer({ options: opts }, answerView({ options: opts }, {}))).toBeNull();
+  });
+  test("a Revise option takes a note, and answers that option with the note once one is typed", () => {
+    expect(takesReviseNote("Revise: tell the builder what to change")).toBe(true);
+    expect(takesReviseNote("[R] Revise")).toBe(true);
+    expect(takesReviseNote("Ship: retries go live")).toBe(false);
+    expect(takesReviseNote("No: keep one try")).toBe(false);
+    expect(reviseAnswer(2, "   ")).toBeNull();
+    expect(reviseAnswer(2, " Cap retries at three. ")).toEqual({ index: 2, text: "Revise: Cap retries at three." });
   });
 });

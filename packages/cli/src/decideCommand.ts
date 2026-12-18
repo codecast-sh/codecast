@@ -675,7 +675,7 @@ export function printPreview(question: string | undefined, optionList: DecideOpt
   if (runCard) return;
   // The question is the one line a person reads in a queue of dozens before
   // deciding whether to open the card, so it is read back whenever it is set.
-  if (question) console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session answer it cold? If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
+  if (question) console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session read it once and answer? A built change asks "Ship <what it does for people>?"; keep the downside in the context. If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
   if (!reportSlug) {
     console.log(
       fmt.muted(
@@ -685,7 +685,7 @@ export function printPreview(question: string | undefined, optionList: DecideOpt
   }
   if (optionList.every((o) => !o.description)) {
     console.log(
-      fmt.muted("  Note: no option carries a consequence. \"Label :: what happens if chosen\" is what makes a choice decidable at a glance.")
+      fmt.muted("  Note: no option carries a consequence. \"Label :: what happens if chosen\" is what makes a choice decidable at a glance; a built change answers Ship, No and Revise, each with a short clause.")
     );
   }
 }
@@ -758,7 +758,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       [] as string[]
     )
     .option("--question <text>", stdinText("edit: replace the question"))
-    .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read alone on a phone: what happened (one real case, its people and their words), why it needs them (what the answer changes, what waits on it), and the choice (the trade-off, what you would pick and why). Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side"))
+    .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read on a phone that folds it after about 150px. Short labelled parts: what happened (who or what found it, when, and why it is a problem), before and after (the words or screen a person got, quoted, and the same moment after the change), how many it reaches out of how many, the main downside, and who recommends what. Every sentence carries a fact; anything more goes on the page. No ids, file paths or names this work coined"))
     .option("--report <file|slug|url>", "The decision's page, built with cast decide kit (cast decide brief says what it holds), published as its body; a slug or codecast url attaches an existing page. Every card that waits on a person needs one: two fresh readers read the card and page before anyone is asked")
     .option("--proposal <xp-N>", "The expectations proposal this decision settles: an answer opening with Apply lands it, one opening with Keep closes it, any other course leaves it open for you")
     .option("--run <command>", "Ask permission for any cast command only your person may run (a grant, a spend, a publish, a pairing, a setting on their laptop): the question says in plain words what will happen, the card asks Yes or Not now with the command only as a small terminal line at its foot, and Yes runs it as theirs; its output comes back as the answer. Never ask them to type a cast command instead")

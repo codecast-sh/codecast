@@ -345,6 +345,9 @@ describe("cardVerdictIndexes", () => {
     expect(cardVerdictIndexes(CARD_DECISION_OPTIONS)).toEqual({ ship: 0, revise: 1, drop: 2 });
     expect(cardVerdictIndexes([{ label: "[D] drop it" }, { label: "[S] Ship" }, { label: "Revise with a note" }])).toEqual({ ship: 1, revise: 2, drop: 0 });
   });
+  test("maps a Ship, No, Revise card with customized clauses", () => {
+    expect(cardVerdictIndexes([{ label: "Ship: finals stop saying it is the last note" }, { label: "No: finals keep the line" }, { label: "Revise: tell the builder what to change" }])).toEqual({ ship: 0, revise: 2, drop: 1 });
+  });
   test("null when any verdict has no option", () => {
     expect(cardVerdictIndexes([{ label: "Ship" }, { label: "Wait" }])).toBeNull();
   });
@@ -480,5 +483,13 @@ describe("verdictOfOption", () => {
     expect(verdictOfOption("Agents may answer them, as built (Ship)")).toBe("ship");
     expect(verdictOfOption("Drop the floor, answer from 0.4 (Revise)")).toBe("revise");
     expect(verdictOfOption("Ask Jason first")).toBeNull();
+  });
+  test("a card's No answer is a drop; words that only start with no are not", () => {
+    expect(verdictOfOption("No: keep the last-note line")).toBe("drop");
+    expect(verdictOfOption("No, leave it as it is")).toBe("drop");
+    expect(verdictOfOption("No")).toBe("drop");
+    expect(verdictOfOption("Not now")).toBeNull();
+    expect(verdictOfOption("Nothing ships yet")).toBeNull();
+    expect(verdictOfOption("Shipping later")).toBeNull();
   });
 });

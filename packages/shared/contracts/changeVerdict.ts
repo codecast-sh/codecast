@@ -12,9 +12,11 @@ export function taggedVerdict(label: string | undefined): ChangeVerdict | null {
 
 /**
  * The verdict a gate option names, or null: the one it is tagged with at its end, else the one it leads with ("Revise",
- * "[R] Revise", "Drop the change"). The tag wins, since it is the presenter saying which edge the option takes.
+ * "[R] Revise", "Drop the change"). The tag wins, since it is the presenter saying which edge the option takes. A card
+ * asks Ship, No or Revise, so an option leading with "No" ("No, keep the last-note line") is a drop.
  */
 export function verdictOfOption(label: string | undefined): ChangeVerdict | null {
   const word = optionWords(label);
-  return taggedVerdict(label) ?? CHANGE_VERDICTS.find((v) => word === v || word.startsWith(`${v} `) || word.startsWith(`${v}:`)) ?? null;
+  const leads = (w: string) => word.startsWith(w) && (word.length === w.length || /^[ :,.;]/.test(word.slice(w.length)));
+  return taggedVerdict(label) ?? CHANGE_VERDICTS.find((v) => leads(v)) ?? (leads("no") ? "drop" : null);
 }
