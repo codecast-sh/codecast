@@ -94,11 +94,12 @@ END_RULES = [
     (r"origin/main moved after CI tested", "Main kept moving"),
     (r"CI could not be read|CI runner gave no verdict|CI unread", "CI unreadable"),
     (r"could not be pushed|could not be opened", "Push / PR failed"),
+    # A no-session stop quotes Land's words, which can include a lease wait: it is the no-session end.
+    (r"came from no session", "No session to fix"),
     (r"waiting for the lease", "Not merged: lease line"),
     (r"no outgoing edge from land__unshipped", "Not merged (flow had no route)"),
     (r"killed after \d+m", "Hand killed (no progress)"),
     (r"reset or rebased the run's worktree", "Worktree moved under the run"),
-    (r"came from no session", "No session to fix"),
     (r"cannot resume on this machine|has commits origin does not|Could not make the worktree", "Could not start / resume"),
 ]
 NODE_ENDS = {
