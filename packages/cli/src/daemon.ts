@@ -79,6 +79,7 @@ import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
+import { ensureCodexProfileInventoryFresh, pendingCodexProfileInventoryPayload, markCodexProfileInventorySent } from "./codexProfileInventory.js";
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
 import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilityPayloadSent, pendingCapabilityContents, markCapabilityContentsSent, startCapabilitySourceWatcher, recordConvergenceSignals } from "./capabilities/heartbeat.js";
@@ -5947,6 +5948,8 @@ async function sendHeartbeat(): Promise<void> {
   // Separate field: an older heartbeat route ignores it without rejecting the beat.
   ensureClaudeProfileInventoryFresh();
   const claudeProfileInventory = pendingClaudeProfileInventoryPayload();
+  void ensureCodexProfileInventoryFresh();
+  const codexProfileInventory = pendingCodexProfileInventoryPayload();
   // Capability inventory (skills/plugins/MCP): same ride — background scan,
   // hash-gated, with an hourly liveness floor. See capabilities/heartbeat.ts.
   ensureCapabilityInventoryFresh();
@@ -6054,6 +6057,7 @@ async function sendHeartbeat(): Promise<void> {
         model_inventory: modelInventory,
         // Claude provider ids and models only: on change, and hourly.
         claude_profiles: claudeProfileInventory,
+        codex_profiles: codexProfileInventory,
         capability_state: capabilityPayload,
         capability_contents: capabilityContents,
         // This machine's place on its tailnet (peer-transport.md); null when it is on none.
@@ -6091,6 +6095,7 @@ async function sendHeartbeat(): Promise<void> {
     void claimDeviceAccountIfNeeded();
     if (modelInventory) markModelInventorySent(modelInventory.hash);
     if (claudeProfileInventory) markClaudeProfileInventorySent(claudeProfileInventory.hash);
+    if (codexProfileInventory) markCodexProfileInventorySent(codexProfileInventory.hash);
     if (capabilityPayload) markCapabilityPayloadSent(capabilityPayload.hash);
     if (capabilityContents) markCapabilityContentsSent(capabilityContents.map((c) => c.hash));
     markHarnessChangesSent(harnessChanges);

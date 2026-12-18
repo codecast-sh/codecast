@@ -2478,6 +2478,13 @@ http.route({
           console.warn(`[heartbeat] claude profiles from ${device_id.slice(0, 8)} not recorded`);
         }
       }
+      if (body.codex_profiles && typeof device_id === "string") {
+        try {
+          await ctx.runMutation(api.harnessChanges.reportCodexProfiles, { api_token, device_id, report: body.codex_profiles });
+        } catch {
+          console.warn(`[heartbeat] codex profiles from ${device_id.slice(0, 8)} not recorded`);
+        }
+      }
 
       // Capability inventory, when the daemon attached one. Deviation from
       // ct-42826's literal wording (an arg on daemonHeartbeat): forwarding to

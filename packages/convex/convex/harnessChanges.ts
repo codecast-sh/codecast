@@ -9,7 +9,7 @@ import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { hashToken } from "./apiTokens";
-import { sanitizeClaudeProfileInventory } from "./deviceSettingsShared";
+import { sanitizeClaudeProfileInventory, sanitizeCodexProfileInventory } from "./deviceSettingsShared";
 
 /** Kept per device. The page shows the newest; older rows are pruned on write. */
 const KEEP_PER_DEVICE = 300;
@@ -134,6 +134,27 @@ export const reportClaudeProfiles = mutation({
     const hash = (await hashToken(JSON.stringify(report.can_launch ? [report.can_launch, report.live_profile === true, report.profiles] : report.profiles))).slice(0, 16);
     if (device.claude_profiles?.hash === hash) return { recorded: false };
     await ctx.db.patch(device._id, { claude_profiles: { hash, ...report } });
+    return { recorded: true };
+  },
+});
+
+/** The saved Codex profiles on this machine, forwarded by /cli/heartbeat like the
+ *  Claude ones above, with the same untyped report and the same hash of what is
+ *  stored. */
+export const reportCodexProfiles = mutation({
+  args: { api_token: v.string(), device_id: v.string(), report: v.any() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const report = sanitizeCodexProfileInventory(args.report);
+    const device = report && await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
+      .first();
+    if (!report || !device) return { recorded: false };
+    const hash = (await hashToken(JSON.stringify([report.can_launch, report.live_profile, report.profiles]))).slice(0, 16);
+    if (device.codex_profiles?.hash === hash) return { recorded: false };
+    await ctx.db.patch(device._id, { codex_profiles: { hash, ...report } });
     return { recorded: true };
   },
 });
