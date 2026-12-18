@@ -1,4 +1,4 @@
-// /confirm, where the desktop app and the phone send a Touch ID confirmation:
+// /confirm, where the desktop app and the phone send a passkey confirmation:
 // with no codecast session it reads the challenge by id, runs the passkey
 // ceremony the challenge asks for (an assertion, or a first passkey) and
 // finishes it; a used or expired challenge says so; an agent's tab gets a
@@ -97,7 +97,7 @@ describe("/confirm", () => {
   test("an enrollment challenge creates the passkey and stores it", async () => {
     challenge = { ...PENDING, purpose: "register", action: undefined, label: undefined, options: { challenge: "Y2g", rp: { id: "codecast.sh", name: "Codecast" }, user: { id: "dQ", name: "a", displayName: "a" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } };
     const m = await mount();
-    expect(m.container.querySelector("h1")!.textContent).toBe("Set up Touch ID");
+    expect(m.container.querySelector("h1")!.textContent).toBe("Add a passkey");
     await act(async () => (m.container.querySelector("[data-confirm-run]") as HTMLButtonElement).click());
     expect(ceremonies).toEqual(["create"]);
     expect(actions.map((a) => a.name)).toEqual(["passkeys:registrationFinish"]);

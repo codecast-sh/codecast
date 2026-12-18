@@ -1,4 +1,4 @@
-// ct-112119: pressing an answer that needs no Touch ID (a plain question, a
+// ct-112119: pressing an answer that needs no passkey (a plain question, a
 // `cast decide --run` card's Yes such as sd-6836's) turns the decision page's
 // header from "Waiting on you" to answered in the same render, before any
 // server reply, whether the viewer's queue holds the decision's row or only

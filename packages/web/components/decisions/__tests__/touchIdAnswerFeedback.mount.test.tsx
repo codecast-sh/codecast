@@ -1,7 +1,7 @@
-// ct-112119: pressing an answer that asks for Touch ID (an access card's
-// Approve on a Touch ID secret) must show at once that the press took, and
+// ct-112119: pressing an answer that asks for a passkey (an access card's
+// Approve on a passkey secret) must show at once that the press took, and
 // when the check ends without an answer, say so on the page. Before the fix
-// the option looked the same while Touch ID ran and after it was cancelled,
+// the option looked the same while the passkey check ran and after it was cancelled,
 // the header kept reading "Waiting on you", and the person pressed again.
 // Driven through the real useApproveGate / confirmPresence against a fake
 // Convex client and a mocked navigator.credentials.
@@ -58,7 +58,7 @@ function fakeClient(answers: Record<string, (args: any) => any>) {
   };
 }
 
-// An Ask first read of a Touch ID secret: Approve asks for Touch ID, Deny answers at once.
+// An Ask first read of a passkey secret: Approve asks for a passkey, Deny answers at once.
 const accessCard = (id: string) => ({
   _id: id,
   conversation_id: "c-1",
@@ -99,15 +99,15 @@ const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20
 
 const confirming = (el: HTMLElement) => el.getAttribute("aria-busy") === "true" || el.hasAttribute("data-confirming");
 
-test("a press that asks for Touch ID marks the option as confirming at once, and a second press starts nothing more", async () => {
-  // The Touch ID check never finishes while the test looks.
+test("a press that asks for a passkey marks the option as confirming at once, and a second press starts nothing more", async () => {
+  // The passkey check never finishes while the test looks.
   const client = fakeClient({ "passkeys:presenceBegin": () => new Promise(() => {}) });
   const { answers, approve, unmount } = await mount(client, "d-confirming");
   expect(approve()).toBeTruthy();
   expect(confirming(approve())).toBe(false);
 
   await act(async () => { approve().click(); });
-  // The page shows the press took before Touch ID or the server replies.
+  // The page shows the press took before the passkey check or the server replies.
   expect(confirming(approve())).toBe(true);
 
   await act(async () => { approve().click(); });
@@ -116,12 +116,12 @@ test("a press that asks for Touch ID marks the option as confirming at once, and
   await unmount();
 }, 30_000);
 
-test("a Touch ID check that ends without an answer says on the page that the decision was not answered, and the option can be pressed again", async () => {
+test("a passkey check that ends without an answer says on the page that the decision was not answered, and the option can be pressed again", async () => {
   const client = fakeClient({
     "passkeys:presenceBegin": () => ({ challenge_id: "ch-1", options: AUTH_OPTIONS, expires_at: Date.now() + 120_000, grant: "g" }),
     "passkeys:presenceFinish": () => ({ granted: true }),
   });
-  // The person cancels the platform's Touch ID prompt.
+  // The person cancels the platform's passkey prompt.
   cancelTouchId();
   const { container, answers, approve, unmount } = await mount(client, "d-cancelled");
 
@@ -138,7 +138,7 @@ test("a Touch ID check that ends without an answer says on the page that the dec
   await unmount();
 }, 30_000);
 
-test("what a Touch ID press shows belongs to the decision it was pressed on: the next decision in the same controls shows none of it and starts its own check", async () => {
+test("what a passkey press shows belongs to the decision it was pressed on: the next decision in the same controls shows none of it and starts its own check", async () => {
   const begun: string[] = [];
   let release: (v: any) => void = () => {};
   const client = fakeClient({

@@ -2,7 +2,7 @@
 // (components/hosted/ApprovalCard): the row leaves the store when the server
 // settles it, and a second tap meanwhile would answer twice. A refusal lets
 // go of the hold and says so; any other failure is a write still on its way.
-// An approval whose Touch ID was cancelled sent nothing, so the card is live again.
+// An approval whose passkey check was cancelled sent nothing, so the card is live again.
 import { useState } from "react";
 import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
 import { isRefusedDispatchError } from "../store/mutativeMiddleware";

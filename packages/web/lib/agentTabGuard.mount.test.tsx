@@ -1,7 +1,7 @@
 // In a tab the cast browser drives (the agent-tab stamp), an Ask first
 // secret's reveal and copy, the Approve of its read, and turning Ask first
 // off are disabled and say a person does them; in a person's tab every one
-// works, an Approve after Touch ID. Run: cd packages/web && bun test lib/agentTabGuard.mount.test.tsx
+// works, an Approve after a passkey. Run: cd packages/web && bun test lib/agentTabGuard.mount.test.tsx
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
@@ -103,7 +103,7 @@ describe("an Ask first decision card", () => {
     unmount();
   }, 30_000); // the first mount pays for loading the store under a loaded machine
 
-  test("in a person's tab, without Touch ID on the secret, Approve answers at one press", async () => {
+  test("in a person's tab, without Passkey on the secret, Approve answers at one press", async () => {
     const answers: any[] = [];
     const { container, unmount } = await mount(<DecisionAnswerControls decision={decision} onAnswer={(a) => answers.push(a)} size="compact" />);
     const [approve] = rows(container);
@@ -113,7 +113,7 @@ describe("an Ask first decision card", () => {
     unmount();
   });
 
-  test("in a person's tab, with Touch ID on the secret, Approve carries a fingerprint and answers once Touch ID confirms it", async () => {
+  test("in a person's tab, with Passkey on the secret, Approve carries a fingerprint and answers once the passkey confirms it", async () => {
     // A passkey assertion against a fake Convex client (lib/passkeyPresence.mount.test.tsx covers the ceremony).
     const buf = (n: number) => new Uint8Array(n).buffer;
     const calls: string[] = [];
@@ -203,7 +203,7 @@ describe("the Ask first switch", () => {
 });
 
 describe("a run card in the conversation", () => {
-  // Run takes no Touch ID, so the agent-tab hold in useDecisionAnswer is all
+  // Run takes no passkey, so the agent-tab hold in useDecisionAnswer is all
   // that keeps a cast-browser tab from running a command in the person's name.
   test("in an agent's tab Yes is disabled and neither a click nor Y answers; Not now still does; a person's tab answers Yes in one press", async () => {
     const { useInboxStore } = await import("../store/inboxStore");

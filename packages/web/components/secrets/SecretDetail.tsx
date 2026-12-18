@@ -322,7 +322,7 @@ function Versions({ row, team }: { row: SecretMeta; team: LedgerTeam }) {
   );
 }
 
-/** Ask first: on is one press; off removes a guard, so it goes through the confirm, and then Touch ID when the secret has it on. */
+/** Ask first: on is one press; off removes a guard, so it goes through the confirm, and then a passkey when the secret has it on. */
 export function AskFirst({ row, team }: { row: SecretMeta; team: LedgerTeam }) {
   const { setAskFirst } = useVaultActions();
   const saving = !!useAskFirstLock(row._id);
@@ -333,12 +333,12 @@ export function AskFirst({ row, team }: { row: SecretMeta; team: LedgerTeam }) {
   const held = on && agentTab ? PERSON_ONLY.askFirstOff : undefined;
   return (
     <Row label="Ask first">
-      <span className="flex items-center gap-2 pt-0.5" title={held ?? (on && row.touch_id ? "Turn off with Touch ID" : undefined)}>
+      <span className="flex items-center gap-2 pt-0.5" title={held ?? (on && row.touch_id ? "Turn off with a passkey" : undefined)}>
         <Switch checked={on} onCheckedChange={(next) => (next ? setAskFirst(row._id, true) : setReviewing(true))} disabled={isStub(row) || !!held} aria-label="Ask first" aria-busy={saving || undefined} />
         <span className={`whitespace-nowrap text-[12px] ${on ? "text-sol-cyan" : "text-sol-text-dim"}`} data-vault-ask-first={on ? "on" : "off"}>
           {on ? "On · per session" : "Off"}
         </span>
-        {on && !held && row.touch_id && <Fingerprint size={12} className="shrink-0 text-sol-text-dim" aria-label="Turning it off asks for Touch ID" data-vault-ask-first-gated />}
+        {on && !held && row.touch_id && <Fingerprint size={12} className="shrink-0 text-sol-text-dim" aria-label="Turning it off asks for a passkey" data-vault-ask-first-gated />}
         {held && <Lock size={12} className="shrink-0 text-sol-text-dim" aria-label={held} data-vault-held />}
         {saving && <Loader2 size={12} className="shrink-0 animate-spin text-sol-text-dim motion-reduce:animate-none" aria-label="Saving" data-vault-ask-first-saving />}
       </span>
@@ -356,7 +356,7 @@ export function AskFirst({ row, team }: { row: SecretMeta; team: LedgerTeam }) {
   );
 }
 
-/** Touch ID: on is one press; off removes a guard, so it goes through the confirm and then Touch ID itself. */
+/** Passkey: on is one press; off removes a guard, so it goes through the confirm and then a passkey itself. */
 export function TouchId({ row, team }: { row: SecretMeta; team: LedgerTeam }) {
   const { setTouchId } = useVaultActions();
   const saving = !!useAskFirstLock(row._id, "touch_id");
@@ -365,9 +365,9 @@ export function TouchId({ row, team }: { row: SecretMeta; team: LedgerTeam }) {
   const agentTab = useAgentDrivenTab();
   const held = on && agentTab ? PERSON_ONLY.askFirstOff : undefined;
   return (
-    <Row label="Touch ID">
-      <span className="flex items-center gap-2 pt-0.5" title={held ?? (on ? "Turn off with Touch ID" : undefined)}>
-        <Switch checked={on} onCheckedChange={(next) => (next ? setTouchId(row._id, true) : setReviewing(true))} disabled={isStub(row) || !!held} aria-label="Touch ID" aria-busy={saving || undefined} />
+    <Row label="Passkey">
+      <span className="flex items-center gap-2 pt-0.5" title={held ?? (on ? "Turn off with a passkey" : undefined)}>
+        <Switch checked={on} onCheckedChange={(next) => (next ? setTouchId(row._id, true) : setReviewing(true))} disabled={isStub(row) || !!held} aria-label="Passkey" aria-busy={saving || undefined} />
         <span className={`whitespace-nowrap text-[12px] ${on ? "text-sol-cyan" : "text-sol-text-dim"}`} data-vault-touch-id={on ? "on" : "off"}>
           {on ? (row.ask_first ? "Reveal · approve" : "Reveal") : "Off"}
         </span>

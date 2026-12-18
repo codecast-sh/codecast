@@ -4,7 +4,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { NOT_CONFIRMED, type PasskeyMeta } from "@codecast/shared/contracts/secrets";
 import { usePresence, withPresence } from "../lib/passkeyPresence";
 
-/** Remove a passkey, confirmed with Touch ID. */
+/** Remove a passkey, confirmed with another passkey assertion. */
 export function useRemovePasskey(passkey: PasskeyMeta) {
   const remove = useMutation(api.passkeys.remove);
   const confirm = usePresence();

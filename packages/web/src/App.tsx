@@ -242,7 +242,7 @@ export function App() {
             <Route path="signup" element={<E name="Signup"><Signup /></E>} />
             <Route path="forgot-password" element={<E name="ForgotPassword"><ForgotPassword /></E>} />
             <Route path="reset-password" element={<E name="ResetPassword"><ResetPassword /></E>} />
-            {/* Touch ID for the desktop app and the phone, signed in or not (lib/passkeyPresence). */}
+            {/* Passkeys for the desktop app and the phone, signed in or not (lib/passkeyPresence). */}
             <Route path="confirm" element={<E name="Confirm"><Confirm /></E>} />
             <Route path="auth/cli" element={<E name="AuthCli"><AuthCli /></E>} />
             <Route path="oauth/authorize" element={<E name="OAuthAuthorize"><OAuthAuthorize /></E>} />

@@ -26,7 +26,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
   const answerDecision = useInboxStore((s) => s.answerDecision);
   const resolveSessionQuestion = useInboxStore((s) => s.resolveSessionQuestion);
   const decisionRow = useInboxStore((s) => (item?.source === "decide" && item.decisionId ? s.sessionDecisions[item.decisionId] : undefined));
-  // Approving an Ask first read confirms with Touch ID first (lib/passkeyPresence).
+  // Approving an Ask first read confirms with a passkey first (lib/passkeyPresence).
   const { gated, answer: gatedAnswer } = useApproveGate(decisionRow);
   // A person's act (Run on a run card, approving an Ask first read) is held in
   // a tab an agent drives, here where every surface's answer passes, so no
@@ -66,7 +66,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
 
   // A decision's answer hands back its dispatch, so a card that held its
   // buttons can tell a refusal from a write still on its way; NOT_CONFIRMED
-  // when its Touch ID was cancelled and nothing was sent.
+  // when its passkey check was cancelled and nothing was sent.
   const answer = useCallback((index: number): Promise<unknown> | undefined => {
     if (!item) return;
     if (item.source === "decide" && item.decisionId) {

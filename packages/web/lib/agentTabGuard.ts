@@ -13,7 +13,7 @@ export const PERSON_ONLY = {
   reveal: "A person reveals this",
   approve: "A person approves this",
   askFirstOff: "A person turns this off",
-  enroll: "A person sets up Touch ID",
+  enroll: "A person adds a passkey",
   confirm: "A person confirms this",
 } as const;
 

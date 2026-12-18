@@ -2,7 +2,7 @@
 // name, env var or site and open it in the Vault, or copy what it holds (a
 // key's value, a login's password, its current 2FA code) without opening the
 // page. A copy is a reveal like the panel's: recorded on the server and
-// confirmed with Touch ID when the secret has it on. The text goes straight to
+// confirmed with a passkey when the secret has it on. The text goes straight to
 // the clipboard and is never kept. A tab an agent drives gets no copy rows.
 import { Fragment, useMemo } from "react";
 import { useAction } from "convex/react";

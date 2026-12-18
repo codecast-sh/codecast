@@ -1,5 +1,5 @@
-// Settings' Touch ID list: each passkey with when it was added and used;
-// Remove confirms with Touch ID before the remove call; with no passkey, Add
+// Settings' Passkeys list: each passkey with when it was added and used;
+// Remove confirms with a passkey before the remove call; with no passkey, Add
 // sets the first one up at once; in an agent's tab Add is held. Convex is
 // faked; navigator.credentials is mocked.
 // Run: cd packages/web && bun test components/settings/PasskeysSection.mount.test.tsx
@@ -82,7 +82,7 @@ beforeEach(() => {
 });
 
 describe("PasskeysSection", () => {
-  test("lists each passkey; Remove asks for Touch ID, then removes it", async () => {
+  test("lists each passkey; Remove asks for a passkey, then removes it", async () => {
     passkeys = [{ _id: "pk-1", name: "Chrome on Mac", created_at: Date.now() - 3 * 86_400_000, last_used_at: Date.now() - 60_000 }];
     const m = await mount();
     const row = m.container.querySelector("[data-passkey='pk-1']")!;
@@ -96,7 +96,7 @@ describe("PasskeysSection", () => {
     await m.unmount();
   });
 
-  test("with none, Add sets up the first passkey with no Touch ID to assert", async () => {
+  test("with none, Add sets up the first passkey with nothing to assert", async () => {
     passkeys = [];
     const m = await mount();
     expect(m.container.querySelector("[data-passkeys-empty]")).not.toBeNull();
@@ -112,7 +112,7 @@ describe("PasskeysSection", () => {
     const m = await mount();
     const add = m.container.querySelector("[data-passkey-add]") as HTMLButtonElement;
     expect(add.disabled).toBe(true);
-    expect(add.title).toBe("A person sets up Touch ID");
+    expect(add.title).toBe("A person adds a passkey");
     await m.unmount();
   });
 });

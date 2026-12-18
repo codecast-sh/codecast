@@ -1,4 +1,4 @@
-// Touch ID on the web: a gated press confirms with a passkey before the call,
+// Passkeys on the web: a gated press confirms with a passkey before the call,
 // and once more when the server refuses with the presence code; no passkey
 // offers one inline (never in an agent's tab); the desktop app hands the
 // ceremony to /confirm in the system browser and waits on the challenge; the
@@ -173,7 +173,7 @@ describe("confirmPresence", () => {
   test("with no passkey yet it sets one up inline, then confirms on a press of its own", async () => {
     let enrolled = false;
     const client = fakeClient({
-      "passkeys:presenceBegin": () => (enrolled ? begun : { error: "Set up Touch ID first", needs_passkey: true }),
+      "passkeys:presenceBegin": () => (enrolled ? begun : { error: "Add a passkey first", needs_passkey: true }),
       "passkeys:registrationBegin": () => ({ challenge_id: "reg-1", options: REG_OPTIONS, expires_at: Date.now() + 120_000 }),
       "passkeys:registrationFinish": () => ((enrolled = true), { id: "pk-1", name: "Chrome on Mac", first: true }),
       "passkeys:presenceFinish": () => granted,
@@ -183,12 +183,12 @@ describe("confirmPresence", () => {
     expect(client.calls[1].args).toEqual({ origin: "https://codecast.sh", grant: undefined });
     expect(client.calls[2].args.name).toBe("Chrome on Mac");
     expect(ceremonies).toEqual(["create", "get"]);
-    expect(toasts.map((t) => t.opts.action?.label)).toEqual(["Set up Touch ID", "Confirm"]);
+    expect(toasts.map((t) => t.opts.action?.label)).toEqual(["Add passkey", "Confirm"]);
   });
 
   test("declining the set-up prompt sends nothing", async () => {
     promptAnswer = "cancel";
-    const client = fakeClient({ "passkeys:presenceBegin": () => ({ error: "Set up Touch ID first", needs_passkey: true }) });
+    const client = fakeClient({ "passkeys:presenceBegin": () => ({ error: "Add a passkey first", needs_passkey: true }) });
     expect(await confirmPresence(client as any, "reveal", "sec-1")).toBeNull();
     expect(client.calls.map((c) => c.name)).toEqual(["passkeys:presenceBegin"]);
     expect(ceremonies).toEqual([]);
@@ -196,11 +196,11 @@ describe("confirmPresence", () => {
 
   test("an agent's tab is refused a first passkey before anything is asked", async () => {
     sessionStorage.setItem(AGENT_TAB_KEY, "1");
-    const client = fakeClient({ "passkeys:presenceBegin": () => ({ error: "Set up Touch ID first", needs_passkey: true }) });
+    const client = fakeClient({ "passkeys:presenceBegin": () => ({ error: "Add a passkey first", needs_passkey: true }) });
     expect(await confirmPresence(client as any, "reveal", "sec-1")).toBeNull();
     expect(client.calls.map((c) => c.name)).toEqual(["passkeys:presenceBegin"]);
     expect(ceremonies).toEqual([]);
-    expect(toasts.map((t) => t.title)).toEqual(["error:A person sets up Touch ID"]);
+    expect(toasts.map((t) => t.title)).toEqual(["error:A person adds a passkey"]);
   });
 
   test("the desktop app opens /confirm in the browser and goes on when the challenge is granted", async () => {
@@ -264,7 +264,7 @@ describe("withPresence", () => {
 });
 
 describe("useApproveGate", () => {
-  test("Approve of an Ask first read of a Touch ID secret confirms before it sends; Deny sends at once", async () => {
+  test("Approve of an Ask first read of a passkey secret confirms before it sends; Deny sends at once", async () => {
     const client = fakeClient({ "passkeys:presenceBegin": () => begun, "passkeys:presenceFinish": () => granted });
     const decision = { _id: "d-9", category: "access", touch_id: true, options: [{ label: APPROVE_FOR_SESSION }, { label: DENY }] };
     let gate: any;
@@ -278,7 +278,7 @@ describe("useApproveGate", () => {
     const root = createRoot(container);
     await act(() => root.render(<ConvexProvider client={client as any}><Probe /></ConvexProvider>));
     expect([gate.gated(0), gate.gated(1)]).toEqual([true, false]);
-    // Ask first without Touch ID: Approve is one press.
+    // Ask first without Passkey on: Approve is one press.
     expect([plain.gated(0), plain.gated(1)]).toEqual([false, false]);
 
     const sent: number[] = [];
@@ -300,7 +300,7 @@ describe("useApproveGate", () => {
     await act(() => root.unmount());
   });
 
-  test("a cancelled check marks the option not answered; an answer Touch ID granted but failed to send does not", async () => {
+  test("a cancelled check marks the option not answered; an answer a passkey granted but failed to send does not", async () => {
     const client = fakeClient({ "passkeys:presenceBegin": () => begun, "passkeys:presenceFinish": () => granted });
     const decision = { _id: "d-10", category: "access", touch_id: true, options: [{ label: APPROVE_FOR_SESSION }, { label: DENY }] };
     let gate: any;
@@ -315,7 +315,7 @@ describe("useApproveGate", () => {
     await act(async () => { expect(await gate.answer(0, () => 0)).toBe(NOT_CONFIRMED); });
     expect([gate.confirming, gate.unanswered]).toEqual([null, 0]);
 
-    // Touch ID grants, then the send itself fails: that is the send's error to say, not "Touch ID did not confirm".
+    // A passkey grants, then the send itself fails: that is the send's error to say, not "the passkey was not confirmed".
     setCredentials();
     await act(async () => {
       await expect(gate.answer(0, () => { throw new Error("offline"); })).rejects.toThrow("offline");
@@ -347,7 +347,7 @@ describe("useReveal of an Ask first secret", () => {
     return { got, names: client.calls.map((c) => c.name), args: client.calls.map((c) => c.args) };
   }
 
-  test("confirms with Touch ID before the value is fetched, and fetches with the grant string", async () => {
+  test("confirms with a passkey before the value is fetched, and fetches with the grant string", async () => {
     const r = await reveal(true, [{ payload: { value: "zz-value" } }]);
     expect(r.names).toEqual(["passkeys:presenceBegin", "passkeys:presenceFinish", "secrets:reveal"]);
     expect(r.args.at(-1)).toEqual({ ref: "sec-1", grant: GRANT });

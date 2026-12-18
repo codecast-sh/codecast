@@ -1,6 +1,6 @@
-// Settings > Accounts > Touch ID: the person's passkeys (convex/passkeys.ts),
+// Settings > Accounts > Passkeys: the person's passkeys (convex/passkeys.ts),
 // each with when it was added and last used. A name renames in place; Remove
-// and a second Add take Touch ID (lib/passkeyPresence). One they did not add
+// and a second Add take a passkey (lib/passkeyPresence). One they did not add
 // is the alarm the enrollment email and the phone notice point here for.
 import { useState } from "react";
 import { useConvex, useMutation } from "convex/react";
@@ -63,8 +63,8 @@ function PasskeyRow({ passkey }: { passkey: PasskeyMeta }) {
         type="button"
         onClick={() => void drop()}
         disabled={removing}
-        title="Remove with Touch ID"
-        aria-label="Remove with Touch ID"
+        title="Remove with a passkey"
+        aria-label="Remove with a passkey"
         className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sol-text-dim transition-colors hover:bg-sol-red/10 hover:text-sol-red disabled:opacity-50"
         data-passkey-remove
       >
@@ -92,19 +92,19 @@ export function PasskeysSection() {
   const addIcon = adding ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : agentTab ? <Lock className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />;
   return (
     <SettingsSection
-      title="Touch ID"
+      title="Passkeys"
       icon={Fingerprint}
       actions={
         passkeys?.length ? (
           <Button variant="outline" size="sm" {...addProps}>
             {addIcon}
-            Add Touch ID
+            Add passkey
           </Button>
         ) : null
       }
     >
       {passkeys === undefined ? (
-        <div className={`px-4 py-3 text-sm sm:px-5 ${error ? "text-sol-red" : "text-sol-text-dim"}`}>{error ? "Could not load Touch ID" : "Loading"}</div>
+        <div className={`px-4 py-3 text-sm sm:px-5 ${error ? "text-sol-red" : "text-sol-text-dim"}`}>{error ? "Could not load passkeys" : "Loading"}</div>
       ) : passkeys.length === 0 ? (
         <div className="flex items-center justify-between gap-4 px-4 py-3 sm:px-5" data-passkeys-empty>
           <div className="flex min-w-0 items-center gap-3">
@@ -113,7 +113,7 @@ export function PasskeysSection() {
           </div>
           <Button type="button" variant="yellow" size="xs" {...addProps} className="shrink-0">
             {addIcon}
-            Add Touch ID
+            Add passkey
           </Button>
         </div>
       ) : (

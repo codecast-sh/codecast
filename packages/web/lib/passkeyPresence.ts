@@ -1,9 +1,9 @@
-// Touch ID on the web (docs/architecture/vault.md "Touch ID"). The presses
+// Passkeys on the web (docs/architecture/vault.md "Passkeys"). The presses
 // that open an Ask first secret to whoever holds this tab (reveal, approve,
 // Ask first off) and the passkeys themselves take a presence grant, earned by
 // a passkey assertion no script can produce (convex/passkeys.ts). A gated
 // press runs `confirmPresence` first: begin a challenge for that action on
-// that target, let the platform prompt for Touch ID, finish it, and the
+// that target, let the platform prompt for a passkey, finish it, and the
 // press goes on to the gated call with the grant string the begin handed
 // this tab, which the server lets through once. Nobody else holding the
 // person's sign-in can spend that grant: the string lives only here.
@@ -49,7 +49,7 @@ export async function runCeremony<T>(start: () => Promise<T>): Promise<T | null>
   } catch (e) {
     const err = e as { name?: string; code?: string; message?: string };
     if (err?.name === "NotAllowedError" || err?.name === "AbortError" || err?.code === "ERROR_CEREMONY_ABORTED") return null;
-    toast.error(err?.message || "Touch ID did not finish");
+    toast.error(err?.message || "Passkey did not finish");
     return null;
   }
 }
@@ -157,10 +157,10 @@ async function confirmOnce(client: Client, action: PresenceAction, target: strin
   const begin = () => client.action(api.passkeys.presenceBegin, { action, target, origin: window.location.origin });
   let begun: any = await begin();
   if (begun?.needs_passkey) {
-    if (!(await enroll(client, handoff, ["Set up Touch ID to confirm this", "Set up Touch ID"]))) return null;
+    if (!(await enroll(client, handoff, ["Add a passkey to confirm this", "Add passkey"]))) return null;
     begun = await begin();
     // Setting up spent the press's gesture; the assertion takes a press of its own.
-    if (!begun?.error && !handoff && !(await ask("Touch ID is set up", "Confirm"))) return null;
+    if (!begun?.error && !handoff && !(await ask("Passkey added", "Confirm"))) return null;
   }
   if (begun?.error) {
     fail(begun.error);
@@ -171,7 +171,7 @@ async function confirmOnce(client: Client, action: PresenceAction, target: strin
 }
 
 /**
- * Settings' Add: the first passkey sets up at once; another takes Touch ID
+ * Settings' Add: the first passkey sets up at once; another takes a passkey
  * with one already there (an add_passkey grant), then a press to create it.
  */
 export async function addPasskey(client: Client, hasPasskeys: boolean): Promise<boolean> {
@@ -193,7 +193,7 @@ export function confirmPresence(client: Client, action: PresenceAction, target: 
   if (running) return running;
   const run = confirmOnce(client, action, target)
     .catch((e: unknown) => {
-      fail((e as Error)?.message || "Touch ID did not finish");
+      fail((e as Error)?.message || "Passkey did not finish");
       return null;
     })
     .finally(() => inflight.delete(key));
@@ -232,11 +232,11 @@ export function usePresence(): (action: PresenceAction, target: string) => Promi
 type Answerable = { _id: string; category?: string; run?: unknown; touch_id?: boolean; options: readonly { label: string }[] };
 
 /**
- * Answering a decision where its Approve opens a Touch ID secret: that option
- * confirms with Touch ID before `send` dispatches it with the grant string; every other option, Deny included, answers at once. `gated(i)`
+ * Answering a decision where its Approve opens a passkey secret: that option
+ * confirms with a passkey before `send` dispatches it with the grant string; every other option, Deny included, answers at once. `gated(i)`
  * marks the option that asks. The answer is `send`'s own, or NOT_CONFIRMED.
  *
- * While Touch ID runs, `confirming` is the pressed option, so the surface
+ * While the passkey check runs, `confirming` is the pressed option, so the surface
  * shows at once that the press took, and another press joins the running
  * check rather than sending a second answer. When the check ends without an
  * answer (cancelled, expired, refused), `unanswered` is that option until the
@@ -257,7 +257,7 @@ export function useApproveGate(decision: Answerable | undefined) {
       const target = decision._id;
       if (running.current?.id === target) return running.current.run as Promise<T | typeof NOT_CONFIRMED>;
       setPressed({ id: target, index, state: "confirming" });
-      // A send that fails after Touch ID granted is not a refused check:
+      // A send that fails after a passkey granted is not a refused check:
       // the surface says that send's own error, never "did not confirm".
       const settle = (state: "unanswered" | null) => setPressed((p) =>
         p?.id === target && p.index === index ? (state ? { ...p, state } : null) : p);

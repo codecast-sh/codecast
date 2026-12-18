@@ -34,7 +34,7 @@ export function unassignDecisions(rows: Rows): number {
 
 /**
  * The answers every selected open decision offers by the same label, each a
- * plain pick (an Ask first approval confirms with Touch ID one at a time, on
+ * plain pick (an Ask first approval confirms with a passkey one at a time, on
  * its own card, so it is left out), in the first decision's order.
  */
 export function sharedAnswers(rows: Rows): string[] {
