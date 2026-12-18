@@ -527,7 +527,7 @@ export function RecordEventLine({
   const itself = row.event === "record_off" ? recordingStoppedItselfWords(row.event_reason) : null;
   const span = row.event === "record_deleted" ? row.event_span : null;
   let words: React.ReactNode;
-  if (row.event === "record_on") words = <>{who} started recording</>;
+  if (row.event === "record_on") words = row.event_reason === "default" ? <>Recording started, as this team records every huddle</> : <>{who} started recording</>;
   else if (span) words = <>{who} deleted the recording from {formatCallTime(span.from_ms)} to {formatCallTime(span.to_ms)}</>;
   else if (row.event === "record_deleted") words = <>{who} deleted a recording</>;
   else if (lost) words = recordingLostWords(row.text);

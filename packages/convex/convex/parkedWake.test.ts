@@ -416,6 +416,19 @@ describe("parked_wake_kind: fleet workers", () => {
     expect(await s.kind()).toBe("none");
   });
 
+  test("a running slot row parks its parent, and deleting it frees the parent", async () => {
+    const s = await setup();
+    const w = await worker(s, { subagent_slot: undefined, subagent_slot_at: undefined });
+    expect(await s.kind()).toBe("none");
+    // Taking a slot: the queued field is cleared and the slot lives in subagent_slots.
+    const slot = await s.t.run(async (ctx: any) =>
+      makeParkedWakeDb(ctx.db, ctx.db).insert("subagent_slots", { user_id: s.user, conversation_id: w, parent_conversation_id: s.conv, caps: { per_session: 3, per_machine: 6 }, at: NOW }),
+    );
+    expect(await s.kind()).toBe("worker");
+    await s.write((db) => db.delete(slot));
+    expect(await s.kind()).toBe("none");
+  });
+
   test("a child with no fleet slot (an Agent-tool subagent) does not park it", async () => {
     const s = await setup();
     await worker(s, { subagent_slot: undefined, subagent_slot_at: undefined });
