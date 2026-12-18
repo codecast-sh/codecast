@@ -3234,6 +3234,8 @@ export function migrateLegacyProfileNames(): Array<{ from: string; to: string }>
       Object.keys(index.profiles).filter((n) => n !== name),
     );
     if (desired === name) continue;
+    // Sessions are pinned to this name and run on its store; a rename would log them out.
+    if (fs.existsSync(profileStoreDir(name))) continue;
     const raw = readProfileSecret(name);
     if (raw === null) continue; // index-only row — nothing safe to move
     writeProfileSecret(desired, raw);
