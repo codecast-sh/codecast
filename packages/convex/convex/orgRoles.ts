@@ -3,7 +3,8 @@ import { chainReaches, currentManagers, dropLegacyEntry, mayEditManagersAs, role
 import { roleRunner } from "./lib/seatPlace";
 import { internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers, refreshArmedTriggerKind } from "./agentTasks";
+import { applyPause, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers } from "./agentTasks";
+import { carrySeat, queuedTurnsOf } from "./seatCarry";
 import { insertTask } from "./lib/triggerInsert";
 import { handRoleTriggersToRunner } from "./lib/agentTaskRows";
 import { HEAD_OF_PEOPLE_JOB } from "@codecast/shared/contracts/headOfPeoplePrompt";
@@ -50,16 +51,15 @@ import { syncRoleAgenda } from "./orgAgenda";
 import { syncInboxLook } from "./orgInbox";
 import { roleMergeAllowance } from "./lib/regretRead";
 import { announceSeating, decommissionAnchorRow, provisionStandingAgent, roleBootstrapOf, seatTitlePatch, userCanAdminAnchor, workspaceAnchorFor } from "./anchors";
-import { clearHasPendingIfQuiet, enqueuePendingMessage, formatSessionMessage, tellRole, performSessionSend } from "./pendingMessages";
+import { enqueuePendingMessage, formatSessionMessage, tellRole, performSessionSend } from "./pendingMessages";
 import { isFencedPendingMessage } from "./executionBindings";
-import { byQueueOrder, queueOrder } from "./lib/sessionQueue";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
 import { doorArgs, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { enqueueKillAndResume, resolveRestartTarget } from "./conversations";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { performReparentSessionToDevice } from "./devices";
-import { ACTIVE_AGENT_STATUSES, isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
 import { siteUrl } from "./lib/siteUrl";
 import { movedFields, type OrgLogFields } from "@codecast/shared/contracts/orgChange";
 import { labelsOf, noteOrgChange, noteRoleChange, recordSubject, roleSubject, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
@@ -1917,59 +1917,6 @@ async function onlineDeviceOf(ctx: any, conv: any): Promise<string | undefined> 
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conv.user_id)).collect();
   const device = devices.find((d) => d.device_id === conv.owner_device_id);
   return device && Date.now() - device.last_seen < DEVICE_ONLINE_MS ? device.device_id : undefined;
-}
-
-/** The turns a session has not taken yet: sent and waiting, or parked. */
-export async function queuedTurnsOf(ctx: any, conversationId: Id<"conversations">): Promise<any[]> {
-  const rows: any[] = [];
-  for (const status of ["pending", "held"] as const) {
-    rows.push(...await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect());
-  }
-  return rows.sort(byQueueOrder);
-}
-
-/** A trigger a role's own fault stopped (failed slots, or completed with a
- *  killed session) rather than a person's cancel. */
-const faultStopped = (t: any) => t.status === "failed" || (t.status === "completed" && !!t.canceled_on_kill_at);
-
-// A fresh restart's old seat hands its work to the new one before the role's
-// routines arm there, so they find their own rows instead of arming new ones.
-// Every live trigger the old seat armed (inline, its runs posting back, or a
-// --spawn whose runs report to it) points at the new seat. The role's own
-// check, agenda, inbox look and event triggers move in whatever state they
-// stand: one the person cancelled stays cancelled, one they paused stays
-// paused, one a fault stopped comes back armed (S25). Its queued turns, a
-// person's parked message included, wait behind the new seat's opening; an
-// opening the old seat never took is the new one's twin and stays. A turn
-// typed into the old pane or failed there goes with the kill, and finished
-// triggers stay on the old thread.
-async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: any): Promise<void> {
-  const from = String(fromId);
-  const repoint = (t: any) => ({
-    ...(String(t.originating_conversation_id ?? "") === from ? { originating_conversation_id: to._id } : {}),
-    ...(String(t.target_conversation_id ?? "") === from ? { target_conversation_id: to._id } : {}),
-    ...(String(t.created_by_conversation_id ?? "") === from ? { created_by_conversation_id: to._id } : {}),
-  });
-  const inline: any[] = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", fromId)).collect();
-  for (const trigger of inline) {
-    const rolesOwn = String(trigger.role_id ?? "") === String(role._id) && trigger.status !== "cancelled";
-    if (!isLiveTrigger(trigger) && !rolesOwn) continue;
-    await patchTask(ctx, trigger, repoint(trigger));
-    if (rolesOwn && faultStopped(trigger)) await applyReactivate(ctx, (await ctx.db.get(trigger._id))!);
-  }
-  const spawned: any[] = await ctx.db.query("agent_tasks").withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", fromId)).collect();
-  for (const trigger of spawned) if (isLiveTrigger(trigger)) await patchTask(ctx, trigger, repoint(trigger));
-  await refreshArmedTriggerKind(ctx, to._id);
-
-  const queued = (await queuedTurnsOf(ctx, fromId)).filter((row) => !isBootstrapPrompt(row.content));
-  if (!queued.length) return;
-  const ahead: any[] = await ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", to._id)).collect();
-  const after = Math.max(Date.now(), ...ahead.map(queueOrder)) + 1;
-  for (const [i, row] of queued.entries()) {
-    await ctx.db.patch(row._id, { conversation_id: to._id, owner_user_id: to.user_id, kill_generation: to.pending_kill_generation ?? 0, queue_at: after + i, moved_from_conversation_id: row.moved_from_conversation_id ?? fromId });
-  }
-  if (queued.some((row) => row.status === "pending")) await ctx.db.patch(to._id, { has_pending_messages: true });
-  await clearHasPendingIfQuiet(ctx, fromId);
 }
 
 export async function performRestartRole(ctx: any, userId: Id<"users">, args: { role_id: string; fresh?: boolean }): Promise<any> {
