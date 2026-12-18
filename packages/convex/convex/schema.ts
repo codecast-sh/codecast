@@ -56,7 +56,7 @@ import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } 
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
-import { deviceStartQueueFields, startQueueFields, subagentFleetFields } from "./startQueuesSchema";
+import { deviceStartQueueFields, startQueueFields, subagentFleetFields, subagentSlotsTable } from "./startQueuesSchema";
 import { teamHostTables } from "./teamHostsSchema";
 import { repoReadTables } from "./repoReadSchema";
 import { accountPoolTables } from "./accountPoolSchema";
@@ -1924,25 +1924,8 @@ export default defineSchema({
   // record here and createConversation / updateSessionId consume it (patching
   // conversations.stable_context, deleting the row). Rows are transient — any
   // consumer also lazily prunes leftovers older than a day for its user.
-  // ── Subagent fleet slots (subagentFleet.ts) ──────────────────────────────
-  // One row per worker holding a running slot, written only when it takes the
-  // slot, restarts its start window and gives the slot back. A spawn reads
-  // these to count what runs, never the workers' conversation rows, which every
-  // transcript sync rewrites: reading those lost each spawn of a large fan-out
-  // to write conflicts. A queued worker waits on its conversation row instead
-  // (subagent_slot "queued"), since nothing runs there yet.
-  subagent_slots: defineTable({
-    user_id: v.id("users"),
-    conversation_id: v.id("conversations"),
-    parent_conversation_id: v.optional(v.id("conversations")),
-    device: v.optional(v.string()),
-    caps: v.object({ per_session: v.number(), per_machine: v.number() }),
-    // When it took the slot, or when its start left the work queue: its start window opens here.
-    at: v.number(),
-  })
-    .index("by_user", ["user_id", "at"])
-    .index("by_conversation", ["conversation_id"])
-    .index("by_parent", ["parent_conversation_id"]),
+  // A worker's running fleet slot (startQueuesSchema.ts).
+  subagent_slots: subagentSlotsTable,
   // ── Bulk session migration (sessionMigrations.ts) ────────────────────────
   // One batch = one gesture ("move these N sessions to <device>"). The rows
   // under it are the unit of progress the web narrates and the runner
