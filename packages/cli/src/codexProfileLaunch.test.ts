@@ -11,6 +11,7 @@ import {
   codexProfileProblem,
   codexProfileRefused,
   conversationCodexProfile,
+  noteCodexProfileOfMessage,
   refuseCodexProfilePane,
   requestedCodexProfile,
   resolveCodexProfile,
@@ -144,7 +145,35 @@ describe("a server that cannot be read", () => {
     expect(err).toBeInstanceOf(CodexProfileLookupError);
     expect(err).not.toBeInstanceOf(UndeliverableMessageError);
     await expect(resolveCodexProfile(offline, "c9")).rejects.toBeInstanceOf(CodexProfileLookupError);
-    await expect(resolveCodexProfile(offline, "c9", undefined, undefined, null)).rejects.toBeInstanceOf(CodexProfileLookupError);
+    // No record of a thread at all is not a record that predates profiles: it still fails closed.
+    await expect(resolveCodexProfile(offline, "c9", undefined, undefined, undefined)).rejects.toBeInstanceOf(CodexProfileLookupError);
+  });
+
+  test("a failed read gives none for a record that predates profiles, and never the machine's login when the memo knows a profile or there is no record", async () => {
+    const offline = server({ pre: "unreadable", known: "unreadable", fresh: "unreadable" });
+    // The record holds no profile (every record from before profiles): the read failing says nothing new.
+    expect(await resolveCodexProfile(offline, "pre", undefined, undefined, null)).toBeNull();
+    expect(await conversationCodexProfile(offline, "pre", undefined, null)).toBeNull();
+    await expect(refuseCodexProfilePane(offline, "pre", null)).resolves.toBeUndefined();
+    // A conversation this machine heard has a profile stays under it, whatever its record holds.
+    await conversationCodexProfile(server({ known: { codex_profile: "work" } }), "known");
+    expect(await resolveCodexProfile(offline, "known", undefined, undefined, null)).toMatchObject({ id: "work", home: profileDir("work") });
+    await expect(refuseCodexProfilePane(offline, "known", null)).rejects.toBeInstanceOf(CodexProfilePaneError);
+    // And with no record and nothing heard, it fails closed.
+    await expect(resolveCodexProfile(offline, "fresh", undefined, undefined, undefined)).rejects.toBeInstanceOf(CodexProfileLookupError);
+  });
+
+  test("a record that holds no profile and a memo that says none answer together, without a read", async () => {
+    let asked = 0;
+    const counting = { getProjectInfo: async () => { asked++; return { codex_profile: null }; } };
+    expect(await resolveCodexProfile(counting, "r1", undefined, undefined, null)).toBeNull(); // nothing heard yet: one read
+    expect(asked).toBe(1);
+    expect(await resolveCodexProfile(counting, "r1", undefined, undefined, null)).toBeNull();
+    expect(asked).toBe(1);
+    // A memo that names a profile is not none: the row is read (and wins).
+    const named = { getProjectInfo: async () => ({ codex_profile: "work" }) };
+    await conversationCodexProfile(named, "r2");
+    expect(await resolveCodexProfile(named, "r2", undefined, undefined, null)).toMatchObject({ id: "work" });
   });
 
   test("a recorded none still reads the row: a profile it names wins, and a row that says none gives none", async () => {
@@ -176,8 +205,8 @@ describe("a server that cannot be read", () => {
     expect(await resolveCodexProfile(counting, "c1", undefined, undefined, { id: "work" })).toMatchObject({ id: "work", home: profileDir("work") });
     await expect(refuseCodexProfilePane(counting, "c1", { id: "work" })).rejects.toBeInstanceOf(CodexProfilePaneError);
     expect(asked).toBe(0);
-    // A recorded none is not an answer: it asks, and an unreadable server with nothing remembered throws.
-    await expect(conversationCodexProfile(counting, "c1", undefined, null)).rejects.toBeInstanceOf(CodexProfileLookupError);
+    // A recorded none is not an answer by itself: it asks, and an unreadable server falls back to the record's none.
+    expect(await conversationCodexProfile(counting, "c1", undefined, null)).toBeNull();
     expect(asked).toBe(1);
   });
 
@@ -193,6 +222,65 @@ describe("a server that cannot be read", () => {
     expect(entries["none-0"]).toBeUndefined();
     expect(entries["none-1"]).toBeNull();
     expect(entries.newest).toBeNull();
+  });
+});
+
+describe("a profile a pending message carries", () => {
+  /** A server that counts how often its row is read and fails when it is. */
+  function counting() {
+    const reads = { count: 0 };
+    return { reads, getProjectInfo: async () => { reads.count++; throw new Error("offline"); } };
+  }
+
+  test("a delivery to a session with no profile makes no read of the row", async () => {
+    const s = counting();
+    noteCodexProfileOfMessage("pane-1", { conversation_codex_profile: null, conversation_codex_profile_model: null });
+    expect(await resolveCodexProfile(s, "pane-1")).toBeNull();
+    await expect(refuseCodexProfilePane(s, "pane-1")).resolves.toBeUndefined();
+    expect(await resolveCodexProfile(s, "pane-1", undefined, undefined, null)).toBeNull();
+    expect(s.reads.count).toBe(0);
+  });
+
+  test("the profile it names is found on this machine and its model passes through", async () => {
+    const s = counting();
+    noteCodexProfileOfMessage("pane-2", { conversation_codex_profile: "work", conversation_codex_profile_model: "gpt-5.5-codex" });
+    expect(await resolveCodexProfile(s, "pane-2")).toEqual({ id: "work", model: "gpt-5.5-codex", home: profileDir("work"), homeKind: "profile" });
+    await expect(refuseCodexProfilePane(s, "pane-2")).rejects.toBeInstanceOf(CodexProfilePaneError);
+    // A profile this machine lacks is still refused, never run on the machine's login.
+    noteCodexProfileOfMessage("pane-3", { conversation_codex_profile: "gone" });
+    await expect(resolveCodexProfile(s, "pane-3")).rejects.toBeInstanceOf(CodexProfileUnavailableError);
+    expect(s.reads.count).toBe(0);
+  });
+
+  test("a profile this machine's record holds answers first, and the row it carried is heard when the record holds none", async () => {
+    const s = counting();
+    noteCodexProfileOfMessage("pane-4", { conversation_codex_profile: null });
+    expect(await resolveCodexProfile(s, "pane-4", undefined, undefined, { id: "work" })).toMatchObject({ id: "work" });
+    noteCodexProfileOfMessage("pane-5", { conversation_codex_profile: "work" });
+    expect(await resolveCodexProfile(s, "pane-5", undefined, undefined, null)).toMatchObject({ id: "work" });
+    expect(s.reads.count).toBe(0);
+  });
+
+  test("a message from a server that does not carry it, or carries nonsense, still reads the row", async () => {
+    const s = counting();
+    noteCodexProfileOfMessage("pane-6", {});
+    noteCodexProfileOfMessage("pane-7", { conversation_codex_profile: 7 });
+    await expect(resolveCodexProfile(s, "pane-6")).rejects.toBeInstanceOf(CodexProfileLookupError);
+    await expect(resolveCodexProfile(s, "pane-7")).rejects.toBeInstanceOf(CodexProfileLookupError);
+    expect(s.reads.count).toBe(2);
+  });
+
+  test("it answers only while recent: a conversation asked about much later is read again", async () => {
+    const s = counting();
+    noteCodexProfileOfMessage("pane-8", { conversation_codex_profile: null }, Date.now() - 6 * 60_000);
+    await expect(resolveCodexProfile(s, "pane-8")).rejects.toBeInstanceOf(CodexProfileLookupError);
+    expect(s.reads.count).toBe(1);
+  });
+
+  test("it is the server's word, so it is remembered for a later read that fails", async () => {
+    noteCodexProfileOfMessage("pane-9", { conversation_codex_profile: "work" });
+    await resolveCodexProfile(counting(), "pane-9");
+    expect(await conversationCodexProfile(server({ "pane-9": "unreadable" }), "pane-9")).toEqual({ id: "work" });
   });
 });
 

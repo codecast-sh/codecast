@@ -45,6 +45,27 @@ const answers = createProfileAnswers<CodexProfileRow>({
   lookupError: () => new CodexProfileLookupError(),
 });
 
+/** How long the profile a pending message arrived with answers for its conversation: a delivery
+ *  attempt asks several times (server selection, a pane refusal), all within it. */
+const CARRIED_MS = 5 * 60_000;
+const carried = new Map<string, { row: CodexProfileRow; at: number }>();
+
+/** The profile the server stamped on a pending message (`conversation_codex_profile`, null for none),
+ *  kept so the delivery that follows needs no server read to know it. A message from a server that
+ *  does not stamp it (the field is left out) changes nothing: its conversation is read as before. */
+export function noteCodexProfileOfMessage(conversationId: string, msg: { conversation_codex_profile?: unknown; conversation_codex_profile_model?: unknown }, now = Date.now()): void {
+  for (const [id, entry] of carried) if (now - entry.at > CARRIED_MS) carried.delete(id);
+  const id = msg.conversation_codex_profile;
+  if (id !== null && typeof id !== "string") return;
+  carried.set(conversationId, { row: { codex_profile: id, codex_profile_model: typeof msg.conversation_codex_profile_model === "string" ? msg.conversation_codex_profile_model : null }, at: now });
+}
+
+/** The row a message carried for the conversation, while it is recent. */
+const carriedRow = (conversationId: string | undefined): CodexProfileRow | undefined => {
+  const entry = conversationId ? carried.get(conversationId) : undefined;
+  return entry && Date.now() - entry.at <= CARRIED_MS ? entry.row : undefined;
+};
+
 /** The profile a conversation runs under, or null (profileShared.ts). */
 export const conversationCodexProfile = answers.conversationProfile;
 
@@ -86,7 +107,8 @@ export async function resolveCodexProfile(
   known?: CodexProfileRow | null,
   recorded?: CodexProfileChoice | null,
 ): Promise<ResolvedCodexProfile | null> {
-  const choice = requested !== undefined ? requested : await answers.conversationProfile(server, conversationId, known, recorded);
+  // A recorded profile answers first (the thread lives in its home). Then the row a pending message carried, the freshest word of the server.
+  const choice = requested !== undefined ? requested : await answers.conversationProfile(server, conversationId, known === undefined && !recorded ? carriedRow(conversationId) : known, recorded);
   if (!choice) return null;
   try {
     return await findCodexProfile(choice);

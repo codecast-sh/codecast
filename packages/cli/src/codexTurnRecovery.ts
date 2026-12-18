@@ -18,6 +18,10 @@ export type PersistedCodexThread = {
   /** The Codex profile the thread was started under and which of its homes it
    *  lives in. A kind, never a path. Absent for a thread with no profile. */
   profile?: CodexHomePin;
+  /** The record held a `profile` this daemon could not read (an unknown home kind, a hand edit, a newer
+   *  kind): which profile the thread runs under is unknown, which is not "none". Kept across saves until a
+   *  resume pins the real one. */
+  profileUnreadable?: true;
   /** Times in a row the server called the thread missing while its rollout sat in its home (adoptMissingThread), reset by a resume or turn that works. Not kept across a restart: the loader drops it. */
   adoptMisses?: number;
 };
@@ -134,6 +138,22 @@ export function codexRecoveryAction(record: PersistedCodexThread, thread: Thread
   if (latest.id !== record.activeTurnId || latest.status === "completed") return "settled";
   if (latest.status === "failed") return "settled";
   return (record.recoveryAttempts ?? 0) >= MAX_CODEX_RECOVERY_ATTEMPTS ? "exhausted" : "continue";
+}
+
+/** The profile fields of a record read back from disk. A `profile` that does not parse is not dropped
+ *  silently (that would read as "none", the machine's login): the record keeps it as unknown. */
+export function loadedThreadProfile(raw: { profile?: unknown; profileUnreadable?: unknown }): Pick<PersistedCodexThread, "profile" | "profileUnreadable"> {
+  const p = raw.profile as { id?: unknown; home?: unknown } | null | undefined;
+  if (p && typeof p.id === "string" && (p.home === "machine" || p.home === "profile")) return { profile: { id: p.id, home: p.home } };
+  return p !== undefined || raw.profileUnreadable === true ? { profileUnreadable: true } : {};
+}
+
+/** What a thread record says its profile is: a profile, null for none (a record that holds no profile, as
+ *  every record from before profiles does), undefined when there is no record or it holds a profile this
+ *  daemon cannot read (unknown, so a caller fails closed and asks the server). */
+export function recordedCodexPin(record: Pick<PersistedCodexThread, "profile" | "profileUnreadable"> | undefined): CodexHomePin | null | undefined {
+  if (!record || record.profileUnreadable) return undefined;
+  return record.profile ?? null;
 }
 
 export function settledCodexRecord(record: PersistedCodexThread, turnId: string): PersistedCodexThread {

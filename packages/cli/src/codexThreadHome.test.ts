@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import * as fs from "fs";
 import * as path from "path";
 import { profileDir } from "./codexAccounts.js";
 import { writeCodexSession } from "./jsonlGenerator.js";
-import { CodexProfileLookupError } from "./codexProfileLaunch.js";
+import { CodexProfileLookupError, noteCodexProfileOfMessage } from "./codexProfileLaunch.js";
+import { CodexProfileServers, selectCodexServer } from "./codexProfileServers.js";
+import type { CodexAppServer } from "./codexAppServer.js";
 import { ADOPT_MISS_LIMIT, adoptFromOtherHome, adoptMissingThread, copyThreadRollouts, stuckThreadMessage, ownHomeOf, resolveThreadProfile, settleThreadHome } from "./codexThreadHome.js";
+import { loadedThreadProfile } from "./codexTurnRecovery.js";
+import { strictStub } from "./test-helpers/strictStub.js";
 import { codexMachine, type CodexMachine } from "./test-helpers/codexProfileHomes.js";
 
 let machine: CodexMachine;
@@ -66,7 +71,58 @@ describe("a profile that is the machine's signed-in account when its thread is r
   test("a thread with no profile on record is not trusted as unprofiled: the row decides, and an unreadable one retries", async () => {
     expect(await resolveThreadProfile({ getProjectInfo: async () => ({ codex_profile: null }) }, "c1", { threadId: THREAD })).toBeNull();
     expect((await resolveThreadProfile({ getProjectInfo: async () => ({ codex_profile: "work" }) }, "c2", { threadId: THREAD }))?.id).toBe("work");
-    await expect(resolveThreadProfile(offline, "c3", { threadId: THREAD })).rejects.toBeInstanceOf(CodexProfileLookupError);
+    // No record at all is unknown, so an unreadable row retries. A record that holds no profile (one from before profiles) is none.
+    await expect(resolveThreadProfile(offline, "c3", undefined)).rejects.toBeInstanceOf(CodexProfileLookupError);
+    expect(await resolveThreadProfile(offline, "c4", { threadId: THREAD })).toBeNull();
+  });
+
+  test("a record whose profile this daemon cannot read is unknown, not none: an unreadable row retries instead of the machine's login", async () => {
+    const record = { threadId: THREAD, ...loadedThreadProfile({ profile: { id: "work", home: "somewhere-newer" } }) };
+    await expect(resolveThreadProfile(offline, "c5", record)).rejects.toBeInstanceOf(CodexProfileLookupError);
+    // The row still decides when it can be read.
+    expect((await resolveThreadProfile({ getProjectInfo: async () => ({ codex_profile: "work" }) }, "c6", record))?.id).toBe("work");
+  });
+
+  describe("selection with the profile a pending message carried", () => {
+    /** The daemon's selection: resolve is resolveThreadProfile over a server that counts its reads and fails them. */
+    function selecting() {
+      const reads = { count: 0 };
+      const server = { getProjectInfo: async () => { reads.count++; throw new Error("offline"); } };
+      const main = strictStub<CodexAppServer>("machine server", { running: true });
+      const made: string[] = [];
+      const pool = new CodexProfileServers(({ home }) => {
+        made.push(home);
+        // The events are real; every other call the selection could make on a server throws.
+        return strictStub<CodexAppServer>("profile server", Object.assign(new EventEmitter(), { running: true, binaryMissing: false, start() {}, stop() {}, drainTurns: async () => {} }) as unknown as Partial<CodexAppServer>);
+      });
+      const select = (id: string) => selectCodexServer({ pool, main: () => main, live: () => false, resolve: (c) => resolveThreadProfile(server, c, undefined) }, id);
+      return { reads, main, made, pool, select };
+    }
+
+    test("a session with no profile selects the machine's server without reading the row", async () => {
+      const t = selecting();
+      noteCodexProfileOfMessage("sel-1", { conversation_codex_profile: null });
+      expect(await t.select("sel-1")).toBe(t.main);
+      expect(t.reads.count).toBe(0);
+      expect(t.made).toEqual([]);
+    });
+
+    test("a session under a profile selects that profile's own server, without a read", async () => {
+      machine.signIn("other@example.test", "acct-other"); // another account is signed in, so work runs in its own home
+      const t = selecting();
+      noteCodexProfileOfMessage("sel-2", { conversation_codex_profile: "work" });
+      const server = await t.select("sel-2");
+      expect(server).not.toBe(t.main);
+      expect(t.made).toEqual([profileDir("work")]);
+      expect(t.pool.pinOf("sel-2")).toEqual({ id: "work", home: "profile" });
+      expect(t.reads.count).toBe(0);
+    });
+
+    test("with nothing carried and an unreadable row, a conversation is never put on the machine's server", async () => {
+      const t = selecting();
+      await expect(t.select("sel-3")).rejects.toBeInstanceOf(CodexProfileLookupError);
+      expect(t.reads.count).toBe(1);
+    });
   });
 
   test("an older copy in the target never replaces a longer one, and a longer one replaces an older copy", async () => {

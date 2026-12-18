@@ -51,7 +51,7 @@ import { raiseThreadToInteractiveQos } from "./threadQos.js";
 import { countingSemaphore } from "./semaphore.js";
 import { poolFile } from "./sim/pool.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
-import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
+import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
 import { ProcessLineage } from "./processLineage.js";
 import {
@@ -20813,10 +20813,7 @@ let codexProfilePool: CodexProfileServers | null = null;
 /** The server a conversation's thread runs in: its profile's, else the machine's own. */
 const codexServerFor = (conversationId?: string): CodexAppServer | null => (conversationId && codexProfilePool?.serverOf(conversationId)) || codexAppServerInstance;
 /** What this machine's record of a conversation's Codex thread says its profile is: a profile, null for none, undefined with no record. */
-const recordedCodexProfile = (conversationId?: string): CodexHomePin | null | undefined => {
-  const record = conversationId ? persistedAppServerThreads.get(conversationId) : undefined;
-  return record && (record.profile ?? null);
-};
+const recordedCodexProfile = (conversationId?: string): CodexHomePin | null | undefined => recordedCodexPin(conversationId ? persistedAppServerThreads.get(conversationId) : undefined);
 /** codexProfileRefused, loaded on first use: a resume that failed for a profile is a failed resume, nothing else changes. */
 const codexProfileRefusedLazy = async (err: unknown, otherwise: (err: unknown) => false): Promise<false> => (await import("./codexProfileLaunch.js")).codexProfileRefused(err, logDelivery, otherwise);
 type AppServerThreadEntry = { threadId: string; conversationId: string; cwd?: string; approvalPolicy?: ApprovalPolicy; sandbox?: PersistedCodexThread["sandbox"] };
@@ -20838,7 +20835,7 @@ let appServerShuttingDown = false;
 
 /** The server a thread operation belongs to (selectCodexServer). A live thread, while no profile server
  *  runs (a pool made by a plain selection holds none), can only be on the machine's own and loads no profile
- *  module. A recorded "no profile" is not trusted without the server row: the thread may have started on the machine's login. */
+ *  module. A thread's profile comes from its record, the profile its pending message carried, else one server read (codexProfileLaunch.ts). */
 async function selectCodexServerFor(conversationId?: string, profile?: ResolvedCodexProfile | null): Promise<CodexAppServer | null> {
   if (profile === undefined && !codexProfilePool?.all().length && conversationId && appServerConversations.has(conversationId)) return codexAppServerInstance;
   const [servers, home] = await Promise.all([import("./codexProfileServers.js"), import("./codexThreadHome.js")]);
@@ -20848,11 +20845,8 @@ async function selectCodexServerFor(conversationId?: string, profile?: ResolvedC
     sessionError: (id, message) => { syncServiceRef?.setSessionError(id, message).catch(logConvexFailure); },
   });
   return servers.selectCodexServer({
-    pool,
-    main: () => codexAppServerInstance,
-    live: (id) => appServerConversations.has(id),
+    pool, main: () => codexAppServerInstance, live: (id) => appServerConversations.has(id), settleMain: settleCodexMain,
     resolve: (id) => home.resolveThreadProfile(syncServiceRef, id, persistedAppServerThreads.get(id), log),
-    settleMain: settleCodexMain,
   }, conversationId, profile);
 }
 
@@ -21460,9 +21454,9 @@ function registerAppServerConversation(
 }
 
 /** The profile and home kind a conversation's thread is started under, to keep in its record (never a path). */
-const pinnedProfile = (conversationId: string, carried?: PersistedCodexThread): { profile?: CodexHomePin } => {
+const pinnedProfile = (conversationId: string, carried?: PersistedCodexThread): Pick<PersistedCodexThread, "profile" | "profileUnreadable"> => {
   const profile = codexProfilePool?.pinOf(conversationId) ?? carried?.profile;
-  return profile ? { profile } : {};
+  return profile ? { profile } : carried?.profileUnreadable ? { profileUnreadable: true } : {};
 };
 
 /** Keeps a stopped thread resumable on demand: its record stays, its turn is no longer in flight. */
@@ -21582,7 +21576,7 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
       registerAppServerConversation(conversationId, record.threadId, { cwd: record.cwd, updatedAt: record.updatedAt, persist: false, approvalPolicy: policy, sandbox: record.sandbox });
       const pin = codexProfilePool?.pinOf(conversationId); // the home it was resumed in, after a login switch moved it
       if (pin && (record.profile?.id !== pin.id || record.profile.home !== pin.home)) {
-        record.profile = pin;
+        record.profile = pin; delete record.profileUnreadable;
         persistAppServerThreadRegistrations();
       }
       log(`[codex-app-server] resumed thread ${record.threadId.slice(0, 8)} policy=${response.sandbox?.type ?? "server-default"} approvalPolicy=${policy}`);
@@ -21662,7 +21656,7 @@ function loadPersistedAppServerThreadRegistrations(): void {
         sandboxPolicy: record.sandboxPolicy,
         activeTurnId: record.activeTurnId,
         recoveryAttempts: record.recoveryAttempts,
-        ...(record.profile && typeof record.profile.id === "string" && (record.profile.home === "machine" || record.profile.home === "profile") ? { profile: { id: record.profile.id, home: record.profile.home } } : {}),
+        ...loadedThreadProfile(record),
       });
       loaded++;
     }
@@ -34628,6 +34622,7 @@ async function main(): Promise<void> {
         try {
           const rawAgent = typeof msg.conversation_agent_type === "string" ? msg.conversation_agent_type : undefined;
           const agentType = rawAgent ? fromConvexAgentType(rawAgent) : undefined;
+          if (msg.conversation_codex_profile !== undefined && (agentType ?? "codex") === "codex") (await import("./codexProfileLaunch.js")).noteCodexProfileOfMessage(msg.conversation_id, msg); // the profile rides the message: no server read to learn it
           const timeoutMs = deliveryTimeoutMsFor(messageContent, agentType, DELIVERY_TIMEOUT_MS);
           messagesInFlight.set(msg._id, { ts: Date.now(), conversationId: msg.conversation_id, ttlMs: timeoutMs + IN_FLIGHT_GRACE_MS, owner });
           // Read by the SDK delivery for this attempt only: whoever owns the message when the attempt ends clears it.

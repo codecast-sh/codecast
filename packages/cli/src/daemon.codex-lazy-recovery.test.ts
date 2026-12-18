@@ -288,3 +288,10 @@ test("with a profile server running, a live thread is looked up in the pool and 
 test("a profile start settles the machine's server through the same step as a delivery", () => {
   expect(source.includes("settleMain: settleCodexMain,")).toBe(true);
 });
+
+test("a pending message hands the profile it carries to its delivery, ahead of the delivery, for a Codex conversation only", () => {
+  const note = source.indexOf('(await import("./codexProfileLaunch.js")).noteCodexProfileOfMessage(msg.conversation_id, msg)');
+  expect(note).toBeGreaterThan(0);
+  expect(source.slice(source.lastIndexOf("\n", note), note)).toContain('msg.conversation_codex_profile !== undefined && (agentType ?? "codex") === "codex"');
+  expect(note).toBeLessThan(source.indexOf("attempt = deliverMessage(", note));
+});

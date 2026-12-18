@@ -5,13 +5,17 @@
 //
 // The memo is what this machine last heard the server say about a
 // conversation's profile, for one client. The server row is the record: it is
-// read (strictly) at every launch, and each answer it gives is kept in a memo
-// file (a profile, or none) and, for none, in process. A row that cannot be
-// read falls back to what this machine last heard, and with nothing throws the
-// client's lookup error: a failed read (an expired login included) never turns
-// a profile session into a default login one. No memo entry is not "none": a
-// conversation can first launch here from a message or a fork import, which
-// record nothing, so only the row (or an earlier answer) says it has none.
+// read (strictly) at a launch, and each answer it gives is kept in a memo file
+// (a profile, or none) and, for none, in process. Two shortcuts skip the read:
+// a profile this machine's own record of the conversation's thread holds
+// (Codex: the thread lives in that home), and a record that holds none while
+// the memo agrees it is none. A row that cannot be read falls back to what this
+// machine last heard, and with nothing throws the client's lookup error: a
+// failed read (an expired login included) never turns a profile session into a
+// default login one. No memo entry is not "none": a conversation can first
+// launch here from a message or a fork import, which record nothing, so only
+// the row (or an earlier answer) says it has none. Rows a pending message
+// carries are the same kind of shortcut (the daemon passes them as `known`).
 
 import * as fs from "fs";
 import * as path from "path";
@@ -47,8 +51,11 @@ export interface ProfileAnswers<Row> {
    *  already read: null when the server has none, undefined (or left out) when
    *  it could not be read, which asks again. `recorded` is the answer this
    *  machine's own record of the conversation's thread holds (a profile, or null
-   *  for none). A recorded profile answers without a server read. A recorded
-   *  none does not: the row is read, and a failed read falls back to the memo. */
+   *  for none: a record that holds no profile, as every record from before
+   *  profiles does). A recorded profile answers without a server read. A recorded
+   *  none answers too when the memo agrees it is none. Otherwise the row is read,
+   *  and a failed read falls back to the memo, then to the record's none (a
+   *  record that predates profiles never ran one), and with neither throws. */
   conversationProfile(server: ProfileServer<Row>, conversationId: string | undefined, known?: Row | null, recorded?: ProfileChoice | null): Promise<ProfileChoice | null>;
 }
 
@@ -101,7 +108,8 @@ export function createProfileAnswers<Row>(opts: {
   // new-session picker reconfigures a blank session) and a command that told
   // this machine can expire or go to another machine, so the memo and
   // `unprofiled` (none, in process) can be stale. They answer only when the
-  // server row cannot be read.
+  // server row cannot be read, or, for none, when the thread record also holds
+  // none (see conversationProfile).
   const unprofiled = new WeakMap<object, Set<string>>();
 
   const record: ProfileAnswers<Row>["record"] = (server, conversationId, answer) => {
@@ -118,6 +126,11 @@ export function createProfileAnswers<Row>(opts: {
     if (known === undefined && recorded) return recorded;
     const { entries } = readMemo();
     const memo = entries[conversationId];
+    // The record and the last answer agree on none: no read. Sound only because a Codex conversation's
+    // codex_profile never changes after the conversation is created (no mutation patches it, reconfigureSession
+    // takes none, a fork is a new row). The Claude path, whose profile can change, passes no record and never
+    // takes this shortcut.
+    if (known === undefined && recorded === null && memo === null) return null;
     let row: Row | null = known ?? null;
     let failed = false;
     if (known === undefined && server?.getProjectInfo) {
@@ -131,6 +144,7 @@ export function createProfileAnswers<Row>(opts: {
       if (!failed) return memo ?? null;
       if (server && unprofiled.get(server)?.has(conversationId)) return null;
       if (memo !== undefined) return memo;
+      if (recorded === null) return null; // a thread that predates profiles started on the machine's login
       throw opts.lookupError();
     }
     const answer = opts.fromRow(row);

@@ -108,7 +108,8 @@ export async function collectCodexProfileInventory(): Promise<DeviceCodexProfile
   }, () => []);
   const profiles = homes.map((p) => p.profile);
   // can_launch: this daemon starts sessions under these profiles (codexProfileLaunch.ts).
-  // live_profile: it reads the session's profile from the server at every launch.
+  // live_profile: it reads the session's profile from the server at a launch, except where this machine's thread
+  // record holds a profile (the thread lives in that home) or holds none and the memo agrees (codex_profile never changes after creation).
   return { hash: hashCodexProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true, live_profile: true };
 }
 

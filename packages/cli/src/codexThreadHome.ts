@@ -19,6 +19,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { codexHomeOfKind } from "./codexProfileInventory.js";
+import { recordedCodexPin } from "./codexTurnRecovery.js";
 import { resolveCodexProfile, type CodexProfileServer, type ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexHomePin, ProfileHomeKind } from "./profileShared.js";
 
@@ -138,10 +139,10 @@ export async function adoptMissingThread(pin: CodexHomePin, record: { threadId: 
 export async function resolveThreadProfile(
   server: CodexProfileServer,
   conversationId: string,
-  record: { threadId: string; profile?: CodexHomePin } | undefined,
+  record: { threadId: string; profile?: CodexHomePin; profileUnreadable?: true } | undefined,
   log?: Log,
 ): Promise<ResolvedCodexProfile | null> {
-  const profile = await resolveCodexProfile(server, conversationId, undefined, undefined, record && (record.profile ?? null));
+  const profile = await resolveCodexProfile(server, conversationId, undefined, undefined, recordedCodexPin(record));
   if (profile && record) await settleThreadHome(record.profile, { id: profile.id, home: profile.homeKind }, record.threadId, log);
   return profile;
 }

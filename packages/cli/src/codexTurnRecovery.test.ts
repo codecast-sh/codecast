@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyPolicyInPlace, codexRecoveryAction, codexResumeParams, recoverCodexTurn, registerPolicyPersistenceHandlers, settledCodexRecord, type PersistedCodexThread } from "./codexTurnRecovery.js";
+import { applyPolicyInPlace, codexRecoveryAction, codexResumeParams, loadedThreadProfile, recordedCodexPin, recoverCodexTurn, registerPolicyPersistenceHandlers, settledCodexRecord, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { CodexAppServer, CodexPolicyInvalidationFailed, sandboxResumeParams, type SandboxPolicy, type TurnStatus } from "./codexAppServer.js";
 
 const record: PersistedCodexThread = { threadId: "thread", updatedAt: 1, activeTurnId: "turn", cwd: "/project", approvalPolicy: "on-request" };
@@ -299,5 +299,25 @@ describe("policy invalidation is a durability barrier", () => {
     await client.turnStart({ threadId: "thread-1", input: [{ type: "text", text: "a" }], sandboxPolicy: READONLY });
     expect(sent).toEqual(["turn/start"]);
     expect(client.policyForThread("thread-1")).toEqual(READONLY);
+  });
+});
+
+describe("the profile a thread record holds, read back from disk", () => {
+  test("a readable profile is kept and a record without one holds none", () => {
+    expect(loadedThreadProfile({ profile: { id: "work", home: "profile", extra: "x" } })).toEqual({ profile: { id: "work", home: "profile" } });
+    expect(loadedThreadProfile({})).toEqual({});
+    expect(recordedCodexPin({ profile: { id: "work", home: "machine" } })).toEqual({ id: "work", home: "machine" });
+    expect(recordedCodexPin({})).toBeNull();
+    expect(recordedCodexPin(undefined)).toBeUndefined();
+  });
+
+  test("a profile that does not parse is unknown, never none, and stays unknown across a save and a load", () => {
+    for (const profile of [{ id: "work", home: "somewhere-newer" }, { home: "profile" }, "work", null, 7]) {
+      const loaded = loadedThreadProfile({ profile });
+      expect(loaded).toEqual({ profileUnreadable: true });
+      expect(recordedCodexPin(loaded)).toBeUndefined();
+      expect(loadedThreadProfile(JSON.parse(JSON.stringify(loaded)))).toEqual({ profileUnreadable: true });
+    }
+    expect(recordedCodexPin(settledCodexRecord({ ...record, profileUnreadable: true }, "turn"))).toBeUndefined();
   });
 });
