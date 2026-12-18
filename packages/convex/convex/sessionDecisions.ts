@@ -887,6 +887,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
   // right people again, as for a card taken back (runner.ts pollGate).
   if (approvalOutsideOwners(row, verdict, by)) {
     await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: GATE_PRESENT_AGAIN, updated_at: now });
+    await ctx.db.patch(row._id, { gate_routed_at: now }); // spent: no later pass of the gate takes it up (standingCard)
     return true;
   }
   // A run paused here on CI's word that the change edits CI: an answer from the owner set records the CI files a Ship
