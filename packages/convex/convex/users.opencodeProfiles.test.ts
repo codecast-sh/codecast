@@ -107,14 +107,15 @@ describe("OpenCode profiles on the device heartbeat", () => {
     await beat(t, { opencode_profiles: { hash: "bad", collected_at: "yesterday", profiles: [
       null, "go", { id: "a".repeat(42), models: [] }, { id: "no models" }, { id: "-lead", models: [] },
       { id: "../etc", models: [] }, { id: "/abs/path", models: [] }, { id: "a/b", models: [] },
-      { id: "Work", models: [null, { id: "bad model" }, { id: url }, { id: "../x" }, { id: "p/m-1", name: "A".repeat(81) }, { id: "p/m-1" }, { id: "p/m-2", name: "Model Two" }] },
-      { id: "Work", models: [] },
+      { id: "work", models: [null, { id: "bad model" }, { id: url }, { id: "../x" }, { id: "p/m-1", name: "A".repeat(81) }, { id: "p/m-1" }, { id: "p/m-2", name: "Model Two" }] },
+      { id: "work", models: [] },
+      { id: "Work", models: [{ id: "p/upper" }] },
       { id: "many", models: many(250, (i) => ({ id: `p/m-${i}` })) },
       ...many(20, (i) => ({ id: `p${i}`, models: [] })),
     ] } });
     const kept = (await stored(t, user))!.opencode_profiles!;
     expect(kept.profiles).toHaveLength(MAX_OPENCODE_PROFILES);
-    expect(kept.profiles[0]).toEqual({ id: "Work", models: [{ id: "p/m-1" }, { id: "p/m-2", name: "Model Two" }] });
+    expect(kept.profiles[0]).toEqual({ id: "work", models: [{ id: "p/m-1" }, { id: "p/m-2", name: "Model Two" }] });
     expect(kept.profiles[1].models).toHaveLength(MAX_OPENCODE_MODELS_PER_PROFILE);
   });
 

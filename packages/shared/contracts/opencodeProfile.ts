@@ -38,9 +38,11 @@ export const MAX_OPENCODE_MODELS_PER_PROFILE = 200;
 /** Across every profile of one report, so sixteen full profiles cannot make a 3,200 model row. */
 export const MAX_OPENCODE_MODELS_TOTAL = 400;
 
-// The profile id rule of Codex and the daemon's profile dirs: an id names a dir
-// and lands in a launch file, so no slash, no dot-dot start, no spaces.
-const OPENCODE_PROFILE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
+// The profile id rule of the daemon's profile dirs: an id names a dir and lands in a
+// launch file, so no slash, no dot-dot start, no spaces. Lowercase only, unlike
+// Codex's rule, because `Work` and `work` are one folder on a case-insensitive disk
+// (macOS, Windows) and two profiles with one login between them is a bug.
+const OPENCODE_PROFILE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,40}$/;
 
 export function isOpencodeProfileId(id: string): boolean {
   return OPENCODE_PROFILE_ID_RE.test(id);
