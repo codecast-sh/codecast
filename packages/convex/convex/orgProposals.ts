@@ -933,16 +933,12 @@ export const acceptOneInTransaction = internalMutation({
 export async function performWithdrawProposal(ctx: Ctx, userId: Id<"users">, args: { proposal: string; from_session?: string }): Promise<any> {
   const proposal = await findProposal(ctx, args.proposal);
   if (!proposal) throw new Error(`Proposal not found: ${args.proposal}`);
-  // A session may withdraw only the proposal it posted itself (the head of
-  // people taking back its own review); a person decides or withdraws anything
-  // else on the org page or at a plain shell. With no session, the author's
-  // account or an admin of the boundary may withdraw.
-  if (args.from_session) {
-    if (!(await callerIsAuthor(ctx, userId, proposal, args.from_session))) throw new Error(`A session may withdraw only the proposal it posted; a person decides or withdraws ${proposal.short_id} on the org page or at a plain shell`);
-  } else {
-    const isAuthor = String(proposal.created_by) === String(userId);
-    if (!isAuthor && !(await userCanAdminRole(ctx, userId, hostShape(proposal)))) throw new Error(`Only ${proposal.short_id}'s author or a team admin can withdraw it`);
-  }
+  // A session withdraws on its person's terms: the account that posted it or
+  // an admin of the boundary, and also the session or role that posted it.
+  const allowed = String(proposal.created_by) === String(userId)
+    || (args.from_session && (await callerIsAuthor(ctx, userId, proposal, args.from_session)))
+    || (await userCanAdminRole(ctx, userId, hostShape(proposal)));
+  if (!allowed) throw new Error(`Only ${proposal.short_id}'s author or a team admin can withdraw it`);
   if (proposal.status !== "open") throw new Error(`${proposal.short_id} is already ${proposal.status}`);
   const now = Date.now();
   await ctx.db.patch(proposal._id, { status: "withdrawn", resolved_at: now, updated_at: now });
@@ -954,7 +950,7 @@ export async function performWithdrawProposal(ctx: Ctx, userId: Id<"users">, arg
  * Is the caller the proposal's author? From a session: the session that
  * posted it, or the standing session of the role that posted it (the actor
  * a standing session resolves to IS the role). With no session: the person
- * who posted a person's proposal. Withdraw and revise share this one reading.
+ * who posted a person's proposal. Revise reads it, and withdraw as one way in.
  */
 export async function callerIsAuthor(ctx: Ctx, userId: Id<"users">, proposal: ProposalRow, fromSession: string | undefined): Promise<boolean> {
   if (!fromSession) return proposal.author.kind === "user" && proposal.author.id === String(userId);
