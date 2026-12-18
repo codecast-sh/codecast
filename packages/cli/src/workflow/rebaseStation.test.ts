@@ -69,7 +69,7 @@ describe("line rebase station", () => {
     fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash
 if [ "$1 $2" = "ws path" ]; then echo "${work}"; exit 0; fi
 if [ "$1 $2" = "task comment" ]; then printf '%s\\n' "$4" >> "${comments}"; echo "ok Comment added to $3"; exit 0; fi
-if [ "$1 $2" = "ci gate" ]; then [ -f "${root}/gate-on" ] && { echo '{ "name": "codecast-ci", "on": true }'; exit 0; }; echo '{ "on": false }'; exit 0; fi
+if [ "$1 $2" = "ci gate" ]; then [ -f "${root}/gate-on" ] && { printf '{\\n  "repository": "o/r",\\n  "name": "codecast-ci",\\n  "on": true\\n}\\n'; exit 0; }; printf '{\\n  "repository": "o/r",\\n  "on": false\\n}\\n'; exit 0; fi
 if [ "$1 $2" = "flow landed" ]; then printf '%s\\n' "$@" > "${root}/landed-args"; [ -n "$REAL_LANDED" ] && { shift 2; exec bun "${root}/landed-shim.ts" "$@"; }; exit 0; fi
 exit 1
 `, { mode: 0o755 });
@@ -370,19 +370,35 @@ process.exit(await runLanded(process.cwd(), o as any));
   // ct-112910 failed Land twice: flow-check's exit 2 (no machine had room for the typecheck) read as a failed check.
   const noMachine = "echo 'flow-check: cast check exited 75 again with no verdict; exiting 2 (Not checked here): no machine could check cli: this one (its typecheck queue stayed full)'; exit 2";
 
-  test("a check no machine could run, where the landing CI gate judges what lands: the rebased branch goes on and is pushed", () => {
+  test("with the landing CI gate on the check does not run: the rebased branch goes on, pushed, for the landing CI to judge", () => {
     fs.writeFileSync(path.join(root, "gate-on"), "");
     landOnMain("other.txt", "y\n", "someone else's change");
-    const r = station(noMachine);
+    const ran = path.join(root, "check-ran");
+    const r = station(`touch ${JSON.stringify(ran)}; echo lint found 4 problems; exit 3`);
     expect(r.code).toBe(0);
     expect(r.json).toMatchObject({ rebased: true, landed: false });
     expect(r.json.why).toContain("not checked here: the landing CI judges it");
-    expect(r.comments).toContain("no machine could run the project's check, so the landing CI judges the rebased branch");
-    expect(r.comments).toContain("no machine could check cli");
-    expect(r.comments).not.toContain("no longer fits");
+    expect(fs.existsSync(ran)).toBe(false);
+    // Land reads this: with the gate off by the time it runs, it sends the change back to be checked.
+    expect(fs.readFileSync(path.join(root, "run", "rebase-unchecked"), "utf-8").trim()).toBe("o/r");
     git(work, "fetch", "-q", "origin");
     expect(git(work, "rev-parse", "origin/codecast/line-ct-1")).toBe(git(work, "rev-parse", "HEAD"));
     expect(git(work, "rev-list", "--count", "HEAD..origin/main")).toBe("0");
+  });
+
+  test("a change a gate-on rebase left unchecked is checked when it comes back with the gate off, main unmoved, and a pass takes the mark away", () => {
+    fs.mkdirSync(path.join(root, "run"), { recursive: true });
+    const mark = path.join(root, "run", "rebase-unchecked");
+    fs.writeFileSync(mark, "o/r\n");
+    const ran = path.join(root, "check-ran");
+    const failed = station(`touch ${JSON.stringify(ran)}; echo still red; false`);
+    expect(failed.code).toBe(1);
+    expect(fs.existsSync(ran)).toBe(true);
+    expect(fs.existsSync(mark)).toBe(true);
+    const r = station("true");
+    expect(r.code).toBe(0);
+    expect(r.json.why).not.toContain("not checked here");
+    expect(fs.existsSync(mark)).toBe(false);
   });
 
   test("a check no machine could run, with nothing else to judge it: ship decides on the branch as it was, never a failed check", () => {
@@ -395,16 +411,6 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(r.json.why).toContain("no machine could check cli");
     expect(r.comments).toContain("ship decides on the branch as it was");
     expect(r.comments).not.toContain("no longer fits");
-    expect(git(work, "rev-parse", "HEAD")).toBe(before);
-  });
-
-  test("any other non-zero exit is still a failed check, whatever the gate", () => {
-    fs.writeFileSync(path.join(root, "gate-on"), "");
-    const before = git(work, "rev-parse", "HEAD");
-    landOnMain("other.txt", "y\n", "someone else's change");
-    const r = station("echo lint found 4 problems; exit 3");
-    expect(r.code).toBe(1);
-    expect(r.comments).toContain("no longer fits the default branch");
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
   });
 
@@ -469,6 +475,18 @@ exit 0
       expect(installCalls()).toBe("install at fix(ct-1): the intro names who offers what\n");
     });
   }
+
+  test("with the landing gate on the install still runs when the rebase changed what it reads, and the check does not", () => {
+    bunProject();
+    fs.writeFileSync(path.join(root, "gate-on"), "");
+    landOnMain("bun.lock", "changed on main\n", "main moves");
+    const ran = path.join(root, "check-ran");
+    const r = station(`touch ${JSON.stringify(ran)}`);
+    expect(r.code).toBe(0);
+    expect(r.json.why).toContain("not checked here: the landing CI judges it");
+    expect(installCalls()).toBe("install at fix(ct-1): the intro names who offers what\n");
+    expect(fs.existsSync(ran)).toBe(false);
+  });
 
   test("a rebase whose new base leaves what an install reads alone runs no install", () => {
     bunProject();
