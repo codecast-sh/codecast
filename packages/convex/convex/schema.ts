@@ -543,11 +543,9 @@ export default defineSchema({
     args: v.optional(v.string()),
     created_at: v.number(),
     executed_at: v.optional(v.number()),
-    // A vault_capture_signin the person asked for on the web vouches for one value write (secrets.ts valueTarget);
-    // the write that uses it stamps this, so it vouches once.
+    // Stamped by the one value write a person's vault_capture_signin vouched for (lib/secretCapture.ts vouchFor).
     vouch_spent_at: v.optional(v.number()),
-    // Set only by requestSigninCapture: a Save sign-in a person pressed on the web. Only such a command vouches
-    // (secrets.ts vouchFor); the captures signinAutofill sends for agents' requests never do.
+    // Set only by requestSigninCapture (a Save sign-in a person pressed): only such a capture vouches, never autofill's.
     person_asked: v.optional(v.boolean()),
     result: v.optional(v.string()),
     error: v.optional(v.string()),
@@ -5945,8 +5943,7 @@ export default defineSchema({
     })),
     // An Ask first read of secrets one of which has Touch ID on (secrets.ts askFirstGate): its Approve confirms with a passkey.
     touch_id: v.optional(v.boolean()),
-    // A pressed Run of `cast vault save-signin --from-chrome` vouches for one write of the restricted sign-in it
-    // names (secrets.ts runVouchFor); the write that uses it stamps this, so it vouches once.
+    // Stamped by the one value write a pressed Run of `cast vault save-signin --from-chrome` vouched for (runVouchFor).
     vouch_spent_at: v.optional(v.number()),
     // true = the agent ended its turn and is parked on this answer.
     // false = advisory: the agent proceeded with default_option and the
@@ -6313,11 +6310,8 @@ export default defineSchema({
       v.literal("team_read_key_used"),
       v.literal("session_owners_changed"),
       v.literal("session_wait_passed_up"),
-      v.literal("vault_group_created"),
-      v.literal("vault_group_renamed"),
-      v.literal("vault_group_deleted"),
-      v.literal("vault_group_member_added"),
-      v.literal("vault_group_member_removed"),
+      v.literal("vault_group_created"), v.literal("vault_group_renamed"), v.literal("vault_group_deleted"),
+      v.literal("vault_group_member_added"), v.literal("vault_group_member_removed"),
     ),
     // One of the two: the person who acted, or the team read key that was used.
     actor_user_id: v.optional(v.id("users")),
@@ -7040,9 +7034,8 @@ export default defineSchema({
     fingerprint: v.optional(v.string()),
     signin_expires_at: v.optional(v.number()),
     has_otp: v.optional(v.boolean()),
-    // The value's exposure mark (secrets.exposed_at) when it was rotated away, so a restore puts it back.
+    // The value's exposure mark and digest (secrets.exposed_at, value_digest) when rotated away: a restore puts both back.
     exposed_at: v.optional(v.number()),
-    // The value's digest (secrets.value_digest), so a restore puts it back and the same value is recognised again.
     value_digest: v.optional(v.string()),
     rotated_at: v.number(),
     rotated_by: v.id("users"),
@@ -7078,12 +7071,9 @@ export default defineSchema({
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("denied")),
     approved_by: v.optional(v.id("users")),
     at: v.number(),
-    // "give": a manager answered an access ask with Give for this session, for
-    // someone without use (lib/secretAccessAsks.ts); it covers the sessions
-    // that session launches. Absent: an Ask first or outside-input approval.
+    // "give": a manager's Give for this session on an access ask (lib/secretAccessAsks.ts); absent: an Ask first approval.
     via: v.optional(v.literal("give")),
-    // The people outside the session whose input made this read ask
-    // (lib/secretAccess.ts outsideInput); none of them may approve it.
+    // The people outside the session whose input made this read ask (lib/outsideInput.ts); none of them may approve it.
     outside: v.optional(v.array(v.id("users"))),
   })
     .index("by_secret_conversation", ["secret_id", "conversation_id"])
