@@ -610,6 +610,25 @@ describe("wiring a profile's server to the daemon", () => {
     expect(lines).toEqual(["[codex-app-server:work] error: cannot read <home>/auth.json"]);
   });
 
+  test("a home reached through a symlink is scrubbed under its resolved path too, and a missing home does not throw", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scrub-home-"));
+    try {
+      const real = path.join(dir, "real");
+      const link = path.join(dir, "link");
+      fs.mkdirSync(real);
+      fs.symlinkSync(real, link);
+      const resolved = fs.realpathSync(link);
+      const lines: string[] = [];
+      profileServerLog((line) => lines.push(line), { id: "work", home: link })(`[codex-app-server] cannot read ${resolved}/auth.json, not ${link}/auth.json`);
+      expect(lines).toEqual(["[codex-app-server:work] cannot read <home>/auth.json, not <home>/auth.json"]);
+      const gone: string[] = [];
+      profileServerLog((line) => gone.push(line), { id: "work", home: path.join(dir, "missing") })(`[codex-app-server] cannot read ${path.join(dir, "missing")}/auth.json`);
+      expect(gone).toEqual(["[codex-app-server:work] cannot read <home>/auth.json"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("log lines carry the profile id and never the home path", () => {
     const lines: string[] = [];
     const log = profileServerLog((line) => lines.push(line), { id: "work", home: "/homes/work" });

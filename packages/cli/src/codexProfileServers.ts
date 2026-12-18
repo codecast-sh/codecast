@@ -7,6 +7,7 @@
 // account signed in there: a profile that cannot be resolved or started is an
 // error, not a fallback.
 
+import * as fs from "fs";
 import * as path from "path";
 import { codexHomeProbesEnded } from "./codexUsage.js";
 import { CodexAppServer, type CodexAppServerOptions } from "./codexAppServer.js";
@@ -281,9 +282,17 @@ export function forwardCodexEvents(from: CodexAppServer, to: CodexAppServer): vo
 }
 
 /** A line from a profile's server, tagged with the profile id. The home is
- *  local, so wherever it shows up in a line it is replaced. */
+ *  local, so wherever it shows up in a line it is replaced, under the name it
+ *  was given and under its resolved one (a temp home under /var is /private/var
+ *  to the process that reports it). */
 export function profileServerLog(log: (line: string) => void, profile: { id: string; home: string }): (line: string) => void {
-  return (line) => log(line.split(profile.home).join("<home>").replace(/^\[codex-app-server\]/, `[codex-app-server:${profile.id}]`));
+  return (line) => {
+    let real: string | undefined;
+    try { real = fs.realpathSync(profile.home); } catch { /* the home is gone: only its given name can show up */ }
+    // The resolved path first: the given one can be a tail of it.
+    if (real && real !== profile.home) line = line.split(real).join("<home>");
+    return log(line.split(profile.home).join("<home>").replace(/^\[codex-app-server\]/, `[codex-app-server:${profile.id}]`));
+  };
 }
 
 /** Ties a profile's server to the daemon: its thread events reach the daemon's
