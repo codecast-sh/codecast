@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { requestCore, restoreCore, settle, viewerReexplain, clearReexplains, forRewrite } from "./decisionReexplain";
+import { requestCore, restoreCore, settle, viewerReexplain, clearReexplains, claim } from "./decisionReexplain";
 import { reexplainRequest } from "./lib/decisionReexplainPrompt";
-import { reexplainFailure, reexplainPending, reexplainText } from "@codecast/shared/contracts/decisionReexplain";
+import { reexplainFailure, reexplainOverdue, reexplainPending, reexplainText, REEXPLAIN_EXPIRE_MS } from "@codecast/shared/contracts/decisionReexplain";
 
 // Re-explain on a decision card (decisionReexplain.ts): a reader who can see
 // the card asks for its explanation in other words and gets a rewrite of their
@@ -138,12 +138,26 @@ describe("a rewrite landing", () => {
   test("a card whose words are in its document is rewritten from them, and a changed document retires the rewrite", async () => {
     const { ctx, tables } = seed({ doc_id: "docs_plan" });
     await requestCore(ctx, HOST, { decision: "sd-9", style: "simpler", client_id: "r1" });
-    const found = await (forRewrite as any)._handler(ctx, { id: "session_decisions_d1", user_id: HOST });
+    const found = await (claim as any)._handler(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1" });
     expect(found.words).toBe(`${ORIGINAL}\n\n${DOC}`);
     await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Retry once.", from: found.words });
     expect(await shown(ctx, HOST)).toBe("Retry once.");
     tables.docs[0].content = "## Plan\nRefund instead.";
     expect(await view(ctx, HOST)).toMatchObject({ client_id: "r1", status: "cleared" });
+  });
+
+  test("only one runner takes a request to the model: the window's run, or the fallback when no window ran it", async () => {
+    const { ctx, mine } = seed();
+    await requestCore(ctx, HOST, { decision: "sd-9", style: "again", client_id: "r1" });
+    const take = (client_id: string) => (claim as any)._handler(ctx, { id: "session_decisions_d1", user_id: HOST, client_id });
+    expect(await take("other")).toBeNull();
+    expect((await take("r1"))?.words).toBe(ORIGINAL);
+    expect(await take("r1")).toBeNull();
+    await land(ctx, { id: "session_decisions_d1", user_id: HOST, client_id: "r1", text: "Plain.", from: ORIGINAL });
+    expect(await take("r1")).toBeNull();
+    await requestCore(ctx, HOST, { decision: "sd-9", style: "simpler", client_id: "r2" });
+    expect(mine(HOST).started_at).toBeUndefined();
+    expect(await take("r2")).not.toBeNull();
   });
 
   test("a model failure or a timeout marks the request failed; a later settle of an old request does nothing", async () => {
@@ -189,6 +203,13 @@ describe("the reader's view of a request", () => {
     expect(reexplainPending({ reexplain: mine({ status: "cleared" }), reexplain_req: "r1" })).toBe(false);
     expect(reexplainFailure({ reexplain_req: "r1", reexplain: mine({ status: "failed", error: "Took too long" }) })).toBe("Took too long");
     expect(reexplainFailure({ reexplain: mine({ status: "failed" }) })).toBeNull();
+  });
+
+  test("a request still running past its expiry is overdue", () => {
+    const late = { reexplain: mine({ status: "pending", at: 1_000 }), reexplain_req: "r1" };
+    expect(reexplainOverdue(late, 1_000 + REEXPLAIN_EXPIRE_MS)).toBe(false);
+    expect(reexplainOverdue(late, 2_000 + REEXPLAIN_EXPIRE_MS)).toBe(true);
+    expect(reexplainOverdue({ reexplain: mine({ at: 1_000 }) }, 2_000 + REEXPLAIN_EXPIRE_MS)).toBe(false);
   });
 
   test("Original puts the rewrite away in this window at once", () => {
