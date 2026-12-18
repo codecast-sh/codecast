@@ -59,6 +59,8 @@ const INCIDENTAL_DELETES: Record<string, string> = {
   "lib/changesDirty.ts#withdrawNarrowedInputs": "change_story_inputs, derived",
   "transcripts.ts#syncAgentFeeds": "call_agent_feeds, derived from a transcript's routes",
   "threadReads.ts#dropThreadRead": "per-viewer thread read marker",
+  "subagentFleet.ts#freeSlot": "subagent_slots row, the server's own count of a running worker; no client creates one",
+  "subagentFleet.ts#releaseSubagentSlot": "subagent_slots row, the server's own count of a running worker; no client creates one",
   "lib/replayTallies.ts#applyVec": "replay tally rows",
   "lib/decisionInbox.ts#syncDecisionInbox": "decision_inbox fan-out rows, derived from who a decision waits on",
   "lib/prSessions.ts#syncPullRequestSessions": "pull_request_sessions, derived from a PR's linked sessions",

@@ -43,6 +43,8 @@ export interface UsageProfile {
   access_refused_at?: number;
   setup_token?: { expires_at: number } | null;
   reserved_for?: string;
+  // A copy of a teammate's account from the pool: its meter is the holder's (withHolderMeters).
+  pool_share_id?: string;
 }
 
 export interface RecoveryFlags {
@@ -123,6 +125,7 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
     access_refused_at: p.access_refused_at,
     setup_token: accountTokenInfo(p.name),
     reserved_for: p.reserved_for,
+    ...(p.pool_share_id ? { pool_share_id: p.pool_share_id } : {}),
   }));
   const active = activeAccountSummary(credential);
   const activeKey = active?.uuid || active?.email;
@@ -136,6 +139,42 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
     });
   }
   return profiles;
+}
+
+/** One row of accountPool.listPool: a share and its holder's meter. */
+export interface PoolMeterRow {
+  _id: string;
+  email: string;
+  usage?: CcUsage | null;
+}
+
+/** Each pool copy with its holder's meter. This machine's daemon polls a copy
+ * only while its fleet runs on it (ccUsagePoll.ts), so the local cache has no
+ * reading for the rest, while the server keeps the holder's (listPool), the
+ * meter auto-switch ranks on. The newer reading stands. */
+export function withHolderMeters(profiles: UsageProfile[], pool: readonly PoolMeterRow[]): UsageProfile[] {
+  const byShare = new Map(pool.map((r) => [String(r._id), r]));
+  return profiles.map((p) => {
+    const held = p.pool_share_id ? byShare.get(p.pool_share_id)?.usage : undefined;
+    if (!held || !(held.fetched_at > 0) || (p.usage && p.usage.fetched_at >= held.fetched_at)) return p;
+    // The holder's reading is newer than this machine's failed poll, so the failure no longer speaks for the account.
+    const { retry: _older, ...rest } = p;
+    return { ...rest, usage: held };
+  });
+}
+
+/** loadLocalUsageProfiles with each pool copy's holder meter from the server; the local profiles alone when the server cannot be asked. */
+export async function loadUsageProfiles(): Promise<UsageProfile[]> {
+  const profiles = loadLocalUsageProfiles();
+  if (!profiles.some((p) => p.pool_share_id)) return profiles;
+  try {
+    const { convexClient } = await import("./remote/convexClient.js");
+    const b = await convexClient({ timeoutMs: 15_000 });
+    const pool = (await b.client.query(b.api.accountPool.listPool, { api_token: b.token })) ?? [];
+    return withHolderMeters(profiles, pool);
+  } catch {
+    return profiles;
+  }
 }
 
 export function buildUsageReport(
