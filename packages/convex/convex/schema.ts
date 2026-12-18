@@ -7076,10 +7076,8 @@ export default defineSchema({
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("denied")),
     approved_by: v.optional(v.id("users")),
     at: v.number(),
-    // "give": a manager's Give for this session on an access ask (lib/secretAccessAsks.ts); absent: an Ask first approval.
-    via: v.optional(v.literal("give")),
-    // The people outside the session whose input made this read ask (lib/outsideInput.ts); none of them may approve it.
-    outside: v.optional(v.array(v.id("users"))),
+    via: v.optional(v.literal("give")), // a manager's Give for this session on an access ask (lib/secretAccessAsks.ts)
+    outside: v.optional(v.array(v.id("users"))), // whose input made this read ask (lib/outsideInput.ts); none may approve it
   })
     .index("by_secret_conversation", ["secret_id", "conversation_id"])
     .index("by_decision", ["decision_id"]),
@@ -7104,10 +7102,8 @@ export default defineSchema({
     decision_id: v.optional(v.id("session_decisions")),
     // Those old workspace-wide rows: how many values the daemon received.
     count: v.optional(v.number()),
-    // On `deleted`: the secret was restricted, so its trail stays with its admins (secrets.events).
-    restricted: v.optional(v.boolean()),
-    // On access events: one line of what changed ("Payments: can use → removed").
-    detail: v.optional(v.string()),
+    restricted: v.optional(v.boolean()), // on `deleted`: the secret was restricted, so its trail stays with its admins
+    detail: v.optional(v.string()), // on access events: what changed ("Payments: can use → removed")
     at: v.number(),
   })
     .index("by_secret_at", ["secret_id", "at"])
