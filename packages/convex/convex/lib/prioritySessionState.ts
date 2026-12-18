@@ -17,7 +17,9 @@ export function linkedSessionState(c: Doc<"conversations">, now: number): Priori
   if (c.inbox_killed_at || c.inbox_dismissed_at) return "killed";
   const pin = rowPinStale(c as any) ? undefined : c.thread_state_status;
   if (pin === "blocked" || c.pending_api_error || c.session_error) return "needs_you";
-  if (pin === "dormant" || (c.inbox_snoozed_until ?? 0) > now || c.parked_wake_kind || c.armed_trigger_kind) return "dormant";
+  // The row stores "none" when nothing wakes it.
+  const woken = (c.parked_wake_kind ?? "none") !== "none" || (c.armed_trigger_kind ?? "none") !== "none";
+  if (pin === "dormant" || (c.inbox_snoozed_until ?? 0) > now || woken) return "dormant";
   return settledDone(c) ? "done" : "idle";
 }
 
