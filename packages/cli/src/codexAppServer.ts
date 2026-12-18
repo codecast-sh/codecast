@@ -1,12 +1,10 @@
 import { EventEmitter } from "events";
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import { spawn, type ChildProcess } from "./proc.js";
 import * as readline from "readline";
 import { STABLE_ENV_MODE, type CodexTurnError } from "@codecast/shared/contracts";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
+import { codexAuthIdentity } from "./codexAuthIdentity.js";
 import { extractInlineImages } from "./inlineImage.js";
 import { withWorktreeConfig } from "./worktreeEnv.js";
 import type { ParsedMessage, ToolCall, ToolResult, ImageBlock } from "./parser.js";
@@ -233,6 +231,8 @@ export interface CodexAppServerOptions {
   codexBinary?: string;
   defaultPermissions?: () => Pick<ThreadStartParams, "sandbox" | "approvalPolicy">;
   reviveDelayMs?: number;
+  /** Run this server under another CODEX_HOME: a profile's own login, config and threads. */
+  codexHome?: string;
 }
 
 interface PendingRequest {
@@ -258,30 +258,7 @@ const MAX_RESTART_DELAY_MS = 30_000;
 const REVIVE_MIN_MS = 60_000;
 const REVIVE_MAX_MS = 15 * 60_000;
 
-/** Codex caches the login identity when app-server starts. A later `codex
- * login` can replace auth.json while that process still holds the old account.
- * Only the identity matters here: ordinary token rotation for the same account
- * is handled by Codex itself. Undefined means an unreadable or partial file,
- * which is not evidence that the account changed. */
-export function codexAuthIdentity(home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")): string | undefined {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(path.join(home, "auth.json"), "utf-8");
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ENOENT" ? "signed-out" : undefined;
-  }
-  try {
-    const auth = JSON.parse(raw);
-    if (!auth || typeof auth !== "object") return undefined;
-    const accountId = auth.tokens?.account_id;
-    if (auth.auth_mode === "chatgpt" || (auth.auth_mode == null && typeof accountId === "string" && accountId)) {
-      return typeof accountId === "string" && accountId ? `chatgpt:${accountId}` : undefined;
-    }
-    return typeof auth.auth_mode === "string" ? auth.auth_mode : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { codexAuthIdentity } from "./codexAuthIdentity.js";
 
 export function threadForkTimeoutMsForBytes(bytes: number): number {
   const mib = 1024 * 1024;
@@ -381,6 +358,7 @@ export class CodexAppServer extends EventEmitter {
   private onApproval?: (threadId: string, approval: ApprovalRequest) => Promise<boolean>;
   private codexBinary: string;
   private defaultPermissions?: CodexAppServerOptions["defaultPermissions"];
+  private readonly codexHome?: string;
 
   constructor(opts: CodexAppServerOptions) {
     super();
@@ -388,6 +366,7 @@ export class CodexAppServer extends EventEmitter {
     this.onApproval = opts.onApproval;
     this.codexBinary = opts.codexBinary || "codex";
     this.defaultPermissions = opts.defaultPermissions;
+    this.codexHome = opts.codexHome;
     this.reviveMinMs = opts.reviveDelayMs ?? REVIVE_MIN_MS;
     this.reviveDelay = this.reviveMinMs;
   }
@@ -452,7 +431,7 @@ export class CodexAppServer extends EventEmitter {
       await this.authRestart;
       return true;
     }
-    const current = codexAuthIdentity();
+    const current = codexAuthIdentity(this.codexHome);
     const identityChanged = current !== undefined && this.authIdentityAtSpawn !== undefined && current !== this.authIdentityAtSpawn;
     if (!this.running || (!identityChanged && !this.authRefreshFailed)) {
       return false;
@@ -727,7 +706,7 @@ export class CodexAppServer extends EventEmitter {
     const args = ["app-server"];
     this.log(`[codex-app-server] spawning: ${this.codexBinary} ${args.join(" ")}`);
     this.lastSpawnTime = Date.now();
-    this.authIdentityAtSpawn = codexAuthIdentity();
+    this.authIdentityAtSpawn = codexAuthIdentity(this.codexHome);
     this.authRefreshFailed = false;
 
     let child: ChildProcess;
@@ -741,6 +720,7 @@ export class CodexAppServer extends EventEmitter {
           // threadStart. Suppress the Codex SessionStart hook in this process
           // so a thread can never be injected twice.
           [STABLE_ENV_MODE]: "off",
+          ...(this.codexHome ? { CODEX_HOME: this.codexHome } : {}),
         },
       });
     } catch (err: any) {
