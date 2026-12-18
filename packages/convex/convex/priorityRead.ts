@@ -67,6 +67,8 @@ const SHOW_SESSIONS = 200;
 /** The newest mapped sessions a list's items read per priority, and a task's newest sessions a history's reach follows. */
 const LINK_MAPPED_READ = 10;
 const LINK_TASK_SESSIONS = 2;
+/** A plan's newest bound sessions its item reads for one to stand in, beside its current one and the one that made it. */
+const LINK_PLAN_SESSIONS = 6;
 /** An item's last activity, to the 10 minutes: a heartbeat or a streamed message re-runs the list but leaves its answer as it was. */
 const LINK_ACTIVE_ROUND_MS = 10 * 60_000;
 /** The most of today's unassigned sessions a history names. */
@@ -321,18 +323,40 @@ async function listable(reads: LinkReads, c: Doc<"conversations"> | null): Promi
 const isLive = (state: PrioritySessionState) => state !== "done" && state !== "killed";
 
 /**
+ * The sessions that may stand for a plan: its current one, then, while each
+ * is still bound to it (conversations.active_plan_id), the priority's mapped
+ * sessions already read, the one that made the plan and its newest
+ * LINK_PLAN_SESSIONS bound ones. A worker binding the plan takes its
+ * current_session_id over (plans.bindSession: last bind wins), so the lead a
+ * person drives is found among the rest: among the mapped ones when it is
+ * recent, else as the plan's maker or a recent bind (a list reads only a
+ * priority's newest mapped sessions, and a long-running lead is older).
+ */
+async function planSessions(reads: LinkReads, plan: ItemPlan, mapped: Doc<"conversations">[]): Promise<Doc<"conversations">[]> {
+  const ids = [plan.current_session_id, plan.created_from_conversation_id, ...(plan.session_ids ?? []).slice(-LINK_PLAN_SESSIONS).reverse()];
+  const read = await Promise.all([...new Set(ids.filter(Boolean).map(String))].map((id) => reads.conv(id)));
+  const seen = new Set<string>();
+  return [...read, ...mapped].filter((c): c is Doc<"conversations"> => {
+    if (!c || seen.has(String(c._id))) return false;
+    seen.add(String(c._id));
+    return String(c._id) === String(plan.current_session_id) || String(c.active_plan_id ?? "") === String(plan._id);
+  });
+}
+
+/**
  * A priority's items as the viewer sees them, best first (orderItems): the
  * sessions mapped to it among the newest `mapped` (each one a person drives,
  * listed to the viewer), then, when `refs` are given, each linked task and
  * plan. A task whose owning session is live, listable and filed on this
- * priority is that session alone, carrying the task's id; a plan whose current
- * session is, likewise. Filed here is what says the person typed in it (the
- * classifier and the pass file only those, lib/priorityPassSchedule
- * personTyped), and no cheaper stored signal says so; any other session
- * leaves the task or plan its own row. A session appears once. A task or plan
- * outside the priority's workspace never shows, its owner's view included: a
- * ref can outlive the owner's access to it (a team they left). Without
- * `refs` (a list's rows past its link caps) no task or plan is read.
+ * priority is that session alone, carrying the task's id; a plan whose
+ * sessions (planSessions) are, likewise, each carrying the plan's id. Filed
+ * here is what says the person typed in it (the classifier and the pass file
+ * only those, lib/priorityPassSchedule personTyped), and no cheaper stored
+ * signal says so; any other session leaves the task or plan its own row. A
+ * session appears once. A task or plan outside the priority's workspace never
+ * shows, its owner's view included: a ref can outlive the owner's access to it
+ * (a team they left). Without `refs` (a list's rows past its link caps) no
+ * task or plan is read.
  */
 async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: PriorityLinkRef[] | null, mapped: number, now: number): Promise<PriorityItem[]> {
   type Through = Pick<PrioritySessionItem, "task" | "task_status" | "task_priority" | "plan">;
@@ -340,9 +364,10 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
   const standsIn = (c: Doc<"conversations"> | null): c is Doc<"conversations"> => !!c && String(c.priority_id ?? "") === String(p._id) && isLive(linkedSessionState(c, now));
   const asSession = async (c: Doc<"conversations">, through?: Through): Promise<Found> => ({ session: c, mine: await reads.mine(c), through });
   // Every read starts at once (each is memoized per call); what they found is laid down below in the order this list names them.
-  const found: Found[] = await Promise.all([
-    ...(await r.sessionsOf(p, mapped)).map(async (c): Promise<Found> => ((await listable(reads, c)) ? asSession(c) : null)),
-    ...(refs ?? []).map(async (ref): Promise<Found> => {
+  const mappedRows = await r.sessionsOf(p, mapped);
+  const found: Found[] = (await Promise.all<Found | Found[]>([
+    ...mappedRows.map(async (c): Promise<Found> => ((await listable(reads, c)) ? asSession(c) : null)),
+    ...(refs ?? []).map(async (ref): Promise<Found | Found[]> => {
       if (ref.kind === "task") {
         const t = await reads.task(ref.id);
         if (t?.workspace !== p.workspace) return null;
@@ -352,11 +377,11 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
       }
       const plan = await reads.plan(ref.id);
       if (plan?.workspace !== p.workspace) return null;
-      const current = await listable(reads, plan.current_session_id ? await reads.conv(String(plan.current_session_id)) : null);
-      if (standsIn(current)) return asSession(current, { plan: plan.short_id });
+      const standing = (await Promise.all((await planSessions(reads, plan, mappedRows)).map((c) => listable(reads, c)))).filter(standsIn);
+      if (standing.length) return Promise.all(standing.map((c) => asSession(c, { plan: plan.short_id })));
       return { item: { kind: "plan", id: String(plan._id), short_id: plan.short_id, title: plan.title, state: planState(plan), last_active_at: roundActive(plan.updated_at), status: plan.status, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0, by: ref.by } };
     }),
-  ]);
+  ])).flat();
   const sessions = new Map<string, PrioritySessionItem>();
   const others: PriorityItem[] = [];
   for (const f of found) {

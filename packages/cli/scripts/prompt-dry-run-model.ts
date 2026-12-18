@@ -124,6 +124,7 @@ export function startModelProxy(token: string): string {
         if (refused) return new Response(`dry run: ${refused}\n`, { status: 403 });
         // What was checked is what is sent: re-serialized, so no second parser can read the raw text another way (a duplicate key).
         body = JSON.stringify(parsed);
+        if (process.env.TMP_DUMP_MODEL) require("node:fs").writeFileSync(`${process.env.TMP_DUMP_MODEL}/${Date.now()}-${Math.random().toString(36).slice(2,6)}.json`, body);
       }
       const headers = new Headers(req.headers);
       for (const h of ["host", "content-length", "content-encoding", "transfer-encoding"]) headers.delete(h);
