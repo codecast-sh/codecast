@@ -1,5 +1,7 @@
 import { LogoIcon } from "../Logo";
 import { NewSessionShipSwitch } from "../FireAndForget";
+import { ComposeTaskLine } from "../ComposeTaskLine";
+import { useComposeTaskSig } from "../../lib/taskCompose";
 import { NewSessionSharing } from "./NewSessionSharing";
 import { StartLinkNotice } from "../priorities/StartLinkNotice";
 import { FolderSyncControl } from "./FolderSyncControl";
@@ -149,6 +151,8 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const isolatedToggle = useInboxStore((s) => s.isolatedWorktreeMode);
   // The composer's new project switch (NewSessionProjectToggle) words the question.
   const startsProject = useInboxStore((s) => !!s.sessions[conversation._id]?._newProject);
+  // A composer bound to a task (lib/taskCompose) names the task over the question, which asks where to work on it.
+  const taskSig = useComposeTaskSig(conversation._id);
   // An agent type with a cloud agent provider (Cursor: Cursor Cloud Agents):
   // "run in the cloud" is the provider's agent, carried as the launch model
   // key (cloud / cloud:<id>) the daemon already honours. With several (Codex:
@@ -722,16 +726,17 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   return (
     <div className="flex flex-col items-center gap-3">
       {modeSlot && createPortal(<SessionPlacementMenu {...modeProps} onPick={pickPlacement} />, modeSlot)}
+      {headline && <ComposeTaskLine sig={taskSig} />}
       {headline && (
         <h1 className="mb-1 text-center text-xl sm:text-2xl font-medium tracking-tight text-sol-text">
           {currentPath ? <>
-            {startsProject ? "Start a project in" : "What should we build in"}{" "}
+            {startsProject ? "Start a project in" : taskSig ? "Work on it in" : "What should we build in"}{" "}
             <button
               type="button"
               onClick={focusPicker}
               title={`${currentPath}: search folders or paste any path`}
               className="underline decoration-sol-cyan/60 decoration-2 underline-offset-[6px] hover:text-sol-cyan transition-colors"
-            >{currentName}</button>{startsProject ? "" : "?"}
+            >{currentName}</button>{startsProject || taskSig ? "" : "?"}
           </> : <>
             {/* No folder yet: the session can't start without one, and Send
                 stays held (MessageInput) until one is picked. */}

@@ -345,15 +345,16 @@ export async function writeOwnersChange(
   } else if (next.parent_released_at !== facts.parent_released_at) patch.parent_released_at = next.parent_released_at ?? undefined;
   if (facts.role_started && !next.role_started) patch.role_started = undefined;
   if (Object.keys(patch).length) await ctx.db.patch(conversation._id, patch);
-  // A person took it over from its parent: their own thread now, under the parent's priority (lib/priorityLinks inheritLink).
-  if (!change.adoptParent && facts.parent_released_at == null && next.parent_released_at != null && will.people.includes(at.actor)) {
-    await inheritLink(ctx, conversation._id, conversation.parent_conversation_id, conversation.user_id);
-  }
+  // A person took it over from its parent, or joined the owners of a worker no person owned: their own thread now,
+  // under the parent's priority (lib/priorityLinkWrite inheritLink), once the owner cache below is written.
+  const tookOver = facts.parent_released_at == null && next.parent_released_at != null && will.people.includes(at.actor);
+  const joined = !!will.parentSession && !was.people.length && will.people.length > 0;
   // Its standing wait was settled for the agent owner it had: the new one hears it.
   if (change.adoptParent || change.detachParent || (change.restoreParent && next.parent_released_at == null)) await rehandWait(ctx, conversation);
   // The session reports to the person this change named last.
   const named = [...(change.add ?? []), ...(added.includes(authUserId) ? [String(authUserId)] : [])].filter((id) => will.people.includes(id));
   await syncPrimaryOwnerCache(ctx, conversation._id, named[named.length - 1] as Id<"users"> | undefined);
+  if (!change.adoptParent && (tookOver || joined)) await inheritLink(ctx, conversation._id, conversation.parent_conversation_id, conversation.user_id);
   return { added, removed, roleId: (will.role ?? undefined) as Id<"org_roles"> | undefined };
 }
 
