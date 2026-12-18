@@ -5,10 +5,11 @@
 // sessionDecisions calls in and hands over its delivery, so this file never
 // imports that module graph.
 
-import { RUN_OPTION, approvesCommandRun, clipRunOutput, commandLine, runResultText, type CommandRun } from "@codecast/shared/contracts/commandRun";
+import { RUN_ON_LAPTOP, RUN_OPTION, approvesCommandRun, clipRunOutput, commandLine, runResultText, type CommandRun } from "@codecast/shared/contracts/commandRun";
 import { decisionAnswerClientId, parseDecisionAnswer } from "@codecast/shared/contracts/decisionAnswers";
 import type { Doc, Id } from "../_generated/dataModel";
 import { isSessionOwner } from "../sessionOwners";
+import { resolveDeviceSelector, type DeviceSelectorRow } from "./deviceSelector";
 
 type Ctx = { db: any };
 type Row = { _id: Id<"session_decisions">; conversation_id: Id<"conversations">; options: Array<{ label: string }>; run?: CommandRun };
@@ -16,6 +17,30 @@ type Verdict = { status: string; answer_index?: number };
 type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean };
 /** Delivers the answer into the asking session, with the run's result after the tag. */
 export type DeliverRunAnswer = (detail: string) => Promise<void>;
+
+/**
+ * The machine a run card's command runs on, from `--on`. Absent, the asking session's own. `laptop`, the person's
+ * own computer: from a cloud host the laptop that manages it, from a laptop itself. Anything else names one of the
+ * person's devices by label, name or id (resolveDeviceSelector). A value that names no machine is
+ * refused when the card is asked, so the agent hears it then rather than after the person's Yes.
+ */
+export function runDeviceFor(on: string | undefined, asking: string | undefined, devices: DeviceSelectorRow[]): { device_id?: string } | { error: string } {
+  const wanted = on?.trim();
+  if (!wanted) return { device_id: asking };
+  if (wanted === RUN_ON_LAPTOP) {
+    const own = devices.find((d) => d.device_id === asking);
+    if (!own) return { error: "--on laptop: this session runs on no machine of yours, so there is no laptop to send it to. Name the machine instead." };
+    if (!own.is_remote) return { device_id: own.device_id };
+    const laptop = own.cloud_host?.managed_by;
+    if (laptop && devices.some((d) => d.device_id === laptop)) return { device_id: laptop };
+    return { error: "--on laptop: no laptop of yours manages this cloud host. Name the machine instead." };
+  }
+  try {
+    return { device_id: resolveDeviceSelector(devices, wanted) };
+  } catch (e) {
+    return { error: `--on: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
 
 const approves = (row: Row, verdict: Verdict) => verdict.status === "answered" && approvesCommandRun(row, verdict.answer_index ?? -1);
 

@@ -114,6 +114,40 @@ test("a person's Run, one press with no passkey, goes to the session's machine, 
   await expect(t.mutation(api.sessionDecisions.reportCommandRun, { api_token: BEN_TOKEN, decision_id: id, state: "done" })).rejects.toThrow(/not found/);
 });
 
+test("--on sends the run to the machine it names: the laptop managing a cloud host, or a device by id or label; an unknown one is refused at ask", async () => {
+  const { t, ana, conv, as, row, commands } = await seed();
+  const now = Date.now();
+  await t.run(async (ctx: any) => {
+    await ctx.db.patch(conv, { owner_device_id: "dev-host", project_path: "/home/ana/repo" });
+    await ctx.db.insert("devices", { user_id: ana, device_id: "dev-host", label: "Linux - host", platform: "linux", is_remote: true, last_seen: now, cloud_host: { managed_by: "dev-mac", instance_id: "i-1", provider: "aws", state: "running", images: [], logins_held: [], at: now } });
+    await ctx.db.insert("devices", { user_id: ana, device_id: "dev-mac", label: "macOS - Ana Mac", platform: "darwin", last_seen: now });
+  });
+  const askOn = (on: string) => t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: `Run it on ${on}?`, options: [], run: "cast update", run_on: on });
+
+  // The cloud host's folder does not exist on the laptop, so the run carries none.
+  const laptop = await askOn("laptop");
+  expect((await row(laptop.id)).run).toMatchObject({ device_id: "dev-mac" });
+  expect((await row(laptop.id)).run.cwd).toBeUndefined();
+  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: laptop.id, status: "answered", answer_index: 0, grant: await seedPresence(t, ana, "approve", String(laptop.id)) });
+  expect((await commands())[0]).toMatchObject({ command: "run_cast", target_device_id: "dev-mac" });
+
+  expect((await row((await askOn("dev-mac")).id)).run.device_id).toBe("dev-mac");
+  expect((await row((await askOn("macOS - Ana Mac")).id)).run.device_id).toBe("dev-mac");
+  // Naming the session's own machine keeps its folder.
+  expect((await row((await askOn("dev-host")).id)).run).toMatchObject({ device_id: "dev-host", cwd: "/home/ana/repo" });
+  expect((await askOn("nowhere-machine")).error).toMatch(/--on: Unknown device "nowhere-machine"/);
+});
+
+test("--on laptop from a cloud host no laptop manages is refused at ask", async () => {
+  const { t, ana, conv } = await seed();
+  await t.run(async (ctx: any) => {
+    await ctx.db.patch(conv, { owner_device_id: "dev-box" });
+    await ctx.db.insert("devices", { user_id: ana, device_id: "dev-box", label: "Linux - box", platform: "linux", is_remote: true, last_seen: Date.now() });
+  });
+  const asked = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "Update?", options: [], run: "cast update", run_on: "laptop" });
+  expect(asked.error).toMatch(/no laptop of yours manages this cloud host/);
+});
+
 test("a machine that cannot take the run fails the card and tells the session", async () => {
   const { t, ask, as, ana, row, commands, messages } = await seed();
   const { id } = await ask(GRANT);
