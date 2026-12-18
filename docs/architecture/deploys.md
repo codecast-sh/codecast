@@ -909,7 +909,10 @@ order it:
 
 1. queues the rollback (DP18) with the target's `rollback_inputs`, behind
    whatever is going out; on a machine target it asks that machine to run
-   the `rollback` command even with a deploy open: the pause cancels an
+   the `rollback` command, as the target's publisher (the machine's owner,
+   as an automatic send goes), so whoever holds the pause rolls back from
+   any machine, and a send that machine cannot take moves to a standby
+   (DP13). It does so even with a deploy open: the pause cancels an
    open deploy not sending or rolling out (DP17), a deploy in its Gate
    included, and a rollback queued behind one still sending or rolling out
    names it (`waits_for`), so its own Send runs only once that deploy can
