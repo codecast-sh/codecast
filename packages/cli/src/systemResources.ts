@@ -293,6 +293,8 @@ export async function readHostPressure(): Promise<{ load1?: number; cpuCount?: n
 
 export async function collectMachineResources(deviceId: string, snapshot: Map<number, ProcessInfo> | undefined, sessions: Map<string, number>): Promise<MachineResourceSnapshot> {
   const start = Date.now();
+  // Durations come from the monotonic clock: a wall clock stepped back mid-capture made this negative, and the server refuses a negative measurement.
+  const startedMono = performance.now();
   const memoryTotal = os.totalmem();
   const memory = await readMemory(memoryTotal);
   const cpu = cpuPercent();
@@ -308,7 +310,7 @@ export async function collectMachineResources(deviceId: string, snapshot: Map<nu
       ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...memory, ...rates,
     },
     ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), simulatorHolders())))),
-    collectionDurationMs: Date.now() - start,
+    collectionDurationMs: Math.round(performance.now() - startedMono),
     limitations: [...(snapshot ? [] : ["Process capture failed or timed out; process totals and session attribution are unavailable."]), "Process RSS includes shared pages and is not reclaimable memory.", "Shared and detached services may remain after a session moves.", "Network totals cover physical Ethernet/Wi-Fi interfaces; loopback and tunnels are excluded.", "Disk rates cover block devices, including disk images on Mac; they are not per-session I/O.", "Thread counts are not collected by this adapter.", "Processes with more than 32 session owners are left unattributed.", ...(process.platform === "linux" ? ["Process CPU is the ps lifetime average; machine CPU uses the interval between samples."] : [])],
   };
 }

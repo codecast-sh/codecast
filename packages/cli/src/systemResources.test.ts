@@ -96,6 +96,18 @@ test("process capture failure still yields honest machine telemetry", async () =
   expect(report.limitations.some(s => s.includes("Process capture failed"))).toBe(true);
 }, 60000);
 
+test("a wall clock stepped back during a capture still reports a duration of zero or more", async () => {
+  const realNow = Date.now;
+  let calls = 0;
+  // Each read lands an hour earlier than the one before, as an NTP step back would.
+  Date.now = () => realNow() - 3_600_000 * calls++;
+  try {
+    const report = await collectMachineResources("collector-test", undefined, new Map());
+    expect(report.collectionDurationMs).toBeGreaterThanOrEqual(0);
+  } finally {
+    Date.now = realNow;
+  }
+}, 60000);
 
 test("missing memory pressure probes do not falsely recover an incident", () => {
   const now = 1_000_000;
