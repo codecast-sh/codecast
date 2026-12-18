@@ -34,16 +34,17 @@ export function useSyncSecrets(enabled = true) {
     if (ready) recordSyncMeta(SECRETS_FED, { backfilledAt: Date.now() });
   }, [ready]);
   // A secret that became locked to this viewer leaves no activity or previous values behind in this browser. A team
-  // admin still reads a locked secret's activity (secrets.events), so theirs stays.
-  const locked = useInboxStore((s) => Object.values((s as any).secrets ?? {})
-    .filter((r: any) => r?.locked && !isAdminOfTeam(s, String(r.workspace ?? "").startsWith("team:") ? String(r.workspace).slice(5) : null))
-    .map((r: any) => r._id).sort().join(","));
+  // admin still reads a locked secret's activity (secrets.events), so theirs stays. The selector is the map itself, so
+  // the walk runs when the secrets feed changes it, never on other store updates.
+  const secrets = useInboxStore((s) => (s as any).secrets);
   useWatchEffect(() => {
-    if (!locked) return;
-    const { stageSecretHistory } = useInboxStore.getState();
-    const history = ((useInboxStore.getState() as any).secretHistory ?? {}) as Record<string, unknown>;
-    for (const id of locked.split(",")) for (const key of [`events:${id}`, `versions:${id}`]) if (history[key]) stageSecretHistory(key, undefined);
-  }, [locked]);
+    const state = useInboxStore.getState() as any;
+    const history = (state.secretHistory ?? {}) as Record<string, unknown>;
+    for (const r of Object.values(secrets ?? {}) as any[]) {
+      if (!r?.locked || isAdminOfTeam(state, String(r.workspace ?? "").startsWith("team:") ? String(r.workspace).slice(5) : null)) continue;
+      for (const key of [`events:${r._id}`, `versions:${r._id}`]) if (history[key]) state.stageSecretHistory(key, undefined);
+    }
+  }, [secrets]);
 }
 
 const noSubscribe = () => () => {};

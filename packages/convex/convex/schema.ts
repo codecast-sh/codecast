@@ -7042,6 +7042,7 @@ export default defineSchema({
     has_otp: v.optional(v.boolean()),
     exposed_at: v.optional(v.number()), // the value's exposure mark (secrets.exposed_at) when rotated away: a restore puts it back
     value_digest: v.optional(v.string()), // and its digest (secrets.value_digest), likewise
+    current_from: v.optional(v.number()), // when this value became current (its value_updated_at): its window runs to rotated_at
     rotated_at: v.number(),
     rotated_by: v.id("users"),
     expires_at: v.number(),

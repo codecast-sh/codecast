@@ -267,8 +267,9 @@ the Access section show "Old value out" with Rotate.
 user with use, and for anyone whose agents read the current value, until the
 next value. A person who lost use and held only a daemon copy stops receiving
 it. A kept value goes to someone without use only when it reached them while
-it was current, from the rotation before it (or the secret's creation) until
-its own, the window `markExposure` uses too. `recordRedactionSync` judges every
+it was current: from when it became current (`current_from`, stamped as it is
+kept, so a purged or restored neighbour never widens it) until its own
+rotation, the window `markExposure` uses too. `recordRedactionSync` judges every
 row again before a value leaves.
 
 **Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`

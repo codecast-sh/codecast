@@ -104,11 +104,10 @@ export async function feedRow(ctx: any, r: SecretRow, userId: Id<"users">, judge
   const byRole = held && restricted && !readIt;
   const kept: ValueRef[] = [];
   const reached: number[] = [];
-  // by_secret orders by rotated_at: each kept value was current from the rotation before it (or the secret's creation) until its own.
-  const versions: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", r._id)).collect();
-  for (const [i, ver] of [...versions.entries()].reverse()) {
-    if (ver.expires_at <= now || ver.workspace !== r.workspace) continue;
-    const between = { from: i > 0 ? versions[i - 1].rotated_at : r.created_at, before: ver.rotated_at };
+  for (const ver of await liveVersions(ctx, r._id, now)) {
+    if (ver.workspace !== r.workspace) continue;
+    // Its own stamp, never a neighbour row's (purged, or deleted by a restore); a version kept before the stamp counts no reach.
+    const between = { from: ver.current_from ?? ver.rotated_at, before: ver.rotated_at };
     const reachedIt = (!held || byRole) && (await reachedUser(ctx, r, userId, { between }));
     if (held || reachedIt) kept.push(valueRefOf(ver));
     if (reachedIt) reached.push(kept.length);
