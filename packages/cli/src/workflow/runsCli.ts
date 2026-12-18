@@ -265,15 +265,21 @@ export async function showRun(deps: PublishDeps, ref: string, options: { session
   const labels = new Map<string, string>((got?.workflow?.nodes ?? []).map((n: { id: string; label?: string }) => [n.id, n.label ?? n.id]));
   console.log(formatRunDetail(run, labels, Date.now(), gateAnswers(got?.workflow?.edges ?? []), typeof place?.since === "number" ? place : null));
   if (run.status === "failed") console.log(fmt.muted(`\n  ${restartHint(run, await stopWords(run, got?.workflow?.nodes ?? null))}`));
-  else if (run.status === "running" || run.status === "paused" || run.status === "pending") console.log(fmt.muted(`\n  stop it: cast workflow cancel ${ref}`));
+  else if (run.status === "running" || run.status === "paused" || run.status === "pending") console.log(fmt.muted(`\n  stop it: cast workflow cancel ${ref} --reason "<why>"`));
 }
 
 /** `cast workflow cancel <run>`. */
-export async function cancelRun(deps: PublishDeps, ref: string, options: { json?: boolean }): Promise<void> {
+export async function cancelRun(deps: PublishDeps, ref: string, options: { json?: boolean; reason?: string }): Promise<void> {
   const run = await runByRef(deps, ref).catch((e: Error) => fail(e.message));
   if (!run) fail(`${ref} has no run`);
   if (run.status === "completed" || run.status === "failed") fail(`${ref}'s run already ended (${run.status}); nothing to cancel`);
-  const result = await apiPost(deps, "/cli/workflow-runs/cancel", { run_id: run._id }, { exitOnError: false }).catch((e: Error) =>
+  // The run's stop names this session and the reason, so who cancelled what and why reads from the run (ct-114124).
+  // A backend from before that refuses the two fields: the stop is asked again without them.
+  const from = deps.detectCurrentSessionId() ?? undefined;
+  const body = { run_id: run._id, ...(from ? { from_session: from } : {}), ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}) };
+  const cancel = (b: Record<string, unknown>) => apiPost(deps, "/cli/workflow-runs/cancel", b, { exitOnError: false });
+  const result = await cancel(body)
+    .catch((e: unknown) => (isOlderBackendRefusal(e) ? cancel({ run_id: run._id }) : Promise.reject(e))).catch((e: Error) =>
     fail(/no \/cli\/workflow-runs\/cancel route/.test(e.message) ? `${e.message} Stop it from the run's page on the web meanwhile.` : e.message),
   );
   // A runner on this machine stops now rather than at its next report.

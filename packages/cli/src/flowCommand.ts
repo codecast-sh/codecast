@@ -406,6 +406,10 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
             : `${found.label} works on a change, and ${task} has no branch here yet: run it from inside the session that made the change (its own edits), or name the change with --branch or --pr`);
           process.exit(1);
         }
+        if ("several" in taken) {
+          console.error(`${found.label} works on a change, and ${taken.several.length} branches here tie to ${task} (${taken.several.join(", ")}); name the one to run with --branch`);
+          process.exit(1);
+        }
         if ("branch" in taken) {
           branch = taken.branch;
           if (taken.found) console.error(dim(`  ${task}'s change is ${taken.branch}: ${taken.found}`));

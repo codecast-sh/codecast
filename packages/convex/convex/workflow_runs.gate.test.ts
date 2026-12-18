@@ -297,6 +297,14 @@ describe("withdrawing a gate (the-line.md L4)", () => {
     expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user" });
   });
 
+  // ct-114124: the stop names the session that ran it and the reason it gave, on the run and on its task.
+  test("cast workflow cancel keeps the cancelling session and its reason in the stop", async () => {
+    const { ctx, tables } = await seed({ conversations: [{ _id: "conversations_canceller", session_id: "sess-canceller", short_id: "jx7cncl", user_id: HOST, team_id: TEAM, message_count: 2 }] });
+    await pause(ctx);
+    await (cancelFromCli as any)._handler(ctx, { api_token: TOKEN, run_id: RUN, from_session: "sess-canceller", reason: "superseded by a newer run" });
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user (session jx7cncl): superseded by a newer run" });
+  });
+
   test("a run that ends takes back a decision its presenter posted that no gate took up, and nothing else", async () => {
     // What another station posts (a proposal for an expectation) is answered on its own and stays.
     // sd-1072 on ct-61115: Present posted it, the card refused the report until

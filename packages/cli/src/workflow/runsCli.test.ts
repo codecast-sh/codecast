@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { fetchRuns, formatRunDetail, gateAnswers, restartHint, runByRef, slimRun, stopWords, type RunListRow } from "./runsCli.js";
+import { cancelRun, fetchRuns, formatRunDetail, gateAnswers, restartHint, runByRef, slimRun, stopWords, type RunListRow } from "./runsCli.js";
 import { leasePlaceWords } from "@codecast/shared/contracts/leasePlace";
 
 const SITE = "https://x.test";
@@ -42,6 +42,27 @@ describe("workflow run rows", () => {
     expect(rows[0]).not.toHaveProperty("graph_nodes");
     expect(rows[0].node_statuses?.[0]).not.toHaveProperty("session");
     expect(JSON.stringify(rows).length).toBeLessThan(400);
+  });
+
+  // ct-114124: the run's stop names the session that cancelled it and why, and a backend from before is still stopped.
+  test("a cancel sends the calling session and the reason, and a backend from before them is asked plainly", async () => {
+    const live = { ...heavy, _id: "r9", status: "running", current_node_id: "land__merge" };
+    for (const old of [false, true]) {
+      calls.length = 0;
+      answer = (p, body) =>
+        p === "/cli/workflow-runs/cancel"
+          ? old && body.reason ? { status: 500, json: { error: "ArgumentValidationError: Object contains extra field `reason` that is not in the validator." } } : { json: { run_id: "r9", was: "running", cancelled: true } }
+          : { json: { runs: [live] } };
+      const log = console.log;
+      console.log = () => {};
+      try {
+        await cancelRun({ ...deps, detectCurrentSessionId: () => "sess-1" }, "ct-9", { reason: "superseded by a newer run" });
+      } finally {
+        console.log = log;
+      }
+      const sent = calls.filter((c) => c.path === "/cli/workflow-runs/cancel").map((c) => c.body);
+      expect(sent).toEqual(old ? [{ run_id: "r9", from_session: "sess-1", reason: "superseded by a newer run" }, { run_id: "r9" }] : [{ run_id: "r9", from_session: "sess-1", reason: "superseded by a newer run" }]);
+    }
   });
 
   test("--sessions keeps the station sessions", async () => {
