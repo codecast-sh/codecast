@@ -121,7 +121,7 @@ describe("daemon restart gating", () => {
       fs.writeFileSync(path.join(moduleDir, "update.ts"), src("update.ts"));
       fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "@codecast/cli", version }));
       const deps = {
-        fs, path, fixtureModuleDir: moduleDir, daemonVersion: "1.1.124",
+        fs, path, fixtureModuleDir: moduleDir, daemonVersion: "1.1.124", RUNS_FROM_SOURCE: false,
         daemonBuildUnchanged, sourceRestartState: boot ? { bootId: boot } : null,
         sourceBuildIdOnDisk: async () => build, vetoedDiskVersion: null,
         log: () => {}, logLifecycle: () => {}, flushRemoteLogs: async () => {},
