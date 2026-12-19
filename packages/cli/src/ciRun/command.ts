@@ -111,17 +111,19 @@ function fetchMirror(mirror: string, branch: string, sha: string): void {
  * code off a host that holds the repository's secrets. Returns why the run is refused, or null. The branch is fetched
  * into FETCH_HEAD and checked in one step under the mirror's lock, so no ref is left behind to collide with a later
  * branch nested under its name (`foo` then `foo/bar`). A fetch that fails for any other reason (the network) throws:
- * that run is infra, and another attempt may pass.
+ * that run is infra, and another attempt may pass. `gone` marks a branch the repository no longer has: its landing
+ * landed and was deleted, or was dropped, so nothing waits on the run and it ends superseded, not as a red (9 of
+ * Union's 11 "infra" landing reds on Dec 18 were runs queued for branches deleted by the time a host took them).
  */
-export function landingRefusal(mirror: string, landing: string, sha: string): string | null {
-  if (!/^[\w./-]+$/.test(landing) || landing.startsWith("-")) return `"${landing}" is not a branch name`;
+export function landingRefusal(mirror: string, landing: string, sha: string): { why: string; gone?: true } | null {
+  if (!/^[\w./-]+$/.test(landing) || landing.startsWith("-")) return { why: `"${landing}" is not a branch name` };
   const script = `git -C "$1" ls-remote --exit-code origin "refs/heads/$2" >/dev/null; rc=$?; [ $rc = 2 ] && exit 12; [ $rc = 0 ] || exit 1
 git -C "$1" fetch -q origin "refs/heads/$2" || exit 1
 git -C "$1" merge-base --is-ancestor "$3" FETCH_HEAD || exit 11`;
   const r = sh("flock", [`${mirror}.lock`, "sh", "-c", script, "_", mirror, landing, sha], { timeoutMs: 10 * 60_000 });
   if (r.code === 0) return null;
-  if (r.code === 12) return `the repository has no branch ${landing}`;
-  if (r.code === 11) return `${sha.slice(0, 12)} is not on the repository's branch ${landing}: a landing run tests only the repository's own branches`;
+  if (r.code === 12) return { why: `the repository has no branch ${landing}`, gone: true };
+  if (r.code === 11) return { why: `${sha.slice(0, 12)} is not on the repository's branch ${landing}: a landing run tests only the repository's own branches` };
   throw new Error(`fetching branch ${landing} into ${mirror}: ${r.err}`);
 }
 
@@ -222,8 +224,8 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   // lease finishes as refused, so the asker reads why instead of watching it retried into infra.
   const offBranch = opts.landing && !opts.unsandboxed ? landingRefusal(source, opts.landing, sha) : null;
   if (offBranch) {
-    deps.log(`not run: ${offBranch}`);
-    concluded("refused");
+    deps.log(`not run: ${offBranch.why}`);
+    concluded(offBranch.gone ? `superseded: ${offBranch.why}` : "refused");
     return RUN_EXIT.refused;
   }
   // Admission (ci.toml [host]): a sandboxed run starts only on a host with the memory and headroom it needs. The pool

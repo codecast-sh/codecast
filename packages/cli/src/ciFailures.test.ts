@@ -181,7 +181,7 @@ describe("review fixes (ct-113778)", () => {
     const lease = (sha: string, conclusion: string | null, event: CiLeaseRow["event"] = "push"): CiLeaseRow =>
       ({ sha, lane: "linux", event, status: "done", conclusion, host: "ci-1", run_id: `l-${sha}`, landing: event === "pull_request" ? "land/9" : null, queued_at: 10, claimed_at: 20 });
     const runs = [run("a", green()), run("b", red())];
-    const leases = [lease("a", "success"), lease("b", "failure"), lease("c", "infra"), lease("d", "refused"), lease("e", "superseded by f00"), lease("f", "success"), lease("g", "infra", "pull_request")];
+    const leases = [lease("a", "success"), lease("b", "failure"), lease("c", "infra"), lease("d", "refused"), lease("e", "superseded by f00"), lease("f", "success"), lease("g", "infra", "pull_request"), lease("h", "superseded: the repository has no branch land/9", "pull_request")];
     expect(noVerdictRuns(leases, runs).map((r) => [r.sha, r.run_kind, r.no_verdict])).toEqual([["c", "main", "infra"], ["d", "main", "refused"], ["g", "landing", "infra"]]);
     const rep = failureReport(runs, leases, world([["a", []], ["b", []], ["c", []], ["d", []]]), 0);
     expect(rep.kinds.main).toMatchObject({ runs: 4, red: 3, by_cause: { infra: 2 } });
