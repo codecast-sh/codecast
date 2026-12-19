@@ -265,6 +265,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "hooks/inboxWarm.ts:pendingShortRefs": NO_WARM,
   "hooks/inboxWarm.ts:loopRefs": NO_WARM,
   "hooks/inboxWarm.ts:stopLoop": NO_WARM,
+  "hooks/inboxWarm.ts:primedWindows": { shared: "jump windows a navigator hover or a bookmark fetched over HTTP; the sim draws neither, so it primes none" },
   "hooks/useStorageImageUrl.ts:urlCache": IMAGE_URLS,
   "hooks/useStorageImageUrl.ts:loadedSrcs": IMAGE_URLS,
   "hooks/useStorageImageUrl.ts:persistScheduled": IMAGE_URLS,
