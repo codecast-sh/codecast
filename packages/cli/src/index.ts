@@ -223,7 +223,7 @@ import { buildImplementerPrompt as _buildImplementerPrompt, buildCriticPrompt, r
 // ordinary invocation pays for it (see the laziness rule in commandGroups.ts).
 const prompts = () => import("@inquirer/prompts");
 import { type Config, getAgentArgs, isCloudMirrorEnabled } from "./config/types.js";
-import { applyManagedPolicy, exitIfPolicyBlocks, lockedConfigKey, managedByLabel, policyRefusal, readManagedProfile, snippetPolicyRefusal, writeEffectivePolicyFile } from "./config/managedPolicy.js";
+import { applyManagedPolicy, exitIfPolicyBlocks, serverOverlay, lockedConfigKey, managedByLabel, policyRefusal, readManagedProfile, snippetPolicyRefusal, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import { removedDeviceMessage } from "@codecast/shared/contracts/managedPolicy";
 import { readProviderKeyStore, writeProviderKeyStore } from "./providerKeyStore.js";
 import { addVault, findVault, listVaults, removeVault, setVaultMirroring } from "./vault/vaultRegistry.js";
@@ -262,6 +262,7 @@ function daemonSpawnOptions() {
 }
 
 const program = new Command();
+program.addHelpText("afterAll", () => serverOverlay.help());
 // Both SessionStart hooks print into the agent's context, so neither may meet the update notice.
 const isStableContextFastPath = isStableContextFastPathArgv(process.argv) || isTaskContextFastPath(process.argv) || isRelayHookArgv(process.argv);
 
@@ -728,7 +729,7 @@ let warnedAboutDecryptFailure = false;
 
 function readConfig(): Config | null {
   if (!fs.existsSync(CONFIG_FILE)) {
-    return null;
+    return serverOverlay.only();
   }
   const content = fs.readFileSync(CONFIG_FILE, "utf-8");
   const config = applyManagedPolicy(JSON.parse(content) as Config);
@@ -748,7 +749,7 @@ function readConfig(): Config | null {
     }
     if (storedPlain) writeConfig(config);
   }
-  return config;
+  return serverOverlay.apply(config);
 }
 
 function writeConfig(config: Config): void {

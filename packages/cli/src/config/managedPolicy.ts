@@ -241,6 +241,18 @@ export function stripManagedPolicy<T extends Config>(config: T): T {
   return out as T;
 }
 
+/**
+ * The overlay for the server a command picked (servers/select.ts, loaded by the CLI entry only when a
+ * servers.json or `--server` is there) puts itself here. Unset, as in the daemon and on a machine with one
+ * server, every reader hands the config back as it is.
+ */
+export const serverOverlay = {
+  apply: <T extends Config>(config: T): T => config,
+  strip: <T extends Config>(config: T): T => config,
+  only: (): Config | null => null,
+  help: (): string => "",
+};
+
 /** Config keys a policy key decides, for `cast config`. excluded_paths is absent: the person may add their own. */
 const LOCKED_CONFIG_KEYS: Record<string, ManagedPolicyKey> = {
   convex_url: "convex_url",

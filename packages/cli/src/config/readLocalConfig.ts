@@ -7,12 +7,12 @@ import * as path from "node:path";
 import type { Config } from "./types.js";
 import { defaultConfigDir } from "./configDir.js";
 import { readConfigFile, sharedConfigFile } from "./sharedConfig.js";
-import { applyManagedPolicy } from "./managedPolicy.js";
+import { applyManagedPolicy, serverOverlay } from "./managedPolicy.js";
 
 /** The config with managed policy laid over it, or null when absent/unparseable. */
 export function readLocalConfig(): Config | null {
   const config = readConfigFile(sharedConfigFile(defaultConfigDir()));
-  return config && applyManagedPolicy(config);
+  return config ? serverOverlay.apply(applyManagedPolicy(config)) : serverOverlay.only();
 }
 
 /**

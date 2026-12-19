@@ -107,7 +107,6 @@ export function writeServerStore(store: ServerStore, configDir: string = default
   atomicWriteFile(serversPath(configDir), JSON.stringify({ version: 1, servers, rules: store.rules }, null, 2) + "\n", { mode: 0o600 });
 }
 
-
 /** Change one stored server's fields, rewriting the file whole. Returns false when the server is not stored. */
 export function updateStoredServer(name: string, fields: Partial<StoredServer>, configDir: string = defaultConfigDir(), defaultUrl?: string): boolean {
   const store = readServerStore(configDir, defaultUrl);
