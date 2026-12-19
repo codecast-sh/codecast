@@ -10,7 +10,7 @@ export const PATCH_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
   "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
   "setActiveProjectFilter", "setCloudSessionMode", "setCloudSharedCheckout", "setConversationAgent",
-  "setConversationAgentDefinition", "setConversationClaudeProfile", "setConversationCodexProfile", "setConversationModel", "setCurrentConversation", "setCurrentSession",
+  "setConversationAgentDefinition", "setConversationClaudeProfile", "setConversationCodexProfile", "setConversationOpencodeProfile", "setConversationModel", "setCurrentConversation", "setCurrentSession",
   "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
   "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
   "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",

@@ -8,7 +8,14 @@ const device = {
     can_launch: true,
     profiles: [{ id: "work", models: [{ id: "gpt-5-work", name: "GPT Work" }, { id: "same", name: "same" }, { id: "bare" }] }],
   },
-  agent_profile_looks: { codex: { work: { name: "Work", icon: "zap" as const, color: "green" as const } } },
+  opencode_profiles: {
+    can_launch: true,
+    profiles: [{ id: "go", models: [{ id: "opencode-go/kimi-k3" }, { id: "opencode-go/glm-5", name: "GLM 5" }] }],
+  },
+  agent_profile_looks: {
+    codex: { work: { name: "Work", icon: "zap" as const, color: "green" as const } },
+    opencode: { go: { name: "Go plan", icon: "kimi" as const, color: "violet" as const } },
+  },
 };
 
 describe("sessionProfileIdOf", () => {
@@ -16,6 +23,7 @@ describe("sessionProfileIdOf", () => {
     expect(sessionProfileIdOf({ agent_type: "codex", codex_profile: "work" })).toBe("work");
     expect(sessionProfileIdOf({ agent_type: "claude_code", claude_profile: "go" })).toBe("go");
     expect(sessionProfileIdOf({ claude_profile: "go" })).toBe("go");
+    expect(sessionProfileIdOf({ agent_type: "opencode", opencode_profile: "go" })).toBe("go");
   });
 
   test("another agent's field, a cleared one or an agent with no profiles is none", () => {
@@ -23,6 +31,9 @@ describe("sessionProfileIdOf", () => {
     expect(sessionProfileIdOf({ agent_type: "claude_code", codex_profile: "work" })).toBeNull();
     expect(sessionProfileIdOf({ agent_type: "codex", codex_profile: null })).toBeNull();
     expect(sessionProfileIdOf({ agent_type: "gemini", codex_profile: "work" })).toBeNull();
+    expect(sessionProfileIdOf({ agent_type: "opencode", codex_profile: "work", claude_profile: "go" })).toBeNull();
+    expect(sessionProfileIdOf({ agent_type: "codex", opencode_profile: "go" })).toBeNull();
+    expect(sessionProfileIdOf({ agent_type: "opencode", opencode_profile: null })).toBeNull();
     expect(sessionProfileIdOf(undefined)).toBeNull();
   });
 });
@@ -32,6 +43,7 @@ describe("sessionProfileModelOf", () => {
     expect(sessionProfileModelOf({ agent_type: "codex", codex_profile_model: "gpt-5-work", model: "x" })).toBe("gpt-5-work");
     expect(sessionProfileModelOf({ agent_type: "codex", model: "x" })).toBe("x");
     expect(sessionProfileModelOf({ agent_type: "codex" })).toBeNull();
+    expect(sessionProfileModelOf({ agent_type: "opencode", opencode_profile_model: "opencode-go/kimi-k3", codex_profile_model: "other" })).toBe("opencode-go/kimi-k3");
   });
 });
 
@@ -69,6 +81,16 @@ describe("sessionProfileFor", () => {
 
   test("a claude session still resolves from claude's own looks", () => {
     expect(sessionProfileFor(device, { agent_type: "claude_code", claude_profile: "go", claude_profile_model: "kimi-k3" })).toMatchObject({ name: "OpenCode Go", icon: "kimi", modelName: "Kimi K3" });
+  });
+
+  test("an opencode session resolves from the opencode fields and its own looks, with no display name when the inventory lists none", () => {
+    expect(sessionProfileFor(device, { agent_type: "opencode", opencode_profile: "go", opencode_profile_model: "opencode-go/kimi-k3" })).toEqual({ id: "go", name: "Go plan", icon: "kimi", color: "violet", modelId: "opencode-go/kimi-k3", modelName: null });
+    expect(sessionProfileFor(device, { agent_type: "opencode", opencode_profile: "go", opencode_profile_model: "opencode-go/glm-5" })).toMatchObject({ modelName: "GLM 5" });
+  });
+
+  test("the codex looks never dress an opencode profile of the same id", () => {
+    const shared = { opencode_profiles: device.opencode_profiles, agent_profile_looks: { codex: { go: { icon: "zap" as const } } } };
+    expect(sessionProfileFor(shared, { agent_type: "opencode", opencode_profile: "go" })).toMatchObject({ icon: "plug" });
   });
 
   test("a session with no profile has nothing to show", () => {

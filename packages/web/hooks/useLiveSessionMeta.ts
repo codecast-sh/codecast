@@ -16,10 +16,10 @@ export function liveSessionMetaOf(s: ReturnType<typeof useInboxStore.getState>, 
   if (!conversationId) return undefined;
   const id = s.resolveLiveSessionId(conversationId);
   const sess = s.sessions[id] as
-    | { model?: string | null; effort?: string | null; agent_type?: string; session_id?: string; owner_device_id?: string | null; agent_definition?: string | null; target_device_id?: string | null; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null }
+    | { model?: string | null; effort?: string | null; agent_type?: string; session_id?: string; owner_device_id?: string | null; agent_definition?: string | null; target_device_id?: string | null; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null }
     | undefined;
   const conv = s.conversations[id] as
-    | { model?: string | null; effort?: string | null; agent_type?: string; session_id?: string; owner_device_id?: string | null; agent_definition?: string | null; target_device_id?: string | null; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; cloud_agent_archived?: boolean }
+    | { model?: string | null; effort?: string | null; agent_type?: string; session_id?: string; owner_device_id?: string | null; agent_definition?: string | null; target_device_id?: string | null; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; cloud_agent_archived?: boolean }
     | undefined;
   if (!sess && !conv) return undefined;
   return {
@@ -38,6 +38,9 @@ export function liveSessionMetaOf(s: ReturnType<typeof useInboxStore.getState>, 
     /** The Codex profile and its model id (store/agentProfileSlice). */
     codexProfile: conv?.codex_profile === null ? undefined : conv?.codex_profile ?? sess?.codex_profile ?? undefined,
     codexProfileModel: conv?.codex_profile_model === null ? undefined : conv?.codex_profile_model ?? sess?.codex_profile_model ?? undefined,
+    /** The OpenCode profile and its model id (store/agentProfileSlice). */
+    opencodeProfile: conv?.opencode_profile === null ? undefined : conv?.opencode_profile ?? sess?.opencode_profile ?? undefined,
+    opencodeProfileModel: conv?.opencode_profile_model === null ? undefined : conv?.opencode_profile_model ?? sess?.opencode_profile_model ?? undefined,
     /** A cloud agent session's agent archived on the provider's site. */
     cloudAgentArchived: conv?.cloud_agent_archived === true,
   };

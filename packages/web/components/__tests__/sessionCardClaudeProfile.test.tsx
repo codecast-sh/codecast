@@ -18,7 +18,8 @@ const readState = mockInboxStore(() => ({
     claude_profiles: { hash: "a", collected_at: 1, can_launch: true, profiles: [{ id: "go", models: [{ id: "kimi-k3", name: "Kimi K3", aliases: [] }] }] },
     claude_profile_looks: { go: { name: "OpenCode Go", icon: "kimi", color: "violet" } },
     codex_profiles: { hash: "b", collected_at: 1, can_launch: true, profiles: [{ id: "work", models: [{ id: "gpt-6-astra", name: "Astra" }] }] },
-    agent_profile_looks: { codex: { work: { name: "Work login", icon: "kimi", color: "green" } } },
+    opencode_profiles: { hash: "c", collected_at: 1, can_launch: true, profiles: [{ id: "go", models: [{ id: "opencode-go/glm-5", name: "GLM Five" }] }] },
+    agent_profile_looks: { codex: { work: { name: "Work login", icon: "kimi", color: "green" } }, opencode: { go: { name: "Go plan", icon: "kimi", color: "orange" } } },
   }],
   machineRosterLive: true,
   clientState: { ...(realInboxStore.useInboxStore.getState().clientState ?? {}), ui: { show_model_badge: true, show_agent_icon: true } },
@@ -97,6 +98,26 @@ describe("SessionCard: a Codex profile session", () => {
     const profiled = render(codex);
     expect(profiled.html).toContain(KIMI);
     expect(profiled.reads).toBe(plain.reads);
+  });
+});
+
+describe("SessionCard: an OpenCode profile session", () => {
+  const opencode = { agent_type: "opencode", opencode_profile: "go", opencode_profile_model: "opencode-go/glm-5", model: "opencode-go/glm-5" };
+
+  test("wears its profile's icon from the shared looks and shows its model's display name", () => {
+    const { html } = render(opencode);
+    expect(html).toContain(KIMI);
+    expect(html).toContain("text-sol-orange");
+    expect(html).toContain("GLM Five");
+  });
+
+  test("a Codex profile on an OpenCode row dresses nothing", () => {
+    expect(render({ agent_type: "opencode", codex_profile: "work", model: "opencode-go/glm-5" }).html).not.toContain("text-sol-green");
+    expect(render({ agent_type: "opencode", model: "opencode-go/glm-5" }).html).not.toContain("GLM Five");
+  });
+
+  test("mounts no store subscription of its own for the look", () => {
+    expect(render(opencode).reads).toBe(render({ agent_type: "opencode", model: "opencode-go/glm-5" }).reads);
   });
 });
 

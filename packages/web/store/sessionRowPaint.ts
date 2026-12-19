@@ -1,7 +1,7 @@
 // What a session row shows for its folder and Claude provider profile, painted
 // inside a store action's draft (inboxStore).
 import { paintClaudeProfile } from "./claudeProfileSlice";
-import { paintCodexProfile } from "./agentProfileSlice";
+import { paintAgentProfile } from "./agentProfileSlice";
 
 // A session row's folder: a stub's own (updateSessionProject), or a server row's through its reconfigureSession.
 export function paintSessionProject(draft: any, id: string, projectPath: string, gitRoot = projectPath, opts: { onlyExisting?: boolean } = {}) {
@@ -24,9 +24,10 @@ export function paintReconfigure(draft: any, convId: string, args: Record<string
     const profile = args.claude_profile as string | null;
     paintClaudeProfile(draft, convId, profile, profile && args.model && args.model !== "default" ? args.model : null);
   }
-  if (args.codex_profile !== undefined) {
-    const profile = args.codex_profile as string | null;
-    paintCodexProfile(draft, convId, profile, profile && args.model && args.model !== "default" ? args.model : null);
+  for (const agent of ["codex", "opencode"] as const) {
+    if (args[`${agent}_profile`] === undefined) continue;
+    const profile = args[`${agent}_profile`] as string | null;
+    paintAgentProfile(draft, agent, convId, profile, profile && args.model && args.model !== "default" ? args.model : null);
   }
 }
 
@@ -51,6 +52,7 @@ export function yieldLaunchFields(draft: any, id: string, created: Record<string
     ...(sent.project_path !== undefined ? ["project_path", "git_root"] : []),
     ...(sent.claude_profile !== undefined ? ["claude_profile", "claude_profile_model", "model"] : []),
     ...(sent.codex_profile !== undefined ? ["codex_profile", "codex_profile_model", "model"] : []),
+    ...(sent.opencode_profile !== undefined ? ["opencode_profile", "opencode_profile_model", "model"] : []),
   ];
   for (const f of fields) for (const t of ["sessions", "conversations"]) delete draft.pending?.[`${t}:${id}:${f}`];
   if (sent.project_path !== undefined && typeof created.project_path === "string") paintSessionProject(draft, id, created.project_path, created.git_root ?? created.project_path, { onlyExisting: true });
@@ -58,8 +60,9 @@ export function yieldLaunchFields(draft: any, id: string, created: Record<string
     const profile = (created.claude_profile ?? null) as string | null;
     paintClaudeProfile(draft, id, profile, profile ? created.model ?? null : null, { model: created.model ?? undefined });
   }
-  if (sent.codex_profile !== undefined) {
-    const profile = (created.codex_profile ?? null) as string | null;
-    paintCodexProfile(draft, id, profile, profile ? created.model ?? null : null, { model: created.model ?? undefined });
+  for (const agent of ["codex", "opencode"] as const) {
+    if (sent[`${agent}_profile`] === undefined) continue;
+    const profile = (created[`${agent}_profile`] ?? null) as string | null;
+    paintAgentProfile(draft, agent, id, profile, profile ? created.model ?? null : null, { model: created.model ?? undefined });
   }
 }

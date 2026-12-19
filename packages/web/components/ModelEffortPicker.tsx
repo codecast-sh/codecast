@@ -32,7 +32,7 @@ import { ClaudeProfileModelRows, ClaudeProfileRows, type ClaudeProfileScope } fr
 import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
 import { claudeProfilesWithLooks, launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { claudeProfileRowSig, commitClaudeProfilePick, claudeProfileScopeMode, viewerRunsSession } from "../lib/claudeProfilePick";
-import { useLaunchCodexProfile } from "../hooks/useLaunchCodexProfile";
+import { useLaunchAgentProfile } from "../hooks/useLaunchAgentProfile";
 
 // First-class model/effort control for the web. The commit rails live in
 // lib/modelSwitch.ts (shared with the mobile switcher); this module owns the
@@ -362,14 +362,14 @@ export function useLaunchModel(conversationId: string) {
   const agentType = live?.agentType ?? "claude_code";
   const { defaultKey } = useDefaultModelPin(agentType);
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
-  // A Codex stub on a profile holds that profile's own model id, which is no catalog model.
-  const modelKey = modelFitsAgent(live?.model, agentType) && !(agentType === "codex" && live?.codexProfile)
+  // A Codex or OpenCode stub on a profile holds that profile's own model id, which is no catalog model.
+  const modelKey = modelFitsAgent(live?.model, agentType) && !(agentType === "codex" && live?.codexProfile) && !(agentType === "opencode" && live?.opencodeProfile)
     ? modelOptionKey(live?.model, agentType)
     : "default";
   const opt = findModelOption(agentType, modelKey);
   const claudeProfile = useLaunchClaudeProfile(conversationId, agentType, live);
-  const codexProfile = useLaunchCodexProfile(conversationId, agentType, live);
-  const profileScope = claudeProfile ?? codexProfile;
+  const agentProfile = useLaunchAgentProfile(conversationId, agentType, live);
+  const profileScope = claudeProfile ?? agentProfile;
   // A cloud agent launch runs at its provider's effort, whatever one was picked before.
   const cloudLaunch = !!cloudAgentProviderForLaunch(agentType, modelKey);
   const pinLabel = defaultKey ? findModelOption(agentType, defaultKey)?.label ?? defaultKey : undefined;

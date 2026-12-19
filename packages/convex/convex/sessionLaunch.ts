@@ -1,6 +1,6 @@
 import { AGENT_MODEL_CONFIG, findModelOption, fromConvexAgentType, isHostedAgentType, localAgentTypeOf, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
-import { opencodeProfileMoveRefusal, opencodeProfileResumeArgs, opencodeProfileRestartRefusal, opencodeProfileRestartRefusalOn, refuseOpencodeProfileHandoff, refuseHostedOpencodeProfile, type OpencodeProfileDevice, type OpencodeProfiledRow } from "./opencodeProfileLaunch";
+import { opencodeProfileMoveRefusal, opencodeProfileReconfigure, opencodeProfileResumeArgs, opencodeProfileRestartRefusal, opencodeProfileRestartRefusalOn, refuseOpencodeProfileHandoff, refuseHostedOpencodeProfile, type OpencodeProfileDevice, type OpencodeProfiledRow } from "./opencodeProfileLaunch";
 import { codexProfileMoveRefusal, codexProfileReconfigure, codexProfileResumeArgs, codexProfileRestartRefusal, codexProfileRestartRefusalOn, refuseCodexProfileHandoff, refuseHostedCodexProfile, type CodexProfileDevice, type CodexProfiledRow } from "./codexProfileLaunch";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -340,19 +340,18 @@ export function claudeProfileReconfigure(
  * reconfigureSession's profile pick, whichever agent's. A session has one agent,
  * so two profile strings are refused. A `null` beside a string is one call that
  * switches agent while a profile is picked (the null clears the agent left, the
- * string sets the agent entered), so both patches apply and `model` is the
+ * string sets the agent entered), so every patch applies and `model` is the
  * string side's.
  */
 export function profileReconfigure(
   agentType: string,
-  args: { claude_profile?: string | null; codex_profile?: string | null; model?: string },
-): ReturnType<typeof claudeProfileReconfigure> | ReturnType<typeof codexProfileReconfigure> {
-  if (typeof args.claude_profile === "string" && typeof args.codex_profile === "string") throw new Error("Pick one profile at a time");
-  const claude = claudeProfileReconfigure(agentType, args);
-  const codex = codexProfileReconfigure(agentType, args);
-  if (!claude || !codex) return claude ?? codex;
-  const [cleared, picked] = typeof args.claude_profile === "string" ? [codex, claude] : [claude, codex];
-  return { patch: { ...cleared.patch, ...picked.patch } as any, providerModel: picked.providerModel };
+  args: { claude_profile?: string | null; codex_profile?: string | null; opencode_profile?: string | null; model?: string },
+): { patch: Record<string, string | undefined>; providerModel: boolean } | null {
+  if ([args.claude_profile, args.codex_profile, args.opencode_profile].filter((p) => typeof p === "string").length > 1) throw new Error("Pick one profile at a time");
+  const picks = [claudeProfileReconfigure(agentType, args), codexProfileReconfigure(agentType, args), opencodeProfileReconfigure(agentType, args)].filter((p) => p !== null);
+  if (picks.length <= 1) return picks[0] ?? null;
+  const picked = picks.find((p) => p.providerModel) ?? picks[picks.length - 1]!;
+  return { patch: Object.assign({}, ...picks.filter((p) => p !== picked).map((p) => p.patch), picked.patch), providerModel: picked.providerModel };
 }
 
 /** Where a fork that keeps its source's profile runs: the source's own machine,

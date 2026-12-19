@@ -11,6 +11,7 @@ import { deviceDisplayName, type DeviceClaudeProfileInventory } from '@codecast/
 import type { ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
 import type { AgentProfileLooks } from '@codecast/shared/contracts/agentProfile';
 import type { DeviceCodexProfileInventory } from '@codecast/shared/contracts/codexProfile';
+import type { DeviceOpencodeProfileInventory } from '@codecast/shared/contracts/opencodeProfile';
 import { AgentProfileLookRows, ClaudeProfileLookRows } from '@/components/ClaudeProfileLookRows';
 
 /**
@@ -33,8 +34,9 @@ export type Device = {
   /** Claude provider profiles the machine reports, and the looks a person gave them. */
   claude_profiles?: DeviceClaudeProfileInventory;
   claude_profile_looks?: ClaudeProfileLooks;
-  /** The same for Codex, and the looks for the agents after Claude by agent then profile id. */
+  /** The same for Codex and OpenCode, and the looks for the agents after Claude by agent then profile id. */
   codex_profiles?: DeviceCodexProfileInventory;
+  opencode_profiles?: DeviceOpencodeProfileInventory;
   agent_profile_looks?: AgentProfileLooks;
 };
 

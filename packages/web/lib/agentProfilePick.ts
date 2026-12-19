@@ -3,15 +3,17 @@ import { useInboxStore, isConvexId } from "../store/inboxStore";
 import type { ClaudeProfilePick } from "./claudeProfilePick";
 
 /**
- * The new-session picker's Codex profile choice: a stamp on the blank stub,
- * which createSessionFromStub folds into the create (the server enforces the
- * launch rules there). `profile: null` is the machine's own login. A session
- * the server already has is not offered a change.
+ * The new-session picker's Codex or OpenCode profile choice: a stamp on the
+ * blank stub, which createSessionFromStub folds into the create (the server
+ * enforces the launch rules there). `profile: null` is the machine's own login.
+ * A session the server already has is not offered a change.
  */
-export function commitCodexProfilePick(opts: { conversationId: string; next: ClaudeProfilePick }): void {
-  const { conversationId, next } = opts;
+export function commitAgentProfilePick(opts: { agent: AgentProfileAgent; conversationId: string; next: ClaudeProfilePick }): void {
+  const { agent, conversationId, next } = opts;
   if (isConvexId(conversationId)) return;
-  useInboxStore.getState().setConversationCodexProfile(conversationId, next.profile, next.model);
+  const store = useInboxStore.getState();
+  if (agent === "codex") store.setConversationCodexProfile(conversationId, next.profile, next.model);
+  else store.setConversationOpencodeProfile(conversationId, next.profile, next.model);
 }
 
 /**
@@ -31,22 +33,19 @@ export function agentProfileRowSig(
   return `${report?.hash ?? ""}|${report?.can_launch ? 1 : 0}|${looks ? JSON.stringify(looks) : ""}`;
 }
 
-/** Whether the picker offers Codex profile rows for this session on this machine: new sessions only. */
-export function codexProfileRowsOffered(conversationId: string, device: Parameters<typeof agentProfileRowsOffered>[0]): boolean {
-  return agentProfileRowsOffered(device, "codex", isConvexId(conversationId));
-}
-
 /**
- * What the picker shows for a Codex session's profile: the rows to switch
- * (`"rows"`, a stub not yet created), only the profile an existing session
- * already runs under (`"locked"`: the server takes no profile change for it, so
- * the pill still says what runs and nothing else can be picked), or nothing.
+ * What the picker shows for a Codex or OpenCode session's profile: the rows to
+ * switch (`"rows"`, a stub not yet created), only the profile an existing
+ * session already runs under (`"locked"`: the server takes no profile change
+ * for it, so the pill still says what runs and nothing else can be picked), or
+ * nothing.
  */
-export function codexProfileScopeMode(
+export function agentProfileScopeMode(
+  agent: AgentProfileAgent,
   conversationId: string,
   device: Parameters<typeof agentProfileRowsOffered>[0],
   currentProfile: string | null,
 ): "rows" | "locked" | null {
-  if (codexProfileRowsOffered(conversationId, device)) return "rows";
-  return currentProfile && agentProfileInventory(device, "codex")?.can_launch ? "locked" : null;
+  if (agentProfileRowsOffered(device, agent, isConvexId(conversationId))) return "rows";
+  return currentProfile && agentProfileInventory(device, agent)?.can_launch ? "locked" : null;
 }

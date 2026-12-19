@@ -1,4 +1,4 @@
-// Codex profiles on the client (OpenCode's join the same slice): what a person
+// Codex and OpenCode profiles on the client: what a person
 // called, drew and colored each profile on a machine (the roster row's
 // `agent_profile_looks`, by agent then profile id, whose server home is the
 // device row), and which profile a blank session is set to start under (the
@@ -8,8 +8,8 @@
 //
 // setAgentProfileLook rides `dispatch` to the side effect of the same name
 // (convex claudeProfileLooks.ts), with the same rules as shared
-// applyClaudeProfileLookChange. setConversationCodexProfile is a local stamp on
-// a blank stub: createSessionFromStub folds it into the create. Claude's own
+// applyClaudeProfileLookChange. setConversationCodexProfile and setConversationOpencodeProfile are
+// local stamps on a blank stub: createSessionFromStub folds it into the create. Claude's own
 // looks and picks stay in claudeProfileSlice.
 //
 // Spread into the store (inboxStore), so it gains these without a line of its own.
@@ -23,14 +23,16 @@ export interface AgentProfileSliceActions {
    *  login) and the profile's model id (null = the profile's own default).
    *  `prior` puts a refused pick back: the row's own `model` as it was before the pick. */
   setConversationCodexProfile: (id: string, profile: string | null, model?: string | null, prior?: { model?: string }) => void;
+  /** The same for a blank OpenCode session. */
+  setConversationOpencodeProfile: (id: string, profile: string | null, model?: string | null, prior?: { model?: string }) => void;
 }
 
-/** A session row's Codex profile, the way the create carries it and reconfigureSession's codex_profile writes it (convex codexProfileReconfigure). */
-export function paintCodexProfile(draft: any, id: string, profile: string | null, model?: string | null, prior?: { model?: string }): void {
+/** A session row's Codex or OpenCode profile, the way the create carries it and reconfigureSession's `<agent>_profile` writes it (convex codexProfileReconfigure, opencodeProfileReconfigure). */
+export function paintAgentProfile(draft: any, agent: "codex" | "opencode", id: string, profile: string | null, model?: string | null, prior?: { model?: string }): void {
   for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
     if (!row) continue;
-    row.codex_profile = profile ?? undefined;
-    row.codex_profile_model = profile && model ? model : undefined;
+    row[`${agent}_profile`] = profile ?? undefined;
+    row[`${agent}_profile_model`] = profile && model ? model : undefined;
     // The server stamps the profile's own model id as the row's model too; with no profile the launch model starts over.
     row.model = prior ? prior.model : profile && model ? model : undefined;
   }
@@ -52,7 +54,10 @@ export function createAgentProfileSlice() {
       row.agent_profile_looks = Object.keys(all).length > 0 ? all : undefined;
     }),
     setConversationCodexProfile: action(function (this: any, id: string, profile: string | null, model?: string | null, prior?: { model?: string }) {
-      paintCodexProfile(this, id, profile, model, prior);
+      paintAgentProfile(this, "codex", id, profile, model, prior);
+    }),
+    setConversationOpencodeProfile: action(function (this: any, id: string, profile: string | null, model?: string | null, prior?: { model?: string }) {
+      paintAgentProfile(this, "opencode", id, profile, model, prior);
     }),
   };
 }

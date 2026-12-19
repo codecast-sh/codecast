@@ -13,14 +13,14 @@ import { useInboxStore } from "../store/inboxStore";
  */
 export function putBackCreatedProfile(
   conversationId: string,
-  created: { agent_type?: string; claude_profile?: string | null; codex_profile?: string | null; model?: string | null } | undefined,
-  sent: { agent_type?: string; claude_profile?: string | null; codex_profile?: string | null; model?: string | null },
+  created: { agent_type?: string; claude_profile?: string | null; codex_profile?: string | null; opencode_profile?: string | null; model?: string | null } | undefined,
+  sent: { agent_type?: string; claude_profile?: string | null; codex_profile?: string | null; opencode_profile?: string | null; model?: string | null },
 ): void {
   if (!created) return;
   const store = useInboxStore.getState();
   const row: any = store.sessions[conversationId] ?? store.conversations[conversationId];
   // Both are sent when the reconcile also switched the agent (the null clears the agent left): the row goes back whole.
-  const agents = (["claude", "codex"] as const).filter((agent) => sent[`${agent}_profile`] !== undefined);
+  const agents = (["claude", "codex", "opencode"] as const).filter((agent) => sent[`${agent}_profile`] !== undefined);
   if (agents.length === 0) return;
   // The row shows the reconcile's paint, or already the create's own (the refused command took its paint back).
   const stillOurs = agents.every((agent) => {
@@ -41,7 +41,8 @@ export function putBackCreatedProfile(
       const profile = created[`${agent}_profile`] ?? null;
       const model = profile ? created.model ?? null : null;
       if (agent === "claude") store.setConversationClaudeProfile(conversationId, profile, model, prior);
-      else store.setConversationCodexProfile(conversationId, profile, model, prior);
+      else if (agent === "codex") store.setConversationCodexProfile(conversationId, profile, model, prior);
+      else store.setConversationOpencodeProfile(conversationId, profile, model, prior);
     }
   });
 }
