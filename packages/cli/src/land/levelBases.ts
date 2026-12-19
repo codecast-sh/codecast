@@ -20,7 +20,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { gitTry } from "../wipSnapshot.js";
 import { isAncestor } from "./replay.js";
-import { levelCheckout, worktreeBlobs, type LevelResult } from "./level.js";
+import { gitOverPaths, levelCheckout, worktreeBlobs, type LevelResult } from "./level.js";
 
 /** Per path: the blob it grew from (null: the freeze deleted it) and the commit that landed it. */
 export type LevelBases = Record<string, { base: string | null; landed: string }>;
@@ -68,7 +68,7 @@ export async function recordedBases(root: string, gitDir: string, head: string, 
  */
 export async function recordLevelBases(root: string, gitDir: string, frozen: string, paths: string[], landed: string): Promise<string[]> {
   if (!paths.length) return [];
-  const listing = (await gitTry(root, ["ls-tree", "-z", frozen, "--", ...paths.map((p) => `:(literal)${p}`)])) ?? "";
+  const listing = await gitOverPaths(root, ["ls-tree", "-z", frozen], paths.map((p) => `:(literal)${p}`)).catch(() => "");
   const atFreeze = new Map<string, string>();
   for (const line of listing.split("\0").filter(Boolean)) {
     const tab = line.indexOf("\t");

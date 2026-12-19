@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
+import { gitOverPaths } from "./level.js";
 import { planPath, upstreamRef, type ShipPlan } from "./shipCheckout.js";
 
 export interface Leftover { path: string; why: string }
@@ -68,7 +69,7 @@ function readFreeze(gitDir: string): FreezeRecord | null {
 async function blobsAt(root: string, ref: string, paths: string[]): Promise<Map<string, string | null>> {
   const out = new Map<string, string | null>(paths.map((p) => [p, null]));
   if (!paths.length) return out;
-  const listed = (await gitTry(root, ["ls-tree", "-r", "-z", ref, "--", ...paths.map((p) => `:(literal)${p}`)])) ?? "";
+  const listed = await gitOverPaths(root, ["ls-tree", "-r", "-z", ref], paths.map((p) => `:(literal)${p}`)).catch(() => "");
   for (const line of listed.split("\0").filter(Boolean)) {
     const tab = line.indexOf("\t");
     out.set(line.slice(tab + 1), line.slice(0, tab).split(" ")[2] ?? null);
