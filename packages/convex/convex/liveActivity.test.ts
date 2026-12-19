@@ -642,6 +642,28 @@ describe("scheduleLiveActivityRefresh", () => {
     }
   });
 
+  test("under the relay, a sandbox phone is never armed, so status writes cost its row nothing", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    freezeTime(NOW);
+    const w = world({ row: { environment: "sandbox" } });
+    let writes = 0;
+    const patch = w.ctx.db.patch;
+    w.ctx.db.patch = async (id: string, v: any) => { if (String(id).startsWith("la")) writes++; return patch(id, v); };
+    for (let i = 0; i < 20; i++) {
+      freezeTime(NOW + i * 100);
+      await scheduleLiveActivityRefresh({ db: { ...w.ctx.db }, scheduler: w.ctx.scheduler }, "u1" as any, { urgent: true });
+    }
+    expect(w.scheduled).toHaveLength(0);
+    expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true })).toBe(false);
+    expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { delayMs: 30_000 })).toBe(false);
+    expect(writes).toBe(0);
+    // A production phone under the same relay is still armed.
+    const prod = world({ row: { environment: "production" } });
+    await scheduleLiveActivityRefresh(prod.ctx, "u1" as any, { urgent: true });
+    expect(prod.scheduled).toHaveLength(1);
+  });
+
   test("a burst of status writes coalesces into one request, one refresh and one push", async () => {
     freezeTime(NOW);
     const w = world();

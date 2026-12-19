@@ -95,19 +95,27 @@ function liveActivityRow(ctx: { db: any }, userId: Id<"users">) {
  * when it has something to send, so an end still goes out at once.
  */
 export function relayHoldUntil(row: any): number {
-  // The same test as pushRelayConfig (lib/pushRelay), read here so the status
-  // writers importing this file stay under their entryClosure file caps.
-  if (!process.env.PUSH_RELAY_URL?.trim() || !process.env.PUSH_RELAY_TOKEN?.trim()) return 0;
+  if (!relayConfigured()) return 0;
   const bound = !!row.activity_id && !!row.activity_token;
   const interval = bound && row.last_push_at ? row.last_push_at + LIVE_ACTIVITY_PUSH_INTERVAL_MS : 0;
   return Math.max(interval, row.retry_after_at ?? 0);
 }
+
+// The same test as pushRelayConfig (lib/pushRelay), read here so the status
+// writers importing this file stay under their entryClosure file caps.
+const relayConfigured = () => !!process.env.PUSH_RELAY_URL?.trim() && !!process.env.PUSH_RELAY_TOKEN?.trim();
 
 /** When a new refresh should fire, or null when none is needed. */
 function refreshDueAt(row: any, opts: { urgent?: boolean; delayMs?: number }, now: number): number | null {
   // No phone has ever registered: nothing to address, and nothing to schedule.
   if (!row) return null;
   if (!row.push_to_start_token && !row.activity_id && !row.pending_end) return null;
+  // The relay sends to production only, so the refresh does nothing for any
+  // other row (relay_sandbox). Arming one anyway stamped the row and the fire
+  // cleared it, two writes to the row every status transaction reads for each
+  // status change: one sandbox phone failed 65 daemon status reports on OCC in
+  // a minute when every daemon restarted at once (2026-12-19 12:09 UTC).
+  if (relayConfigured() && row.environment !== "production") return null;
   const due = now + (opts.urgent ? 0 : Math.max(0, opts.delayMs ?? LIVE_ACTIVITY_PUSH_INTERVAL_MS));
   const pending = row.refresh_due_at;
   if (pending !== undefined && pending <= due) return null;
