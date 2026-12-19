@@ -63,6 +63,9 @@ export const INBOX_TRUNCATION_KINDS = [
   "members",
   "member_rows",
   "foreign_scan",
+  // The live children read for the parent rollups (asking, child_live,
+  // producing) hit a per-execution budget: some went unread.
+  "live_children",
 ] as const;
 
 export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
