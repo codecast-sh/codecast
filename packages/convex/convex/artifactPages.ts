@@ -431,7 +431,9 @@ ${PAGE_VIEWS_CSS}
   #__cc_notes .__cc_np.__cc_on .__cc_nd { border-color: #ffffff; }
   #__cc_notes .__cc_nl { position: absolute; left: 16px; top: -10px; max-width: 16rem; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; border-radius: 4px; background: rgba(0,0,0,.75); color: rgba(255,255,255,.85); padding: 2px 6px;
-    font-size: 11px; line-height: 16px; }
+    font-size: 11px; line-height: 16px; transition: opacity .15s ease; }
+  #__cc_notes .__cc_np.__cc_away .__cc_nl { opacity: .08; } /* pointer over it: fade so the words beneath read */
+  #__cc_notes .__cc_nd:hover + .__cc_nl { opacity: 1; white-space: normal; width: max-content; max-width: 20rem; background: rgba(0,0,0,.88); color: #fff; }
   #__cc_notes .__cc_ne { position: absolute; width: 288px; box-sizing: border-box; padding: 8px; border-radius: 8px;
     background: var(--cc-card); color: var(--cc-ink); border: 1px solid var(--cc-line); box-shadow: 0 12px 32px var(--cc-shadow);
     pointer-events: auto; cursor: auto; animation: __cc_npop .14s ease; }
@@ -742,6 +744,11 @@ ${PAGE_VIEWS_CSS}
       if(!src.sticky)setPin(false,true);
     },true);
     document.addEventListener("keydown",function(e){if(e.key==="Escape"){hideQ();if(on)setPin(false,true);}});
+    // A label under the pointer (8px slack) fades, __cc_away, so what it covers can be read.
+    var px=-1,py=-1,raf=0,away=function(){raf=0;Object.keys(nodes).forEach(function(k){var r=nodes[k].childNodes[1].getBoundingClientRect();
+      nodes[k].classList.toggle("__cc_away",!!r.width&&px>=r.left-8&&px<=r.right+8&&py>=r.top-8&&py<=r.bottom+8);});};
+    var track=function(e){if(e.clientX!=null){px=e.clientX;py=e.clientY;}if(!raf&&layer)raf=requestAnimationFrame(away);};
+    ["pointermove","pointerdown","scroll"].forEach(function(t){window.addEventListener(t,track,{passive:true,capture:true});});
     document.addEventListener("mousedown",function(e){if(qb&&e.target!==qb&&!qb.contains(e.target))hideQ();});
     // A text selection offers a note on those words, pinned at the end of the
     // selection.
