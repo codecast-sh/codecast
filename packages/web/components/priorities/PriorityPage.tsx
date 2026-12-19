@@ -14,12 +14,12 @@
 // share popover from under it); the title has the line below to itself. The
 // owner's controls are the list's (components/priorities/controls): ⋯, each
 // session's ⋯, and a delete on each correction.
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, ArrowRight, SquarePen, Target, X } from "lucide-react";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
-import { isOpenPriority, type PriorityHistory } from "@codecast/shared/contracts/priorities";
+import { isOpenPriority, progressReset, type PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
@@ -39,6 +39,8 @@ import { isSleeping } from "../../lib/priorityFilters";
 import { LIST_DAYS, checkLabel, goalParts, lastDays, localDayKey, type PrioritySessionLine } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
 import { GoalGlyph } from "./GoalGlyph";
+import { ProgressSummary } from "./PriorityProgress";
+
 import { PriorityTitleInput } from "./PriorityBlock";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PriorityRef";
@@ -150,7 +152,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </header>
 
       {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal agreed yet" while none is written. */}
-      {row.session_run && <GoalSection goal={row.done_when} evaluating={row.status === "evaluating"} />}
+      {row.session_run && <GoalSection goal={row.done_when} evaluating={row.status === "evaluating"} progress={<ProgressSummary progress={row.progress} reset={progressReset(row.progress_history)} />} />}
       {model.session && <OrchestratorLink session={model.session} />}
 
       <section data-ten-days className="mt-4">
@@ -158,7 +160,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </section>
 
       <section data-items-section className="mt-4">
-        <ShellPathCtx.Provider value={shellPath}><ItemList model={model} focusSession={focusSession} page calls={row.calls} focusCall={focusCall} /></ShellPathCtx.Provider>
+        <ShellPathCtx.Provider value={shellPath}><ItemList model={model} focusSession={focusSession} page calls={row.calls} progress={row.progress_history} focusCall={focusCall} /></ShellPathCtx.Provider>
       </section>
 
       {corrections.length > 0 && (
@@ -195,8 +197,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
   );
 }
 
-/** The goal: its conditions as a quiet list under a small heading, or "No goal agreed yet" beside the dashed flag. */
-function GoalSection({ goal, evaluating }: { goal: string | undefined; evaluating: boolean }) {
+/** The goal: its conditions as a quiet list under a small heading, or "No goal agreed yet" beside the dashed flag; then its progress toward it. */
+function GoalSection({ goal, evaluating, progress }: { goal: string | undefined; evaluating: boolean; progress: ReactNode }) {
   const parts = goal?.trim() ? goalParts(goal) : [];
   return (
     <section data-priority-goal={parts.length ? "defined" : "none"} className="mt-4">
@@ -220,6 +222,7 @@ function GoalSection({ goal, evaluating }: { goal: string | undefined; evaluatin
           ))}
         </ul>
       )}
+      {progress}
     </section>
   );
 }
