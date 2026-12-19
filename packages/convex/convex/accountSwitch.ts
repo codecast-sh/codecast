@@ -637,6 +637,12 @@ async function stampManualRecovery(
 
 const SWITCH_CONTINUE_POLL_MS = 3_000;
 
+/** Whether a switch_account result comes from a daemon that admits its own continues by room. */
+export function daemonAdmitsContinues(result: string | undefined): boolean {
+  if (!result) return false;
+  try { return JSON.parse(result)?.admission === "room"; } catch { return false; }
+}
+
 export const enqueueSwitchContinue = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -658,6 +664,11 @@ export const enqueueSwitchContinue = internalMutation({
       await ctx.scheduler.runAfter(SWITCH_CONTINUE_POLL_MS, internal.accountSwitch.enqueueSwitchContinue, args);
       return;
     }
+    // A daemon that queues its continues against the machine's room says so
+    // in its result, and sends each when there is room for it. A backup sent
+    // now would resume every session at once, which is what took the eval
+    // Mac down (ct-113255).
+    if (command && daemonAdmitsContinues(command.result)) return;
     const conv = await ctx.db.get(conversationId);
     const clientId = args.client_ids?.[conversationId] ?? `acct-switch-${args.command_id}-${conversationId}`;
     // A continue already waiting is the retry. One already delivered under
