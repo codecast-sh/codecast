@@ -26,16 +26,17 @@ import { commandRefusal, holdLaneClaim, isLaneConfig, releaseLaneClaims, startSe
 import { makeScope, type Scope } from "./scope.js";
 import { extraSecrets, rebuildKnownValues } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
+import { credsFor, router } from "./router.js";
 
 export { isLaneConfig };
 import { hasTmux } from "../tmux.js";
 import { deviceId, deviceLabel, stableHostnameAsync } from "../remote/device.js";
 
-let current: RoutedSync | null = null;
+export { credsFor };
 
 /** The router this daemon runs on, or null on a single-server machine. */
 export function routedSync(): RoutedSync | null {
-  return current;
+  return router.current;
 }
 
 /** A stored server's token as the wire carries it, or undefined when not signed in or unreadable on this machine. */
@@ -111,7 +112,7 @@ export function createDaemonSync(opts: {
   /** How often that file is looked at while no router runs (tests shorten it). */
   watchMs?: number;
 }): SyncService {
-  current = null;
+  router.current = null;
   conversationTargets.of = null;
   extraSecrets.of = null;
   const def = new SyncService({ convexUrl: opts.convexUrl, authToken: opts.config.auth_token, userId: opts.config.user_id });
@@ -149,7 +150,7 @@ export function createDaemonSync(opts: {
     make: (lane) => new SyncService({ convexUrl: lane.url, authToken: lane.token(), userId: lane.userId }),
     log: opts.log,
   });
-  current = routed;
+  router.current = routed;
   conversationTargets.of = targetFor;
   extraSecrets.of = () => routed.secrets();
   // A sign-in added while the daemon runs is hidden from the next line it reads, not the next minute's rebuild.
@@ -158,21 +159,11 @@ export function createDaemonSync(opts: {
   return routed.asSyncService();
 }
 
-/** The site URL and token to reach a conversation's own server: `fallback` (the default's) unless the conversation was synced to an extra server. */
-export async function credsFor<T extends { siteUrl: string | null; apiToken: string | null }>(conversationId: string, fallback: T): Promise<T> {
-  const name = current?.ledger.serverOf(conversationId);
-  if (!current || !name || name === DEFAULT_SERVER) return fallback;
-  const lane = current.laneEntry(name);
-  const token = lane?.token();
-  if (!lane || !token) throw new ServerConfigError(`this machine is not signed in to server ${name}, which holds this session: run cast server login ${name}`);
-  return { ...fallback, siteUrl: lane.url.replace(".cloud", ".site"), apiToken: token };
-}
-
 /** The address and token of the server a conversation syncs to, for a call made through a client of its own (one built from config.json would be the default's). Undefined for a default session. */
 function targetFor(conversationId: string): { convexUrl: string; token: string } | undefined {
-  const name = current?.ledger.serverOf(conversationId);
-  if (!current || !name || name === DEFAULT_SERVER) return undefined;
-  const lane = current.laneEntry(name);
+  const name = router.current?.ledger.serverOf(conversationId);
+  if (!router.current || !name || name === DEFAULT_SERVER) return undefined;
+  const lane = router.current.laneEntry(name);
   const token = lane?.token();
   if (!lane || !token) throw new ServerConfigError(`this machine is not signed in to server ${name}, which holds this session: run cast server login ${name}`);
   return { convexUrl: lane.url, token };
@@ -180,13 +171,13 @@ function targetFor(conversationId: string): { convexUrl: string; token: string }
 
 /** Whether an id (a conversation, a session) syncs to `server`: what a per-server report counts or lists. */
 export function owns(server: string): ((id: string) => boolean) | undefined {
-  return current ? (id) => (current!.ledger.serverOf(id) ?? DEFAULT_SERVER) === server : undefined;
+  return router.current ? (id) => (router.current!.ledger.serverOf(id) ?? DEFAULT_SERVER) === server : undefined;
 }
 
 /** What the default server may be told about this machine's folders and sessions, from the router's live rules and ledger. Open (everything) on a single-server machine. */
 export function hereScope(): Scope {
-  if (!current) return makeScope({ server: DEFAULT_SERVER, rules: [], held: false, serverOfId: () => undefined, open: true });
-  const routed = current;
+  if (!router.current) return makeScope({ server: DEFAULT_SERVER, rules: [], held: false, serverOfId: () => undefined, open: true });
+  const routed = router.current;
   return makeScope({ server: DEFAULT_SERVER, rules: routed.rules(), held: routed.held(), heldAll: routed.heldAll(), serverOfId: (id) => routed.ledger.serverOf(id) });
 }
 
@@ -206,7 +197,7 @@ export function defaultIds(ids: string[]): string[] {
  * its own sessions work in. Untouched on a single-server machine.
  */
 export function defaultBeat<T extends Record<string, unknown>>(body: T): T {
-  if (!current) return body;
+  if (!router.current) return body;
   const scope = hereScope();
   const out: Record<string, unknown> = { ...body };
   if (Array.isArray(out.local_project_roots)) out.local_project_roots = out.local_project_roots.filter((f) => typeof f === "string" && scope.folder(f));
@@ -229,18 +220,18 @@ export function defaultFolders<T extends { root: string }>(items: T[]): T[] {
  * the text it serializes to (a stack, a path, a nested id).
  */
 export function logBelongsToDefault(message: string, metadata?: unknown): boolean {
-  if (!current) return true;
+  if (!router.current) return true;
   const named = metadata && typeof metadata === "object" ? (metadata as { session_id?: unknown }).session_id : undefined;
   if (typeof named === "string") {
-    const owner = current.ledger.serverOf(named);
+    const owner = router.current.ledger.serverOf(named);
     if (owner && owner !== DEFAULT_SERVER) return false;
   }
   let text = message;
   if (metadata !== undefined) {
     try { text += `\n${JSON.stringify(metadata)}`; } catch { return false; }
   }
-  if (current.ledger.namesIdOutside(text, DEFAULT_SERVER)) return false;
-  const rules = current.rules();
+  if (router.current.ledger.namesIdOutside(text, DEFAULT_SERVER)) return false;
+  const rules = router.current.rules();
   for (const m of text.matchAll(/(?:^|[\s"'=(:,])((?:\/|~\/)[^\s"'),;]+)/g)) {
     if (folderIsRuled(rules, m[1]) && resolveServerForFolder(rules, m[1]) !== DEFAULT_SERVER) return false;
   }
@@ -249,15 +240,15 @@ export function logBelongsToDefault(message: string, metadata?: unknown): boolea
 
 /** Whether the default server may be told about a workflow run: its session is not another server's, and neither is its folder. */
 export function defaultOwnsRun(sessionId: string | undefined, folder: string | undefined): boolean {
-  if (!current) return true;
-  const owner = sessionId ? current.ledger.serverOf(sessionId) : undefined;
+  if (!router.current) return true;
+  const owner = sessionId ? router.current.ledger.serverOf(sessionId) : undefined;
   if (owner && owner !== DEFAULT_SERVER) return false;
   return !folder || hereScope().folder(folder);
 }
 
 /** The logs the default server may receive: those that name nothing of another server's work, in their message or their metadata. All of them on a single-server machine. */
 export function uploadableLogs<T extends { message: string; metadata?: unknown }>(logs: T[]): T[] {
-  return current ? logs.filter((l) => logBelongsToDefault(l.message, l.metadata)) : logs;
+  return router.current ? logs.filter((l) => logBelongsToDefault(l.message, l.metadata)) : logs;
 }
 
 const refusedCommands = new Set<string>();
@@ -273,8 +264,8 @@ const refusedCommands = new Set<string>();
  * passes as it came.
  */
 export async function admitCommands<T extends LaneCommand>(cmds: T[], config: Config, log: (line: string) => void): Promise<T[]> {
-  if (!current || isLaneConfig(config)) return cmds;
-  const routed = current;
+  if (!router.current || isLaneConfig(config)) return cmds;
+  const routed = router.current;
   const ok: T[] = [];
   for (const cmd of cmds) {
     const why = commandRefusal({ routed, rules: () => routed.rules(), home: () => process.env.HOME || "" }, DEFAULT_SERVER, cmd);
@@ -317,7 +308,7 @@ export function holdClaim(config: object, commandId: string, holdDefault: (id: s
 
 /** Hand every lane's live command lease back on a graceful stop. 0 on a single-server machine. */
 export async function releaseHeldLaneClaims(budgetMs?: number): Promise<number> {
-  return current ? releaseLaneClaims(current, { deviceId: deviceId(), bootId: claimBootId }, budgetMs) : 0;
+  return router.current ? releaseLaneClaims(router.current, { deviceId: deviceId(), bootId: claimBootId }, budgetMs) : 0;
 }
 
 /** Start each extra server's heartbeat and command loops. Nothing starts on a single-server machine. */
@@ -330,7 +321,7 @@ export function startLanes(opts: {
   /** The daemon's sync backlog numbers, counted for the ids `owns` accepts. */
   health: (owns?: (id: string) => boolean) => Promise<Record<string, unknown>>;
 }): (() => void) | null {
-  const routed = current;
+  const routed = router.current;
   if (!routed) return null;
   claimBootId = opts.bootId;
   return startServerLanes({
