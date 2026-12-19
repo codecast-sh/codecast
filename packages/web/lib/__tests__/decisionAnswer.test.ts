@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { answerView, buildDecisionAnswer, moveInOrder, reviseAnswer, takesReviseNote, togglePicked } from "../decisionAnswer";
+import { answerView, buildDecisionAnswer, leadingBox, moveInOrder, reviseAnswer, takesReviseNote, togglePicked } from "../decisionAnswer";
 
 const opts = [{ label: "A" }, { label: "B" }, { label: "C" }] as any;
 
@@ -50,5 +50,12 @@ describe("decisionAnswer", () => {
     expect(takesReviseNote({ label: "Revise nothing, ship it", route: "ship" })).toBe(false);
     expect(reviseAnswer(2, "   ")).toBeNull();
     expect(reviseAnswer(2, " Cap retries at three. ")).toEqual({ index: 2, text: "Revise: Cap retries at three." });
+  });
+  test("a single leads with own words; a run's gate only with its Revise note, or nothing", () => {
+    expect(leadingBox({ options: opts })).toEqual({ field: "otherText", revise: -1 });
+    expect(leadingBox({ options: opts, kind: "multi" })).toEqual({ field: null, revise: -1 });
+    const gate = [{ label: "Approve" }, { label: "Revise" }];
+    expect(leadingBox({ options: gate, workflow_run_id: "r1" })).toEqual({ field: "reviseNote", revise: 1 });
+    expect(leadingBox({ options: opts, workflow_run_id: "r1" })).toEqual({ field: null, revise: -1 });
   });
 });

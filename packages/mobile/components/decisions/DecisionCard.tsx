@@ -26,7 +26,7 @@ import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { heldForWords, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { heldForWords, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
@@ -139,26 +139,30 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
     const single = (row.kind ?? 'single') === 'single';
     const inline = single && options.length > 0 && options.length <= 4;
     // The person's own words lead here too (CC-design-5); while they hold words, the options wait (heldForWords).
-    const dockText = draft.otherText ?? '';
+    // On a run's gate the box is its Revise note, and a gate without Revise has none (leadingBox).
+    const box = leadingBox(row);
+    const dockText = (box.field ? draft[box.field] : '') ?? '';
+    const dockPlaceholder = box.field === 'reviseNote' ? 'What should change? This goes back as Revise.' : 'Answer in your own words';
+    const sendDock = () => { const input = box.field === 'reviseNote' ? reviseAnswer(box.revise, dockText) : dockText.trim() ? { text: dockText.trim() } : null; if (input) answer(input); };
     return (
       <View style={[styles.card, styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
         <Pressable onPress={open} accessibilityRole="button" accessibilityHint="Opens the decision">
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
-        {single ? (
+        {box.field ? (
           <View style={styles.dockWords}>
             <TextInput
               style={[styles.input, { flex: 1 }]}
               value={dockText}
-              onChangeText={(t) => patchDraft({ otherText: t })}
-              placeholder="Answer in your own words"
-              accessibilityLabel="Answer in your own words"
+              onChangeText={(t) => patchDraft({ [box.field!]: t })}
+              placeholder={dockPlaceholder}
+              accessibilityLabel={dockPlaceholder}
               placeholderTextColor={Theme.inputPlaceholder}
               multiline
             />
             {dockText.trim() ? (
-              <Pressable accessibilityRole="button" onPress={() => answer({ text: dockText.trim() })} style={[styles.compact, styles.dockSend]}>
+              <Pressable accessibilityRole="button" onPress={sendDock} style={[styles.compact, styles.dockSend]}>
                 <Text style={styles.compactText}>Send</Text>
               </Pressable>
             ) : null}
@@ -222,7 +226,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls
             decisionId={decisionId}
-            decision={{ options, form: row.form, kind }}
+            decision={{ options, form: row.form, kind, workflow_run_id: row.workflow_run_id }}
             onAnswer={answer}
             look={look}
             proceedingWith={row.blocking ? undefined : row.default_option}

@@ -159,7 +159,7 @@ export default function DecisionScreen() {
           {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} kicker="Report" height={360} /> : null}
 
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
-          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords />
+          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind, workflow_run_id: row?.workflow_run_id ?? item?.runId }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords />
 
           {/* Talking to the session is a primary answer: its box sits right under the answers. */}
           <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />
