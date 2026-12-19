@@ -72,8 +72,28 @@ describe("collectDeliverableForOwner stamps the conversation's OpenCode profile"
     };
     const out = await collectDeliverableForOwner(deliverCtx(rows, convs) as any, "u1" as any, "dev1");
     const byId = Object.fromEntries(out.map((r) => [r._id, r]));
-    expect(byId.m1).toMatchObject({ conversation_codex_profile: "work", conversation_opencode_profile: null });
+    expect(byId.m1).toMatchObject({ conversation_codex_profile: "work" });
     expect(byId.m2).toMatchObject({ conversation_opencode_profile: "go", conversation_codex_profile: null });
+  });
+
+  test("a row of another agent carries no OpenCode field at all", async () => {
+    const rows = [
+      { _id: "m1", conversation_id: "cCodex", from_user_id: "u1", owner_user_id: "u1", status: "pending" },
+      { _id: "m2", conversation_id: "cClaude", from_user_id: "u1", owner_user_id: "u1", status: "pending" },
+      { _id: "m3", conversation_id: "cLegacy", from_user_id: "u1", owner_user_id: "u1", status: "pending" },
+    ];
+    const convs = {
+      cCodex: { _id: "cCodex", user_id: "u1", agent_type: "codex", codex_profile: "work" },
+      cClaude: { _id: "cClaude", user_id: "u1", agent_type: "claude_code" },
+      // A row with no agent_type reads as Claude.
+      cLegacy: { _id: "cLegacy", user_id: "u1" },
+    };
+    const out = await collectDeliverableForOwner(deliverCtx(rows, convs) as any, "u1" as any, "dev1");
+    expect(out).toHaveLength(3);
+    for (const row of out) {
+      expect(row).not.toHaveProperty("conversation_opencode_profile");
+      expect(row).not.toHaveProperty("conversation_opencode_profile_model");
+    }
   });
 
   test("an older row of the same conversation carries the same stamp", async () => {

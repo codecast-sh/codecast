@@ -299,9 +299,10 @@ export async function claudeProfileRestartRefusal(
   ctx: { db: any },
   conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
 ): Promise<string | null> {
-  if (conv.codex_profile) return codexProfileRestartRefusal(ctx, conv as any);
-  if (conv.opencode_profile) return opencodeProfileRestartRefusal(ctx, conv as any);
-  return runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id), false) : null;
+  // Every applicable check runs, and the first refusal wins, so a profile that passes does not skip the others.
+  return (conv.codex_profile ? await codexProfileRestartRefusal(ctx, conv as any) : null)
+    ?? (conv.opencode_profile ? await opencodeProfileRestartRefusal(ctx, conv as any) : null)
+    ?? (runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id), false) : null);
 }
 
 /** What a model pick changes on a profile session: "default" drops the profile
