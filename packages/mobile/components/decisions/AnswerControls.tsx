@@ -1,9 +1,11 @@
 // A decision's answer controls on the phone, for every kind (web
 // components/decisions/DecisionAnswerControls.tsx): single = tap an option;
 // multi = tick options and send; rank = move the options into an order and
-// send; form = one input per field and send. A Revise option (a change sent
-// back to its builder) opens a note box under it, and answers with the note
-// once one is typed. The draft lives in the store
+// send; form = one input per field and send. With `ownWords`, a single leads
+// with an open box for the person's own words (CC-design-5), and that box is
+// a Revise option's note: Revise sends what is typed there, or moves into the
+// box when it is empty. Without it (a hosted approval), a Revise opens a note
+// box under it and answers with the note once one is typed. The draft lives in the store
 // (useDecisionDraft), so a choice survives the screen closing and every
 // surface answering the same decision sees the same ticks; the rules that
 // turn it into an answer are lib/decisionAnswer's, shared with the web.
@@ -11,8 +13,8 @@
 // The colours come from the caller (AnswerLook), so the decision screen
 // draws them in the app's palette and a hosted conversation's approval card
 // in its hosted colours (components/hosted).
-import { useState } from 'react';
-import { Pressable, StyleSheet, View, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+import { useRef, useState } from 'react';
+import { Pressable, StyleSheet, View, type TextInput as RNTextInput, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
@@ -102,6 +104,7 @@ export function AnswerControls({
   look,
   proceedingWith,
   guarded,
+  ownWords,
 }: {
   decisionId: string;
   decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind'>;
@@ -111,6 +114,8 @@ export function AnswerControls({
   proceedingWith?: number;
   /** Options that take a passkey before they answer; they carry a lock. */
   guarded?: (index: number) => boolean;
+  /** Lead a single with the person's own-words box, which is also its Revise note. */
+  ownWords?: boolean;
 }) {
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
   const [error, setError] = useState<string | null>(null);
@@ -118,11 +123,19 @@ export function AnswerControls({
   const kind = decision.kind ?? 'single';
   const view = answerView(decision, draft);
   const setValue = (key: string, v: unknown) => patchDraft((cur) => ({ values: { ...cur.values, [key]: v } }));
-  const revising = kind === 'single' ? draft.revising ?? -1 : -1;
+  const revising = kind === 'single' && !ownWords ? draft.revising ?? -1 : -1;
   const reviseNote = draft.reviseNote ?? '';
   const sendRevise = (i: number) => { const input = reviseAnswer(i, reviseNote); if (input) onAnswer(input); };
-  // Words in the card's own-words box (the same draft) hold the other options until they are sent or cleared.
-  const wordsTyped = kind === 'single' && !!draft.otherText?.trim();
+  const wordsBox = ownWords && kind === 'single';
+  const otherText = draft.otherText ?? '';
+  const wordsRef = useRef<RNTextInput>(null);
+  // Words in the own-words box hold the other options until they are sent or cleared; a Revise sends them.
+  const wordsTyped = kind === 'single' && !!otherText.trim();
+  const pressRevise = (i: number) => {
+    if (!wordsBox) return patchDraft({ revising: revising === i ? -1 : i });
+    const input = reviseAnswer(i, otherText);
+    if (input) onAnswer(input); else wordsRef.current?.focus();
+  };
 
   const submit = () => {
     const built = buildDecisionAnswer(decision, view);
@@ -133,6 +146,21 @@ export function AnswerControls({
 
   return (
     <View style={{ gap: Spacing.md }}>
+      {wordsBox ? (
+        <View style={styles.field}>
+          <TextInput
+            ref={wordsRef}
+            style={[styles.input, styles.words, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
+            value={otherText}
+            onChangeText={(t) => patchDraft({ otherText: t })}
+            placeholder={WORDS_PLACEHOLDER}
+            placeholderTextColor={look.placeholder}
+            accessibilityLabel={WORDS_PLACEHOLDER}
+            multiline
+          />
+          {wordsTyped ? <AnswerButton look={look} label="Send" onPress={() => onAnswer({ text: otherText.trim() })} /> : null}
+        </View>
+      ) : null}
       <View style={styles.options}>
         {(kind === 'rank' ? view.order : options.map((_, i) => i)).map((i, pos) => {
           const o = options[i];
@@ -140,7 +168,7 @@ export function AnswerControls({
           const picked = kind === 'multi' && view.picked.includes(i);
           const revise = kind === 'single' && takesReviseNote(o);
           const held = kind === 'single' ? heldForWords(wordsTyped, o) : undefined;
-          const onPress = held ? undefined : revise ? () => patchDraft({ revising: revising === i ? -1 : i })
+          const onPress = held ? undefined : revise ? () => pressRevise(i)
             : kind === 'single' ? () => onAnswer({ index: i })
             : kind === 'multi' ? () => { void Haptics.selectionAsync().catch(() => {}); setError(null); patchDraft((cur) => togglePicked(cur, i)); }
             : undefined;
@@ -156,7 +184,7 @@ export function AnswerControls({
                 styles.option,
                 { borderRadius: look.radius, borderColor: look.border, backgroundColor: look.surface },
                 picked && { borderColor: look.picked, backgroundColor: mixColor(look.picked, 8, 'transparent') },
-                revising === i && { borderColor: look.accent },
+                (revising === i || (revise && wordsTyped)) && { borderColor: look.accent },
                 !!held && { opacity: 0.45 },
               ]}
             >
@@ -246,6 +274,7 @@ export function AnswerControls({
   );
 }
 
+const WORDS_PLACEHOLDER = 'Answer in your own words';
 const REVISE_PLACEHOLDER = 'What should the builder change?';
 const REVISE_SEND = 'Send back with this note';
 
@@ -309,6 +338,7 @@ const styles = StyleSheet.create({
   chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: BorderRadius.pill, borderWidth: 1 },
   chipText: { fontSize: 14 },
   note: { minHeight: 88, textAlignVertical: 'top' },
+  words: { minHeight: 48, textAlignVertical: 'top' },
   input: { fontSize: 15, borderWidth: 1, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 10 },
   primary: { paddingVertical: 14, alignItems: 'center' },
   primaryText: { fontSize: 15, fontWeight: '600' },
