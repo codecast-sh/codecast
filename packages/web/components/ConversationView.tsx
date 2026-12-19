@@ -2686,7 +2686,7 @@ const ConversationViewInner = (
     return () => { el.removeEventListener('scroll', schedule); cancelAnimationFrame(frame); };
   }, [stickyUserMsgIndices, navigatorTimelineIndices, timelineMessageIds, virtualizer, timeline, fallbackStickyContent, serverUserMessages, stickyEligibleServerIds, loadedMessageIds, headerHeight, stickyDisabled]);
 
-  const scrollToMessageById = useCallback((messageId: string) => {
+  const scrollToMessageById = useCallback((messageId: string, timestamp?: number) => {
     // Open whatever group hides the message: walk the jump until nothing more
     // needs opening, and open it all at once.
     const aggregates = { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf };
@@ -2707,7 +2707,8 @@ const ConversationViewInner = (
       setHighlightedMessageId(jump.scrollToId);
       setTimeout(() => setHighlightedMessageId(null), 2000);
     } else if (conversation?._id) {
-      useInboxStore.getState().requestNavigate(conversation._id, { scrollToMessageId: messageId });
+      // A known timestamp lets the jump fetch its window straight away.
+      useInboxStore.getState().requestNavigate(conversation._id, { scrollToMessageId: messageId, scrollToMessageTimestamp: timestamp ?? null });
     }
   }, [timeline, virtualizer, conversation?._id, feedDensity, turnAggregates, nudgeRuns, expandedGroups]);
 
@@ -4492,9 +4493,9 @@ const ConversationViewInner = (
         currentMessageId={navigatorCurrentId ?? activeStickyMsg?.id ?? null}
         loadedMessages={messages}
         scrollProgress={navScrollProgress}
-        onScrollToMessage={(messageId) => {
+        onScrollToMessage={(messageId, timestamp) => {
           setNavigatorCurrentId(messageId);
-          scrollToMessageById(messageId);
+          scrollToMessageById(messageId, timestamp);
         }}
       />
     </div>

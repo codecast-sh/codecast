@@ -244,3 +244,25 @@ test("abandoning a jump while a window is on screen keeps that window", async ()
   expect(probe().dataset.ids).toBe("w-1,w-2");
   expect(probe().dataset.loadingOlder).toBe("false");
 });
+
+test("a jump whose window a navigator primed opens from it while the subscription is still waiting", async () => {
+  // The socket's answer never comes (a busy account's queue); the navigator
+  // fetched this message's window on its own path before the click.
+  aroundAnswer = undefined;
+  targetTs = 700;
+  const primed = [msg("p-before", 690), msg("p-target", 700), msg("p-after", 710), msg("p-later", 720), msg("p-last", 730)];
+  let land!: (v: unknown) => void;
+  realInboxWarm.primeAroundWindow(CONV, 700, () => new Promise((resolve) => { land = resolve; }));
+  await render({ messageId: "p-target", nonce: 5 });
+  await flush();
+  expect(probe().dataset.targetMode).toBe("true");
+  expect(probe().dataset.ids).not.toContain("p-target");
+  await act(async () => { land({ messages: primed, has_more_above: true, has_more_below: true }); });
+  await flush();
+  expect(probe().dataset.ids).toBe(primed.map((m) => m._id).join(","));
+  // Once a window is open the subscription is dropped, not left queued.
+  const asked = aroundArgs.length;
+  await render({ messageId: "p-target", nonce: 5 });
+  await flush();
+  expect(aroundArgs.length).toBe(asked);
+});

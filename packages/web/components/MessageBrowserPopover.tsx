@@ -7,6 +7,9 @@ import { useShallow } from "zustand/react/shallow";
 import { MessagePromptPreview } from "./MessagePromptPreview";
 import { MachineKindIcon, MachineSourceLabel, AuthorFace, AuthorTag, HoverPreview } from "./MessageNavPreview";
 import { AvatarImg } from "../lib/avatarCache";
+import { useAuthToken } from "@convex-dev/auth/react";
+import { aroundWindowArgs, primeAroundWindow } from "../hooks/inboxWarm";
+import { httpQuery } from "../lib/httpQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
@@ -70,7 +73,7 @@ function NavDropdown({
   onMouseLeave: () => void;
   pinned: boolean;
   onPin: () => void;
-  onScrollToMessage?: (messageId: string) => void;
+  onScrollToMessage?: (messageId: string, timestamp?: number) => void;
   tab: "messages" | "comments";
   onTabChange: (t: "messages" | "comments") => void;
 }) {
@@ -127,14 +130,25 @@ function NavDropdown({
 
   useEffect(() => { setFocusIndex(-1); }, [search, authorKey]);
 
+  // The row carries its message's timestamp, so a jump to a message outside
+  // the loaded window asks the server for one thing (the window around it)
+  // instead of first looking the timestamp up. Pointing at a row fetches that
+  // window over HTTP (lib/httpQuery), so the click usually finds it in hand.
+  const token = useAuthToken();
+  const prefetchWindow = useCallback((m: NavigatorRow) => {
+    if (!isConvexId(conversationId) || !isConvexId(m._id)) return;
+    primeAroundWindow(conversationId, m.timestamp, () =>
+      httpQuery(api.conversations.getMessagesAroundTimestamp, aroundWindowArgs(conversationId, m.timestamp), token));
+  }, [conversationId, token]);
   const navigateToMessage = useCallback((m: NavigatorRow) => {
+    prefetchWindow(m);
     onPin();
     if (onScrollToMessage) {
-      onScrollToMessage(m._id);
+      onScrollToMessage(m._id, m.timestamp);
     } else {
-      useInboxStore.getState().requestNavigate(conversationId, { scrollToMessageId: m._id });
+      useInboxStore.getState().requestNavigate(conversationId, { scrollToMessageId: m._id, scrollToMessageTimestamp: m.timestamp });
     }
-  }, [conversationId, onPin, onScrollToMessage]);
+  }, [conversationId, onPin, onScrollToMessage, prefetchWindow]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -163,10 +177,13 @@ function NavDropdown({
       const el = scrollRef.current?.querySelector(`[data-focus-index="${focusIndex}"]`);
       el?.scrollIntoView({ block: "nearest" });
     }
+    const row = filtered[focusIndex];
+    if (row) prefetchWindow(row);
   }, [focusIndex]);
 
   const handleItemHover = useCallback((id: string, el: HTMLElement, msg: NavigatorRow) => {
     setHoveredId(id);
+    prefetchWindow(msg);
     if (previewLeaveTimerRef.current) clearTimeout(previewLeaveTimerRef.current);
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     if (!msg.display && !msg.images?.length) return; // nothing to preview (machine row whose parsed body is empty)
@@ -174,7 +191,7 @@ function NavDropdown({
       setHoveredRect(el.getBoundingClientRect());
       setPreviewMsg(msg);
     }, 250);
-  }, []);
+  }, [prefetchWindow]);
 
   const dismissPreview = useCallback(() => {
     if (previewLeaveTimerRef.current) clearTimeout(previewLeaveTimerRef.current);
@@ -503,7 +520,7 @@ export function MessageNavButton({
    *  subscription, so a scroll frame redraws the rail only when it moves the
    *  active tick. */
   scrollProgress?: ScrollProgressSignal;
-  onScrollToMessage?: (messageId: string) => void;
+  onScrollToMessage?: (messageId: string, timestamp?: number) => void;
   loadedMessages?: Parameters<typeof mergeNavigatorSources>[1];
 }) {
   const [open, setOpen] = useState(false);

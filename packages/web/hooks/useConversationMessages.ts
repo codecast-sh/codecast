@@ -14,7 +14,7 @@ import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
 import { shareTokenArg } from "../lib/shareTokenScope";
-import { deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlderPage, readForward, rereadAnchor, WARM_DEEP_ROWS } from "./inboxWarm";
+import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlderPage, readForward, rereadAnchor, WARM_DEEP_ROWS } from "./inboxWarm";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
@@ -630,25 +630,34 @@ export function useConversationMessages(
   const aroundData = useQueryNoThrow(
     api.conversations.getMessagesAroundTimestamp,
     canQuery && targetMode && !targetInitializedRef.current && jumpMode === null && targetTimestampReady
-      ? {
-          conversation_id: convId,
-          center_timestamp: effectiveTargetTimestamp!,
-          limit_before: 50,
-          limit_after: 50,
-          ...shareArg,
-        }
+      ? aroundWindowArgs(conversationId, effectiveTargetTimestamp!)
       : "skip"
   ).data;
 
+  // The first window to arrive opens the jump: the subscription above, or one
+  // a navigator primed for this exact center (primeAroundWindow), which skips
+  // the socket's queue. Either way the subscription goes quiet once one lands.
+  const openTargetWindow = (data: any) => {
+    if (!data || targetInitializedRef.current) return;
+    targetInitializedRef.current = true;
+    setTargetAroundData(data);
+    setTargetHasMoreAbove(data.has_more_above ?? false);
+    setTargetHasMoreBelow(data.has_more_below ?? false);
+  };
   // eslint-disable-next-line no-restricted-syntax -- Convex query to local target state with ref guard
   useEffect(() => {
-    if (aroundData && !targetInitializedRef.current) {
-      targetInitializedRef.current = true;
-      setTargetAroundData(aroundData);
-      setTargetHasMoreAbove(aroundData.has_more_above ?? false);
-      setTargetHasMoreBelow(aroundData.has_more_below ?? false);
-    }
+    openTargetWindow(aroundData);
   }, [aroundData]);
+  const primedCenter = canQuery && targetMode && jumpMode === null && targetTimestampReady ? effectiveTargetTimestamp! : null;
+  // eslint-disable-next-line no-restricted-syntax -- a primed one-shot window into local target state, first arrival wins
+  useEffect(() => {
+    if (primedCenter === null || targetInitializedRef.current) return;
+    const primed = primedAroundWindow(conversationId, primedCenter);
+    if (!primed) return;
+    let cancelled = false;
+    primed.then((data) => { if (!cancelled) openTargetWindow(data); }, () => {});
+    return () => { cancelled = true; };
+  }, [conversationId, primedCenter, targetReqKey]);
 
   // eslint-disable-next-line no-restricted-syntax -- one-shot older page into the transient target window
   useEffect(() => {
