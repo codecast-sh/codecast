@@ -19,7 +19,7 @@ const git = (cwd: string, ...args: string[]) => {
  * pass came on a rerun after a failed first attempt, which GitHub's `--status success` filter leaves out. Every
  * other commit has a failed run.
  */
-function world(opts: { versions: string[]; bumps?: number[]; busyPolls?: number; green?: (poll: number) => number[]; reruns?: number[]; unfinished?: number[]; latest?: (shas: string[]) => object }) {
+function world(opts: { versions: string[]; tags?: Record<number, string>; busyPolls?: number; green?: (poll: number) => number[]; reruns?: number[]; unfinished?: number[]; latest?: (shas: string[]) => object }) {
   const root = mkdtempSync(join(tmpdir(), "cut-cli-"));
   dirs.push(root);
   const repo = join(root, "repo");
@@ -30,10 +30,11 @@ function world(opts: { versions: string[]; bumps?: number[]; busyPolls?: number;
   const shas: string[] = [];
   opts.versions.forEach((version, i) => {
     writeFileSync(join(repo, "packages/cli/package.json"), JSON.stringify({ name: "cli", version }));
-    if (!opts.bumps?.includes(i)) writeFileSync(join(repo, "change"), String(i));
+    writeFileSync(join(repo, "change"), String(i));
     git(repo, "add", ".");
     git(repo, "commit", "-qm", `c${i}`);
     shas.push(git(repo, "rev-parse", "HEAD"));
+    if (opts.tags?.[i]) git(repo, "tag", "-a", opts.tags[i]!, "-m", opts.tags[i]!);
   });
   git(repo, "push", "-q", "origin", "main");
   const green = opts.green ?? (() => shas.map((_, i) => i));
@@ -116,22 +117,6 @@ describe("the cli send (ct-102056)", () => {
     expect(r.calls).not.toContain("gh workflow run");
   });
 
-  test("a deploy asked for at the live release's own version bump is recorded live at the release, not left waiting for CI", () => {
-    // c1 is the release's source; c2 is finalize's bump to 1.0.1, which CI never runs on.
-    const w = world({ versions: ["1.0.0", "1.0.0", "1.0.1"], bumps: [2], green: () => [0, 1], latest: (shas) => ({ version: "1.0.1", sourceCommit: shas[1] }) });
-    const r = w.run({ CAST_DEPLOY_SHA: w.shas[2], CAST_DEPLOY_ID: "dp-9", CUT_WAIT_SECONDS: "0" });
-    expect(r.code).toBe(0);
-    expect(r.calls).toContain(`cast ship mark --surface cli --sha ${w.shas[1]} --version 1.0.1 --deploy dp-9`);
-    expect(r.calls).not.toContain("gh workflow run");
-  });
-
-  test("a commit after the bump that changes more than the version still waits for a release", () => {
-    const w = world({ versions: ["1.0.0", "1.0.0", "1.0.1", "1.0.1"], bumps: [2], green: () => [0, 1], latest: (shas) => ({ version: "1.0.1", sourceCommit: shas[1] }) });
-    const r = w.run({ CAST_DEPLOY_SHA: w.shas[3], CAST_DEPLOY_ID: "dp-9", CUT_WAIT_SECONDS: "0" });
-    expect(r.code).toBe(1);
-    expect(r.calls).not.toContain("cast ship mark");
-  });
-
   test("a release still in flight past the wait fails the send without cutting", () => {
     const w = world({ versions: ["1.0.0"], busyPolls: 100 });
     const r = w.run({ CUT_WAIT_SECONDS: "0" });
@@ -176,11 +161,27 @@ describe("the cli send (ct-102056)", () => {
     expect(cutOf(r.calls)).toBe(w.shas[2]);
   });
 
-  test("a green commit from before the last version bump is never cut, and the send gives up when none comes", () => {
-    const w = world({ versions: ["1.0.0", "1.0.1", "1.0.1"], green: () => [0] });
+  test("a green commit the live release already holds is never cut, and the send gives up when none comes", () => {
+    const w = world({ versions: ["1.0.0", "1.0.0", "1.0.0"], green: () => [0, 1], latest: (shas) => ({ version: "1.0.5", sourceCommit: shas[1] }) });
     const r = w.run({ CUT_WAIT_SECONDS: "0" });
     expect(r.code).toBe(1);
     expect(r.out).toContain("Still waiting for main's CI to pass on a commit after the last release after");
     expect(r.calls).not.toContain("gh workflow run");
+  });
+
+  test("with no latest.json, the newest release tag on main bounds the pick", () => {
+    const held = world({ versions: ["1.0.0", "1.0.0", "1.0.0"], tags: { 1: "v1.0.5" }, green: () => [0, 1] });
+    expect(held.run({ CUT_WAIT_SECONDS: "0" }).code).toBe(1);
+    const after = world({ versions: ["1.0.0", "1.0.0", "1.0.0"], tags: { 1: "v1.0.5" }, green: () => [0, 1, 2] });
+    const r = after.run();
+    expect(r.code).toBe(0);
+    expect(cutOf(r.calls)).toBe(after.shas[2]);
+  });
+
+  test("the codecast runner records a deploy the live release holds without cutting, by latest.json or by the tag", () => {
+    const w = world({ versions: ["1.0.0", "1.0.0", "1.0.0"], tags: { 1: "v1.0.5" } });
+    const r = w.run({ CLI_RELEASE_RUNNER: "codecast", CAST_DEPLOY_SHA: w.shas[0], CAST_DEPLOY_ID: "dp-9" });
+    expect(r.code).toBe(0);
+    expect(r.calls).toContain(`cast ship mark --surface cli --sha ${w.shas[1]} --version 1.0.5 --deploy dp-9`);
   });
 });

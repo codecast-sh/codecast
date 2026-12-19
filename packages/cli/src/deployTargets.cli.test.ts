@@ -124,6 +124,11 @@ describe("running a target's deploy", () => {
     const read = async () => ({ status: states.shift(), sha: "abcdef1234" });
     expect(await awaitLive({ deploy: "dp-1", read, sleep: async () => {}, log: () => {} })).toBe(0);
     expect(await awaitLive({ deploy: "dp-1", read: async () => ({ status: "failed" }), sleep: async () => {}, log: () => {} })).toBe(1);
+    // A newer deploy went live and carries this one (a hand-cut CLI release while a send ran): Live is done, not failed.
+    const said: string[] = [];
+    expect(await awaitLive({ deploy: "dp-1", read: async () => ({ status: "cancelled", superseded_by: "dp-2" }), sleep: async () => {}, log: (l) => said.push(l) })).toBe(0);
+    expect(said).toEqual(["dp-1 is carried by dp-2, which went live"]);
+    expect(await awaitLive({ deploy: "dp-1", read: async () => ({ status: "cancelled" }), sleep: async () => {}, log: () => {} })).toBe(1);
   });
 });
 

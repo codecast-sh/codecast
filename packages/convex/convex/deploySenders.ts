@@ -116,9 +116,9 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
  * Send deploy `d` through its target's `fallback_workflow` on GitHub instead of its machine (DP13): the machine's
  * command is closed, so the machine never runs it when it comes back, and the deploy joins codecast's GitHub queue
  * (DP18) with that workflow, whose one-at-a-time check and concurrency group keep it to one cut. It names no commit,
- * so the run builds main's head, which holds the deploy's commit: a cut of an older commit than main's newest version
- * bump would reuse that version's tag (dp-7302). It names the deploy, which the cut and its finalize carry in their
- * run-names, so their runs land on it (deployTargetsCi.ts recordFallbackCut).
+ * so the run builds main's head, which holds the deploy's commit and every CLI commit after it. It names the deploy,
+ * which the cut and its finalize carry in their run-names, so their runs land on it (deployTargetsCi.ts
+ * recordFallbackCut).
  */
 export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"deploy_targets">, command: Doc<"daemon_commands">, why: string, now = Date.now()): Promise<void> {
   if (!command.executed_at && !command.claimed_at) await ctx.db.patch(command._id, { executed_at: now, error: `${d.short_id} sent through GitHub` });

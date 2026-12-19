@@ -3,15 +3,20 @@
 // (the cli deploy target's send) runs this. The release is the same two workflows GitHub ran, run by codecast's
 // runner (`cast ci run --workflow`), each where it has to run:
 //
-//   1. Pick the source: the newest main commit after the last bump, holding the deploy's commit, with a green
-//      codecast CI verdict (commit_ci, kind runner; scripts/ci/release-ci-verdict.ts pick).
-//   2. Cut, on the signing Mac: cut-cli-release.yml with .codecast/release/cut.toml. It builds all five binaries,
-//      signs and verifies the darwin ones and the helper, writes the manifest and uploads the staging objects. The
-//      workflow is main's tip's, the source checked out by its own step, as GitHub ran it.
-//   3. Re-read the verdict, then finalize on a Linux host: finalize-cli-release.yml with .codecast/release/finalize.toml
-//      and the verdict as ci_verdict, its gate. Everything it checked before still runs: identity, byte-identical
-//      rebuilds, staging bytes, immutable objects, the tag on the source commit plus the bump, the GitHub release, and
-//      latest.json signed and published last.
+//   1. Cut, on the signing Mac, at once: the deploy's commit (--deploy-sha, which the server sends when it lands on main,
+//      before its CI has a verdict), else --source, else main's tip. The version is allocated first (scripts/
+//      cli-release-version.ts), under this Mac's release lock, which a second release waits on and which is held only
+//      through the cut. cut-cli-release.yml with .codecast/release/cut.toml builds all five
+//      binaries, signs and verifies the darwin ones and the helper, writes the manifest and uploads the staging objects.
+//      The workflow is main's tip's, the source checked out by its own step, as GitHub ran it.
+//   2. Wait for the source commit's codecast CI verdict, or a green one on a later main commit holding it, as the pool
+//      runs only a queued chain's newest commit (release-ci-verdict.ts chainVerdict; the runnerOrFallback rule). Red
+//      stops the release with nothing published.
+//   3. Finalize on a Linux host: finalize-cli-release.yml with .codecast/release/finalize.toml and the verdict as
+//      ci_verdict, its gate. It checks identity, byte-identical rebuilds, staging bytes and immutable objects, tags the
+//      source commit, publishes the GitHub release, and publishes latest.json only over an older release (a lower
+//      version, from a commit the source holds): a newer release that finished first supersedes it, and the server
+//      closes its deploy as carried by that one.
 //
 // --dry-run builds, signs and verifies all five binaries (the cut's dry run) and has finalize rebuild the non-macOS
 // three against the manifest and check the verdict, uploading, tagging and publishing nothing. Each phase's time is
@@ -26,13 +31,17 @@
 //   bun scripts/cli-release-codecast.ts [--dry-run] [--mac <local|host>] [--linux <local|host>] [--repo <dir>]
 //                                       [--source <sha>] [--workflow-ref <sha>] [--out <dir>]
 //                                       [--deploy-sha <sha>]  (the deploy's commit; default CAST_DEPLOY_SHA)
+//
+// The source must be on main (the cut refuses any other). CI_WAIT_SECONDS bounds the verdict wait (default 3600).
 
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
-import { decidingRow } from "./ci/release-ci-verdict";
+import { chainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
+import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
+import { SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -47,8 +56,12 @@ const linux = flag("--linux") ?? process.env.CLI_RELEASE_LINUX ?? (process.platf
 const [cast, ...castPre] = (process.env.CAST_BIN ?? "cast").split(" ").filter(Boolean) as [string, ...string[]];
 const out = path.resolve(flag("--out") ?? path.join(os.tmpdir(), `cli-release-${Date.now().toString(36)}`));
 const deploySha = flag("--deploy-sha") ?? process.env.CAST_DEPLOY_SHA;
-const waitSeconds = Number(process.env.CUT_WAIT_SECONDS ?? 4800);
-const pollSeconds = Number(process.env.CUT_POLL_SECONDS ?? 15);
+const ciWaitSeconds = Number(process.env.CI_WAIT_SECONDS ?? 3600);
+const pollSeconds = Number(process.env.CI_POLL_SECONDS ?? 15);
+const GITHUB_REPO = "https://github.com/codecast-sh/codecast.git";
+const LATEST_JSON = "https://dl.codecast.sh/latest.json";
+/** How many main commits after the source the verdict wait reads, newest first (a `cast ci show` each). */
+const LATER_COMMITS = 15;
 
 if (mac.startsWith("host:")) {
   console.error("The cut runs on the signing Mac, whose kept manifest the driver reads: --mac takes local or an ssh host.");
@@ -143,71 +156,83 @@ function kept(where: string, dir: string, job: string, file: string): string {
   return gunzipSync(bytes).toString("utf-8").trim();
 }
 
-function pickVerdict(): { source_commit: string; verdict: unknown } | null {
-  const r = spawnSync("bun", [path.join(repo, "scripts/ci/release-ci-verdict.ts"), "pick", ...(deploySha ? ["--deploy-sha", deploySha] : [])], { cwd: repo, encoding: "utf-8" });
-  if (r.status === 0) return JSON.parse(r.stdout);
-  if (r.status !== 3) throw new Error(`reading codecast's CI verdicts: ${r.stderr.trim()}`);
-  console.log(`   ${r.stderr.trim()}`);
-  return null;
-}
-
-/** The verdict on one commit, as `pick` would hand it on (for an explicit --source). */
-function verdictOn(sha: string): unknown {
+/** The verdict that decides one commit (runnerOrFallback), as finalize's gate reads it. */
+function verdictOn(sha: string): VerdictRow | null {
   const r = spawnSync(cast, [...castPre, "ci", "show", sha, "--json", "--repo", "codecast-sh/codecast"], { encoding: "utf-8" });
   if (r.status !== 0) return null;
   return decidingRow(JSON.parse(r.stdout));
 }
 
-// One release at a time from this machine (two on other machines collide at the tag, which finalize refuses).
-const lockFile = path.join(git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).out, "codecast-cli-release.lock");
-try {
-  writeFileSync(lockFile, `${process.pid}\n`, { flag: "wx" });
-} catch {
-  const holder = Number(readFileSync(lockFile, "utf-8").trim());
-  let alive = false;
-  try { process.kill(holder, 0); alive = true; } catch {}
-  if (alive) { console.error(`a CLI release is already running here (pid ${holder})`); process.exit(75); }
-  writeFileSync(lockFile, `${process.pid}\n`);
+async function latestJson(): Promise<string | null> {
+  try {
+    const r = await fetch(LATEST_JSON, { headers: { "Cache-Control": "no-cache" } });
+    return r.ok ? await r.text() : null;
+  } catch {
+    return null;
+  }
 }
-const unlock = () => { try { if (readFileSync(lockFile, "utf-8").trim() === String(process.pid)) rmSync(lockFile); } catch {} };
-process.on("exit", unlock);
+
+/** CI never gave the source a verdict (infra, or the wait ran out): nothing was sent, and a CI rerun may still pass it. */
+class NothingSent extends Error {}
+
+const shipMark = (sha: string, version: string, deploy: string) => {
+  const mark = spawnSync(cast, [...castPre, "ship", "mark", "--surface", "cli", "--sha", sha, "--version", version, "--deploy", deploy], { encoding: "utf-8" });
+  if (mark.status !== 0) console.log(`   recording ${deploy} live failed (the live reader will catch it): ${(mark.stderr || mark.stdout).trim()}`);
+};
+
+// This Mac's release lock: held through version allocation and the cut, so two releases never hand out one version or
+// sign at once here. A second release (sent by hand) waits for it.
+const commonDir = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).out;
+const releaseCut = await takeReleaseLock(path.join(commonDir, "codecast-cli-release.lock"), (holder) => console.log(`   waiting for the cut in flight here (pid ${holder})`));
+process.on("exit", releaseCut);
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(130));
 
 try {
   if (git(["fetch", "-q", "origin", "main", "--tags"]).code !== 0) throw new Error("git fetch origin main failed");
   const workflowRef = flag("--workflow-ref") ?? git(["rev-parse", "origin/main"]).out;
+  const named = flag("--source") ?? deploySha;
+  const source = named ? git(["rev-parse", named]).out : workflowRef;
+  if (!/^[0-9a-f]{40}$/.test(source)) throw new Error(`no commit ${named}`);
 
-  const picked = await phase("pick source (codecast CI verdict)", async () => {
-    if (flag("--source")) return { source_commit: git(["rev-parse", flag("--source")!]).out, verdict: verdictOn(git(["rev-parse", flag("--source")!]).out) };
-    const deadline = Date.now() + waitSeconds * 1000;
-    for (;;) {
-      const p = pickVerdict();
-      if (p) return p;
-      if (dryRun || Date.now() > deadline) return null;
-      await Bun.sleep(pollSeconds * 1000);
-    }
+  const version = await phase("allocate the version", async () => {
+    const tags = spawnSync("git", ["ls-remote", "--tags", "--refs", GITHUB_REPO, "refs/tags/v*"], { encoding: "utf-8" });
+    if (tags.status !== 0) throw new Error(`reading the release tags: ${(tags.stderr ?? "").trim()}`);
+    const latest = await latestJson();
+    if (!latest) throw new Error(`reading ${LATEST_JSON} failed`);
+    // A dry run uses the number without taking it.
+    return allocateVersion(path.join(commonDir, "codecast-cli-release-version"), seenVersions(tags.stdout, latest), !dryRun);
   });
-  if (!picked) {
-    if (!dryRun) throw new Error(`no main commit got a green codecast CI verdict in ${waitSeconds}s`);
-    console.log("   dry run: no commit has a codecast verdict yet; cutting main's tip, and finalize's gate will say so");
-  }
-  const source = picked?.source_commit ?? workflowRef;
-  console.log(`   source ${source.slice(0, 12)}, workflows from ${workflowRef.slice(0, 12)}${dryRun ? " (dry run)" : ""}`);
+  console.log(`   ${version} from ${source.slice(0, 12)}, workflows from ${workflowRef.slice(0, 12)}${dryRun ? " (dry run)" : ""}`);
 
   const cutLocalDir = mac === "local" ? path.join(out, "cut") : `/tmp/cli-release-runs/${Date.now().toString(36)}-cut`;
   const cutCode = await phase("cut on the Mac (build, sign, verify, manifest, staging upload)", () =>
     runWorkflow(mac, "cut", workflowRef, ".github/workflows/cut-cli-release.yml", ".codecast/release/cut.toml",
-      ["--os", "darwin", "--unsandboxed", ...(dryRun ? ["--input", "dry_run=true"] : []), ...(source !== workflowRef || !dryRun ? ["--input", `source_commit=${source}`] : [])], cutLocalDir));
+      ["--os", "darwin", "--unsandboxed", "--input", `version=${version}`, ...(dryRun ? ["--input", "dry_run=true"] : []), ...(source !== workflowRef || !dryRun ? ["--input", `source_commit=${source}`] : [])], cutLocalDir));
   if (cutCode !== 0) throw new Error(`the cut ended ${cutCode === 1 ? "red" : "infra"} (log: ${path.join(out, "cut.log")})`);
 
   const manifest = JSON.parse(kept(mac, cutLocalDir, "build", "release-manifest.json")) as { version: string; source_commit: string };
   writeFileSync(path.join(out, "release-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  const [major, minor, patch] = manifest.version.split(".").map(Number);
-  const previous = `${major}.${minor}.${patch! - 1}`;
   const uploadedAfter = dryRun ? new Date().toISOString().replace(/\.\d+Z$/, "Z") : kept(mac, cutLocalDir, "build", "uploaded-after");
+  releaseCut();
 
-  // The gate reads the verdict again: a newer run on the source commit may have replaced the one picked.
-  const verdict = await phase("re-read the CI verdict", () => verdictOn(source) ?? picked?.verdict ?? null);
+  // The cut ran while CI ran on the same commit: finalize waits for its verdict, or a later main commit's that holds it
+  // (chainVerdict). A dry run reads it once.
+  const verdict = await phase("wait for the CI verdict", async () => {
+    const deadline = Date.now() + ciWaitSeconds * 1000;
+    for (;;) {
+      const own = verdictOn(source);
+      let { state, row: v } = chainVerdict(source, own, []);
+      if (state === "waiting" && git(["fetch", "-q", "origin", "main"]).code === 0) {
+        const later = git(["rev-list", "--first-parent", `--max-count=${LATER_COMMITS}`, `${source}..origin/main`]).out.split("\n").filter(Boolean)
+          .filter((sha) => git(["merge-base", "--is-ancestor", source, sha]).code === 0);
+        ({ state, row: v } = chainVerdict(source, own, later.map(verdictOn)));
+      }
+      if (state === "red") throw new Error(`CI ended ${v?.conclusion} on ${v?.sha?.slice(0, 10)}${v?.sha === source ? "" : `, which holds ${source.slice(0, 10)}`}: nothing published`);
+      if (state === "green" || dryRun) return v;
+      if (Date.now() > deadline) throw new NothingSent(`no green CI verdict on ${source.slice(0, 10)} in ${ciWaitSeconds}s: nothing published`);
+      await Bun.sleep(pollSeconds * 1000);
+    }
+  });
   writeFileSync(path.join(out, "ci-verdict.json"), `${JSON.stringify(verdict, null, 2)}\n`);
 
   const finDir = linux === "local" ? path.join(out, "finalize") : `/tmp/cli-release-runs/${Date.now().toString(36)}-finalize`;
@@ -215,7 +240,6 @@ try {
     runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", ".codecast/release/finalize.toml", [
       ...(linux === "local" ? ["--unsandboxed"] : []),  // host: adds it in HOST_RUN_SCRIPT
       "--input", `version=${manifest.version}`,
-      "--input", `previous_version=${previous}`,
       "--input", `source_commit=${manifest.source_commit}`,
       "--input", `artifact_manifest=${JSON.stringify(manifest)}`,
       "--input", `uploaded_after=${uploadedAfter}`,
@@ -224,14 +248,17 @@ try {
       ...(dryRun ? ["--input", "dry_run=true"] : []),
     ], finDir));
   if (finCode !== 0) throw new Error(`finalize ended ${finCode === 1 ? "red" : "infra"} (log: ${path.join(out, "finalize.log")})`);
-  // latest.json now names the release: record the deploy live here rather than leave it to the server's poll of the
-  // target's live reader, which runs every 5 minutes and added 2-4 minutes to every release.
-  if (!dryRun && process.env.CAST_DEPLOY_ID) {
-    const mark = spawnSync(cast, [...castPre, "ship", "mark", "--surface", "cli", "--sha", manifest.source_commit, "--version", manifest.version, "--deploy", process.env.CAST_DEPLOY_ID], { encoding: "utf-8" });
-    if (mark.status !== 0) console.log(`   recording ${process.env.CAST_DEPLOY_ID} live failed (the live reader will catch it): ${(mark.stderr || mark.stdout).trim()}`);
-  }
-  console.log(`${dryRun ? "dry run passed" : `CLI ${manifest.version} released`} from ${manifest.source_commit.slice(0, 12)} in ${Math.round((Date.now() - t0) / 1000)}s; timings in ${path.join(out, "timings.json")}`);
+  // latest.json now names this release: record the deploy live here rather than leave it to the server's 5-minute poll
+  // of the target's live reader. When it names another (a newer release finished first and carries this one), the
+  // deploy is left to the server: that release's deploy closed this one as superseded when it went live.
+  const live = dryRun ? null : JSON.parse((await latestJson()) ?? "null") as { version?: string; sourceCommit?: string } | null;
+  const ours = publishedThis(live, manifest);
+  const deploy = process.env.CAST_DEPLOY_ID;
+  if (!dryRun && !live) console.log(`   reading ${LATEST_JSON} failed; the live reader settles ${deploy ?? "the deploy"}`);
+  else if (!dryRun && !ours) console.log(`   superseded: latest.json names ${live!.version} (${live!.sourceCommit?.slice(0, 10)}), not ${manifest.version}`);
+  if (ours && deploy) shipMark(manifest.source_commit, manifest.version, deploy);
+  console.log(`${dryRun ? "dry run passed" : ours ? `CLI ${manifest.version} released` : `CLI ${manifest.version} tagged`} from ${manifest.source_commit.slice(0, 12)} in ${Math.round((Date.now() - t0) / 1000)}s; timings in ${path.join(out, "timings.json")}`);
 } catch (err) {
   console.error(`release stopped: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
+  process.exit(err instanceof NothingSent ? SEND_NOTHING_SENT : 1);
 }

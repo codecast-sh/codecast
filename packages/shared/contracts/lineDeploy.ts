@@ -138,3 +138,11 @@ export function pauseMayCancel(d: { status?: string | null; entered?: string | n
   if (d.entered && PUSHING_STEPS.has(d.entered) && !steps.some((s) => s.id === d.entered && (s.status === "completed" || s.status === "failed"))) return false;
   return !steps.some((s) => s.id === "rollout" && s.status !== "pending");
 }
+
+/**
+ * The exit a deploy's send command uses for "gave up before sending anything; try this commit again" (EX_TEMPFAIL):
+ * the CLI release's CI verdict never came (infra, or its wait ran out), and a rerun of that CI may still pass the
+ * commit. Such a failure is not a tried commit, so the automatic deploys do not hold it back (convex deploySendHold.ts
+ * deployRan): the runner reports no `sent` for it.
+ */
+export const SEND_NOTHING_SENT = 75;

@@ -1,19 +1,21 @@
 #!/bin/bash
 # The cli deploy target's send (.codecast/deploy.toml): cut a CLI release in CI
-# (CLAUDE.md "CLI releases"). Two releases at once race on the version bump, so while
-# a cut or finalize run is in flight it waits for that release to finish (ct-102056).
+# (CLAUDE.md "CLI releases"). On GitHub one release runs at a time: while a cut or
+# finalize run is in flight it waits for that release to finish (ct-102056).
 # If the public release already holds this deploy's commit, the deploy is recorded
 # live at it and nothing is cut. Otherwise it cuts the newest main commit that CI
-# already passed, carries this deploy's commit and comes after the last version
-# bump: on a busy main a newer push cancels a pending CI run, so main's head may
-# never get the verdict finalize waits for. With no such commit yet it waits too.
+# already passed, carries this deploy's commit and comes after the live release
+# (latest.json's sourceCommit, else the newest v* tag on main): on a busy main a
+# newer push cancels a pending CI run, so main's head may never get the verdict
+# finalize waits for. With no such commit yet it waits too.
 # The release goes live when dl.codecast.sh/latest.json names its commit; the
 # deploy run waits for that.
 #
 # --runner codecast (or CLI_RELEASE_RUNNER=codecast) cuts it on codecast's own
 # machines instead, with no GitHub Actions in it: the same two workflows run by
 # `cast ci run --workflow`, the cut on the signing Mac and finalize on a Linux
-# host, gated on codecast's own CI verdict (scripts/cli-release-codecast.ts).
+# host, cut at once and gated on codecast's own CI verdict before finalize
+# (scripts/cli-release-codecast.ts).
 # Any other argument goes to that driver (--dry-run, --mac, --linux).
 set -euo pipefail
 RUNNER=${CLI_RELEASE_RUNNER:-github}
@@ -23,25 +25,29 @@ WAIT_SECONDS=${CUT_WAIT_SECONDS:-4800}
 POLL_SECONDS=${CUT_POLL_SECONDS:-60}
 deadline=$(( $(date +%s) + WAIT_SECONDS ))
 
-already_live() {
-  [[ -n "${CAST_DEPLOY_SHA:-}" && -n "${CAST_DEPLOY_ID:-}" ]] || return 1
-  local latest
+# The live release: latest.json's version and the commit it was cut from, else the newest v* tag on main.
+live_release() {
+  local latest tag
   latest=$(curl -fsSL --retry 3 -H 'Cache-Control: no-cache' https://dl.codecast.sh/latest.json || true)
   live_sha=$(jq -r '.sourceCommit // ""' <<<"$latest" 2>/dev/null || true)
   live_version=$(jq -r '.version // ""' <<<"$latest" 2>/dev/null || true)
-  [[ -n "$live_sha" && -n "$live_version" ]] || return 1
-  git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$live_sha" 2>/dev/null && return 0
-  # The release's own version bump lands on main after the commit it was cut from, and finalize pushes it with the
-  # Actions token, so CI never runs on it: a send asked for at that bump would wait for a verdict that never comes.
-  # A deploy whose only change since the live release is the bump to that release's version already runs.
-  git merge-base --is-ancestor "$live_sha" "$CAST_DEPLOY_SHA" 2>/dev/null || return 1
-  [[ "$(git diff --name-only "$live_sha" "$CAST_DEPLOY_SHA")" == "packages/cli/package.json" ]] || return 1
-  [[ "$(git show "$CAST_DEPLOY_SHA:packages/cli/package.json" | jq -r '.version')" == "$live_version" ]]
+  if [[ -z "$live_sha" || -z "$live_version" ]]; then
+    tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' origin/main 2>/dev/null || true)
+    [[ -n "$tag" ]] || return 1
+    live_sha=$(git rev-parse "$tag^{commit}")
+    live_version=${tag#v}
+  fi
+}
+
+already_live() {
+  [[ -n "${CAST_DEPLOY_SHA:-}" && -n "${CAST_DEPLOY_ID:-}" ]] || return 1
+  live_release || return 1
+  git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$live_sha" 2>/dev/null
 }
 
 green_source() {
-  local version green c
-  version=$(git show origin/main:packages/cli/package.json | jq -r '.version')
+  local green c
+  live_release || live_sha=""
   # A commit is green when CI's verify job passed on it, the verdict finalize
   # waits for. A finished run carries it as its conclusion (selected here, not
   # with `--status success`, which reads the first attempt and misses a rerun
@@ -55,8 +61,9 @@ green_source() {
     [[ "$(gh run view "$id" -R "$REPO" --json jobs | jq -r '[.jobs[] | select(.name == "verify")][0].conclusion // ""')" == success ]] && green+=$'\n'"$c"
   done < <(jq -r '.[] | select(.status != "completed") | "\(.databaseId) \(.headSha)"' <<<"$runs")
   while read -r c; do
+    # The live release holds this commit and every older one.
+    if [[ -n "$live_sha" ]] && git merge-base --is-ancestor "$c" "$live_sha" 2>/dev/null; then return 1; fi
     grep -qx "$c" <<<"$green" || continue
-    [[ "$(git show "$c:packages/cli/package.json" | jq -r '.version')" == "$version" ]] || return 1
     if [[ -n "${CAST_DEPLOY_SHA:-}" ]] && ! git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$c"; then return 1; fi
     echo "$c"
     return 0

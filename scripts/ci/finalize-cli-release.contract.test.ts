@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -122,25 +123,37 @@ describe("step order", () => {
     expect(at(PUBLISH)).toBeLessThan(at(LATEST_JSON));
   });
 
-  test("latest.json is written by one step, after the version commit and the tag", () => {
-    const writers = runs.filter(({ run }) => run.includes('"s3://$R2_BUCKET/latest.json"'));
+  test("latest.json and its signature are written by one step, after the tag", () => {
+    const writers = runs.filter(({ run }) => /aws s3 (cp \S+|rm) "s3:\/\/\$R2_BUCKET\/latest\.json|put-object/.test(run));
     expect(writers.map(({ name }) => name)).toEqual([LATEST_JSON]);
-    expect(at("Revalidate main and atomically publish version commit and tag")).toBeLessThan(
-      at(LATEST_JSON),
-    );
+    expect(at("Tag the source commit")).toBeLessThan(at(LATEST_JSON));
   });
 
-  test("a pinned client never sees a signature that does not match the manifest", () => {
-    // Old signature removed, then the manifest, then the new signature: the
-    // only intermediate state is "unsigned", which a client refuses for that
-    // one poll and then updates, never a mismatch that reads as tampering.
+  test("the read, the compare and both writes hold one lock on the host", () => {
     const publish = step(LATEST_JSON).run as string;
-    const removeSig = publish.indexOf('aws s3 rm "s3://$R2_BUCKET/latest.json.sig"');
-    const writeManifest = publish.indexOf('aws s3 cp $RUNNER_TEMP/cli-release/latest.json "s3://$R2_BUCKET/latest.json"');
-    expect(removeSig).toBeGreaterThan(-1);
-    expect(writeManifest).toBeGreaterThan(-1);
-    expect(removeSig).toBeLessThan(writeManifest);
-    expect(at(LATEST_JSON)).toBeLessThan(at("Sign latest.json"));
+    const lock = publish.indexOf("flock 9");
+    expect(publish).toContain('exec 9>"${LATEST_JSON_LOCK:-/tmp/codecast-cli-latest-json.lock}"');
+    expect(lock).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(publish.indexOf("aws s3api get-object"));
+    // R2 takes the manifest only over the ETag this step read, for finalizes on other machines.
+    expect(publish).toContain('guard=(--if-match "$etag")');
+    // The aliases move under the same lock, only while latest.json names this release.
+    const alias = steps.find((s) => s.name?.includes("legacy stable aliases")).run as string;
+    expect(alias.indexOf("flock 9")).toBeGreaterThan(-1);
+    expect(alias.indexOf("flock 9")).toBeLessThan(alias.indexOf("aws s3api copy-object"));
+  });
+
+  test("the signature is only written over this release's own bytes: never taken down, never put back", () => {
+    // Between the manifest and its signature a client reads the new bytes under the old signature and refuses that
+    // one update check (updater.ts manifest_signature_invalid), then takes them on the next. A signature saved and put
+    // back could land over another release's bytes for good, so none is.
+    const publish = step(LATEST_JSON).run as string;
+    expect(publish).not.toContain('aws s3 rm "s3://$R2_BUCKET/latest.json.sig"');
+    expect(publish).not.toContain("previous-latest.json.sig");
+    expect(publish.match(/put \S+ latest\.json\.sig/g)).toEqual(['put "$local_sig" latest.json.sig', 'put "$local_sig" latest.json.sig']);
+    expect(publish.indexOf('put "$local_json" latest.json')).toBeLessThan(publish.lastIndexOf('put "$local_sig" latest.json.sig'));
+    // Signed before the lock is taken: the signature is over the exact bytes the publish writes.
+    expect(at("Sign latest.json")).toBeLessThan(at(LATEST_JSON));
   });
 
   test("the public manifest is verified after it is written", () => {
@@ -148,15 +161,58 @@ describe("step order", () => {
   });
 });
 
-async function runPublicRelease(options: { corruptImmutable?: boolean; failAliasCopy?: boolean; publicVersion?: string; publicPredecessor?: string } = {}) {
+type PublicRelease = {
+  corruptImmutable?: boolean;
+  failAliasCopy?: boolean;
+  publicVersion?: string;
+  /** Whose commit the public latest.json names: the source's parent (default), a newer main commit, or one main lacks. */
+  publicSource?: "parent" | "newer" | "unknown";
+  rerun?: boolean;
+  /** Between the two passes of a rerun, the signature goes missing (a run stopped between the two writes). */
+  dropSigBetween?: boolean;
+  /** Another finalize publishes 1.2.9 (with its signature) after this one's read, before its first write. */
+  race?: boolean;
+  /** This run's first write of latest.json lands, but R2's answer is lost: the CLI sees it fail. */
+  lostReply?: boolean;
+  /** The host's aws-cli version (default 2.22.35), and whether the job runs on codecast's host. */
+  awsVersion?: string;
+  codecastHost?: boolean;
+  /** The CDN serves a newer release once this one is written (published since). */
+  cdnNewer?: boolean;
+  /** The CDN serves a signature no pinned key made. */
+  cdnBadSig?: boolean;
+};
+
+async function runPublicRelease(options: PublicRelease = {}) {
   const root = mkdtempSync(join(tmpdir(), "cli-publication-"));
-  const source = "a".repeat(40);
+  // The checkout the steps run in: main holds the public release's commit P, then the source S, then a newer N.
+  const work = join(root, "work");
+  const origin = join(root, "origin.git");
+  mkdirSync(work);
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", work, ...a], { encoding: "utf8" }).trim();
+  execFileSync("git", ["init", "-q", "--bare", origin]);
+  git("init", "-q", "-b", "main");
+  const commit = (m: string) => { git("commit", "-q", "--allow-empty", "-m", m); return git("rev-parse", "HEAD"); };
+  const parent = commit("P");
+  const source = commit("S");
+  const newer = commit("N");
+  git("remote", "add", "origin", origin);
+  git("push", "-q", "origin", "main");
+  symlinkSync(join(import.meta.dir, "../../platform"), join(work, "platform"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pinned = (publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
+  mkdirSync(join(work, "packages/cli/src"), { recursive: true });
+  writeFileSync(join(work, "packages/cli/src/releaseTrust.ts"), `export const TRUST = { keys: { "test-key": "${pinned}" } };\n`);
+
   const prefix = `cli/releases/v1.2.4/${source}`;
   const local = join(root, "cli-release");
   const bin = join(root, "bin");
-  const authoritative = join(root, "authoritative-latest.json");
+  // The bucket, one file per key ("/" spelled "__"); the CDN below serves its latest.json and signature.
+  const r2 = join(root, "r2");
   mkdirSync(local);
   mkdirSync(bin);
+  mkdirSync(r2);
+  mkdirSync(join(root, "cli-public"));
   const artifacts = Object.fromEntries(getRequiredReleaseAssetNames().map((name) => {
     const bytes = `verified ${name}`;
     writeFileSync(join(local, name), bytes);
@@ -166,18 +222,57 @@ async function runPublicRelease(options: { corruptImmutable?: boolean; failAlias
   writeFileSync(join(root, "release-expected.json"), expected);
   writeFileSync(join(local, "release.json"), expected);
   writeFileSync(join(root, "cli-release-prefix"), prefix);
-  writeFileSync(authoritative, JSON.stringify({ version: options.publicVersion ?? "1.2.3" }));
+  const publicSource = { parent, newer, unknown: "e".repeat(40) }[options.publicSource ?? "parent"];
+  writeFileSync(join(r2, "latest.json"), JSON.stringify({ version: options.publicVersion ?? "1.2.3", sourceCommit: publicSource }));
+  writeFileSync(join(r2, "latest.json.sig"), "previous signature");
   writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$*" >> "${join(root, "gh.log")}"\n`, { mode: 0o755 });
+  // macOS has no flock; Linux runs the real one.
+  if (!Bun.which("flock")) writeFileSync(join(bin, "flock"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // R2 as the steps use it: s3 cp/rm, and s3api get/head/put (If-Match, If-None-Match on an ETag) and copy-object.
   writeFileSync(join(bin, "aws"), `#!/bin/bash
 set -euo pipefail
+file() { echo "$R2_DIR/\${1//\\//__}"; }
+etag() { cksum "$1" | cut -d' ' -f1; }
+# Another finalize publishing 1.2.9 and its signature, once, at the first write this one makes after its read.
+race() {
+  [[ -n "$RACE" && ! -e "$R2_DIR/.raced" ]] || return 0
+  touch "$R2_DIR/.raced"
+  printf '{"version":"1.2.9","sourceCommit":"%s"}' "$RACE" > "$(file latest.json)"
+  echo "racer signature" > "$(file latest.json.sig)"
+}
+if [[ "$1" == "--version" ]]; then echo "aws-cli/$AWS_VERSION Python/3.12.6 Linux/6.1 exe/x86_64"; exit 0; fi
 if [[ "$1" == "s3api" ]]; then
-  [[ "$ALIAS_COPY_FAIL" == "0" ]]
-elif [[ "$1" == "s3" && "$2" == "cp" ]]; then
-  if [[ "$3" == s3://* ]]; then
-    cp "$AUTHORITATIVE_MANIFEST" "$4"
-  else
-    cp "$3" "$AUTHORITATIVE_MANIFEST"
-  fi
+  sub=$2; shift 2
+  key=""; body=""; im=""; inm=""; out=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --key) key=$2; shift 2 ;;
+      --body) body=$2; shift 2 ;;
+      --if-match) im=$2; shift 2 ;;
+      --if-none-match) inm=$2; shift 2 ;;
+      --*) shift 2 ;;
+      *) out=$1; shift ;;
+    esac
+  done
+  f=$(file "$key")
+  case "$sub" in
+    get-object) [[ -f "$f" ]] || exit 254; cp "$f" "$out"; etag "$f" ;;
+    head-object) [[ -f "$f" ]] || exit 254 ;;
+    put-object)
+      [[ "$key" == latest.json ]] && race
+      if [[ -n "$im" ]] && { [[ ! -f "$f" ]] || [[ "$(etag "$f")" != "$im" ]]; }; then echo "PreconditionFailed" >&2; exit 254; fi
+      if [[ -n "$inm" && -f "$f" ]]; then echo "PreconditionFailed" >&2; exit 254; fi
+      cp "$body" "$f"
+      if [[ "$key" == latest.json && -n "$LOST_REPLY" && ! -e "$R2_DIR/.lost" ]]; then touch "$R2_DIR/.lost"; echo "Read timeout on endpoint URL" >&2; exit 255; fi ;;
+    copy-object) [[ "$ALIAS_COPY_FAIL" == "0" ]] ;;
+    *) exit 2 ;;
+  esac
+elif [[ "$1 $2" == "s3 cp" ]]; then
+  if [[ "$3" == s3://* ]]; then src=$(file "\${3#s3://fixture/}"); [[ -f "$src" ]] || exit 1; cp "$src" "$4"; else cp "$3" "$(file "\${4#s3://fixture/}")"; fi
+elif [[ "$1 $2" == "s3 rm" ]]; then
+  [[ "$3" == */latest.json.sig ]] && race
+  rm -rf "$(file "\${3#s3://fixture/}")"
 else
   exit 2
 fi
@@ -189,7 +284,14 @@ fi
     fetch(request) {
       const pathname = new URL(request.url).pathname;
       requests.push(pathname);
-      if (pathname === "/latest.json") return new Response(Bun.file(authoritative));
+      if (pathname === "/latest.json") {
+        if (options.cdnNewer && existsSync(join(r2, ".published"))) return new Response(JSON.stringify({ version: "1.2.7", sourceCommit: newer }));
+        return new Response(Bun.file(join(r2, "latest.json")));
+      }
+      if (pathname === "/latest.json.sig") {
+        if (options.cdnBadSig) return new Response(JSON.stringify({ signatures: [] }));
+        return existsSync(join(r2, "latest.json.sig")) ? new Response(Bun.file(join(r2, "latest.json.sig"))) : new Response("missing", { status: 404 });
+      }
       if (pathname.startsWith(`/${prefix}/`)) {
         const name = pathname.slice(prefix.length + 2);
         if (options.corruptImmutable && name === "codecast-windows-x64.exe") {
@@ -202,45 +304,78 @@ fi
   });
   const selected = steps.filter((s) => [
     "Verify immutable public release bytes",
+    "Sign latest.json",
     LATEST_JSON,
     "Verify the exact public manifest and referenced bytes",
   ].includes(s.name) || s.name?.includes("legacy stable aliases"));
   const results: { name: string; code: number; stdout: string; stderr: string }[] = [];
+  const githubEnv = join(root, "github-env");
   let failed = false;
+  let firstSignature: string | null = null;
   try {
-    for (const s of selected) {
-      const run = s.run
-        .replaceAll("https://dl.codecast.sh", `http://127.0.0.1:${server.port}`);
-      const child = Bun.spawn(["bash", "-c", run], {
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          RUNNER_TEMP: root,
-          RELEASE_VERSION: "1.2.4",
-          PREVIOUS_VERSION: "1.2.3",
-          SOURCE_COMMIT: source,
-          R2_BUCKET: "fixture",
-          R2_ENDPOINT: "http://unused.invalid",
-          GITHUB_STEP_SUMMARY: join(root, "summary"),
-          AUTHORITATIVE_MANIFEST: authoritative,
-          ALIAS_COPY_FAIL: options.failAliasCopy ? "1" : "0",
-          ...(options.publicPredecessor ? { PUBLIC_PREDECESSOR: options.publicPredecessor } : {}),
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [code, stdout, stderr] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      results.push({ name: s.name, code, stdout, stderr });
-      if (code !== 0 && !s["continue-on-error"]) {
-        failed = true;
-        break;
+    // A rerun runs every step again in the same world, once the first pass has published.
+    for (const pass of options.rerun ? [1, 2] : [1]) {
+      if (pass === 2) {
+        firstSignature = readFileSync(join(r2, "latest.json.sig"), "utf8");
+        rmSync(githubEnv, { force: true });
+        if (options.dropSigBetween) rmSync(join(r2, "latest.json.sig"));
+      }
+      for (const s of selected) {
+        if (s.name === "Verify the exact public manifest and referenced bytes") writeFileSync(join(r2, ".published"), "");
+        const run = s.run
+          .replaceAll("https://dl.codecast.sh", `http://127.0.0.1:${server.port}`);
+        // What earlier steps wrote to GITHUB_ENV, as the runner hands it on.
+        const carried = existsSync(githubEnv)
+          ? Object.fromEntries(readFileSync(githubEnv, "utf8").split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]))
+          : {};
+        const child = Bun.spawn(["bash", "-c", run], {
+          cwd: work,
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            RUNNER_TEMP: root,
+            RELEASE_VERSION: "1.2.4",
+            SOURCE_COMMIT: source,
+            R2_BUCKET: "fixture",
+            R2_ENDPOINT: "http://unused.invalid",
+            GITHUB_STEP_SUMMARY: join(root, "summary"),
+            GITHUB_ENV: githubEnv,
+            LATEST_JSON_LOCK: join(root, "latest.lock"),
+            RELEASE_MANIFEST_SIGNING_KEY: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+            RELEASE_MANIFEST_KEY_ID: "test-key",
+            R2_DIR: r2,
+            RACE: options.race ? newer : "",
+            LOST_REPLY: options.lostReply ? "1" : "",
+            AWS_VERSION: options.awsVersion ?? "2.22.35",
+            CLI_RELEASE_RUNNER: options.codecastHost ? "codecast" : "",
+            ALIAS_COPY_FAIL: options.failAliasCopy ? "1" : "0",
+            ...carried,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [code, stdout, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        results.push({ name: s.name, code, stdout, stderr });
+        if (code !== 0 && !s["continue-on-error"]) {
+          failed = true;
+          break;
+        }
       }
     }
-    return { failed, results, requests, manifest: JSON.parse(readFileSync(authoritative, "utf8")) };
+    const sig = join(r2, "latest.json.sig");
+    const gh = join(root, "gh.log");
+    return {
+      failed, results, requests, source,
+      manifest: JSON.parse(readFileSync(join(r2, "latest.json"), "utf8")),
+      signature: existsSync(sig) ? readFileSync(sig, "utf8") : null,
+      firstSignature,
+      gh: existsSync(gh) ? readFileSync(gh, "utf8") : "",
+      out: (name: string) => results.filter((r) => r.name === name).map((r) => r.stdout + r.stderr).join("\n"),
+    };
   } finally {
     server.stop(true);
     rmSync(root, { recursive: true, force: true });
@@ -253,24 +388,18 @@ describe("the build it made (ct-102056)", () => {
       expect(run, name).not.toMatch(/git diff --name-only "\$SOURCE_COMMIT"\.\.HEAD/);
       expect(run, name).not.toContain("head-cli-package.json");
     }
-    expect(step("Revalidate main and atomically publish version commit and tag").run).toContain('git merge-base --is-ancestor "$SOURCE_COMMIT" HEAD');
+    expect(step("Tag the source commit").run).toContain('git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main');
   });
 
-  test("the tag is the build commit plus the version bump, never main's head", () => {
-    const run = step("Revalidate main and atomically publish version commit and tag").run;
-    expect(run).toContain('git commit-tree "$tree" -p "$SOURCE_COMMIT"');
-    expect(run).toContain('git tag -a "$tag" "$release_sha"');
-    expect(run).toContain('"$(git rev-parse "$release_sha^")" != "$SOURCE_COMMIT"');
-    expect(run).not.toMatch(/release_sha=\$\(git rev-parse HEAD\)/);
-  });
-
-  test("a predecessor is skipped only when it is one patch past public and its release is still a draft", () => {
-    const identity = step("Validate immutable release identity and source");
-    expect(identity.env.GH_TOKEN).toBe("${{ github.token }}");
-    expect(identity.run).toContain('gh release view "v$PREVIOUS_VERSION" --json isDraft --jq .isDraft');
-    expect(identity.run).toContain('"$public_version" == "$previous_major.$previous_minor.$((previous_patch - 1))" &&');
-    expect(identity.run).toContain('"$unpublished" == "true" ]]; then');
-    expect(identity.run).toContain('echo "PUBLIC_PREDECESSOR=$public_predecessor" >> "$GITHUB_ENV"');
+  test("the tag is an annotated vX on the source commit itself, and nothing is committed to main", () => {
+    const run = step("Tag the source commit").run;
+    expect(run).toContain('git tag -a "$tag" "$SOURCE_COMMIT"');
+    expect(run).toContain('git push origin "refs/tags/$tag"');
+    expect(run).toContain('"$tagged" != "$SOURCE_COMMIT"');
+    for (const r of runs) {
+      expect(r.run, r.name).not.toContain("git commit");
+      expect(r.run, r.name).not.toContain("HEAD:main");
+    }
   });
 
   test("a new draft is read back until GitHub serves it by its tag", () => {
@@ -286,17 +415,80 @@ describe("the build it made (ct-102056)", () => {
   });
 });
 
+describe("downloading the builder artifacts", () => {
+  // R2 holds this version's staging objects under cli/staging/v<version>/ and an older release's bytes at the root
+  // aliases. The poll recorded the staging objects; the re-check after the download must read those same keys.
+  test("the snapshot re-check reads the staging objects the poll recorded, not the root aliases", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cli-download-"));
+    try {
+      const r2 = join(root, "r2");
+      const bin = join(root, "bin");
+      mkdirSync(r2);
+      mkdirSync(bin);
+      const put = (key: string, bytes: string) => writeFileSync(join(r2, key.replaceAll("/", "__")), bytes, { mode: 0o755 });
+      const artifacts: Record<string, { sha256: string; size: number }> = {};
+      const snapshot: string[] = [];
+      for (const name of getRequiredReleaseAssetNames()) {
+        const bytes = name === "codecast-linux-x64" ? "#!/bin/sh\necho 1.2.4\n" : `new ${name}`;
+        put(`cli/staging/v1.2.4/${name}`, bytes);
+        put(name, `an older release's ${name}, a different length`);
+        artifacts[name] = { sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
+        snapshot.push([name, "staging", `"${createHash("md5").update(bytes).digest("hex")}"`, "2026-12-19T00:00:00Z", bytes.length].join("\t"));
+      }
+      writeFileSync(join(root, "release-expected.json"), JSON.stringify({ version: "1.2.4", artifacts }));
+      writeFileSync(join(root, "cli-object-snapshot.tsv"), snapshot.join("\n") + "\n");
+      writeFileSync(join(root, "cli-fallback-ready"), "");
+      writeFileSync(join(bin, "aws"), `#!/bin/bash
+set -euo pipefail
+file() { echo "${r2}/\${1//\\//__}"; }
+if [[ "$1 $2" == "s3 cp" ]]; then cp "$(file "\${3#s3://fixture/}")" "$4"; exit 0; fi
+if [[ "$1 $2" == "s3api head-object" ]]; then
+  while [[ $# -gt 0 && "$1" != "--key" ]]; do shift; done
+  f=$(file "$2"); [[ -f "$f" ]] || exit 254
+  printf '{"ETag":"\\\\"%s\\\\"","LastModified":"2026-12-19T00:00:00Z","ContentLength":%s}' "$(md5 -q "$f" 2>/dev/null || md5sum "$f" | cut -d' ' -f1)" "$(wc -c < "$f" | tr -d ' ')"
+  exit 0
+fi
+exit 2
+`, { mode: 0o755 });
+      // GNU stat's -c, and file's descriptor for each kind of binary, as the Linux runner has them.
+      writeFileSync(join(bin, "stat"), `#!/bin/sh\nwc -c < "$3" | tr -d ' '\n`, { mode: 0o755 });
+      writeFileSync(join(bin, "file"), `#!/bin/sh
+case "$2" in
+  *darwin-arm64) echo "Mach-O 64-bit executable arm64" ;;
+  *darwin-x64) echo "Mach-O 64-bit executable x86_64" ;;
+  *linux-arm64) echo "ELF 64-bit LSB executable, ARM aarch64" ;;
+  *linux-x64) echo "ELF 64-bit LSB executable, x86-64" ;;
+  *) echo "PE32+ executable (console) x86-64" ;;
+esac
+`, { mode: 0o755 });
+      const child = Bun.spawn(["bash", "-c", step("Download and validate the builder artifacts").run], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      expect(out + err).not.toContain("changed while the release snapshot was downloading");
+      expect(code).toBe(0);
+      expect(readFileSync(join(root, "cli-release/codecast-windows-x64.exe"), "utf8")).toBe("new codecast-windows-x64.exe");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("public release publication", () => {
   test("publishes verified immutable bytes when legacy URLs stay stale", async () => {
     const result = await runPublicRelease();
     expect(result.failed, JSON.stringify(result.results)).toBe(false);
     expect(result.manifest.version).toBe("1.2.4");
-    expect(result.manifest.sourceCommit).toBe("a".repeat(40));
+    expect(result.manifest.sourceCommit).toBe(result.source);
     for (const binary of Object.values(result.manifest.binaries) as { url: string; sha256: string }[]) {
-      expect(binary.url).toContain(`/cli/releases/v1.2.4/${"a".repeat(40)}/`);
+      expect(binary.url).toContain(`/cli/releases/v1.2.4/${result.source}/`);
       expect(binary.sha256).toHaveLength(64);
     }
-    expect(result.requests.every((url) => url === "/latest.json" || url.startsWith("/cli/releases/"))).toBe(true);
+    expect(result.requests.every((url) => url === "/latest.json" || url === "/latest.json.sig" || url.startsWith("/cli/releases/"))).toBe(true);
+    // GitHub's "Latest" moves to it only once latest.json names it, with a signature a pinned key verifies.
+    expect(result.gh).toContain("release edit v1.2.4 --latest");
   }, 30_000);
 
   test("keeps the predecessor manifest when immutable bytes do not match", async () => {
@@ -306,17 +498,94 @@ describe("public release publication", () => {
     expect(result.results.at(-1)?.stdout).toContain("immutable public checksum did not converge");
   }, 30_000);
 
-  test("goes out over a predecessor that was tagged but never published (dp-6847)", async () => {
-    const result = await runPublicRelease({ publicVersion: "1.2.2", publicPredecessor: "1.2.2" });
+  test("publishes over any older public version, gaps included, with the signature over its exact bytes", async () => {
+    const result = await runPublicRelease({ publicVersion: "1.1.990" });
     expect(result.failed, JSON.stringify(result.results)).toBe(false);
     expect(result.manifest.version).toBe("1.2.4");
+    expect(result.signature).toContain("test-key");
   }, 30_000);
 
-  test("refuses a public version that is neither the predecessor nor an accepted skip", async () => {
-    const result = await runPublicRelease({ publicVersion: "1.2.2" });
+  test("superseded: over a newer public version it publishes nothing to latest.json and passes", async () => {
+    const result = await runPublicRelease({ publicVersion: "1.2.5" });
+    expect(result.failed, JSON.stringify(result.results)).toBe(false);
+    expect(result.manifest.version).toBe("1.2.5");
+    expect(result.signature).toBe("previous signature");
+    expect(result.results.find((r) => r.name === LATEST_JSON)?.stdout).toContain("superseded: latest.json already names 1.2.5, newer than 1.2.4");
+    expect(result.results.find((r) => r.name === "Verify the exact public manifest and referenced bytes")?.stdout).toContain("superseded");
+    expect(result.gh).not.toContain("--latest");
+  }, 30_000);
+
+  test("superseded by ancestry: a higher version whose source lacks the public release's commit publishes nothing", async () => {
+    for (const publicSource of ["newer", "unknown"] as const) {
+      const result = await runPublicRelease({ publicVersion: "1.2.3", publicSource });
+      expect(result.failed, JSON.stringify(result.results)).toBe(false);
+      expect(result.manifest.version).toBe("1.2.3");
+      expect(result.signature).toBe("previous signature");
+      expect(result.out(LATEST_JSON)).toContain(`does not hold`);
+    }
+  }, 60_000);
+
+  test("another finalize that publishes between the read and the write wins: the step reads again and stands down", async () => {
+    const result = await runPublicRelease({ race: true });
+    expect(result.failed, JSON.stringify(result.results)).toBe(false);
+    expect(result.manifest.version).toBe("1.2.9");
+    expect(result.signature).toBe("racer signature\n");
+    expect(result.out(LATEST_JSON)).toContain("latest.json changed under attempt 1");
+    expect(result.out(LATEST_JSON)).toContain("latest.json already names 1.2.9, newer than 1.2.4");
+  }, 30_000);
+
+  test("a rerun after a run stopped between the two writes puts the signature back, and verify checks it", async () => {
+    const result = await runPublicRelease({ rerun: true, dropSigBetween: true });
+    expect(result.failed, JSON.stringify(result.results)).toBe(false);
+    expect(result.signature).toBe(result.firstSignature);
+    expect(result.out(LATEST_JSON)).toContain("was public without its own signature; it is written");
+  }, 30_000);
+
+  test("a write that lands with its answer lost: the next read finds its own bytes and signs them", async () => {
+    const result = await runPublicRelease({ lostReply: true });
+    expect(result.failed, JSON.stringify(result.results)).toBe(false);
+    expect(result.manifest).toMatchObject({ version: "1.2.4", sourceCommit: result.source });
+    expect(result.signature).not.toBe("previous signature");
+    expect(result.out(LATEST_JSON)).toContain("latest.json changed under attempt 1, or its write went unanswered");
+    expect(result.out(LATEST_JSON)).toContain("was public without its own signature; it is written");
+    // Verify passed, so the signature is over these bytes with a pinned key.
+    expect(result.results.find((r) => r.name === "Verify the exact public manifest and referenced bytes")?.code).toBe(0);
+  }, 30_000);
+
+  test("an older aws on codecast's host stops the step before any write; elsewhere it warns and goes on under the lock", async () => {
+    const closed = await runPublicRelease({ awsVersion: "2.15.0", codecastHost: true });
+    expect(closed.failed).toBe(true);
+    expect(closed.out(LATEST_JSON)).toContain("If-Match needs aws-cli 2.22 or newer");
+    expect(closed.manifest.version).toBe("1.2.3");
+    const open = await runPublicRelease({ awsVersion: "2.15.0" });
+    expect(open.failed, JSON.stringify(open.results)).toBe(false);
+    expect(open.out(LATEST_JSON)).toContain("has no --if-match");
+    expect(open.manifest.version).toBe("1.2.4");
+  }, 60_000);
+
+  test("verify fails a public manifest no pinned key signed", async () => {
+    const result = await runPublicRelease({ cdnBadSig: true });
     expect(result.failed).toBe(true);
-    expect(result.manifest.version).toBe("1.2.2");
-    expect(result.results.at(-1)?.stdout).toContain("refusing to overwrite unexpected public version 1.2.2");
+    expect(result.results.at(-1)?.stdout).toContain("with a signature a pinned key verifies");
+    expect(result.gh).not.toContain("--latest");
+  }, 60_000);
+
+  test("verify stands down when a newer release published after this one, and the aliases stay on it", async () => {
+    const result = await runPublicRelease({ cdnNewer: true });
+    expect(result.failed, JSON.stringify(result.results)).toBe(false);
+    expect(result.out("Verify the exact public manifest and referenced bytes")).toContain("superseded: latest.json names 1.2.7, published after 1.2.4");
+    expect(result.gh).not.toContain("--latest");
+  }, 30_000);
+
+  test("a rerun over its own public release writes nothing and verifies; the same version from another commit is refused", async () => {
+    const rerun = await runPublicRelease({ rerun: true });
+    expect(rerun.failed, JSON.stringify(rerun.results)).toBe(false);
+    expect(rerun.manifest.version).toBe("1.2.4");
+    expect(rerun.signature).toBe(rerun.firstSignature);
+    expect(rerun.results.find((r, i) => i > 3 && r.name === LATEST_JSON)?.stdout).toContain("1.2.4 is already public");
+    const other = await runPublicRelease({ publicVersion: "1.2.4" });
+    expect(other.failed).toBe(true);
+    expect(other.results.at(-1)?.stdout).toContain("already public from");
   }, 30_000);
 
   test("a legacy alias copy failure cannot undo a verified publication", async () => {
@@ -440,7 +709,7 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
   });
 
   test("a dry run writes nothing: every step that stages, tags or publishes is skipped", () => {
-    const writes = ["Wait for all five mutable staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Revalidate main and atomically publish version commit and tag", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
+    const writes = ["Wait for all five mutable staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Tag the source commit", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
     for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
     // Every step after the validation is either one of those, the rebuild, or a gate.
     const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build exact non-macOS fallbacks while signed artifacts upload", "Report the non-macOS rebuilds", "Wait for CI on the source commit", CODECAST_GATE]);

@@ -19,12 +19,12 @@ import {
 } from "@platform/cli-kit/update";
 import { execFileSync, spawnSync } from "./proc.js";
 import { DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING } from "./releaseTrust.js";
-import { getVersion } from "./cliVersion.js";
+import { getVersion, RUNS_FROM_SOURCE } from "./cliVersion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isManagedInstall } from "./managedInstall.js";
 
 export * from "./snippetVersions.js";
-export { getVersion };
+export { getVersion, RUNS_FROM_SOURCE };
 
 const VERSION = getVersion();
 const CONFIG_DIR = defaultConfigDir();
