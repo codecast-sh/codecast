@@ -11,6 +11,7 @@ import { RepositoryLinks } from "../../../components/repo/RepositoryLinks";
 import { ProjectMeasures } from "../../../components/initiatives/ProjectMeasures";
 import { ProjectMemory } from "../../../components/projects/ProjectMemory";
 import { ProjectSources } from "../../../components/projects/ProjectSources";
+import { ProjectRepoLinks } from "../../../components/projects/ProjectRepoLinks";
 
 export function ProjectAbout({ project }: { project: ProjectItem }) {
   const update = (fields: Record<string, unknown>) => useInboxStore.getState().updateProject(project._id, fields);
@@ -24,6 +25,7 @@ export function ProjectAbout({ project }: { project: ProjectItem }) {
       <ProjectSources project={project} />
       <ProjectMeasures project={project} />
       <CharterBlock kind="project" title={project.title} charter={charter} canEdit onChange={update} roles={roles} hideOwner hideGoal plain />
+      <ProjectRepoLinks project={project} />
       <RepositoryLinks projectId={project._id} />
     </div>
   );
