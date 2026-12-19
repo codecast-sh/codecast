@@ -254,6 +254,12 @@ describe("watch and return", () => {
     expect(s.posts[0][1]).toMatchObject({ status: "live", watch_days: 7 });
   });
 
+  test("the watch station leaves a deploy a newer one carried closed", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "cancelled", superseded_by: "dp-4" });
+    expect(await watchDeploy({ deploy: "dp-3", watchDays: 7, read: s.read, post: s.post })).toContain("carried by dp-4");
+    expect(s.posts).toEqual([]);
+  });
+
   test("a failed step marks the deploy failed and files one finding per project, target and step", async () => {
     const s = fakeServer({ sha: "abc1234def", status: "running", project_id: "proj_1", url: "https://github.com/acme/app/actions/runs/42", carries: [{ task_id: "t", task_short_id: "ct-1", task_title: "Totals" }] });
     const run = { run: { node_statuses: [{ node_id: "ci", status: "completed" }, { node_id: "send", status: "completed" }, { node_id: "gate", status: "failed" }, { node_id: "returned", status: "running" }] } };

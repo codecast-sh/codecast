@@ -12,9 +12,8 @@ run-name: Finalize CLI release ${{ inputs.version }} ${{ inputs.deploy }}
 #
 # The version lives on its tag, an annotated vX on the source commit itself:
 # nothing is committed to main. latest.json moves only forward: a release that
-# finishes after a newer one (codecast's machines overlap a cut with the
-# previous finalize) tags and publishes its GitHub release, and leaves
-# latest.json to the newer one.
+# finishes after a newer one (GitHub's fallback cut beside a Mac cut) tags and
+# publishes its GitHub release, and leaves latest.json to the newer one.
 
 on:
   workflow_dispatch:
