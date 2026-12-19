@@ -20,6 +20,7 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { launchBinary } from "./launchCommand.js";
 import { opencodeProfileDirs, opencodeProfileEnv, opencodeProfileKeptNames, opencodeProfilesRoot } from "./opencodeProfileEnv.js";
 import { opencodeMajorVersion } from "./opencodeProfileCli.js";
+import { noteProfileLaunch, waitForProbeMarker } from "./opencodeProfileProbeMarker.js";
 import { opencodeProfileDbPath } from "./opencodeProfileStores.js";
 import { opencodeDbPath, opencodeStoreProfileId, registeredOpencodeStores, removedOpencodeProfileOfSession, sessionExistsInOpencodeDb } from "./opencodeStorage.js";
 import { createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileShared.js";
@@ -269,6 +270,11 @@ function profileArgs(args: string[], model: string | undefined): string[] {
 
 /** The launch for a resolved profile: the env file the pane sources. Only a process that starts calls this. */
 async function prepareOpencodeProfileLaunch(profile: ResolvedOpencodeProfile): Promise<OpencodeProfileLaunch> {
+  // The models probe (opencodeProfileModels.ts) holds a marker while it runs OpenCode on this login, and a second
+  // OpenCode on it would race the probe's token refresh. The note goes first: a probe that takes the marker after it
+  // sees the note and skips, and one that took it before is waited for. One stat when no probe runs.
+  noteProfileLaunch(profile.id);
+  await waitForProbeMarker(profile.id);
   await requireOpencodeV2(profile.id);
   fs.mkdirSync(defaultConfigDir(), { recursive: true });
   const envFile = path.join(defaultConfigDir(), `opencode-profile-${profile.id}.sh`);
