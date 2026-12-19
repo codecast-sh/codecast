@@ -13060,7 +13060,11 @@ export const reconfigureSession = mutation({
 
     // A machine that can't start the session's provider profile refuses before the row changes.
     // changesProfile looks only at claude_profile: enough for Codex and OpenCode today, since every daemon reporting either can_launch also reports live_profile. Look at their profile too if that stops holding.
-    await requireClaudeProfileRestart(ctx, { ...conv, ...patch, owner_device_id: conv.owner_device_id }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id, !!profilePick && (args.claude_profile ?? undefined) !== conv.claude_profile);
+    // A row no machine owns yet (its create still waits in the work queue) is checked on the machine its create named, the one the
+    // picker showed (start.targetDeviceId, left unpinned when target_picked was false). Picking a profile pins the queued start there,
+    // as a create with a profile does, so the queue cannot place it on a machine without the profile. Leaving a profile routes nothing.
+    const queuedMachine = conv.start_queue?.start?.targetDeviceId;
+    await requireClaudeProfileRestart(ctx, { ...conv, ...patch, owner_device_id: conv.owner_device_id }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id ?? queuedMachine, !!profilePick && (args.claude_profile ?? undefined) !== conv.claude_profile);
     await ctx.db.patch(args.conversation_id, patch);
     // A project-path change re-resolves team/privacy; if the access inputs
     // actually moved, advance the comment view head (matrix SRV-02). Guarded
@@ -13133,7 +13137,7 @@ export const reconfigureSession = mutation({
     await enqueueStartSession(ctx, conv.user_id, {
       ...launch,
       isolated: args.isolated,
-      targetDeviceId: args.target_device_id ?? null,
+      targetDeviceId: args.target_device_id ?? ([args.claude_profile, args.codex_profile, args.opencode_profile].some((p) => typeof p === "string") ? queuedMachine : null),
     });
   },
 });
