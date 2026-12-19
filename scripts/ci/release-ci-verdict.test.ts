@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { decidingRow, pickSource, runnerRow, verdictProblem, type VerdictRow } from "./release-ci-verdict.ts";
+import { decidingRow, runnerRow, verdictProblem, verdictState, type VerdictRow } from "./release-ci-verdict.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
-const C = "c".repeat(40);
 const green = (sha: string): VerdictRow => ({ sha, kind: "runner", name: "codecast-ci", run_kind: "main", status: "completed", conclusion: "success", run_id: "castci-x", host: "ci-1" });
 const never = () => false;
 
@@ -42,17 +41,23 @@ describe("runnerRow: the row a commit's `cast ci show` offers", () => {
   });
 });
 
-describe("pickSource: which commit a release cuts", () => {
-  const verdicts: Record<string, VerdictRow | null> = { [A]: null, [B]: green(B), [C]: green(C) };
-  test("the newest green commit after the last bump", () => {
-    const picked = pickSource([{ sha: A, version: "1.0.1" }, { sha: B, version: "1.0.1" }, { sha: C, version: "1.0.1" }], "1.0.1", (s) => verdicts[s]!, () => true);
-    expect(picked?.source).toBe(B);
+describe("verdictState: what the driver waits on before finalize (start at merge)", () => {
+  test("a green verdict on the commit publishes", () => {
+    expect(verdictState(green(A), A)).toBe("green");
   });
-  test("never past the last version bump", () => {
-    expect(pickSource([{ sha: A, version: "1.0.1" }, { sha: B, version: "1.0.0" }], "1.0.1", (s) => verdicts[s]!, () => true)).toBeNull();
+  test("a red one stops the release", () => {
+    expect(verdictState({ ...green(A), conclusion: "failure" }, A)).toBe("red");
   });
-  test("never a commit that lacks the deploy's commit", () => {
-    expect(pickSource([{ sha: A, version: "1.0.1" }, { sha: B, version: "1.0.1" }], "1.0.1", (s) => verdicts[s]!, (s) => s === A)).toBeNull();
+  test("pending, no verdict yet, or a run that said nothing (cancelled, infra) is waited on", () => {
+    expect(verdictState({ ...green(A), status: "in_progress", conclusion: null }, A)).toBe("waiting");
+    expect(verdictState(null, A)).toBe("waiting");
+    expect(verdictState({ ...green(A), conclusion: "cancelled" }, A)).toBe("waiting");
+    expect(verdictState({ ...green(A), conclusion: "infra" }, A)).toBe("waiting");
+  });
+  test("GitHub's fallback run decides the same way once the runner is 10 minutes late", () => {
+    const fallback: VerdictRow = { sha: A, kind: "workflow", name: "CI", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", fallback: true };
+    expect(verdictState(fallback, A)).toBe("red");
+    expect(verdictState({ ...fallback, conclusion: "success" }, A)).toBe("green");
   });
 });
 
