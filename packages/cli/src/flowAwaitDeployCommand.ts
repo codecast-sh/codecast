@@ -28,6 +28,6 @@ export function registerFlowAwaitDeployCommand(flow: Command, deps: Pick<FlowDep
       const { runAwaitDeploy } = await import("./workflow/awaitDeploy.js");
       const cwd = deps.realCwd();
       // A failed post must not end the station: cliPost exits the process unless asked to throw.
-      process.exit(await runAwaitDeploy(opts, { cwd, cast: (args) => cast(args, cwd), post: (p, b) => deps.cliPost(p, b, { throwOnError: true }) }));
+      process.exit(await runAwaitDeploy(opts, { cwd, cast: (args, dir) => cast(args, dir ?? cwd), post: (p, b) => deps.cliPost(p, b, { throwOnError: true }) }));
     });
 }
