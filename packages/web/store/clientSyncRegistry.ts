@@ -1,9 +1,10 @@
 import { DISPATCHABLE_CONVERSATION_FIELDS } from "@codecast/shared/contracts";
-import { CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.chat";
+import { CHAT_REPLICATION, CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.chat";
 import { FLOW_SYNC_COLLECTIONS } from "./clientSyncRegistry.flows";
 import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
+import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
@@ -1572,23 +1573,7 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, project_id",
     feeds: ["projectUpdates.webList"],
   },
-  // A repo's icon as the viewer sees it (projects.listRepoIcons): the viewer's
-  // own rows and the rows of teammates whose sessions in that repo the viewer
-  // can already see. A SNAPSHOT: the query returns the complete visible set, so
-  // a row absent from a push is gone. A pick paints a stub whose `_id` is the
-  // row's `client_key` (`${user_id}|${repo_key}`); the server row carrying that
-  // key supersedes it. Sessions look their repo up here (lib/repoIconRows), so
-  // no card runs a query of its own.
-  userRepoIcons: {
-    writtenBy: ["projects"],
-    persistence: { kind: "collection", key: "userRepoIcons" },
-    hydration: { phase: "deferred" },
-    localFirst: true,
-    sync: { altKey: "client_key" },
-    unprotectedFields: ["updated_at"],
-    indexes: "_id, repo_key",
-    feeds: ["projects.listRepoIcons"],
-  },
+  ...REPO_ICON_SYNC_COLLECTIONS,
   // Git activity as first class events (git_events): one row per commit,
   // push, PR change, review, check result or code comment. Every feed is a
   // window (a team page, one conversation, one PR), so the overlay is a
@@ -2572,13 +2557,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   buckets: "shared",
   bucketAssignments: "shared",
   comments: "shared",
-  chatChannels: "shared",
-  chatMessages: "shared",
-  chatReactions: "shared",
-  chatReads: "shared",
-  chatSlackLinks: "shared",
-  chatSlackPeople: "shared",
-  chatAuthors: "shared",
+  ...CHAT_REPLICATION,
   // The viewer's read marks are the same in every window of theirs, and the
   // ack that clears a card must clear it everywhere at once.
   sessionReads: "shared",
@@ -2676,7 +2655,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   codeComments: "shared",
   quoteDrafts: "shared",
   projectUpdates: "shared",
-  userRepoIcons: "shared",
+  ...REPO_ICON_REPLICATION,
   externalEvents: "shared",
   changeStories: "shared",
   changeEditions: "shared",

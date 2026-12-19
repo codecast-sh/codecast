@@ -84,3 +84,14 @@ export const CHAT_SYNC_COLLECTIONS = {
     sync: { isDelta: true },
   },
 } as const satisfies Record<string, ClientSyncRegistryEntry>;
+
+/** Replicated to every window: chat is the same in all of them. */
+export const CHAT_REPLICATION = {
+  chatChannels: "shared",
+  chatMessages: "shared",
+  chatReactions: "shared",
+  chatReads: "shared",
+  chatSlackLinks: "shared",
+  chatSlackPeople: "shared",
+  chatAuthors: "shared",
+} as const;

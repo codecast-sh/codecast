@@ -30,7 +30,7 @@ export function RepoIconViewMark({ view, size = 13 }: { view: Exclude<RepoIconVi
 }
 
 /** The mark a session's repo wears, or `fallback` (the dot) when it has no icon. */
-export function RepoIconOrDot({ repo, size = 13, fallback }: { repo: { git_remote_url?: unknown; user_id?: unknown }; size?: number; fallback: React.ReactNode }) {
-  const spec = repoMarkSpec(useRepoIconView(repo));
+export function RepoIconOrDot({ repo, size = 13, fallback }: { repo?: object; size?: number; fallback: React.ReactNode }) {
+  const spec = repoMarkSpec(useRepoIconView((repo ?? {}) as { git_remote_url?: unknown; user_id?: unknown }));
   return spec ? <RepoIconSpecMark spec={spec} size={size} fallback={fallback} /> : <>{fallback}</>;
 }

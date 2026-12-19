@@ -82,9 +82,6 @@ export type SessionData = {
   // user (see listInboxSessions enrichment). "Got it" acks it in place.
   assigned_ping?: { by_name: string; note?: string | null; at: number } | null;
   role?: { handle: string; name: string; short_id?: string } | null;
-  // What a repo's icon is keyed by (the origin remote) and whose session it is.
-  git_remote_url?: string | null;
-  user_id?: string;
 };
 
 export * from '@/components/sessionFormat';
@@ -108,13 +105,11 @@ function ShipTag({ ship }: { ship: SessionShip }) {
   );
 }
 
-/** A project's name on a row: its colour as a small dot, the name in quiet
- *  ink. The inbox row and a search hit draw it the same. */
-export function ProjectTag({ name, maxFontSizeMultiplier, repo }: { name: string; maxFontSizeMultiplier?: number; /** The session whose repo may have an icon, which takes the dot's place. */ repo?: { git_remote_url?: unknown; user_id?: unknown } }) {
-  const dot = <RNView style={[styles.projectDot, { backgroundColor: projectColor(name) }]} />;
+/** A project's name in quiet ink, led by its repo's icon or its colour as a dot. Inbox rows and search hits draw it. */
+export function ProjectTag({ name, maxFontSizeMultiplier, repo }: { name: string; maxFontSizeMultiplier?: number; /** The session whose repo may have an icon, which takes the dot's place. */ repo?: object }) {
   return (
     <RNView style={styles.projectTag}>
-      {repo ? <RepoIconOrDot repo={repo} fallback={dot} /> : dot}
+      <RepoIconOrDot repo={repo} fallback={<RNView style={[styles.projectDot, { backgroundColor: projectColor(name) }]} />} />
       <RNText style={styles.projectText} numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier}>{name}</RNText>
     </RNView>
   );
