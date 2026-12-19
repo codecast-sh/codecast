@@ -125,6 +125,7 @@ import {
 import { sharingRulesFor } from "./lib/sharingRules";
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
 import { activeTeamMembershipFor, canAccessConversation } from "./lib/access";
+import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
@@ -1562,6 +1563,8 @@ export const createConversation = mutation({
       // (explicit ownership transfers go through sessionOwnership).
       if (args.owner_device_id && !existing.owner_device_id) {
         patch.owner_device_id = args.owner_device_id;
+        // A folder link names its machine: a start the composer sent with no target learns which here, so it is placed here.
+        if (String(existing.user_id) === String(args.user_id)) Object.assign(patch, await linkPlacement(ctx, args.user_id, existing, { git_remote_url: existing.git_remote_url, git_root: existing.git_root, project_path: existing.project_path, owner_device_id: args.owner_device_id }));
       }
       if (Object.keys(patch).length > 0) {
         await ctx.db.patch(existing._id, patch);
@@ -1637,6 +1640,8 @@ export const createConversation = mutation({
       git_branch: args.git_branch,
       git_remote_url: args.git_remote_url,
       git_root: args.git_root,
+      // The owner's repo link places a top-level session nothing else places (session-projects.md SP7).
+      ...(await linkPlacement(ctx, args.user_id, { started_at: startedAt, is_subagent: !!(parentConversationId || args.parent_message_uuid || args.is_subagent || args.agent_task_id || isClaudeSubagentSessionId(args.session_id)) }, { git_remote_url: args.git_remote_url, git_root: args.git_root, project_path: args.project_path, owner_device_id: args.owner_device_id })),
       cli_flags: args.cli_flags,
       worktree_name: args.worktree_name,
       worktree_branch: args.worktree_branch,
@@ -5675,6 +5680,8 @@ export const updateProjectPath = mutation({
           args.git_root || args.project_path
         );
     if (restamp) Object.assign(patch, restamp);
+    // A session that has just learned where it lives (a remote it lacked, or a path it was born without) is placed by its owner's repo link.
+    if ((args.git_remote_url && !conversation.git_remote_url) || !conversation.project_path) Object.assign(patch, await linkPlacement(ctx, authUserId, conversation, { git_remote_url: args.git_remote_url ?? conversation.git_remote_url, git_root: args.git_root ?? conversation.git_root, project_path: args.project_path, owner_device_id: args.device_id ?? conversation.owner_device_id }));
 
     // A restamp can flip visibility (born-blank → team-shared), so linked
     // work items must follow; a plain path patch has nothing to propagate.
@@ -9094,6 +9101,8 @@ async function enrichInboxSessionRow(
     // The project a person put this session in; workers derive theirs from
     // the links above (shared/contracts/sessionProject).
     project_id: conv.project_id?.toString() || null,
+    // Set when the owner's repo link put it there: the project then ranks below a task, a plan and a parent.
+    project_via_link: conv.project_via_link || null,
     // Handoff link (see schema): the card reads handed_off_from the way it
     // reads spawned_by, since a handoff run from a human shell has no spawner.
     handed_off_from_conversation_id: conv.handed_off_from_conversation_id?.toString() || null,
@@ -11861,6 +11870,7 @@ export const updateGitState = mutation({
       if (args[key] === undefined && (conv as any)[key] !== undefined) next[key] = undefined;
     }
     if (Object.keys(next).length === 0) return { updated: false };
+    if (next.git_remote_url && !conv.git_remote_url) Object.assign(next, await linkPlacement(ctx, userId, conv, { git_remote_url: next.git_remote_url as string, git_root: conv.git_root, project_path: conv.project_path, owner_device_id: conv.owner_device_id }));
     await ctx.db.patch(convId, { ...next, git_state_at: Date.now() });
     return { updated: true };
   },

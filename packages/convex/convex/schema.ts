@@ -6,6 +6,7 @@ import { distributionValidator, updateStateValidator } from "./lib/deviceUpdate"
 import { resourceOffloadIntent } from "./resourceOffloadSchema";
 import { syncOutboxTables } from "./syncOutboxSchema";
 import { pushReceiptTables } from "./pushReceiptsSchema";
+import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -941,6 +942,12 @@ export default defineSchema({
     // session). Workers, spawns and task-bound sessions derive theirs at read
     // time (shared/contracts/sessionProject); never copy it onto a child.
     project_id: v.optional(v.id("projects")),
+    // Set when the owner's repo link put the session in project_id (at birth:
+    // "new", or by its one-time move: "move:<ms>", so that run can be undone).
+    // The project then ranks below a task, a plan and a parent; a pick or a
+    // move by hand clears it. "none" (no project_id) is a person's own "no
+    // project", which no link places later (session-projects.md SP7).
+    project_via_link: v.optional(v.string()),
     model: v.optional(v.string()),
     // Last-known effort level (low|medium|high|max), same lifecycle as `model`:
     // stamped optimistically by the web picker / at create, confirmed by the
@@ -1806,6 +1813,8 @@ export default defineSchema({
     .index("by_user_git_remote_url", ["user_id", "git_remote_url"])
     .index("by_user_project_path", ["user_id", "project_path", "started_at"])
     .index("by_project_id", ["project_id", "updated_at"])
+    // A person's link-placed sessions by marker ("move:<ms>" is one run of the repo-link move): its undo reads only them.
+    .index("by_user_via_link", ["user_id", "project_via_link"])
     .index("by_user_favorite", ["user_id", "is_favorite"])
     .index("by_user_private", ["user_id", "is_private"])
     .index("by_team_id", ["team_id"])
@@ -9717,6 +9726,7 @@ export default defineSchema({
   // floor must resync via full backfill). Heads are never deleted.
   ...syncOutboxTables,
   ...pushReceiptTables,
+  ...projectRepoLinkTables,
   sync_heads: defineTable({
     scope_key: v.string(),
     position: v.number(),

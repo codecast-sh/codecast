@@ -44,7 +44,7 @@ export async function effectiveSessionProjectId(ctx: Ctx, conv: Doc<"conversatio
   while (cur && !seen.has(cur._id.toString()) && seen.size < SESSION_PROJECT_MAX_DEPTH) {
     seen.add(cur._id.toString());
     sessions.set(cur._id.toString(), cur);
-    if (cur.project_id) break;
+    if (cur.project_id && !cur.project_via_link) break;
     if (cur.active_task_id && !taskProjects.has(cur.active_task_id.toString())) {
       const task = await ctx.db.get(cur.active_task_id);
       taskProjects.set(cur.active_task_id.toString(), task?.project_id?.toString() ?? null);
@@ -117,11 +117,13 @@ export const setSessionProject = mutation({
       if (!project || !(await canAccessProject(ctx, userId, project))) throw new Error("Project not found");
     }
     const next = args.project_id ?? undefined;
-    if (conversation.project_id !== next) await ctx.db.patch(conversation._id, { project_id: next });
+    // Taking a session out of every project is a choice too: "none" keeps a repo link from placing it later in its first hour.
+    const via = next ? undefined : "none";
+    if (conversation.project_id !== next || conversation.project_via_link !== via) await ctx.db.patch(conversation._id, { project_id: next, project_via_link: via });
     return {
       conversation_id: conversation._id,
       short_id: conversation.short_id ?? null,
-      project_id: await effectiveSessionProjectId(ctx, { ...conversation, project_id: next }),
+      project_id: await effectiveSessionProjectId(ctx, { ...conversation, project_id: next, project_via_link: via }),
     };
   },
 });
