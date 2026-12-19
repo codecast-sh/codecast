@@ -84,7 +84,7 @@ function killGroup(child: { pid?: number; kill(signal: NodeJS.Signals): boolean 
   } catch {}
 }
 
-async function runModels(id: string, timeoutMs: number, marker?: ProbeMarker, since: number = Date.now()): Promise<string> {
+async function runModels(id: string, timeoutMs: number, since: number, marker?: ProbeMarker): Promise<string> {
   const { agentSpawnPath } = await import("./agentSpawnPath.js");
   const { launchBinary } = await import("./launchCommand.js");
   const { childDone, spawn, whichBin } = await import("./proc.js");
@@ -162,7 +162,7 @@ export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDe
         const since = Date.now();
         if (launchedRecently(id, now())) continue;
         if ((await (deps.liveness ?? defaultLiveness)(id)) !== "not-live") continue;
-        const models = parseProfileModels(await (deps.run ?? ((pid) => runModels(pid, deps.timeoutMs ?? MODELS_TIMEOUT_MS, marker, since)))(id));
+        const models = parseProfileModels(await (deps.run ?? ((pid) => runModels(pid, deps.timeoutMs ?? MODELS_TIMEOUT_MS, since, marker)))(id));
         // An empty list is not a good one: a profile that lists models keeps them until a run lists others.
         if (models.length > 0) {
           if (models.join("\n") !== state.models.join("\n")) changed = true;
