@@ -39,7 +39,10 @@
 #             can first go out, before it calls the deploy stuck (30m, 1h30m; at most 24h).
 #             Default a day for a press target or the line's own, which the run only waits
 #             on, 60m for a release target it sends, 30m for a push or auto target, 10m
-#             for one Merge sends (a before_push ship step), which it only waits on
+#             for one Merge sends (a before_push ship step), which it only waits on.
+#             The release sweep holds the target to the same deadline before it calls a
+#             commit late, so a slow release target sets one here rather than tripping
+#             the sweep on every send
 #
 # These live apart from workspace.toml because every released CLI validates that
 # file strictly and refuses keys it does not know.
