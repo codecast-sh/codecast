@@ -102,22 +102,23 @@ test("a run's gate takes only its options: no typed answer line, and t opens no 
   unmount();
 });
 
-test("a presenter's Revise opens a note box, sends nothing while empty, and answers the option with the note", async () => {
+test("a presenter's Revise note box is open before the options, Revise sends nothing while it is empty, and the note answers the option", async () => {
   const answers: any[] = [];
   const shipNoRevise = [{ label: "Ship: retries go live" }, { label: "No: keep one try" }, { label: "Revise: tell the builder what to change" }];
   const decision: any = { _id: "d-revise", options: shipNoRevise, kind: "single", status: "pending", blocking: true, workflow_run_id: "run2" };
   const { container, unmount } = await mount(<DecisionAnswerControls decision={decision} onAnswer={(a) => answers.push(a)} />);
   const rows = Array.from(container.querySelectorAll("[data-option]"));
-  await act(() => { (rows[2] as HTMLElement).click(); });
-  expect(answers).toEqual([]);
+  // A gate takes no free words, so its Revise note is the free answer: open, ahead of the options (CC-design-5).
   const box = container.querySelector("[data-revise-note] textarea") as HTMLTextAreaElement;
   expect(box).not.toBeNull();
-  const send = Array.from(container.querySelectorAll("[data-revise-note] button")).find((b) => b.textContent!.includes("Send back")) as HTMLButtonElement;
-  expect(send.disabled).toBe(true);
+  expect(!!(box.compareDocumentPosition(rows[0]) & 4)).toBe(true); // DOCUMENT_POSITION_FOLLOWING
+  await act(() => { (rows[2] as HTMLElement).click(); });
+  expect(answers).toEqual([]);
   await act(() => {
     Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Cap retries at three");
     box.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
+  const send = Array.from(container.querySelectorAll("[data-revise-note] button")).find((b) => b.textContent!.includes("Send back")) as HTMLButtonElement;
   expect(send.disabled).toBe(false);
   await act(() => { send.click(); });
   expect(answers).toEqual([{ index: 2, text: "Revise: Cap retries at three" }]);
