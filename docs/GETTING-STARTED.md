@@ -362,8 +362,9 @@ gh workflow run cut-cli-release.yml -R codecast-sh/codecast
 The workflow builds all five binaries on a macOS runner, signs the two darwin
 binaries, uploads the staging objects to R2, and dispatches "Finalize
 pre-uploaded CLI release". Finalize waits for a green CI verdict on the commit,
-validates everything, publishes the immutable R2 objects and `latest.json`,
-commits the version bump, tags, and creates the GitHub release. Pass
+validates everything, tags the source commit, creates the GitHub release and
+publishes the immutable R2 objects and `latest.json` (only over an older
+release whose commit the source holds). Its version is one past the highest v* tag and `latest.json`. Pass
 `-f dry_run=true` to build and sign without publishing anything.
 
 ### Forcing a release out

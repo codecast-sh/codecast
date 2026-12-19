@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { git, gitTry } from "../wipSnapshot.js";
+import { checkoutVersion } from "../cliVersion.js";
 
 /** The files whose change alters what the server holds of the repository's line and its deploy targets. */
 export function landsConfig(files: ReadonlyArray<string>): boolean {
@@ -59,15 +60,16 @@ export type RepublishIO = {
 };
 
 /**
- * The cast release that reads every key a tree of codecast's own repository names: the one after the version its
- * packages/cli/package.json holds (a release bumps main to its own version after it is cut, so a commit past that bump
- * goes out with the next). Null for any other repository, whose commits say nothing of cast's versions.
+ * The cast release that reads every key a tree of codecast's own repository names: the one after the newest release
+ * tag the tree holds (a release's version lives on its tag, so a commit after that tag goes out with a later one), or
+ * after its packages/cli/package.json version when that is higher (checkoutVersion). Null for any other repository, whose
+ * commits say nothing of cast's versions.
  */
 export function castVersionNeeded(dir: string): string | null {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, "packages/cli/package.json"), "utf-8"));
     if (pkg?.name !== "@codecast/cli" || typeof pkg.version !== "string") return null;
-    const parts = pkg.version.split(".").map(Number);
+    const parts = checkoutVersion(dir, pkg.version).split(".").map(Number);
     if (parts.length !== 3 || parts.some((n: number) => !Number.isInteger(n))) return null;
     return `v${parts[0]}.${parts[1]}.${parts[2] + 1}`;
   } catch {

@@ -89,13 +89,12 @@ git push origin main
 echo ""
 
 # 3. CLI. The published build names its source commit; a change under the
-# CLI's inputs since then needs a release. The finalize job's version bump
-# touches only package.json, so that file is left out of the comparison.
+# CLI's inputs since then needs a release.
 echo "3. Checking CLI for changes..."
 PUBLISHED_SRC=$(curl -fsS https://dl.codecast.sh/latest.json | sed -n 's/.*"sourceCommit"[[:space:]]*:[[:space:]]*"\([0-9a-f]*\)".*/\1/p')
 CLI_NEEDS_RELEASE=true
 if [[ -n "$PUBLISHED_SRC" ]] && git cat-file -e "$PUBLISHED_SRC^{commit}" 2>/dev/null \
-  && git diff --quiet "$PUBLISHED_SRC" HEAD -- packages/cli ':!packages/cli/package.json' packages/shared platform; then
+  && git diff --quiet "$PUBLISHED_SRC" HEAD -- packages/cli packages/shared platform; then
   CLI_NEEDS_RELEASE=false
 fi
 CLI_VERSION=""
@@ -116,7 +115,6 @@ if $CLI_NEEDS_RELEASE; then
   done
   [[ -z "$CLI_VERSION" ]] && { echo "   ✗ CLI release did not publish within an hour"; exit 1; }
   echo "   ✓ CLI v$CLI_VERSION published"
-  git pull --rebase --autostash origin main  # the finalize job's version bump
   if $FORCE_CLI; then
     cast force-update "$CLI_VERSION"
   fi

@@ -86,6 +86,11 @@ export type DeployTarget = {
    */
   deadline?: number;
   /**
+   * When an auto target goes out: `merge` sends a commit when it lands on main, while its CI still runs (its send waits
+   * for the verdict itself before it publishes). Absent, it goes out once CI on main passed. One send at a time either way.
+   */
+  start?: "merge";
+  /**
    * The GitHub Actions workflow file every deploy of this target runs as (`deploy.yml`), whoever starts it: each run
    * on the default branch is a deploy (running, then live, failed or cancelled), so one dispatched by hand shows too.
    */
@@ -207,7 +212,7 @@ export function readJsonLive(r: Extract<DeployLiveReader, { kind: "json" }>, doc
 /** A `[[ship.deploy]]` step of .codecast/workspace.toml, as far as a target needs it. */
 export type ShipStepRef = { name: string; when: string[]; run: string; stage: "before_push" | "after_push" };
 
-const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "workflow", "rollback_inputs", "ci_workflow", "machine", "standby", "fallback_workflow"] as const;
+const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "start", "workflow", "rollback_inputs", "ci_workflow", "machine", "standby", "fallback_workflow"] as const;
 /** The step commands a target may give its deploy (DP13), each run like `run`. */
 const STEP_KEYS = ["ci", "gate", "rollout", "finish"] as const;
 
@@ -293,7 +298,7 @@ export function releaseOrder<T extends Pick<DeployTarget, "name" | "after">>(tar
 function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget {
   if (!e || typeof e !== "object" || Array.isArray(e)) throw new DeployTargetError("must be a table");
   const r = e as Record<string, unknown>;
-  for (const key of ["name", "ship", "run", "runs", "live", "rollback", "policy", ...STEP_KEYS, "deadline", "workflow", "ci_workflow", "machine", "fallback_workflow"]) {
+  for (const key of ["name", "ship", "run", "runs", "live", "rollback", "policy", ...STEP_KEYS, "deadline", "start", "workflow", "ci_workflow", "machine", "fallback_workflow"]) {
     if (r[key] !== undefined && typeof r[key] !== "string") throw new DeployTargetError(`'${key}' must be a string`);
   }
   const name = String(r["name"] ?? "").trim().toLowerCase();
@@ -327,6 +332,9 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
     try { deadline = parseDuration(r["deadline"]); } catch { throw new DeployTargetError(`target ${name}: deadline "${r["deadline"]}" is not a duration (30m, 1h30m)`); }
     if (deadline > MAX_DEPLOY_DEADLINE_MS) throw new DeployTargetError(`target ${name}: deadline "${r["deadline"]}" is over 24h; a deploy that takes longer is stuck`);
   }
+  const start = r["start"] as string | undefined;
+  if (start !== undefined && start !== "merge" && start !== "verdict") throw new DeployTargetError(`target ${name}: start must be merge or verdict`);
+  if (start === "merge" && (policy !== "auto" || !canRedeploySha({ command }))) throw new DeployTargetError(`target ${name}: start = "merge" is for an auto target whose run sends $sha`);
   const workflow = typeof r["workflow"] === "string" ? r["workflow"].trim().replace(/^\.github\/workflows\//, "") : "";
   if (r["workflow"] !== undefined && !DEPLOY_WORKFLOW_RE.test(workflow)) throw new DeployTargetError(`target ${name}: workflow "${r["workflow"]}" is not a workflow file (deploy.yml)`);
   const ciWorkflow = typeof r["ci_workflow"] === "string" ? r["ci_workflow"].trim().replace(/^\.github\/workflows\//, "") : "";
@@ -359,6 +367,7 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
     ...(after.length ? { after: (after as string[]).map((a) => a.trim().toLowerCase()) } : {}),
     ...Object.fromEntries(steps.map((k) => [k, (r[k] as string).trim()])),
     ...(deadline ? { deadline } : {}),
+    ...(start === "merge" ? { start } : {}),
     ...(workflow ? { workflow } : {}),
     ...(rollbackInputs ? { rollback_inputs: { ...(rollbackInputs as Record<string, string>) } } : {}),
     ...(ciWorkflow ? { ci_workflow: ciWorkflow } : {}),

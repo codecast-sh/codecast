@@ -6,7 +6,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
 import { resolveTeamForRepository } from "./githubWebhooks";
-import { commitBySha, targetDeploys } from "./deployTargetsState";
+import { commitBySha, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
 import { DISPATCH_SKEW_MS, OPEN } from "./lib/deployRows";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
@@ -78,8 +78,10 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
   } else {
     await ctx.db.insert("commit_ci", { workspace: teamKey(team), team_id: team, repository, sha, name: row.name, kind: row.kind, ...fields });
   }
-  // A finished run a target decides on sends it now (a backfill's hundreds of old runs leave that to the cron).
-  if (row.status === "completed" && !opts.backfill) await kickAutoDeploy(ctx, repository, { ...row, workspace: teamKey(team) });
+  // A finished run a target decides on sends it now, and so does a run's first report (a new run, a rerun included) for
+  // a target that starts at merge, whose commit goes out while its CI runs (a backfill's hundreds of old runs leave
+  // that to the cron).
+  if ((row.status === "completed" || !same || same.run_id !== row.run_id) && !opts.backfill) await kickAutoDeploy(ctx, repository, { ...row, workspace: teamKey(team) });
   return "written";
 }
 
@@ -173,7 +175,8 @@ function decidesOn(workspace: string, ciWorkflow: string | null | undefined, r: 
  */
 export async function kickAutoDeploy(ctx: any, repository: string, ci?: CiRowKey & { started_at?: number }): Promise<void> {
   const targets: Doc<"deploy_targets">[] = await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50);
-  const auto = targets.filter((t) => t.policy === "auto" && !t.retired_at);
+  // A run still going decides nothing yet, except for a target that starts at merge.
+  const auto = targets.filter((t) => t.policy === "auto" && !t.retired_at && (!ci || ci.status === "completed" || t.start === "merge"));
   if (auto.some((t) => !ci || decidesOn(t.workspace, t.ci_workflow, ci))) {
     await ctx.scheduler.runAfter(0, internal.deployTargets.autoDeployTargets, { repository });
     return;
@@ -505,4 +508,25 @@ export async function deliveredCi<C extends { sha: string; ci: CommitCiState }>(
     out.push(ci === "none" ? c : { ...c, ci, send: head });
   }
   return out;
+}
+
+/** How many of main's newest commits greenCommitHolding reads, newest first. */
+const STAND_IN_SCAN = 50;
+
+/**
+ * The newest main commit after the oldest waiting one whose deciding CI passed, for a target that a runner decides,
+ * whether or not it touches the target's paths. A runner tests the whole tree at the commit, so its pass vouches for
+ * every waiting commit the tree holds: cli held a failed deploy's commit for hours on 2026-12-15 while main commits
+ * after it, between red waiting ones, went green (ct-112399). GitHub's workflows (no `ci_workflow`, or a named workflow) run only the jobs the push's own diff reaches: a
+ * docs-only push goes green without running the app's tests, so its pass vouches for nothing waiting, and the target
+ * holds for a person (ct-107558).
+ */
+export async function greenCommitHolding(ctx: any, t: Doc<"deploy_targets">, oldestWaiting: string | undefined): Promise<{ sha: string; at: number } | undefined> {
+  const deciding = decidingCi(t.ci_workflow);
+  if (!oldestWaiting || !deciding || !("runner" in deciding)) return undefined;
+  const after = await mainCommitsAfter(ctx, t.repository, oldestWaiting);
+  for (const c of after.commits.slice(-STAND_IN_SCAN).reverse()) {
+    if ((await ciOf(ctx, t.workspace, t.repository, c.sha, t.ci_workflow)).state === "passed") return { sha: c.sha, at: c.main_at ?? c.timestamp };
+  }
+  return undefined;
 }

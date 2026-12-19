@@ -6,8 +6,8 @@ run-name: Cut signed CLI release ${{ inputs.deploy }}
 # build all five binaries on a macOS runner, sign the two darwin ones with the
 # Developer ID identity held in repo secrets, upload the staging objects to R2,
 # then dispatch "Finalize pre-uploaded CLI release", which validates, publishes
-# the immutable objects, commits the version bump, tags, and creates the GitHub
-# release. Nobody needs the signing certificate in a personal keychain.
+# the immutable objects, tags the source commit, and creates the GitHub release. Nobody needs the signing certificate in a personal keychain. The
+# version lives on the release's tag alone: main's package.json is never bumped.
 #
 # Secrets: MACOS_SIGN_CERT_P12 (base64 of the Developer ID Application .p12,
 # certificate + private key) and MACOS_SIGN_CERT_PASSPHRASE (its passphrase).
@@ -36,7 +36,12 @@ on:
         default: "30"
         type: string
       source_commit:
-        description: The main commit to build (one with a green CI verdict); main's head when empty
+        description: The main commit to build; main's head when empty
+        required: false
+        default: ""
+        type: string
+      version:
+        description: The version to cut (codecast's driver allocates it); one past the highest v* tag and latest.json when empty
         required: false
         default: ""
         type: string
@@ -91,11 +96,10 @@ jobs:
         shell: bash
         env:
           REQUESTED_SOURCE: ${{ inputs.source_commit }}
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          # A cut names a main commit CI already passed, so finalize finds its verdict
-          # at once: on a busy main a newer push cancels the pending CI run, and
-          # main's head may never get one (ct-102056).
+          # A cut names a main commit; finalize waits for CI's verdict on it.
           if [[ -n "$REQUESTED_SOURCE" ]]; then
             if [[ ! "$REQUESTED_SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
               echo "::error::source_commit must be a full lowercase 40-character SHA"
@@ -108,24 +112,35 @@ jobs:
               exit 1
             fi
           fi
-          previous=$(jq -r '.version' packages/cli/package.json)
-          if [[ ! "$previous" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::packages/cli/package.json version is not a canonical semver: $previous"
+          version="$REQUESTED_VERSION"
+          if [[ -z "$version" ]]; then
+            # One past the highest version any release used: the v* tags and the public latest.json.
+            # Each read on its own line: a failure inside a pipe or a group is lost, and would count from too low.
+            public=$(curl -fsSL --retry 5 --retry-all-errors -H 'Cache-Control: no-cache' https://dl.codecast.sh/latest.json | jq -r '.version')
+            tags=$(git ls-remote --tags --refs origin 'refs/tags/v*')
+            highest=$( { printf '%s\n' "$tags" | sed -E 's#.*refs/tags/v##'; echo "$public"; } |
+              { grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true; } | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+            if [[ -z "$highest" ]]; then
+              echo "::error::no release version to count from (no v* tag, no latest.json)"
+              exit 1
+            fi
+            IFS=. read -r major minor patch <<<"$highest"
+            version="$major.$minor.$((patch + 1))"
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::version is not a canonical semver: $version"
             exit 1
           fi
-          IFS=. read -r major minor patch <<<"$previous"
-          version="$major.$minor.$((patch + 1))"
           source_commit=$(git rev-parse HEAD)
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
             echo "::error::tag v$version already exists"
             exit 1
           fi
           {
-            echo "PREVIOUS_VERSION=$previous"
             echo "RELEASE_VERSION=$version"
             echo "SOURCE_COMMIT=$source_commit"
           } >> "$GITHUB_ENV"
-          echo "Building $version (after $previous) from $source_commit"
+          echo "Building $version from $source_commit"
 
       - name: Install dependencies
         shell: bash
@@ -460,13 +475,16 @@ jobs:
           sleep 2
           # Bun's S3 client, not the aws CLI: Homebrew's awscli breaks on the signing Mac whenever macOS and Homebrew's
           # Python disagree about libexpat (packages/cli/scripts/r2-put.ts).
+          # Under the version's own staging prefix, so a cut that overlaps the previous release's finalize never
+          # writes the keys that finalize reads.
+          staging="cli/staging/v$RELEASE_VERSION"
           cd packages/web/binaries
           bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" \
-            codecast-darwin-arm64=codecast-darwin-arm64 \
-            codecast-darwin-x64=codecast-darwin-x64 \
-            codecast-linux-arm64=codecast-linux-arm64 \
-            codecast-linux-x64=codecast-linux-x64 \
-            codecast-windows-x64.exe=codecast-windows-x64.exe
+            "$staging/codecast-darwin-arm64=codecast-darwin-arm64" \
+            "$staging/codecast-darwin-x64=codecast-darwin-x64" \
+            "$staging/codecast-linux-arm64=codecast-linux-arm64" \
+            "$staging/codecast-linux-x64=codecast-linux-x64" \
+            "$staging/codecast-windows-x64.exe=codecast-windows-x64.exe"
           cd ../../cli
           # imsg/<sha256>/imsg, skipped when that key already exists; nothing
           # points at it until finalize publishes the binaries carrying the hash.
@@ -486,10 +504,9 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --ref main \
             -f "version=$RELEASE_VERSION" \
-            -f "previous_version=$PREVIOUS_VERSION" \
             -f "source_commit=$SOURCE_COMMIT" \
             -f "artifact_manifest=$(cat "$RUNNER_TEMP/release-manifest.json")" \
             -f "uploaded_after=$UPLOADED_AFTER" \
             -f "wait_minutes=${{ inputs.wait_minutes }}" \
             -f "deploy=$DEPLOY"
-          echo "- Finalize dispatched for $RELEASE_VERSION (previous $PREVIOUS_VERSION)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Finalize dispatched for $RELEASE_VERSION" >> "$GITHUB_STEP_SUMMARY"

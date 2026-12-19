@@ -36,14 +36,13 @@ import {
   canRedeploySha,
   commitRowFiles,
   commitTouchesTarget,
-  decidingCi,
   isLiveVersionBump,
   MAX_DEPLOY_DEADLINE_MS,
   readJsonLive,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
-import { checkSuiteCi, ciOf, deliveredCi, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, ciOf, deliveredCi, greenCommitHolding, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
 import { lastTriedDeploy, targetSending } from "./deploySendHold";
@@ -77,6 +76,7 @@ const targetValidator = v.object({
   standby: v.optional(v.array(v.string())),
   fallback_workflow: v.optional(v.string()),
   deadline: v.optional(v.number()),
+  start: v.optional(v.literal("merge")),
 });
 
 // Where a published target runs, and which machines take a send it cannot.
@@ -147,6 +147,7 @@ export const publish = mutation({
         // A publish without the key (an older cast reads past it) keeps it; `fallback_workflow = ""` clears it.
         fallback_workflow: t.runs !== "here" ? undefined : t.fallback_workflow === undefined ? row?.fallback_workflow : t.fallback_workflow || undefined,
         deadline: t.deadline,
+        start: t.start,
       };
       if (row) {
         const changed = JSON.stringify(Object.entries(fields).map(([k, val]) => [k, (row as any)[k]])) !== JSON.stringify(Object.entries(fields).map(([k, val]) => [k, val])) || !!row.retired_at;
@@ -327,6 +328,10 @@ export const forDeploy = query({
  * every older one, never a newer commit that passes after it; one that failed before it dispatched anything holds
  * nothing (lastTriedDeploy). Nothing is asked while the target's own last send on its machine
  * has not ended (targetSending), so a target's sends never pile up.
+ *
+ * A target that starts at merge (`start = "merge"`) goes before its verdict: the newest waiting commit whose CI is
+ * running or passed (not failed, not infra) is sent at once, and its send waits for the verdict itself. One send at
+ * a time, as for every target.
  */
 export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
@@ -335,11 +340,13 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
   for (const t of rows) {
     if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
+    const bySha = canRedeploySha(t);
+    const merge = t.start === "merge" && bySha;
     if (s.open || !s.queue.known || !s.queue.commits) continue;
     const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
-    const bySha = canRedeploySha(t);
-    const pick = bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
-    if (!pick) { out.push({ target: t.name, why: bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
+    const pick = merge ? waiting.find((c) => c.ci === "running" || c.ci === "passed") ?? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha))
+      : bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
+    if (!pick) { out.push({ target: t.name, why: merge ? `no waiting commit's CI is running or passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
     const { last, cooling } = await lastTriedDeploy(ctx, s.history);
     // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer. A commit that is not
     // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that
@@ -360,27 +367,6 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     }
   }
   return out;
-}
-
-/** How many of main's newest commits greenCommitHolding reads, newest first. */
-const STAND_IN_SCAN = 50;
-
-/**
- * The newest main commit after the oldest waiting one whose deciding CI passed, for a target that a runner decides,
- * whether or not it touches the target's paths. A runner tests the whole tree at the commit, so its pass vouches for
- * every waiting commit the tree holds: cli held a failed deploy's commit for hours on 2026-12-15 while main commits
- * after it, between red waiting ones, went green (ct-112399). GitHub's workflows (no `ci_workflow`, or a named workflow) run only the jobs the push's own diff reaches: a
- * docs-only push goes green without running the app's tests, so its pass vouches for nothing waiting, and the target
- * holds for a person (ct-107558).
- */
-async function greenCommitHolding(ctx: any, t: Doc<"deploy_targets">, oldestWaiting: string | undefined): Promise<{ sha: string; at: number } | undefined> {
-  const deciding = decidingCi(t.ci_workflow);
-  if (!oldestWaiting || !deciding || !("runner" in deciding)) return undefined;
-  const after = await mainCommitsAfter(ctx, t.repository, oldestWaiting);
-  for (const c of after.commits.slice(-STAND_IN_SCAN).reverse()) {
-    if ((await ciOf(ctx, t.workspace, t.repository, c.sha, t.ci_workflow)).state === "passed") return { sha: c.sha, at: c.main_at ?? c.timestamp };
-  }
-  return undefined;
 }
 
 export const autoDeployTargets = internalMutation({ args: { repository: v.optional(v.string()) }, handler: async (ctx, args) => autoDeployTargetsCore(ctx, args.repository) });
