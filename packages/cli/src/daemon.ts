@@ -217,7 +217,7 @@ import {
 import { TranscriptDirWatcher, transcriptDirWatcherConfig, agentSessionFromTranscriptPath, decodeGrokCwdSlug, type TranscriptDirEvent, type DirEventWatcher } from "./transcriptDirWatcher.js";
 import {
   OpencodeStorageWatcher,
-  opencodeDbPath,
+  opencodeDbPath, opencodeCountKey, opencodeStoreProfileId, opencodeProfileResumeRefusal, launchedInOpencodeStore, setOpencodeStoreHost,
   assembleOpencodeSession,
   sessionExistsInOpencodeDb,
   resolveOpencodeSessionCwd,
@@ -11485,7 +11485,7 @@ async function commitTranscriptIngest(result: {messages: RawMessage[]}, sessionI
   // agent mirror) hands its synced signatures in, and its ledger keeps their
   // watermark so a restarted daemon can prove what it synced (restoreSyncedSignatures).
   const unit = signatureState ? "signatures" : ["claude","cursor","codex"].includes(source.client) ? "bytes" : "count";
-  const currentWatermark = () => source.client === "gemini" ? geminiSyncedCounts.get(source.file) ?? 0 : source.client === "opencode" ? opencodeSyncedCounts.get(sessionId) ?? 0 : getPosition(source.file);
+  const currentWatermark = () => source.client === "gemini" ? geminiSyncedCounts.get(source.file) ?? 0 : source.client === "opencode" ? opencodeSyncedCounts.get(opencodeCountKey(source.file, sessionId)) ?? 0 : getPosition(source.file);
   const priorSignatures = piSyncedSigs.get(source.file) ?? new Map<string,string>();
   const before = unit === "signatures" ? await transcriptSignatureWatermark(priorSignatures) : currentWatermark();
   const nextSignatures = unit === "signatures" ? await transcriptSignatureWatermark(signatureState ?? priorSignatures) : undefined;
@@ -14434,7 +14434,7 @@ export function seedOpencodeForkSyncBaseline(forkSessionId: string): number {
     const assembled = assembleOpencodeSession(forkSessionId);
     const count = assembled ? parseTranscriptFor("opencode", assembled).length : 0;
     const baseline = count + 1;
-    opencodeSyncedCounts.set(forkSessionId, baseline);
+    opencodeSyncedCounts.set(opencodeCountKey(opencodeDbPath(forkSessionId), forkSessionId), baseline);
     return baseline;
   } catch {
     /* leave unseeded — worst case the watcher re-forwards copies, never data loss */
@@ -14463,7 +14463,7 @@ async function rebuildOpencodeSession(exportData: ExportResult, cwd: string | un
 }
 
 export async function processOpencodeSession(...args: Parameters<typeof processOpencodeSessionPass>): Promise<void> {
-  return runTranscriptPass(args[0], opencodeDbPath(), () => processOpencodeSessionPass(...args));
+  return runTranscriptPass(args[0], args[9] ?? opencodeDbPath(args[0]), () => processOpencodeSessionPass(...args));
 }
 
 async function processOpencodeSessionPass(
@@ -14475,16 +14475,19 @@ async function processOpencodeSessionPass(
   retryQueue: RetryQueue,
   pendingMessages: PendingMessages,
   titleCache: TitleCache,
-  updateStateCallback: () => void
+  updateStateCallback: () => void,
+  store?: string, // the database the watcher heard the session in; without one, where the session was last seen
 ): Promise<void> {
+  const db = store ?? opencodeDbPath(sessionId);
+  const countKey = opencodeCountKey(db, sessionId);
   try {
-    const ingest = await readTranscriptIngest({client:"opencode",file:opencodeDbPath(),sessionId,offset:0});
+    const ingest = await readTranscriptIngest({client:"opencode",file:db,sessionId,offset:0});
     if (ingest.metadata.sessionExists === false) {
-      opencodeSyncedCounts.delete(sessionId);
-      await pruneAcceptedTranscript(opencodeDbPath(),sessionId);
+      opencodeSyncedCounts.delete(countKey);
+      await pruneAcceptedTranscript(db,sessionId);
       return;
     }
-    if (transcriptCountReplaced(ingest,opencodeSyncedCounts.get(sessionId) ?? 0)) opencodeSyncedCounts.delete(sessionId);
+    if (transcriptCountReplaced(ingest,opencodeSyncedCounts.get(countKey) ?? 0)) opencodeSyncedCounts.delete(countKey);
     const allMessages = ingest.messages;
     if (allMessages.length === 0) return;
     const cwd = ingest.metadata.cwd;
@@ -14508,7 +14511,7 @@ async function processOpencodeSessionPass(
       let matchedStartedConversation: string | null = null;
       if (!lineage.parentSessionId && startedSessionTmux.size > 0 && cwd) {
         const startedOpencodeEntries = Array.from(startedSessionTmux.entries())
-          .filter(([, entry]) => entry.agentType === "opencode");
+          .filter(([, entry]) => entry.agentType === "opencode" && launchedInOpencodeStore(entry, opencodeStoreProfileId(sessionId, db)));
         matchedStartedConversation = matchStartedConversation(startedOpencodeEntries, {
           tmuxSessionName: null,
           projectPath: cwd,
@@ -14558,7 +14561,7 @@ async function processOpencodeSessionPass(
           conversationId = finishCreate(conversationId);
         } catch (err) {
           if (err instanceof AuthExpiredError && tokenRejected()) {
-          transcriptRetryOwners.defer(opencodeDbPath(),sessionId);
+          transcriptRetryOwners.defer(db,sessionId);
             log("⚠️  Authentication expired - sync paused");
             return;
           }
@@ -14573,7 +14576,7 @@ async function processOpencodeSessionPass(
 
     // Upsert-based delta: re-send the last already-synced message (its body may have
     // grown as parts streamed in) plus everything new. addMessages patches by uuid.
-    const prevCount = opencodeSyncedCounts.get(sessionId) ?? 0;
+    const prevCount = opencodeSyncedCounts.get(countKey) ?? 0;
     const committedCount = Math.min(allMessages.length, Math.max(0, prevCount - 1) + TRANSCRIPT_PENDING_ROWS);
     const toSync = allMessages.slice(Math.max(0, prevCount - 1), committedCount);
     if (toSync.length > 0) {
@@ -14588,12 +14591,12 @@ async function processOpencodeSessionPass(
         log(`Conversation ${conversationId} not found, invalidating opencode cache`);
         delete conversationCache[sessionId];
         saveConversationCache(conversationCache);
-        opencodeSyncedCounts.delete(sessionId);
+        opencodeSyncedCounts.delete(countKey);
         return;
       }
     }
     await commitTranscriptIngest(ingest,sessionId,conversationId,conversationCache,() => {
-      opencodeSyncedCounts.set(sessionId, committedCount);
+      opencodeSyncedCounts.set(countKey, committedCount);
     }, [sessionId], undefined, toSync);
     if (committedCount < allMessages.length) transcriptRetries.add(sessionId);
 
@@ -20738,7 +20741,7 @@ export function findSessionFile(sessionId: string, opts?: { staleOk?: boolean })
   // unparseable input) — opencode status is authoritatively driven from
   // processOpencodeSession, which reads the DB directly.
   if (sessionId.startsWith("ses_") && sessionExistsInOpencodeDb(sessionId)) {
-    return { path: opencodeDbPath(), agentType: "opencode" };
+    return { path: opencodeDbPath(sessionId), agentType: "opencode" };
   }
 
   return null;
@@ -21783,7 +21786,7 @@ type StartedSessionInfo = {
   projectPath: string;
   startedAt: number;
   agentType: AgentClientId;
-  sessionId?: string;
+  sessionId?: string; opencodeProfile?: string;
   worktreeName?: string;
   worktreeBranch?: string;
   worktreePath?: string;
@@ -26767,6 +26770,12 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // needed only when the store lacks the session (cross-device, or a synthetic
   // fork key) — an existing session resumes as-is.
   const storeLacksSession = storeOwnedResumeType === "opencode" && !sessionExistsInOpencodeDb(sessionId);
+  const profileRefusal = storeOwnedResumeType === "opencode" ? opencodeProfileResumeRefusal(sessionId) : null;
+  if (profileRefusal) {
+    logDelivery(`Not resuming ${sessionId.slice(0, 8)}: ${profileRefusal}`);
+    if (conversationId) syncServiceRef?.setSessionError(conversationId, `Can't resume: ${profileRefusal}`).catch(() => {});
+    return false;
+  }
   // The real transcript from the machine that ran it beats a regenerated one,
   // which has no tool results and no session folder (sessionTransfer.ts).
   if (!sessionFile && !forkFromSessionId && conversationId && (agentTypeHint ?? "claude") === "claude" && syncServiceRef) {
@@ -30031,14 +30040,14 @@ export function registerTranscriptDirWatcher(
   label: string,
   pass: (event: TranscriptDirEvent) => Promise<unknown>,
   watchers: DirEventWatcher[],
-): void {
+): () => void {
   const syncs = new Map<string, InvalidateSync>();
   watcher.on("ready", () => {
     log(`${label} watcher ready`);
   });
   watcher.on("session", (event) => {
     if (transcriptEventHeld(`${label} session`, event.sessionId)) return;
-    const file = label === "OpenCode" ? opencodeDbPath() : path.resolve(event.filePath);
+    const file = label === "OpenCode" ? event.store ?? opencodeDbPath(event.sessionId) : path.resolve(event.filePath);
     transcriptRetrySync(syncs, event.filePath, { client: label.toLowerCase(), file, sessionId: event.sessionId }, () => pass(event)).invalidate();
   });
   watcher.on("error", (error: Error) => {
@@ -30046,6 +30055,12 @@ export function registerTranscriptDirWatcher(
   });
   watchers.push(watcher);
   watcher.start();
+  // A stopped watcher leaves the list and frees its retry registry, so a profile that comes and goes piles up neither.
+  return () => {
+    const at = watchers.indexOf(watcher);
+    if (at >= 0) watchers.splice(at, 1);
+    transcriptRetryOwners.release(syncs);
+  };
 }
 
 // The device heartbeat's tick, which also wakes transcript retry owners whose
@@ -34212,7 +34227,7 @@ async function main(): Promise<void> {
     watcher: DirEventWatcher,
     label: string,
     pass: (event: TranscriptDirEvent) => Promise<unknown>,
-  ): void => registerTranscriptDirWatcher(watcher, label, pass, dirEventWatchers);
+  ): (() => void) => registerTranscriptDirWatcher(watcher, label, pass, dirEventWatchers);
 
   registerJsonlDirWatcher(
     new TranscriptDirWatcher(transcriptDirWatcherConfig("codex")),
@@ -34253,21 +34268,10 @@ async function main(): Promise<void> {
   // per-session `session` events (filePath = the session id, which the seam uses
   // only as an opaque per-session debounce key), and processOpencodeSession
   // assembles+syncs the whole session from the DB each pass.
-  registerJsonlDirWatcher(
-    new OpencodeStorageWatcher(),
-    "OpenCode",
-    (event) => processOpencodeSession(
-      event.sessionId,
-      syncService,
-      config.user_id!,
-      config.team_id,
-      conversationCache,
-      retryQueue,
-      pendingMessages,
-      titleCache,
-      updateState
-    ),
-  );
+  // Each OpenCode profile's own store gets one more watcher on this pass, started by the profile inventory (opencodeProfileStores.ts) once it finds the profile.
+  const opencodePass = (event: TranscriptDirEvent) => processOpencodeSession(event.sessionId, syncService, config.user_id!, config.team_id, conversationCache, retryQueue, pendingMessages, titleCache, updateState, event.store);
+  registerJsonlDirWatcher(new OpencodeStorageWatcher(), "OpenCode", opencodePass);
+  setOpencodeStoreHost({ register: (w) => registerJsonlDirWatcher(w, "OpenCode", opencodePass), log });
 
   registerJsonlDirWatcher(
     new TranscriptDirWatcher(transcriptDirWatcherConfig("pi")),

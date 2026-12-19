@@ -20,6 +20,8 @@ export interface TranscriptDirEvent {
   eventType: "add" | "change";
   /** Populated only for clients whose config sets extractProjectHash (gemini). */
   projectHash?: string;
+  /** Populated only by opencode: the database the session was heard in. */
+  store?: string;
 }
 
 export interface TranscriptDirWatcherConfig {
