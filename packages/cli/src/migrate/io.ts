@@ -27,6 +27,7 @@ import {
   gitEnv,
   gitSshUrl,
   gitRootOf,
+  isHomeFolder,
   isWorktree,
   pullSession,
   pushSession,
@@ -100,7 +101,7 @@ export function resolveLocalDestination(opts: {
   if (opts.recordedLocalCwd && opts.exists(opts.recordedLocalCwd)) return { localCwd: opts.recordedLocalCwd };
   // A session that ran in the host's home folder itself (a role session with no
   // repository) runs in this machine's home: the folder names no repository.
-  if (!opts.remoteRoot && opts.homes && opts.remoteCwd.replace(/\/+$/, "") === opts.homes.remote) return { localCwd: opts.homes.local };
+  if (!opts.remoteRoot && opts.homes && isHomeFolder(opts.remoteCwd, opts.homes.remote)) return { localCwd: opts.homes.local };
   if (!opts.remoteRoot && opts.homes && opts.remoteCwd.startsWith(`${opts.homes.remote}/`)) {
     const same = path.join(opts.homes.local, opts.remoteCwd.slice(opts.homes.remote.length + 1));
     if (opts.exists(same)) return { localCwd: same };
@@ -307,7 +308,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       // folder); this machine's own record of where it put the session wins then.
       const recorded = readMoves()[facts.session_id]?.remoteCwd;
       const hostHome = remoteHome(host);
-      const remoteCwd = facts.project_path === hostHome || facts.project_path?.startsWith(`${hostHome}/`) || !recorded ? facts.project_path : recorded;
+      const remoteCwd = (facts.project_path && isHomeFolder(facts.project_path, hostHome)) || facts.project_path?.startsWith(`${hostHome}/`) || !recorded ? facts.project_path : recorded;
       if (!remoteCwd || !remoteCwd.startsWith("/")) throw new Error(`the session's path on the host is unknown (${remoteCwd ?? "none"})`);
       const remoteProjectDir = path.posix.join(remoteHome(host), ".claude", "projects", claudeProjectDirName(remoteCwd));
       let remoteOrigin: string | null = null;
