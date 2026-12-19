@@ -119,6 +119,14 @@ export function expandCommandStdinDashes(cmd: Command, readStdin: () => string =
   const takesRest = declared.length > 0 && declared[declared.length - 1].variadic;
   if (!takesRest && options.length > 0 && cmd.args.slice(declared.length).includes("-")) {
     const flags = options.map((opt) => `${opt.long ?? opt.short} -`).join(", ");
+    // `cast trigger add "Title" - <<EOF` means the prompt from stdin: when a
+    // positional itself takes '-', point at it first, since naming only the
+    // options sent agents to `--title -`, which reads the wrong field.
+    const stdinArg = declared.findIndex((arg) => takesStdinDash(arg.description));
+    if (stdinArg >= 0 && cmd.args[stdinArg] !== "-") {
+      const name = `<${declared[stdinArg].name()}>`;
+      throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. ${name} already holds "${String(cmd.args[stdinArg]).slice(0, 40)}". To read ${name} from stdin, write '-' in its place and pass that text through an option instead; to read an option from stdin: ${flags}`);
+    }
     throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. To read stdin, pass it to the option: ${flags}`);
   }
 
