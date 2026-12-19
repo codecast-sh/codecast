@@ -16,14 +16,11 @@ import {
   type DeviceOpencodeProfileInventory,
   type OpencodeProfile,
 } from "@codecast/shared/contracts/opencodeProfile";
-import { defaultConfigDir } from "./config/configDir.js";
+import { opencodeProfilesRoot } from "./opencodeProfileEnv.js";
 import { createInventoryReporter } from "./profileShared.js";
 
 const MAX_CONFIG_BYTES = 256 * 1024;
 const CONFIG_FILES = ["opencode.json", "opencode.jsonc"];
-
-/** Where the profiles live: the one place a profile is looked for. */
-const profilesRoot = (): string => path.join(defaultConfigDir(), "opencode-profiles");
 
 /** JSON from JSONC text: comments and trailing commas removed, strings left whole. */
 export function parseJsonc(text: string): unknown {
@@ -90,7 +87,7 @@ async function configModels(profileDir: string): Promise<string[]> {
 
 /** The profiles on this machine: a real directory under the profiles root, with a valid id and a data/opencode dir. */
 export async function collectOpencodeProfiles(): Promise<OpencodeProfile[]> {
-  const root = profilesRoot();
+  const root = opencodeProfilesRoot();
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(root, { withFileTypes: true });

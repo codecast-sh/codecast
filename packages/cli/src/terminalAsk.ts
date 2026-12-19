@@ -1,13 +1,15 @@
-// One question at the terminal, answered on stdin. Ctrl C at the prompt reads
-// as an empty answer, so a `[y/N]` question it interrupts reads as no.
+// One question at the terminal, answered on stdin. Ctrl C at the prompt, and a
+// stdin that closes before an answer (a pipe, /dev/null), read as an empty answer,
+// so a `[y/N]` question they interrupt reads as no.
 import * as readline from "node:readline";
 
-/** The line typed in answer to `question`, untrimmed; "" on Ctrl C. */
+/** The line typed in answer to `question`, untrimmed; "" on Ctrl C or when stdin closes first. */
 export async function askLine(question: string): Promise<string> {
   const iface = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     return await new Promise<string>((resolve) => {
       iface.on("SIGINT", () => resolve(""));
+      iface.on("close", () => resolve(""));
       iface.question(question, resolve);
     });
   } finally {

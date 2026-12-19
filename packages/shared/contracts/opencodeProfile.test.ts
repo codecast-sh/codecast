@@ -10,8 +10,12 @@ import {
 } from "./opencodeProfile";
 
 describe("the profile id rule", () => {
-  test("takes the ids Codex takes", () => {
-    for (const id of ["go", "Kimi", "work.2", "a_b-c", "0", "a".repeat(41)]) expect(isOpencodeProfileId(id)).toBe(true);
+  test("takes lowercase ids", () => {
+    for (const id of ["go", "kimi", "work.2", "a_b-c", "0", "a".repeat(41)]) expect(isOpencodeProfileId(id)).toBe(true);
+  });
+
+  test("an uppercase letter is never an id, so two profiles cannot share one folder on a case-insensitive disk", () => {
+    for (const id of ["Kimi", "Work", "wORK", "work.2X", "A"]) expect(isOpencodeProfileId(id)).toBe(false);
   });
 
   test("nothing path-like, hidden, spaced or oversized is an id", () => {

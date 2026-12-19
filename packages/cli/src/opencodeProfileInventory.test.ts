@@ -48,11 +48,11 @@ const modelsOf = async (id: string): Promise<string[]> => (await collectOpencode
 
 describe("discovery", () => {
   test("a directory with a data/opencode dir is a profile, and the list is sorted", async () => {
-    for (const id of ["kimi", "go", "Work.2"]) profile(id);
-    expect(await ids()).toEqual(["Work.2", "go", "kimi"]);
+    for (const id of ["kimi", "go", "work.2"]) profile(id);
+    expect(await ids()).toEqual(["go", "kimi", "work.2"]);
   });
 
-  test("a symlink, a file, a bad id and a profile without a data dir are skipped", async () => {
+  test("a symlink, a file, a bad id (uppercase included) and a profile without a data dir are skipped", async () => {
     profile("good");
     profile("real");
     fs.symlinkSync(path.join(profilesDir(), "real"), path.join(profilesDir(), "linked"));
@@ -60,6 +60,7 @@ describe("discovery", () => {
     profile("has space");
     profile(".hidden");
     profile("-lead");
+    profile("Mixed-Case");
     fs.mkdirSync(path.join(profilesDir(), "no-opencode", "data"), { recursive: true });
     fs.mkdirSync(path.join(profilesDir(), "config-only", "config", "opencode"), { recursive: true });
     fs.mkdirSync(path.join(profilesDir(), "data-file", "data"), { recursive: true });
