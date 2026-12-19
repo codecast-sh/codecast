@@ -184,17 +184,22 @@ export async function reapShadowFsmonitorDaemons(io: ShadowReapIo = productionIo
  *  38 minutes (2026-12-19), letting daemons live 40 minutes past the limit. */
 export const SHADOW_REAP_INTERVAL_MS = 5 * 60_000;
 
+/** Where a pass writes: `mirror` true for a stopped daemon, false for a failed
+ *  pass, which goes to reaper.log only, as the daemon's other reapers do (a
+ *  timed-out ps on a loaded Mac would otherwise warn every five minutes). */
+export type ShadowReapLog = (line: string, mirror: boolean) => void;
+
 /** One guarded pass for a timer: a pass still running when the next is due is
  *  not doubled; the later tick is skipped. */
-export function shadowReapTick(log: (line: string) => void, io: ShadowReapIo = productionIo): () => Promise<void> {
+export function shadowReapTick(log: ShadowReapLog, io: ShadowReapIo = productionIo): () => Promise<void> {
   let running = false;
   return async () => {
     if (running) return;
     running = true;
     try {
-      for (const line of await reapShadowFsmonitorDaemons(io)) log(line);
+      for (const line of await reapShadowFsmonitorDaemons(io)) log(line, true);
     } catch (e) {
-      log(`shadow fsmonitor reap failed: ${(e as Error)?.message ?? e}`);
+      log(`shadow fsmonitor reap failed: ${(e as Error)?.message ?? e}`, false);
     } finally {
       running = false;
     }
@@ -202,7 +207,7 @@ export function shadowReapTick(log: (line: string) => void, io: ShadowReapIo = p
 }
 
 /** Start the daemon's shadow reaper: a first pass soon after boot, then every SHADOW_REAP_INTERVAL_MS. */
-export function startShadowFsmonitorReaper(log: (line: string) => void): ReturnType<typeof setInterval> {
+export function startShadowFsmonitorReaper(log: ShadowReapLog): ReturnType<typeof setInterval> {
   const tick = shadowReapTick(log);
   setTimeout(() => { void tick(); }, 60_000).unref?.();
   const timer = setInterval(() => { void tick(); }, SHADOW_REAP_INTERVAL_MS);
