@@ -177,6 +177,29 @@ describe("sharing an account into the team's pool", () => {
     await expect((storePoolCopies as any)._handler(as(db, JASON), { device_id: "jason-laptop", share_id: shareId, token_stored_at: NOW, copies: [] })).rejects.toThrow("Not this machine");
   });
 
+  test("a copy of an account its holder reports dead is never a switch target, whatever its old meter says", async () => {
+    const db = fixture();
+    await share(db);
+    const shareId = db._tables.account_shares[0]._id;
+    const holder = db._tables.devices.find((d: any) => d.device_id === "ashot-laptop");
+    const owned = holder.cc_accounts.profiles.find((p: any) => p.name === "claude4");
+    // The holder's last reading is days old and roomy; its login is refused
+    // and the heartbeat no longer reports a setup-token behind it.
+    owned.usage = { ...usage(19), fetched_at: NOW - 3 * DAY };
+    owned.login_expired_at = NOW - 3 * DAY;
+    delete owned.setup_token;
+    const copy = { name: "pool-claude4", email: "claude4@x.com", pool_share_id: shareId, setup_token: { stored_at: NOW, expires_at: NOW + 300 * DAY } };
+    const spent = { name: "jason", email: "jason@x.com", usage: usage(97) };
+    const overlaid = await poolUsageOverlay({ db }, JASON as any, [spent, copy]);
+    expect(overlaid[1].access_refused_at).toBe(NOW - 3 * DAY);
+    expect(fallbackProfiles(overlaid, "other@x.com", NOW).map((p) => p.name)).toEqual(["jason"]);
+    // A holder whose saved login lapsed but still keeps the token vouches for it.
+    owned.setup_token = { stored_at: NOW - DAY, expires_at: NOW + 300 * DAY };
+    const alive = await poolUsageOverlay({ db }, JASON as any, [spent, copy]);
+    expect(alive[1].access_refused_at).toBeUndefined();
+    expect(fallbackProfiles(alive, "other@x.com", NOW).map((p) => p.name)).toEqual(["pool-claude4", "jason"]);
+  });
+
   test("a pool copy carries the holder's meter, so auto-switch ranks own and pool accounts as one list", async () => {
     const db = fixture();
     await share(db);
