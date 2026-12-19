@@ -456,7 +456,8 @@ describe("a refused relay send", () => {
     await w.refresh();
     await w.tick(NOW + 30_000);
     await w.refresh();
-    expect(w.refreshes().at(-1)!.delay).toBe(LIVE_ACTIVITY_END_LEASE_MS - 30_000);
+    // The wake-up armed for the lease is still the one pending.
+    expect((await w.row()).refresh_due_at).toBe(NOW + LIVE_ACTIVITY_END_LEASE_MS);
   });
 
   test("the phone reporting the activity gone drops the pending end", async () => {

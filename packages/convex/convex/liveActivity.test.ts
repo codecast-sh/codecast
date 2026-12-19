@@ -440,9 +440,11 @@ describe("performLiveActivityRefresh", () => {
     const w = world();
     await performLiveActivityRefresh(w.ctx, "u1" as any);
     const key = w.tables.live_activities[0].last_state_key;
+    // The sweep the first refresh armed is the one that fires next.
+    const sweep = sweeps(w)[0].args.due;
     w.scheduled.length = 0;
     await w.ctx.db.patch("la1", { activity_id: "act1", activity_token: "act-token", start_sent_at: undefined });
-    expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "none" });
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any, sweep)).toEqual({ action: "none" });
     expect(pushes(w)).toHaveLength(0);
     expect(sweeps(w)).toHaveLength(1);
     expect(w.tables.live_activities[0].last_state_key).toBe(key);
@@ -690,5 +692,72 @@ describe("coalesceLiveActivityRefresh", () => {
     const w = world({ row: { activity_id: "act1", activity_token: "t", refresh_due_at: NOW + 40_000 } });
     expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true })).toBe(true);
     expect(w.tables.live_activities[0].refresh_due_at).toBe(NOW);
+  });
+  test("inside a relay hold, an urgent ask runs an early look and leaves the pending fire alone", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    freezeTime(NOW);
+    const ready = NOW - 1_000 + LIVE_ACTIVITY_PUSH_INTERVAL_MS;
+    const bound = { environment: "production", activity_id: "act1", activity_token: "t", last_push_at: NOW - 1_000, refresh_due_at: ready };
+    const w = world({ row: bound });
+    expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true })).toBe(true);
+    expect(w.tables.live_activities[0].refresh_due_at).toBe(ready);
+    expect(w.scheduled).toHaveLength(1);
+    expect(w.scheduled[0]).toMatchObject({ delay: 0, args: { user_id: "u1" } });
+    expect(w.scheduled[0].args.due).toBeUndefined();
+    // A refused send's retry time holds it the same way, bound or not.
+    const held = world({ row: { environment: "production", retry_after_at: NOW + 30_000, refresh_due_at: NOW + 30_000 } });
+    expect(await coalesceLiveActivityRefresh(held.ctx, "u1" as any, { urgent: true })).toBe(true);
+    expect(held.tables.live_activities[0].refresh_due_at).toBe(NOW + 30_000);
+    // Past the interval it owns the next fire, now.
+    const due = world({ row: { ...bound, last_push_at: NOW - LIVE_ACTIVITY_PUSH_INTERVAL_MS } });
+    expect(await coalesceLiveActivityRefresh(due.ctx, "u1" as any, { urgent: true })).toBe(true);
+    expect(due.tables.live_activities[0].refresh_due_at).toBe(NOW);
+  });
+  test("inside a relay hold, the last session going quiet still ends the strip at once", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    freezeTime(NOW);
+    const ready = NOW - 1_000 + LIVE_ACTIVITY_PUSH_INTERVAL_MS;
+    const w = world({ row: { environment: "production", activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:working|0", last_push_at: NOW - 1_000, refresh_due_at: ready } });
+    await w.ctx.db.patch("conv1", { inbox_killed_at: NOW });
+    await scheduleLiveActivityRefresh({ db: { ...w.ctx.db }, scheduler: w.ctx.scheduler }, "u1" as any, { urgent: true });
+    await (requestRefresh as any)._handler(w.ctx, w.scheduled.splice(0)[0].args);
+    const look = w.scheduled.splice(0)[0];
+    expect(getFunctionName(look.fn as any)).toBe("liveActivity:refresh");
+    expect(await performLiveActivityRefresh(w.ctx, "u1" as any, look.args.due)).toEqual({ action: "end" });
+    expect(pushes(w)).toHaveLength(1);
+    expect(pushes(w)[0]).toMatchObject({ delay: 0, args: { event: "end", activity_id: "act1" } });
+  });
+  test("under the relay, a storm of status changes writes the phone row about once per push", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    // Titles reach the strip, so every change below moves the picture.
+    process.env.PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT = "1";
+    freezeTime(NOW);
+    const w = world({ row: { environment: "production", activity_id: "act1", activity_token: "act-token", last_state_key: "S0", last_status_key: "conv1:idle|0", last_push_at: NOW - 1_000 } });
+    let writes = 0;
+    const patch = w.ctx.db.patch;
+    w.ctx.db.patch = async (id: string, v: any) => { if (String(id).startsWith("la")) writes++; return patch(id, v); };
+    let pushed = 0;
+    // A status change every 100ms for 60s, each tick first running what the
+    // scheduler has made due, as Convex would.
+    for (let t = 0; t < 60_000; t += 100) {
+      freezeTime(NOW + t);
+      for (const job of w.scheduled.splice(0)) {
+        const name = getFunctionName(job.fn as any);
+        if (name === "liveActivity:requestRefresh") await (requestRefresh as any)._handler(w.ctx, job.args);
+        else if (name === "liveActivity:refresh" && (job.args.due === undefined || NOW + t >= job.args.due)) await performLiveActivityRefresh(w.ctx, "u1" as any, job.args.due);
+        else if (job.args.event) pushed++;
+        else w.scheduled.push(job);
+      }
+      // The picture moves on every change, so every push slot has something to send.
+      await w.ctx.db.patch("conv1", { title: `step ${t}` });
+      await scheduleLiveActivityRefresh({ db: { ...w.ctx.db }, scheduler: w.ctx.scheduler }, "u1" as any, { urgent: true });
+    }
+    // Firing on every change rewrote the row about 900 times here. Each push
+    // slot costs a request, a refresh and its re-armed sweep.
+    expect(pushed).toBeGreaterThanOrEqual(3);
+    expect(writes).toBeLessThanOrEqual(4 * (pushed + 1));
   });
 });
