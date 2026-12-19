@@ -1,0 +1,124 @@
+// Which server each session syncs to, recorded the first time it is named and
+// never changed after that.
+//
+// A rule decides where a NEW session goes. The ledger decides where an
+// existing one goes, so moving a folder's rule afterward leaves its history
+// where it is and never copies it. Entries are lines appended to
+// session-servers.jsonl, `{"session":"...","conversation":"...","server":"..."}`,
+// and the first line that names a session (or a conversation) wins: a later
+// line for the same one is ignored on read, so no writer, and no hand edit,
+// can move a session by appending. An append is one short write, so a crash
+// leaves a whole line or none.
+//
+// Ids the server hands out for other work (a pending message, a permission, a
+// command) are remembered in memory only, bounded: they are re-delivered with
+// their feed after a restart, and only the daemon's handlers ever ask.
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { defaultConfigDir } from "../config/configDir.js";
+
+export const LEDGER_FILE = "session-servers.jsonl";
+const FEED_ID_CAP = 20_000;
+
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+export class ServerLedger {
+  private readonly sessions = new Map<string, string>();
+  private readonly conversations = new Map<string, string>();
+  private readonly feed = new Map<string, string>();
+
+  constructor(private readonly file: string = path.join(defaultConfigDir(), LEDGER_FILE)) {
+    this.load();
+  }
+
+  private load(): void {
+    let text = "";
+    try { text = fs.readFileSync(this.file, "utf-8"); } catch { return; }
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const row = JSON.parse(line) as { session?: string; conversation?: string; server?: string };
+        if (typeof row.server !== "string") continue;
+        if (typeof row.session === "string" && !this.sessions.has(row.session)) this.sessions.set(row.session, row.server);
+        if (typeof row.conversation === "string" && !this.conversations.has(row.conversation)) this.conversations.set(row.conversation, row.server);
+      } catch { /* a torn last line: the entry it would have made is made again by the next call */ }
+    }
+  }
+
+  serverOfSession(sessionId: string): string | undefined {
+    return this.sessions.get(sessionId);
+  }
+
+  serverOfConversation(conversationId: string): string | undefined {
+    return this.conversations.get(conversationId);
+  }
+
+  /** The server an id belongs to: a session, a conversation, or a feed id, or a session id inside a longer string (a transcript path). */
+  serverOf(value: string): string | undefined {
+    const direct = this.conversations.get(value) ?? this.sessions.get(value) ?? this.feed.get(value);
+    if (direct) return direct;
+    if (value.length < 36) return undefined;
+    for (const m of value.matchAll(UUID)) {
+      const hit = this.sessions.get(m[0].toLowerCase()) ?? this.sessions.get(m[0]);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  /**
+   * Pin a session (and its conversation, when known) to `server`. A session
+   * already pinned keeps its server, and the one it is pinned to is returned.
+   * A conversation first seen here is bound to the session's server, never to
+   * the one asked for.
+   */
+  pin(sessionId: string | undefined, conversationId: string | undefined, server: string): string {
+    const settled = (sessionId ? this.sessions.get(sessionId) : undefined) ?? (conversationId ? this.conversations.get(conversationId) : undefined) ?? server;
+    const rows: Array<{ session?: string; conversation?: string; server: string }> = [];
+    if (sessionId && !this.sessions.has(sessionId)) {
+      this.sessions.set(sessionId, settled);
+      rows.push({ session: sessionId, server: settled });
+    }
+    if (conversationId && !this.conversations.has(conversationId)) {
+      this.conversations.set(conversationId, settled);
+      rows.push({ conversation: conversationId, server: settled });
+    }
+    if (rows.length > 0) this.append(rows);
+    return settled;
+  }
+
+  /** Pin many sessions at once (their conversations are the values), in one append. Already-pinned ones keep their server. */
+  pinAll(pairs: ReadonlyArray<readonly [string, string]>, server: string): void {
+    const rows: object[] = [];
+    for (const [sessionId, conversationId] of pairs) {
+      if (!this.sessions.has(sessionId)) { this.sessions.set(sessionId, server); rows.push({ session: sessionId, server }); }
+      if (conversationId && !this.conversations.has(conversationId)) { this.conversations.set(conversationId, server); rows.push({ conversation: conversationId, server }); }
+    }
+    if (rows.length > 0) this.append(rows);
+  }
+
+  /** Remember a feed id (a pending message, a permission) for as long as this process runs. */
+  remember(id: string, server: string): void {
+    if (this.feed.has(id)) return;
+    if (this.feed.size >= FEED_ID_CAP) this.feed.delete(this.feed.keys().next().value as string);
+    this.feed.set(id, server);
+  }
+
+  /** How many sessions and conversations are pinned to `server`. */
+  countOn(server: string): number {
+    let n = 0;
+    for (const s of this.sessions.values()) if (s === server) n++;
+    for (const s of this.conversations.values()) if (s === server) n++;
+    return n;
+  }
+
+  /** Session ids pinned to `server`. */
+  sessionsOn(server: string): string[] {
+    return [...this.sessions].filter(([, s]) => s === server).map(([id]) => id);
+  }
+
+  private append(rows: object[]): void {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.appendFileSync(this.file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n", { mode: 0o600 });
+  }
+}
