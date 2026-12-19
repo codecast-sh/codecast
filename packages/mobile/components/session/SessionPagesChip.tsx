@@ -1,4 +1,4 @@
-// The session header's Pages chip: how many pages this session published,
+// The session header's Pages chip: how many published pages this session holds,
 // beside its Images chip, as the web header draws both. One page opens on a
 // tap; several open a list to pick from, newest first.
 import { useMemo, useState } from 'react';

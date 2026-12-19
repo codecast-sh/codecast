@@ -50,6 +50,7 @@ import { safetyBlockPatch } from "./conversationSafety";
 import { stripContextTags, navPromptField, navPromptPatch } from "./userMessagesFilter";
 import { dropMirroredMessage } from "./searchMirror";
 import { countMatches, drawnText, parseSearchTerms } from "@codecast/shared/search";
+import { publishedPageSlugsIn } from "@codecast/shared/entities";
 import { batchHasLoopEvent, deriveLoopState } from "./loopState";
 import { nextAgentStatusOnAddMessages, classifyApiErrorBanner, apiErrorBatchAction, nextPendingApiError, parkWalk, liftsPark, isBannerTurn, NEEDS_INPUT_AUQ_CHECK_DELAY_MS } from "./inboxFilters";
 import { markAnsweredReviewNotes } from "./lib/reviewAnswered";
@@ -713,6 +714,29 @@ async function materializeConversationImages(
   }
 }
 
+/** Index every published page a message links to into conversation_pages, so
+ *  the header gallery lists the pages of the whole thread. A slug that names
+ *  no page (an example URL, a typo) is skipped; a page keeps the first message
+ *  that linked it. */
+async function materializeConversationPages(
+  ctx: MutationCtx,
+  conversationId: Id<"conversations">,
+  messageId: Id<"messages">,
+  timestamp: number,
+  content: string | undefined,
+): Promise<void> {
+  for (const slug of publishedPageSlugsIn(content)) {
+    const existing = await ctx.db
+      .query("conversation_pages")
+      .withIndex("by_conversation_slug", (q) => q.eq("conversation_id", conversationId).eq("slug", slug))
+      .first();
+    if (existing) continue;
+    const page = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
+    if (!page) continue;
+    await ctx.db.insert("conversation_pages", { conversation_id: conversationId, slug, message_id: messageId, timestamp });
+  }
+}
+
 // Safety valve, far above any real session: the gallery reads the whole list in
 // one query, and an unbounded collect() is how a query starts failing years
 // later on a conversation nobody predicted.
@@ -757,20 +781,34 @@ export const getConversationImages = query({
   },
 });
 
-/** The pages this conversation published (`cast publish` from its session),
- *  oldest first: the header gallery shows them beside its images. Only the
- *  membership and when each joined, as one row keyed by the conversation; the
- *  page itself (title, version, gates, capture) is artifacts.embedInfo's to say. A republish from another session
- *  moves the page to that session's gallery, as its provenance moves. The web
- *  feeds on conversationPages.list; this path serves builds from before it. */
+/** Every published page in this conversation, oldest first: the pages its
+ *  session published (`cast publish`) and every page a message in the thread
+ *  links to, wherever it was published. The header gallery shows them beside
+ *  its images on web and phone. Only the membership and when each joined, as
+ *  one row keyed by the conversation; the page itself (title, version, gates,
+ *  capture) is artifacts.embedInfo's to say. The web feeds on
+ *  conversationPages.list; getConversationPages serves builds from before it. */
 export async function conversationPagesOf(ctx: QueryCtx, args: { conversation_id: Id<"conversations">; share_token?: string }): Promise<{ _id: Id<"conversations">; pages: Array<{ slug: string; created_at: number }> }> {
   const out = { _id: args.conversation_id, pages: [] as Array<{ slug: string; created_at: number }> };
   if (!(await readableConversation(ctx, args.conversation_id, args.share_token))) return out;
-  const rows = await ctx.db
-    .query("artifacts")
-    .withIndex("by_session_conversation", (q) => q.eq("session_conversation_id", args.conversation_id))
-    .take(SESSION_GALLERY_ROW_LIMIT);
-  out.pages = rows.map((r) => ({ slug: r.slug, created_at: r.created_at })).sort((a, b) => a.created_at - b.created_at);
+  const [published, linked] = await Promise.all([
+    ctx.db
+      .query("artifacts")
+      .withIndex("by_session_conversation", (q) => q.eq("session_conversation_id", args.conversation_id))
+      .take(SESSION_GALLERY_ROW_LIMIT),
+    ctx.db
+      .query("conversation_pages")
+      .withIndex("by_conversation_slug", (q) => q.eq("conversation_id", args.conversation_id))
+      .take(SESSION_GALLERY_ROW_LIMIT),
+  ]);
+  const firstSeen = new Map(published.map((r) => [r.slug, r.created_at] as const));
+  // A linked page counts while it exists: a deleted page drops off the list.
+  const live = await Promise.all(linked.map(async (r) =>
+    firstSeen.has(r.slug) || (await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", r.slug)).first())));
+  linked.forEach((r, i) => {
+    if (live[i]) firstSeen.set(r.slug, Math.min(r.timestamp, firstSeen.get(r.slug) ?? Infinity));
+  });
+  out.pages = [...firstSeen].map(([slug, created_at]) => ({ slug, created_at })).sort((a, b) => a.created_at - b.created_at);
   return out;
 }
 
@@ -835,6 +873,48 @@ export const backfillConversationImagesPage = internalMutation({
       await ctx.db.patch(args.conversation_id, { images_backfilled_at: Date.now() });
     } else {
       await ctx.scheduler.runAfter(0, internal.messages.backfillConversationImagesPage, {
+        conversation_id: args.conversation_id,
+        cursor: page.continueCursor,
+      });
+    }
+    return { scanned: page.page.length, done: page.isDone };
+  },
+});
+
+const PAGE_BACKFILL_PAGE_SIZE = 300;
+
+/**
+ * Sweep a conversation's whole history into conversation_pages, once: live
+ * ingest indexes every new message, so this catches up history from before
+ * it. Any reader may ask (the rows are derived from messages they can read);
+ * the stamp makes every later call a no-op, and a sweep that dies midway
+ * restarts on the next open.
+ */
+export const backfillConversationPages = mutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const conversation = await ctx.db.get(args.conversation_id);
+    if (!conversation || conversation.pages_backfilled_at !== undefined) return;
+    const viewerId = await getAuthUserId(ctx);
+    if (!viewerId || (await checkConversationAccess(ctx, viewerId, conversation, undefined)) === "denied") return;
+    await ctx.scheduler.runAfter(0, internal.messages.backfillConversationPagesPage, { conversation_id: args.conversation_id });
+  },
+});
+
+export const backfillConversationPagesPage = internalMutation({
+  args: { conversation_id: v.id("conversations"), cursor: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("messages")
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id))
+      .paginate({ cursor: args.cursor ?? null, numItems: PAGE_BACKFILL_PAGE_SIZE });
+    for (const msg of page.page) {
+      await materializeConversationPages(ctx, args.conversation_id, msg._id, msg.timestamp, msg.content);
+    }
+    if (page.isDone) {
+      await ctx.db.patch(args.conversation_id, { pages_backfilled_at: Date.now() });
+    } else {
+      await ctx.scheduler.runAfter(0, internal.messages.backfillConversationPagesPage, {
         conversation_id: args.conversation_id,
         cursor: page.continueCursor,
       });
@@ -1138,6 +1218,7 @@ export const addMessage = mutation({
         const current = { ...existing, ...patch };
         await materializeConversationImages(ctx, args.conversation_id, existing._id, existing.timestamp,
           current.content, current.images);
+        await materializeConversationPages(ctx, args.conversation_id, existing._id, existing.timestamp, current.content);
         if (safeToolCalls !== undefined || safeToolResults !== undefined) {
           await materializeFileChanges(ctx, args.conversation_id, existing._id, existing.timestamp,
             current.tool_calls, current.tool_results, extractFileChanges([existing]));
@@ -1219,6 +1300,7 @@ export const addMessage = mutation({
     await materializeFileChanges(ctx, args.conversation_id, messageId, msgTimestamp, safeToolCalls, safeToolResults);
     await bumpSessionTallies(ctx, conversation, undefined, { tool_results: safeToolResults });
     await materializeConversationImages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore, images);
+    await materializeConversationPages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore);
     if (args.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
     if (args.role === "assistant") await relayDecisionReplyIfAsked(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: args.subtype });
     const newMessageCount = conversation.message_count + 1;
@@ -1836,6 +1918,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
         const current = { ...existing, ...written };
         await materializeConversationImages(ctx, args.conversation_id, existing._id, existing.timestamp,
           current.content, current.images);
+        await materializeConversationPages(ctx, args.conversation_id, existing._id, existing.timestamp, current.content);
         if (safeToolCalls !== undefined || safeToolResults !== undefined) {
           await materializeFileChanges(ctx, args.conversation_id, existing._id, existing.timestamp,
             current.tool_calls, current.tool_results, extractFileChanges([existing]));
@@ -1947,6 +2030,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     await materializeFileChanges(ctx, args.conversation_id, messageId, msgTimestamp, safeToolCalls, safeToolResults);
     await bumpSessionTallies(ctx, conversation, undefined, { tool_results: safeToolResults });
     await materializeConversationImages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore, images);
+    await materializeConversationPages(ctx, args.conversation_id, messageId, msgTimestamp, contentToStore);
     if (msg.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
     if (msg.role === "assistant") await relayDecisionReplyIfAsked(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: msg.subtype });
     if (msg.role === "user" && !isCompactionSummaryMessage(contentToStore)) lastUserContentStored = contentToStore;

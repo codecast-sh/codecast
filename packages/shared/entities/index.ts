@@ -1148,6 +1148,18 @@ export function parsePublishedPageUrl(href: string | undefined | null): { slug: 
   return m ? { slug: m[1] } : null;
 }
 
+/** Every published page a piece of text links to, by slug, first mention
+ *  first: what makes a page part of a conversation (conversation_pages). */
+export function publishedPageSlugsIn(text: string | undefined | null): string[] {
+  if (!text || !/\/a\//.test(text) && !text.includes("a.codecast.sh")) return [];
+  const slugs: string[] = [];
+  for (const m of text.matchAll(/https?:\/\/[^\s<>()[\]{}"'`|]+/g)) {
+    const slug = parsePublishedPageUrl(m[0].replace(/[.,;:!?*_~]+$/, ""))?.slug;
+    if (slug && !slugs.includes(slug)) slugs.push(slug);
+  }
+  return slugs;
+}
+
 /**
  * A codecast mod's pane: `/m/<mod>` or `/m/<mod>/<pane>` on the app. Alone on
  * a line in a message, it renders the mod's live pane in place, so an agent

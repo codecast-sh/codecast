@@ -1396,6 +1396,9 @@ export default defineSchema({
     // this only marks that the pre-feature history was caught up. Set = never
     // sweep this conversation again.
     images_backfilled_at: v.optional(v.number()),
+    // When the conversation's whole history was swept into conversation_pages
+    // (backfillConversationPages). Set = never sweep it again.
+    pages_backfilled_at: v.optional(v.number()),
     // When every message in this conversation carries its nav_prompt flag
     // (backfillNavPrompts). Until then getUserMessages scans the user-role
     // range; after, it reads the prompt index. Set = never sweep again.
@@ -4169,6 +4172,18 @@ export default defineSchema({
   // Inline base64 (data:) images are deliberately NOT materialized: the payload
   // is the identity, and an index table is no place for it. The client window
   // extraction still surfaces those, and the merge folds them in.
+  // Every published page a conversation's messages link to, materialized at
+  // message ingest (materializeConversationPages in messages.ts), so the header
+  // gallery lists every page in the thread, not only those in the loaded window
+  // or those this session published itself. Only slugs of real pages land here.
+  conversation_pages: defineTable({
+    conversation_id: v.id("conversations"),
+    slug: v.string(),
+    message_id: v.id("messages"),
+    timestamp: v.number(),
+  })
+    .index("by_conversation_slug", ["conversation_id", "slug"]),
+
   conversation_images: defineTable({
     conversation_id: v.id("conversations"),
     image_key: v.string(),
