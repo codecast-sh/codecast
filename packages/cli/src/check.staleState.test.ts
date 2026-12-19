@@ -1,0 +1,175 @@
+/**
+ * `cast check` answered stale (exit 75) forever on two kinds of leftover
+ * (ct-113399): a watcher built on a tree that was since replaced at the same
+ * path, and the build info a watcher stopped to make room left behind, which
+ * --fresh did not clear. Watchers here are stand-ins: a process named like
+ * one, and states written the way a real watcher writes them.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { spawnSync } from "node:child_process";
+import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
+import * as check from "./check.js";
+import { buildInfoPath, checkProject, outputPath, readWatchState, seedBuildInfo, watchDir, watcherIdentity, writeWatchState, type CheckProject, type WatchState } from "./check.js";
+import { machineMemoryProbe } from "./watcherMemory.js";
+import { isPidAlive } from "./workspace/chrome.js";
+
+let isolation: IsolatedCodecastDir;
+const realIdentity = watcherIdentity.matches;
+const realMemory = machineMemoryProbe.read;
+const realTotal = machineMemoryProbe.totalBytes;
+const scratch: string[] = [];
+const procs: Array<ReturnType<typeof Bun.spawn>> = [];
+
+beforeEach(() => {
+  isolation = isolateCodecastDir("cast-check-stale-");
+  watcherIdentity.matches = (command, pid) => pid === process.pid || realIdentity(command, pid);
+  machineMemoryProbe.read = () => ({ availableBytes: 64 * 2 ** 30, swapUsedBytes: 0, swapTotalBytes: 0 });
+  machineMemoryProbe.totalBytes = () => 128 * 2 ** 30;
+});
+afterEach(() => {
+  for (const p of procs.splice(0)) p.kill(9);
+  for (const d of scratch.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  isolation.restore();
+  watcherIdentity.matches = realIdentity;
+  machineMemoryProbe.read = realMemory;
+  machineMemoryProbe.totalBytes = realTotal;
+});
+
+const project: CheckProject = { name: "app", tsconfig: "app/tsconfig.json" };
+
+function makeTree(): string {
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "check-stale-")));
+  scratch.push(parent);
+  const root = path.join(parent, "tree");
+  fs.mkdirSync(path.join(root, "app"), { recursive: true });
+  fs.writeFileSync(path.join(root, project.tsconfig), "{}\n");
+  fs.writeFileSync(path.join(root, "app/a.ts"), "export const a = 1;\n");
+  return root;
+}
+
+/** A live process that passes for a watcher, as `ps` reads it. */
+async function standInWatcher(root: string): Promise<number> {
+  const p = Bun.spawn(["bash", "-c", `exec -a 'codecast check-watch ${root} app x' sleep 60`]);
+  procs.push(p);
+  await pollUntil(() => /check-watch/.test(spawnSync("ps", ["-o", "command=", "-p", String(p.pid)], { encoding: "utf-8" }).stdout ?? ""), "the stand-in watcher to start");
+  return p.pid;
+}
+
+/** The state a watcher writes as its pass finishes clean, built on the tree at `root` as it is now. */
+function finishedState(root: string, pid: number): WatchState {
+  const treeId = check.treeIdentity?.(root, project.tsconfig) ?? undefined;
+  return { pid, project: project.name, tsconfig: project.tsconfig, root, treeId, startedAt: Date.now(), inProgress: false, finishedAt: Date.now(), firstFinishedAt: Date.now(), errors: 0 };
+}
+
+/** A start that writes a new watcher's finished pass, recording whether build info was there for it to reuse. */
+function recordingStart(root: string) {
+  const seen = { starts: 0, buildInfoAtStart: [] as boolean[], seeded: [] as boolean[] };
+  const start = (_root: string, p: CheckProject) => {
+    const dir = watchDir(root, p.name);
+    seen.starts++;
+    seen.seeded.push(seedBuildInfo(root, p.name));
+    seen.buildInfoAtStart.push(fs.existsSync(buildInfoPath(dir)));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(outputPath(dir), "\n");
+    writeWatchState(dir, finishedState(root, process.pid));
+  };
+  return { seen, start };
+}
+
+describe("a tree replaced at the same path", () => {
+  test("retires the watcher built on the old tree, and keeps one built on the tree that is there", async () => {
+    const root = makeTree();
+    const dir = watchDir(root, project.name);
+    const pid = await standInWatcher(root);
+    writeWatchState(dir, finishedState(root, pid));
+    fs.writeFileSync(outputPath(dir), "\n");
+    const { seen, start } = recordingStart(root);
+
+    // The same tree: the running watcher answers.
+    expect(await checkProject(project, root, { start, budgetMs: 10_000 })).toMatchObject({ started: false, errors: 0 });
+    expect(seen.starts).toBe(0);
+
+    // mv T T.old && cp -a T.old T: every path the same, every directory new.
+    fs.renameSync(root, `${root}.old`);
+    expect(spawnSync("cp", ["-a", `${root}.old`, root]).status).toBe(0);
+    const notes: string[] = [];
+    const r = await checkProject(project, root, { start, budgetMs: 10_000, note: (l) => notes.push(l) });
+    expect(r.started).toBe(true);
+    expect(seen.starts).toBe(1);
+    expect(isPidAlive(pid)).toBe(false);
+    expect(notes.join("\n")).toContain("replaced");
+  });
+
+  test("the watcher's own check sees the replacement, so it exits without waiting for an ask", () => {
+    const root = makeTree();
+    expect(typeof check.treeStillHere).toBe("function");
+    const id = check.treeIdentity(root, project.tsconfig)!;
+    expect(check.treeStillHere(root, project.tsconfig, id)).toBe(true);
+    fs.renameSync(root, `${root}.old`);
+    expect(spawnSync("cp", ["-a", `${root}.old`, root]).status).toBe(0);
+    expect(check.treeStillHere(root, project.tsconfig, id)).toBe(false);
+    expect(check.watcherExit({ startedAt: Date.now(), inProgress: false, askedAt: Date.now() }, check.treeStillHere(root, project.tsconfig, id))).toBe("gone");
+    // A watcher from before identities were recorded is judged by its tsconfig alone, as before.
+    expect(check.treeStillHere(root, project.tsconfig, undefined)).toBe(true);
+    fs.rmSync(path.join(root, project.tsconfig));
+    expect(check.treeStillHere(root, project.tsconfig, undefined)).toBe(false);
+  });
+});
+
+describe("--fresh", () => {
+  function leftovers(root: string): string {
+    const dir = watchDir(root, project.name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: ["../old.ts"], fileInfos: ["0".repeat(64)] }));
+    fs.writeFileSync(path.join(dir, "disk-versions.json"), "{}");
+    fs.writeFileSync(outputPath(dir), "old.ts(1,1): error TS2305: Module has no exported member 'x'.\n");
+    return dir;
+  }
+
+  test("after a watcher was stopped to make room, the next one starts without the build info it left", async () => {
+    const root = makeTree();
+    const dir = leftovers(root);
+    // Eviction removed the state file and left everything else.
+    expect(readWatchState(dir)).toBeNull();
+    const { seen, start } = recordingStart(root);
+    const r = await checkProject(project, root, { start, fresh: true, budgetMs: 10_000, unseenGraceMs: 1_000 });
+    expect(r.started).toBe(true);
+    expect(seen.buildInfoAtStart).toEqual([false]);
+    expect(fs.existsSync(path.join(dir, "disk-versions.json"))).toBe(false);
+  });
+
+  test("with a watcher running, it is stopped and its successor starts without its build info", async () => {
+    const root = makeTree();
+    const dir = leftovers(root);
+    const pid = await standInWatcher(root);
+    writeWatchState(dir, finishedState(root, pid));
+    const { seen, start } = recordingStart(root);
+    const r = await checkProject(project, root, { start, fresh: true, budgetMs: 10_000, unseenGraceMs: 1_000 });
+    expect(r.started).toBe(true);
+    expect(isPidAlive(pid)).toBe(false);
+    expect(seen.buildInfoAtStart).toEqual([false]);
+  });
+
+  test("a worktree's next watcher builds cold rather than seed itself again from the main checkout's pass", async () => {
+    const main = makeTree();
+    const git = (cwd: string, ...a: string[]) => expect(spawnSync("git", ["-C", cwd, ...a], { encoding: "utf-8" }).status).toBe(0);
+    git(main, "init", "-q", "-b", "main");
+    git(main, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base");
+    const root = path.join(path.dirname(main), "wt");
+    git(main, "worktree", "add", "-q", "--detach", root);
+    fs.mkdirSync(path.join(root, "app"), { recursive: true });
+    fs.writeFileSync(path.join(root, project.tsconfig), "{}\n");
+    leftovers(main);
+    const { seen, start } = recordingStart(root);
+    await checkProject(project, root, { start, fresh: true, budgetMs: 10_000, unseenGraceMs: 1_000 });
+    expect(seen.seeded).toEqual([false]);
+    expect(seen.buildInfoAtStart).toEqual([false]);
+    // Only the one start after --fresh: later watchers seed as before.
+    fs.rmSync(watchDir(root, project.name), { recursive: true, force: true });
+    expect(seedBuildInfo(root, project.name)).toBe(true);
+  });
+});

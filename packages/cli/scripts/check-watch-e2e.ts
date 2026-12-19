@@ -22,6 +22,9 @@
  *   comes at once (`cat > x.ts ... && cast check`). The pass before it does
  *   not list the file, so only the config can say the program changed.
  * - config-edit: the tsconfig turns on a check, and the ask comes at once.
+ * - replaced-tree: the tree is moved aside and copied back to the same path
+ *   (`mv T T.old && cp -a T.old T`), then a file gains an error. The old
+ *   watcher watches the moved directories and never hears of it (ct-113399).
  *
  * E2E_ONLY runs one scenario by name.
  * E2E_HEAVY sizes the slow file (default 12000 functions) for a slower machine.
@@ -155,14 +158,28 @@ async function configEdit(): Promise<void> {
   report("config-edit", await ask(root), fresh(root));
 }
 
+async function replacedTree(): Promise<void> {
+  const { root, put } = makeTree({ "app/b.ts": "export const z = 1;\n" }, { "app/c.ts": "export {};\n" });
+  await ask(root);
+  fs.renameSync(root, `${root}.old`);
+  spawnSync("cp", ["-a", `${root}.old`, root]);
+  put("app/b.ts", "export const z: number = 'not a number';\n");
+  const said = await ask(root).catch((e: Error) => {
+    results.push(`replaced-tree: cast check failed: ${e.message}`);
+    return -1;
+  });
+  if (said >= 0) report("replaced-tree", said, fresh(root));
+}
+
 const only = process.env.E2E_ONLY;
 try {
   if (!only || only === "during-a-pass") await duringAPass();
   if (!only || only === "held-replace") await heldReplace();
   if (!only || only === "new-file") await newFile();
   if (!only || only === "config-edit") await configEdit();
+  if (!only || only === "replaced-tree") await replacedTree();
 } finally {
   for (const w of watchers) w.kill("SIGTERM");
 }
 console.log(`${os.platform()} · ${path.basename(checkModule)}\n${results.map((r) => `  ${r}`).join("\n")}`);
-process.exit(results.every((r) => r.endsWith("ok")) ? 0 : 1);
+process.exit(results.every((r) => r.endsWith("→ ok")) ? 0 : 1);
