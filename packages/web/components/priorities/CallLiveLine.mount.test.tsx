@@ -36,7 +36,7 @@ mock.module("../../hooks/usePriorityDetail", () => ({
 const fed: string[] = [];
 const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../../store/inboxStore");
-const { CallLiveLine, discussPrompt } = await import("./CallLiveLine");
+const { CallLiveLine } = await import("./CallLiveLine");
 
 const H = 3600_000;
 let root: Root;
@@ -123,8 +123,10 @@ test("Discuss in every state opens the composer on the call's draft, in the call
     }
     // No folder mapped to the team: where a new session usually opens.
     await act(async () => (banner()!.querySelector("[data-call-discuss]") as HTMLButtonElement).click());
-    expect(opened).toEqual([[discussPrompt("cl-9"), undefined]]);
+    expect(opened.map(([, ctx]) => ctx)).toEqual([undefined]);
     expect(opened[0][0]).toContain("`cast call cl-9 --transcript`");
+    // Wherever the session opens, it reads the call's team's priorities.
+    expect(opened[0][0]).toContain("`cast priorities ls --team team1`");
     expect(opened[0][0]!.endsWith("What I want to reshape: ")).toBe(true);
   } finally {
     useInboxStore.setState({ openCompose: realOpen } as any);
