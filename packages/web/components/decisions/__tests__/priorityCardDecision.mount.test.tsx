@@ -115,7 +115,10 @@ test("Accept none dismisses the row, and the card records none accepted", async 
 test("the person's own words go back as a text answer", async () => {
   const { container, answers, q, row } = await mount(seed());
   const box = q("[data-pcc-write] textarea") as HTMLTextAreaElement;
-  box.value = "Keep checkout where it is.";
+  await act(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Keep checkout where it is.");
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
   await act(() => { q("[data-pcc-send]").click(); });
   expect(answers).toEqual([{ text: "Keep checkout where it is." }]);
   expect(row().status).toBe("answered");
