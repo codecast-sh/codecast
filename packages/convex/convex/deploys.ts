@@ -190,22 +190,26 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   // A flow run's own deploy (ship_run) is one per run: two runs ending Live at one sha are two deploys, each carrying
   // its task. It never lands on another deploy (the run's end updates its own, lib/runDeploy.ts).
   const own = !!m.ship_run;
-  // A deploy whose send fell back to its target's GitHub cut (DP13) is cut from main's head, not from its own commit: a
-  // report of a commit at or after its own on main (the release's latest.json) finishes it.
+  // A deploy whose send fell back to its target's GitHub cut (DP13) is cut from main's head, not from its own commit: its
+  // live reader's report of a commit at or after its own on main (the release's latest.json) finishes it. Of two such
+  // deploys, the one whose cut ran is the one that release came from (the stable sort puts it first).
+  const reader = m.source === LIVE_READER_SOURCE;
+  const ranCut = (d: Doc<"deploys">) => (reader && d.dispatch?.workflow && (d.workflow_run || d.dispatch.passed_at) ? 1 : 0);
+  const candidates = [...recent].sort((a, b) => ranCut(b) - ranCut(a));
   const cutHolds = new Set<string>();
-  if (m.sha && repository) {
+  if (reader && m.sha && repository) {
     for (const d of recent) {
       if (d.target !== target || !d.dispatch?.workflow || !OPEN.has(d.status) || !d.sha) continue;
       const [at, own] = [await mainAtOf(ctx, repository, m.sha), await mainAtOf(ctx, repository, d.sha)];
       if (at != null && own != null && at >= own) cutHolds.add(d.short_id);
     }
   }
-  const same = ownNamed || ownRun || sentRun || (own ? undefined : recent.find((d) =>
+  const same = ownNamed || ownRun || sentRun || (own ? undefined : candidates.find((d) =>
     d.target === target && (liveMatch(d) || (OPEN.has(d.status) && !uncommitted)) && runFree(d)
     && (!d.repository || !repository || d.repository === repository)
     && ((m.sha && sameSha(d.sha, m.sha)) || (!m.sha && m.version && d.version === m.version)),
   ));
-  const open = same ?? (uncommitted || own ? undefined : recent.find((d) =>
+  const open = same ?? (uncommitted || own ? undefined : candidates.find((d) =>
     d.target === target && OPEN.has(d.status) && now - d.created_at < OPEN_DEPLOY_MAX_AGE_MS && runFree(d)
     && (!d.repository || !repository || d.repository === repository)
     // A deploy asked for at an earlier sha (a redeploy, a rollback) is finished only by its own sha.
