@@ -5,33 +5,15 @@
 // apps.
 
 import { isClaudeProviderModelId, isClaudeProviderModelName } from "./modelOptions";
+import { normalizeProfileInventory, type DeviceProfileInventory, type ProfileInventoryModel, type ProfileInventoryProfile } from "./profileInventory";
 
 /** One model a Codex profile's home names. Readers fall back to `id`. */
-export interface CodexProfileModel {
-  id: string;
-  name?: string;
-}
+export type CodexProfileModel = ProfileInventoryModel;
 
-/** Public metadata about one machine-local Codex profile. */
-export interface CodexProfile {
-  /** The saved account's profile name on its machine, for example `work`. */
-  id: string;
-  models: CodexProfileModel[];
-}
+/** Public metadata about one machine-local Codex profile. `id` is the saved account's profile name on its machine, for example `work`. */
+export type CodexProfile = ProfileInventoryProfile;
 
-export interface DeviceCodexProfileInventory {
-  /** Change detector for `profiles`: the daemon's over what it sent, the
-   *  server's over what it stored. */
-  hash: string;
-  collected_at: number;
-  profiles: CodexProfile[];
-  /** The reporting daemon starts a session under one of these profiles. A
-   *  daemon that only reports them would run the machine's login instead. */
-  can_launch?: boolean;
-  /** The daemon reads a session's profile from the server at every launch and
-   *  honors the one a resume carries. */
-  live_profile?: boolean;
-}
+export type DeviceCodexProfileInventory = DeviceProfileInventory<CodexProfile>;
 
 export const MAX_CODEX_PROFILES = 16;
 export const MAX_CODEX_MODELS_PER_PROFILE = 64;
@@ -51,4 +33,9 @@ export function isCodexModelId(id: string): boolean {
 
 export function isCodexModelName(name: string): boolean {
   return isClaudeProviderModelName(name);
+}
+
+/** A daemon's report rebuilt from the keys known here (see normalizeProfileInventory). */
+export function normalizeCodexProfileInventory(raw: unknown): Omit<DeviceCodexProfileInventory, "hash"> | null {
+  return normalizeProfileInventory(raw, { maxProfiles: MAX_CODEX_PROFILES, maxModels: MAX_CODEX_MODELS_PER_PROFILE, isId: isCodexProfileId });
 }

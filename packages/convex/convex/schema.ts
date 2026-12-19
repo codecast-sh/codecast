@@ -28,7 +28,7 @@ import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator
 import { cardReadFields } from "./lib/cardReaders";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
-import { claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, codexProfileInventoryValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator, opencodeProfileInventoryValidator } from "./deviceSettingsShared";
+import { claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator, profileInventoryValidator } from "./deviceSettingsShared";
 import { metricValidator } from "./lib/metricSeries";
 import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
@@ -3838,9 +3838,9 @@ export default defineSchema({
     claude_profiles: v.optional(claudeProfileInventoryValidator),
     // The same for the saved Codex accounts a session can run under: ids and
     // model ids only, hash-gated apart from the Claude report.
-    codex_profiles: v.optional(codexProfileInventoryValidator),
+    codex_profiles: v.optional(profileInventoryValidator),
     // The OpenCode profiles a session can run under: ids and model ids only, hash-gated apart from the others.
-    opencode_profiles: v.optional(opencodeProfileInventoryValidator),
+    opencode_profiles: v.optional(profileInventoryValidator),
     // What a person named, drew and colored each of those profiles (web-set,
     // by profile id; convex/claudeProfileLooks.ts). Never reported by a daemon.
     claude_profile_looks: v.optional(claudeProfileLooksValidator),

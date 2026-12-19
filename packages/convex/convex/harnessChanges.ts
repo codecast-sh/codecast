@@ -9,7 +9,8 @@ import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { hashToken } from "./apiTokens";
-import { sanitizeClaudeProfileInventory, sanitizeCodexProfileInventory } from "./deviceSettingsShared";
+import { sanitizeClaudeProfileInventory } from "./deviceSettingsShared";
+import { normalizeCodexProfileInventory } from "@codecast/shared/contracts/codexProfile";
 import { normalizeOpencodeProfileInventory } from "@codecast/shared/contracts/opencodeProfile";
 
 /** Kept per device. The page shows the newest; older rows are pruned on write. */
@@ -147,7 +148,7 @@ export const reportCodexProfiles = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
-    const report = sanitizeCodexProfileInventory(args.report);
+    const report = normalizeCodexProfileInventory(args.report);
     const device = report && await ctx.db
       .query("devices")
       .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))

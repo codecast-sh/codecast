@@ -13,16 +13,6 @@ import { v } from "convex/values";
 import { CLOUD_AGENT_SETUP_KINDS, CLOUD_SESSION_SOURCES, type CloudSessionSyncField } from "@codecast/shared/contracts";
 import { CLAUDE_PROFILE_COLORS, CLAUDE_PROFILE_ICONS } from "@codecast/shared/contracts/claudeProfileLook";
 import {
-  MAX_CODEX_MODELS_PER_PROFILE,
-  MAX_CODEX_PROFILES,
-  isCodexModelId,
-  isCodexModelName,
-  isCodexProfileId,
-  type CodexProfile,
-  type CodexProfileModel,
-  type DeviceCodexProfileInventory,
-} from "@codecast/shared/contracts/codexProfile";
-import {
   CLAUDE_PROVIDER_MODEL_ALIASES,
   MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE,
   MAX_CLAUDE_PROVIDER_PROFILES,
@@ -154,9 +144,10 @@ export function sanitizeClaudeProfileInventory(raw: unknown): Omit<DeviceClaudeP
   };
 }
 
-/** Machine-local Codex profiles, carried beside claude_profiles for the same
- *  reason: an older server ignores the whole field. */
-export const codexProfileInventoryValidator = v.object({
+/** Machine-local profiles of an agent after Claude (Codex, OpenCode): an id and
+ *  the model ids it lists. Each agent's report is carried in its own field beside
+ *  claude_profiles, so an older server ignores the whole field. */
+export const profileInventoryValidator = v.object({
   hash: v.string(),
   collected_at: v.number(),
   can_launch: optionalBoolean,
@@ -166,45 +157,3 @@ export const codexProfileInventoryValidator = v.object({
     models: v.array(v.object({ id: v.string(), name: v.optional(v.string()) })),
   })),
 });
-
-/** Machine-local OpenCode profiles: the same shape as the Codex inventory,
- *  carried apart so an older server ignores the whole field. */
-export const opencodeProfileInventoryValidator = v.object({
-  hash: v.string(),
-  collected_at: v.number(),
-  can_launch: optionalBoolean,
-  live_profile: optionalBoolean,
-  profiles: v.array(v.object({
-    id: v.string(),
-    models: v.array(v.object({ id: v.string(), name: v.optional(v.string()) })),
-  })),
-});
-
-/** sanitizeClaudeProfileInventory for Codex: rebuilt from the keys known here,
- *  an invalid profile or model dropped alone, null when there is no profile list. */
-export function sanitizeCodexProfileInventory(raw: unknown): Omit<DeviceCodexProfileInventory, "hash"> | null {
-  const report = raw as { collected_at?: unknown; profiles?: unknown; can_launch?: unknown; live_profile?: unknown } | null | undefined;
-  if (!Array.isArray(report?.profiles)) return null;
-  const profiles = new Map<string, CodexProfile>();
-  for (const profile of report.profiles) {
-    if (profiles.size >= MAX_CODEX_PROFILES) break;
-    const id: unknown = profile?.id;
-    if (typeof id !== "string" || !isCodexProfileId(id) || profiles.has(id) || !Array.isArray(profile.models)) continue;
-    const models = new Map<string, CodexProfileModel>();
-    for (const model of profile.models) {
-      if (models.size >= MAX_CODEX_MODELS_PER_PROFILE) break;
-      const modelId: unknown = model?.id;
-      if (typeof modelId !== "string" || !isCodexModelId(modelId) || models.has(modelId)) continue;
-      const name: unknown = model.name;
-      models.set(modelId, { id: modelId, ...(typeof name === "string" && isCodexModelName(name) ? { name } : {}) });
-    }
-    profiles.set(id, { id, models: [...models.values()] });
-  }
-  const at = report.collected_at;
-  return {
-    collected_at: typeof at === "number" && Number.isFinite(at) && at >= 0 ? at : Date.now(),
-    profiles: [...profiles.values()],
-    ...(report.can_launch === true ? { can_launch: true } : {}),
-    ...(report.live_profile === true ? { live_profile: true } : {}),
-  };
-}
