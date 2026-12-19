@@ -195,6 +195,21 @@ export const CODECAST_EVENTS = defineCatalog({
     lost_pct: COUNT,
     jitter_ms: COUNT,
   },
+  // This side's own microphone not reaching the room while it reads open
+  // (web lib/calls/remoteAudio): `ended`, the sender holds a capture that has
+  // stopped; `stalled`, a live capture whose packets stopped moving; `paused`,
+  // the device stopped delivering and LiveKit let go of the sender. `repaired`
+  // is whether the next beat found it sending again.
+  call_mic_send_fault: {
+    fault: { type: "string", values: ["ended", "stalled", "paused"] },
+    mic: { type: "string", values: ["bluetooth", "builtin", "other", "none"] },
+    filter: { type: "string", values: ["krisp", "browser", "fell_behind"] },
+    filter_stalls: COUNT,
+    repaired: { type: "boolean" },
+  },
+  // Krisp would not come off the microphone cleanly. `step` is what threw,
+  // `error` the DOMException or Error name.
+  call_noise_filter_error: { step: { type: "string", max: 16 }, error: { type: "string", max: 32 } },
   call_rejoined: { attempts: COUNT, ms: COUNT },
   call_rejoin_failed: { attempts: COUNT, ms: COUNT },
 });
