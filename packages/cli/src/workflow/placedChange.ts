@@ -50,6 +50,7 @@ export function originOf(dir: string): string | null {
  */
 export function pushChangeBranch(top: string, change: Pick<FrozenChange, "source" | "branch">): string | null {
   if (change.source === "pr") return null;
+  if (originHasBranchAt(top, change.branch)) return null;
   const force = change.source === "session" ? "+" : "";
   const r = spawnSync("git", ["-C", top, "push", "--quiet", "origin", `${force}refs/heads/${change.branch}:refs/heads/${change.branch}`], { encoding: "utf-8" });
   if (r.status === 0) return null;
@@ -58,6 +59,18 @@ export function pushChangeBranch(top: string, change: Pick<FrozenChange, "source
     return `origin's ${change.branch} has commits this copy lacks, so pushing it would lose them: pull them in (git fetch origin ${change.branch}, then rebase or merge), or name the pushed branch with --pr, then run this again`;
   }
   return `Could not push ${change.branch} to origin, so the other machine cannot fetch the change: ${said.split("\n").pop()}`;
+}
+
+/**
+ * Whether origin's branch already sits at this checkout's tip. `git push` learns that only after origin advertises every
+ * ref it has (16k on codecast's) and checks each against the local object store, which took over 20 minutes on a laptop
+ * under IO load and held the run there; `ls-remote` for the one ref answers in seconds.
+ */
+function originHasBranchAt(top: string, branch: string): boolean {
+  const local = spawnSync("git", ["-C", top, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { encoding: "utf-8" });
+  if (local.status !== 0 || !local.stdout.trim()) return false;
+  const remote = spawnSync("git", ["-C", top, "ls-remote", "origin", `refs/heads/${branch}`], { encoding: "utf-8" });
+  return remote.status === 0 && remote.stdout.split(/\s/)[0] === local.stdout.trim();
 }
 
 /** A child `cast` on the run's machine; `stopped` when it ran out of its wait (flowAcquire.ts acquireWithin). */
