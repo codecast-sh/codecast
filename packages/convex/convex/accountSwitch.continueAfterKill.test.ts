@@ -49,6 +49,14 @@ describe("enqueueSwitchContinue", () => {
     expect(rows[0]).toMatchObject({ content: "continue", client_id: `acct-switch-${ids.command}-${ids.conv}` });
   });
 
+  test("leaves the continues to a daemon that admits them by the machine's room", async () => {
+    const { t, ids, enqueue, continues, retries } = await setup(1_000);
+    await t.run((ctx) => ctx.db.patch(ids.command, { executed_at: Date.now(), result: JSON.stringify({ killed: 1, continued: 0, queued: 1, admission: "room" }) }));
+    await enqueue();
+    expect(await continues()).toHaveLength(0);
+    expect((await retries()).filter((f) => f.name.includes("enqueueSwitchContinue"))).toHaveLength(0);
+  });
+
   test("still holds it when a late daemon has claimed the switch but not run it", async () => {
     const { enqueue, continues } = await setup(3 * 60_000, true);
     await enqueue();

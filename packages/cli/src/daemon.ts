@@ -15,7 +15,7 @@ import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryA
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
-import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, RESUME_BURST_SPACING_MS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType, type QueueSample } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
@@ -68,6 +68,7 @@ import { scanOpenBackgroundTasksInto, type OpenTaskInfo, type OpenTaskTimes, typ
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
+import type { SwitchContinueQueue, SwitchPark } from "./switchContinues.js";
 import { governor, sampleLoad, describeLoad, readGovernorState, writeGovernorState, SAMPLE_INTERVAL_MS as GOVERNOR_SAMPLE_INTERVAL_MS } from "./loadGovernor.js";
 import { REVIVE_CANDIDATE_STATUSES, REVIVE_MAX_PER_PASS, recentRevives, isStationHandOpening, stationHandsFirst, REVIVE_MESSAGE, lastSignOfLifeMs, midWorkReviveDecision, priorRevives, recordRevive, unrecordRevive, reviveClientId, statusFileExpired } from "./midWorkRevive.js";
 import { TurnClaimLedger, TurnClaimRecovery, awaitingResume, claimTransition, type ClaimFacts, type TurnClaim } from "./turnClaims.js";
@@ -1694,10 +1695,6 @@ const WATCHDOG_STALE_THRESHOLD_MS = 10 * 60 * 1000; // 10 minutes
 const VERSION_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const LOG_FLUSH_INTERVAL_MS = 15 * 1000; // 15 seconds - flush more frequently
 const MAX_LOG_QUEUE_SIZE = 500;
-// Set while paced continues from a switch are still being enqueued. A later
-// switch_account must not move the fleet out from under them: the continues
-// would land on the account it moved to. Cleared when the pace finishes.
-let pacedAccountRevive: { profile: string; pending: number } | null = null;
 const LOG_QUEUE_FILE = path.join(CONFIG_DIR, "log-queue.json");
 const EVENT_LOOP_CHECK_INTERVAL_MS = 30 * 1000; // 30 seconds
 const EVENT_LOOP_LAG_THRESHOLD_MS = 60 * 1000; // 1 minute of lag = frozen
@@ -8623,11 +8620,14 @@ async function executeRemoteCommand(
         const continueClientIds: Record<string, string> =
           parsed.client_ids && typeof parsed.client_ids === "object" ? parsed.client_ids : {};
 
-        // A mass continue paces one resume every 20s. Moving the fleet in the
-        // middle of that pace is how a click onto an empty account lasted
+        // A continue that just went out is still starting its session. Moving
+        // the fleet under it is how a click onto an empty account lasted
         // thirty seconds and the continues came back on the spent one.
-        const pacedHold = (): string | null =>
-          profile && pacedAccountRevive && pacedAccountRevive.profile !== profile ? pacedAccountRevive.profile : null;
+        const continues = await switchContinues();
+        const pacedHold = (): string | null => {
+          const starting = continues.startingUnder();
+          return profile && starting && starting !== profile ? starting : null;
+        };
         const holdForPace = (heldFor: string): void => {
           log(`[ACCOUNTS] not moving the fleet to "${profile}": paced continues are still going out on "${heldFor}"`);
           result = JSON.stringify({ switched: null, killed: 0, continued: 0, held_for: heldFor });
@@ -8859,9 +8859,14 @@ async function executeRemoteCommand(
             }
           }
 
+          // Only a session still owed work is torn down and continued, and
+          // only once per park: the server lists a session until its flag
+          // clears, so overlapping switches named the same ~250 sessions,
+          // answered ones included, and each re-continued all of them
+          // (ct-113255). The queue reads each session's transcript.
+          const owed = conversationIds.filter((convId) => continues.owes(convId, sessionIds[convId]));
           let killed = 0;
-          let continued = 0;
-          for (const convId of conversationIds) {
+          for (const convId of owed) {
             try {
               const out = await killConversationBackends(convId, sessionIds[convId]);
               if (out.result && out.result !== "no_process" && out.result !== "no_session") killed++;
@@ -8869,66 +8874,29 @@ async function executeRemoteCommand(
               log(`[ACCOUNTS] Teardown failed for ${String(convId).slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`);
             }
           }
+          let continued = 0;
+          let offered = { queued: 0, finished: 0, already: 0 };
           if (sendContinue && syncServiceRef) {
-            // Paced, not fired at once: each continue resumes a process whose
-            // first request carries the whole context, and twenty of those in
-            // the same half-minute trip the provider's per-minute cap — the
-            // fleet then parks on a 429 the CLI renders as a limit, and the
-            // loop rotates to the next account to do it again (2026-09-04).
-            // The spacing keeps the revive under the cap; the enqueue runs on
-            // after the command reports so the ack isn't held for minutes.
-            const sync = syncServiceRef;
-            const enqueueContinue = async (convId: string) => {
-              try {
-                // client_id keyed by command id: re-running the command can't
-                // double-queue, but a deliberate second switch still can.
-                await sync.enqueueUserMessage(
-                  convId,
-                  "continue",
-                  continueClientIds[convId] || `acct-switch-${commandId}-${convId}`,
-                );
-                return true;
-              } catch (err) {
-                log(`[ACCOUNTS] Continue enqueue failed for ${String(convId).slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`);
-                return false;
-              }
-            };
+            // Each continue resumes a whole process, so they go out one at a
+            // time when the machine has room by the work queue's rule (free
+            // memory, pressure, spacing); the rest wait in the queue. The
+            // spacing also keeps full-context first requests under the
+            // provider's per-minute cap (2026-09-04).
+            // client_id keyed by command id: re-running the command can't
+            // double-queue.
+            const clientIdOf = (convId: string) => continueClientIds[convId] || `acct-switch-${commandId}-${convId}`;
             // A follower still holds the old account's credential until Claude
             // Code re-reads the store, so its continue waits that out.
             const followWaitMs = followIds.length > 0 && switched ? FLEET_REREAD_WAIT_MS : 0;
-            const revive = [...conversationIds, ...followIds];
-            const immediate = followWaitMs === 0 ? revive.slice(0, 1) : [];
-            const rest = revive.slice(immediate.length);
-            for (const convId of immediate) if (await enqueueContinue(convId)) continued++;
-            if (rest.length > 0) {
-              continued += rest.length;
-              if (profile) {
-                pacedAccountRevive = {
-                  profile,
-                  pending: (pacedAccountRevive?.profile === profile ? pacedAccountRevive.pending : 0) + rest.length,
-                };
-              }
-              const paceProfile = profile;
-              void (async () => {
-                try {
-                  if (followWaitMs) await new Promise((resolve) => setTimeout(resolve, followWaitMs));
-                  let sent = 0;
-                  for (const [i, convId] of rest.entries()) {
-                    if (i > 0 || immediate.length > 0) await new Promise((resolve) => setTimeout(resolve, SWITCH_CONTINUE_SPACING_MS));
-                    if (await enqueueContinue(convId)) sent++;
-                  }
-                  log(`[ACCOUNTS] paced continues done: ${sent}/${rest.length} enqueued ${SWITCH_CONTINUE_SPACING_MS / 1000}s apart after switch=${switched ?? "none"}`);
-                } finally {
-                  if (paceProfile && pacedAccountRevive?.profile === paceProfile) {
-                    pacedAccountRevive.pending -= rest.length;
-                    if (pacedAccountRevive.pending <= 0) pacedAccountRevive = null;
-                  }
-                }
-              })();
-            }
+            offered = continues.offer([
+              ...conversationIds.map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
+              ...followIds.map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId), waitMs: followWaitMs })),
+            ], profile);
+            continued = await continues.drain();
           }
-          result = JSON.stringify({ switched, killed, continued });
-          log(`[ACCOUNTS] switch_account done: switched=${switched ?? "none"} killed=${killed}/${conversationIds.length} continued=${continued}${conversationIds.length > 1 ? ` (paced ${SWITCH_CONTINUE_SPACING_MS / 1000}s apart)` : ""}`);
+          // admission: the server's backup continue (enqueueSwitchContinue) leaves these to this queue.
+          result = JSON.stringify({ switched, killed, continued, queued: offered.queued, finished: offered.finished, already: offered.already, admission: "room" });
+          log(`[ACCOUNTS] switch_account done: switched=${switched ?? "none"} killed=${killed}/${conversationIds.length} continued=${continued} queued=${offered.queued} finished=${offered.finished} already=${offered.already} waiting=${continues.waiting.length}`);
         } finally {
           releaseAccountSwitch();
         }
@@ -21863,14 +21831,6 @@ const RESTART_GUARD_TTL_MS = 60_000;
 export const MAX_RESUME_READINESS_POLL_MS = 120_000;
 
 // Prevent concurrent resume attempts on the same session
-// Gap between the continues a mass revive enqueues (switch_account). Each
-// resume's first request is the session's whole context, so this is the rate
-// at which large requests hit the provider — the same act the server's paced
-// continue performs, and so the same shared pacing (RESUME_BURST_SPACING_MS).
-// Six seconds was not enough: eight sessions six seconds apart is ten
-// full-context requests a minute, which still tripped the per-minute cap and
-// re-parked the fleet the switch had just revived (2026-09-17).
-const SWITCH_CONTINUE_SPACING_MS = RESUME_BURST_SPACING_MS;
 let resumeInnerForTests: typeof autoResumeSessionInner | null = null;
 const accountLifecycleGate = new AccountLifecycleGate();
 const resumeInFlight = new Map<string, Promise<boolean>>();
@@ -25650,6 +25610,62 @@ let resourceCollectionInFlight = false;
 // and the power source. Strain parking reads it (machineStrainReason), and a
 // reading that stops coming in goes stale and turns strain parking off.
 let machineStrain: MachineStrain | null = null;
+// The last resource tick's sample: the switch continue queue reads room from it.
+let lastMachineSample: QueueSample | null = null;
+
+// What a switched session's transcript says it is owed. A turn it finished
+// (no API error at the tail, the last message a completed turn) is owed
+// nothing. A limit banner, a TUI-only limit dialog (which leaves the turn
+// open in the transcript) or a turn cut off mid-way is owed a continue. The
+// mark is the transcript's length: until it moves, it is the same park.
+function switchParkOf(conversationId: string, sessionIdHint?: string): SwitchPark {
+  const sessionId = sessionIdHint ?? buildReverseConversationCache(readConversationCache())[conversationId];
+  if (!sessionId) return { owed: false, why: "no session on this machine" };
+  // The full lookup: a switch is rare, and an index miss must not strand a parked session.
+  const transcript = findSessionFile(sessionId);
+  if (!transcript) return { owed: false, why: "no transcript on this machine" };
+  let tail = "";
+  let size = 0;
+  try {
+    size = fs.statSync(transcript.path).size;
+    tail = readFileTailSync(transcript.path);
+  } catch {
+    return { owed: false, why: "transcript unreadable" };
+  }
+  if (jsonlTailApiError(tail) === null && classifyTranscriptTail(tail, { skipLocalCommands: true }) === "idle") return { owed: false, why: "turn finished" };
+  return { owed: true, mark: `${transcript.path}:${size}` };
+}
+
+const SWITCH_CONTINUES_FILE = path.join(CONFIG_DIR, "switch-continues.json");
+let switchContinuesQueue: Promise<SwitchContinueQueue> | null = null;
+// The continues account switches owe this machine (switchContinues.ts). Loaded
+// on the first switch, or at start when a previous run left a queue, so the
+// boot graph does not carry it.
+function switchContinues(): Promise<SwitchContinueQueue> {
+  switchContinuesQueue ??= import("./switchContinues.js").then(({ SwitchContinueQueue }) => {
+    const queue = new SwitchContinueQueue({
+      now: () => Date.now(),
+      deviceId: () => deviceId(),
+      sample: () => lastMachineSample,
+      parkOf: switchParkOf,
+      enqueue: async (conversationId, clientId) => {
+        if (!syncServiceRef) return false;
+        try {
+          await syncServiceRef.enqueueUserMessage(conversationId, "continue", clientId);
+          return true;
+        } catch (err) {
+          log(`[ACCOUNTS] Continue enqueue failed for ${conversationId.slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`);
+          return false;
+        }
+      },
+      log: (line) => log(line),
+      file: SWITCH_CONTINUES_FILE,
+    });
+    queue.start();
+    return queue;
+  });
+  return switchContinuesQueue;
+}
 
 async function collectResourceSnapshot(): Promise<void> {
   if (resourceCollectionInFlight || !["darwin", "linux"].includes(process.platform)) return;
@@ -25689,6 +25705,7 @@ async function collectResourceSnapshotNow(): Promise<void> {
     machine.collectionDurationMs = Math.round(performance.now() - collectionStartedMono);
     machine.sample.governor = governor.level;
     const wasStrained = machineStrainReason(machineStrain, Date.now());
+    lastMachineSample = machine.sample;
     machineStrain = { pressure: machine.sample.pressure, onBattery: await readOnBattery(), at: Date.now() };
     const strained = machineStrainReason(machineStrain, Date.now());
     if (strained !== wasStrained) log(strainChangeLine(strained, activeConfig?.hibernate_strain_idle_ms ?? STRAIN_HIBERNATE_IDLE_MS));
@@ -32113,6 +32130,8 @@ async function main(): Promise<void> {
   setInterval(() => {
     collectResourceSnapshot().catch(() => {});
   }, RESOURCE_MONITOR_INTERVAL_MS);
+  // Continues a previous run's account switches still owe go out one at a time as room allows.
+  if (fs.existsSync(SWITCH_CONTINUES_FILE)) void switchContinues().catch((err) => log(`[SWITCH-CONTINUE] could not load the queue: ${String(err)}`));
 
   setInterval(() => {
     governorTick().catch((err) => log(`[GOVERNOR] tick failed: ${String(err)}`, "debug"));
