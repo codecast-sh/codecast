@@ -82,6 +82,7 @@
     "./contracts/agentProfile": "./contracts/agentProfile.ts",
     "./contracts/profileInventory": "./contracts/profileInventory.ts",
     "./contracts/claudeProfileSession": "./contracts/claudeProfileSession.ts",
+    "./contracts/agentProfileSession": "./contracts/agentProfileSession.ts",
     "./contracts/ingest": "./contracts/ingest.ts",
     "./contracts/metricMonitor": "./contracts/metricMonitor.ts",
     "./contracts/volumeWatch": "./contracts/volumeWatch.ts",

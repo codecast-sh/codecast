@@ -111,3 +111,17 @@ test("with no profile in reach the menu is the plain Claude list", () => {
   expect(text()).not.toContain("Profile");
   expect(text()).toContain("Opus");
 });
+
+test("a read-only scope names the profile's model that runs and takes no pick", () => {
+  const picks: unknown[] = [];
+  renderMenu({ profile: "claude-go", model: "kimi-k3.1-pro", locked: true, readOnly: true }, (p) => picks.push(p));
+  expect(rows()).toEqual(["kimi-k3.1-proKimi K3.1 Pro"]);
+  expect(text()).not.toContain("Profile");
+  const item = document.querySelector<HTMLElement>("[role=menuitem]")!;
+  expect(item.getAttribute("aria-disabled") ?? item.getAttribute("data-disabled")).not.toBeNull();
+  React.act(() => { item.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })); });
+  expect(picks).toEqual([]);
+  // The default model of the profile reads as Default.
+  renderMenu({ profile: "claude-go", model: null, locked: true, readOnly: true });
+  expect(rows()).toEqual(["Default"]);
+});

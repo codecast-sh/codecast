@@ -17,6 +17,8 @@ const readState = mockInboxStore(() => ({
     device_id: "laptop", online: true, last_seen: 1, label: "Laptop",
     claude_profiles: { hash: "a", collected_at: 1, can_launch: true, profiles: [{ id: "go", models: [{ id: "kimi-k3", name: "Kimi K3", aliases: [] }] }] },
     claude_profile_looks: { go: { name: "OpenCode Go", icon: "kimi", color: "violet" } },
+    codex_profiles: { hash: "b", collected_at: 1, can_launch: true, profiles: [{ id: "work", models: [{ id: "gpt-6-astra", name: "Astra" }] }] },
+    agent_profile_looks: { codex: { work: { name: "Work login", icon: "kimi", color: "green" } } },
   }],
   machineRosterLive: true,
   clientState: { ...(realInboxStore.useInboxStore.getState().clientState ?? {}), ui: { show_model_badge: true, show_agent_icon: true } },
@@ -70,6 +72,29 @@ describe("SessionCard: a Claude profile session", () => {
   test("a profiled card mounts no store subscription of its own for the look", () => {
     const plain = render({});
     const profiled = render({ claude_profile: "go", claude_profile_model: "kimi-k3" });
+    expect(profiled.html).toContain(KIMI);
+    expect(profiled.reads).toBe(plain.reads);
+  });
+});
+
+describe("SessionCard: a Codex profile session", () => {
+  const codex = { agent_type: "codex", codex_profile: "work", codex_profile_model: "gpt-6-astra", model: "gpt-6-astra" };
+
+  test("wears its profile's icon from the shared looks and shows its model's display name", () => {
+    const { html } = render(codex);
+    expect(html).toContain(KIMI);
+    expect(html).toContain("text-sol-green");
+    expect(html).toContain("Astra");
+  });
+
+  test("a Claude profile on a Codex row dresses nothing, and a plain Codex row is the Codex mark", () => {
+    expect(render({ agent_type: "codex", claude_profile: "go", model: "gpt-6-astra" }).html).not.toContain(KIMI);
+    expect(render({ agent_type: "codex", model: "gpt-6-astra" }).html).not.toContain("Astra");
+  });
+
+  test("mounts no store subscription of its own for the look", () => {
+    const plain = render({ agent_type: "codex", model: "gpt-6-astra" });
+    const profiled = render(codex);
     expect(profiled.html).toContain(KIMI);
     expect(profiled.reads).toBe(plain.reads);
   });

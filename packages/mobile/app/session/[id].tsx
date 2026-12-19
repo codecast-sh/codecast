@@ -26,7 +26,7 @@ import { useActiveTeamFeature } from '@/lib/teamFeatures';
 import { usePolicyRefusal } from '@codecast/web/lib/managedPolicy';
 import { AgentLogoSvg } from '@/components/AgentLogo';
 import { ProfileBadge } from '@/components/SessionAgentBadge';
-import { useSessionClaudeProfile } from '@/hooks/useSessionClaudeProfile';
+import { useSessionProfile } from '@/hooks/useSessionProfile';
 import { ConversationSkeleton } from '@/components/SkeletonLoader';
 import { MobileAgentSpeaker, MobileIdentityFace, MobileSessionIdentityLine, useSessionIdentityRow } from '@/components/identity';
 import { RoleFace } from '@/components/org/RoleFace';
@@ -3107,8 +3107,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
   // Off the conversation doc, which is a new object on every heartbeat.
   const childConversationMap = useShallowStable(conversation?.child_conversation_map);
-  // The Claude provider profile it runs under, with its look from the machine's roster (null: none).
-  const sessionProfile = useSessionClaudeProfile(conversation as any);
+  // The provider profile (Claude Code's or Codex's) it runs under, with its look from the machine's roster (null: none).
+  const sessionProfile = useSessionProfile(conversation as any);
   const taskSubjectMap = useShallowStable(useMemo(() => {
     const createInputs: Record<string, string> = {};
     const idMap: Record<string, string> = {};

@@ -21,7 +21,7 @@ const SIZES: Record<SessionTagSize, { face: number; icon: string; text: string; 
   lg: { face: 28, icon: "w-5 h-5", text: "text-sm", gap: "gap-2" },
 };
 
-type TagRow = IdentityRow & { agent_type?: string | null; claude_profile?: string | null; claude_profile_model?: string | null; owner_device_id?: string | null; target_device_id?: string | null } & Record<string, unknown>;
+type TagRow = IdentityRow & { agent_type?: string | null; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; owner_device_id?: string | null; target_device_id?: string | null } & Record<string, unknown>;
 
 /** A session's one glyph with its agent brand: the face with the brand on its
  *  corner when the session is personified; else, in Modern, its workspace tile

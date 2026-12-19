@@ -89,7 +89,27 @@ test("nothing on another agent, a session the server has, or a machine that cann
   storeState.machineRoster = [{ device_id: "laptop", codex_profiles: { ...CODEX, can_launch: undefined } }];
   render(STUB, "codex", { ownerDeviceId: "laptop" });
   expect(seen).toBeUndefined();
-  storeState.machineRoster = [{ device_id: "laptop", codex_profiles: CODEX }];
+  storeState.machineRoster = [{ device_id: "laptop", codex_profiles: CODEX, agent_profile_looks: { codex: { work: { name: "Work login", color: "blue" } } } }];
+});
+
+test("a session the server has on a profile gets a locked, read-only scope that names it", () => {
+  render(REAL, "codex", { ownerDeviceId: "laptop", codexProfile: "work", codexProfileModel: "gpt-6-astra" });
+  expect([seen?.profile, seen?.model, seen?.locked, seen?.readOnly]).toEqual(["work", "gpt-6-astra", true, true]);
+  expect(seen?.profiles.find((p) => p.id === seen?.profile)?.name).toBe("Work login");
+  // A profile its machine no longer lists, a machine that cannot start one, and another agent get none.
+  render(REAL, "codex", { ownerDeviceId: "laptop", codexProfile: "gone" });
+  expect(seen).toBeUndefined();
+  render(REAL, "codex", { ownerDeviceId: "elsewhere", codexProfile: "work" });
+  expect(seen).toBeUndefined();
+  render(REAL, "claude_code", { ownerDeviceId: "laptop", codexProfile: "work" });
+  expect(seen).toBeUndefined();
+});
+
+test("a locked session someone else runs shows nothing", () => {
+  storeState.conversations = { [REAL]: { user_id: "u2" } };
+  render(REAL, "codex", { ownerDeviceId: "laptop", codexProfile: "work" });
+  expect(seen).toBeUndefined();
+  storeState.conversations = {};
 });
 
 test("a session someone else runs shows no rows", () => {

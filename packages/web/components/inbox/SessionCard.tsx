@@ -25,8 +25,7 @@ import { memberListSig, rosterIdentity } from "../../hooks/useTeamRoster";
 import { anchorIdentitySig, anchorIdentityFromSig } from "../../hooks/useSyncAnchors";
 import { viewersOf, viewersSig } from "../presence/memberPresence";
 import { rosterDeviceOf, deviceWakesOnUse } from "../DeviceBadge";
-import { sessionClaudeProfile } from "@codecast/shared/contracts/claudeProfileSession";
-import { claudeProfileOf } from "../../hooks/useSessionClaudeProfile";
+import { sessionProfileFor, sessionProfileIdOf } from "@codecast/shared/contracts/agentProfileSession";
 import { localDeviceIdOf } from "../../hooks/useLocalDeviceId";
 import { useTipActions, checkMilestone } from "../../tips";
 import { formatIdleDuration, sessionCardTitle } from "../../lib/sessionCard";
@@ -149,11 +148,11 @@ export const SessionCard = memo(function SessionCard({
   const spawnedById = session.spawned_by_conversation_id || null;
   const anchorId = session.is_anchor ? (session.anchor_id ?? null) : null;
   const deviceId = session.owner_device_id;
-  // The Claude profile it runs under, if any: its look comes from the machine's roster row
+  // The provider profile it runs under (Claude Code's or Codex's), if any: its look comes from the machine's roster row
   // (a blank session not yet placed names its machine in target_device_id), read below from
   // this card's one subscription and handed down, so no icon or label mounts one of its own.
-  const claudeProfileId = claudeProfileOf(session);
-  const profileDeviceId = claudeProfileId ? (deviceId ?? session.target_device_id ?? null) : null;
+  const profileId = sessionProfileIdOf(session);
+  const profileDeviceId = profileId ? (deviceId ?? session.target_device_id ?? null) : null;
   const hasDraft = !!session._hasDraft;
   const cardId = session._id;
   const hosted = isHostedAgentType(session.agent_type);
@@ -262,9 +261,10 @@ export const SessionCard = memo(function SessionCard({
   const ownerDevice = rosterDeviceOf(st.machineRoster as any, deviceId);
   const runHost = ownerDevice && deviceWakesOnUse(ownerDevice) ? ownerDevice : null;
   const profileDevice = rosterDeviceOf(st.machineRoster as any, profileDeviceId);
-  const claudeProfile = useMemo(
-    () => sessionClaudeProfile(profileDevice as any, claudeProfileId, session.claude_profile_model ?? session.model),
-    [profileDevice, claudeProfileId, session.claude_profile_model, session.model],
+  const profile = useMemo(
+    () => sessionProfileFor(profileDevice as any, session),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [profileDevice, profileId, session.agent_type, session.claude_profile_model, session.codex_profile_model, session.model],
   );
   // Where the session runs, when that is worth a glance: any cloud machine,
   // or another of your machines when this window knows which one it is on.
@@ -442,7 +442,7 @@ export const SessionCard = memo(function SessionCard({
       anchorIdentity={anchorIdentity}
       runHost={runHost}
       placeDevice={placeDevice}
-      claudeProfile={claudeProfile}
+      profile={profile}
       thumbSrc={thumbSrc}
       selecting={selecting}
       onToggleSelect={toggleSelect}

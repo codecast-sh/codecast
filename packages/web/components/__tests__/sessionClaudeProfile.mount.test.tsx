@@ -48,6 +48,8 @@ beforeEach(() => {
     device_id: "laptop",
     claude_profiles: { hash: "a", collected_at: 1, can_launch: true, profiles: [{ id: "go", models: [{ id: "kimi-k3", name: "Kimi K3", aliases: [] }] }] },
     claude_profile_looks: { go: { name: "OpenCode Go", icon: "kimi", color: "violet" } },
+    codex_profiles: { hash: "b", collected_at: 1, can_launch: true, profiles: [{ id: "work", models: [{ id: "gpt-6-astra", name: "Astra" }] }] },
+    agent_profile_looks: { codex: { work: { name: "Work login", icon: "star", color: "green" } } },
   }];
 });
 
@@ -91,4 +93,32 @@ test("a profile session's model reads id and display name; a plain one reads as 
   expect(render(React.createElement(modelText.SessionModelText, { row: PROFILED, model: "unlisted" })).textContent).toBe("unlisted");
   expect(render(React.createElement(modelText.SessionModelText, { row: { agent_type: "claude_code" }, model: "claude-opus-4-8" })).textContent).toBe("opus-4-8");
   expect(reads).toBeGreaterThan(0);
+});
+
+const CODEX = { agent_type: "codex", codex_profile: "work", codex_profile_model: "gpt-6-astra", owner_device_id: "laptop" };
+
+test("a Codex profile session draws the profile's icon in its color, from the shared looks, live", () => {
+  const svg = render(React.createElement(icon.SessionAgentIcon, { row: CODEX })).querySelector("svg");
+  expect(svg?.getAttribute("class")).toContain("text-sol-green");
+  storeState.machineRoster = [{ ...storeState.machineRoster[0], agent_profile_looks: { codex: { work: { icon: "star", color: "violet" } } } }];
+  expect(render(React.createElement(icon.SessionAgentIcon, { row: CODEX })).querySelector("svg")?.getAttribute("class")).toContain("text-sol-violet");
+  storeState.machineRoster = [];
+  expect(render(React.createElement(icon.SessionAgentIcon, { row: CODEX })).querySelector("svg")).not.toBeNull();
+});
+
+test("a Codex profile session's model reads id and display name; a plain Codex session reads as ever", () => {
+  expect(render(React.createElement(modelText.SessionModelText, { row: CODEX, model: "gpt-6-astra" })).textContent).toBe("gpt-6-astra Astra");
+  expect(render(React.createElement(modelText.SessionModelText, { row: CODEX, model: "gpt-6-astra", compact: true })).textContent).toBe("Astra");
+  reads = 0;
+  const plain = render(React.createElement(modelText.SessionModelText, { row: { agent_type: "codex" }, model: "gpt-6-astra" })).textContent;
+  expect(plain).not.toContain("Astra");
+  expect(reads).toBe(0);
+});
+
+test("a Claude profile on a Codex row, or a Codex profile on a Claude row, dresses nothing", () => {
+  reads = 0;
+  const other = render(React.createElement(icon.SessionAgentIcon, { row: { agent_type: "codex", claude_profile: "go" } }));
+  expect(other.querySelector("svg path")?.getAttribute("d") ?? "").not.toContain("M5 4h3.2");
+  render(React.createElement(icon.SessionAgentIcon, { row: { agent_type: "claude_code", codex_profile: "work" } }));
+  expect(reads).toBe(0);
 });

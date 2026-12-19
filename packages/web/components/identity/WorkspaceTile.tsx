@@ -4,22 +4,22 @@
 // workspace's row in the sidebar), and the glyph inside is the agent running
 // it, drawn in the same ink.
 import { SessionAgentIcon } from "../SessionAgentIcon";
-import type { SessionClaudeProfile } from "@codecast/shared/contracts/claudeProfileSession";
-import type { ClaudeProfileRow } from "../../hooks/useSessionClaudeProfile";
+import type { SessionProfile } from "@codecast/shared/contracts/agentProfileSession";
+import type { ProfileRow } from "../../hooks/useSessionProfile";
 import { workspaceNameOf, workspaceColorOf } from "../../lib/projectColors";
 import { useWorkspaceColor } from "../../lib/labelColors";
 
 /** The workspace tile alone, with no face lookup. */
 export function WorkspaceTile({ row, size = 20, showAgent = true, quiet, className = "", profile }: {
-  row: Omit<ClaudeProfileRow, "agent_type"> & { agent_type?: unknown; git_root?: unknown; project_path?: unknown };
+  row: Omit<ProfileRow, "agent_type"> & { agent_type?: unknown; git_root?: unknown; project_path?: unknown };
   size?: number;
   /** Off, the tile carries the workspace's first letter instead of the agent. */
   showAgent?: boolean;
   /** The agent mark keeps no tooltip (SessionMark's `quiet`). */
   quiet?: boolean;
   className?: string;
-  /** The Claude profile look a card already resolved (null: plain); left out, a profiled row reads its own. */
-  profile?: SessionClaudeProfile | null;
+  /** The profile look a card already resolved (null: plain); left out, a profiled row reads its own. */
+  profile?: SessionProfile | null;
 }) {
   const colorOf = useWorkspaceColor();
   const workspace = workspaceNameOf({ git_root: str(row.git_root), project_path: str(row.project_path) });

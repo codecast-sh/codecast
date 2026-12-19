@@ -98,7 +98,7 @@ export function SessionCardView({
   anchorIdentity,
   runHost,
   placeDevice,
-  claudeProfile,
+  profile,
   thumbSrc,
   ship = null,
   linkedPrs = NO_PRS,
@@ -305,7 +305,7 @@ export function SessionCardView({
             </Mark>
             {showAgentIcon && (
               <span className="flex-shrink-0 flex items-center opacity-70">
-                <SessionAgentIcon row={session} profile={claudeProfile} className="w-3 h-3" />
+                <SessionAgentIcon row={session} profile={profile} className="w-3 h-3" />
               </span>
             )}
             {isUnread && !isActive && <UnreadDot />}
@@ -497,7 +497,7 @@ export function SessionCardView({
                 side="bottom"
                 align="start"
                 className="mt-[1px]"
-                badge={showAgentIcon ? <SessionAgentIcon row={session} profile={claudeProfile} className="w-full h-full p-[1px]" /> : undefined}
+                badge={showAgentIcon ? <SessionAgentIcon row={session} profile={profile} className="w-full h-full p-[1px]" /> : undefined}
               />
             ) : session.is_anchor ? (
               <span className="flex-shrink-0 flex items-center" title="The workspace's agent">
@@ -505,7 +505,7 @@ export function SessionCardView({
               </span>
             ) : showAgentIcon ? (
               <span className="flex-shrink-0 flex items-center">
-                <SessionAgentIcon row={session} profile={claudeProfile} className="w-3.5 h-3.5" />
+                <SessionAgentIcon row={session} profile={profile} className="w-3.5 h-3.5" />
               </span>
             ) : null}
             </span>
@@ -686,7 +686,7 @@ export function SessionCardView({
           {session.active_task && <SessionTaskChip task={session.active_task} className="flex-shrink" />}
           {showModelBadge && session.model && (
             <span data-simple-hide className="text-meta text-sol-text-dim font-mono truncate max-w-[90px]" title={session.model}>
-              <SessionModelText row={session} model={session.model} compact profile={claudeProfile} />
+              <SessionModelText row={session} model={session.model} compact profile={profile} />
             </span>
           )}
           {session.message_count > 0 && (
