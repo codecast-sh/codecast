@@ -62,7 +62,8 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
   proceedingWith?: number;
   /** That option's label, said beside Open when the options are not drawn here. */
   proceedingLabel?: string;
-  held: (index: number) => boolean;
+  /** Why an option cannot be pressed now, when it cannot (shown as its title). */
+  held: (index: number) => string | false | undefined;
   onAnswer: (index: number) => void;
   /** The answer being typed, and each change to it. */
   text: string;
@@ -171,8 +172,8 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
               type="button"
               size="md"
               variant={o.index === recommended ? "primary" : "outline"}
-              disabled={held(o.index)}
-              title={o.description}
+              disabled={!!held(o.index)}
+              title={held(o.index) || o.description}
               onClick={() => onAnswer(o.index)}
               className="max-w-full"
             >

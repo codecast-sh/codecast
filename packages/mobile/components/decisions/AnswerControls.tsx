@@ -22,7 +22,7 @@ import { openLink } from '@/lib/links';
 import { mixColor } from '@/lib/solColor';
 import type { DecisionAnswerInput, SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, heldForWords, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 
 export interface AnswerLook {
   text: string;
@@ -121,6 +121,8 @@ export function AnswerControls({
   const revising = kind === 'single' ? draft.revising ?? -1 : -1;
   const reviseNote = draft.reviseNote ?? '';
   const sendRevise = (i: number) => { const input = reviseAnswer(i, reviseNote); if (input) onAnswer(input); };
+  // Words in the card's own-words box (the same draft) hold the other options until they are sent or cleared.
+  const wordsTyped = kind === 'single' && !!draft.otherText?.trim();
 
   const submit = () => {
     const built = buildDecisionAnswer(decision, view);
@@ -137,7 +139,8 @@ export function AnswerControls({
           if (!o) return null;
           const picked = kind === 'multi' && view.picked.includes(i);
           const revise = kind === 'single' && takesReviseNote(o);
-          const onPress = revise ? () => patchDraft({ revising: revising === i ? -1 : i })
+          const held = kind === 'single' ? heldForWords(wordsTyped, o) : undefined;
+          const onPress = held ? undefined : revise ? () => patchDraft({ revising: revising === i ? -1 : i })
             : kind === 'single' ? () => onAnswer({ index: i })
             : kind === 'multi' ? () => { void Haptics.selectionAsync().catch(() => {}); setError(null); patchDraft((cur) => togglePicked(cur, i)); }
             : undefined;
@@ -176,6 +179,7 @@ export function AnswerControls({
                 </View>
                 {o.description ? <Text style={[styles.optionDesc, { color: look.muted }]}>{o.description}</Text> : null}
                 {proceedingWith === i ? <Text style={[styles.tag, { color: look.faint }]}>{ANSWER_WORDS.proceeding}</Text> : null}
+                {held ? <Text style={[styles.tag, { color: look.faint }]}>{held}</Text> : null}
                 {o.page_slug ? (
                   <Press look={look} accessibilityRole="link" onPress={() => openLink(pagePath(o.page_slug!))} hitSlop={6} style={styles.linkRow}>
                     <Text style={[styles.link, { color: look.accent }]}>{ANSWER_WORDS.openPage}</Text>
