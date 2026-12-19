@@ -1,6 +1,6 @@
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
-import { useInboxStore, isConvexId, ensureHydrated, visualOrderViewSig, inboxMemberRows, placeInboxRows, sessionRowFromConversation, sessionStructuralSig, type InboxSession } from "../store/inboxStore";
+import { useInboxStore, isConvexId, ensureHydrated, visualOrderViewSig, inboxMemberRows, placeInboxRows, sessionRowFromConversation, sessionStructuralSig, pendingSendIdsOf, type InboxSession } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
 import { whenInputQuiet } from "../lib/inputQuiet";
 import { windowDrawsTranscripts } from "../lib/windowRole";
@@ -399,9 +399,10 @@ function resolveShortSessionRefs(convex: ConvexClient) {
 // when one of its inputs changed identity.
 let queueMemo: { deps: unknown[]; queue: ReturnType<typeof buildDecisionQueue> } | null = null;
 function decisionQueueOf(st: ReturnType<typeof useInboxStore.getState>) {
-  const deps: unknown[] = [st.sessionDecisions, st.sessions, st.questionResolutions, st.currentUser?._id];
+  const inFlight = pendingSendIdsOf(st, Date.now());
+  const deps: unknown[] = [st.sessionDecisions, st.sessions, st.questionResolutions, st.currentUser?._id, [...inFlight].sort().join(",")];
   if (queueMemo && deps.every((d, i) => d === queueMemo!.deps[i])) return queueMemo.queue;
-  const queue = buildDecisionQueue(st.sessionDecisions, st.sessions, st.questionResolutions, st.currentUser?._id as string | undefined);
+  const queue = buildDecisionQueue(st.sessionDecisions, st.sessions, st.questionResolutions, st.currentUser?._id as string | undefined, inFlight);
   queueMemo = { deps, queue };
   return queue;
 }

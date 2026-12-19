@@ -60,7 +60,7 @@ export function useFleetSummaries(): Map<string, FleetSummary> {
     const st = useInboxStore.getState();
     const opts = {
       queued: st.sessionsWithQueuedMessages ?? new Set<string>(),
-      pendingSendIds: sessionsWithPendingSend(st.pendingMessages, now),
+      pendingSendIds: sessionsWithPendingSend(st.pendingMessages, now, st.sessions),
       now,
     };
     const counted = fleetCountedSessions(st, opts);

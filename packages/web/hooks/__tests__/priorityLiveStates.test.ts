@@ -19,6 +19,8 @@ await seedViewer();
 const React = await import("react");
 const { useInboxStore, placedInboxVersion } = await import("../../store/inboxStore");
 const { inboxMarkOf } = await import("../../store/inboxMark");
+const { pendingSendIdsOf } = await import("../../store/inboxOverlays");
+const { buildDecisionQueue } = await import("../useDecisionQueue");
 const { liveMarkOf, usePriorityLiveStates } = await import("../usePriorityModels");
 const { buildModels, lastDays, sessionRowStatus } = await import("../../lib/priorityList");
 const { NOW, row, sess } = await import("../../test-helpers/prioritiesList");
@@ -30,9 +32,9 @@ const asking = (at = NOW - 10 * MIN) => ({ message_count: 4, status: "completed"
 const put = (rows: Record<string, Record<string, unknown>>) =>
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, ...Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, { _id: id, title: id, ...r }])) } }));
 const ui = (patch: Record<string, unknown>) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, ...patch } } }));
-const initial = { sessions: useInboxStore.getState().sessions, sessionDecisions: (useInboxStore.getState() as any).sessionDecisions, ui: useInboxStore.getState().clientState.ui };
+const initial = { sessions: useInboxStore.getState().sessions, sessionDecisions: (useInboxStore.getState() as any).sessionDecisions, ui: useInboxStore.getState().clientState.ui, pendingMessages: useInboxStore.getState().pendingMessages };
 afterEach(() => useInboxStore.setState((s: any) => ({
-  sessions: initial.sessions, sessionDecisions: initial.sessionDecisions, currentSessionId: null,
+  sessions: initial.sessions, sessionDecisions: initial.sessionDecisions, pendingMessages: initial.pendingMessages, currentSessionId: null,
   teamInboxIds: new Set(), teamInboxIdSnapshot: null, clientState: { ...s.clientState, ui: initial.ui },
 } as any)));
 
@@ -61,6 +63,30 @@ test("asking but folded below the old-session fold: not drawn, so it reads idle;
   expect(item()).toBe("idle");
   ui({ inbox_show_old: true });
   expect(mark()).toBe("needs_you");
+  expect(item()).toBe("needs_you");
+});
+
+// The agent asked a question (an open AskUserQuestion on a live daemon); the
+// person answered it and then queued "?", and neither has reached the agent
+// half an hour later. The person has acted, so it reads Working for as long
+// as the server holds the answer for a live agent, not only for the first ten
+// minutes. A dead agent still reads as stuck.
+test("an answer to the session's question still queued on the server: Working, however long it has waited", () => {
+  const questionOpen = { message_count: 40, status: "active", updated_at: NOW - 30 * MIN, last_turn_at: NOW - 35 * MIN, user_id: VIEWER_ID, agent_status: "permission_blocked", agent_status_updated_at: NOW - 30 * MIN, awaiting_input: true, auq_open: true, last_heartbeat: NOW - 1000, daemon_alive_until: NOW + 60_000, is_connected: true };
+  put({ [ID]: { ...questionOpen, has_pending: true } });
+  useInboxStore.setState({ pendingMessages: { [ID]: [{ _id: "q1", role: "user", content: "?", timestamp: NOW - 14 * MIN, _isQueued: true }] } } as any);
+  // The Decisions section (sidebar, phone badge) agrees: no question waits on the person.
+  const decisions = () => buildDecisionQueue(st().sessionDecisions, st().sessions, st().questionResolutions, VIEWER_ID, pendingSendIdsOf(st(), NOW)).map((i) => i.conversationId);
+  expect(mark()).toBe("working");
+  expect(item()).toBe("working");
+  expect(decisions()).not.toContain(ID);
+  // Delivered: the server holds nothing, and the stale local copy past the bound no longer moves it.
+  put({ [ID]: { ...questionOpen, has_pending: false } });
+  expect(mark()).toBe("needs_you");
+  expect(decisions()).toContain(ID);
+  // The agent died with the answer queued: the person must see it is stuck.
+  put({ [ID]: { ...questionOpen, has_pending: true, last_heartbeat: NOW - 30 * MIN, daemon_alive_until: NOW - 29 * MIN, is_connected: false } });
+  expect(mark()).not.toBe("working");
   expect(item()).toBe("needs_you");
 });
 
