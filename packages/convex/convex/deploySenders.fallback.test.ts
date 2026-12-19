@@ -1,0 +1,192 @@
+// A machine-pinned target with a `fallback_workflow` (DP13): when its machine is offline as the send is asked for, or
+// has not picked it up in four minutes, the server cuts it on GitHub instead. codecast's CLI release waited 2h+ twice
+// on Dec 18-19 (dp-7233, dp-7302) for a Mac that was off. Synthetic data only.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api, internal } from "./_generated/api";
+import { allModules } from "./testModules.testkit";
+import { hashToken } from "./apiTokens";
+import { FALLBACK_MS, ONLINE_MS } from "./deploySenders";
+
+setDefaultTimeout(120_000);
+
+const TOKEN = "deploy-fallback-token";
+const REPO = "acme/app";
+const MAC = "aaaa1111c0ffee01";
+const sha = (n: number) => `${n.toString(16).padStart(2, "0")}ab`.repeat(10);
+const CLI = { name: "cli", command: "scripts/cut.sh $sha", runs: "here" as const, live: { kind: "json" as const, url: "https://dl.example.dev/latest.json", sha_field: "sourceCommit", version_field: "version" }, policy: "press" as const, paths: ["cli/**"], machine: "aaaa1111", fallback_workflow: "cut-cli-release.yml" };
+
+async function world(opts: { macSeen?: number; target?: Record<string, unknown> } = {}) {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const ids = await t.run(async (ctx) => {
+    const user = await ctx.db.insert("users", { name: "Ana" } as any);
+    await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
+    const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "admin", joined_at: 1 } as any);
+    await ctx.db.insert("devices", { user_id: user, device_id: MAC, label: "Mac - main-mac", platform: "darwin", last_seen: opts.macSeen ?? now } as any);
+    // Main holds sha(1) to sha(3), in that order.
+    for (const n of [1, 2, 3]) {
+      await ctx.db.insert("commits", {
+        sha: sha(n), message: `change ${n}`, author_name: "Ana", author_email: "a@x", timestamp: now - 60_000, files_changed: 1, insertions: 1, deletions: 0,
+        repository: REPO, team_id: team, branch: "main", main_at: now - 60_000 + n, files: [{ filename: `cli/${n}.ts`, status: "modified", additions: 1, deletions: 0, changes: 1 }],
+      } as any);
+    }
+    return { user, team, workspace: `team:${team}` };
+  });
+  await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: ids.team, repository: REPO, targets: [(opts.target ?? CLI) as any], device_id: MAC, root: "/src/codecast" });
+  await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: ids.team, target: "cli", sha: sha(2) } as any);
+  const deploys = () => t.run(async (ctx) => await ctx.db.query("deploys").collect());
+  const dp = async (short = "dp-1") => (await deploys()).find((d) => d.short_id === short)!;
+  const command = () => t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect())[0]);
+  const patchDeploy = (fields: Record<string, unknown>, short = "dp-1") => t.run(async (ctx) => {
+    const d = (await ctx.db.query("deploys").collect()).find((x) => x.short_id === short)!;
+    await ctx.db.patch(d._id, fields as any);
+  });
+  const patchCommand = (fields: Record<string, unknown>) => t.run(async (ctx) => {
+    const c = (await ctx.db.query("daemon_commands").collect())[0];
+    await ctx.db.patch(c._id, fields as any);
+  });
+  const sweep = () => t.mutation(internal.deploySenders.sweepUnclaimedSends, {});
+  const next = () => t.mutation(internal.deployDispatch.next, { workspace: ids.workspace, target: "cli" });
+  const cut = (status: string, conclusion: string | null = null) => t.mutation(internal.deployDispatch.recordRun, { payload: cutRun(status, conclusion) });
+  const readLive = async (n: number, version: string) => {
+    const target = await t.run(async (ctx) => (await ctx.db.query("deploy_targets").collect()).find((r) => r.name === "cli")!);
+    return await t.mutation(internal.deployTargets.recordLiveRead, { target_id: target._id, sha: sha(n), version });
+  };
+  /** Fall back, claim the send and let GitHub take it, as deployDispatch.send would. */
+  const fallenBackAndSent = async () => {
+    await sweep();
+    await next();
+    await t.mutation(internal.deployDispatch.settle, { deploy: (await dp())._id, outcome: "sent" });
+  };
+  return { t, ...ids, deploys, dp, command, patchDeploy, patchCommand, sweep, next, cut, readLive, fallenBackAndSent };
+}
+
+/** A workflow_run of the fallback cut as GitHub reports it: dispatched on main, its run-name naming no commit. */
+const cutRun = (status: string, conclusion: string | null) => {
+  const at = new Date().toISOString();
+  return {
+    workflow_run: {
+      id: 51000, head_sha: sha(3), head_branch: "main", path: ".github/workflows/cut-cli-release.yml", event: "workflow_dispatch", run_attempt: 1,
+      html_url: `https://github.com/${REPO}/actions/runs/51000`, display_title: "Cut signed CLI release", name: "Cut signed CLI release",
+      run_started_at: at, created_at: at, updated_at: at, status, conclusion, triggering_actor: { login: "codecast-sh[bot]" },
+    },
+    repository: { full_name: REPO, default_branch: "main" },
+    workflow: { name: "Cut signed CLI release" },
+  };
+};
+
+describe("publish carries the target's fallback_workflow", () => {
+  test("the row holds it, and a file without it clears it", async () => {
+    const w = await world();
+    const row = () => w.t.run(async (ctx) => (await ctx.db.query("deploy_targets").collect())[0]);
+    expect((await row()).fallback_workflow).toBe("cut-cli-release.yml");
+    const { fallback_workflow: _f, ...plain } = CLI;
+    await w.t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: w.team, repository: REPO, targets: [plain], device_id: MAC, root: "/src/codecast" });
+    expect((await row()).fallback_workflow).toBeUndefined();
+  });
+});
+
+describe("a send its machine cannot take goes to the target's fallback workflow", () => {
+  test("its machine offline when it is asked for: the next sweep closes the command and queues the GitHub cut", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    expect(await w.sweep()).toEqual({ moved: ["dp-1 to GitHub"] });
+    expect(await w.command()).toMatchObject({ executed_at: expect.any(Number), error: "dp-1 sent through GitHub" });
+    expect(await w.dp()).toMatchObject({ status: "requested", sha: sha(2), note: "Mac - main-mac is offline: cutting on GitHub", dispatch: { state: "queued", workflow: "cut-cli-release.yml", inputs: { source_commit: "" } } });
+    // Dispatched with the fallback workflow and only the inputs it accepts: main's head, which holds the deploy's commit.
+    expect(await w.next()).toEqual({ sending: "dp-1" });
+    expect(await w.t.query(internal.deployDispatch.sendJob, { deploy: (await w.dp())._id })).toEqual({ repository: REPO, team_id: w.team, workflow: "cut-cli-release.yml", inputs: { source_commit: "" } });
+    // Swept again, it is not sent twice.
+    expect(await w.sweep()).toEqual({ moved: [] });
+  });
+
+  test("online but unclaimed four minutes: it falls back; younger, it waits for its machine", async () => {
+    const w = await world();
+    expect(await w.sweep()).toEqual({ moved: [] });
+    await w.patchDeploy({ created_at: Date.now() - FALLBACK_MS + 30_000 });
+    expect(await w.sweep()).toEqual({ moved: [] });
+    await w.patchDeploy({ created_at: Date.now() - FALLBACK_MS - 1 });
+    expect(await w.sweep()).toEqual({ moved: ["dp-1 to GitHub"] });
+    expect((await w.dp()).note).toBe("Mac - main-mac did not pick the send up in 4 minutes: cutting on GitHub");
+  });
+
+  test("a send its machine claimed, or ran without a claim, stays on the machine", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await w.patchDeploy({ created_at: Date.now() - FALLBACK_MS - 1 });
+    await w.patchCommand({ claimed_at: Date.now(), claimed_by: "boot-1" });
+    expect(await w.sweep()).toEqual({ moved: [] });
+    await w.patchCommand({ claimed_at: undefined, claimed_by: undefined, executed_at: Date.now() });
+    expect(await w.sweep()).toEqual({ moved: [] });
+    expect((await w.dp()).dispatch).toBeUndefined();
+  });
+
+  test("a target without a fallback_workflow waits for its machine as before; a rollback never falls back", async () => {
+    const { fallback_workflow: _f, ...plain } = CLI;
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1, target: plain });
+    await w.patchDeploy({ created_at: Date.now() - 60 * 60_000 });
+    expect(await w.sweep()).toEqual({ moved: [] });
+    expect((await w.dp()).dispatch).toBeUndefined();
+    expect((await w.command()).executed_at).toBeUndefined();
+
+    const r = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await r.patchDeploy({ action: "rollback" });
+    expect(await r.sweep()).toEqual({ moved: [] });
+  });
+});
+
+describe("the fallback cut's run", () => {
+  test("links to its deploy by its send, and its success does not make the deploy live: latest.json does", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await w.fallenBackAndSent();
+    expect(await w.cut("in_progress")).toEqual(["dp-1"]);
+    expect(await w.dp()).toMatchObject({ status: "running", workflow_run: "51000", url: `https://github.com/${REPO}/actions/runs/51000` });
+    expect(await w.cut("completed", "success")).toEqual(["dp-1"]);
+    expect(await w.dp()).toMatchObject({ status: "running", dispatch: { passed_at: expect.any(Number) } });
+    expect(await w.deploys()).toHaveLength(1);
+    // Once it passed, the backstop no longer reads its run from GitHub.
+    await w.patchDeploy({ updated_at: Date.now() - 10 * 60_000 });
+    expect((await w.t.mutation(internal.deployDispatch.sweep, {})).read).toEqual([]);
+    // latest.json names the release, cut from main's head: a commit after the deploy's own.
+    expect(await w.readLive(3, "1.2.0")).toBe("dp-1");
+    expect(await w.dp()).toMatchObject({ status: "live", sha: sha(3), version: "1.2.0" });
+  });
+
+  test("a release older than the deploy's commit does not finish it", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await w.fallenBackAndSent();
+    expect(await w.readLive(1, "1.1.0")).not.toBe("dp-1");
+    // It is never reported live at the older commit (a newer-asked live deploy closes it as superseded, as for any target).
+    expect(await w.dp()).toMatchObject({ sha: sha(2), status: expect.not.stringMatching(/^live$/) });
+  });
+
+  test("its failure fails the deploy", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await w.fallenBackAndSent();
+    expect(await w.cut("completed", "failure")).toEqual(["dp-1"]);
+    expect(await w.dp()).toMatchObject({ status: "failed", note: "Cut signed CLI release run ended failure." });
+  });
+
+  test("a cut nobody dispatched from codecast records nothing", async () => {
+    const w = await world();
+    expect(await w.cut("in_progress")).toEqual([]);
+    expect(await w.deploys()).toHaveLength(1);
+    expect((await w.dp()).status).toBe("requested");
+  });
+
+  test("one cut at a time: a second fallback waits in the queue while the first is going out", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await w.fallenBackAndSent();
+    // A second requested send of the target, its command unclaimed (asked past the open-deploy check), falls back too.
+    await w.t.run(async (ctx) => {
+      const first = (await ctx.db.query("deploys").collect())[0];
+      const { _id, _creationTime, dispatch: _d, note: _n, ...rest } = first as any;
+      const cmd = await ctx.db.insert("daemon_commands", { user_id: w.user, command: "line_deploy", args: JSON.stringify({ deploy: "dp-2" }), target_device_id: MAC, created_at: Date.now() } as any);
+      await ctx.db.insert("deploys", { ...rest, short_id: "dp-2", status: "requested", send_command: cmd, created_at: Date.now() - FALLBACK_MS - 1 });
+    });
+    expect(await w.sweep()).toEqual({ moved: ["dp-2 to GitHub"] });
+    expect(await w.next()).toEqual({ waiting: "dp-1 is going out" });
+    expect((await w.dp("dp-2")).dispatch).toMatchObject({ state: "queued" });
+  });
+});

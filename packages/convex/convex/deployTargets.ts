@@ -75,6 +75,7 @@ const targetValidator = v.object({
   ci_workflow: v.optional(v.string()),
   machine: v.optional(v.string()),
   standby: v.optional(v.array(v.string())),
+  fallback_workflow: v.optional(v.string()),
   deadline: v.optional(v.number()),
 });
 
@@ -120,6 +121,7 @@ export const publish = mutation({
       if (declared.has(name)) throw new Error(`target ${name} is declared twice`);
       declared.add(name);
       if (t.workflow && args.targets.some((o) => o !== t && o.workflow === t.workflow)) throw new Error(`target ${name}: workflow ${t.workflow} is named by another target; a run of it is one deploy of one target`);
+      if (t.fallback_workflow && args.targets.some((o) => o.workflow === t.fallback_workflow || (o !== t && o.fallback_workflow === t.fallback_workflow))) throw new Error(`target ${name}: fallback_workflow ${t.fallback_workflow} is named by another target; a run of it is one deploy of one target`);
       const readerRefusal = t.live.kind === "json" ? liveReaderUrlRefusal(t.live.url) : null;
       if (readerRefusal) throw new Error(`target ${name}: ${readerRefusal}`);
       if (t.deadline !== undefined && !(t.deadline > 0 && t.deadline <= MAX_DEPLOY_DEADLINE_MS)) throw new Error(`target ${name}: deadline ${t.deadline} ms is not between 0 and 24h`);
@@ -142,6 +144,7 @@ export const publish = mutation({
         device_id: placed.device_id,
         root: placed.root,
         standby: t.runs === "here" ? placeStandby(t.standby, row?.standby, from, placed) : undefined,
+        fallback_workflow: t.runs === "here" ? t.fallback_workflow : undefined,
         deadline: t.deadline,
       };
       if (row) {
