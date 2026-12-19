@@ -211,7 +211,41 @@ test("keep here leaves the session where the move put it and clears the line", a
   const after = await w.t.run(async (ctx: any) => ({ conv: await ctx.db.get(w.conv), role: await ctx.db.get(w.role._id) }));
   expect(after.conv.owner_device_id).toBe("cloud-1");
   expect(after.role.failover).toBeUndefined();
-  await expect(w.asAshot.mutation(anyApi.roleFailover.keepHere, { role_id: String(w.role._id) })).rejects.toThrow(/no failover/);
+});
+
+// eg-6624 (Dec 2026): Keep here pressed again after the first press had
+// already cleared the move threw "This role has no failover to undo". What the
+// press asks for already holds, so it succeeds and changes nothing; a Stuck
+// line (nothing moved) is not a move, and stays.
+test("keep here with no move left to clear succeeds and changes nothing", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await failedOver(w);
+  await w.asAshot.mutation(anyApi.roleFailover.keepHere, { role_id: String(w.role._id) });
+  await w.asAshot.mutation(anyApi.roleFailover.keepHere, { role_id: String(w.role._id) });
+  const after = await w.t.run(async (ctx: any) => ({ conv: await ctx.db.get(w.conv), role: await ctx.db.get(w.role._id) }));
+  expect(after.conv.owner_device_id).toBe("cloud-1");
+  expect(after.role.failover).toBeUndefined();
+
+  const stuck = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN, cloudHost: false });
+  await sweep(stuck.t, stuck.now);
+  const line = (await stuck.t.run((ctx: any) => ctx.db.get(stuck.role._id))).failover;
+  expect(line).toMatchObject({ reason: "offline" });
+  expect(line.to).toBeUndefined();
+  await stuck.asAshot.mutation(anyApi.roleFailover.keepHere, { role_id: String(stuck.role._id) });
+  expect((await stuck.t.run((ctx: any) => ctx.db.get(stuck.role._id))).failover).toEqual(line);
+});
+
+test("keep here on a real move is still refused to someone who cannot settle it", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  const before = await failedOver(w);
+  const bystander = await w.t.run(async (ctx: any) => {
+    const u = await ctx.db.insert("users", { name: "Dana" });
+    await ctx.db.insert("team_memberships", { team_id: w.seed.team, user_id: u, role: "member", joined_at: w.now });
+    return u;
+  });
+  const asDana = w.t.withIdentity({ subject: `${bystander}|test` });
+  await expect(asDana.mutation(anyApi.roleFailover.keepHere, { role_id: String(w.role._id) })).rejects.toThrow(/Only an admin/);
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toEqual(before.role.failover);
 });
 
 // Sprout (Nov 2026): after the sweep moved it, other moves took the session
