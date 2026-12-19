@@ -39,6 +39,95 @@ export const isOpenPriority = (p: { status: string }): boolean => p.status === "
 /** The longest goal brief (`cast priorities set --goal`), in characters. */
 export const GOAL_BRIEF_MAX = 100;
 
+/** How sure its session is of a progress estimate. */
+export const PROGRESS_CONFIDENCES = ["low", "medium", "high"] as const;
+export type PriorityProgressConfidence = (typeof PROGRESS_CONFIDENCES)[number];
+/** The longest basis line of a progress estimate, in characters. */
+export const PROGRESS_BASIS_MAX = 200;
+/**
+ * Its session's estimate of how far along it is toward its done condition
+ * (`cast priorities set --progress`): the percent of the way there, how sure
+ * it is, one line on what is done and what is left, and when it was set.
+ */
+export type PriorityProgress = { pct: number; confidence: PriorityProgressConfidence; basis: string; at: number };
+
+/**
+ * One event of a priority's progress, oldest first in `progress_history`: an
+ * estimate, or a change of its done condition (`done_when`, null when it was
+ * cleared), which resets the estimate: none holds until the next one.
+ */
+export type PriorityProgressEvent =
+  | ({ kind: "estimate" } & PriorityProgress)
+  | { kind: "goal"; at: number; done_when: string | null };
+
+/**
+ * How far it moved between `since` and `until`, in percentage points: the sum,
+ * over each stretch under one done condition, of its last estimate by `until`
+ * less its baseline, the last estimate at or before `since` (what progressAsOf
+ * reads then) or, for a stretch that began after it, that stretch's first
+ * estimate. So an estimate made against a
+ * new done condition moves nothing by itself (a goal change never earns
+ * progress), and work before a goal change that day still counts.
+ */
+export function progressMovement(history: readonly PriorityProgressEvent[], since: number, until: number = Infinity): number {
+  let moved = 0;
+  let base: number | null = null;
+  let last: number | null = null;
+  for (const e of history) {
+    if (e.at > until) break;
+    if (e.kind === "goal") {
+      if (base != null && last != null) moved += last - base;
+      base = last = null;
+      continue;
+    }
+    if (e.at <= since || base == null) base = e.pct;
+    last = e.pct;
+  }
+  if (base != null && last != null) moved += last - base;
+  return moved;
+}
+
+/** Its percent in a word: "45%", "~45%" when its session is unsure of it. */
+export const progressWord = (p: Pick<PriorityProgress, "pct" | "confidence">): string => `${p.confidence === "low" ? "~" : ""}${p.pct}%`;
+
+/**
+ * One History entry. An estimate says what it moved from: the estimate before
+ * it (`from`), or, as the first against a goal that replaced an estimated one,
+ * nothing (`afterGoal`). A goal change says the estimate it reset (`resetFrom`), if one held.
+ */
+export type ProgressEntry =
+  | { kind: "estimate"; event: Extract<PriorityProgressEvent, { kind: "estimate" }>; from: number | null; afterGoal: boolean }
+  | { kind: "goal"; event: Extract<PriorityProgressEvent, { kind: "goal" }>; resetFrom: number | null };
+
+/** Its events (oldest first) as History entries, in the same order: the page's History on both apps, and `cast priorities show`. */
+export function progressEntries(history: readonly PriorityProgressEvent[]): ProgressEntry[] {
+  let estimated = false;
+  return history.map((e, i): ProgressEntry => {
+    const prev = history[i - 1];
+    // "First against the new goal" only once an earlier goal had an estimate: the first estimate ever is just the first.
+    const out: ProgressEntry = e.kind === "estimate"
+      ? { kind: "estimate", event: e, from: prev?.kind === "estimate" ? prev.pct : null, afterGoal: prev?.kind === "goal" && estimated }
+      : { kind: "goal", event: e, resetFrom: prev?.kind === "estimate" ? prev.pct : null };
+    if (e.kind === "estimate") estimated = true;
+    return out;
+  });
+}
+
+/** Whether its estimate was reset by a goal change no estimate has followed yet. */
+export function progressReset(history: readonly PriorityProgressEvent[]): boolean {
+  return history.at(-1)?.kind === "goal" && history.some((e) => e.kind === "estimate");
+}
+
+/** Its percent as of `at`: the newest event at or before it, when that is an estimate; null before any, or after a goal change no estimate followed. */
+export function progressAsOf(history: readonly PriorityProgressEvent[], at: number): number | null {
+  let pct: number | null = null;
+  for (const e of history) {
+    if (e.at > at) break;
+    pct = e.kind === "estimate" ? e.pct : null;
+  }
+  return pct;
+}
+
 /** A milestone's tier, from before milestones went (pl-1199): read only by the priorityStepsToRefs backfill. */
 export type PriorityStepTier = "critical" | "polish";
 
@@ -163,7 +252,8 @@ export const CALL_LINE_WINDOW_MS = 12 * 3600_000;
  * listener did with it, for a person it listens for, once its run is ok.
  */
 export type PriorityCallLine = {
-  call: { _id: string; short_id?: string; title?: string; room_key: string; started_at: number; participants?: Array<{ id: string; name: string }> };
+  /** `team_id`: the call's team, whose folder Discuss opens the composer in (absent from a backend before it). */
+  call: { _id: string; short_id?: string; title?: string; room_key: string; started_at: number; participants?: Array<{ id: string; name: string }>; team_id?: string };
   ended_at: number;
   until: number | null;
   heard: { noted: string[]; started: string[] } | null;
@@ -439,6 +529,10 @@ export type PriorityRow = {
   goal_brief?: string;
   /** While evaluating: when its session next checks its done condition (`cast priorities check`); null when none is set. */
   check_at?: number | null;
+  /** Its session's current progress estimate, sent wherever `done_when` is: absent before the first, and after a goal change until the next. */
+  progress?: PriorityProgress;
+  /** `show` only: every progress event, oldest first, the current estimate included, whole (progressAsOf reads its percent at any moment, progressMovement how far it moved). Absent while it has none. */
+  progress_history?: PriorityProgressEvent[];
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */

@@ -5,7 +5,9 @@
 // says the goal's brief (`goal_brief`, display only) when its session wrote
 // one, else the done condition itself. An evaluating priority's line wears the
 // flag filled in the rank's cyan (what its session is checking now) and, at its end, when its session next checks
-// the goal ("in 40m", "check due"). It never draws the session's state: the
+// the goal ("in 40m", "check due"). Its session's progress estimate sits at
+// its end too, a short bar and its percent (PriorityProgress ProgressMeter).
+// It never draws the session's state: the
 // session shows among the work while it needs you (lib/priorityList
 // workModel), and its title opens it. On its owner's row, hovering the line
 // shows Discuss with orchestrator over its end (an item's hover actions'
@@ -16,6 +18,7 @@ import { MessageSquare } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { Mark } from "../Mark";
 import { GoalGlyph } from "./GoalGlyph";
+import { ProgressMeter } from "./PriorityProgress";
 import { ICON, ITEM_ACTIONS } from "./hoverActions";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { priorityHref, RANK_INK } from "../../lib/priorities";
@@ -30,7 +33,7 @@ const discussHref = (sessionHref: string, goal: boolean) =>
   `${sessionHref}?compose=${encodeURIComponent(goal ? "About the goal: " : "Let's agree on a goal: ")}`;
 
 /** Its goal line; nothing for a priority no session runs. `session` is its own session's href, on its owner's row alone. */
-export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "short_id" | "session_run" | "done_when" | "goal_brief" | "status" | "check_at">; session?: string }) {
+export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "short_id" | "session_run" | "done_when" | "goal_brief" | "status" | "check_at" | "progress">; session?: string }) {
   if (!row.session_run) return null;
   const goal = row.goal_brief?.trim() || row.done_when?.trim();
   const evaluating = row.status === "evaluating";
@@ -46,7 +49,12 @@ export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "sho
         {/* The text and the check time on one baseline, as an item's title and age (Items). */}
         <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
           <span data-goal-text title={row.done_when?.trim() || undefined} className="min-w-0 truncate">{goal || "No goal agreed yet"}</span>
-          {evaluating && row.check_at != null && <CheckAt at={row.check_at} />}
+          {(row.progress || (evaluating && row.check_at != null)) && (
+            <span className="ml-auto flex shrink-0 items-baseline gap-2">
+              {row.progress && <ProgressMeter progress={row.progress} />}
+              {evaluating && row.check_at != null && <CheckAt at={row.check_at} />}
+            </span>
+          )}
         </span>
       </Link>
       {session && (
