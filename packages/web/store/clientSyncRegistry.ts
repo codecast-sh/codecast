@@ -13,8 +13,8 @@ import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 
 type ObjectFieldOf<T> = { [K in keyof T]-?: NonNullable<T[K]> extends object ? K : never }[keyof T];
-/** Each object a priority row joins (items, steps, counts, sessions, call_items), typed over the row: a new object field fails the typecheck until it is listed here, and so a deep field. */
-export const PRIORITY_OBJECT_FIELDS: Record<ObjectFieldOf<PriorityRow>, true> = { items: true, steps: true, counts: true, sessions: true, call_items: true };
+/** Each object a priority row joins (items, steps, counts, sessions, call_items, progress, and progress_history, which only `show` sends), typed over the row: a new object field fails the typecheck until it is listed here, and so a deep field. */
+export const PRIORITY_OBJECT_FIELDS: Record<ObjectFieldOf<PriorityRow>, true> = { items: true, steps: true, counts: true, sessions: true, call_items: true, progress: true, progress_history: true };
 export { DATA_SCOPE, EPHEMERAL_SLOT_SCOPE, SCOPED_READ_KEYS, type DataScope } from "./clientSyncRegistry.scope";
 
 export type PersistenceKind = "collection" | "meta";
