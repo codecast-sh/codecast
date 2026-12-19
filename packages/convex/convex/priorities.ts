@@ -22,7 +22,8 @@ import { accessStampFromDoc, authorizedFor, heldKeysFor, parseWorkspaceKey } fro
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { FEATURE, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { hasOkRun, runBlocker } from "./priorityPassRun";
-import { CALL_LINE_WINDOW_MS, GOAL_BRIEF_MAX, MILESTONES_GONE, type PriorityCallLine, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
+import { goalChanged, parseEstimate, recordEstimate, recordGoalChange } from "./lib/priorityProgress";
+import { CALL_LINE_WINDOW_MS, GOAL_BRIEF_MAX, MILESTONES_GONE, type PriorityProgress, type PriorityCallLine, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { OPEN_STATUSES, type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, owned, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
@@ -477,26 +478,48 @@ export const cliNotesSeen = mutation({
 const DONE_WHEN_MAX = 500;
 
 /**
- * `cast priorities set <id> [--done-when "<line>"] [--goal "<line>"]`: its done
- * condition (the goal its session judges) and the one-line brief of it the
- * list shows, by its owner or its priority session. An empty value clears it.
+ * `cast priorities set <id> [--done-when "<line>"] [--goal "<line>"]
+ * [--progress <pct> --confidence <low|medium|high> --basis "<line>"]`: its done
+ * condition (the goal its session judges), the one-line brief of it the list
+ * shows, and an estimate of progress toward that condition, by its owner or
+ * its priority session. An empty done condition or goal clears it. A changed
+ * done condition is a goal event that resets the estimate; one call carrying
+ * both writes the change first, so the estimate it carries is the new
+ * condition's (lib/priorityProgress).
  */
-export const cliSet = cliWrite({ short_id: v.string(), done_when: v.optional(v.string()), goal_brief: v.optional(v.string()) }, async (ctx, viewer, args) => {
+export const cliSet = cliWrite({
+  short_id: v.string(),
+  done_when: v.optional(v.string()),
+  goal_brief: v.optional(v.string()),
+  progress: v.optional(v.number()),
+  confidence: v.optional(v.string()),
+  basis: v.optional(v.string()),
+}, async (ctx, viewer, args) => {
   const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
   if ("error" in w) return w;
-  if (args.done_when === undefined && args.goal_brief === undefined) return { error: "nothing to set (--done-when, --goal)" };
+  if (args.done_when === undefined && args.goal_brief === undefined && args.progress === undefined) return { error: "nothing to set (--done-when, --goal, --progress)" };
   const goal_brief = args.goal_brief?.trim();
   if (goal_brief && goal_brief.length > GOAL_BRIEF_MAX) return { error: `a goal brief is one line of at most ${GOAL_BRIEF_MAX} characters; this one is ${goal_brief.length}` };
   const done_when = args.done_when?.trim().slice(0, DONE_WHEN_MAX);
+  const est = args.progress === undefined ? null : parseEstimate(args.progress, args.confidence, args.basis);
+  if (est && "error" in est) return est;
+  if (est && !(done_when ?? w.p.done_when)) return { error: "a progress estimate measures against its done condition, and it has none: set --done-when first" };
+  const now = Date.now();
   await ctx.db.patch(w.p._id, {
     ...(done_when !== undefined ? { done_when: done_when || undefined } : {}),
     ...(goal_brief !== undefined ? { goal_brief: goal_brief || undefined } : {}),
-    updated_at: Date.now(),
+    updated_at: now,
   });
+  const changed = done_when !== undefined && goalChanged(w.p.done_when, done_when);
+  if (changed) await recordGoalChange(ctx, w.p, done_when || undefined, now);
+  // An estimate after the goal change it came with, a moment later, so the order holds at any read.
+  const progress: PriorityProgress | undefined = est ? await recordEstimate(ctx, w.p, est, changed ? now + 1 : now) : undefined;
   return {
     short_id: w.p.short_id,
     ...(done_when !== undefined ? { done_when: done_when || null } : {}),
     ...(goal_brief !== undefined ? { goal_brief: goal_brief || null } : {}),
+    ...(changed ? { goal_changed: true } : {}),
+    ...(progress ? { progress } : {}),
   };
 });
 
