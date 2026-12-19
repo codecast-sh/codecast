@@ -5,7 +5,8 @@ import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject 
 import { ArrowDown, ArrowUp, Check, Square, CheckSquare } from "lucide-react";
 import type { SessionDecisionItem, DecisionAnswerInput } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
-import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./DecisionOptionList";
+import { DecisionOptionList, RecommendedMark } from "./DecisionOptionList";
+import { OwnWordsBox } from "./OwnWordsBox";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
@@ -69,10 +70,9 @@ function GenericAnswerControls({
   // changes, and a choice must never fold away with it.
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decision._id);
   // A gate on a run takes only its options (its Revise and Drop carry a note), so it has no box for words.
+  // Every other single leads with an open box for the person's own words (CC-design-5).
   const takesWords = kind === "single" && !decision.workflow_run_id;
-  const otherOpen = !!draft.otherOpen && takesWords;
   const [otherText, setOtherText] = useDecisionDraftText(decision._id, "otherText");
-  const setOtherOpen = useCallback((open: boolean) => patchDraft({ otherOpen: open }), [patchDraft]);
   const otherRef = useRef<HTMLTextAreaElement>(null);
   const view = useMemo(() => answerView(decision, draft), [decision, draft]);
   const recommenders = ladderRecommenders(decision);
@@ -124,7 +124,7 @@ function GenericAnswerControls({
   }, [order, patchDraft]);
 
   // Digits answer a single; on a multi they toggle; Enter submits a multi,
-  // rank or form; t opens the typed answer; x dismisses. Capture phase, so
+  // rank or form; t focuses the typed answer; x dismisses. Capture phase, so
   // the global shortcut layer cannot eat the digits first. Exactly one
   // surface on screen may pass `keys`; stopImmediatePropagation is the belt
   // for a second claimant on the same window (two open stacks would answer
@@ -140,7 +140,7 @@ function GenericAnswerControls({
           if (e.key === "Escape") { e.preventDefault(); setRevising(-1); }
           if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRevise(); }
         } else if (target === otherRef.current) {
-          if (e.key === "Escape") { e.preventDefault(); setOtherOpen(false); }
+          if (e.key === "Escape") { e.preventDefault(); otherRef.current?.blur(); }
           if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); answerText(); }
         } else if (kind === "form" && e.key === "Enter" && !e.shiftKey && target?.tagName !== "TEXTAREA") {
           e.preventDefault(); submit();
@@ -158,7 +158,7 @@ function GenericAnswerControls({
       if (e.key === "Enter" && kind !== "single") { e.preventDefault(); e.stopImmediatePropagation(); submit(); return; }
       if ((e.key === "t" || e.key === "T") && takesWords) {
         e.preventDefault(); e.stopImmediatePropagation();
-        setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0);
+        otherRef.current?.focus();
         return;
       }
       if ((e.key === "x" || e.key === "X") && onDismiss) { e.preventDefault(); e.stopImmediatePropagation(); onDismiss(); }
@@ -166,7 +166,7 @@ function GenericAnswerControls({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, kind, takesWords, decision.options.length, pickSingle, sendRevise, setRevising, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
+  }, [keys, keyScope, kind, takesWords, decision.options.length, pickSingle, sendRevise, setRevising, answerText, submit, onDismiss, togglePick, passOpen, canPass]);
 
   const compact = size !== "full";
   const submitBtn = (
@@ -186,7 +186,6 @@ function GenericAnswerControls({
       {decision.default_option === i && !decision.blocking && <span className="text-meta px-1.5 py-0.5 rounded border border-sol-border text-sol-text-dim">{ANSWER_WORDS.proceeding}</span>}
     </>
   );
-  const openOther = () => { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); };
 
   const dismissBtn = onDismiss && (
     <button onClick={onDismiss} className="flex items-center gap-1.5 text-meta text-sol-text-dim hover:text-sol-red transition-colors" title="Dismiss without answering — the agent is not told">
@@ -212,7 +211,6 @@ function GenericAnswerControls({
             gated={gate.gated}
             confirming={gate.confirming}
           />
-          {takesWords && <TypeAnswerButton onOpen={openOther} keys={keys} />}
         </div>
       );
     }
@@ -287,6 +285,21 @@ function GenericAnswerControls({
 
   return (
     <div>
+      {takesWords && (
+        <OwnWordsBox
+          boxRef={otherRef}
+          value={otherText}
+          onChange={setOtherText}
+          onSend={answerText}
+          rows={compact ? 1 : 2}
+          placeholder="Answer in your own words; this goes to the agent as a message."
+          onKeyDown={(e) => {
+            if (keys) return; // the window listener handles it
+            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); answerText(); }
+            if (e.key === "Escape") otherRef.current?.blur();
+          }}
+        />
+      )}
       {body}
       {error && <div className="mt-2 text-[12px] text-sol-red">{error}</div>}
       {gate.unanswered !== null && decision.status === "pending" && (
@@ -313,27 +326,6 @@ function GenericAnswerControls({
               <span>Send back with this note</span>
             </Button>
             <button onClick={() => setRevising(-1)} className="flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text"><KeyCap size="xs">esc</KeyCap><span>cancel</span></button>
-          </div>
-        </div>
-      )}
-      {otherOpen && (
-        <div className="mt-3">
-          <textarea
-            ref={otherRef}
-            value={otherText}
-            onChange={(e) => setOtherText(e.target.value)}
-            rows={3}
-            placeholder="Answer in your own words; this goes to the agent as a message."
-            className="w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50"
-            onKeyDown={(e) => {
-              if (keys) return; // the window listener handles it
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); answerText(); }
-              if (e.key === "Escape") setOtherOpen(false);
-            }}
-          />
-          <div className="flex items-center gap-2 mt-1 text-meta text-sol-text-dim">
-            <button onClick={answerText} className="flex items-center gap-1 hover:text-sol-text"><KeyCap size="xs">return</KeyCap><span>send</span></button>
-            <button onClick={() => setOtherOpen(false)} className="flex items-center gap-1 hover:text-sol-text"><KeyCap size="xs">esc</KeyCap><span>cancel</span></button>
           </div>
         </div>
       )}

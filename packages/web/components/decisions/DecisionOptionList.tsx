@@ -191,13 +191,3 @@ export function DecisionOptionList({
     </div>
   );
 }
-
-// The typed answer affordance under a list: a low key line, not a fourth
-// option. `keys` shows the t key that opens it.
-export function TypeAnswerButton({ onOpen, keys = false }: { onOpen: () => void; keys?: boolean }) {
-  return (
-    <button type="button" onClick={onOpen} className="flex items-center gap-1.5 text-[12px] text-sol-text-dim hover:text-sol-text transition-colors">
-      {keys && <KeyCap size="xs">t</KeyCap>}<span>Or answer in your own words</span>
-    </button>
-  );
-}

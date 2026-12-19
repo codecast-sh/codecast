@@ -107,8 +107,6 @@ export default function DecisionScreen() {
   const reportSlug = item ? item.reportSlug : row?.report_slug;
   const words = decisionWords(reexplain.text ?? contextMd, detail?.doc?.content);
   const otherText = draft.otherText ?? '';
-  // A typed answer is the rare path: its box opens on request, or holds a saved draft.
-  const writing = !!draft.otherOpen || !!otherText;
 
   const title = queued ? `${position + 1} of ${decideQueue.length}` : 'Decision';
   // A gate on a flow: the whole flow around the station that asks, every station one tap away.
@@ -164,27 +162,23 @@ export default function DecisionScreen() {
           {row && !row.card && !isPriorityCard(row) ? <DecisionReexplain row={row} state={reexplain} /> : null}
           {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} kicker="Report" height={360} /> : null}
 
-          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} />
-
-          {kind === 'single' && !writing ? (
-            <TouchableOpacity onPress={() => patchDraft({ otherOpen: true })} hitSlop={8}>
-              <Text style={styles.footerText}>Answer in your own words</Text>
-            </TouchableOpacity>
-          ) : null}
-          {kind === 'single' && writing ? (
+          {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
+          {kind === 'single' ? (
             <View style={styles.other}>
               <TextInput
                 style={[styles.input, styles.otherInput]}
                 value={otherText}
                 onChangeText={(t) => patchDraft({ otherText: t })}
-                placeholder="Your answer"
-                autoFocus
+                placeholder="Answer in your own words"
+                accessibilityLabel="Answer in your own words"
                 placeholderTextColor={Theme.inputPlaceholder}
                 multiline
               />
               {otherText.trim() ? <AnswerButton look={look} label="Send" onPress={() => answer({ text: otherText.trim() })} /> : null}
             </View>
           ) : null}
+
+          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} />
 
           {/* Talking to the session is a primary answer: its box sits right under the answers. */}
           <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />
