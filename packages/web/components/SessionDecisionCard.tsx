@@ -14,7 +14,7 @@ import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage
 import { isOnThreadRoute } from "../lib/openSessionAtMessage";
 import { decisionHref, ladderRecommendation, ladderRecommenders } from "../lib/decisionLinks";
 import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
-import { takesReviseNote } from "../lib/decisionAnswer";
+import { reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
 import { RunFallbackLine } from "./decisions/RunFallbackLine";
 import { DecisionPlace } from "./decisions/DecisionPlace";
 import { DecisionOptionList, RecommendedMark } from "./decisions/DecisionOptionList";
@@ -372,6 +372,12 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     answerDecision(item.decisionId, input);
     onDone();
   }, [item.decisionId, answerDecision, onDone]);
+  // A run's gate takes no free words, but its Revise sends a note, so the dock
+  // offers that box where it would offer one for words (CC-design-5). It writes
+  // the same draft the sheet's box does (the card's, or the controls').
+  const gateRevise = gateOnly && kind === "single" ? (decisionRow?.options.findIndex((o) => takesReviseNote(o)) ?? -1) : -1;
+  const [gateNote, setGateNote] = useDecisionDraftText(gateRevise >= 0 ? decideId! : "", card ? "note" : "reviseNote");
+  const sendGateNote = useCallback((text: string) => { const input = reviseAnswer(gateRevise, text); if (input) answerRich(input); }, [gateRevise, answerRich]);
 
   // Where this ask sits among its own session's open asks, when there are
   // several. The queue's position belongs to the queue's own stepper header,
@@ -743,7 +749,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const excerptSource = item.contextMd || poll?.question.detail;
   if (modern) return (
     <div ref={rootRef} tabIndex={-1} data-session-decision={item.conversationId} className="decision-card decision-fold relative z-20 shrink-0 conv-col mx-auto w-full px-2 sm:px-3 md:px-4 outline-none" onWheel={(e) => { if (e.deltaY > 0 && stepper) grow(); }}>
-      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={otherText} onText={setOtherText} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={(i) => !!held(i)} onAnswer={answer} thread={threaded ? <DecisionThreadPeek decisionId={decideId!} onOpen={openThread} /> : undefined} onAnswerText={wordsOffered ? answerFreeText : undefined} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
+      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={gateRevise >= 0 ? gateNote : otherText} onText={gateRevise >= 0 ? setGateNote : setOtherText} wordsPlaceholder={gateRevise >= 0 ? "What should change? This goes back as Revise." : undefined} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={(i) => !!held(i)} onAnswer={answer} thread={threaded ? <DecisionThreadPeek decisionId={decideId!} onOpen={openThread} /> : undefined} onAnswerText={wordsOffered ? answerFreeText : gateRevise >= 0 ? sendGateNote : undefined} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
     </div>
   );
   return (
