@@ -682,10 +682,10 @@ describe("Modern failures, paths and the live line", () => {
     expect(bubble.querySelector("[class*='animate-']")).toBeNull();
   });
 
-  test("the stylesheet places the message actions under the message and adds no :has()", () => {
+  test("the stylesheet keeps the message actions at the top of the message and adds no :has()", () => {
     const css = readFileSync(join(import.meta.dir, "..", "..", "..", "app", "globals.css"), "utf8");
     const modern = css.slice(css.indexOf("MODERN · THE CONVERSATION"), css.indexOf("end of MODERN · THE CONVERSATION"));
-    expect(modern).toMatch(/\[data-cc-assistant-message-toolbar\], \[data-cc-user-message-toolbar\]\) \{[^}]*top: 100%;/);
+    expect(modern).not.toMatch(/\[data-cc-assistant-message-toolbar\], \[data-cc-user-message-toolbar\]\) \{[^}]*top: 100%;/);
     expect(modern).toMatch(/> button,\n\.modern-style \[data-sv-feed\] \[data-cc-message-action\] > span \{[^}]*width: 28px;[^}]*height: 28px;/);
     expect(modern).toMatch(/\[data-cc-row="group"\] > \[data-cc-row-head\] \{[^}]*flex: 1 1 auto;/);
     expect(modern).not.toContain(":has(");

@@ -8128,35 +8128,12 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 .modern-style [data-sv-feed] [data-cc-gate="open"] { border-left: 2px solid var(--sol-class-yellow); }
 
 /* ---- MODERN · MESSAGE ACTIONS -----------------------------------------------
-   A message's actions (copy, link, comment, chat, share, bookmark; fork at the
-   right) are one row of 28px ghost icon buttons in the gap under the message,
-   shown on hover and on keyboard focus, so they never sit over its words. The
-   gap is held at 28px for them. A run of tool rows has no such row: its rows
-   are the thing to open, and its actions stay in the message's menu. */
-.modern-style [data-sv-feed] [data-cc-message="assistant"]:not([data-cc-tools-only]):not([data-cc-bubble]),
-.modern-style [data-sv-feed] [data-cc-message="user"]:not([data-cc-bubble]) {
-  margin-bottom: 28px;
-}
-.modern-style [data-sv-feed] :is([data-cc-assistant-message-toolbar], [data-cc-user-message-toolbar]) {
-  top: 100%;
-  bottom: auto;
-  gap: 2px;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.modern-style [data-sv-feed] [data-cc-assistant-message-toolbar] { left: 32px; right: auto; }
-.modern-style [data-sv-feed] [data-cc-user-message-toolbar] { left: auto; right: 0; }
+   A message's actions (copy, link, comment, chat, share, bookmark) float at its
+   top right on hover and on keyboard focus, one per message, as 28px icon
+   buttons. A run of tool rows has no such row: its rows are the thing to open,
+   and its actions stay in the message's menu. */
+.modern-style [data-sv-feed] :is([data-cc-assistant-message-toolbar], [data-cc-user-message-toolbar]) { gap: 2px; }
 .modern-style [data-sv-feed] [data-cc-tools-only] > [data-cc-assistant-message-toolbar] { display: none; }
-.modern-style [data-sv-feed] [data-cc-message-action] {
-  top: 100%;
-  bottom: auto;
-  right: 0;
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
-}
 .modern-style [data-sv-feed] :is([data-cc-assistant-message-toolbar], [data-cc-user-message-toolbar]) > button,
 .modern-style [data-sv-feed] [data-cc-message-action] > span {
   display: inline-flex;
