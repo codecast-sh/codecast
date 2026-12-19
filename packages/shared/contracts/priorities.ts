@@ -438,6 +438,8 @@ export type PrioritySessionItem = PriorityItemBase & {
   mine: boolean;
   /** The viewer started it (its user_id): they may say Not this priority of it (priorityWrite doSessionNotThis). */
   started_by_viewer: boolean;
+  /** The checkout it ran in (a worktree folded to its repository), sent only to who started it and never for the priority's own session: New session on the priority opens there (web lib/priorityStartFolder). */
+  folder?: string;
   /** The person moved it here: the pass never moves it. */
   set_by_person?: boolean;
   /** The linked task it owns, which it stands for ("ct-12"). */
