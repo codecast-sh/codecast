@@ -59,6 +59,14 @@ export const priorityFocusValidator = v.union(
   v.object({ on: v.boolean(), top: v.number(), always: v.optional(v.array(v.id("priorities"))), never: v.optional(v.array(v.id("priorities"))), unfiled: v.optional(v.boolean()) }),
 );
 
+/** One progress estimate by its priority session (shared/contracts/priorities PriorityProgress). */
+export const priorityProgress = v.object({
+  pct: v.number(),
+  confidence: v.union(v.literal("low"), v.literal("medium"), v.literal("high")),
+  basis: v.string(),
+  at: v.number(),
+});
+
 export const priorityTables = {
   priorities: defineTable({
     user_id: v.id("users"),
@@ -118,6 +126,8 @@ export const priorityTables = {
     done_when: v.optional(v.string()),
     /** A one-line brief of its goal (`cast priorities set --goal`), at most GOAL_BRIEF_MAX characters: display only; `done_when` is the goal its session judges. */
     goal_brief: v.optional(v.string()),
+    /** Its session's progress estimates toward `done_when` (`cast priorities set --progress`), oldest first, the newest PROGRESS_KEPT. */
+    progress: v.optional(v.array(priorityProgress)),
     /** While evaluating: when its session next checks its done condition (`cast priorities check`); a scheduled wake fires then (prioritySessions.wakeForCheck). Cleared on leaving evaluating. */
     check_at: v.optional(v.number()),
     /** The newest note its priority session has read in `cast priorities show`: `show` lists the notes after it. */

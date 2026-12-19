@@ -136,6 +136,22 @@ describe("output", () => {
     expect(formatPriorityDetail({ ...base, notes_since: [note], notes_more: 7 }, NOW).at(-1)).toBe("  7 more: show it again to read them");
   });
 
+  test("progress: ls adds a column once any row has an estimate, ~ when unsure; show reads it with its basis and the one before, or asks its session for one", () => {
+    const progress = { pct: 45, confidence: "medium", basis: "prototype in use; rollout left", at: NOW - 2 * HOUR } as const;
+    const lines = formatPriorityLines([row({ progress }), row({ short_id: "pri-4", title: "Priorities in Codecast", progress: { ...progress, pct: 10, confidence: "low" } }), row({ short_id: "pri-5", title: "No estimate" })], NOW);
+    expect(lines.map((l) => l.slice(0, 63))).toEqual([
+      " #1  pri-1  Trusted evals            45%  critical 3/6   active",
+      " #1  pri-4  Priorities in Codecast  ~10%  critical 3/6   active",
+      " #1  pri-5  No estimate                   critical 3/6   active",
+    ]);
+    const base = { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [], priority_session: null, done_when: "ten people use it" };
+    expect(formatPriorityDetail({ ...base, progress, progress_history: [{ pct: 20, confidence: "low", at: NOW - 26 * HOUR }] }, NOW)).toEqual(expect.arrayContaining([
+      "Progress: 45% (medium confidence) · 2h ago · was 20% 1d ago",
+      "  prototype in use; rollout left",
+    ]));
+    expect(formatPriorityDetail(base, NOW).some((l) => l.startsWith("Progress: not estimated (cast priorities set pri-1 --progress"))).toBe(true);
+  });
+
   test("priority sessions: its owner's show has a spend line, its session in all and their priority sessions today, with no cap", () => {
     const base = { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [] };
     const spend = { session_total_usd: 41.234, today_usd: 512.4 };
@@ -273,6 +289,18 @@ describe("cast priorities on the wire", () => {
     h.calls.length = 0;
     await expect(h.run("set", "pri-3", "--goal", "x".repeat(101))).rejects.toThrow(/exit 1/);
     await expect(h.run("set", "pri-3")).rejects.toThrow(/exit 1/);
+    expect(h.calls).toEqual([]);
+  });
+
+  test("set --progress posts the estimate with its confidence and basis; a stray --basis or a non-number is refused before posting", async () => {
+    clearWorkspaceCache();
+    h.answer = (p, body) => (p === "/cli/priorities/set" ? { short_id: body.short_id, progress: { pct: body.progress, confidence: body.confidence, basis: body.basis, at: 1 } } : row({ short_id: body.short_id }));
+    await h.run("set", "pri-3", "--progress", "45%", "--confidence", "medium", "--basis", "prototype in use; rollout left");
+    expect(h.calls).toEqual([{ path: "/cli/priorities/set", body: { short_id: "pri-3", progress: 45, confidence: "medium", basis: "prototype in use; rollout left", conversation_id: "s1" } }]);
+    expect(h.logs.at(-1)).toBe("ok pri-3 progress: 45% (medium confidence)");
+    h.calls.length = 0;
+    await expect(h.run("set", "pri-3", "--basis", "x")).rejects.toThrow(/exit 1/);
+    await expect(h.run("set", "pri-3", "--progress", "most")).rejects.toThrow(/exit 1/);
     expect(h.calls).toEqual([]);
   });
 

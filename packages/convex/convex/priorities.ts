@@ -22,7 +22,7 @@ import { accessStampFromDoc, authorizedFor, heldKeysFor, parseWorkspaceKey } fro
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { FEATURE, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { hasOkRun, runBlocker } from "./priorityPassRun";
-import { CALL_LINE_WINDOW_MS, GOAL_BRIEF_MAX, MILESTONES_GONE, type PriorityCallLine, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
+import { CALL_LINE_WINDOW_MS, GOAL_BRIEF_MAX, MILESTONES_GONE, PROGRESS_BASIS_MAX, PROGRESS_CONFIDENCES, PROGRESS_KEPT, type PriorityProgress, type PriorityProgressConfidence, type PriorityCallLine, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { OPEN_STATUSES, type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, owned, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
@@ -477,28 +477,58 @@ export const cliNotesSeen = mutation({
 const DONE_WHEN_MAX = 500;
 
 /**
- * `cast priorities set <id> [--done-when "<line>"] [--goal "<line>"]`: its done
- * condition (the goal its session judges) and the one-line brief of it the
- * list shows, by its owner or its priority session. An empty value clears it.
+ * `cast priorities set <id> [--done-when "<line>"] [--goal "<line>"]
+ * [--progress <pct> --confidence <low|medium|high> --basis "<line>"]`: its done
+ * condition (the goal its session judges), the one-line brief of it the list
+ * shows, and a progress estimate toward that condition, by its owner or its
+ * priority session. An empty done condition or goal clears it; an estimate is
+ * appended to the ones kept (PROGRESS_KEPT), never replaced, so a day's change
+ * can be read off them.
  */
-export const cliSet = cliWrite({ short_id: v.string(), done_when: v.optional(v.string()), goal_brief: v.optional(v.string()) }, async (ctx, viewer, args) => {
+export const cliSet = cliWrite({
+  short_id: v.string(),
+  done_when: v.optional(v.string()),
+  goal_brief: v.optional(v.string()),
+  progress: v.optional(v.number()),
+  confidence: v.optional(v.string()),
+  basis: v.optional(v.string()),
+}, async (ctx, viewer, args) => {
   const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
   if ("error" in w) return w;
-  if (args.done_when === undefined && args.goal_brief === undefined) return { error: "nothing to set (--done-when, --goal)" };
+  if (args.done_when === undefined && args.goal_brief === undefined && args.progress === undefined) return { error: "nothing to set (--done-when, --goal, --progress)" };
   const goal_brief = args.goal_brief?.trim();
   if (goal_brief && goal_brief.length > GOAL_BRIEF_MAX) return { error: `a goal brief is one line of at most ${GOAL_BRIEF_MAX} characters; this one is ${goal_brief.length}` };
   const done_when = args.done_when?.trim().slice(0, DONE_WHEN_MAX);
+  const now = Date.now();
+  let progress: PriorityProgress | undefined;
+  if (args.progress !== undefined) {
+    const est = progressEstimate(args.progress, args.confidence, args.basis, now);
+    if ("error" in est) return est;
+    progress = est;
+  }
   await ctx.db.patch(w.p._id, {
     ...(done_when !== undefined ? { done_when: done_when || undefined } : {}),
     ...(goal_brief !== undefined ? { goal_brief: goal_brief || undefined } : {}),
-    updated_at: Date.now(),
+    ...(progress ? { progress: [...(w.p.progress ?? []), progress].slice(-PROGRESS_KEPT) } : {}),
+    updated_at: now,
   });
   return {
     short_id: w.p.short_id,
     ...(done_when !== undefined ? { done_when: done_when || null } : {}),
     ...(goal_brief !== undefined ? { goal_brief: goal_brief || null } : {}),
+    ...(progress ? { progress } : {}),
   };
 });
+
+/** A progress estimate from `set`'s flags, or what is wrong with them: a whole percent, a confidence, and a one-line basis are all required. */
+export function progressEstimate(pct: number, confidence: string | undefined, basis: string | undefined, at: number): PriorityProgress | { error: string } {
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) return { error: `progress is a percent from 0 to 100; got ${pct}` };
+  if (!PROGRESS_CONFIDENCES.includes(confidence as PriorityProgressConfidence)) return { error: `a progress estimate needs --confidence ${PROGRESS_CONFIDENCES.join("|")}` };
+  const line = basis?.trim().replace(/\s+/g, " ") ?? "";
+  if (!line) return { error: "a progress estimate needs --basis: one line on what is done and what is left" };
+  if (line.length > PROGRESS_BASIS_MAX) return { error: `a progress basis is one line of at most ${PROGRESS_BASIS_MAX} characters; this one is ${line.length}` };
+  return { pct: Math.round(pct), confidence: confidence as PriorityProgressConfidence, basis: line, at };
+}
 
 /** `cast priorities check <id> --at <when>`: when an evaluating priority's session next checks its done condition, by its owner or its priority session. */
 export const cliCheck = cliWrite({ short_id: v.string(), at: v.number() }, async (ctx, viewer, args) => {
