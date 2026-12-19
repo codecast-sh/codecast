@@ -92,6 +92,8 @@ export async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, 
       if (err && (err as { code?: number }).code !== 1) reject(err);
       else resolve(String(stdout).trim());
     });
+    // A git that exits before reading its input (a bad revision) breaks the pipe: its exit status above is the answer.
+    child.stdin?.on("error", () => {});
     child.stdin?.end(stdin);
   });
 }
