@@ -153,14 +153,24 @@ and every call is logged without its arguments or its answer.`,
   },
   {
     token: "server",
-    description: `Your self-hosted server: the headers and client certificate its access proxy wants
+    description: `Your servers: extra servers and the folders that sync to them, and what a self-hosted server's access proxy wants
 
+  cast server ls                               The default server and each extra one, who is signed in, and the folder rules
+  cast server add <name> <url> [--web-url u]   Store an extra server; then cast server login <name> [token|-]
+  cast server rule add <folder> <name>         New sessions under the folder sync to that server (longest match wins, the rest to default)
+  cast server rule ls | rm <folder>            A session syncs to one server, ever: a rule only decides where a NEW session goes
+  cast server which [folder]                   The server a folder's sessions sync to
+  cast server rm <name> [--force]              Remove an extra server and its sign-in from this machine
   cast server headers ls                       Each server with headers set and their names, never a value
   cast server headers set <name> [--server u]  The value comes from a hidden prompt or stdin, never an argument
   cast server headers rm <name> [--server u]
   cast server cert show                        Each server with a certificate set, never a key or passphrase
   cast server cert set --cert f --key f [--server u]  Or --p12 f. A passphrase comes from --passphrase-file, stdin or a prompt
   cast server cert rm [--server u]
+
+Any other command takes --server <name-or-url> (or CODECAST_SERVER). Without it, the folder rule for the
+current folder picks the server, and a folder no rule covers uses the default one. Every command names the
+server in --help and when it fails.
 
 For a server behind Cloudflare Access (CF-Access-Client-Id, CF-Access-Client-Secret) or Pangolin
 (P-Access-Token-Id, P-Access-Token). They are kept in ~/.codecast/access-headers.json, mode 0600,
