@@ -4,7 +4,7 @@
 // Run: bun test store/__tests__/orgSlice.moveBack.test.ts
 import { describe, expect, it } from "bun:test";
 import { create as mutate } from "mutative";
-import { createOrgSlice, dropRejectedOrgIntent, mergeOrgTree, revertOrgIntent, orgIntentNoticeText, type OrgSliceData } from "../orgSlice";
+import { createOrgSlice, dropRejectedOrgIntent, mergeOrgTree, ORG_INTENT_TTL_MS, pruneOrgIntents, revertOrgIntent, orgIntentNoticeText, type OrgSliceData } from "../orgSlice";
 import { ORG_FIXTURE } from "../../components/org/orgFixture";
 import type { OrgTree } from "../../components/org/orgTypes";
 import type { RoleFailover } from "@codecast/shared/contracts/roleFailover";
@@ -65,5 +65,30 @@ describe("keep here", () => {
     const notices = dropRejectedOrgIntent(store(own), "keepOrgRoleHere", [ROLE]);
     expect(own).toEqual([st.orgIntents[0].id]);
     expect(notices[0]).toBe("Keeping @" + roleOf(withFailover()).handle + " on cloud-1 was refused.");
+  });
+});
+
+// eg-6624 (Dec 2026): a second Keep here on a line the server had already
+// cleared was refused, and the refusal put the line back from the copy the
+// press saved, so it invited another press. A refusal or expiry restores the
+// line only while the server's own last tree still holds that move.
+describe("a refused or expired settle", () => {
+  const pressed = (serverHolds: boolean) => {
+    const st = runAs("keepOrgRoleHere", { orgTree: withFailover(), orgIntents: [] }, ROLE);
+    const server = serverHolds ? withFailover() : JSON.parse(JSON.stringify(ORG_FIXTURE));
+    return { ...st, orgTreeServer: server } as OrgSliceData & { orgTreeServer: OrgTree };
+  };
+  const refuse = (st: OrgSliceData) => mutate(st, (d) => { (createOrgSlice().revertOrgIntent as any).call(d, d.orgIntents[0].id); });
+
+  it("never brings back a line the server no longer holds", () => {
+    const st = pressed(false);
+    expect(st.orgIntents).toHaveLength(1);
+    expect(roleOf(refuse(st).orgTree).failover).toBeUndefined();
+    const expired = mutate(st, (d) => { pruneOrgIntents(d as any, Date.now() + ORG_INTENT_TTL_MS); });
+    expect(roleOf(expired.orgTree).failover).toBeUndefined();
+  });
+
+  it("brings the line back while the server still holds the move", () => {
+    expect(roleOf(refuse(pressed(true)).orgTree).failover).toEqual(FAILOVER);
   });
 });
