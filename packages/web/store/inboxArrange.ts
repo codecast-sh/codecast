@@ -124,9 +124,18 @@ export function nextInboxGroup(offered: readonly InboxGroup[], current: InboxGro
   return offered[(offered.indexOf(current) + 1) % offered.length];
 }
 
-type ArrangeRow = { _id: string; started_at?: number; updated_at?: number; is_pinned?: boolean };
+type ArrangeRow = { _id: string; started_at?: number; updated_at?: number; is_pinned?: boolean; is_deferred?: boolean; inbox_deferred_at?: number | null };
 
 const createdKey = (s: ArrangeRow) => s.started_at ?? s.updated_at ?? 0;
+
+// Defer is "send to the end": deferred rows sink below the rest, in the order
+// they were deferred, so the latest defer lands under every earlier one
+// whatever its own event time or the chosen sort.
+export function compareDeferred(a: Pick<ArrangeRow, "is_deferred" | "inbox_deferred_at">, b: Pick<ArrangeRow, "is_deferred" | "inbox_deferred_at">): number {
+  if (!!a.is_deferred !== !!b.is_deferred) return a.is_deferred ? 1 : -1;
+  if (!a.is_deferred) return 0;
+  return (a.inbox_deferred_at ?? 0) - (b.inbox_deferred_at ?? 0);
+}
 
 /**
  * One group's sessions in the chosen sort. Recent keeps the order the grouping
@@ -136,6 +145,7 @@ const createdKey = (s: ArrangeRow) => s.started_at ?? s.updated_at ?? 0;
  * stable: unranked rows follow in their recent order). `pinsLead` keeps pinned
  * rows at the head of the group in their own order, as every lens draws them;
  * `leadFirst` keeps the first row first (a plan group opens with its lead).
+ * Deferred rows sink below the rest of the group in every sort (compareDeferred).
  */
 export function arrangeRows<T extends ArrangeRow>(
   rows: readonly T[],
@@ -146,6 +156,11 @@ export function arrangeRows<T extends ArrangeRow>(
   if (opts.pinsLead && rows.some((s) => s.is_pinned)) {
     const rest = arrangeRows(rows.filter((s) => !s.is_pinned), { sort, oldestFirst }, { placeOf: opts.placeOf });
     return [...rows.filter((s) => s.is_pinned), ...rest];
+  }
+  if (rows.some((s) => s.is_deferred)) {
+    const live = arrangeRows(rows.filter((s) => !s.is_deferred), { sort, oldestFirst }, { placeOf: opts.placeOf });
+    const deferred = rows.filter((s) => s.is_deferred).sort(compareDeferred);
+    return [...live, ...deferred];
   }
   if (sort === "priority") return opts.placeOf ? sortByPriority(rows, opts.placeOf) : [...rows];
   if (sort === "recent") return oldestFirst ? [...rows].reverse() : [...rows];
