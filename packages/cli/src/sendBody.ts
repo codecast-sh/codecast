@@ -130,8 +130,9 @@ export function expandCommandStdinDashes(cmd: Command, readStdin: () => string =
     const titleOpt = cmd.options.find((opt) => opt.attributeName() === "title");
     if (stdinArg >= 0 && cmd.args[stdinArg] !== "-" && titleOpt && declared[stdinArg].name() !== "title") {
       const name = `<${declared[stdinArg].name()}>`;
-      const text = String(cmd.args[stdinArg]).slice(0, 40);
-      throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. ${name} already holds "${text}". If that is the title, pass it as ${titleOpt.long} "${text}" and write '-' in place of ${name} to read ${name} from stdin; to read an option from stdin: ${flags}`);
+      // Whole, never cut: the agent copies the suggested --title value as it stands.
+      const text = JSON.stringify(String(cmd.args[stdinArg]));
+      throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. ${name} already holds ${text}. If that is the title, pass it as ${titleOpt.long} ${text} and write '-' in place of ${name} to read ${name} from stdin; to read an option from stdin: ${flags}`);
     }
     throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. To read stdin, pass it to the option: ${flags}`);
   }
