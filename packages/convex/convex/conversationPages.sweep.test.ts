@@ -28,14 +28,14 @@ describe("conversation_pages", () => {
       return { owner, conv };
     });
 
-    await t.mutation(internal.messages.backfillConversationPagesPage, { conversation_id: conv });
+    await t.mutation(internal.conversationPages.backfillPage, { conversation_id: conv });
 
     const list = await t.withIdentity({ subject: `${owner}|session` }).query(api.conversationPages.list, { conversation_id: conv });
     expect(list.pages).toEqual([{ slug: "workerPage123", created_at: 10 }, { slug: "republished99", created_at: 30 }]);
     const stamped = await t.run((ctx) => ctx.db.get(conv));
     expect(typeof (stamped as any).pages_backfilled_at).toBe("number");
     // A second sweep request is a no-op once stamped.
-    await t.withIdentity({ subject: `${owner}|session` }).mutation(api.messages.backfillConversationPages, { conversation_id: conv });
+    await t.withIdentity({ subject: `${owner}|session` }).mutation(api.conversationPages.backfill, { conversation_id: conv });
     const rows = await t.run((ctx) => ctx.db.query("conversation_pages").collect());
     expect(rows.length).toBe(2);
   });

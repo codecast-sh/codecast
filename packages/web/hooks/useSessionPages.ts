@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useMutation } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useWatchEffect } from "./useWatchEffect";
 import { useConvexSync } from "./useConvexSync";
 import { applyCollectionFeed, useFeederError } from "./useSyncCollection";
 import { shareTokenArg } from "../lib/shareTokenScope";
@@ -30,9 +31,9 @@ export function useSessionPages(conversationId: string | null, enabled = true): 
   // History from before conversation_pages has no rows yet: ask the server to
   // sweep it, once per opened conversation (it stamps the conversation and
   // no-ops on every later call).
-  const backfillPages = useMutation(api.messages.backfillConversationPages);
+  const backfillPages = useMutation(api.conversationPages.backfill);
   const backfilledRef = useRef<string | null>(null);
-  useEffect(() => {
+  useWatchEffect(() => {
     if (!enabled || !conversationId || backfilledRef.current === conversationId) return;
     backfilledRef.current = conversationId;
     backfillPages({ conversation_id: conversationId as Id<"conversations"> }).catch(() => {});

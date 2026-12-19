@@ -12,6 +12,7 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["message_thinking", "by_conversation_message"],
   ["message_tool_inputs", "by_conversation_message"],
   ["conversation_images", "by_conversation_id"],
+  ["conversation_pages", "by_conversation_slug"],
   ["conversation_summaries", "by_conversation_id"],
   ["session_insights", "by_conversation_id"],
   ["side_answers", "by_conversation_user"],
