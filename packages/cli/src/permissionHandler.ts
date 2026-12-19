@@ -9,8 +9,9 @@ export interface PermissionDecision {
   message?: string;
   /** The approval keeps the call's rules. */
   remember?: boolean;
-  /** Answered by codecast's rules before any card: a saved rule, or a session nobody watches. */
-  settled?: "rule" | "unattended";
+  /** Answered before any card: a saved rule, a session nobody watches, or the
+   *  machine's setting that Claude never asks (claudeNeverAsks). */
+  settled?: "rule" | "unattended" | "never_asks";
 }
 
 /** Where a prompt came from, shown on its card so a person can tell who is
@@ -54,6 +55,22 @@ export async function settlePermission(
   return verdict.action === "allow"
     ? { approved: true, settled: "rule" }
     : { approved: false, message: verdict.message, settled: verdict.reason === "unattended" ? "unattended" : "rule" };
+}
+
+/** settlePermission for a session the machine's setting says never asks
+ *  (claudeNeverAsks): a saved rule still answers first, so a person's deny
+ *  wins, and a call that would have reached a person, or been denied because
+ *  nobody watches, is allowed instead. */
+export async function settleOrNeverAsk(
+  syncService: SyncService,
+  conversationId: string,
+  request: PermissionRuleRequest,
+  neverAsks: boolean,
+  log: (msg: string) => void,
+): Promise<PermissionDecision | null> {
+  const settled = await settlePermission(syncService, conversationId, request, log);
+  if (!neverAsks || (settled && settled.settled !== "unattended")) return settled;
+  return { approved: true, settled: "never_asks" };
 }
 
 export async function handlePermissionRequest(
