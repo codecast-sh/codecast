@@ -376,7 +376,6 @@ export async function levelCheckout(cwd: string, target: string, opts: { rewritt
   return result;
 }
 
-/** A blob's object id, as git names the bytes (what `worktreeBlobs` reads back from disk). */
 /** Pathspec bytes per git call: far under ARG_MAX (1 MB on macOS, 2 MB on Linux) with room for the environment. */
 const PATHSPEC_BATCH_BYTES = 128 * 1024;
 
@@ -409,6 +408,7 @@ export async function gitOverPaths(root: string, args: string[], paths: string[]
   return out;
 }
 
+/** A blob's object id, as git names the bytes (what `worktreeBlobs` reads back from disk). */
 const blobSha = (bytes: Buffer) => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 
 /** What a level changed, so a lost swap puts it back: each written file's bytes as its write found them, and the index entries. */
