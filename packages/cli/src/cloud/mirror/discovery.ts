@@ -642,10 +642,11 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
       return;
     }
     if (!actual.isFile()) return;
-    // A file behind a tracked in-project link is judged and carried once, at
-    // its real path (locateDir), whichever name reaches it first; a name that
-    // reaches it later inherits its credential verdict.
-    const located = projectPath !== null ? path.join(yield* locateDir(path.dirname(logical)), path.basename(logical)) : logical;
+    // A file behind a tracked in-project link, or one that is itself a tracked
+    // link (union-mobile's outreach/.claude/skills/*/SKILL.md), is judged and
+    // carried once, at its real path (locateDir), whichever name reaches it
+    // first; a name that reaches it later inherits its credential verdict.
+    const located = projectPath !== null ? yield* locateDir(logical) : logical;
     if (scanned.has(logical) || scanned.has(located)) {
       if (credentialPaths.has(located)) credentialPaths.add(logical);
       return;
