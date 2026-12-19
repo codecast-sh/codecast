@@ -76,8 +76,9 @@ test("a decision with a priority card draws the card, its question and the conte
   expect(container.querySelectorAll("[data-pcc-row]").length).toBe(card.changes.length);
   expect(q("[data-card-headline]").textContent).toBe("Should your priorities follow what you worked on today?");
   expect(q(".pcc-case").textContent).toBe("A third of what you typed went to checkout.");
-  // The three answers are the card's own; no option per change is listed.
-  expect(container.querySelectorAll("[data-option]").length).toBe(3);
+  // The two answers are the card's own, under an open box for the person's words; no option per change is listed.
+  expect(container.querySelectorAll("[data-option]").length).toBe(2);
+  expect(q("[data-pcc-write] textarea")).not.toBeNull();
 }, 30_000);
 
 test("unticking two changes and Accept sends the ticked changes' option indexes", async () => {
@@ -111,9 +112,8 @@ test("Accept none dismisses the row, and the card records none accepted", async 
   expect(container.querySelectorAll("[data-pcc-row]:not(.is-off)").length).toBe(0);
 });
 
-test("Something else sends the person's words as a text answer", async () => {
+test("the person's own words go back as a text answer", async () => {
   const { container, answers, q, row } = await mount(seed());
-  await act(() => { (container.querySelector('[data-option="2"]') as HTMLElement).click(); });
   const box = q("[data-pcc-write] textarea") as HTMLTextAreaElement;
   box.value = "Keep checkout where it is.";
   await act(() => { q("[data-pcc-send]").click(); });

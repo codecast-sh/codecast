@@ -9,9 +9,9 @@ const WORDS_PLACEHOLDER = "Answer in your own words";
 // A decision docked above the composer, in the Modern style (the folded
 // SessionDecisionCard branches here). Classic folds an advisory ask to a pill
 // whose question is a tooltip; Modern docks the ask itself: the loud card
-// (ModernAsk) with the question, its options as 32px Buttons (the agent's
-// default, else the first, primary), a field for an answer in the person's
-// own words, and the first lines of its reasoning under the question, since a
+// (ModernAsk) with the question, a field for an answer in the person's own
+// words, ahead of the options (CC-design-5), its options as 32px Buttons (the
+// agent's default, else the first, primary), and the first lines of its reasoning under the question, since a
 // question alone rarely carries enough to answer it. Expand, at the card's top
 // right beside its place in the queue, opens the whole sheet with all of the
 // reasoning and its keys; so does pressing the excerpt. An ask the card cannot
@@ -147,6 +147,20 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
         </button>
       )}
       {proceeding && <div className="-mt-1.5 mb-3 text-meta text-sol-text-dim" data-decision-proceeding="">{proceeding}</div>}
+      {/* The person's own words lead (CC-design-5); the options are shortcuts under them. */}
+      {onAnswerText && (
+        <form className={`flex min-w-0 items-center gap-2 ${drawn ? "mb-2" : ""}`} onSubmit={(e) => { e.preventDefault(); if (text.trim()) onAnswerText(text.trim()); }}>
+          <Input
+            value={text}
+            onChange={(e) => onText(e.target.value)}
+            placeholder={WORDS_PLACEHOLDER}
+            aria-label={WORDS_PLACEHOLDER}
+            data-decision-words
+            className="h-control-md min-w-0 flex-1 text-ui"
+          />
+          <Button type="submit" size="md" variant="outline" disabled={!text.trim()}>Send</Button>
+        </form>
+      )}
       {drawn && (
         <div className="flex flex-wrap items-center gap-2" data-decision-options>
           {options.map((o) => (
@@ -167,21 +181,6 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
         </div>
       )}
       {thread}
-      {onAnswerText && (
-        <>
-          <form className={`flex min-w-0 items-center gap-2 ${drawn ? "mt-2" : ""}`} onSubmit={(e) => { e.preventDefault(); if (text.trim()) onAnswerText(text.trim()); }}>
-            <Input
-              value={text}
-              onChange={(e) => onText(e.target.value)}
-              placeholder={WORDS_PLACEHOLDER}
-              aria-label={WORDS_PLACEHOLDER}
-              data-decision-words
-              className="h-control-md min-w-0 flex-1 text-ui"
-            />
-            <Button type="submit" size="md" variant="outline" disabled={!text.trim()}>Send</Button>
-          </form>
-        </>
-      )}
       {others.length > 0 && onPick && (
         <ul className="-mx-2 mt-3 border-t border-sol-border pt-1.5" data-decision-others>
           {rows.map((a) => (

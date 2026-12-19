@@ -29,7 +29,7 @@ import {
 } from "@codecast/shared/contracts/changeCard";
 import { useInboxStore, type DecisionAnswerInput, type DecisionDetailItem, type SessionDecisionItem } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
-import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
+import { useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { hasOpenModal } from "../../shortcuts";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
@@ -952,12 +952,10 @@ export function ChangeCardAnswer({
   /** Each answer says what it does under its word (the option's description), for a reader who decides from the card alone. */
   describe?: boolean;
 }) {
-  // The note and whether it is open live in the decision's draft, so a fold
-  // or a page change never loses a half-written Revise.
-  const [draft, patchDraft] = useDecisionDraft<{ note: string; noteOpen: boolean }>(decision._id);
-  const noteOpen = !!draft.noteOpen;
+  // The note lives in the decision's draft, so a fold or a page change never
+  // loses a half-written Revise. Its box is open ahead of the verdicts
+  // (CC-design-5): what should change, in the person's words, goes back as Revise.
   const [note, setNote] = useDecisionDraftText(decision._id, "note");
-  const setNoteOpen = useCallback((open: boolean) => patchDraft({ noteOpen: open }), [patchDraft]);
   const [error, setError] = useState(false);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const line = size === "line";
@@ -988,11 +986,6 @@ export function ChangeCardAnswer({
 
   // The card's suggested note (its author's ask) is where a Revise starts; the person edits or sends it.
   const suggested = decision.card?.ask?.trim() ?? "";
-  const openNote = useCallback(() => {
-    if (!note.trim() && suggested) setNote(suggested);
-    setNoteOpen(true);
-    setTimeout(() => noteRef.current?.focus(), 0);
-  }, [setNoteOpen, note, suggested, setNote]);
   const sendRevise = useCallback(() => {
     const input = reviseAnswer(indexes.revise, note);
     if (!input) { setError(true); noteRef.current?.focus(); return; }
@@ -1007,12 +1000,18 @@ export function ChangeCardAnswer({
   const sent = useCallback((v: ChangeVerdict) => {
     if (line) toast.success(`${verdictLabel(v)} sent`, { description: decision.card?.cause.title });
   }, [line, decision.card]);
+  // Revise with words in the box sends them; with the box empty it starts the
+  // box at the card's suggested note, for the person to edit or send.
+  const openNote = useCallback(() => {
+    if (!note.trim() && suggested) setNote(suggested);
+    setTimeout(() => noteRef.current?.focus(), 0);
+  }, [note, suggested, setNote]);
   const pick = useCallback((v: ChangeVerdict) => {
-    if (v === "revise") return openNote();
+    if (v === "revise") return note.trim() ? sendRevise() : openNote();
     if (v === "ship" && realShip) return setReviewing(true);
     onAnswer({ index: indexes[v] });
     sent(v);
-  }, [onAnswer, indexes, openNote, realShip, sent]);
+  }, [onAnswer, indexes, note, sendRevise, openNote, realShip, sent]);
   // Ship on a line run's card is the One Ship control's press (ship.ts):
   // the same action the task, session and PR buttons run, which answers
   // the card on its own rail and records the ship run against it.
@@ -1034,7 +1033,7 @@ export function ChangeCardAnswer({
       if (!answerKeyAllowed(e, keyScope)) return;
       const target = e.target as HTMLElement | null;
       if (target === noteRef.current) {
-        if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); setNoteOpen(false); setError(false); }
+        if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); noteRef.current?.blur(); setError(false); }
         if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.stopImmediatePropagation(); sendRevise(); }
         return;
       }
@@ -1058,7 +1057,7 @@ export function ChangeCardAnswer({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, indexes, current, pick, sendRevise, onDismiss, setNoteOpen, line, armed, commit]);
+  }, [keys, keyScope, indexes, current, pick, sendRevise, onDismiss, line, armed, commit]);
 
   const compact = size !== "full";
   const order: ChangeVerdict[] = (["ship", "revise", "drop"] as ChangeVerdict[]).sort((a, b) => indexes[a] - indexes[b]);
@@ -1070,7 +1069,7 @@ export function ChangeCardAnswer({
     if (v === "revise") rowRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
     pick(v);
   }, [pick]);
-  const showCaption = caption && !!recommended && !current && !noteOpen && !line;
+  const showCaption = caption && !!recommended && !current && !line;
   return (
     <div className={`change-card-answer ${line ? "is-line" : ""}`} data-card-answer>
       {/* Which is recommended, and on a full surface why, in one muted line
@@ -1081,6 +1080,28 @@ export function ChangeCardAnswer({
           {wentAhead ? <>The agent went ahead with <span className="cc-course-verdict">{verdictLabel(wentAhead)}</span>. Pick another to change course.</> : <>{record ? `${record}. ` : ""}Pick another to change course.</>}
         </p>
       )}
+      {/* What should change, open before anyone presses Revise (CC-design-5). */}
+      <div className="cc-note cc-tone-yellow">
+        <textarea
+          ref={noteRef}
+          value={note}
+          onChange={(e) => { setNote(e.target.value); if (error) setError(false); }}
+          rows={compact ? 1 : 2}
+          placeholder="What should change? This goes back to build."
+          className={`cc-note-field ${error ? "is-error" : ""}`}
+          onKeyDown={(e) => {
+            if (keys) return; // the window listener has it
+            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRevise(); }
+            if (e.key === "Escape") { noteRef.current?.blur(); setError(false); }
+          }}
+        />
+        {(note.trim() || error) && (
+          <div className="flex items-center gap-3 mt-1 text-meta text-sol-text-dim">
+            {note.trim() && <button onClick={sendRevise} className="flex items-center gap-1 hover:text-sol-text"><KeyCap size="xs">return</KeyCap><span>send Revise</span></button>}
+            {error && <span className="cc-text-red">Say what should change.</span>}
+          </div>
+        )}
+      </div>
       <div ref={rowRef} className={`cc-verdicts ${compact ? "is-compact" : ""} ${line ? "is-line" : ""} ${describe && !line ? "is-described" : ""}`}>
         {/* The row has no course line, so the course the agent took is said
             beside the chips, or the check on its chip reads as a verdict. */}
@@ -1095,7 +1116,7 @@ export function ChangeCardAnswer({
             aria-expanded={v === "ship" && realShip ? reviewing : undefined}
             disabled={current === v}
             data-verdict={v}
-            className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current ? "is-recommended" : ""} ${current === v ? "is-current" : ""} ${wentAhead === v ? "is-taken" : ""} ${v === "revise" && noteOpen ? "is-open" : ""} ${armed === v ? "is-armed" : ""} ${v === "ship" && weakShip && !current ? "is-weak" : ""}`}
+            className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current ? "is-recommended" : ""} ${current === v ? "is-current" : ""} ${wentAhead === v ? "is-taken" : ""} ${v === "revise" && note.trim() ? "is-open" : ""} ${armed === v ? "is-armed" : ""} ${v === "ship" && weakShip && !current ? "is-weak" : ""}`}
             title={wentAhead === v ? `The agent went ahead with ${verdictLabel(v)}` : v === "ship" && weakShip ? `Not every failing case passes yet. ${decision.options[indexes[v]]?.description ?? ""}`.trim() : recommended === v && why ? `Suggested: ${why}` : decision.options[indexes[v]]?.description}
           >
             {showKeys && indexes[v] < 9 && current !== v && <KeyCap size="xs">{String(indexes[v] + 1)}</KeyCap>}
@@ -1138,28 +1159,6 @@ export function ChangeCardAnswer({
           <KeyCap size="xs">return</KeyCap><span>{armed === "dismiss" ? "close without answering" : verdictLabel(armed)}</span>
           <KeyCap size="xs">esc</KeyCap><span className="text-sol-text-dim">cancel</span>
         </p>
-      )}
-      {noteOpen && (
-        <div className="cc-note cc-tone-yellow">
-          <textarea
-            ref={noteRef}
-            value={note}
-            onChange={(e) => { setNote(e.target.value); if (error) setError(false); }}
-            rows={compact ? 2 : 3}
-            placeholder="What should change? This goes back to build."
-            className={`cc-note-field ${error ? "is-error" : ""}`}
-            onKeyDown={(e) => {
-              if (keys) return; // the window listener has it
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRevise(); }
-              if (e.key === "Escape") { setNoteOpen(false); setError(false); }
-            }}
-          />
-          <div className="flex items-center gap-3 mt-1 text-meta text-sol-text-dim">
-            <button onClick={sendRevise} className="flex items-center gap-1 hover:text-sol-text"><KeyCap size="xs">return</KeyCap><span>send Revise</span></button>
-            <button onClick={() => { setNoteOpen(false); setError(false); }} className="flex items-center gap-1 hover:text-sol-text"><KeyCap size="xs">esc</KeyCap><span>cancel</span></button>
-            {error && <span className="cc-text-red">Say what should change.</span>}
-          </div>
-        </div>
       )}
       {size === "full" && offscreen && (
         <div className="cc-dock" data-cc-dock>

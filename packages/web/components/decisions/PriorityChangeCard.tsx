@@ -215,9 +215,8 @@ function RunFacts({ run }: { run: PriorityCard["run"] }) {
 
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && b.every((id) => a.includes(id));
 
-/** The card's own answers, in the proposal's option rows; the third opens a box for the person's words. */
+/** The card's own answers: a box for the person's words, open and first (CC-design-5), then the proposal's option rows. */
 function Answers({ total, ticked, suggested, onAnswer, keys }: { total: number; ticked: string[]; suggested: string[]; onAnswer: (a: PriorityCardAnswer) => void; keys: boolean }) {
-  const [writing, setWriting] = useState(false);
   // Uncontrolled: a keystroke here re-renders nothing.
   const box = useRef<HTMLTextAreaElement>(null);
   const options: DecisionOption[] = [
@@ -227,7 +226,6 @@ function Answers({ total, ticked, suggested, onAnswer, keys }: { total: number; 
       // Suggested names the pass's own pick: only while the ticks are exactly the ones the card opened with.
       : { label: `${acceptLabel(ticked.length, total)}${sameIds(ticked, suggested) ? " (Suggested)" : ""}`, description: "They show on your priorities page now. Undo from there." },
     { label: "Accept none", description: "These merges won't be proposed again." },
-    { label: "Something else…", description: "Say what the pass got wrong." },
   ];
   const send = () => {
     const text = box.current?.value.trim();
@@ -235,26 +233,19 @@ function Answers({ total, ticked, suggested, onAnswer, keys }: { total: number; 
   };
   return (
     <div className="pcc-answers" data-pcc-answers>
+      <div className="pcc-write" data-pcc-write>
+        <Textarea ref={box} rows={2} placeholder="Say what the pass got wrong, in your own words" aria-label="What the pass got wrong" />
+        <div className="pcc-write-actions">
+          <Button type="button" size="sm" variant="outline" onClick={send} data-pcc-send>Send</Button>
+        </div>
+      </div>
       <DecisionOptionList
         options={options}
         keys={keys}
         tone={(n) => (n === 0 ? "primary" : "plain")}
         held={(n) => (n === 0 && ticked.length === 0 ? "Nothing ticked" : undefined)}
-        onPick={(n) => {
-          if (n === 0) onAnswer({ kind: "accept", ids: ticked });
-          else if (n === 1) onAnswer({ kind: "none" });
-          else setWriting(true);
-        }}
+        onPick={(n) => (n === 0 ? onAnswer({ kind: "accept", ids: ticked }) : onAnswer({ kind: "none" }))}
       />
-      {writing && (
-        <div className="pcc-write" data-pcc-write>
-          <Textarea ref={box} autoFocus rows={3} placeholder="What should change instead?" />
-          <div className="pcc-write-actions">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setWriting(false)}>Cancel</Button>
-            <Button type="button" size="sm" onClick={send} data-pcc-send>Send</Button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

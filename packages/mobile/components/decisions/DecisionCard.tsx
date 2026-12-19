@@ -175,7 +175,6 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   }
   const kind = row.kind ?? 'single';
   const otherText = draft.otherText ?? '';
-  const writing = !!draft.otherOpen || !!otherText;
   const settled = settledOf(row);
 
   return (
@@ -198,6 +197,21 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
             </CollapsibleBody>
           ) : null}
           {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} kicker="Report" height={220} /> : null}
+          {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
+          {kind === 'single' ? (
+            <View style={{ gap: 8 }}>
+              <TextInput
+                style={styles.input}
+                value={otherText}
+                onChangeText={(t) => patchDraft({ otherText: t })}
+                placeholder="Answer in your own words"
+                placeholderTextColor={Theme.inputPlaceholder}
+                accessibilityLabel="Answer in your own words"
+                multiline
+              />
+              {otherText.trim() ? <AnswerButton look={look} label="Send" onPress={() => answer({ text: otherText.trim() })} /> : null}
+            </View>
+          ) : null}
           <AnswerControls
             decisionId={decisionId}
             decision={{ options, form: row.form, kind }}
@@ -206,26 +220,8 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
             proceedingWith={row.blocking ? undefined : row.default_option}
             guarded={(i) => approveNeedsPresence(row, i)}
           />
-          {kind === 'single' && writing ? (
-            <View style={{ gap: 8 }}>
-              <TextInput
-                style={styles.input}
-                value={otherText}
-                onChangeText={(t) => patchDraft({ otherText: t })}
-                placeholder="Your answer"
-                placeholderTextColor={Theme.inputPlaceholder}
-                autoFocus
-                multiline
-              />
-              {otherText.trim() ? <AnswerButton look={look} label="Send" onPress={() => answer({ text: otherText.trim() })} /> : null}
-            </View>
-          ) : null}
           <View style={styles.footer}>
-            {kind === 'single' && !writing ? (
-              <Pressable onPress={() => patchDraft({ otherOpen: true })} hitSlop={8}>
-                <Text style={styles.footerText}>Own words</Text>
-              </Pressable>
-            ) : <View />}
+            <View />
             <View style={styles.footerRight}>
               <Pressable onPress={() => answer({ dismiss: true })} hitSlop={8}>
                 <Text style={styles.footerText}>Dismiss</Text>

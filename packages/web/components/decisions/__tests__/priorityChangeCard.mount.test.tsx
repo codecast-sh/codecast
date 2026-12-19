@@ -112,7 +112,8 @@ test("the answers say accept, none, or the person's words", async () => {
   expect(answers[0]).toEqual({ kind: "accept", ids: card.changes.map((c) => c.id).filter((id) => id !== "c10") });
   await act(() => { (container.querySelector('[data-option="1"]') as HTMLElement).click(); });
   expect(answers[1]).toEqual({ kind: "none" });
-  await act(() => { (container.querySelector('[data-option="2"]') as HTMLElement).click(); });
+  // The box for the person's words is open from the start, not behind a third option.
+  expect(container.querySelector('[data-option="2"]')).toBeNull();
   const box = container.querySelector("[data-pcc-write] textarea") as HTMLTextAreaElement;
   box.value = "Keep checkout at #9 until the holiday freeze.";
   await act(() => { (container.querySelector("[data-pcc-send]") as HTMLElement).click(); });
