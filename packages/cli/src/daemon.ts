@@ -33279,7 +33279,10 @@ async function main(): Promise<void> {
         // rules answer, the status sink must not open a card for it (as on the
         // hook path), or a call the rules settle still flashes a card and a push.
         permissionSettling.set(sessionId, (permissionSettling.get(sessionId) ?? 0) + 1);
-        const neverAsks = claudeNeverAsks(input.toolName, claudeSdkBackend?.permissionModeFor(convId), readConfig());
+        // The rule reads Claude's setting, so it decides Claude sessions only; a Grok
+        // session on this backend keeps the mode its own launch flags chose.
+        const neverAsks = claudeSdkBackend?.specFor(convId)?.agent !== "grok"
+          && claudeNeverAsks(input.toolName, claudeSdkBackend?.permissionModeFor(convId), readConfig());
         const settled = await settleOrNeverAsk(syncService, convId, input.ruleRequest, neverAsks, log).finally(() => {
           const left = (permissionSettling.get(sessionId) ?? 1) - 1;
           if (left > 0) permissionSettling.set(sessionId, left); else permissionSettling.delete(sessionId);
