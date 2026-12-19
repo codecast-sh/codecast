@@ -49,7 +49,8 @@ beforeEach(() => {
     claude_profiles: { hash: "a", collected_at: 1, can_launch: true, profiles: [{ id: "go", models: [{ id: "kimi-k3", name: "Kimi K3", aliases: [] }] }] },
     claude_profile_looks: { go: { name: "OpenCode Go", icon: "kimi", color: "violet" } },
     codex_profiles: { hash: "b", collected_at: 1, can_launch: true, profiles: [{ id: "work", models: [{ id: "gpt-6-astra", name: "Astra" }] }] },
-    agent_profile_looks: { codex: { work: { name: "Work login", icon: "star", color: "green" } } },
+    opencode_profiles: { hash: "c", collected_at: 1, can_launch: true, profiles: [{ id: "go", models: [{ id: "opencode-go/kimi-k3" }, { id: "opencode-go/glm-5", name: "GLM 5" }] }] },
+    agent_profile_looks: { codex: { work: { name: "Work login", icon: "star", color: "green" } }, opencode: { go: { name: "Go plan", icon: "star", color: "orange" } } },
   }];
 });
 
@@ -120,5 +121,28 @@ test("a Claude profile on a Codex row, or a Codex profile on a Claude row, dress
   const other = render(React.createElement(icon.SessionAgentIcon, { row: { agent_type: "codex", claude_profile: "go" } }));
   expect(other.querySelector("svg path")?.getAttribute("d") ?? "").not.toContain("M5 4h3.2");
   render(React.createElement(icon.SessionAgentIcon, { row: { agent_type: "claude_code", codex_profile: "work" } }));
+  expect(reads).toBe(0);
+});
+
+const OPENCODE = { agent_type: "opencode", opencode_profile: "go", opencode_profile_model: "opencode-go/glm-5", owner_device_id: "laptop" };
+
+test("an OpenCode profile session draws the profile's icon in its own color, live", () => {
+  const svg = render(React.createElement(icon.SessionAgentIcon, { row: OPENCODE })).querySelector("svg");
+  expect(svg?.getAttribute("class")).toContain("text-sol-orange");
+  storeState.machineRoster = [{ ...storeState.machineRoster[0], agent_profile_looks: { opencode: { go: { icon: "star", color: "violet" } } } }];
+  expect(render(React.createElement(icon.SessionAgentIcon, { row: OPENCODE })).querySelector("svg")?.getAttribute("class")).toContain("text-sol-violet");
+});
+
+test("an OpenCode profile session's model reads its display name when the profile lists one, the id alone when not", () => {
+  expect(render(React.createElement(modelText.SessionModelText, { row: OPENCODE, model: "opencode-go/glm-5", compact: true })).textContent).toBe("GLM 5");
+  expect(render(React.createElement(modelText.SessionModelText, { row: OPENCODE, model: "opencode-go/kimi-k3", compact: true })).textContent).not.toContain("GLM");
+  reads = 0;
+  render(React.createElement(modelText.SessionModelText, { row: { agent_type: "opencode" }, model: "opencode-go/glm-5" }));
+  expect(reads).toBe(0);
+});
+
+test("a Codex profile on an OpenCode row dresses nothing", () => {
+  reads = 0;
+  render(React.createElement(icon.SessionAgentIcon, { row: { agent_type: "opencode", codex_profile: "work" } }));
   expect(reads).toBe(0);
 });

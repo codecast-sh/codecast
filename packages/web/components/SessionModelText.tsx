@@ -14,7 +14,7 @@ export function SessionModelText({ row, model, compact = false, profile }: { row
 }
 
 function ProfiledModelText({ row, model, compact }: { row: ProfileRow; model: string; compact: boolean }) {
-  const name = useSessionProfile({ ...row, claude_profile_model: model, codex_profile_model: model })?.modelName ?? null;
+  const name = useSessionProfile({ ...row, claude_profile_model: model, codex_profile_model: model, opencode_profile_model: model })?.modelName ?? null;
   return <ModelWords agentType={row.agent_type} model={model} name={name} compact={compact} />;
 }
 

@@ -264,7 +264,7 @@ export const SessionCard = memo(function SessionCard({
   const profile = useMemo(
     () => sessionProfileFor(profileDevice as any, session),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [profileDevice, profileId, session.agent_type, session.claude_profile_model, session.codex_profile_model, session.model],
+    [profileDevice, profileId, session.agent_type, session.claude_profile_model, session.codex_profile_model, session.opencode_profile_model, session.model],
   );
   // Where the session runs, when that is worth a glance: any cloud machine,
   // or another of your machines when this window knows which one it is on.

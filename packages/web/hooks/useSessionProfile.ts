@@ -11,7 +11,7 @@ export type ProfileRow = SessionProfileRow & {
 
 /**
  * The look (name, icon, color) and model display name of the provider profile
- * a session runs under (Claude Code's or Codex's), read live from its machine's
+ * a session runs under (Claude Code's, Codex's or OpenCode's), read live from its machine's
  * roster row (never copied onto the session). Null when the session has no
  * profile.
  *
@@ -36,6 +36,7 @@ export function profileRowOfLive(
   live: {
     claudeProfile?: string; claudeProfileModel?: string;
     codexProfile?: string; codexProfileModel?: string;
+    opencodeProfile?: string; opencodeProfileModel?: string;
     ownerDeviceId?: string | null; targetDeviceId?: string;
   } | undefined,
   agentType: string | undefined,
@@ -47,6 +48,8 @@ export function profileRowOfLive(
     claude_profile_model: live?.claudeProfileModel,
     codex_profile: live?.codexProfile,
     codex_profile_model: live?.codexProfileModel,
+    opencode_profile: live?.opencodeProfile,
+    opencode_profile_model: live?.opencodeProfileModel,
     model,
     owner_device_id: live?.ownerDeviceId,
     target_device_id: live?.targetDeviceId,

@@ -21,6 +21,8 @@ export interface SessionProfileRow {
   claude_profile_model?: string | null;
   codex_profile?: string | null;
   codex_profile_model?: string | null;
+  opencode_profile?: string | null;
+  opencode_profile_model?: string | null;
   model?: string | null;
 }
 
@@ -30,6 +32,7 @@ export interface SessionProfileRow {
 const SESSION_PROFILE_AGENTS: Record<string, { profile: keyof SessionProfileRow; model: keyof SessionProfileRow; lookup: "claude" | AgentProfileAgent }> = {
   claude_code: { profile: "claude_profile", model: "claude_profile_model", lookup: "claude" },
   codex: { profile: "codex_profile", model: "codex_profile_model", lookup: "codex" },
+  opencode: { profile: "opencode_profile", model: "opencode_profile_model", lookup: "opencode" },
 };
 
 /** The profile a row runs under, whatever its agent: null for a session with none (or an agent with no profiles). */
