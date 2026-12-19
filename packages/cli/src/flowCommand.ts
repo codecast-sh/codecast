@@ -510,7 +510,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // The change on its own branch and worktree, named as the run's isolated stations name theirs.
       const worktree = runSlug(graph, { task_id: task }, "run");
       const runDir = lineRunDir(top, worktree);
-      const { writeFrozenChange, freezeSessionChange } = await import("./workflow/flowChange.js");
+      const { freezeSessionChange } = await import("./workflow/flowChange.js");
       const { branchHead } = await import("./workflow/originBranch.js");
       let change: import("./workflow/flowChange.js").FrozenChange | null = null;
       // A worktree an earlier run of this change made, read before its branch moves (workflow/runBranch.ts earlierRunTree).
@@ -551,15 +551,14 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         if (!opts.json) console.error(dim(`  making worktree ${worktree} on ${change.branch} (its setup can take a few minutes)`));
         // A rerun moved the branch under the worktree an earlier run made, or brought another branch (putChangeInWorktree).
         const { runHandsVia } = await import("./lineTrialBranch.js");
-        const { putChangeInWorktree } = await import("./workflow/flowChange.js");
-        await putChangeInWorktree(top, worktree, earlier, change, task!, async () => {
+        const { makeChangeWorktree } = await import("./workflow/runBranch.js");
+        await makeChangeWorktree(top, runDir, worktree, earlier, change, task!, async () => {
           // No port: no station of a change runs a dev server of its own, and `cast dev` takes a free one if asked (ct-101923).
           // Bounded: an acquire that never returns would hold the run's start with nothing said (ct-112040).
           const ws = await acquireWithin(["ws", "acquire", worktree, "--branch", change!.branch, "--skip-pool", "--no-ports", "--json"], top);
           if (ws.stopped) { console.error(acquireStoppedLine(worktree, ws.stopped)); process.exit(1); }
           if (ws.code !== 0) { console.error(acquireFailureLine(worktree, ws.out, ws.err)); process.exit(1); }
         }, runHandsVia((route, body) => deps.cliPost(route, body))).catch((err: Error) => { console.error(err.message); process.exit(1); });
-        writeFrozenChange(runDir, change);
       }
 
       const runArgs = workflowRunArgs(found, task!, shipsPersonal ? personalHandoff(top, task!) : null);

@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch.js";
+import { claimRunBranch, makeChangeWorktree, YOUNG_TREE_MS, type RunLiveness } from "./runBranch.js";
 import { lineRunDir } from "./runner.js";
 import { writeFrozenChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 
@@ -275,6 +275,15 @@ describe("a freeze onto the task's branch (ct-98893)", () => {
     git(repo, "branch", "codecast/change-ct-4", "main");
     expect(await claimRunBranch(repo, "change-ct-4", "codecast/change-ct-4", { task: "ct-4", rewrites: true, live: live() })).toBeNull();
     expect(await claimRunBranch(repo, "change-ct-5", "codecast/change-ct-5", { task: "ct-5", rewrites: true, live: live() })).toBeNull();
+  });
+
+  // jx7aarxv:280: the freeze moved the branch, the worktree's install ran past its 20 minutes, and the retry refused the
+  // branch as commits no run had frozen, though the message for the stopped setup said a retry takes over.
+  test("goes ahead over its own freeze when the start stopped in the worktree's setup", async () => {
+    const stopped = new Error("cast ws acquire was still at \"running setup install\" after 20 minutes");
+    const setup = makeChangeWorktree(repo, lineRunDir(repo, OURS), OURS, null, frozen(git(repo, "rev-parse", BRANCH)), "ct-1", async () => { throw stopped; });
+    await expect(setup).rejects.toBe(stopped);
+    expect(await claimRunBranch(repo, OURS, BRANCH, { task: "ct-1", rewrites: true, live: live() })).toBeNull();
   });
 
   // H3: a placed run's freeze is recorded in placed-change.json, which the run here never reads as its own change.

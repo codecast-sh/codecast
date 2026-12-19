@@ -32,7 +32,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
-import { readFrozenChange, readPlacedChange } from "./flowChangeFile.js";
+import { readFrozenChange, readPlacedChange, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
 import { readRebaseChain } from "./rebaseRecord.js";
 import { lineRunsRoot, runTreeNames, runTreesOf } from "./runDirs.js";
 import { liveRunIdsOf, type LiveRunsOnDevice } from "./liveRuns.js";
@@ -239,6 +239,18 @@ export function earlierRunTree(earlierPath: string, resets: string | null): stri
     throw new Error(`The run's worktree ${earlier} holds uncommitted work from an earlier run; finish or clear it before running this change again`);
   }
   return earlier;
+}
+
+/**
+ * Make the run's worktree on the change a freeze put on its branch, the change recorded in `runDir` first. The freeze
+ * has already moved the branch, so a start stopped in the worktree's setup (an install past its 20 minutes, jx7aarxv:280)
+ * leaves the branch as this run's own freeze, and the retry takes it over (frozenTips) rather than refusing it as
+ * commits no run of the change froze.
+ */
+export async function makeChangeWorktree(repo: string, runDir: string, slug: string, earlier: string | null, change: FrozenChange, task: string, acquire: () => Promise<void>, hands?: RunHands): Promise<void> {
+  writeFrozenChange(runDir, change);
+  const { putChangeInWorktree } = await import("./flowChange.js");
+  await putChangeInWorktree(repo, slug, earlier, change, task, acquire, hands);
 }
 
 /** The files `tree` holds uncommitted, the first five named, or null when it holds none. */
