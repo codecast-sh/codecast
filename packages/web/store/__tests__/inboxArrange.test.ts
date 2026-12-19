@@ -240,6 +240,19 @@ describe("every grouping orders its sessions by the chosen sort", () => {
     expect(order({ inbox_group: "none", inbox_sort: "created" }).map(tagOf)).toEqual(order({ inbox_view_mode: "time" }).map(tagOf));
   });
 
+  it("a deferred session sinks to the end of its section in every sort", () => {
+    // s2 leads Priority (#1) and trails Created; s4 leads nothing. Deferring
+    // s2 then s4 sends both to the end, s4 under s2, whatever the sort.
+    const deferred = (id: string, at: number) => ({ ...rows.find((s) => tagOf(s) === id)!, is_deferred: true, inbox_deferred_at: at });
+    const extra = { sessions: Object.fromEntries(rows.map((s) => [s._id, s])) as Record<string, InboxSession> };
+    for (const d of [deferred("s2", NOW - 2 * MIN), deferred("s4", NOW - MIN)]) extra.sessions[d._id] = d;
+    const sectionOrder = (arrange: Record<string, unknown>) => order({ inbox_group: "status", ...arrange }, extra).filter((s) => IDS.includes(s._id)).map(tagOf);
+    for (const sort of ["recent", "created", "priority"] as const) {
+      expect(sectionOrder({ inbox_sort: sort }).slice(-2)).toEqual(["s2", "s4"]);
+    }
+    expect(sectionOrder({ inbox_sort: "created", inbox_sort_oldest_first: true }).slice(-2)).toEqual(["s2", "s4"]);
+  });
+
   it("a status sort orders inside each section and never moves a session across sections", () => {
     const sections = (o: InboxSession[]) => o.map((s) => (s._id === outsider._id ? "working" : "idle"));
     const byRecent = order({ inbox_group: "status", inbox_sort: "recent" });

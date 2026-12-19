@@ -2009,7 +2009,7 @@ import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings"
 export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
 import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips, LocaleClientUI } from "./clientPrefsTypes";
 import { watchRailFilter } from "./railFilterPersist";
-import { arrangeOfMode, arrangeRows, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
+import { arrangeOfMode, arrangeRows, compareDeferred, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
 
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
@@ -3294,15 +3294,6 @@ const sessionSortKey = (s: InboxSession, placement: { work_state: WorkState } | 
 
 // A session paired with its precomputed sort rank and its in-bucket sort key.
 type RankedSession = { s: InboxSession; rank: ReturnType<typeof sessionSortRank>; key: number };
-
-// Defer is "send to the end": deferred rows sink below the rest, in the order
-// they were deferred, so the latest defer lands under every earlier one
-// whatever its own event time.
-function compareDeferred(a: InboxSession, b: InboxSession): number {
-  if (!!a.is_deferred !== !!b.is_deferred) return a.is_deferred ? 1 : -1;
-  if (!a.is_deferred) return 0;
-  return (a.inbox_deferred_at ?? 0) - (b.inbox_deferred_at ?? 0);
-}
 
 // Comparator over precomputed ranks: the categorical tuple first, then the
 // class's own time key (ascending — the shared inboxSortTime orients it), then
