@@ -23,7 +23,8 @@ mock.module('@codecast/web/hooks/useQueryNoThrow', () => ({
     const name = getFunctionName(fn);
     if (name === 'conversations:getMessagesAroundTimestamp') {
       if (args !== 'skip') aroundArgs.push(args);
-      return { data: args === 'skip' ? undefined : { messages: [msg('before', TARGET_TS - 50), msg(TARGET, TARGET_TS), msg('after', TARGET_TS + 50)], has_more_above: true, has_more_below: true } };
+      // A window in flight is in flight for the route's own query too.
+      return { data: args === 'skip' || holdWindows ? undefined : { messages: [msg('before', TARGET_TS - 50), msg(TARGET, TARGET_TS), msg('after', TARGET_TS + 50)], has_more_above: true, has_more_below: true } };
     }
     if (name === 'messages:getMessageTimestamp' && args !== 'skip') return { data: serverTimestamp };
     return { data: undefined };
@@ -31,6 +32,9 @@ mock.module('@codecast/web/hooks/useQueryNoThrow', () => ({
 }));
 mock.module('@codecast/web/hooks/useConvexSync', () => ({ useConvexSync: () => {} }));
 const windowFetches: number[] = [];
+// Window fetches the test answers by hand (when `holdWindows` is on): the window is in flight.
+let holdWindows = false;
+let heldWindows: Array<(rows: unknown) => void> = [];
 const realInboxWarm = { ...(await import('@codecast/web/hooks/inboxWarm')) };
 mock.module('@codecast/web/hooks/inboxWarm', () => ({
   ...realInboxWarm,
@@ -41,7 +45,9 @@ mock.module('@codecast/web/hooks/inboxWarm', () => ({
   // The one-shot window jumpToTimestamp asks for, answered at once with a window around the timestamp.
   fetchMessagesAround: async (_c: unknown, _id: string, ts: number) => {
     windowFetches.push(ts);
-    return { messages: [msg('before', ts - 50), msg(TARGET, ts), msg('after', ts + 50)], has_more_above: true, has_more_below: true };
+    const window = { messages: [msg('before', ts - 50), msg(TARGET, ts), msg('after', ts + 50)], has_more_above: true, has_more_below: true };
+    if (!holdWindows) return window;
+    return new Promise((resolve) => { heldWindows.push(() => resolve(window)); });
   },
 }));
 
@@ -81,9 +87,11 @@ let manual = false;
 let held: Held[] = [];
 let setParamCalls: string[] = [];
 let unreachableCalls = 0;
+let clearParamCalls = 0;
+let abandonCalls = 0;
 let jumpedTo: number[] = [];
 
-function Screen({ initialParam, known, conv = CONV }: { initialParam?: string; known?: Record<string, number>; conv?: string }) {
+function Screen({ initialParam, known, conv = CONV, paramless = false }: { initialParam?: string; known?: Record<string, number>; conv?: string; paramless?: boolean }) {
   const [param, setParam] = React.useState<string | undefined>(initialParam);
   const [pending, setPending] = React.useState<string | null>(initialParam ?? null);
   const [dimmed, setDimmed] = React.useState(!!initialParam);
@@ -106,7 +114,10 @@ function Screen({ initialParam, known, conv = CONV }: { initialParam?: string; k
     scrollToLoaded: (id) => { scrolled.current.push(id); return true; },
     flash: () => {},
     jumpToTimestamp: (ts) => { jumpedTo.push(ts); hook.jumpToTimestamp(ts); },
-    setParams: (id) => { setParamCalls.push(id); setParam(id); },
+    // `paramless` keeps the route out of it, so only the window the hook loads can show a row.
+    setParams: (id) => { setParamCalls.push(id); if (!paramless) setParam(id); },
+    clearParam: () => { clearParamCalls++; setParam(undefined); },
+    abandonWindow: () => { abandonCalls++; hook.abandonJump(); },
     setPendingScrollId: setPending,
     onUnreachable: () => { unreachableCalls++; setDimmed(false); },
   });
@@ -127,16 +138,19 @@ function Screen({ initialParam, known, conv = CONV }: { initialParam?: string; k
 }
 
 const settle = () => TestRenderer.act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-async function mount(initialParam?: string, known?: Record<string, number>) {
+async function mount(initialParam?: string, known?: Record<string, number>, paramless = false) {
   windowFetches.length = 0;
   aroundArgs.length = 0;
   lookups = [];
   held = [];
   setParamCalls = [];
   unreachableCalls = 0;
+  clearParamCalls = 0;
+  abandonCalls = 0;
+  heldWindows = [];
   jumpedTo = [];
   let r!: import('react-test-renderer').ReactTestRenderer;
-  await TestRenderer.act(async () => { r = TestRenderer.create(<Screen initialParam={initialParam} known={known} />); });
+  await TestRenderer.act(async () => { r = TestRenderer.create(<Screen initialParam={initialParam} known={known} paramless={paramless} />); });
   await settle();
   await settle();
   return r;
@@ -225,7 +239,7 @@ describe('a ?message= deep link', () => {
 });
 
 const flush = () => TestRenderer.act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); });
-afterEach(() => { jest.useRealTimers(); manual = false; });
+afterEach(() => { jest.useRealTimers(); manual = false; holdWindows = false; });
 
 // The lookup is answered by hand, so the jump is in flight when the next thing happens.
 describe('a lookup still in flight when something else happens', () => {
@@ -365,4 +379,115 @@ describe('the safety timeout', () => {
     manual = true;
     return r;
   }
+});
+
+// The jump has started its window (jumpToTimestamp) and the reader moves on
+// before it lands: the window must not arrive later, and the route must not
+// keep pointing at the message they left.
+describe('a far jump whose window is still loading when the reader moves on', () => {
+  const landWindow = () => TestRenderer.act(async () => { heldWindows.forEach((land) => land(null)); await Promise.resolve(); });
+  const startJump = async (paramless: boolean) => {
+    serverTimestamp = { timestamp: TARGET_TS };
+    holdWindows = true;
+    const r = await mount(undefined, { [TARGET]: TARGET_TS }, paramless);
+    await TestRenderer.act(async () => { probe.jump(TARGET); });
+    await settle();
+    // In flight: the window was asked for and has not answered; the route names the message.
+    expect(windowFetches).toEqual([TARGET_TS]);
+    expect(probe.rows).not.toContain(TARGET);
+    expect(probe.dimmed).toBe(true);
+    return r;
+  };
+
+  test('cancel drops the window that arrives late', async () => {
+    const r = await startJump(true);
+    await TestRenderer.act(async () => { probe.cancel(); });
+    expect(abandonCalls).toBe(1);
+    await landWindow();
+    await settle();
+    expect(probe.rows).not.toContain(TARGET);
+    expect(probe.dimmed).toBe(false);
+    await TestRenderer.act(async () => { r.unmount(); });
+  });
+
+  test('cancel takes ?message= out of the route, so the target does not re-arm', async () => {
+    const r = await startJump(false);
+    expect(probe.param).toBe(TARGET);
+    await TestRenderer.act(async () => { probe.cancel(); });
+    expect(clearParamCalls).toBe(1);
+    expect(probe.param).toBeUndefined();
+    await landWindow();
+    await settle();
+    expect(probe.rows).not.toContain(TARGET);
+    expect(probe.pending).toBeNull();
+    expect(probe.dimmed).toBe(false);
+    await TestRenderer.act(async () => { r.unmount(); });
+  });
+
+  test('a jump to a loaded message abandons the earlier far jump the same way', async () => {
+    serverTimestamp = { timestamp: TARGET_TS };
+    const r = await mount(undefined, { [TARGET]: TARGET_TS, X: 700 }, true);
+    await TestRenderer.act(async () => { probe.jump(TARGET); });
+    await settle();
+    expect(probe.rows).toContain('before');
+    // A far jump to X, its window in flight, then a tap on a message the window holds.
+    holdWindows = true;
+    await TestRenderer.act(async () => { probe.jump('X'); });
+    expect(probe.dimmed).toBe(true);
+    await TestRenderer.act(async () => { probe.jump('before'); });
+    expect(abandonCalls).toBe(1);
+    expect(probe.dimmed).toBe(false);
+    await TestRenderer.act(async () => { r.unmount(); });
+  });
+
+  test('the safety timeout drops the window and the param as well as the dim', async () => {
+    serverTimestamp = { timestamp: TARGET_TS };
+    holdWindows = true;
+    const r = await mount(undefined, { [TARGET]: TARGET_TS });
+    jest.useFakeTimers();
+    await TestRenderer.act(async () => { probe.jump(TARGET); });
+    await TestRenderer.act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    expect(windowFetches).toEqual([TARGET_TS]);
+    expect(probe.param).toBe(TARGET);
+    expect(probe.dimmed).toBe(true);
+    await TestRenderer.act(async () => { jest.advanceTimersByTime(JUMP_SAFETY_TIMEOUT_MS); });
+    expect(abandonCalls).toBe(1);
+    expect(clearParamCalls).toBe(1);
+    expect(probe.param).toBeUndefined();
+    expect(probe.dimmed).toBe(false);
+    jest.useRealTimers();
+    await TestRenderer.act(async () => { r.unmount(); });
+  });
+
+  test('a jump that has landed is not abandoned by a later cancel: the param and window stay', async () => {
+    serverTimestamp = { timestamp: TARGET_TS };
+    const r = await mount(undefined, { [TARGET]: TARGET_TS });
+    await TestRenderer.act(async () => { probe.jump(TARGET); });
+    await settle();
+    expect(probe.rows).toContain(TARGET);
+    await TestRenderer.act(async () => { probe.cancel(); });
+    expect(abandonCalls).toBe(0);
+    expect(clearParamCalls).toBe(0);
+    expect(probe.rows).toContain(TARGET);
+    await TestRenderer.act(async () => { r.unmount(); });
+  });
+
+  test('a cancel while the lookup is still out touches neither the hook nor the route', async () => {
+    serverTimestamp = { timestamp: TARGET_TS };
+    manual = true;
+    const r = await mount();
+    await TestRenderer.act(async () => { probe.jump('X'); });
+    await TestRenderer.act(async () => { probe.cancel(); });
+    expect(abandonCalls).toBe(0);
+    expect(clearParamCalls).toBe(0);
+    await TestRenderer.act(async () => { r.unmount(); });
+  });
+
+  test('a session change leaves the next session\'s hook and route alone', async () => {
+    const r = await startJump(false);
+    await TestRenderer.act(async () => { r.update(<Screen known={{ [TARGET]: TARGET_TS }} conv="k57otherconversation0000000000002" />); });
+    expect(abandonCalls).toBe(0);
+    expect(clearParamCalls).toBe(0);
+    await TestRenderer.act(async () => { r.unmount(); });
+  });
 });

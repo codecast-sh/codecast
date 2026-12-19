@@ -210,3 +210,37 @@ test("a target older than the kept window searches nothing above it while its ow
   expect(olderCalls).toEqual([]);
   targetTs = TARGET_TS;
 });
+
+test("a timestamp jump the reader abandoned in flight: its late window changes nothing, and the thread is back on the tail", async () => {
+  // A thread freshly opened on the live tail (the store holds the four rows above).
+  await act(async () => { root.render(null); });
+  await render({});
+  expect(probe().dataset.targetMode).toBe("false");
+  await act(async () => { api_!.jumpToTimestamp(300); });
+  expect(probe().dataset.loadingOlder).toBe("true");
+  expect(probe().dataset.targetMode).toBe("true");
+  const held = timestampFetch!;
+  await act(async () => { api_!.abandonJump(); });
+  expect(probe().dataset.loadingOlder).toBe("false");
+  expect(probe().dataset.targetMode).toBe("false");
+  expect(probe().dataset.rows).toBe("4");
+  await act(async () => { held.resolve({ messages: [msg("late", 300)], has_more_above: false, has_more_below: false }); });
+  await flush();
+  expect(probe().dataset.ids).not.toContain("late");
+  expect(probe().dataset.rows).toBe("4");
+  expect(probe().dataset.targetMode).toBe("false");
+});
+
+test("abandoning a jump while a window is on screen keeps that window", async () => {
+  await act(async () => { api_!.jumpToTimestamp(100); });
+  await act(async () => { timestampFetch!.resolve({ messages: [msg("w-1", 90), msg("w-2", 110)], has_more_above: true, has_more_below: true }); });
+  await flush();
+  expect(probe().dataset.ids).toBe("w-1,w-2");
+  await act(async () => { api_!.jumpToTimestamp(700); });
+  const held = timestampFetch!;
+  await act(async () => { api_!.abandonJump(); });
+  await act(async () => { held.resolve({ messages: [msg("late", 700)], has_more_above: false, has_more_below: false }); });
+  await flush();
+  expect(probe().dataset.ids).toBe("w-1,w-2");
+  expect(probe().dataset.loadingOlder).toBe("false");
+});

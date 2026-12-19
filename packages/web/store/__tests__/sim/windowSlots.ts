@@ -272,7 +272,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "hooks/useStorageImageUrl.ts:pendingIds": IMAGE_URLS,
   "hooks/useStorageImageUrl.ts:waiters": IMAGE_URLS,
   "hooks/useStorageImageUrl.ts:flushScheduled": IMAGE_URLS,
-  "hooks/useConversationMessages.ts:LIVENESS_ONLY_CONV_FIELDS": CONSTANT,
+  "hooks/conversationRenderSig.ts:LIVENESS_ONLY_CONV_FIELDS": CONSTANT,
   "hooks/useConversationMessages.ts:navIndexRequested": { shared: "the conversations whose prompt index a mounted view already asked for; the sim mounts no React, so it stays empty" },
 
   // lib/
