@@ -101,6 +101,10 @@ export type Device = {
   /** Claude provider profiles this machine reports (ids and models only), and the name, icon and color a person gave each. */
   claude_profiles?: import("@codecast/shared/contracts/modelOptions").DeviceClaudeProfileInventory;
   claude_profile_looks?: import("@codecast/shared/contracts/claudeProfileLook").ClaudeProfileLooks;
+  /** Codex and OpenCode profiles this machine reports, and the looks a person gave them by agent then profile id. */
+  codex_profiles?: import("@codecast/shared/contracts/codexProfile").DeviceCodexProfileInventory;
+  opencode_profiles?: import("@codecast/shared/contracts/opencodeProfile").DeviceOpencodeProfileInventory;
+  agent_profile_looks?: import("@codecast/shared/contracts/agentProfile").AgentProfileLooks;
   /** The one job this machine is kept for; automatic placement skips it (devices.reserved_for). */
   reserved_for?: string;
   /** Outcomes with this machine as the source. */

@@ -22,8 +22,10 @@ describe("claudeProfileRowsOffered", () => {
 
   test("web and phone both ask it, so the two cannot drift", () => {
     expect(read("../../web/lib/claudeProfilePick.ts")).toContain("claudeProfileRowsOffered(device, isConvexId(conversationId))");
+    // The sheet asks through its profile helper, which asks the shared rule.
     const sheet = read("../../mobile/components/session/NewSessionSheet.tsx");
-    expect(sheet).toContain("claudeProfileRowsOffered(selectedDevice, false)");
+    expect(sheet).toContain("newSessionProfile(agentId, selectedDevice,");
     expect(sheet).not.toContain("launchableClaudeProfiles(");
+    expect(read("../../mobile/lib/newSessionProfile.ts")).toContain("claudeProfileRowsOffered(device, false)");
   });
 });

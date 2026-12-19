@@ -1,12 +1,13 @@
 import { DropdownMenuItem, DropdownMenuLabel } from "./ui/dropdown-menu";
 import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
-import { claudeProfileModelLabel, type claudeProfilesWithLooks } from "@codecast/shared/contracts/claudeProfileLook";
+import { claudeProfileModelLabel, type ResolvedClaudeProfileLook } from "@codecast/shared/contracts/claudeProfileLook";
 import type { ClaudeProfilePick } from "../lib/claudeProfilePick";
 
-/** What the new-session picker offers for Claude Code on one machine: the
- *  profiles it can start (looks resolved) and the one this session is set to. */
+/** What the new-session picker offers on one machine for an agent with
+ *  profiles (Claude Code, Codex): the profiles it can start (looks resolved)
+ *  and the one this session is set to. */
 export interface ClaudeProfileScope {
-  profiles: ReturnType<typeof claudeProfilesWithLooks>;
+  profiles: Array<ResolvedClaudeProfileLook & { models: Array<{ id: string; name?: string }> }>;
   /** The chosen profile's id, null for the default account. */
   profile: string | null;
   /** The chosen model's id within that profile, null for the profile's own default. */

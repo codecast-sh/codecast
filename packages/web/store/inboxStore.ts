@@ -414,6 +414,8 @@ import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
 import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
+import { createAgentProfileSlice, type AgentProfileSliceActions } from "./agentProfileSlice";
+import { launchAgentProfilePick } from "@codecast/shared/contracts/agentProfile";
 import { dropFolderBoundTeamPick, paintReconfigure, paintSessionProject, yieldLaunchFields } from "./sessionRowPaint";
 import { createShareLinkSlice, type ShareLinkSliceActions } from "./shareLinkSlice";
 import { createAgentConnectionsSlice, type AgentConnectionsSliceActions } from "./agentConnectionsSlice";
@@ -733,6 +735,8 @@ export type InboxSession = ToolBlockerRow & {
   agent_definition?: string;
   /** A Claude provider profile id and the id of its model (store/claudeProfileSlice). */
   claude_profile?: string; claude_profile_model?: string;
+  /** A Codex profile id and the id of its model (store/agentProfileSlice). */
+  codex_profile?: string; codex_profile_model?: string;
   stable_exclude?: string[];
   message_count: number;
   idle_summary?: string;
@@ -6567,7 +6571,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -7026,7 +7030,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   confirmSessionCommand: (requestId: string) => void;
   dismissSessionCommand: (requestId: string) => void;
   convCommand: (convId: string, command: string, extraArgs?: Record<string, any>, optimistic?: Record<string, any>) => Promise<any>;
-  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
+  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
   // Create the server session for a DEFERRED stub, sourcing project + agent from
   // the LIVE stub row (the new-session pickers write it via updateSessionProject /
   // setConversationAgent) rather than a begin-time closure. This is what makes a
@@ -12941,7 +12945,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // first_message/first_message_client_id ride the dispatch only: a hosted
   // conversation's start queues its first message server side, matched to
   // the optimistic bubble by its client id.
-  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
+  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
     const sessionId = opts.session_id || (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
     if (!opts.session_id) opts.session_id = sessionId;
     const existing = this.sessions[sessionId];
@@ -16902,6 +16906,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createDecisionReexplainSlice(),
   ...createSessionTagSlice(),
   ...createClaudeProfileSlice(),
+  ...createAgentProfileSlice(),
   ...createShareLinkSlice(patchConversationRows),
 
 });
@@ -17114,6 +17119,7 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     ? stamped
     : undefined;
   const claudePick = launchClaudeProfilePick(agentType === "claude_code" ? stamped : null, cur?.claude_profile, cur?.claude_profile_model);
+  const codexPick = launchAgentProfilePick(agentType === "codex" ? stamped : null, "codex", cur?.codex_profile, cur?.codex_profile_model);
   return {
     agent_type: agentType,
     project_path: projectPath,
@@ -17137,7 +17143,10 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     // A profile the machine can start (a machine without it starts the default account, as the picker shows).
     ...(claudePick.profile
       ? { claude_profile: claudePick.profile, ...(claudePick.model ? { model: claudePick.model } : {}) }
-      : modelKey !== "default" ? { model: modelKey } : {}),
+      : codexPick.profile
+        ? { codex_profile: codexPick.profile, ...(codexPick.model ? { model: codexPick.model } : {}) }
+        // A Codex stub's model is its profile's own id while one is set, so a profile this machine cannot start leaves no model behind.
+        : modelKey !== "default" && !(agentType === "codex" && cur?.codex_profile) ? { model: modelKey } : {}),
     ...(cur?.effort ? { effort: cur.effort } : {}),
     // A cloud session's worktree is made on the HOST, by the daemon that
     // prepares it — so `isolated` (which asks a local daemon to make one

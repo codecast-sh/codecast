@@ -63,9 +63,9 @@ const DEVICE = {
 
 function renderMenu(scopeOver: Record<string, unknown> | null, onPick = (_: unknown) => {}) {
   const h = React.createElement;
-  const claudeProfile = scopeOver && { profiles: looks.claudeProfilesWithLooks(DEVICE as any), profile: null, model: null, onPick, ...scopeOver };
+  const profileScope = scopeOver && { profiles: looks.claudeProfilesWithLooks(DEVICE as any), profile: null, model: null, onPick, ...scopeOver };
   if (!root) root = createRoot(document.getElementById("root")!);
-  React.act(() => root!.render(h(menu.DropdownMenu, { open: true }, h(menu.DropdownMenuTrigger, null, "t"), h(mod.ModelEffortMenu, { agentType: "claude_code", modelKey: "default", effort: null, midSession: false, onSelect() {}, claudeProfile } as any))));
+  React.act(() => root!.render(h(menu.DropdownMenu, { open: true }, h(menu.DropdownMenuTrigger, null, "t"), h(mod.ModelEffortMenu, { agentType: "claude_code", modelKey: "default", effort: null, midSession: false, onSelect() {}, profileScope } as any))));
 }
 
 const text = () => document.body.textContent ?? "";

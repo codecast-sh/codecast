@@ -996,6 +996,7 @@ export const listDevices = query({
         codex_profiles: d.codex_profiles ?? undefined,
         opencode_profiles: d.opencode_profiles ?? undefined,
         claude_profile_looks: d.claude_profile_looks ?? undefined,
+        agent_profile_looks: d.agent_profile_looks ?? undefined,
         // Managed provider keys (pl-207): the ECDH public key the web seals a key
         // to, and which providers have a key on this device (ids only).
         provider_key_pubkey: d.provider_key_pubkey ?? undefined,

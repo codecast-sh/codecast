@@ -12,14 +12,14 @@ import {
   claudeProfilesWithLooks,
   type ClaudeProfileLookChange,
 } from "@codecast/shared/contracts/claudeProfileLook";
+import { agentProfilesWithLooks, type AgentProfileAgent } from "@codecast/shared/contracts/agentProfile";
 import type { Device } from "../../lib/deviceRow";
 
-type ProfileRow = ReturnType<typeof claudeProfilesWithLooks>[number];
+type ProfileRow = ReturnType<typeof claudeProfilesWithLooks>[number] | ReturnType<typeof agentProfilesWithLooks>[number];
 
 /** One profile: its icon in its color, a name field (the id until named), the
  *  icon set and the palette. A pick or a blur saves it. */
-function ProfileLookRow({ deviceId, p, stored }: { deviceId: string; p: ProfileRow; stored: { name?: string; icon?: string; color?: string } }) {
-  const setLook = useInboxStore((s) => s.setClaudeProfileLook);
+function ProfileLookRow({ save, p, stored }: { save: (profileId: string, change: ClaudeProfileLookChange) => void; p: ProfileRow; stored: { name?: string; icon?: string; color?: string } }) {
   const storedName = stored.name ?? "";
   const [value, setValue] = useState(storedName);
   const [committed, setCommitted] = useState(storedName);
@@ -27,13 +27,12 @@ function ProfileLookRow({ deviceId, p, stored }: { deviceId: string; p: ProfileR
     setCommitted(storedName);
     setValue(storedName);
   }
-  const save = (change: ClaudeProfileLookChange) => setLook(deviceId, p.id, change);
   const saveName = () => {
     const next = value.replace(/\s+/g, " ").trim();
     if (next === committed) return;
     setCommitted(next);
     setValue(next);
-    save({ name: next });
+    save(p.id, { name: next });
   };
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -64,7 +63,7 @@ function ProfileLookRow({ deviceId, p, stored }: { deviceId: string; p: ProfileR
               role="radio"
               aria-checked={selected}
               aria-label={CLAUDE_PROFILE_ICON_LABELS[icon]}
-              onClick={() => save({ icon: selected ? "" : icon })}
+              onClick={() => save(p.id, { icon: selected ? "" : icon })}
               className={cn("rounded-md p-1.5", selected ? "bg-sol-bg-alt ring-1 ring-sol-border" : "hover:bg-sol-bg-alt")}
             >
               <ClaudeProfileGlyph icon={icon} color={selected ? p.color : null} className={cn("h-3.5 w-3.5", !selected && "text-sol-text-muted")} />
@@ -80,7 +79,7 @@ function ProfileLookRow({ deviceId, p, stored }: { deviceId: string; p: ProfileR
             role="radio"
             aria-checked={p.color === color}
             aria-label={color}
-            onClick={() => save({ color: p.color === color ? "" : color })}
+            onClick={() => save(p.id, { color: p.color === color ? "" : color })}
             className="rounded-full p-1"
           >
             <span className={cn("block h-3.5 w-3.5 rounded-full", colorBgClassMap[color], p.color === color && "ring-2 ring-sol-text ring-offset-1 ring-offset-sol-card")} />
@@ -93,13 +92,31 @@ function ProfileLookRow({ deviceId, p, stored }: { deviceId: string; p: ProfileR
 
 /** A machine's Claude provider profiles, one editable row each (Settings > Devices). */
 export function ClaudeProfileLooks({ d }: { d: Pick<Device, "device_id" | "claude_profiles" | "claude_profile_looks"> }) {
+  const setLook = useInboxStore((s) => s.setClaudeProfileLook);
   const rows = claudeProfilesWithLooks(d);
   if (rows.length === 0) return null;
   return (
     <div className="mt-3">
       <div className="text-meta text-sol-text-muted">Claude profiles</div>
       {rows.map((p) => (
-        <ProfileLookRow key={p.id} deviceId={d.device_id} p={p} stored={d.claude_profile_looks?.[p.id] ?? {}} />
+        <ProfileLookRow key={p.id} save={(id, change) => setLook(d.device_id, id, change)} p={p} stored={d.claude_profile_looks?.[p.id] ?? {}} />
+      ))}
+    </div>
+  );
+}
+
+const AGENT_HEADINGS: Record<AgentProfileAgent, string> = { codex: "Codex profiles", opencode: "OpenCode profiles" };
+
+/** A machine's profiles of an agent after Claude, one editable row each (Settings > Devices). */
+export function AgentProfileLooks({ d, agent }: { d: Pick<Device, "device_id" | "codex_profiles" | "opencode_profiles" | "agent_profile_looks">; agent: AgentProfileAgent }) {
+  const setLook = useInboxStore((s) => s.setAgentProfileLook);
+  const rows = agentProfilesWithLooks(d, agent);
+  if (rows.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <div className="text-meta text-sol-text-muted">{AGENT_HEADINGS[agent]}</div>
+      {rows.map((p) => (
+        <ProfileLookRow key={p.id} save={(id, change) => setLook(d.device_id, agent, id, change)} p={p} stored={d.agent_profile_looks?.[agent]?.[p.id] ?? {}} />
       ))}
     </div>
   );

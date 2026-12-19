@@ -5,33 +5,15 @@
 // server and the apps. Import it by path, never through a barrel.
 
 import { isClaudeProviderModelId, isClaudeProviderModelName } from "./modelOptions";
+import { normalizeProfileInventory, type DeviceProfileInventory, type ProfileInventoryModel, type ProfileInventoryProfile } from "./profileInventory";
 
 /** One model an OpenCode profile lists, as `<provider>/<model>`. Readers fall back to `id`. */
-export interface OpencodeProfileModel {
-  id: string;
-  name?: string;
-}
+export type OpencodeProfileModel = ProfileInventoryModel;
 
-/** Public metadata about one machine-local OpenCode profile. */
-export interface OpencodeProfile {
-  /** The profile's name on its machine, for example `go`. */
-  id: string;
-  models: OpencodeProfileModel[];
-}
+/** Public metadata about one machine-local OpenCode profile. `id` is its name on its machine, for example `go`. */
+export type OpencodeProfile = ProfileInventoryProfile;
 
-export interface DeviceOpencodeProfileInventory {
-  /** Change detector for `profiles`: the daemon's over what it sent, the
-   *  server's over what it stored. */
-  hash: string;
-  collected_at: number;
-  profiles: OpencodeProfile[];
-  /** The reporting daemon starts a session under one of these profiles. A
-   *  daemon that only reports them would run the machine's login instead. */
-  can_launch?: boolean;
-  /** The daemon reads a session's profile from the server at every launch and
-   *  honors the one a resume carries. */
-  live_profile?: boolean;
-}
+export type DeviceOpencodeProfileInventory = DeviceProfileInventory<OpencodeProfile>;
 
 export const MAX_OPENCODE_PROFILES = 16;
 export const MAX_OPENCODE_MODELS_PER_PROFILE = 200;
@@ -57,37 +39,12 @@ export function isOpencodeModelName(name: string): boolean {
   return isClaudeProviderModelName(name);
 }
 
-/**
- * Rebuild a daemon's untrusted report from the keys known here: an invalid
- * profile or model is dropped alone, ids repeat once, counts are capped, and
- * null comes back when there is no profile list. Nothing the daemon adds
- * survives, so a path or a key it names by mistake is never stored.
- */
+/** A daemon's report rebuilt from the keys known here (see normalizeProfileInventory). */
 export function normalizeOpencodeProfileInventory(raw: unknown): Omit<DeviceOpencodeProfileInventory, "hash"> | null {
-  const report = raw as { collected_at?: unknown; profiles?: unknown; can_launch?: unknown; live_profile?: unknown } | null | undefined;
-  if (!Array.isArray(report?.profiles)) return null;
-  const profiles = new Map<string, OpencodeProfile>();
-  let modelTotal = 0;
-  for (const profile of report.profiles) {
-    if (profiles.size >= MAX_OPENCODE_PROFILES) break;
-    const id: unknown = profile?.id;
-    if (typeof id !== "string" || !isOpencodeProfileId(id) || profiles.has(id) || !Array.isArray(profile.models)) continue;
-    const models = new Map<string, OpencodeProfileModel>();
-    for (const model of profile.models) {
-      if (models.size >= MAX_OPENCODE_MODELS_PER_PROFILE || modelTotal >= MAX_OPENCODE_MODELS_TOTAL) break;
-      const modelId: unknown = model?.id;
-      if (typeof modelId !== "string" || !isOpencodeModelId(modelId) || models.has(modelId)) continue;
-      const name: unknown = model.name;
-      models.set(modelId, { id: modelId, ...(typeof name === "string" && isOpencodeModelName(name) ? { name } : {}) });
-      modelTotal++;
-    }
-    profiles.set(id, { id, models: [...models.values()] });
-  }
-  const at = report.collected_at;
-  return {
-    collected_at: typeof at === "number" && Number.isFinite(at) && at >= 0 ? at : Date.now(),
-    profiles: [...profiles.values()],
-    ...(report.can_launch === true ? { can_launch: true } : {}),
-    ...(report.live_profile === true ? { live_profile: true } : {}),
-  };
+  return normalizeProfileInventory(raw, {
+    maxProfiles: MAX_OPENCODE_PROFILES,
+    maxModels: MAX_OPENCODE_MODELS_PER_PROFILE,
+    maxModelsTotal: MAX_OPENCODE_MODELS_TOTAL,
+    isId: isOpencodeProfileId,
+  });
 }

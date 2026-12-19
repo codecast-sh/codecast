@@ -216,8 +216,8 @@ describe("profileRowsOffered", () => {
 
   it("a locked scope hides the switch rows and keeps the profile's model rows", () => {
     const src = readFileSync(new URL("../components/ModelEffortPicker.tsx", import.meta.url), "utf8");
-    expect(src).toContain("{claudeProfile && !claudeProfile.locked && <ClaudeProfileRows");
-    expect(src).toContain("{claudeProfile?.profile ? <ClaudeProfileModelRows");
+    expect(src).toContain("{profileScope && !profileScope.locked && <ClaudeProfileRows");
+    expect(src).toContain("{profileScope?.profile ? <ClaudeProfileModelRows");
   });
 
   it("the roster signature moves when the capability does, so the picker re-reads the row", () => {

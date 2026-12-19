@@ -275,6 +275,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setDeviceDirectLinks: SETTINGS,
   setDeviceAppearance: SETTINGS,
   setClaudeProfileLook: SETTINGS,
+  setAgentProfileLook: SETTINGS,
   setAccountShares: SETTINGS,
   setAccountDevices: SETTINGS,
   joinTeamMachine: never("machine: a join creates a Linux user on a shared box; leaving is its own explicit control"),
