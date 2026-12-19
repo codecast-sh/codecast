@@ -19,6 +19,7 @@ import { isHumanOnlyCategory } from "@codecast/convex/convex/lib/decisionCategor
 import { DecisionProposalOrigin } from "../org/ProposalAuthorPill";
 import { CollapsibleBody } from "../CollapsibleBody";
 import { AskingSessionView, HandoffNote, type AskingSessionRow } from "./DecisionParties";
+import { DecisionSourceLines } from "./DecisionSource";
 import { askingSessionDeps } from "./askingSessionDeps";
 import { OptionPages } from "./OptionPages";
 import { PublishedPageEmbed } from "../PublishedPageEmbed";
@@ -332,6 +333,8 @@ export function DecisionCompactCardView({
             )}
           </>
         )}
+        {/* Where it came from and which step of its flow it is, on every card (DecisionSource). */}
+        {!decision.priority_card && <DecisionSourceLines decision={decision} className="mt-2" />}
         <HandoffNote decision={decision} className="mt-2" />
         {/* The reasoning, inline. A decision cannot be made from its title
             and its option labels alone, so what the asker wrote (the short
