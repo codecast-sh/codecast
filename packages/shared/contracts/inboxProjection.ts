@@ -63,6 +63,8 @@ export const INBOX_TRUNCATION_KINDS = [
   "members",
   "member_rows",
   "foreign_scan",
+  "live_pool",
+  "child_probe",
 ] as const;
 
 export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
