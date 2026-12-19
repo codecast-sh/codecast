@@ -10,6 +10,7 @@ import { drainFleet } from "./subagentFleet";
 import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
 import { isSpawnedWorker, type WorkerRow } from "./lib/workerSettleTrigger";
+import { distinctShortRef } from "./conversationSessionLookup";
 
 // A worker started with `cast spawn --subagent` reports to the session it
 // nests under. Its settle wakes that parent with what it settled on, so a
@@ -49,11 +50,13 @@ function refOf(w: WorkerRow): string {
   return w.short_id ?? String(w._id).slice(0, 7);
 }
 
+type Told = { worker: WorkerRow; why: string; typed?: string; ref?: string };
+
 /** The frame the parent reads: one `<worker-report>` per worker (the web draws
  *  each as a live session row), a title for previews, and the ask. */
-export function workerSettleFrame(told: Array<{ worker: WorkerRow; why: string; typed?: string }>, now: number) {
-  const workers = told.map(({ worker, why, typed }) => ({
-    short_id: refOf(worker),
+export function workerSettleFrame(told: Told[], now: number) {
+  const workers = told.map(({ worker, why, typed, ref }) => ({
+    short_id: ref ?? refOf(worker),
     title: (worker.title ?? "").slice(0, 80),
     why,
     since: now,
@@ -112,7 +115,7 @@ export async function performTellParent(
     .order("desc")
     .take(SIBLING_SCAN_LIMIT);
   const candidates = [worker, ...siblings.filter((s) => String(s._id) !== String(worker._id))];
-  const told: Array<{ worker: WorkerRow; why: string; typed?: string }> = [];
+  const told: Told[] = [];
   for (const c of candidates) {
     if (!c.message_count || !isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c) || isClosedSession(c)) continue;
     const status = c === worker ? session : await statusOf(ctx, c._id);
@@ -124,6 +127,9 @@ export async function performTellParent(
   if (told.length === 0) return { told: 0, reason: "already" };
   for (const t of told) {
     if (!threadStateHeadline(t.worker.thread_state ?? "")) t.typed = await lastTypedLine(ctx, t.worker._id);
+    // The parent acts on this ref with `cast read`, which opens the caller's
+    // own newest match first, so a shared short id could open another session.
+    t.ref = await distinctShortRef(ctx, t.worker);
   }
 
   await enqueuePendingMessage(ctx, parent, worker.user_id, {
