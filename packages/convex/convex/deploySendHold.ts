@@ -1,6 +1,7 @@
-// One send at a time per target (docs/architecture/deploys.md DP13): the automatic deploys hold a target's next send
-// while its own last send on its machine has not ended, and a deploy closed by hand ends its run so its send ends with
-// it. Kept out of deployTargets.ts and deploys.ts, which read it.
+// A target's sends still running on its machine (docs/architecture/deploys.md DP13): the automatic deploys hold a
+// target's next send while its own last send there has not ended (targetSending), or, for a target that starts at
+// merge, while MERGE_SENDS of them run (targetSends, deployTargets.ts mergeSendsHold); and a deploy closed by hand
+// ends its run so its send ends with it. Kept out of deployTargets.ts and deploys.ts, which read it.
 import type { Doc } from "./_generated/dataModel";
 import { targetDeploys } from "./deployTargetsState";
 import { LINE_DEPLOY_STEPS, deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";

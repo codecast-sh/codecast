@@ -820,7 +820,8 @@ jobs:
           tag="v$RELEASE_VERSION"
           release_state=$(gh release view "$tag" --json isDraft,isPrerelease)
           if [[ "$(jq -r '.isDraft' <<<"$release_state")" == "true" ]]; then
-            gh release edit "$tag" --draft=false
+            # Not GitHub's "Latest" yet: the verify step marks it once latest.json names it, so a superseded release never is.
+            gh release edit "$tag" --draft=false --latest=false
             release_state=$(gh release view "$tag" --json isDraft,isPrerelease)
           fi
           if [[ "$(jq -r '.isDraft' <<<"$release_state")" != "false" ]]; then
@@ -840,13 +841,25 @@ jobs:
         env:
           RELEASE_MANIFEST_SIGNING_KEY: ${{ secrets.RELEASE_MANIFEST_SIGNING_KEY }}
           RELEASE_MANIFEST_KEY_ID: ${{ secrets.RELEASE_MANIFEST_KEY_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         shell: bash
         run: |
           set -euo pipefail
           prefix=$(cat $RUNNER_TEMP/cli-release-prefix)
+          # A rerun over this release, already public, keeps its released time: the same bytes, the same signature.
+          released=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          if aws s3 cp "s3://$R2_BUCKET/latest.json" $RUNNER_TEMP/r2-latest-before-sign.json \
+              --endpoint-url "$R2_ENDPOINT" --no-progress >/dev/null \
+            && jq -e --arg v "$RELEASE_VERSION" --arg s "$SOURCE_COMMIT" '.version == $v and .sourceCommit == $s' \
+              $RUNNER_TEMP/r2-latest-before-sign.json >/dev/null; then
+            released=$(jq -r '.released' $RUNNER_TEMP/r2-latest-before-sign.json)
+          fi
           jq -n \
             --arg version "$RELEASE_VERSION" \
-            --arg released "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg released "$released" \
             --arg source "$SOURCE_COMMIT" \
             --arg prefix "https://dl.codecast.sh/$prefix" \
             --slurpfile expected $RUNNER_TEMP/release-expected.json \
@@ -892,9 +905,10 @@ jobs:
             --key-id "$RELEASE_MANIFEST_KEY_ID" \
             --out $RUNNER_TEMP/cli-release/latest.json.sig
 
-      # Only over an older version. The read, the compare and both writes run under one lock on the host, so two
-      # finalizes (codecast's machines overlap releases) never interleave a manifest with the other's signature, and a
-      # release that finishes after a newer one publishes nothing here: SUPERSEDED tells the steps after it.
+      # Only over an older release: a newer version whose source holds every commit the public one was built from.
+      # A release that is not is superseded and writes nothing here (SUPERSEDED tells the steps after it). The read,
+      # the compare and the writes run under one lock on the host, and R2 takes latest.json only over the ETag read
+      # (If-Match), so a finalize elsewhere (GitHub's fallback, a step with its own /tmp) cannot interleave either.
       - name: Publish latest.json last
         if: ${{ !inputs.dry_run }}
         env:
@@ -907,11 +921,12 @@ jobs:
           set -euo pipefail
           exec 9>"${LATEST_JSON_LOCK:-/tmp/codecast-cli-latest-json.lock}"
           flock 9
-          aws s3 cp "s3://$R2_BUCKET/latest.json" $RUNNER_TEMP/current-r2-latest.json \
-            --endpoint-url "$R2_ENDPOINT" \
-            --no-progress
-          current_version=$(jq -r '.version' $RUNNER_TEMP/current-r2-latest.json)
-          current_source=$(jq -r '.sourceCommit // ""' $RUNNER_TEMP/current-r2-latest.json)
+          if_match=true
+          if ! aws s3api put-object help 2>/dev/null | grep -q -- '--if-match'; then
+            if_match=false
+            echo "::warning::this aws CLI has no --if-match: only the lock on this host orders latest.json's writers"
+          fi
+          git fetch -q origin main
           newer() {
             local a b i
             IFS=. read -r -a a <<<"$1"
@@ -922,41 +937,76 @@ jobs:
             done
             return 1
           }
-          if [[ "$current_version" == "$RELEASE_VERSION" ]]; then
-            if [[ "$current_source" != "$SOURCE_COMMIT" ]]; then
-              echo "::error::$RELEASE_VERSION is already public from $current_source, not $SOURCE_COMMIT"
-              exit 1
-            fi
-            # A rerun: this release is the public one already.
-            cp $RUNNER_TEMP/current-r2-latest.json $RUNNER_TEMP/cli-release/latest.json
-            echo "$RELEASE_VERSION is already public"
-            exit 0
-          fi
-          if ! newer "$RELEASE_VERSION" "$current_version"; then
+          put() {
+            local file=$1 key=$2
+            shift 2
+            aws s3api put-object --bucket "$R2_BUCKET" --key "$key" --body "$file" "$@" \
+              --content-type application/json \
+              --cache-control "no-cache, no-store, must-revalidate" \
+              --metadata "version=$RELEASE_VERSION,source-sha=$SOURCE_COMMIT" \
+              --endpoint-url "$R2_ENDPOINT" >/dev/null
+          }
+          superseded() {
             echo "SUPERSEDED=true" >> "$GITHUB_ENV"
-            echo "::notice::superseded: latest.json already names $current_version, newer than $RELEASE_VERSION; it is left as it is"
-            echo "- Superseded by $current_version: latest.json not written" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # The previous signature goes first, so the only gap a client can
-          # see is "unsigned" (refused for one poll, retried on the next),
-          # never a signature over other bytes.
-          aws s3 rm "s3://$R2_BUCKET/latest.json.sig" --endpoint-url "$R2_ENDPOINT" --only-show-errors || true
-          aws s3 cp $RUNNER_TEMP/cli-release/latest.json "s3://$R2_BUCKET/latest.json" \
-            --endpoint-url "$R2_ENDPOINT" \
-            --content-type application/json \
-            --cache-control "no-cache, no-store, must-revalidate" \
-            --metadata "version=$RELEASE_VERSION,source-sha=$SOURCE_COMMIT" \
-            --no-progress
-          aws s3 cp $RUNNER_TEMP/cli-release/latest.json.sig "s3://$R2_BUCKET/latest.json.sig" \
-            --endpoint-url "$R2_ENDPOINT" \
-            --content-type application/json \
-            --cache-control "no-cache, no-store, must-revalidate" \
-            --metadata "version=$RELEASE_VERSION,source-sha=$SOURCE_COMMIT" \
-            --no-progress
+            echo "::notice::superseded: $1; latest.json is left as it is"
+            echo "- Superseded ($1): latest.json not written" >> "$GITHUB_STEP_SUMMARY"
+          }
+          local_json=$RUNNER_TEMP/cli-release/latest.json
+          local_sig=$RUNNER_TEMP/cli-release/latest.json.sig
+          for attempt in 1 2 3 4 5; do
+            etag=$(aws s3api get-object --bucket "$R2_BUCKET" --key latest.json \
+              --endpoint-url "$R2_ENDPOINT" $RUNNER_TEMP/current-r2-latest.json --query ETag --output text)
+            current_version=$(jq -r '.version' $RUNNER_TEMP/current-r2-latest.json)
+            current_source=$(jq -r '.sourceCommit // ""' $RUNNER_TEMP/current-r2-latest.json)
+            if [[ "$current_version" == "$RELEASE_VERSION" ]]; then
+              if [[ "$current_source" != "$SOURCE_COMMIT" ]]; then
+                echo "::error::$RELEASE_VERSION is already public from $current_source, not $SOURCE_COMMIT"
+                exit 1
+              fi
+              # A rerun: this release is the public one. A run stopped between the two writes left it unsigned, which
+              # every client refuses: its signature goes up again, only where none is.
+              if cmp -s $RUNNER_TEMP/current-r2-latest.json "$local_json"; then
+                if ! aws s3api head-object --bucket "$R2_BUCKET" --key latest.json.sig --endpoint-url "$R2_ENDPOINT" >/dev/null 2>&1; then
+                  if [[ "$if_match" == true ]]; then put "$local_sig" latest.json.sig --if-none-match '*' || true; else put "$local_sig" latest.json.sig; fi
+                  echo "$RELEASE_VERSION was public unsigned; its signature is restored"
+                fi
+                echo "$RELEASE_VERSION is already public"
+                exit 0
+              fi
+            elif ! newer "$RELEASE_VERSION" "$current_version"; then
+              superseded "latest.json already names $current_version, newer than $RELEASE_VERSION"
+              exit 0
+            elif [[ -n "$current_source" ]] && ! git merge-base --is-ancestor "$current_source" "$SOURCE_COMMIT" 2>/dev/null; then
+              superseded "latest.json names $current_version from $current_source, which $SOURCE_COMMIT does not hold"
+              exit 0
+            fi
+            # The previous signature goes first, so the only gap a client can see is "unsigned" (refused for one poll,
+            # retried on the next), never a signature over other bytes. It is kept, to put back if the write loses.
+            aws s3 cp "s3://$R2_BUCKET/latest.json.sig" $RUNNER_TEMP/previous-latest.json.sig \
+              --endpoint-url "$R2_ENDPOINT" --no-progress >/dev/null 2>&1 || rm -f $RUNNER_TEMP/previous-latest.json.sig
+            aws s3 rm "s3://$R2_BUCKET/latest.json.sig" --endpoint-url "$R2_ENDPOINT" --only-show-errors || true
+            guard=()
+            [[ "$if_match" == true ]] && guard=(--if-match "$etag")
+            if put "$local_json" latest.json ${guard[@]+"${guard[@]}"}; then
+              put "$local_sig" latest.json.sig
+              echo "published $RELEASE_VERSION"
+              exit 0
+            fi
+            # Another finalize wrote latest.json since the read: the signature taken down goes back only where that
+            # one has not put its own, and the decision is made again on what is there now.
+            if [[ -s $RUNNER_TEMP/previous-latest.json.sig ]]; then
+              if [[ "$if_match" == true ]]; then put $RUNNER_TEMP/previous-latest.json.sig latest.json.sig --if-none-match '*' || true
+              else put $RUNNER_TEMP/previous-latest.json.sig latest.json.sig || true; fi
+            fi
+            echo "latest.json changed under attempt $attempt; reading it again"
+          done
+          echo "::error::latest.json kept changing; nothing published"
+          exit 1
 
       - name: Verify the exact public manifest and referenced bytes
         if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -964,25 +1014,55 @@ jobs:
             echo "superseded: latest.json names a newer release"
             exit 0
           fi
+          newer() {
+            local a b i
+            IFS=. read -r -a a <<<"$1"
+            IFS=. read -r -a b <<<"$2"
+            for i in 0 1 2; do
+              (( a[i] > b[i] )) && return 0
+              (( a[i] < b[i] )) && return 1
+            done
+            return 1
+          }
+          # The keys clients pin (packages/cli/src/releaseTrust.ts): the public signature must verify under one.
+          pinned=$(grep -oE '"[A-Za-z0-9+/]{43}="' packages/cli/src/releaseTrust.ts | tr -d '"')
+          signed() {
+            local key
+            for key in $pinned; do
+              bun platform/packages/cli-kit/release/sign-manifest.ts --verify \
+                --manifest $RUNNER_TEMP/cli-public/latest.json --sig $RUNNER_TEMP/cli-public/latest.json.sig \
+                --public-key "$key" >/dev/null 2>&1 && return 0
+            done
+            return 1
+          }
+          fetch() {
+            curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 120 \
+              -H 'Cache-Control: no-cache' "https://dl.codecast.sh/$1" -o "$RUNNER_TEMP/cli-public/$1"
+          }
           expected_manifest_sha=$(sha256sum $RUNNER_TEMP/cli-release/latest.json | awk '{print $1}')
           matched=false
           for attempt in $(seq 1 20); do
-            if curl -fsSL \
-              --retry 3 --retry-all-errors \
-              --connect-timeout 20 --max-time 120 \
-              -H 'Cache-Control: no-cache' \
-              "https://dl.codecast.sh/latest.json" \
-              -o $RUNNER_TEMP/cli-public/latest.json; then
+            if fetch latest.json; then
               actual_manifest_sha=$(sha256sum $RUNNER_TEMP/cli-public/latest.json | awk '{print $1}')
               if [[ "$actual_manifest_sha" == "$expected_manifest_sha" ]]; then
-                matched=true
-                break
+                if fetch latest.json.sig && signed; then
+                  matched=true
+                  break
+                fi
+              else
+                # A newer release published since this one did: it carries this one, as if this one had been superseded.
+                public_version=$(jq -r '.version // ""' $RUNNER_TEMP/cli-public/latest.json 2>/dev/null || true)
+                if [[ "$public_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && newer "$public_version" "$RELEASE_VERSION"; then
+                  echo "SUPERSEDED=true" >> "$GITHUB_ENV"
+                  echo "superseded: latest.json names $public_version, published after $RELEASE_VERSION"
+                  exit 0
+                fi
               fi
             fi
             sleep 15
           done
           if [[ "$matched" != true ]]; then
-            echo "::error::public latest.json did not converge to the exact release manifest"
+            echo "::error::public latest.json did not converge to the exact release manifest with a signature a pinned key verifies"
             exit 1
           fi
 
@@ -1007,6 +1087,8 @@ jobs:
             echo "- Immutable public URLs: verified"
             echo "- GitHub release assets: verified"
           } >> "$GITHUB_STEP_SUMMARY"
+          gh release edit "v$RELEASE_VERSION" --latest >/dev/null \
+            || echo "::warning::v$RELEASE_VERSION is public but GitHub did not take it as the latest release"
 
       - name: Refresh legacy stable aliases
         if: ${{ !inputs.dry_run }}
@@ -1030,8 +1112,16 @@ jobs:
           # The version's staging objects, now copied to their immutable keys, are not needed again.
           aws s3 rm "s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/" --recursive \
             --endpoint-url "$R2_ENDPOINT" --only-show-errors || true
-          # The stable aliases follow latest.json: a superseded release leaves them on the newer one.
+          # The stable aliases follow latest.json: a superseded release leaves them on the newer one. Under the lock the
+          # publish takes, they move only while latest.json still names this release.
           if [[ "${SUPERSEDED:-}" == "true" ]]; then
+            exit 0
+          fi
+          exec 9>"${LATEST_JSON_LOCK:-/tmp/codecast-cli-latest-json.lock}"
+          flock 9
+          aws s3 cp "s3://$R2_BUCKET/latest.json" $RUNNER_TEMP/alias-latest.json --endpoint-url "$R2_ENDPOINT" --no-progress >/dev/null
+          if ! jq -e --arg v "$RELEASE_VERSION" --arg s "$SOURCE_COMMIT" '.version == $v and .sourceCommit == $s' $RUNNER_TEMP/alias-latest.json >/dev/null; then
+            echo "latest.json no longer names $RELEASE_VERSION; the aliases stay on the release it names"
             exit 0
           fi
           prefix=$(cat $RUNNER_TEMP/cli-release-prefix)

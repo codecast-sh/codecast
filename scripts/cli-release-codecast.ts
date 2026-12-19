@@ -9,8 +9,9 @@
 //      through the cut: cut N+1 overlaps finalize N. cut-cli-release.yml with .codecast/release/cut.toml builds all five
 //      binaries, signs and verifies the darwin ones and the helper, writes the manifest and uploads the staging objects.
 //      The workflow is main's tip's, the source checked out by its own step, as GitHub ran it.
-//   2. Wait for the source commit's codecast CI verdict (release-ci-verdict.ts verdictState; the runnerOrFallback rule).
-//      Red stops the release with nothing published.
+//   2. Wait for the source commit's codecast CI verdict, or a green one on a later main commit holding it, as the pool
+//      runs only a queued chain's newest commit (release-ci-verdict.ts chainVerdict; the runnerOrFallback rule). Red
+//      stops the release with nothing published.
 //   3. Finalize on a Linux host: finalize-cli-release.yml with .codecast/release/finalize.toml and the verdict as
 //      ci_verdict, its gate. It checks identity, byte-identical rebuilds, staging bytes and immutable objects, tags the
 //      source commit, publishes the GitHub release, and publishes latest.json only over an older version: a newer
@@ -37,7 +38,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
-import { decidingRow, verdictState, type VerdictRow } from "./ci/release-ci-verdict";
+import { chainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
 import { acquireLock, allocateVersion, compareVersions, seenVersions } from "./cli-release-version";
 
 const args = process.argv.slice(2);
@@ -57,6 +58,8 @@ const ciWaitSeconds = Number(process.env.CI_WAIT_SECONDS ?? 3600);
 const pollSeconds = Number(process.env.CI_POLL_SECONDS ?? 15);
 const GITHUB_REPO = "https://github.com/codecast-sh/codecast.git";
 const LATEST_JSON = "https://dl.codecast.sh/latest.json";
+/** How many main commits after the source the verdict wait reads, newest first (a `cast ci show` each). */
+const LATER_COMMITS = 15;
 
 if (mac.startsWith("host:")) {
   console.error("The cut runs on the signing Mac, whose kept manifest the driver reads: --mac takes local or an ssh host.");
@@ -207,13 +210,19 @@ try {
   const uploadedAfter = dryRun ? new Date().toISOString().replace(/\.\d+Z$/, "Z") : kept(mac, cutLocalDir, "build", "uploaded-after");
   releaseCut();
 
-  // The cut ran while CI ran on the same commit: finalize waits for its verdict. A dry run reads it once.
+  // The cut ran while CI ran on the same commit: finalize waits for its verdict, or a later main commit's that holds it
+  // (chainVerdict). A dry run reads it once.
   const verdict = await phase("wait for the CI verdict", async () => {
     const deadline = Date.now() + ciWaitSeconds * 1000;
     for (;;) {
-      const v = verdictOn(source);
-      const state = verdictState(v, source);
-      if (state === "red") throw new Error(`CI ended ${v?.conclusion} on ${source.slice(0, 10)}: nothing published`);
+      const own = verdictOn(source);
+      let { state, row: v } = chainVerdict(source, own, []);
+      if (state === "waiting" && git(["fetch", "-q", "origin", "main"]).code === 0) {
+        const later = git(["rev-list", "--first-parent", `--max-count=${LATER_COMMITS}`, `${source}..origin/main`]).out.split("\n").filter(Boolean)
+          .filter((sha) => git(["merge-base", "--is-ancestor", source, sha]).code === 0);
+        ({ state, row: v } = chainVerdict(source, own, later.map(verdictOn)));
+      }
+      if (state === "red") throw new Error(`CI ended ${v?.conclusion} on ${v?.sha?.slice(0, 10)}${v?.sha === source ? "" : `, which holds ${source.slice(0, 10)}`}: nothing published`);
       if (state === "green" || dryRun) return v;
       if (Date.now() > deadline) throw new Error(`no green CI verdict on ${source.slice(0, 10)} in ${ciWaitSeconds}s: nothing published`);
       await Bun.sleep(pollSeconds * 1000);

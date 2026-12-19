@@ -77,6 +77,23 @@ export function verdictState(v: VerdictRow | null, source: string, name = RUNNER
   return v?.status === "completed" && ciConclusionRed(v.conclusion) ? "red" : "waiting";
 }
 
+/**
+ * Where CI leaves a release of `source`, by the rule finalize's GitHub gate reads runs by: the source's own verdict,
+ * else a green verdict on a later main commit that holds it, since the pool runs only the newest commit of a queued
+ * chain and marks the ones under it superseded (convex ciLeases.ts), so the source may never get one of its own. Red
+ * when the source's own run ended red, or, with no green, the newest later run that said something did. `later`: the
+ * verdicts of the first-parent main commits after the source that hold it, newest first.
+ */
+export function chainVerdict(source: string, own: VerdictRow | null, later: Array<VerdictRow | null>, name = RUNNER_NAME): { state: "green" | "red" | "waiting"; row: VerdictRow | null } {
+  const ownState = verdictState(own, source, name);
+  if (ownState !== "waiting") return { state: ownState, row: own };
+  const green = later.find((v) => v?.sha && verdictState(v, v.sha, name) === "green");
+  if (green) return { state: "green", row: green };
+  const newest = later.find((v) => v?.sha && !(v.status === "completed" && !ciConclusionRed(v.conclusion)));
+  if (newest && verdictState(newest, newest.sha!, name) === "red") return { state: "red", row: newest };
+  return { state: "waiting", row: own };
+}
+
 function sh(cmd: string, args: string[], input?: string): { code: number; out: string } {
   const r = spawnSync(cmd, args, { encoding: "utf-8", input, maxBuffer: 64 * 1024 * 1024 });
   return { code: r.status ?? 1, out: (r.stdout ?? "").trim() };

@@ -10,6 +10,7 @@ import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump,
 import { teamKey } from "./deployTargetsCi";
 import { refuseWhilePaused } from "./deployPause";
 import { kickDispatch, sendsThroughGithub } from "./deployDispatch";
+import { pickedUp } from "./deploySenders";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, devPushOver, mainCommitsAfter, repositoryArg, targetDeploys, targetRows } from "./deployTargetsState";
 
 /**
@@ -62,6 +63,10 @@ export async function requestTargetDeployCore(
   // What a deploy goes on from, a rollback goes back from, and "already live" means: the deploy that went live last.
   const lives = liveDeploys(deploys, { repository: t.repository });
   const live = lives[0];
+  // A send of a target that starts at merge beside the one going out goes on from that one's commit, which carries
+  // what lies before it, so the two never list the same commit.
+  const merging = !!args.auto && t.start === "merge" && action === "deploy";
+  const from = merging && open?.sha ? open : live;
   let sha: string | undefined;
   let rollbackOf: string | undefined;
   if (args.sha !== undefined && action !== "deploy") throw new Error(`A ${action} sends the sha of the deploy it names (of); sha names the commit of a deploy`);
@@ -98,7 +103,7 @@ export async function requestTargetDeployCore(
   // the live release's own version bump, which carries nothing (isLiveVersionBump, as the targets view's queue).
   let commits: Doc<"deploys">["commits"] & {} = [];
   if (action === "deploy") {
-    const after = await mainCommitsAfter(ctx, t.repository, live?.sha ?? null, sha ?? null);
+    const after = await mainCommitsAfter(ctx, t.repository, from?.sha ?? null, sha ?? null);
     commits = await deployCommitsOf(ctx, after.commits
       .filter((c) => commitTouchesTarget(t, commitRowFiles(c)) && !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, live?.version))
       .reverse()
@@ -130,7 +135,7 @@ export async function requestTargetDeployCore(
     event_ids: [],
     repository: t.repository,
     ...(sha ? { sha } : {}),
-    ...(live?.sha ? { previous_sha: live.sha } : {}),
+    ...(from?.sha ? { previous_sha: from.sha } : {}),
     ...(commits.length ? { commits } : {}),
     carries: [],
     action,
@@ -141,6 +146,14 @@ export async function requestTargetDeployCore(
     created_at: now,
     updated_at: now,
   });
+  // An older send of it that no machine has picked up (its machine is off) would only cut a release this one carries.
+  if (merging) {
+    for (const d of deploys) {
+      if (d.status !== "requested" || (d.action ?? "deploy") !== "deploy" || (d.repository && d.repository !== t.repository)) continue;
+      if (pickedUp(d.send_command ? await ctx.db.get(d.send_command) : null)) continue;
+      await ctx.db.patch(d._id, { status: "cancelled", superseded_by: shortId, finished_at: now, updated_at: now, note: [`superseded by ${shortId} before a machine picked it up`, d.note].filter(Boolean).join("\n") });
+    }
+  }
   if (viaGithub) await kickDispatch(ctx, workspace, name);
   else if (!args.here) {
     try {

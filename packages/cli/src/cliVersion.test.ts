@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pkg from "../package.json";
-import { getVersion, newestReleaseTag, RUNS_FROM_SOURCE } from "./cliVersion";
+import { checkoutVersion, getVersion, newestReleaseTag, RUNS_FROM_SOURCE } from "./cliVersion";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -36,9 +36,20 @@ describe("a source run's version (ct-112573)", () => {
     expect(newestReleaseTag(tmpdir())).toBeNull();
   });
 
+  test("is package.json's when that is higher: main reaches only v1.1.300 while the releases to 1.1.535 sit off main", () => {
+    const r = repo();
+    r.commit(); r.tag("v1.1.300");
+    expect(checkoutVersion(r.dir, "1.1.535")).toBe("1.1.535");
+    r.commit(); r.tag("v1.1.536");
+    expect(checkoutVersion(r.dir, "1.1.535")).toBe("1.1.536");
+    r.commit(); r.tag("v1.2.0");
+    expect(checkoutVersion(r.dir, "1.1.999")).toBe("1.2.0");
+    expect(checkoutVersion(tmpdir(), "1.1.535")).toBe("1.1.535");
+  });
+
   test("this test runs from source, and getVersion answers the checkout's tag (or package.json), the same each call", () => {
     expect(RUNS_FROM_SOURCE).toBe(true);
-    const expected = newestReleaseTag(import.meta.dir) ?? pkg.version;
+    const expected = checkoutVersion(import.meta.dir, pkg.version);
     expect(getVersion()).toBe(expected);
     expect(getVersion()).toBe(expected);
   });
