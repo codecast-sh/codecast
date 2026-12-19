@@ -11,6 +11,7 @@ import { isTeamMember } from "./privacy";
 import { projectCountsFor } from "./lib/projectTaskCounts";
 import { PROJECT_INSTRUCTIONS_MAX, utf8Bytes } from "@codecast/shared/contracts/projectContext";
 import { syncProjectTriggers } from "./lib/agentTaskRows";
+import { checkedProjectIcon } from "./lib/projectIcon";
 import {
   canAccessProject,
   canAccessTask,
@@ -348,8 +349,8 @@ export const webCreate = mutation({
     }
     if (team_id) await requireTeamMembership(ctx, userId, team_id);
 
-    const { workspace: _w, team_id: _t, ...fields } = args;
-    const id = await insertProject(ctx, userId, { ...fields, ...(team_id ? { team_id } : {}) });
+    const { workspace: _w, team_id: _t, icon, ...fields } = args;
+    const id = await insertProject(ctx, userId, { ...fields, ...(icon !== undefined ? { icon: await checkedProjectIcon(ctx, icon) } : {}), ...(team_id ? { team_id } : {}) });
 
     // Row rides back with the receipt: the client seeds its store before navigating.
     const row = await ctx.db.get(id);
@@ -390,6 +391,9 @@ export const webUpdate = mutation({
     }
     // A person's rename ends naming after the main session.
     if (fields.title !== undefined && project.title_from_session) updates.title_from_session = undefined;
+    // The icon is checked, not stored as sent: "" clears it (absent, as the client's paint has it).
+    if (fields.icon !== undefined) updates.icon = await checkedProjectIcon(ctx, fields.icon);
+    if (fields.color === "") updates.color = undefined;
 
     await ctx.db.patch(args.id, updates);
     await syncProjectTriggers(ctx, project._id, project.status, updates.status ?? project.status);
