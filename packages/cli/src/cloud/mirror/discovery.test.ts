@@ -508,6 +508,22 @@ test("a file behind a tracked linked folder is named once by its real path, in t
   ]);
 });
 
+// jx7ax9m2:326: union-mobile tracks each outreach/.claude/skills/*/SKILL.md as a link into backend/agent-skills; the
+// laptop named the file by the link, and the host's receiver, which never writes through a link, refused every one.
+test("a tracked link to a file is named by the file it points at, never by the link the host's checkout recreates", async () => {
+  execFileSync("git", ["init", "-q", root]);
+  write("src/repo/backend/agent-skills/quality/SKILL.md", "quality skill\n");
+  fs.mkdirSync(path.join(root, "outreach/.claude/skills/quality"), { recursive: true });
+  fs.symlinkSync("../../../../backend/agent-skills/quality/SKILL.md", path.join(root, "outreach/.claude/skills/quality/SKILL.md"));
+  execFileSync("git", ["-C", root, "add", "outreach/.claude/skills/quality/SKILL.md"]);
+  const sync = collectProjectContext({ root, home, includeAncestors: false });
+  expect(await collectProjectContextAsync({ root, home, includeAncestors: false })).toEqual(sync);
+  const linked = sync.files.filter((f) => f.relativePath.endsWith("quality/SKILL.md"));
+  expect(linked.map((f) => ({ path: f.relativePath, source: f.sourcePath }))).toEqual([
+    { path: "backend/agent-skills/quality/SKILL.md", source: path.join(root, "backend/agent-skills/quality/SKILL.md") },
+  ]);
+});
+
 test("a required hook holding credential material fails under either name of a tracked linked folder, whichever name the walk read it by, and behind a tracked `.claude` link to a folder not named like one", async () => {
   execFileSync("git", ["init", "-q", root]);
   write("src/repo/.claude/hooks/hook.sh", "export SERVICE_API_KEY='opaque-random-credential-12345'\n");
