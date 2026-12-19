@@ -779,22 +779,9 @@ export const daemonHeartbeat = mutation({
       .withIndex("by_key", (q) => q.eq("key", "capabilities_mode"))
       .unique();
 
-    // Cloud hosts asleep with work waiting (cloudWake.requestRemoteWake). Only a
-    // LOCAL daemon gets the list — it holds the host registry and the SSH key
-    // — and the device's own beat above already cleared its stamp.
-    const wakeDevices = args.is_remote_device
-      ? []
-      : wakeDevicesFor(
-          await ctx.db
-            .query("devices")
-            .withIndex("by_user_id", (q) => q.eq("user_id", auth.userId))
-            .collect(),
-          now,
-        );
     const teams = await userTeams(ctx, auth.userId);
 
     return {
-      wake_devices: wakeDevices,
       // The device row's open update request (Settings > Daemon's Update).
       update_request: updateRequest,
       sync_mode: user?.sync_mode ?? "all",
@@ -3528,6 +3515,25 @@ export async function performGetRecentProjectPaths(
 export const deleteAccount = mutation({
   args: {},
   handler: async (ctx) => startAccountDeletion(ctx),
+});
+
+// Cloud hosts asleep with work waiting (cloudWake.requestRemoteWake), for a
+// LOCAL daemon's beat: it holds the host registry and the SSH key. The
+// /cli/heartbeat route asks this beside the heartbeat mutation, never inside
+// it: the list reads every device row the user has, and in the mutation's read
+// set each other machine's 45s device write failed that beat with an OCC
+// conflict (about 20 an hour across a fleet of 46 machines).
+export const getWakeDevices = query({
+  args: { api_token: v.string() },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token, false);
+    if (!auth) return [];
+    const devices = await ctx.db
+      .query("devices")
+      .withIndex("by_user_id", (q) => q.eq("user_id", auth.userId))
+      .collect();
+    return wakeDevicesFor(devices, Date.now());
+  },
 });
 
 export const getMyPendingCommands = query({

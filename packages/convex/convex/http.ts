@@ -2532,7 +2532,11 @@ http.route({
         boot_id: typeof boot_id === "string" ? boot_id : undefined,
       });
 
-      return new Response(JSON.stringify({ ...result, commands }), {
+      // Sleeping cloud hosts to wake, for a local daemon only; a query for the
+      // same reason as the commands (users.getWakeDevices).
+      const wake_devices = is_remote_device === true ? [] : await ctx.runQuery(api.users.getWakeDevices, { api_token });
+
+      return new Response(JSON.stringify({ ...result, wake_devices, commands }), {
         status: 200,
         headers: { "Content-Type": "application/json", ...corsHeaders },
       });
