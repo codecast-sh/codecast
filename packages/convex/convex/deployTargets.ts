@@ -144,7 +144,8 @@ export const publish = mutation({
         device_id: placed.device_id,
         root: placed.root,
         standby: t.runs === "here" ? placeStandby(t.standby, row?.standby, from, placed) : undefined,
-        fallback_workflow: t.runs === "here" ? t.fallback_workflow : undefined,
+        // A publish without the key (an older cast reads past it) keeps it; `fallback_workflow = ""` clears it.
+        fallback_workflow: t.runs !== "here" ? undefined : t.fallback_workflow === undefined ? row?.fallback_workflow : t.fallback_workflow || undefined,
         deadline: t.deadline,
       };
       if (row) {

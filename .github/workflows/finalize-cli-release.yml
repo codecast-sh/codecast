@@ -1,4 +1,6 @@
 name: Finalize pre-uploaded CLI release
+# Names the codecast deploy its cut was dispatched for, so the deploy follows this run (deployTargetsCi.ts).
+run-name: Finalize CLI release ${{ inputs.version }} ${{ inputs.deploy }}
 
 # Also run by codecast's own machines (`cast ci run --workflow`, started by
 # scripts/cut-cli-release.sh with vars.CLI_RELEASE_RUNNER=codecast,
@@ -43,6 +45,11 @@ on:
         type: boolean
       ci_verdict:
         description: codecast's CI verdict on the source commit (JSON, when codecast runs the release)
+        required: false
+        default: ""
+        type: string
+      deploy:
+        description: The codecast deploy its cut was dispatched for (dp-N), named in this run
         required: false
         default: ""
         type: string

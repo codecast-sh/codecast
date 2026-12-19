@@ -207,6 +207,8 @@ describe("the workflow that sends what the target's machine cannot (fallback_wor
   test("a workflow file rides to the server", () => {
     expect(publishableTarget(parse({ fallback_workflow: ".github/workflows/cut-cli-release.yml" })[0]!).fallback_workflow).toBe("cut-cli-release.yml");
     expect(parse({})[0]!.fallback_workflow).toBeUndefined();
+    // An empty one rides too: it clears the server's, where a file without the key keeps it.
+    expect(publishableTarget(parse({ fallback_workflow: "" })[0]!).fallback_workflow).toBe("");
   });
   test("a non-file, a push target, a target with its own workflow, or a workflow another target runs is refused", () => {
     expect(() => parse({ fallback_workflow: "cut cli" })).toThrow(/not a workflow file/);

@@ -1,4 +1,6 @@
 name: Cut signed CLI release
+# Names the codecast deploy that dispatched it (its fallback send, deploySenders.ts), so its run lands on that deploy.
+run-name: Cut signed CLI release ${{ inputs.deploy }}
 
 # The CI builder for CLI releases. It replaces the laptop half of a release:
 # build all five binaries on a macOS runner, sign the two darwin ones with the
@@ -35,6 +37,11 @@ on:
         type: string
       source_commit:
         description: The main commit to build (one with a green CI verdict); main's head when empty
+        required: false
+        default: ""
+        type: string
+      deploy:
+        description: The codecast deploy this cut sends (dp-N), named in this run and the finalize it starts
         required: false
         default: ""
         type: string
@@ -471,6 +478,7 @@ jobs:
         if: ${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER != 'codecast' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          DEPLOY: ${{ inputs.deploy }}
         shell: bash
         run: |
           set -euo pipefail
@@ -482,5 +490,6 @@ jobs:
             -f "source_commit=$SOURCE_COMMIT" \
             -f "artifact_manifest=$(cat "$RUNNER_TEMP/release-manifest.json")" \
             -f "uploaded_after=$UPLOADED_AFTER" \
-            -f "wait_minutes=${{ inputs.wait_minutes }}"
+            -f "wait_minutes=${{ inputs.wait_minutes }}" \
+            -f "deploy=$DEPLOY"
           echo "- Finalize dispatched for $RELEASE_VERSION (previous $PREVIOUS_VERSION)" >> "$GITHUB_STEP_SUMMARY"

@@ -16,6 +16,7 @@ import { sameSha } from "./deployCarries";
 import { OPEN } from "./lib/deployRows";
 import { deployRunSteps, stopRunOfClosed } from "./deploySendHold";
 import { pauseMayCancel } from "@codecast/shared/contracts/lineDeploy";
+import { onDeployStatus } from "./deploys";
 
 const GITHUB_API = "https://api.github.com";
 const MINUTE = 60_000;
@@ -25,6 +26,11 @@ const SENDING_STALE_MS = 5 * MINUTE;
 const SENT_STALE_MS = 15 * MINUTE;
 /** A deploy that has heard nothing from GitHub this long is read from GitHub itself: its webhook may be lost. */
 const QUIET_MS = 5 * MINUTE;
+/**
+ * How long a fallback cut's deploy waits for its release once the run it follows passed (DP13): for the finalize the
+ * cut starts, then for latest.json to name it. Finalize waits up to 90 minutes for CI on its commit.
+ */
+export const PUBLISH_WAIT_MS = 3 * 60 * MINUTE;
 /** GitHub's run states that hold the workflow's concurrency group. */
 const GOING = ["queued", "in_progress", "waiting", "requested", "pending"] as const;
 
@@ -88,8 +94,13 @@ export async function sweepCore(ctx: any, now = Date.now()): Promise<{ targets: 
   for (const t of rows) {
     for (const d of await targetDeploys(ctx, t.workspace, t.name, 30)) {
       const quiet = now - d.updated_at > QUIET_MS;
-      // A fallback cut that passed waits for its live reader, not its run (recordFallbackCut): nothing left to read.
+      // A fallback deploy whose run passed waits for what that run starts, or its live reader: nothing left to read.
       const runGoing = d.status === "running" && !!d.workflow_run && !d.dispatch?.passed_at;
+      if (d.status === "running" && d.dispatch?.passed_at && now - d.dispatch.passed_at > PUBLISH_WAIT_MS) {
+        await ctx.db.patch(d._id, { status: "failed", note: `The release was never published: nothing went live in ${PUBLISH_WAIT_MS / (60 * MINUTE)}h after its run passed`, finished_at: now, updated_at: now });
+        await onDeployStatus(ctx, d._id);
+        continue;
+      }
       const sentUnnamed = d.status === "requested" && d.dispatch?.state === "sent" && !d.workflow_run;
       if (quiet && (runGoing || sentUnnamed) && d.repository && d.team_id) {
         await ctx.scheduler.runAfter(0, internal.deployDispatch.readRun, { deploy: d._id });
@@ -245,7 +256,8 @@ export async function cancelForPause(ctx: any, workspace: string, repository: st
   const targets = await targetRows(ctx, workspace, repository);
   for (const t of targets.filter((x) => !sendsThroughGithub(x) && x.device_id)) {
     for (const d of await targetDeploys(ctx, workspace, t.name, 30)) {
-      if (d.short_id === keep || d.action === "rollback" || (d.repository && d.repository !== repository)) continue;
+      // A send that fell back to GitHub (DP13) is cancelled there, below.
+      if (d.short_id === keep || d.action === "rollback" || d.dispatch || (d.repository && d.repository !== repository)) continue;
       if (!pauseMayCancel({ status: d.status, entered: d.entered, steps: await deployRunSteps(ctx, d) })) continue;
       const closed = { status: "cancelled" as const, cancel: { by, at: now, why }, finished_at: now, updated_at: now };
       await ctx.db.patch(d._id, closed);
@@ -253,9 +265,11 @@ export async function cancelForPause(ctx: any, workspace: string, repository: st
       out.push(d.short_id);
     }
   }
-  for (const t of targets.filter(sendsThroughGithub)) {
+  for (const t of targets.filter((x) => sendsThroughGithub(x) || x.fallback_workflow)) {
     for (const d of await targetDeploys(ctx, workspace, t.name, 30)) {
-      if (d.short_id === keep) continue;
+      if (d.short_id === keep || (!sendsThroughGithub(t) && !d.dispatch)) continue;
+      // A fallback cut is cancelled only while it builds: the finalize it starts publishes as it goes (recordFallbackCut).
+      if (d.dispatch?.workflow && (d.dispatch.then || d.dispatch.passed_at) && d.status === "running") continue;
       const cancel = { by, at: now, why };
       if (d.status === "requested" && d.dispatch?.state === "queued") {
         await ctx.db.patch(d._id, { status: "cancelled", cancel, finished_at: now, updated_at: now });
@@ -306,8 +320,8 @@ export const cancelRun = internalAction({
 
 // ── reading a run from GitHub when its webhook is lost (DP18) ────────────────
 
-/** A fallback cut's run-name carries no commit (it builds main's head), so its run is found by when it was dispatched. */
-type ReadJob = { repository: string; team_id: Id<"teams">; workflow: string; run: string | null; sha: string | null; by_time: boolean; since: number };
+/** A fallback cut's run-name names its deploy, not a commit (it builds main's head): its run is found by that name. */
+type ReadJob = { repository: string; team_id: Id<"teams">; workflow: string; run: string | null; sha: string | null; deploy: string | null; since: number };
 
 export const readJob = internalQuery({
   args: { deploy: v.id("deploys") },
@@ -317,7 +331,7 @@ export const readJob = internalQuery({
     const t = (await targetRows(ctx, d.workspace, d.repository)).find((r: Doc<"deploy_targets">) => r.name === d.target);
     const workflow = dispatchWorkflowOf(d, t);
     if (!workflow) return null;
-    return { repository: d.repository, team_id: d.team_id, workflow, run: d.workflow_run ?? null, sha: d.sha ?? null, by_time: !!d.dispatch?.workflow, since: d.dispatch?.at ?? d.created_at };
+    return { repository: d.repository, team_id: d.team_id, workflow, run: d.workflow_run ?? null, sha: d.sha ?? null, deploy: d.dispatch?.workflow ? d.short_id : null, since: d.dispatch?.at ?? d.created_at };
   },
 });
 
@@ -344,13 +358,16 @@ export const readRun = internalAction({
       const res = await gh(auth.token, `/repos/${job.repository}/actions/runs/${id}${attempt ? `/attempts/${attempt}` : ""}`);
       if (!res.ok) return `GitHub answered ${res.status} reading run ${job.run}`;
       run = await res.json();
-    } else if (job.sha || job.by_time) {
+    } else if (job.sha || job.deploy) {
       const res = await gh(auth.token, `/repos/${job.repository}/actions/workflows/${encodeURIComponent(job.workflow)}/runs?event=workflow_dispatch&per_page=20`);
       if (!res.ok) return `GitHub answered ${res.status} listing ${job.workflow}'s runs`;
       const runs: any[] = ((await res.json()) as any)?.workflow_runs ?? [];
       const after = (r: any) => Date.parse(r.created_at) >= job.since - MINUTE;
-      // Newest first: the oldest run dispatched since the send is the one it started.
-      run = (job.by_time ? runs.filter(after).at(-1) : runs.find((r) => String(r.display_title ?? r.name ?? "").includes(job.sha!) && after(r))) ?? null;
+      const title = (r: any) => String(r.display_title ?? r.name ?? "");
+      // A run naming the deploy is its own; one naming no deploy is the oldest dispatched since the send (newest first).
+      run = (job.deploy
+        ? runs.find((r) => new RegExp(`\\b${job.deploy}\\b`, "i").test(title(r))) ?? runs.filter((r) => after(r) && !/\bdp-\d+\b/i.test(title(r))).at(-1)
+        : runs.find((r) => title(r).includes(job.sha!) && after(r))) ?? null;
       if (!run) return "no run names it yet";
     }
     if (!run) return "nothing to read";

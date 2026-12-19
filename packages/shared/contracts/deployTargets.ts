@@ -118,7 +118,8 @@ export type DeployTarget = {
   /**
    * The GitHub Actions workflow that sends a `here` target's deploy when its machine cannot: offline when the send is
    * asked for, or no pickup in four minutes (convex/deploySenders.ts). Dispatched through codecast's GitHub app with
-   * no inputs of its own, so it builds main's head, which holds the deploy's commit. Never a target's `workflow`.
+   * the deploy's dp-N and no commit, so it builds main's head, which holds the deploy's commit. Never a target's
+   * `workflow`. A publish without the key keeps the server's; `fallback_workflow = ""` clears it.
    */
   fallback_workflow?: string;
 };
@@ -338,7 +339,7 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
   if (!standby || standby.some((m) => !DEVICE_ID_RE.test(m))) throw new DeployTargetError(`target ${name}: standby must be a list of device ids (at least eight hex characters, as \`cast machines\` prints them)`);
   if (standby.length && runs !== "here") throw new DeployTargetError(`target ${name}: runs = "push" runs on no machine of ours, so it has no standby`);
   const fallbackWorkflow = typeof r["fallback_workflow"] === "string" ? r["fallback_workflow"].trim().replace(/^\.github\/workflows\//, "") : "";
-  if (r["fallback_workflow"] !== undefined && !DEPLOY_WORKFLOW_RE.test(fallbackWorkflow)) throw new DeployTargetError(`target ${name}: fallback_workflow "${r["fallback_workflow"]}" is not a workflow file (cut-cli-release.yml)`);
+  if (r["fallback_workflow"] !== undefined && fallbackWorkflow && !DEPLOY_WORKFLOW_RE.test(fallbackWorkflow)) throw new DeployTargetError(`target ${name}: fallback_workflow "${r["fallback_workflow"]}" is not a workflow file (cut-cli-release.yml)`);
   if (fallbackWorkflow && (runs !== "here" || workflow)) throw new DeployTargetError(`target ${name}: fallback_workflow sends what its machine cannot, so it needs runs = "here" and no workflow of its own`);
   const rollbackInputs = r["rollback_inputs"];
   if (rollbackInputs !== undefined && (!rollbackInputs || typeof rollbackInputs !== "object" || Array.isArray(rollbackInputs) || Object.values(rollbackInputs).some((x) => typeof x !== "string"))) {
@@ -364,7 +365,8 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
     ...(machine ? { machine } : {}),
     // Sent even empty: `standby = []` clears the list, where a file without the key keeps it.
     ...(r["standby"] !== undefined ? { standby } : {}),
-    ...(fallbackWorkflow ? { fallback_workflow: fallbackWorkflow } : {}),
+    // Sent even empty: `fallback_workflow = ""` clears the server's, where a file without the key keeps it.
+    ...(r["fallback_workflow"] !== undefined ? { fallback_workflow: fallbackWorkflow } : {}),
   };
 }
 

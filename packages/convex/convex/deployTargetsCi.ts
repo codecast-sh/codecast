@@ -333,6 +333,8 @@ export type WorkflowRunDeploy = {
   head_sha: string;
   /** A dispatched run's run-name hex words, any of which may be the commit its input said to ship. */
   named_shas: string[];
+  /** The deploy a dispatched run's run-name names (`Cut signed CLI release dp-7302`): the deploy it sends. */
+  named_deploy?: string;
   /** Started by a workflow_dispatch, as codecast sends a deploy (deployDispatch.send). */
   dispatched: boolean;
   /** When the run started, and when it last moved (its finish, once completed). */
@@ -365,6 +367,7 @@ export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
   const dispatched = run.event === "workflow_dispatch" || run.event === "repository_dispatch";
   const title = dispatched ? [run.display_title, run.name].filter(Boolean).join(" ") : "";
   const named = (title.match(/\b[0-9a-f]{7,40}\b/gi) ?? []).filter((t) => /[a-f]/i.test(t) || t.length === 40);
+  const namedDeploy = /\bdp-\d+\b/i.exec(title)?.[0].toLowerCase();
   const started = Date.parse(run.run_started_at ?? run.created_at ?? "");
   const moved = Date.parse(run.updated_at ?? "");
   const name = payload?.workflow?.name ?? run.name ?? workflow;
@@ -375,6 +378,7 @@ export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
     url,
     head_sha: String(run.head_sha).toLowerCase(),
     named_shas: named.map((t) => t.toLowerCase()),
+    ...(namedDeploy ? { named_deploy: namedDeploy } : {}),
     dispatched: run.event === "workflow_dispatch",
     status: runDeployStatus(String(run.status ?? "queued"), run.conclusion),
     ...(run.conclusion ? { conclusion: String(run.conclusion) } : {}),
@@ -392,7 +396,8 @@ export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<s
   const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", r.repository)).take(50))
     .filter((t: Doc<"deploy_targets">) => !t.retired_at);
   const out: string[] = [];
-  for (const t of rows.filter((x) => x.fallback_workflow === r.workflow)) {
+  // A fallback cut, or a dispatched run that names a deploy (the finalize a cut started): recordFallbackCut decides.
+  for (const t of rows.filter((x) => x.fallback_workflow && (x.fallback_workflow === r.workflow || (r.dispatched && r.named_deploy)))) {
     const deploy = await recordFallbackCut(ctx, t, r);
     if (deploy) out.push(deploy);
   }
@@ -430,29 +435,44 @@ export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<s
 }
 
 /**
- * A run of a target's fallback workflow (DP13) lands only on the deploy codecast dispatched it for: the one whose run
- * it already is, else the one sent with that workflow and no run yet, dispatched before the run started. Its run-name
- * names no commit (it builds main's head), so it is matched by its send, and the queue sends one at a time. A run
- * nobody dispatched from codecast (a cut by hand) records nothing. The run passing is not the release going live:
- * the target's live reader says that (latest.json), so the deploy stays running; the run failing fails it.
+ * A run of a target's fallback cut (DP13), or of the run the cut hands the release to (finalize), lands only on the
+ * deploy codecast dispatched it for. The cut and its finalize name that deploy in their run-name (`Cut signed CLI
+ * release dp-7302`); a cut whose run-name GitHub has not filled in yet lands by its send, as the queue sends one at a
+ * time, and a cut that names another deploy, or none once named, records nothing (a cut by hand). Once the cut hands
+ * off, the deploy follows finalize's run (`then`), and a late report of the cut says nothing. A run passing is not the
+ * release going live, which the target's live reader says (latest.json): the deploy stays running and waits
+ * (PUBLISH_WAIT_MS); a run failing fails it. Only the cut is cancelled for a pause: finalize publishes as it goes, and
+ * a cancel mid-way could leave a tag with no release.
  */
 async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: WorkflowRunDeploy): Promise<string | null> {
   const recent: Doc<"deploys">[] = await targetDeploys(ctx, t.workspace, t.name, 30);
-  const d = recent.find((x) => x.workflow_run === r.run) ?? (r.dispatched ? recent.find((x) =>
-    x.status === "requested" && !x.workflow_run && x.dispatch?.workflow === r.workflow && x.dispatch.state !== "queued"
-    && r.started_at >= x.dispatch.at - DISPATCH_SKEW_MS,
+  const own = recent.find((x) => x.workflow_run === r.run);
+  const named = r.named_deploy ? recent.find((x) => x.short_id === r.named_deploy) : undefined;
+  const cutOf = (x: Doc<"deploys">) => x.dispatch?.workflow === r.workflow;
+  const d = own ?? named ?? (r.dispatched && !r.named_deploy && r.workflow === t.fallback_workflow ? recent.find((x) =>
+    x.status === "requested" && !x.workflow_run && cutOf(x) && x.dispatch!.state !== "queued"
+    && r.started_at >= x.dispatch!.at - DISPATCH_SKEW_MS,
   ) : undefined);
-  if (!d || !OPEN.has(d.status) || (d.repository && d.repository !== r.repository)) return null;
+  if (!d?.dispatch?.workflow || !OPEN.has(d.status) || (d.repository && d.repository !== r.repository)) return null;
+  const cut = cutOf(d);
+  if (cut && d.dispatch.then) return null;
   const now = Date.now();
-  const patch: Partial<Doc<"deploys">> = { url: r.url, workflow_run: r.run, updated_at: now };
+  const { passed_at: _p, ...dispatch } = d.dispatch;
+  const passedAt = r.status !== "live" ? undefined : d.workflow_run === r.run && d.dispatch.passed_at ? d.dispatch.passed_at : now;
+  const patch: Partial<Doc<"deploys">> = {
+    url: r.url,
+    workflow_run: r.run,
+    dispatch: { ...dispatch, ...(cut ? {} : { then: r.workflow }), ...(passedAt ? { passed_at: passedAt } : {}) },
+    updated_at: now,
+  };
   if (r.status === "running") patch.status = "running";
   else if (r.status === "live") {
     patch.status = "running";
-    if (!d.dispatch?.passed_at) patch.dispatch = { ...d.dispatch!, passed_at: now };
     patch.note = `${r.name} passed: live once ${t.name}'s release is published`;
   } else Object.assign(patch, { status: r.status, finished_at: now, note: `${r.name} run ended ${r.conclusion ?? r.status}.` });
   await ctx.db.patch(d._id, patch);
   if (patch.status !== d.status) await onDeployStatus(ctx, d._id);
+  if (cut && r.status === "running") await cancelIfPaused(ctx, d.short_id);
   if (r.status !== "running") await kickDispatch(ctx, t.workspace, t.name);
   return d.short_id;
 }

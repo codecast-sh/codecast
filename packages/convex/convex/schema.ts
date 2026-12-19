@@ -4819,7 +4819,11 @@ export default defineSchema({
       // The workflow it dispatches when not the target's own `workflow`: a machine target's `fallback_workflow`,
       // taken when its machine was offline or never picked the send up (deploySenders.ts fallBackToGithub).
       workflow: v.optional(v.string()),
-      // When that fallback's run passed: the deploy waits for its live reader from then (deployTargetsCi.ts).
+      // The workflow its fallback cut handed the release to (finalize-cli-release.yml), whose run, named with the
+      // deploy's dp-N, the deploy follows from then on (deployTargetsCi.ts recordFallbackCut).
+      then: v.optional(v.string()),
+      // When the run it follows passed: from then it waits for what that run starts, or for its live reader, and
+      // fails if neither comes (deployDispatch.ts PUBLISH_WAIT_MS).
       passed_at: v.optional(v.number()),
     })),
     // A cancel codecast made itself (a pause or a rollback stopping a run before rollout): the only cancel that counts
