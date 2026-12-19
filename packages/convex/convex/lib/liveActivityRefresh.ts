@@ -7,9 +7,11 @@
 //
 // The refresh is ONE job per user. The row carries the due stamp of the job
 // that owns the next fire; a fire whose stamp no longer matches stands down.
-// Urgent (a status changed) fires now and supersedes whatever was pending;
-// routine (a title moved, a sweep) fires no sooner than the push interval, and
-// yields to a pending fire that is already due at or before then.
+// Urgent (a status changed) fires now and supersedes whatever was pending,
+// except while the relay holds sends (relayHoldUntil), when it runs an early
+// look that leaves the pending fire in place; routine (a title moved, a sweep)
+// fires no sooner than the push interval, and yields to a pending fire that is
+// already due at or before then.
 
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -62,6 +64,11 @@ export async function coalesceLiveActivityRefresh(
   const now = Date.now();
   const due = refreshDueAt(row, opts, now);
   if (due === null) return false;
+  if (opts.urgent && relayHoldUntil(row) > now) {
+    // An early look: no due, so it owns no fire and leaves the stamp alone.
+    await ctx.scheduler.runAfter(0, internal.liveActivity.refresh, { user_id: userId });
+    return true;
+  }
   await ctx.db.patch(row._id, { refresh_due_at: due });
   await ctx.scheduler.runAfter(due - now, internal.liveActivity.refresh, { user_id: userId, due });
   return true;
@@ -72,6 +79,28 @@ function liveActivityRow(ctx: { db: any }, userId: Id<"users">) {
     .query("live_activities")
     .withIndex("by_user", (q: any) => q.eq("user_id", userId))
     .first();
+}
+
+/**
+ * The moment the push relay would next let this row send, or 0 when it would
+ * send now. The relay holds an update to a bound activity until the push
+ * interval has passed (coalesceUrgent in resolveLiveActivityPush), and a
+ * refused send holds every send until its retry time. An urgent ask inside the
+ * hold used to supersede the fire already pending for that moment: a request
+ * write, then a refresh that cleared the stamp, decided to wait and re-armed
+ * it, three writes to the phone row every status transaction reads for each
+ * status change. One row took 13,500 writes in 7h and failed 65 daemon status
+ * reports in one minute on OCC (2026-12-19). Inside the hold an urgent ask now
+ * runs an early look instead (coalesceLiveActivityRefresh), which writes only
+ * when it has something to send, so an end still goes out at once.
+ */
+export function relayHoldUntil(row: any): number {
+  // The same test as pushRelayConfig (lib/pushRelay), read here so the status
+  // writers importing this file stay under their entryClosure file caps.
+  if (!process.env.PUSH_RELAY_URL?.trim() || !process.env.PUSH_RELAY_TOKEN?.trim()) return 0;
+  const bound = !!row.activity_id && !!row.activity_token;
+  const interval = bound && row.last_push_at ? row.last_push_at + LIVE_ACTIVITY_PUSH_INTERVAL_MS : 0;
+  return Math.max(interval, row.retry_after_at ?? 0);
 }
 
 /** When a new refresh should fire, or null when none is needed. */

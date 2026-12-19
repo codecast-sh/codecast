@@ -412,7 +412,14 @@ export async function performLiveActivityRefresh(
   const row = await rowFor(ctx, userId);
   if (!row) return { action: "none", reason: "no_row" };
   if (due !== undefined && row.refresh_due_at !== due) return { action: "none", reason: "superseded" };
-  if (row.refresh_due_at !== undefined) await ctx.db.patch(row._id, { refresh_due_at: undefined });
+  // The fire that owns the stamp clears it. A look without a due (an early look
+  // inside a relay hold) leaves a pending fire to come, and the re-arms below
+  // yield to it, so a look that finds nothing to send writes nothing. An
+  // overdue stamp is cleared by anyone: its fire was lost or is late.
+  const pendingDue = row.refresh_due_at;
+  if (pendingDue !== undefined && (due !== undefined || pendingDue <= Date.now())) {
+    await ctx.db.patch(row._id, { refresh_due_at: undefined });
+  }
 
   const now = Date.now();
   const user = await ctx.db.get(userId);
