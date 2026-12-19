@@ -111,6 +111,13 @@ export class TranscriptRetryOwner {
     }
     return found;
   }
+  // A map whose watcher is gone: stop its syncs (their armed retries with them) and free its registry slot.
+  release(map:Map<string,InvalidateSync>):void {
+    const at=this.registries.findIndex(r=>r.map===map);
+    if(at>=0)this.registries.splice(at,1);
+    for(const sync of [...map.values()])sync.stop();
+    map.clear();
+  }
   stop():void {
     if(this.stopped)return;
     this.stopped=true;

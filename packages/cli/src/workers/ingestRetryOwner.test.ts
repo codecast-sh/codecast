@@ -97,3 +97,36 @@ test('a pass that fails every attempt is logged on one line, once a window, howe
     expect(String(warned[0][0])).not.toContain('\n');
   }finally{console.warn=warn;Math.random=random;owner.stop();fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('releasing a watcher\'s map frees its registry slot and stops its armed retries',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'f3-retry-release-'));
+  let now=0,runs=0,stopped=0;
+  const owner=new TranscriptRetryOwner({allowed:()=>true,retryable:()=>true,now:()=>now,wakeDelayMs:1,onStop:()=>{stopped++;}});
+  const warn=console.warn;console.warn=()=>{};
+  try{
+    // Profile watchers come and go: 17 add/remove cycles on a 16-slot owner never reach its capacity.
+    for(let i=0;i<17;i++){
+      const file=path.join(root,'f'+i),map=new Map();fs.writeFileSync(file,'source');
+      const sync=owner.create(map,file,{file,sessionId:'s'+i,client:'opencode'},async()=>{runs++;},{maxRetries:1});
+      await sync.invalidateAndAwait();
+      owner.release(map);
+      expect(map.size).toBe(0);
+    }
+    expect(runs).toBe(17);expect(stopped).toBe(17);
+    // A removed watcher's armed retry no longer fires, and a watcher that stays is untouched.
+    const goneFile=path.join(root,'gone'),keptFile=path.join(root,'kept'),gone=new Map(),kept=new Map();
+    fs.writeFileSync(goneFile,'source');fs.writeFileSync(keptFile,'source');
+    let failing=true,goneRuns=0,keptRuns=0;
+    const goneSync=owner.create(gone,goneFile,{file:goneFile,sessionId:'gone',client:'opencode'},async()=>{goneRuns++;if(failing)throw new Error('outage');},{maxRetries:1});
+    const keptSync=owner.create(kept,keptFile,{file:keptFile,sessionId:'kept',client:'opencode'},async()=>{keptRuns++;if(failing)throw new Error('outage');},{maxRetries:1});
+    await goneSync.invalidateAndAwait();await keptSync.invalidateAndAwait();
+    expect([goneRuns,keptRuns]).toEqual([1,1]);
+    owner.release(gone);failing=false;now+=10;
+    expect(owner.drain()).toBe(1);await keptSync.awaitQueue();
+    expect([goneRuns,keptRuns]).toEqual([1,2]);
+    expect(owner.wake({client:'opencode',file:goneFile,sessionId:'gone'})).toBe(false);
+    expect(owner.defer(goneFile,'gone')).toBe(false);
+    // releasing a map the owner never saw changes nothing
+    owner.release(new Map());expect(owner.defer(keptFile,'kept')).toBe(true);
+  }finally{console.warn=warn;owner.stop();fs.rmSync(root,{recursive:true,force:true});}
+});

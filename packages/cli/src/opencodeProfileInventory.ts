@@ -113,9 +113,26 @@ export function hashOpencodeProfiles(profiles: OpencodeProfile[]): string {
   return crypto.createHash("sha1").update(JSON.stringify(profiles)).digest("hex").slice(0, 16);
 }
 
+// Whether profile stores are being watched: false on a machine that never had a profile, which then loads nothing.
+let watchingStores = false;
+
+/** Tell the daemon's per-profile store watchers which profiles exist (opencodeProfileStores.ts, loaded only now). */
+async function tellProfileStores(ids: string[]): Promise<void> {
+  if (ids.length === 0 && !watchingStores) return;
+  watchingStores = ids.length > 0;
+  try {
+    // Remembered for a host that is set after this collection (setOpencodeStoreHost starts them then).
+    (await import("./opencodeStorage.js")).rememberOpencodeProfileIds(ids);
+    (await import("./opencodeProfileStores.js")).reconcileOpencodeProfileStores(ids);
+  } catch {
+    // A watcher that cannot start is logged by id there; it never fails the report.
+  }
+}
+
 /** An empty report is meaningful: it clears profiles removed since the last beat. */
 export async function collectOpencodeProfileInventory(): Promise<DeviceOpencodeProfileInventory> {
   const profiles = await collectOpencodeProfiles();
+  await tellProfileStores(profiles.map((p) => p.id));
   // can_launch stays false until a daemon here starts sessions under these profiles; live_profile is left out.
   return { hash: hashOpencodeProfiles(profiles), collected_at: Date.now(), profiles, can_launch: false };
 }
@@ -135,6 +152,7 @@ export const markOpencodeProfileInventorySent = (sent: DeviceOpencodeProfileInve
 };
 export const resetOpencodeProfileInventoryForTests = (): void => {
   reporter.reset();
+  watchingStores = false;
   sentProfileCount = null;
 };
 
