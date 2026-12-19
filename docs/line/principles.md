@@ -136,6 +136,14 @@ Why: an action that makes its item vanish, leaves the old selection in place or 
 
 Evidence [CC-design-1, CC-store-1]: 11 corrections across 11 sessions: codecast/55c400b3, codecast/7d29c234, codecast/76fe128d, codecast/39df5298, codecast/8e5223fc, codecast/8561dae2, codecast/c96a9c00, codecast/1f3d41ae, codecast/88643666, codecast/3908e2bc, codecast/dfcace80.
 
+### CC-design-6 Every item says where it came from and where it stands
+
+Every card, row and message (a decision card, a line or flow run card, an inbox row, a transcript message, a notification) names what produced it: a person, a named agent session, a flow's station, or an outside source. It also names the step of its process it is at, such as which station of a run wrote it. Both are drawn the same way on every surface. Text that an agent or the system relays, quotes or generates is credited to whatever produced it, never drawn as a message from the person it mentions or is addressed to, and never signed with the name of the person whose machine ran the work.
+
+Why: people could not tell where a card came from or how far along its process it was, and text an agent relayed or wrote read as the person's own words.
+
+Evidence [PR-design-4, CC-product-2]: 2 corrections across 2 sessions: codecast/6fa43885, codecast/295241c0.
+
 ## Product
 
 ### CC-product-1 Defaults just work
