@@ -382,15 +382,7 @@ export function registerWorkspaceCommand(program: Command): void {
       // repository (a change flow's, say) looks in each, as `cast ws path` does.
       const here = findRepoRoot();
       const repoRoot = readState(here, name) ? here : locateWorkspace([here, ...linkedCheckouts(here)], name)?.root ?? here;
-      if (!opts.despiteRuns) {
-        const { runsUsingWorkspace } = await import("./runGuard.js");
-        const refusal = await runsUsingWorkspace(repoRoot, name);
-        if (refusal) {
-          console.error(refusal);
-          process.exit(1);
-        }
-      }
-      const how = await destroyWorkspace(repoRoot, name).catch((err: Error) => {
+      const how = await destroyWorkspace(repoRoot, name, { despiteRuns: opts.despiteRuns }).catch((err: Error) => {
         console.error(`destroy failed: ${err.message}`);
         process.exit(1);
       });

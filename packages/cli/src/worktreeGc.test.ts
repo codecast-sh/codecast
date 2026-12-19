@@ -381,6 +381,27 @@ describe("line run worktrees: released once no live run or session works in them
     expect(fs.existsSync(wt)).toBe(true);
   }, 30_000);
 
+  // ct-114604: a session ships from its own tree and is killed once its change lands, while the run's Go live still
+  // waits in that tree for the deploy. Its tree is the run's as long as the run is live.
+  test("a session's tree a live run started from is kept, also when the server cannot say; released once the run ends", async () => {
+    const { repo } = makeRepo();
+    const wt = addWorktree(repo, "session-shipped");
+    const runs = path.join(repo, ".git", "cast-line", "change-ct-7", "runs");
+    fs.mkdirSync(runs, { recursive: true });
+    fs.writeFileSync(path.join(runs, "run_golive.json"), JSON.stringify({ run_id: "run_golive", context: { worktree: "change-ct-7", project_path: wt } }));
+    expect(await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => new Set(["run_golive"])))).toMatchObject({ action: "kept", reason: "a live run started from it" });
+    const pids = path.join(process.env.CODECAST_DIR ?? path.join(os.homedir(), ".codecast"), "workflow-runs");
+    fs.mkdirSync(pids, { recursive: true });
+    fs.writeFileSync(path.join(pids, "run_golive.pid"), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    try {
+      expect(await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => null))).toMatchObject({ action: "kept", reason: "a live run started from it" });
+    } finally {
+      fs.rmSync(path.join(pids, "run_golive.pid"), { force: true });
+    }
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => new Set(["run_other"])))).toMatchObject({ action: "released" });
+  }, 30_000);
+
   test("an ordinary session worktree keeps today's rule", async () => {
     const { repo } = makeRepo();
     const wt = addWorktree(repo, "session-abc");
