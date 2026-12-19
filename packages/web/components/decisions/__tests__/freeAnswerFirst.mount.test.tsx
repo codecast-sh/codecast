@@ -1,0 +1,241 @@
+import { afterAll, expect, mock, test } from "bun:test";
+import { act, useState } from "react";
+import { JSDOM } from "jsdom";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CARD_DECISION_OPTIONS, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { replaceGlobals } from "../../../test-helpers/globals";
+import { closeDomWindow } from "../../../test-helpers/domGlobals";
+import { priorityCardFixture } from "../__fixtures__/priorityCard.fixture";
+
+// CC-design-5 (ct-114662): wherever the product asks a person something, the
+// most visible way to respond is their own words, or opening the session
+// behind the question; the options are shortcuts beside that. So on every
+// card that draws a question, a box to type in is there before anyone clicks,
+// ahead of the first option, and a card that takes no words leads with a
+// button that opens the session.
+mock.module("next/link", () => ({ default: ({ children, href, ...rest }: any) => <a href={typeof href === "string" ? href : "#"} {...rest}>{children}</a> }));
+const realConvexUrl = { ...(await import("../../../lib/convexUrl")) };
+mock.module("../../../lib/convexUrl", () => ({ ...realConvexUrl, CONVEX_URL: "https://convex.test", getConvexUrl: () => "https://convex.test" }));
+const realNoThrow = { ...(await import("../../../hooks/useQueryNoThrow")) };
+mock.module("../../../hooks/useQueryNoThrow", () => ({ ...realNoThrow, useQueryNoThrow: () => ({ data: undefined, error: null }) }));
+const realPerms = { ...(await import("../../../hooks/useSyncPendingPermissions")) };
+mock.module("../../../hooks/useSyncPendingPermissions", () => ({ ...realPerms, usePendingPermissions: () => undefined }));
+const realJump = { ...(await import("../../../hooks/useJumpToDecisionAsk")) };
+mock.module("../../../hooks/useJumpToDecisionAsk", () => ({ ...realJump, useJumpToDecisionAsk: () => async () => true, locateDecisionAsk: async () => null }));
+const realEmbed = { ...(await import("../../PublishedPageEmbed")) };
+mock.module("../../PublishedPageEmbed", () => ({ ...realEmbed, PublishedPageEmbed: () => null }));
+// Spread the real module: bun shares this mock with every later file in a run.
+const realWorkflows = await import("../../../hooks/useSyncWorkflows");
+mock.module("../../../hooks/useSyncWorkflows", () => ({ ...realWorkflows, useSyncWorkflowRun: () => ({ ready: true }) }));
+// Wraps the real renderer rather than replacing it: bun shares this mock with every later file in a run, and those read real markdown.
+const RealMarkdown = (await import("../../tools/MarkdownRenderer")).MarkdownRenderer;
+mock.module("../../tools/MarkdownRenderer", () => ({ MarkdownRenderer: (props: any) => <div data-md><RealMarkdown {...props} /></div> }));
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/questions" });
+const restoreGlobals = replaceGlobals({
+  window: dom.window,
+  document: dom.window.document,
+  navigator: dom.window.navigator,
+  HTMLElement: dom.window.HTMLElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MutationObserver: dom.window.MutationObserver,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  FocusEvent: dom.window.FocusEvent,
+  HTMLButtonElement: dom.window.HTMLButtonElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  localStorage: dom.window.localStorage,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0) as unknown as number,
+  cancelAnimationFrame: (id: number) => clearTimeout(id),
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+// react-dom/client decides at load whether a DOM exists, so it is loaded
+// here — after the globals above — not as a static import.
+const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
+const { ConvexProvider } = await import("convex/react");
+const { offlineConvexClient } = await import("../../../test-helpers/offlineConvex");
+const { ModernDecisionDock } = await import("../../conversation/ModernDecisionDock");
+const { SessionDecisionCard } = await import("../../SessionDecisionCard");
+const { DecisionCompactCard } = await import("../DecisionCompactCard");
+const { DecisionAnswerControls } = await import("../DecisionAnswerControls");
+const { PriorityChangeCard } = await import("../PriorityChangeCard");
+const { useInboxStore } = await import("../../../store/inboxStore");
+
+const convex = offlineConvexClient("https://example.convex.cloud");
+afterAll(() => { void convex.close(); closeDomWindow(dom); restoreGlobals(); });
+
+async function mount(ui: React.ReactNode) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(() => root.render(<ConvexProvider client={convex}><MemoryRouter>{ui}</MemoryRouter></ConvexProvider>));
+  return { container, unmount: () => act(() => root.unmount()) };
+}
+
+// A place to type: a box, or the talk-to-the-session thread, whose composer is
+// open in the app but waits on its comments query here.
+const TYPING = "textarea, input:not([type=checkbox]):not([type=radio]):not([type=hidden]), [contenteditable=true], [data-decision-thread]";
+const before = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+const typeInto = (box: HTMLTextAreaElement | HTMLInputElement, text: string) => act(() => {
+  const proto = box.tagName === "TEXTAREA" ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(box, text);
+  box.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+});
+const press = (key: string, target: EventTarget = window) =>
+  act(() => { target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true })); });
+const settle = () => act(() => new Promise((r) => setTimeout(r, 5)));
+
+/** The first box to type in, which must be there unopened and ahead of `firstOption`. */
+function wordsFirst(container: HTMLElement, firstOption: Element | null) {
+  expect(firstOption).not.toBeNull();
+  const box = container.querySelector(TYPING);
+  expect(box).not.toBeNull(); // open without a click
+  expect(before(box!, firstOption!)).toBe(true); // ahead of the options
+  return box as HTMLTextAreaElement;
+}
+/** The low "Or answer in your own words" link is not how a free answer is offered any more. */
+const noTypeAnswerLink = (container: HTMLElement) =>
+  expect(Array.from(container.querySelectorAll("button")).some((b) => /answer in your own words/i.test(b.textContent ?? ""))).toBe(false);
+
+const options = [
+  { label: "Ship it and run the backfill", description: "clears the stale flag on 110 contacts" },
+  { label: "Ship it, hold the backfill", description: "the code path is fixed from now on" },
+];
+
+test("the principles name the rule", () => {
+  const doc = readFileSync(join(import.meta.dir, "../../../../../docs/line/principles.md"), "utf8");
+  const design = doc.slice(doc.indexOf("## Design"), doc.indexOf("## Product"));
+  expect(design).toContain("### CC-design-5");
+  const rule = design.slice(design.indexOf("### CC-design-5"));
+  expect(rule).toContain("codecast/b2a3d34d");
+  expect(rule).toContain("codecast/7f1330b9");
+  expect(rule).toContain("codecast/3904ca65");
+});
+
+test("the conversation's decision dock: the words box comes before the options", async () => {
+  function Dock({ sent }: { sent: string[] }) {
+    const [text, setText] = useState("");
+    return (
+      <ModernDecisionDock
+        question="Ship the bounce guard?"
+        options={options.map((o, index) => ({ ...o, index }))}
+        recommended={0}
+        held={() => false}
+        onAnswer={() => {}}
+        text={text}
+        onText={setText}
+        onAnswerText={(t) => sent.push(t)}
+        onOpen={() => {}}
+        answerable
+      />
+    );
+  }
+  const sent: string[] = [];
+  const { container, unmount } = await mount(<Dock sent={sent} />);
+  wordsFirst(container, container.querySelector("[data-decision-options] button"));
+  unmount();
+}, 30_000); // the first mount pays for loading the store under a loaded machine
+
+const sessionItem: any = {
+  key: "decide:d1",
+  source: "decide",
+  conversationId: "c1",
+  decisionId: "d1",
+  question: "Run the one time root seat on prod now, or wait?",
+  contextMd: "Running it now seats four workspaces.",
+  options,
+  blocking: true,
+  createdAt: Date.now() - 60_000,
+};
+
+test("the session decision card's sheet: a box to type in leads, and the own-words link is gone", async () => {
+  const { container, unmount } = await mount(<SessionDecisionCard item={sessionItem} stepper={null} />);
+  expect(container.querySelector(".decision-sheet")).not.toBeNull();
+  wordsFirst(container, container.querySelector("[data-option]"));
+  noTypeAnswerLink(container);
+  unmount();
+});
+
+test("a run's gate takes no words, so the session sheet leads with a button that opens the session", async () => {
+  const row: any = { _id: "d-gate", conversation_id: "c1", question: "Approve the plan?", options: [{ label: "Approve" }, { label: "Decline" }], kind: "single", status: "pending", blocking: true, workflow_run_id: "run1", created_at: Date.now() - 60_000 };
+  useInboxStore.setState((s: any) => ({ sessionDecisions: { ...s.sessionDecisions, [row._id]: row } }));
+  const gate = { ...sessionItem, key: "decide:d-gate", decisionId: "d-gate", question: row.question, options: row.options, contextMd: undefined };
+  const { container, unmount } = await mount(<SessionDecisionCard item={gate} stepper={null} />);
+  const firstOption = container.querySelector("[data-option]");
+  expect(firstOption).not.toBeNull();
+  const open = Array.from(container.querySelectorAll("button")).find((b) => /open the session/i.test(b.textContent ?? ""));
+  expect(open).toBeDefined();
+  expect(before(open!, firstOption!)).toBe(true);
+  unmount();
+});
+
+const queued: any = {
+  _id: "dq1", short_id: "sd-95", conversation_id: "c1", session_id: "s1",
+  question: "Ship the address keyed bounce guard and run the backfill?",
+  options, blocking: true, status: "pending", kind: "single", created_at: Date.now() - 60_000,
+};
+
+test("the decisions queue card: a box to type in leads, and the own-words link is gone", async () => {
+  const { container, unmount } = await mount(<DecisionCompactCard decision={queued} />);
+  wordsFirst(container, container.querySelector("[data-option]"));
+  noTypeAnswerLink(container);
+  unmount();
+});
+
+test("the decision page's controls: the own-words box is open before the options, t focuses it, and return sends the words", async () => {
+  const answers: any[] = [];
+  const page = { ...queued, _id: "dp1" };
+  const { container, unmount } = await mount(<DecisionAnswerControls decision={page} onAnswer={(a) => answers.push(a)} keys />);
+  const box = wordsFirst(container, container.querySelector("[data-option]"));
+  noTypeAnswerLink(container);
+  await press("t");
+  await settle();
+  expect(document.activeElement).toBe(box);
+  await typeInto(box, "Hold until Monday");
+  await press("Enter", box);
+  expect(answers).toEqual([{ text: "Hold until Monday" }]);
+  unmount();
+});
+
+const changeCard: ChangeCard = JSON.parse(readFileSync(join(import.meta.dir, "../../../../shared/contracts/__fixtures__/changeCard/card.json"), "utf-8"));
+const shipDecision: any = { _id: "d-ship", conversation_id: "c1", session_id: "s1", question: changeCard.cause.title, options: CARD_DECISION_OPTIONS.map((o) => ({ ...o })), blocking: true, status: "pending", created_at: 0, card: changeCard };
+
+test("the Ship card: the what-should-change box is open before the verdicts, and Ship stays one press", async () => {
+  const answers: any[] = [];
+  const { container, unmount } = await mount(<DecisionAnswerControls decision={shipDecision} onAnswer={(a) => answers.push(a)} />);
+  wordsFirst(container, container.querySelector("[data-verdict]"));
+  await act(() => { (container.querySelector("[data-verdict=ship]") as HTMLButtonElement).click(); });
+  expect(answers).toEqual([{ index: 0 }]);
+  unmount();
+});
+
+test("the Ship card: words typed in the open box go back as Revise", async () => {
+  const answers: any[] = [];
+  const { container, unmount } = await mount(<DecisionAnswerControls decision={{ ...shipDecision, _id: "d-ship-2" }} onAnswer={(a) => answers.push(a)} keys />);
+  const box = wordsFirst(container, container.querySelector("[data-verdict]"));
+  await typeInto(box, "Keep the greeting");
+  await press("Enter", box);
+  expect(answers).toEqual([{ index: 1, text: "Revise: Keep the greeting" }]);
+  unmount();
+});
+
+test("the priority change card: the box for the person's words is open before the answers, and Accept stays one press", async () => {
+  const card = priorityChangeCardFixture();
+  const answers: any[] = [];
+  const { container, unmount } = await mount(<PriorityChangeCard card={card} ticked={card.suggested} onToggle={() => {}} onAnswer={(a) => answers.push(a)} />);
+  const box = wordsFirst(container, container.querySelector('[data-option="0"]'));
+  await act(() => { (container.querySelector('[data-option="0"]') as HTMLElement).click(); });
+  expect(answers).toEqual([{ kind: "accept", ids: card.suggested }]);
+  box.value = "Keep checkout at #9 until the holiday freeze.";
+  await act(() => { (container.querySelector("[data-pcc-send]") as HTMLElement).click(); });
+  expect(answers[1]).toEqual({ kind: "text", text: "Keep checkout at #9 until the holiday freeze." });
+  unmount();
+});
+
+function priorityChangeCardFixture() { return priorityCardFixture; }
