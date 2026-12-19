@@ -335,6 +335,8 @@ export type WorkflowRunDeploy = {
   named_shas: string[];
   /** The deploy a dispatched run's run-name names (`Cut signed CLI release dp-7302`): the deploy it sends. */
   named_deploy?: string;
+  /** Started by codecast's GitHub app, as its sends are (deployDispatch.send), not by a person. */
+  by_app: boolean;
   /** Started by a workflow_dispatch, as codecast sends a deploy (deployDispatch.send). */
   dispatched: boolean;
   /** When the run started, and when it last moved (its finish, once completed). */
@@ -345,6 +347,14 @@ export type WorkflowRunDeploy = {
   actor?: string;
   at: number;
 };
+
+/** codecast's GitHub app's bot login (githubApp.ts names its slug the same way). */
+const codecastAppBot = () => `${process.env.GITHUB_APP_SLUG || "codecast-sh"}[bot]`.toLowerCase();
+
+/** Whether codecast's GitHub app started a run: its actor or triggering actor is the app's bot. */
+export function byCodecastApp(run: { actor?: { login?: string } | null; triggering_actor?: { login?: string } | null }): boolean {
+  return [run.actor?.login, run.triggering_actor?.login].some((l) => !!l && l.toLowerCase() === codecastAppBot());
+}
 
 /**
  * A workflow_run on the default branch as the deploy it carries. The commit it ships is the one its run name names
@@ -379,6 +389,7 @@ export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
     head_sha: String(run.head_sha).toLowerCase(),
     named_shas: named.map((t) => t.toLowerCase()),
     ...(namedDeploy ? { named_deploy: namedDeploy } : {}),
+    by_app: byCodecastApp(run),
     dispatched: run.event === "workflow_dispatch",
     status: runDeployStatus(String(run.status ?? "queued"), run.conclusion),
     ...(run.conclusion ? { conclusion: String(run.conclusion) } : {}),
@@ -449,7 +460,8 @@ async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: Workflow
   const own = recent.find((x) => x.workflow_run === r.run);
   const named = r.named_deploy ? recent.find((x) => x.short_id === r.named_deploy) : undefined;
   const cutOf = (x: Doc<"deploys">) => x.dispatch?.workflow === r.workflow;
-  const d = own ?? named ?? (r.dispatched && !r.named_deploy && r.workflow === t.fallback_workflow ? recent.find((x) =>
+  // A cut that names no deploy lands by its send only when codecast's app started it: one dispatched by hand is not it.
+  const d = own ?? named ?? (r.dispatched && r.by_app && !r.named_deploy && r.workflow === t.fallback_workflow ? recent.find((x) =>
     x.status === "requested" && !x.workflow_run && cutOf(x) && x.dispatch!.state !== "queued"
     && r.started_at >= x.dispatch!.at - DISPATCH_SKEW_MS,
   ) : undefined);

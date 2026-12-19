@@ -11,6 +11,8 @@ import { ownDevice } from "./lib/ownDevice";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { splitPresentedToken } from "@platform/auth/convex";
 import { kickDispatch } from "./deployDispatch";
+import { mainCommitsAfter } from "./deployTargetsState";
+import { latestLiveDeploy } from "./lib/deployRows";
 
 export type Standby = { machine: string; device_id?: string; root?: string };
 type Placed = { machine?: string; device_id?: string; root?: string; kept?: true };
@@ -120,7 +122,11 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
  */
 export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"deploy_targets">, command: Doc<"daemon_commands">, why: string, now = Date.now()): Promise<void> {
   if (!command.executed_at && !command.claimed_at) await ctx.db.patch(command._id, { executed_at: now, error: `${d.short_id} sent through GitHub` });
+  // A deploy asked for with no commit (a press of Deploy) learns it at its machine's first step, which never comes: it
+  // takes main's head as codecast has read it, as a GitHub-sent deploy does, so its live reader can finish it.
+  const sha = d.sha ?? (await mainCommitsAfter(ctx, t.repository, (await latestLiveDeploy(ctx, d.workspace, d.target, t.repository))?.sha ?? null)).commits.at(-1)?.sha;
   await ctx.db.patch(d._id, {
+    ...(sha && !d.sha ? { sha } : {}),
     dispatch: { state: "queued", at: now, workflow: t.fallback_workflow!, inputs: { source_commit: "", deploy: d.short_id } },
     note: `${why}: cutting on GitHub`.slice(0, 2000),
     updated_at: now,
@@ -175,8 +181,9 @@ export const sweepUnclaimedSends = internalMutation({
         const command = await ctx.db.get(d.send_command);
         const asked = d.moves?.at(-1)?.at ?? d.created_at;
         if (!command || pickedUp(command)) continue;
-        // Only a deploy goes this way: the fallback cuts main's head, which is no rollback.
-        if (t.fallback_workflow && (d.action ?? "deploy") === "deploy") {
+        // Only a deploy goes this way: the fallback cuts main's head, which is no rollback. A deploy its machine has begun
+        // (a daemon whose claim failed open runs it with no claim recorded) is that machine's: a second cut would race it.
+        if (t.fallback_workflow && (d.action ?? "deploy") === "deploy" && !d.run_id && !d.sent_at && !d.entered) {
           const device = d.device_id ? await ownDevice(ctx, command.user_id, d.device_id) : null;
           const name = d.device_id ? nameOf(device, d.device_id) : "its machine";
           const why = !device || now - (device.last_seen ?? 0) > ONLINE_MS ? `${name} is offline`
