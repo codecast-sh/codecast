@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
-import { _resetChildAuqProbeCacheForTests, computeInboxSessions } from "./conversations";
+import { _resetChildAuqProbeCacheForTests, computeInboxSessions, computeSessionsLiveness } from "./conversations";
 import { INBOX_WINDOW_CAPS, shouldShowInInbox } from "../../shared/contracts/inboxProjection";
 
 // ct-73243: listInboxSessions timed out on heavy accounts ("Function execution
@@ -304,6 +304,55 @@ describe("listInboxSessions read budget on a full account", () => {
     expect(snapshot(web)).toEqual(LIGHT_BEFORE.web);
     expect(snapshot(cli)).toEqual(LIGHT_BEFORE.cli);
   });
+});
+
+// ct-114590: sessionsLiveness failed with "Too many reads in a single function
+// execution (limit: 4096)" for an account with 1,828 heartbeat-alive managed
+// sessions, about three in four of them hibernated. They are subagents of
+// shown rows, started long ago and so outside every scan window: the liveness
+// overlay gets each one by id and probes the newest message of every one that
+// is not idle, so its reads grow with the live fleet rather than with the
+// inbox. Neither the overlay nor the CLI's list (which shares that path) may
+// grow past the budget as the fleet grows.
+const FLEET_STATUSES = ["hibernated", "hibernated", "hibernated", "hibernated", "hibernated", "hibernated", "hibernated", "done", "idle", "dormant", "working"];
+
+function withLiveFleet(fixture: ReturnType<typeof account>, size: number) {
+  const now = Date.now();
+  const d = fixture.data;
+  for (let k = 0; k < size; k++) {
+    const id = `conversations_fleet${k}`;
+    d.conversations.push({
+      _id: id, user_id: ME, status: "active", is_subagent: true, parent_conversation_id: `conversations_${(k % 300) + 1}`,
+      session_id: `fleet${k}`, started_at: now - 90 * 24 * 60 * MIN, updated_at: now - 40 * 24 * 60 * MIN,
+      message_count: 20, last_message_role: "assistant",
+    });
+    d.managed_sessions.push({
+      _id: `managed_sessions_fleet${k}`, session_id: `fleet${k}`, conversation_id: id, user_id: ME, pid: 50000 + k,
+      started_at: now - 60 * MIN, last_heartbeat: now - 5000,
+      agent_status: FLEET_STATUSES[k % FLEET_STATUSES.length], agent_status_updated_at: now - 3 * 60 * MIN,
+    });
+    d.messages.push({ _id: `messages_fleet${k}`, conversation_id: id, role: "assistant", content: "x", timestamp: now - 40 * 24 * 60 * MIN, usage: {} });
+  }
+  return fixture;
+}
+
+describe("sessionsLiveness read budget with a large live fleet (ct-114590)", () => {
+  for (const size of [1800, 7200]) {
+    test(`the liveness overlay stays inside the budget with ${size} live sessions`, async () => {
+      const fixture = withLiveFleet(full(), size);
+      _resetChildAuqProbeCacheForTests();
+      const { db, calls } = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
+      const result = await computeSessionsLiveness({ db } as any, ME as any);
+      console.log(`sessionsLiveness with ${size} live: ${calls()} db calls, ${Object.keys(result.liveness).length} rows, truncated=${JSON.stringify(result.projection.truncated)}`);
+      expect(calls()).toBeLessThanOrEqual(READ_BUDGET);
+    });
+
+    test(`the CLI's list (include_liveness:true) stays inside the budget with ${size} live sessions`, async () => {
+      const { result, calls } = await run(withLiveFleet(full(), size), CLI);
+      console.log(`cli listInboxSessions with ${size} live: ${calls} db calls, ${result.sessions.length} rows, truncated=${JSON.stringify(result.truncated)}`);
+      expect(calls).toBeLessThanOrEqual(READ_BUDGET);
+    });
+  }
 });
 
 function snapshot(result: { sessions: any[]; hidden_count: number; truncated: string[] }) {
