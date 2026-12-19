@@ -39,6 +39,21 @@ export const isOpenPriority = (p: { status: string }): boolean => p.status === "
 /** The longest goal brief (`cast priorities set --goal`), in characters. */
 export const GOAL_BRIEF_MAX = 100;
 
+/** How sure its session is of a progress estimate. */
+export const PROGRESS_CONFIDENCES = ["low", "medium", "high"] as const;
+export type PriorityProgressConfidence = (typeof PROGRESS_CONFIDENCES)[number];
+/** The longest basis line of a progress estimate, in characters. */
+export const PROGRESS_BASIS_MAX = 200;
+/** The estimates a priority keeps, newest included: enough for a few days of wakes. */
+export const PROGRESS_KEPT = 30;
+
+/**
+ * Its session's estimate of how far along it is toward its done condition
+ * (`cast priorities set --progress`): the percent of the way there, how sure
+ * it is, one line on what is done and what is left, and when it was set.
+ */
+export type PriorityProgress = { pct: number; confidence: PriorityProgressConfidence; basis: string; at: number };
+
 /** A milestone's tier, from before milestones went (pl-1199): read only by the priorityStepsToRefs backfill. */
 export type PriorityStepTier = "critical" | "polish";
 
@@ -439,6 +454,10 @@ export type PriorityRow = {
   goal_brief?: string;
   /** While evaluating: when its session next checks its done condition (`cast priorities check`); null when none is set. */
   check_at?: number | null;
+  /** Its session's latest progress estimate, sent wherever `done_when` is; absent until one is set. */
+  progress?: PriorityProgress;
+  /** The estimates before it, oldest first (at most PROGRESS_KEPT - 1), without their basis: a day's change is `progress.pct` less the last one set before that day. */
+  progress_history?: Omit<PriorityProgress, "basis">[];
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */

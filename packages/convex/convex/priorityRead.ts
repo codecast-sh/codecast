@@ -230,7 +230,7 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     // Its session judges done (lib/prioritySessionGate sessionRun): a live view never finishes it off its path. Anyone who reads
     // the row reads that and its done condition; only its owner is sent the session's id (the list's title opens it).
     // Its goal brief goes wherever its done condition does; an evaluating one says when its next check is.
-    ...(run ? { session_run: true, ...(p.done_when ? { done_when: p.done_when } : {}), ...(p.goal_brief ? { goal_brief: p.goal_brief } : {}), ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
+    ...(run ? { session_run: true, ...(p.done_when ? { done_when: p.done_when } : {}), ...(p.goal_brief ? { goal_brief: p.goal_brief } : {}), ...progressFields(p), ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
     ...(p.status === "evaluating" ? { check_at: p.check_at ?? null } : {}),
     session_count: count,
     session_count_more: more,
@@ -242,6 +242,14 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     // pl-1199 deploy window: binaries built while priorities had milestones read `steps` unguarded.
     steps: [],
   };
+}
+
+/** Its latest progress estimate whole, and the ones before it without their basis (the list stays thin). */
+function progressFields(p: Priority): Pick<PriorityRow, "progress" | "progress_history"> {
+  const all = p.progress ?? [];
+  const last = all.at(-1);
+  if (!last) return {};
+  return { progress: last, progress_history: all.slice(0, -1).map(({ pct, confidence, at }) => ({ pct, confidence, at })) };
 }
 
 /** A plan as items read it, and the session it is bound to now. */
