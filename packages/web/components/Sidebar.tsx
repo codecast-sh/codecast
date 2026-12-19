@@ -9,6 +9,9 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { AvatarImg } from "../lib/avatarCache";
 import { useConvex } from "convex/react";
+import { useAuthToken } from "@convex-dev/auth/react";
+import { aroundWindowArgs, primeAroundWindow } from "../hooks/inboxWarm";
+import { httpQuery } from "../lib/httpQuery";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { cleanTitle } from "../lib/conversationProcessor";
@@ -210,26 +213,25 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const [showAllBookmarks, setShowAllBookmarks] = useState(false);
   const convex = useConvex();
   const prefetchedBookmarksRef = useRef<Set<string>>(new Set());
-  // Warm the Convex cache with the EXACT window + meta the conversation view
-  // requests on click (getMessagesAroundTimestamp with the same 50/50 bounds,
-  // plus the header meta), so opening a bookmark jumps to the message with no
-  // load spinner. Fires on hover; deduped per bookmark.
+  // Fetch the window the conversation view opens on click, plus the header
+  // meta, so opening a bookmark jumps to the message with no load spinner.
+  // The window goes over HTTP into the primed-window cache the jump reads
+  // (primeAroundWindow), the path the message navigator uses too, because the
+  // socket answers behind every live subscription, many seconds on a busy
+  // account. A hover after the cached window expires fetches it again.
+  const token = useAuthToken();
   const prefetchBookmark = useCallback((bm: any) => {
-    if (!bm?.message_timestamp || prefetchedBookmarksRef.current.has(bm._id)) return;
+    if (!bm?.message_timestamp) return;
+    primeAroundWindow(bm.conversation_id, bm.message_timestamp, () =>
+      httpQuery(api.conversations.getMessagesAroundTimestamp, aroundWindowArgs(bm.conversation_id, bm.message_timestamp), token));
+    if (prefetchedBookmarksRef.current.has(bm._id)) return;
     prefetchedBookmarksRef.current.add(bm._id);
-    convex
-      .query(api.conversations.getMessagesAroundTimestamp, {
-        conversation_id: bm.conversation_id,
-        center_timestamp: bm.message_timestamp,
-        limit_before: 50,
-        limit_after: 50,
-      })
-      .catch(() => prefetchedBookmarksRef.current.delete(bm._id));
-    convex.query(api.conversations.getConversationWithMeta, { conversation_id: bm.conversation_id }).catch(() => {});
-  }, [convex]);
+    convex.query(api.conversations.getConversationWithMeta, { conversation_id: bm.conversation_id }).catch(() => prefetchedBookmarksRef.current.delete(bm._id));
+  }, [convex, token]);
   // Precache the visible bookmarks up front (not just on hover) so the very
   // first click — or keyboard activation — opens straight to the message
-  // window with no spinner. Deduped per bookmark, so list churn re-runs are free.
+  // window with no spinner. A window fetched in the last minute is reused, so list
+  // churn re-runs fetch nothing new.
   useWatchEffect(() => {
     const visible = showAllBookmarks ? bookmarks : bookmarks.slice(0, 8);
     for (const bm of visible) prefetchBookmark(bm);

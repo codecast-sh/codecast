@@ -51,6 +51,7 @@ function NavDropdown({
   authorship,
   comments,
   conversationId,
+  loadedIds,
   currentMessageId,
   triggerRect,
   onClose,
@@ -66,6 +67,8 @@ function NavDropdown({
   authorship: NavigatorAuthorship;
   comments: CommentEntry[];
   conversationId: string;
+  // Ids of the messages the feed holds: a jump to one is local.
+  loadedIds: ReadonlySet<string>;
   currentMessageId: string | null;
   triggerRect: DOMRect;
   onClose: () => void;
@@ -132,14 +135,17 @@ function NavDropdown({
 
   // The row carries its message's timestamp, so a jump to a message outside
   // the loaded window asks the server for one thing (the window around it)
-  // instead of first looking the timestamp up. Pointing at a row fetches that
-  // window over HTTP (lib/httpQuery), so the click usually finds it in hand.
+  // instead of first looking the timestamp up. Resting on a row (the preview's
+  // 250 ms) fetches that window over HTTP (lib/httpQuery), so the click usually
+  // finds it in hand. A row the feed already holds jumps locally and fetches
+  // nothing; a pointer sweeping down the list fetches nothing either.
   const token = useAuthToken();
+  const prefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefetchWindow = useCallback((m: NavigatorRow) => {
-    if (!isConvexId(conversationId) || !isConvexId(m._id)) return;
+    if (!isConvexId(conversationId) || !isConvexId(m._id) || loadedIds.has(m._id)) return;
     primeAroundWindow(conversationId, m.timestamp, () =>
       httpQuery(api.conversations.getMessagesAroundTimestamp, aroundWindowArgs(conversationId, m.timestamp), token));
-  }, [conversationId, token]);
+  }, [conversationId, token, loadedIds]);
   const navigateToMessage = useCallback((m: NavigatorRow) => {
     prefetchWindow(m);
     onPin();
@@ -177,13 +183,12 @@ function NavDropdown({
       const el = scrollRef.current?.querySelector(`[data-focus-index="${focusIndex}"]`);
       el?.scrollIntoView({ block: "nearest" });
     }
-    const row = filtered[focusIndex];
-    if (row) prefetchWindow(row);
   }, [focusIndex]);
 
   const handleItemHover = useCallback((id: string, el: HTMLElement, msg: NavigatorRow) => {
     setHoveredId(id);
-    prefetchWindow(msg);
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = setTimeout(() => prefetchWindow(msg), 250);
     if (previewLeaveTimerRef.current) clearTimeout(previewLeaveTimerRef.current);
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     if (!msg.display && !msg.images?.length) return; // nothing to preview (machine row whose parsed body is empty)
@@ -208,6 +213,7 @@ function NavDropdown({
   const handleItemLeave = useCallback(() => {
     setHoveredId(null);
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
     dismissPreview();
   }, [dismissPreview]);
 
@@ -554,6 +560,10 @@ export function MessageNavButton({
     () => mergeNavigatorSources(rawUserMessages, loadedMessages),
     [rawUserMessages, loadedMessages],
   );
+  const loadedIds = useMemo(
+    () => new Set((loadedMessages ?? []).map((m) => m._id)),
+    [loadedMessages],
+  );
   const loadedImages = useInboxStore(useShallow((s) => Object.fromEntries(
     (s.messages[conversationId] ?? [])
       .filter(message => message.images !== undefined)
@@ -730,6 +740,7 @@ export function MessageNavButton({
           authorship={authorship}
           comments={topLevelComments}
           conversationId={conversationId}
+          loadedIds={loadedIds}
           currentMessageId={effectiveId}
           triggerRect={triggerRect}
           onClose={handleClose}
