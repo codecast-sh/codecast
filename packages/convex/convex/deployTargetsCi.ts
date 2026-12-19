@@ -6,8 +6,9 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
 import { resolveTeamForRepository } from "./githubWebhooks";
-import { commitBySha } from "./deployTargetsState";
-import { recordDeployMarker } from "./deploys";
+import { commitBySha, targetDeploys } from "./deployTargetsState";
+import { DISPATCH_SKEW_MS, onDeployStatus, recordDeployMarker } from "./deploys";
+import { OPEN } from "./lib/deployRows";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
 import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, runnerRowOnMain, RUNNER_FALLBACK_MS, RUNNER_MIRROR_WORKFLOW, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
@@ -388,10 +389,15 @@ export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
 export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<string[]> {
   const r = workflowRunDeploy(payload);
   if (!r) return [];
-  const targets: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", r.repository)).take(50))
-    .filter((t: Doc<"deploy_targets">) => !t.retired_at && t.workflow === r.workflow);
+  const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", r.repository)).take(50))
+    .filter((t: Doc<"deploy_targets">) => !t.retired_at);
   const out: string[] = [];
-  if (!targets.length) return [];
+  for (const t of rows.filter((x) => x.fallback_workflow === r.workflow)) {
+    const deploy = await recordFallbackCut(ctx, t, r);
+    if (deploy) out.push(deploy);
+  }
+  const targets = rows.filter((t) => t.workflow === r.workflow);
+  if (!targets.length) return out;
   // The commit the run name names, when main knows it (a stray hex word in a title is not a commit); else the run's own.
   // The named commit main knows, else the run-name's own word (a commit main never ingested still names what shipped).
   let named: string | null = null;
@@ -421,6 +427,34 @@ export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<s
     if (r.status !== "running") await kickDispatch(ctx, t.workspace, t.name);
   }
   return out;
+}
+
+/**
+ * A run of a target's fallback workflow (DP13) lands only on the deploy codecast dispatched it for: the one whose run
+ * it already is, else the one sent with that workflow and no run yet, dispatched before the run started. Its run-name
+ * names no commit (it builds main's head), so it is matched by its send, and the queue sends one at a time. A run
+ * nobody dispatched from codecast (a cut by hand) records nothing. The run passing is not the release going live:
+ * the target's live reader says that (latest.json), so the deploy stays running; the run failing fails it.
+ */
+async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: WorkflowRunDeploy): Promise<string | null> {
+  const recent: Doc<"deploys">[] = await targetDeploys(ctx, t.workspace, t.name, 30);
+  const d = recent.find((x) => x.workflow_run === r.run) ?? (r.dispatched ? recent.find((x) =>
+    x.status === "requested" && !x.workflow_run && x.dispatch?.workflow === r.workflow && x.dispatch.state !== "queued"
+    && r.started_at >= x.dispatch.at - DISPATCH_SKEW_MS,
+  ) : undefined);
+  if (!d || !OPEN.has(d.status) || (d.repository && d.repository !== r.repository)) return null;
+  const now = Date.now();
+  const patch: Partial<Doc<"deploys">> = { url: r.url, workflow_run: r.run, updated_at: now };
+  if (r.status === "running") patch.status = "running";
+  else if (r.status === "live") {
+    patch.status = "running";
+    if (!d.dispatch?.passed_at) patch.dispatch = { ...d.dispatch!, passed_at: now };
+    patch.note = `${r.name} passed: live once ${t.name}'s release is published`;
+  } else Object.assign(patch, { status: r.status, finished_at: now, note: `${r.name} run ended ${r.conclusion ?? r.status}.` });
+  await ctx.db.patch(d._id, patch);
+  if (patch.status !== d.status) await onDeployStatus(ctx, d._id);
+  if (r.status !== "running") await kickDispatch(ctx, t.workspace, t.name);
+  return d.short_id;
 }
 
 /**

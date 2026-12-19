@@ -4816,6 +4816,11 @@ export default defineSchema({
       state: v.union(v.literal("queued"), v.literal("sending"), v.literal("sent")),
       at: v.number(),
       inputs: v.optional(v.record(v.string(), v.string())),
+      // The workflow it dispatches when not the target's own `workflow`: a machine target's `fallback_workflow`,
+      // taken when its machine was offline or never picked the send up (deploySenders.ts fallBackToGithub).
+      workflow: v.optional(v.string()),
+      // When that fallback's run passed: the deploy waits for its live reader from then (deployTargetsCi.ts).
+      passed_at: v.optional(v.number()),
     })),
     // A cancel codecast made itself (a pause or a rollback stopping a run before rollout): the only cancel that counts
     // as a pause. Any other cancelled run is neutral.

@@ -201,3 +201,22 @@ describe("machines that take a send the target's machine cannot (standby)", () =
     expect(out[0]!.target.machine).toBe("4423107d");
   });
 });
+
+describe("the workflow that sends what the target's machine cannot (fallback_workflow)", () => {
+  const parse = (t: Record<string, unknown>, more: Record<string, unknown>[] = []) => parseDeployTargets({ target: [{ name: "cli", run: "./release.sh", machine: "76e7d3d6", ...t }, ...more] }, []);
+  test("a workflow file rides to the server", () => {
+    expect(publishableTarget(parse({ fallback_workflow: ".github/workflows/cut-cli-release.yml" })[0]!).fallback_workflow).toBe("cut-cli-release.yml");
+    expect(parse({})[0]!.fallback_workflow).toBeUndefined();
+  });
+  test("a non-file, a push target, a target with its own workflow, or a workflow another target runs is refused", () => {
+    expect(() => parse({ fallback_workflow: "cut cli" })).toThrow(/not a workflow file/);
+    expect(() => parseDeployTargets({ target: [{ name: "web", runs: "push", fallback_workflow: "cut.yml" }] }, [])).toThrow(/needs runs = "here"/);
+    expect(() => parse({ workflow: "deploy.yml", fallback_workflow: "cut.yml" })).toThrow(/no workflow of its own/);
+    expect(() => parse({ fallback_workflow: "deploy.yml" }, [{ name: "web", runs: "push", workflow: "deploy.yml" }])).toThrow(/already target cli's/);
+  });
+  test("this repository's cli target names GitHub's cut", async () => {
+    const file = Bun.TOML.parse(await Bun.file(new URL("../../../.codecast/deploy.toml", import.meta.url)).text());
+    const cli = parseDeployTargets(file, [{ name: "convex", when: ["packages/convex/**"], run: "true", stage: "before_push" }]).find((t) => t.name === "cli");
+    expect(cli).toMatchObject({ machine: "76e7d3d6801fca2b", fallback_workflow: "cut-cli-release.yml" });
+  });
+});
