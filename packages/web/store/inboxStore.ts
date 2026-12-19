@@ -9666,12 +9666,14 @@ function hideSessionInDraft(
   // (shared cascadeTakesDownRow), so an already-closed or killed child is
   // neither re-stamped nor torn down again.
   close = false,
+  // The nest index of a gesture that hides many rows (nestedChildIndex),
+  // built once, so each row skips its own scan of every session.
+  children?: Map<string, string[]>,
 ): HideResult {
   const field = mode === "kill" ? "inbox_dismissed_at" : "inbox_stashed_at";
   const stashHiddenValue = mode === "stash" ? true : null;
   // A kill (or a fresh close) stamps the lead anew, ending any earlier close.
   if (mode === "kill") releaseCloseAdoptionsInDraft(draft, id);
-  const sessionValues = Object.values(draft.sessions) as InboxSession[];
   // The removed set must match what the card visually contains, so the sweep
   // uses the SAME nesting definition the renderer does (nestParentIdOf): Task
   // subagents (parent_conversation_id) AND agent-team teammates (spawned_by +
@@ -9679,9 +9681,7 @@ function hideSessionInDraft(
   // behind as loose top-level needs-input cards — a teammate with an absent
   // lead deliberately floats first-class, so the categorizer can't hide it;
   // the cascade is the only place the group can be taken down together.
-  const groupIds = sessionValues
-    .filter((s) => s._id !== id && nestParentIdOf(s) === id)
-    .map((s) => s._id);
+  const groupIds = (children ?? nestedChildIndex(draft)).get(id)?.filter((cid) => cid !== id && draft.sessions[cid]) ?? [];
   // A stash stamps no child (store/stashRide). A kill takes every child down.
   if (mode === "stash") rideLeadStashInDraft(draft, groupIds, now, bridgeUserId(draft));
   const childIds = mode === "stash"
@@ -9702,7 +9702,7 @@ function hideSessionInDraft(
   const me = draft.currentUser?._id?.toString?.();
   // Only within the window the server reads (shared closeAdoptionWindow), so
   // the release, which reads that window, always covers what was adopted.
-  const adoptWindow = close ? closeAdoptionWindow(sessionValues, id) : null;
+  const adoptWindow = close ? closeAdoptionWindow(Object.values(draft.sessions) as InboxSession[], id) : null;
   const standing = adoptWindow
     ? groupIds.filter((cid) => !childIds.includes(cid) && isConvexId(cid) && adoptWindow.has(cid)
       && !isForeignSession(draft.sessions[cid], draft.conversations[cid], me)
@@ -9784,6 +9784,21 @@ function hideSessionInDraft(
   }
   if (newSessionId !== undefined) advanceSelection(draft, newSessionId);
   return { hidden, forgotten, writes, ts: now };
+}
+
+// Each lead's nested rows (nestParentIdOf), in the sessions' order. A hide
+// writes none of the fields nesting reads and only ever removes rows, so one
+// index serves a whole multi-row gesture once departed rows are skipped.
+function nestedChildIndex(draft: any): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  for (const s of Object.values(draft.sessions) as InboxSession[]) {
+    const parent = nestParentIdOf(s);
+    if (!parent) continue;
+    const list = index.get(parent);
+    if (list) list.push(s._id);
+    else index.set(parent, [s._id]);
+  }
+  return index;
 }
 
 // Adopt a nested row (shared isAdoptedChild) on both twins, and tell sibling
@@ -10135,8 +10150,9 @@ function closeInDraft(draft: any, ids: string[]): { aside: string[] } {
   });
   const merge = (mode: "stash" | "kill", list: string[]) => {
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };
+    const children = nestedChildIndex(draft);
     for (const id of list) {
-      const r = hideSessionInDraft(draft, id, mode, now, mode === "kill");
+      const r = hideSessionInDraft(draft, id, mode, now, mode === "kill", children);
       merged.hidden.push(...r.hidden);
       merged.forgotten.push(...r.forgotten);
       Object.assign(merged.writes, r.writes);
@@ -11740,8 +11756,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // held a value the server would never echo, and so would never retire.
     const now = Date.now();
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };
+    const children = nestedChildIndex(this);
     for (const id of ids) {
-      const r = hideSessionInDraft(this, id, "kill", now);
+      const r = hideSessionInDraft(this, id, "kill", now, false, children);
       merged.hidden.push(...r.hidden);
       merged.forgotten.push(...r.forgotten);
       Object.assign(merged.writes, r.writes);
