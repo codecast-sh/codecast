@@ -1,44 +1,88 @@
 #!/bin/bash
-# Full pg_dump of the codecast Convex database, streamed directly to R2.
-# Reads Postgres over the host's docker network (see infra/host/pg-backup);
-# never writes the dump to disk.
+# Full pg_dump of the codecast Convex database to R2.
+#
+# The database is about 1 TB, so the dump runs in parallel (directory format,
+# one file per table, zstd) into a staging directory on the host's data disk,
+# then uploads that directory to R2. A single-stream gzip dump piped to R2 could
+# not finish in its time limit, and a stream upload has to be sized in advance.
+#
+# A backup is complete only when its COMPLETE object exists: it is written last,
+# after every table file uploaded. A failed run deletes what it uploaded.
+#
+# Restore: aws s3 cp --recursive s3://$R2_BUCKET/backups/pg-codecast-<date>/ dir/
+#          pg_restore -j 16 --no-owner -d <db> dir/   (skip the COMPLETE file)
 set -euo pipefail
 
 DATE="$(date -u +%Y-%m-%d)"
-KEY="backups/pg-codecast-${DATE}.dump"
-S3="s3://${R2_BUCKET}/${KEY}"
+NAME="pg-codecast-${DATE}"
+STAGE_ROOT="${STAGE_ROOT:-/stage}"
+STAGE="${STAGE_ROOT}/${NAME}"
+PREFIX="s3://${R2_BUCKET}/backups/${NAME}/"
+JOBS="${PG_DUMP_JOBS:-8}"
+KEEP_DAYS="${KEEP_DAYS:-7}"
+# The dump is compressed to well under the database size; refuse to start
+# without room for it rather than fill the disk Postgres lives on.
+MIN_FREE_GB="${MIN_FREE_GB:-800}"
+R2=(--endpoint-url "${R2_ENDPOINT}")
 
-# A failed pg_dump breaks the pipe mid-stream and would leave a truncated object
-# that looks like a backup. Delete it so a half-dump is never mistaken for one.
-cleanup_partial() { echo "[pg-backup] FAILED — removing partial ${S3}"; aws s3 rm "${S3}" --endpoint-url "${R2_ENDPOINT}" || true; }
-trap cleanup_partial ERR
+log() { echo "[pg-backup] $(date -u +%FT%TZ) $*"; }
 
-echo "[pg-backup] $(date -u) starting full pg_dump of codecast -> ${S3}"
+free_gb="$(df -BG --output=avail "${STAGE_ROOT}" | tail -1 | tr -dc 0-9)"
+if [ "${free_gb}" -lt "${MIN_FREE_GB}" ]; then
+  log "FAILED: ${free_gb} GB free under ${STAGE_ROOT}, need ${MIN_FREE_GB}"
+  exit 1
+fi
+
+uploaded=0
+on_exit() {
+  status=$?
+  rm -rf "${STAGE}"
+  if [ "${status}" -ne 0 ] && [ "${uploaded}" -eq 1 ]; then
+    log "FAILED: removing partial ${PREFIX}"
+    aws s3 rm --recursive "${PREFIX}" "${R2[@]}" >/dev/null || true
+  fi
+}
+trap on_exit EXIT
+
+rm -rf "${STAGE}"
+log "dumping codecast with ${JOBS} jobs into ${STAGE}"
 START="$(date +%s)"
+# --no-owner/--no-privileges so a restore doesn't depend on the source roles.
+# The full database, Convex's own `indexes` table included: Convex needs it for
+# a faithful, restorable snapshot.
+pg_dump -Fd -j "${JOBS}" --compress=zstd:3 --no-owner --no-privileges \
+  -f "${STAGE}" "${DATABASE_URL}"
+DUMPED="$(date +%s)"
+SIZE="$(du -sb "${STAGE}" | cut -f1)"
+log "dumped $((SIZE / 1000000000)) GB in $((DUMPED - START))s; uploading to ${PREFIX}"
 
-# -Fc custom format (restorable with pg_restore), compressed. --no-owner/-privileges
-# so a restore doesn't depend on the source roles. Full dump incl Convex's own
-# `indexes` table — it's a regular table here, and Convex needs it to be a faithful,
-# restorable snapshot. Streams to R2 via a multipart upload from stdin.
-pg_dump -Fc -Z6 --no-owner --no-privileges "${DATABASE_URL}" \
-  | aws s3 cp - "${S3}" --endpoint-url "${R2_ENDPOINT}" --expected-size 120000000000
+aws configure set default.s3.max_concurrent_requests 32
+aws configure set default.s3.multipart_chunksize 256MB
+uploaded=1
+aws s3 cp --recursive --only-show-errors "${STAGE}/" "${PREFIX}" "${R2[@]}"
+DONE="$(date +%s)"
+printf 'bytes=%s dump_s=%s upload_s=%s finished=%s\n' \
+  "${SIZE}" "$((DUMPED - START))" "$((DONE - DUMPED))" "$(date -u +%FT%TZ)" \
+  | aws s3 cp - "${PREFIX}COMPLETE" "${R2[@]}"
+log "uploaded in $((DONE - DUMPED))s"
 
-trap - ERR
-ELAPSED="$(( $(date +%s) - START ))"
-echo "[pg-backup] uploaded in ${ELAPSED}s:"
-aws s3 ls "${S3}" --endpoint-url "${R2_ENDPOINT}"
-
-# Rotate: drop pg-codecast-*.dump older than 14 days. Scoped to this prefix only —
-# never touches the old convex-*.zip backups or the preserved backups-archive/.
-CUTOFF="$(date -u -d '14 days ago' +%Y-%m-%d)"
-aws s3 ls "s3://${R2_BUCKET}/backups/" --endpoint-url "${R2_ENDPOINT}" | awk '{print $4}' | while read -r f; do
+# Rotate: drop pg-codecast-* backups older than KEEP_DAYS, both the directory
+# backups and any single-file .dump left from the old format. Scoped to this
+# prefix only; never touches the old convex-*.zip backups or backups-archive/.
+CUTOFF="$(date -u -d "${KEEP_DAYS} days ago" +%Y-%m-%d)"
+aws s3 ls "s3://${R2_BUCKET}/backups/" "${R2[@]}" | awk '{print $NF}' | while read -r f; do
   case "${f}" in
-    pg-codecast-*.dump)
-      d="${f#pg-codecast-}"; d="${d%.dump}"
+    pg-codecast-*)
+      d="${f#pg-codecast-}"; d="${d%/}"; d="${d%.dump}"
       if [ "${d}" \< "${CUTOFF}" ]; then
-        aws s3 rm "s3://${R2_BUCKET}/backups/${f}" --endpoint-url "${R2_ENDPOINT}" && echo "[pg-backup] rotated ${f}"
+        if [ "${f%/}" != "${f}" ]; then
+          aws s3 rm --recursive "s3://${R2_BUCKET}/backups/${f}" "${R2[@]}" >/dev/null
+        else
+          aws s3 rm "s3://${R2_BUCKET}/backups/${f}" "${R2[@]}" >/dev/null
+        fi
+        log "rotated ${f}"
       fi ;;
   esac
 done
 
-echo "[pg-backup] complete"
+log "complete"
