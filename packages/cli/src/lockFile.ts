@@ -274,6 +274,9 @@ export interface FileLockOptions {
   /** false: no release-and-re-raise on SIGINT/SIGTERM/SIGHUP, for a holder whose own handlers must run first (a flow
    *  runner reports its run stopped before it exits). The release then rides `exit` and the caller's own release. */
   signals?: boolean;
+  /** The slot waiter's ticket this lock ends (acquireFileSlot), stamped so a racer still seeing the ticket counts its
+   *  holder once, as a holder, and not also as a waiter ahead of it. */
+  ticket?: string;
 }
 
 /** Take `lockFile` exclusively. Resolves to the release function. */
@@ -287,7 +290,7 @@ export async function acquireFileLock(lockFile: string, opts: FileLockOptions = 
   for (;;) {
     try {
       const fd = fs.openSync(lockFile, "wx", 0o600);
-      const stamp = newStamp(opts.what ? { what: opts.what } : {});
+      const stamp = newStamp({ ...(opts.what ? { what: opts.what } : {}), ...(opts.ticket ? { ticket: opts.ticket } : {}) });
       fs.writeSync(fd, stamp);
       fs.closeSync(fd);
       const release = () => removeIfOurs(lockFile, stamp);
@@ -390,11 +393,28 @@ export function listFileSlots(dir: string): { holding: SlotEntry[]; waiting: Slo
 /** When a waiter arrived, to the microsecond, comparable across processes: `at` alone ties for two arrivals in one ms. */
 const arrivalNow = (): number => performance.timeOrigin + performance.now();
 
-/** How many live waiters in `waitingDir` came before `ticket` (arrival, then file name). */
-function waitersAhead(waitingDir: string, ticket: string, arrived: number): number {
+/** The tickets the locks in `dir` name: their holders took a place and have not yet removed the ticket they waited on. */
+function heldTickets(dir: string): Set<string> {
+  const held = new Set<string>();
+  let locks: string[] = [];
+  try { locks = fs.readdirSync(dir).filter((f) => /^slot-\d+\.lock$/.test(f)); } catch { return held; }
+  for (const f of locks) {
+    try {
+      const t = JSON.parse(fs.readFileSync(path.join(dir, f), "utf-8")).ticket;
+      if (typeof t === "string") held.add(t);
+    } catch {
+      /* gone, or mid-write */
+    }
+  }
+  return held;
+}
+
+/** How many live waiters in `waitingDir` came before `ticket` (arrival, then file name). A ticket a holder's lock
+ *  names is not ahead: its holder is already counted among the places taken, until it removes the ticket. */
+function waitersAhead(waitingDir: string, ticket: string, arrived: number, held: Set<string>): number {
   const mine = path.basename(ticket);
   let names: string[] = [];
-  try { names = fs.readdirSync(waitingDir).filter((f) => f.endsWith(".json") && f !== mine); } catch { return 0; }
+  try { names = fs.readdirSync(waitingDir).filter((f) => f.endsWith(".json") && f !== mine && !held.has(f)); } catch { return 0; }
   let ahead = 0;
   for (const name of names) {
     try {
@@ -451,10 +471,11 @@ export async function acquireFileSlot(
       }
       const room = Math.min(slots, opts.room?.() ?? slots);
       const free = room - listFileSlots(dir).holding.length;
-      const open = free > 0 && waitersAhead(waitingDir, ticket, arrived) < free ? room : 0;
+      // Read after the holders: a holder counted there whose ticket is still on disk is then named here, never counted twice.
+      const open = free > 0 && waitersAhead(waitingDir, ticket, arrived, heldTickets(dir)) < free ? room : 0;
       for (let i = 0; i < open; i++) {
         try {
-          return await acquireFileLock(path.join(dir, `slot-${i}.lock`), { waitMs: 0, staleMs: Number.POSITIVE_INFINITY, describe: opts.describe, what: opts.what, signals: opts.signals });
+          return await acquireFileLock(path.join(dir, `slot-${i}.lock`), { waitMs: 0, staleMs: Number.POSITIVE_INFINITY, describe: opts.describe, what: opts.what, signals: opts.signals, ticket: path.basename(ticket) });
         } catch {
           /* held by a live process */
         }
