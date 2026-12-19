@@ -4,9 +4,10 @@
 // next send as a blockquote with the person's words under it.
 //
 // A message's "units" are what a long press comments on: each top-level block,
-// except a list, which is one unit per item (the web's quote units, the same
-// split). A comment made from a selection quotes part of a unit; it draws under
-// the unit that holds its words, found by text so it survives a re-render.
+// except a list, which is one unit per item, and a table, one unit per row
+// (the web's quote units, the same split). A comment made from a selection
+// quotes part of a unit; it draws under the unit that holds its words, found by
+// text so it survives a re-render.
 //
 // Pure: no React Native, so it is tested directly.
 
@@ -15,7 +16,7 @@ import { resolveProseAnchor } from '@codecast/shared/comments';
 import type { PendingComment } from '@codecast/web/lib/quoteFormat';
 import { plainText } from './markdown';
 
-export type UnitKind = 'paragraph' | 'item' | 'heading' | 'code' | 'table' | 'quote' | 'block';
+export type UnitKind = 'paragraph' | 'item' | 'heading' | 'code' | 'row' | 'quote' | 'block';
 
 /** One unit a press can comment on: its place in the message and its words. */
 export type CommentUnit = { index: number; text: string; kind: UnitKind };
@@ -25,7 +26,7 @@ const UNIT_NAMES: Record<UnitKind, string> = {
   item: 'point',
   heading: 'heading',
   code: 'code block',
-  table: 'table',
+  row: 'row',
   quote: 'quote',
   block: 'block',
 };
@@ -39,13 +40,14 @@ const KIND: Partial<Record<Nodes['type'], UnitKind>> = {
   paragraph: 'paragraph',
   heading: 'heading',
   code: 'code',
-  table: 'table',
   blockquote: 'quote',
 };
 
 /** A block's words the way they read: block children on their own lines. */
 export function unitText(node: Nodes): string {
-  if (node.type === 'table') return node.children.map((row) => row.children.map(plainText).join(' | ')).join('\n');
+  // A row's cells joined by " | ": the text the web gives a table row (lib/quoteUnits unitText).
+  if (node.type === 'tableRow') return node.children.map((cell) => plainText(cell).trim()).join(' | ');
+  if (node.type === 'table') return node.children.map(unitText).join('\n');
   if (node.type === 'listItem' || node.type === 'blockquote' || node.type === 'list') {
     return (node.children as Nodes[]).map(unitText).join('\n');
   }
@@ -58,6 +60,8 @@ export function messageUnits(tree: Root, base = 0): CommentUnit[] {
   for (const node of tree.children as Nodes[]) {
     if (node.type === 'list') {
       for (const item of node.children) units.push({ index: base + units.length, text: unitText(item), kind: 'item' });
+    } else if (node.type === 'table' && node.children.length) {
+      for (const row of node.children) units.push({ index: base + units.length, text: unitText(row), kind: 'row' });
     } else {
       units.push({ index: base + units.length, text: unitText(node), kind: KIND[node.type] ?? 'block' });
     }

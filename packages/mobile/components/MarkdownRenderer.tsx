@@ -562,7 +562,7 @@ const TABLE_CELL_PAD_X = 8;
 const MONO_ADVANCE = 0.6;
 const CARD_INLINE_LABEL_CHARS = 14;
 
-function MarkdownTable({ node, ctx, k }: { node: Table; ctx: MdCtx; k: string }) {
+function MarkdownTable({ node, ctx, k, units }: { node: Table; ctx: MdCtx; k: string; units?: CommentUnit[] }) {
   const Theme = useTheme();
   const screen = useWindowDimensions();
   const [measured, setMeasured] = useState<number | null>(null);
@@ -578,9 +578,13 @@ function MarkdownTable({ node, ctx, k }: { node: Table; ctx: MdCtx; k: string })
   // minus a message's usual inset; the hairline border takes the 2 points.
   const avail = (measured ?? screen.width - 48) - 2;
   const plan = useMemo(() => planTable(cells, avail, fontSize * MONO_ADVANCE, TABLE_CELL_PAD_X), [cells, avail, fontSize]);
+  // A top-level table's rows are each a unit of the message's comments: a long
+  // press on a cell comments on its row, and the row's quoted words are marked.
+  const rowCtx = (ri: number) => (units?.[ri] ? unitCtx(ctx, units[ri]) : ctx);
+  const press = (ri: number) => unitPress(rowCtx(ri));
   const cell = (ri: number, ci: number) => {
     const c = rows[ri].children[ci];
-    return c ? renderInline(c.children, ctx, `${k}.${ri}.${ci}`) : null;
+    return c ? renderInline(c.children, rowCtx(ri), `${k}.${ri}.${ci}`) : null;
   };
 
   let body: React.ReactNode;
@@ -601,6 +605,7 @@ function MarkdownTable({ node, ctx, k }: { node: Table; ctx: MdCtx; k: string })
                 <RNText
                   style={[textStyle, ri === 0 && { fontWeight: '600' }, node.align?.[ci] ? { textAlign: node.align[ci]! } : null]}
                   selectable={ctx.selectable}
+                  {...press(ri)}
                 >
                   {cell(ri, ci)}
                 </RNText>
@@ -630,22 +635,30 @@ function MarkdownTable({ node, ctx, k }: { node: Table; ctx: MdCtx; k: string })
           const ri = bi + 1;
           return (
             <RNView key={ri} style={[mdStyles.tableCard, bi > 0 && mdStyles.tableCardDivider]}>
-              {cells[ri][0] ? <RNText style={[textStyle, { fontWeight: '700' }]} selectable={ctx.selectable}>{cell(ri, 0)}</RNText> : null}
+              {cells[ri][0] ? <RNText style={[textStyle, { fontWeight: '700' }]} selectable={ctx.selectable} {...press(ri)}>{cell(ri, 0)}</RNText> : null}
               {Array.from({ length: cols - 1 }, (_, i) => i + 1).filter((ci) => cells[ri][ci].trim()).map((ci) => (
                 <RNView key={ci} style={inlineLabels ? mdStyles.tableField : undefined}>
                   <RNText style={[labelStyle, inlineLabels && { width: labelWidth }]}>{cell(0, ci)}</RNText>
-                  <RNText style={[textStyle, inlineLabels && { flex: 1 }]} selectable={ctx.selectable}>{cell(ri, ci)}</RNText>
+                  <RNText style={[textStyle, inlineLabels && { flex: 1 }]} selectable={ctx.selectable} {...press(ri)}>{cell(ri, ci)}</RNText>
                 </RNView>
               ))}
+              {unitBubble(ctx, units?.[ri])}
             </RNView>
           );
         })}
       </RNView>
     );
   }
+  // A grid's row comments draw under the table, in row order; cards draw theirs
+  // under each card, so only the header row's (which has no card) comes here.
+  const below = (plan.kind === 'grid' ? units ?? [] : units?.slice(0, 1) ?? []).flatMap((u) => {
+    const bubble = unitBubble(ctx, u);
+    return bubble ? [<RNView key={u.index}>{bubble}</RNView>] : [];
+  });
   return (
     <RNView onLayout={(e) => setMeasured(Math.round(e.nativeEvent.layout.width))}>
       {body}
+      {below.length ? <RNView style={{ marginTop: 6, gap: 6 }}>{below}</RNView> : null}
     </RNView>
   );
 }
@@ -661,7 +674,7 @@ function MarkdownBlocks({ text, tree: parsed, units, comments, baseStyle, isUser
   const ctx: MdCtx = { baseStyle, isUser, knownMentionHandles, found, selectable, plainTextFences, listDepth: 0 };
   if (!comments || !units) return <>{renderBlocks(tree.children, ctx, 'b')}</>;
   // Each top-level block is a unit of the message's comments (a list, one
-  // per item), drawn with its comments under it.
+  // per item; a table, one per row), drawn with its comments under it.
   const withComments = { ...ctx, comments };
   let u = 0;
   const out = (tree.children as Nodes[]).map((node, i) => {
@@ -670,6 +683,11 @@ function MarkdownBlocks({ text, tree: parsed, units, comments, baseStyle, isUser
       const items = units.slice(u, u + node.children.length);
       u += node.children.length;
       return <MarkdownList key={k} node={node} ctx={withComments} k={k} units={items} />;
+    }
+    if (node.type === 'table' && node.children.length) {
+      const rows = units.slice(u, u + node.children.length);
+      u += node.children.length;
+      return <MarkdownTable key={k} node={node} ctx={withComments} k={k} units={rows} />;
     }
     const unit = units[u++];
     const el = renderBlock(node, unit ? unitCtx(withComments, unit) : withComments, k, i === 0);
