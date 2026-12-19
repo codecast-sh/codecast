@@ -4,7 +4,7 @@
 import { codexProfileStamp, sameCodexProfileStamp } from "./pendingCodexProfile";
 import { opencodeProfileStamp, sameOpencodeProfileStamp } from "./pendingOpencodeProfile";
 
-type Stampable = { user_id?: unknown; codex_profile?: string; codex_profile_model?: string; opencode_profile?: string; opencode_profile_model?: string };
+type Stampable = { user_id?: unknown; agent_type?: string; codex_profile?: string; codex_profile_model?: string; opencode_profile?: string; opencode_profile_model?: string };
 
 /** The stamps of the conversation `conversation`, for the daemon of `daemonUserId` (its runner's, or none). */
 export const profileStamps = (conversation: Stampable, daemonUserId: unknown) => ({
