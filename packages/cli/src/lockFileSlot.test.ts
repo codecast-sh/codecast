@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { acquireFileSlot, listFileSlots } from "./lockFile.js";
+import { acquireFileLock, acquireFileSlot, listFileSlots } from "./lockFile.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "slots-"));
@@ -149,5 +149,22 @@ test("a ticket left by a waiter that died is not ahead even when its pid now bel
   expect(listFileSlots(d).waiting).toEqual([]);
   const release = await acquireFileSlot(d, 2, { room: () => 1, waitMs: 3_000 });
   release();
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("a holder that took its place but has not yet removed its ticket counts once, as a holder", async () => {
+  // Between a waiter's lock and its ticket's removal it read as a holder and as a waiter ahead, so a racer for the
+  // place left free waited a poll for nothing (stationSlot.test.ts: two of three contenders said they waited).
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "slots-window-"));
+  fs.mkdirSync(path.join(d, "waiting"), { recursive: true });
+  const name = `${process.pid}-holder.json`;
+  const arrived = performance.timeOrigin + performance.now() - 1_000;
+  fs.writeFileSync(path.join(d, "waiting", name), JSON.stringify({ pid: process.pid, at: Date.now() - 1_000, arrived }));
+  const held = await acquireFileLock(path.join(d, "slot-0.lock"), { waitMs: 0, staleMs: Number.POSITIVE_INFINITY, ticket: name });
+  let waited = false;
+  const release = await acquireFileSlot(d, 2, { waitMs: 0, onWait: () => { waited = true; } });
+  expect(waited).toBe(false);
+  release();
+  held();
   fs.rmSync(d, { recursive: true, force: true });
 });
