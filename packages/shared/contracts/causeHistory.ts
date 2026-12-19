@@ -15,6 +15,7 @@
 // else from the ship step, and says which.
 import { CARD_GATE_NODE_ID, passedUnansweredCard, runEnd, type AnsweredGate, type LineRunEnd } from "./lineRunEnd";
 import { parsePrRef } from "./prRefs";
+import { shipOption } from "./shipAnswer";
 
 /** What a step is handed when its problem has no earlier attempt (runner and line try alike). */
 export const NO_CAUSE_HISTORY = "No earlier attempt on this problem.";
@@ -198,7 +199,7 @@ export type HistoryDecisionRow = {
   gate_node_id?: string | null;
   short_id?: string | null;
   status: string;
-  options?: ReadonlyArray<{ label: string }>;
+  options?: ReadonlyArray<{ label: string; route?: string }>;
   answer_index?: number | null;
   answer_text?: string | null;
   resolved_at?: number | null;
@@ -234,6 +235,8 @@ export type AttemptCard = {
   status: string;
   /** The answer in the option's own words ("Ship", "Revise"), and a person's note with it. */
   answer: string | null;
+  /** Whether the chosen option is a yes to merging, by the route it was posted with, else its words (shipOption). */
+  ship?: boolean;
   note: string | null;
   answeredAt: number | null;
   /** The user who answered it, when a person did. */
@@ -515,7 +518,8 @@ function cardOf(runId: string, decisions: ReadonlyArray<HistoryDecisionRow>): { 
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))[0];
   if (!d) return null;
   const c = (d.card ?? null) as CardRow | null;
-  const option = d.answer_index != null ? d.options?.[d.answer_index]?.label : undefined;
+  const chosen = d.answer_index != null ? d.options?.[d.answer_index] : undefined;
+  const option = chosen?.label;
   const answer = d.status !== "answered" ? null : option ? choiceWords(option) : decisionAnswerWords(d);
   const text = d.answer_text?.trim() || null;
   const diff = c?.diff && typeof c.diff.files === "number"
@@ -531,6 +535,7 @@ function cardOf(runId: string, decisions: ReadonlyArray<HistoryDecisionRow>): { 
       recommend: c?.recommend ? { verdict: c.recommend.verdict, why: c.recommend.why?.trim() || null } : null,
       status: d.status,
       answer,
+      ...(d.status === "answered" && chosen ? { ship: shipOption({ ...chosen, label: choiceWords(chosen.label) }) } : {}),
       note: text && text !== answer ? text : null,
       answeredAt: d.resolved_at ?? null,
       answeredBy: d.status === "answered" && d.answered_by && (d.answered_by.kind ?? "user") === "user" ? d.answered_by.id : null,

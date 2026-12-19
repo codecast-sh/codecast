@@ -41,10 +41,13 @@ describe("decisionAnswer", () => {
     expect(buildDecisionAnswer({ options: opts }, answerView({ options: opts }, {}))).toBeNull();
   });
   test("a Revise option takes a note, and answers that option with the note once one is typed", () => {
-    expect(takesReviseNote("Revise: tell the builder what to change")).toBe(true);
-    expect(takesReviseNote("[R] Revise")).toBe(true);
-    expect(takesReviseNote("Ship: retries go live")).toBe(false);
-    expect(takesReviseNote("No: keep one try")).toBe(false);
+    expect(takesReviseNote({ label: "Revise: tell the builder what to change" })).toBe(true);
+    expect(takesReviseNote({ label: "[R] Revise" })).toBe(true);
+    expect(takesReviseNote({ label: "Ship: retries go live" })).toBe(false);
+    expect(takesReviseNote({ label: "No: keep one try" })).toBe(false);
+    // A routed option takes the note its route names, whatever its words.
+    expect(takesReviseNote({ label: "Cap retries first", route: "revise" })).toBe(true);
+    expect(takesReviseNote({ label: "Revise nothing, ship it", route: "ship" })).toBe(false);
     expect(reviseAnswer(2, "   ")).toBeNull();
     expect(reviseAnswer(2, " Cap retries at three. ")).toEqual({ index: 2, text: "Revise: Cap retries at three." });
   });

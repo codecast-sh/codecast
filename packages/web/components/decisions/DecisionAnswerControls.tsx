@@ -90,7 +90,7 @@ function GenericAnswerControls({
     if (!held(index)) gate.answer(index, (presence) => onAnswer({ index, presence }));
   }, [onAnswer, held, gate]);
   // A Revise option sends the builder a note, so picking it opens a box rather than answering.
-  const revising = kind === "single" && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]?.label) ? draft.revising : -1;
+  const revising = kind === "single" && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
   const [reviseNote, setReviseNote] = useDecisionDraftText(decision._id, "reviseNote");
   const reviseRef = useRef<HTMLTextAreaElement>(null);
   const setRevising = useCallback((index: number) => {
@@ -98,7 +98,7 @@ function GenericAnswerControls({
     if (index >= 0) setTimeout(() => reviseRef.current?.focus(), 0);
   }, [patchDraft]);
   const pickSingle = useCallback((index: number) => {
-    if (takesReviseNote(decision.options[index]?.label)) setRevising(revising === index ? -1 : index);
+    if (takesReviseNote(decision.options[index])) setRevising(revising === index ? -1 : index);
     else answerSingle(index);
   }, [decision.options, setRevising, revising, answerSingle]);
   const sendRevise = useCallback(() => {

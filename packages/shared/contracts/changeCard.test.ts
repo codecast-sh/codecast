@@ -347,6 +347,7 @@ describe("cardVerdictIndexes", () => {
   });
   test("maps a Ship, No, Revise card with customized clauses", () => {
     expect(cardVerdictIndexes([{ label: "Ship: finals stop saying it is the last note" }, { label: "No: finals keep the line" }, { label: "Revise: tell the builder what to change" }])).toEqual({ ship: 0, revise: 2, drop: 1 });
+    expect(cardVerdictIndexes([{ label: "Agents may answer them, as built", route: "ship" }, { label: "Keep it as it is", route: "drop" }, { label: "Ask me first", route: "revise" }])).toEqual({ ship: 0, revise: 2, drop: 1 });
   });
   test("null when any verdict has no option", () => {
     expect(cardVerdictIndexes([{ label: "Ship" }, { label: "Wait" }])).toBeNull();

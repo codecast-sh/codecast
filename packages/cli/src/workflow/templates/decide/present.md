@@ -27,6 +27,8 @@ instructions.
 
 The card's options are Ship (lands the change), Revise (the reader's note goes
 to the session that made the change) and Drop (closes it without landing).
+Post each option with the one it takes (`--option-route 1=ship`, `2=revise`,
+`3=drop`): the gate routes an answer by that, never by the option's words.
 Words that pick none of them, a question most often, come back to you: answer
 them on the card and the gate asks again.
 

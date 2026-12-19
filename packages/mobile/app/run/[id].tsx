@@ -24,7 +24,7 @@ import { useJourneyViewer } from '@codecast/web/hooks/useJourneyViewer';
 import { answererNameOf } from '@codecast/web/lib/decisionLinks';
 import { formatRunDuration, runNodeCounts, runNodeRows, wfFmtTokens } from '@codecast/web/lib/workflowRun';
 import {
-  LANDING_STATIONS, behindBase, cardName, choiceWords, runOutcome, runPath, shortDay,
+  LANDING_STATIONS, behindBase, cardName, choiceWords, gateRouted, runOutcome, runPath, shortDay,
   type OutcomeTone, type ReportPhase, type ReportRun, type ReportStep, type ReportTask, type StepState,
 } from '@codecast/web/lib/line/runReport';
 import { landingOf } from '@codecast/web/lib/line/personalReport';
@@ -222,7 +222,8 @@ export default function RunScreen() {
 
   // Approved to ship but its landing step refused a branch behind its base: the line's Rebase step lands it.
   const landingOut = (run.node_statuses ?? []).filter((n) => LANDING_STATIONS.has(n.node_id)).map((n) => n.result_preview).find((t) => behindBase(t));
-  const behind = !run.merge && optionIsShip(answer) && run.status === 'failed' ? behindBase(landingOut) : null;
+  const routed = gateRouted(run);
+  const behind = !run.merge && optionIsShip(routed ? choiceWords(routed.label) : answer) && run.status === 'failed' ? behindBase(landingOut) : null;
 
   const stop = () => appAlert('Stop this run?', 'It ends now, and its task reads stopped.', [
     { text: 'Keep running', style: 'cancel' },
@@ -264,7 +265,7 @@ export default function RunScreen() {
           {/* A change run says its state in its head below, as the web's run page does. */}
           {head ? null : <FactChip icon={st.icon} label={st.label} color={st.color} testID={`run-status-${run.status}`} />}
           {taskRef ? <FactChip icon="circle-o" label={taskRef} color={Theme.violet} onPress={() => go(`/task/${taskRef}`)} link testID="run-task" /> : null}
-          {cardChip && !(head && waitingOnCard) ? <FactChip icon="question-circle" label={cardChip} color={waitingOnCard ? Theme.yellow : answerColor(answer, Theme)} onPress={() => go(`/decisions/${run.gate_decision_short_id}`)} link testID="run-card" /> : null}
+          {cardChip && !(head && waitingOnCard) ? <FactChip icon="question-circle" label={cardChip} color={waitingOnCard ? Theme.yellow : answerColor(routed ? choiceWords(routed.label) : answer, Theme)} onPress={() => go(`/decisions/${run.gate_decision_short_id}`)} link testID="run-card" /> : null}
         </RNView>
 
         {head ? (

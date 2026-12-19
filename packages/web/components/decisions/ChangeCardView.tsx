@@ -22,7 +22,7 @@ import {
   proofSummary,
   riskLabel,
   verdictLabel,
-  verdictOfOption,
+  optionVerdict,
   type CardCheck,
   type ChangeCard,
   type ChangeVerdict,
@@ -282,7 +282,7 @@ export function cardOutcome(decision: Pick<SessionDecisionItem, "status" | "opti
     return { tone: "dim", verdict: head, pill: `${head} ${tail}`.trim(), line: outcomeLine("dim", head, tail) };
   }
   if (decision.status !== "answered" || decision.answer_index === undefined) return null;
-  const verdict = verdictOfOption(decision.options[decision.answer_index]?.label);
+  const verdict = optionVerdict(decision.options[decision.answer_index]);
   if (!verdict) return null;
   const note = decision.answer_text?.replace(/^revise:\s*/i, "").trim();
   // A default a policy applied is the agent's own course, never a person's answer.

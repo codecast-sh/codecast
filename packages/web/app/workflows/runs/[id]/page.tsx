@@ -20,7 +20,7 @@ import { WorkflowGraphView, type WFNode, type NodeStatus } from "../../../../com
 import { ChangeCardView, answererNameOf } from "../../../../components/decisions/ChangeCardView";
 import { DecisionDiscussion } from "../../../../components/decisions/DecisionDiscussion";
 import { CauseRunList, ReportChip, ReportSection, RunOutcomeText, RunPathView, answerTone, useCauseRuns } from "../../../../components/line/RunReport";
-import { runPath, cardName, choiceWords, shortDay, type ReportRun, type ReportTask } from "../../../../lib/line/runReport";
+import { runPath, cardName, choiceWords, gateRouted, shortDay, type ReportRun, type ReportTask } from "../../../../lib/line/runReport";
 import { readsAsPath } from "../../../../lib/line/personalReport";
 import { SHIPPED_LINE } from "../../../../lib/line/shippedLine.generated";
 import { costParts, costUsd, isLineRun } from "@codecast/shared/contracts/changeCard";
@@ -169,6 +169,8 @@ function RunDetailContent({ runId }: { runId: string }) {
   // The answered gate, in words (never a raw key), and its card.
   const decision = detail?.decision;
   const answer = run.gate_answer ? choiceWords(run.gate_answer) : null;
+  // The chip's tone follows the edge the answer took, its words only when it took none.
+  const routedAnswer = gateRouted(run);
   const card = decision?.card ?? null;
   const prUrl = run.merge?.pr_url ?? card?.diff.pr;
   const taskRef = task?.short_id ?? run.task_short_id;
@@ -229,7 +231,7 @@ function RunDetailContent({ runId }: { runId: string }) {
       {taskRef && <ReportChip href={`/tasks/${taskRef}`} title={run.task_title ?? task?.title}>{taskRef}{(run.task_title ?? task?.title) ? ` · ${run.task_title ?? task?.title}` : ""}</ReportChip>}
       {/* One chip for the card: it scrolls to the card below, which links its decision. A change run waiting on it says so in its head. */}
       {cardChip && !(changeFlow && run.status === "paused") && (
-        <ReportChip href={card ? "#run-card" : `/decisions/${run.gate_decision_short_id}`} tone={answer ? answerTone(answer) : "default"} title={card ? "The change and its proof, below" : "The decision this run asked"}>
+        <ReportChip href={card ? "#run-card" : `/decisions/${run.gate_decision_short_id}`} tone={answer ? answerTone(routedAnswer ? choiceWords(routedAnswer.label) : answer) : "default"} title={card ? "The change and its proof, below" : "The decision this run asked"}>
           {cardChip}
         </ReportChip>
       )}

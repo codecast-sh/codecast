@@ -13,8 +13,8 @@
 
 import type { EarlierFix } from "./causeHistory";
 import type { EvalResult, EvalSurfaceResult } from "./evalResult";
-import { CHANGE_VERDICTS, verdictOfOption, type ChangeVerdict } from "./changeVerdict";
-export { CHANGE_VERDICTS, taggedVerdict, verdictOfOption, type ChangeVerdict } from "./changeVerdict";
+import { CHANGE_VERDICTS, optionVerdict, type ChangeVerdict } from "./changeVerdict";
+export { CHANGE_VERDICTS, optionVerdict, taggedVerdict, verdictOfOption, type ChangeVerdict } from "./changeVerdict";
 
 export type RiskClass = "low" | "review" | "plan";
 
@@ -524,9 +524,9 @@ export const CARD_DECISION_OPTIONS: ReadonlyArray<{ label: string; description: 
   { label: "Drop", description: "Close it without merging; things stay as they are." },
 ];
 
-/** Which option index answers each verdict, read from the labels (verdictOfOption, so "No" answers drop); null when one is missing. */
-export function cardVerdictIndexes(options: ReadonlyArray<{ label: string }>): Record<ChangeVerdict, number> | null {
-  const at = (v: ChangeVerdict) => options.findIndex((o) => verdictOfOption(o.label) === v);
+/** Which option index answers each verdict, read by optionVerdict (its route, else its words, so "No" answers drop); null when one is missing. */
+export function cardVerdictIndexes(options: ReadonlyArray<{ label: string; route?: string }>): Record<ChangeVerdict, number> | null {
+  const at = (v: ChangeVerdict) => options.findIndex((o) => optionVerdict(o) === v);
   const out = { ship: at("ship"), revise: at("revise"), drop: at("drop") };
   return out.ship < 0 || out.revise < 0 || out.drop < 0 ? null : out;
 }

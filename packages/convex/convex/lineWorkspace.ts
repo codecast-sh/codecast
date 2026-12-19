@@ -285,7 +285,7 @@ const shapeCard = (d: any, projectId: string) => {
     // Who it was asked of.
     ...(d.asked_user_ids?.length ? { asked_user_ids: d.asked_user_ids.map(String) } : {}),
     ...(d.gate_node_id ? { gate_node_id: d.gate_node_id } : {}),
-    options: (d.options ?? []).map((o: any) => ({ label: o.label })),
+    options: (d.options ?? []).map((o: any) => ({ label: o.label, ...(o.route ? { route: o.route } : {}) })),
     ...(typeof d.answer_index === "number" ? { answer_index: d.answer_index } : {}),
     ...(d.answer_text ? { answer_text: String(d.answer_text).slice(0, 2000) } : {}),
     ...(d.resolved_at ? { resolved_at: d.resolved_at } : {}),

@@ -34,7 +34,7 @@ import { projectModelSpend } from "./lib/modelSpend";
 import { newSessionPrice, priceRun, type SessionPrice } from "./lib/sessionCost";
 import { fleetAccount } from "./ccAccountsShared";
 import { formatCountdown, labeledUsageWindows, livePercent, nextPressuredReset, USAGE_WARN_PERCENT, worstUsagePercent } from "@codecast/shared/contracts";
-import { BASE_CHECK, CARD_GATE_NODE_ID, validateChangeCard, verdictOfOption, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { BASE_CHECK, CARD_GATE_NODE_ID, validateChangeCard, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { findingConversation } from "@codecast/shared/contracts/judges";
 import { proposalOptions, sameCode, sameFile, validateProposalCard, whereParts, type ProposalCard } from "@codecast/shared/contracts/proposalCard";
 export { sameCode };
@@ -509,7 +509,7 @@ const VERDICT_KEY: Record<string, string> = { ship: "S", revise: "R", drop: "D" 
  * asking of a card, whatever order its author listed them in, else its number.
  */
 function optionKeys(d: Pick<Doc<"session_decisions">, "options">, gateChoices: Array<{ key: string }> | null | undefined): string[] {
-  const letters = d.options.map((o) => VERDICT_KEY[verdictOfOption(o.label) ?? ""] ?? "");
+  const letters = d.options.map((o) => VERDICT_KEY[optionVerdict(o) ?? ""] ?? "");
   return d.options.map((_, i) => gateChoices?.[i]?.key || (letters[i] && letters.indexOf(letters[i]) === i ? letters[i] : String(i + 1)));
 }
 

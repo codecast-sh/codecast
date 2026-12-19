@@ -498,6 +498,12 @@ export function gateAnswer(run: Pick<ReportRun, "gate_answer" | "gate_choices" |
   return hit ? choiceWords(hit.label) : null;
 }
 
+/** The gate choice a run's answer took: the mirror entry whose key leads gate_response ("S", "S: note"), else none. */
+export function gateRouted(run: Pick<ReportRun, "gate_choices" | "gate_response">): { key: string; label: string } | undefined {
+  const key = (run.gate_response ?? "").match(/^\[?([A-Za-z0-9]{1,3})\]?(?::|\s|$)/)?.[1]?.toUpperCase();
+  return key ? run.gate_choices?.find((c) => !!c.key && c.key.toUpperCase() === key) : undefined;
+}
+
 /** "noted": a step that did not do its part but did not stop the run either
  *  (the merge left to a person), drawn neutral rather than as a failure.
  *  "nothing": it ran and its result said it found nothing to do there (stationResult.ts). */
@@ -798,7 +804,9 @@ export function runOutcome(run: ReportRun, task?: ReportTask | null, now = Date.
     return { tone: "waiting", end, text: gate === CARD_GATE_NODE_ID ? "Waiting for your decision." : gate === "plan_gate" ? "Waiting for an answer on the plan." : gate === "ask" ? "Waiting for an answer to the builder's question." : `Waiting for an answer at ${at}.` };
   }
   // Ship answered and the runner has not moved on: approved, waiting on the ship step, not working.
-  if (run.status === "running" && run.current_node_id === CARD_GATE_NODE_ID && run.gate_answer && optionIsShip(choiceWords(run.gate_answer))) return { tone: "waiting", end, text: APPROVED_WORDS };
+  // The edge the answer took (its key in the gate's mirror) says whether it shipped; the option's words only when it took none.
+  const routed = gateRouted(run);
+  if (run.status === "running" && run.current_node_id === CARD_GATE_NODE_ID && (routed ? optionIsShip(choiceWords(routed.label)) : !!run.gate_answer && optionIsShip(choiceWords(run.gate_answer)))) return { tone: "waiting", end, text: APPROVED_WORDS };
   // The session the run waits on asked a person: the run waits for that answer, it did not stop. Once its card is
   // answered the session works on, and so does the run.
   if (run.status === "running" && run.waiting_on_session?.blocked && ask?.open !== false) return { tone: "waiting", end, text: ask?.mine ? "Waiting for your answer to the session's question." : "Waiting for an answer to the session's question." };

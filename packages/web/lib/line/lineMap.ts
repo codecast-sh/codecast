@@ -3,7 +3,7 @@
 // holds, the graph a project's line runs, and the stations a run visited in
 // order, loops included. Pure: no store, no React. lib/line/lineModel builds
 // the workspace's model over these.
-import { verdictOfOption } from "@codecast/shared/contracts/changeCard";
+import { optionVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import type { LineDecision, LineFlowRun, LineSignal } from "../lineFlow";
 import type { LineEdge, LineNode } from "./lineStations";
 import { choiceWords, runPath, type LinePhaseKey, type ReportRun, type StepState } from "./runReport";
@@ -37,7 +37,7 @@ export type MapRun = Omit<LineFlowRun, "node_statuses"> & Omit<ReportRun, "node_
 export type MapDecision = LineDecision & {
   short_id?: string;
   question?: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: Array<{ label: string; description?: string; route?: string }>;
   answer_index?: number;
   answer_text?: string;
   resolved_at?: number;
@@ -185,8 +185,17 @@ export function rawAnswer(d: MapDecision): string | null {
   return d.answer_text?.trim() || (d.answer_index != null ? d.options?.[d.answer_index]?.label : undefined) || null;
 }
 
-/** The station a gate's answer led to: the gate's edge whose option words match the answer. */
+/** The station a gate's answer led to: the gate's edge its option's route names, else the edge whose option words match the answer. */
 function answerTarget(graph: LineGraph, gate: string, d: MapDecision): string | null {
+  const chosen = d.answer_index != null ? d.options?.[d.answer_index] : undefined;
+  if (chosen?.route) {
+    // As the server's alignGateChoices reads a route: the edge whose key it names ("A"), else whose verdict it names.
+    const key = chosen.route.trim().toUpperCase();
+    const routed = optionVerdict(chosen);
+    const edges = graph.edges.filter((e) => e.from === gate && e.label);
+    const hit = edges.find((e) => /^\[(\w+)\]/.exec(e.label!)?.[1]?.toUpperCase() === key) ?? (routed ? edges.find((e) => verdictOfOption(choiceWords(e.label!)) === routed) : undefined);
+    if (hit) return hit.to;
+  }
   const answer = rawAnswer(d);
   if (!answer) return null;
   const words = choiceWords(answer).toLowerCase();

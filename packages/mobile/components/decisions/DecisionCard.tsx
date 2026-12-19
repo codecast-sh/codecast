@@ -150,7 +150,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
               accessibilityRole="button"
               accessibilityHint={o.description}
               // Revise sends the builder a note: it opens the decision with its note box open.
-              onPress={() => { if (takesReviseNote(o.label)) { patchDraft({ revising: i }); open(); } else answer({ index: i }); }}
+              onPress={() => { if (takesReviseNote(o)) { patchDraft({ revising: i }); open(); } else answer({ index: i }); }}
               style={[styles.compact, i === (row.blocking ? -1 : row.default_option) && { borderColor: Theme.text }]}
             >
               {approveNeedsPresence(row, i) ? <Feather name="lock" size={11} color={Theme.textMuted} /> : null}

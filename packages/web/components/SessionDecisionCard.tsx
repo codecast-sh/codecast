@@ -236,7 +236,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // controls, which hold the digits and the Revise note; so does any single
   // with a Revise option, whose note box lives in DecisionAnswerControls.
   const card = decisionRow?.card;
-  const reviseNote = !!decisionRow?.options.some((o) => takesReviseNote(o.label));
+  const reviseNote = !!decisionRow?.options.some((o) => takesReviseNote(o));
   const richControls = (kind !== "single" || !!card || reviseNote) && !!decisionRow;
   // A card's Ship / Revise / Drop sit in the decision page's pinned bar, above
   // the card, so the card takes the sheet's width and the call stays in view.

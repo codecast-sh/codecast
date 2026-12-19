@@ -5,13 +5,13 @@
 // person's typed lines (/cli/sessions/originator, /cli/intent/verify), where a
 // Revise on a card undoes an earlier "ship it" and a later "ship it" outranks it.
 import type { Id } from "../_generated/dataModel";
-import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
+import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer";
 import { isPriorityCard } from "./priorityCardAccess";
 
 // "Approve merge" is the approval card's button and means what "Ship" did (shared/contracts/shipAnswer).
-export { optionIsShip };
-export const isShipAnswer = (card: any): boolean => card.status === "answered" && optionIsShip(card.options?.[card.answer_index ?? -1]?.label);
-export const offersShip = (card: any): boolean => (card.options ?? []).some((o: any) => optionIsShip(o?.label));
+export { optionIsShip, shipOption };
+export const isShipAnswer = (card: any): boolean => card.status === "answered" && shipOption(card.options?.[card.answer_index ?? -1]);
+export const offersShip = (card: any): boolean => (card.options ?? []).some((o: any) => shipOption(o));
 export const cardRef = (card: any): string => card.short_id ?? String(card._id);
 /** When the verdict was given. */
 export const verdictAt = (card: any): number => card.resolved_at ?? card.created_at ?? 0;
