@@ -27,11 +27,6 @@ const WORDS_PLACEHOLDER = "Answer in your own words";
 // person's own answer, already given. Where the options are not drawn here,
 // the same words name the option under the question.
 //
-// The ask's thread is one row here (DecisionThreadPeek): how many comments,
-// who spoke last, the start of their words. The whole thread reads in the
-// sheet, which the row opens. Drawn whole on the dock it stood taller than
-// the window and left the transcript no height at all.
-//
 // What is typed is the caller's to hold: it outlives the card, which is
 // drawn again for each ask.
 //

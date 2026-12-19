@@ -6,11 +6,14 @@ import { useRouter } from 'expo-router';
 import { Text } from '@/components/Themed';
 import { Spacing, themedStyles } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { useDecisionThreadFeed } from '@codecast/web/hooks/useDecisionThread';
 
 export function DecisionThread({ decisionId, conversationId }: { decisionId: string; conversationId?: string }) {
   const router = useRouter();
+  // The server names the owner (decisionOwner), which is not always the session that asked.
+  const { ready } = useDecisionThreadFeed(decisionId);
   const owner = useInboxStore((s) => s.decisionThreads[decisionId]?.owner ?? null);
-  const sessionId = owner?.conversation_id ?? conversationId ?? '';
+  const sessionId = owner?.conversation_id ?? (ready ? '' : conversationId ?? '');
   const title = useInboxStore((s) => (s.sessions[sessionId] as { title?: string } | undefined)?.title);
   if (!sessionId) return null;
   const name = owner?.name || title || 'the session that asked';
