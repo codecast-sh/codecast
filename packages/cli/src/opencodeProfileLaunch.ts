@@ -198,7 +198,7 @@ export async function resolveOpencodeProfile(
 /** OpenCode v2 has `--standalone`, which a profile launch needs: without it a v2 TUI attaches to the machine's
  *  background service and runs on the machine's login. v1 has no such flag, so a profile cannot run there. */
 let v2Seen = false;
-async function requireOpencodeV2(profileId: string): Promise<void> {
+export async function requireOpencodeV2(profileId: string): Promise<void> {
   if (v2Seen) return;
   const env = { ...opencodeProfileEnv(profileId), PATH: agentSpawnPath() };
   const bin = whichBin(launchBinary("opencode"), env.PATH);

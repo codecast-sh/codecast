@@ -3,13 +3,15 @@
 // and config dirs. Only a profile's id and the model ids its config names leave
 // the machine. The home path, the config text, base URLs, keys and any {env:} or
 // {file:} reference are never copied into a report, a hash input, an error or a
-// log line. Nothing here starts a process: `opencode models` is a later step.
+// log line. Nothing here starts a process: the model lists `opencode models` prints
+// are gathered by opencodeProfileModels.ts and read back here.
 
 import crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import {
   MAX_OPENCODE_MODELS_PER_PROFILE,
+  MAX_OPENCODE_MODELS_TOTAL,
   MAX_OPENCODE_PROFILES,
   isOpencodeModelId,
   isOpencodeProfileId,
@@ -17,6 +19,7 @@ import {
   type OpencodeProfile,
 } from "@codecast/shared/contracts/opencodeProfile";
 import { opencodeProfilesRoot } from "./opencodeProfileEnv.js";
+import { opencodeProfileRunModels } from "./opencodeProfileModels.js";
 import { createInventoryReporter } from "./profileShared.js";
 
 const MAX_CONFIG_BYTES = 256 * 1024;
@@ -96,6 +99,7 @@ export async function collectOpencodeProfiles(): Promise<OpencodeProfile[]> {
   }
   const ids = entries.filter((e) => e.isDirectory() && isOpencodeProfileId(e.name)).map((e) => e.name).sort();
   const profiles: OpencodeProfile[] = [];
+  let modelTotal = 0; // the report's cap across profiles, which the server applies the same way
   for (const id of ids) {
     if (profiles.length >= MAX_OPENCODE_PROFILES) break;
     const dir = path.join(root, id);
@@ -104,7 +108,10 @@ export async function collectOpencodeProfiles(): Promise<OpencodeProfile[]> {
     } catch {
       continue;
     }
-    profiles.push({ id, models: (await configModels(dir)).map((model) => ({ id: model })) });
+    // The list `opencode models` printed under the profile once it has run, the config's models until then.
+    const models = opencodeProfileRunModels(id) ?? (await configModels(dir));
+    profiles.push({ id, models: models.slice(0, Math.max(0, MAX_OPENCODE_MODELS_TOTAL - modelTotal)).map((model) => ({ id: model })) });
+    modelTotal += profiles[profiles.length - 1].models.length;
   }
   return profiles;
 }
@@ -138,7 +145,18 @@ export async function collectOpencodeProfileInventory(): Promise<DeviceOpencodeP
   return { hash: hashOpencodeProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true, live_profile: true };
 }
 
-const reporter = createInventoryReporter(collectOpencodeProfileInventory);
+/** Starts a model refresh in the background for these profiles (opencodeProfileModels.ts, loaded only when there are
+ *  some). A list that changed rides the report after the next collection. Swapped by tests, which must not run OpenCode. */
+let refreshModels = (ids: string[]): void => {
+  if (ids.length > 0) void import("./opencodeProfileModels.js").then((m) => m.refreshOpencodeProfileModels(ids)).catch(() => {});
+};
+export const setOpencodeModelsRefresherForTests = (fn: (ids: string[]) => void): void => { refreshModels = fn; };
+
+const reporter = createInventoryReporter(async () => {
+  const inventory = await collectOpencodeProfileInventory();
+  refreshModels(inventory.profiles.map((p) => p.id));
+  return inventory;
+});
 // How many profiles the server was last sent, so a machine with none is told once and not again every hour.
 let sentProfileCount: number | null = null;
 

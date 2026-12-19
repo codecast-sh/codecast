@@ -14,6 +14,7 @@ import {
   parseJsonc,
   pendingOpencodeProfileInventoryPayload,
   resetOpencodeProfileInventoryForTests,
+  setOpencodeModelsRefresherForTests,
 } from "./opencodeProfileInventory.js";
 
 let root: string;
@@ -24,6 +25,7 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-profiles-"));
   pointCodecastDir(root);
   resetOpencodeProfileInventoryForTests();
+  setOpencodeModelsRefresherForTests(() => {}); // these tests never run OpenCode
 });
 
 afterEach(() => {
