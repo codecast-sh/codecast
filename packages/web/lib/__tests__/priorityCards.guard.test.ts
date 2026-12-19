@@ -69,7 +69,6 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/decisions/PassDecision.tsx:PassDecision": { ignores: "offered only by SessionDecisionCard and GenericAnswerControls, which never offer it for a card; the server refuses one (openForHandoff)" },
   "components/line/widgets/LineDecision.tsx:Asker": { ignores: "a line run's gate; a card is never a flow decision" },
   "components/line/widgets/LineDecision.tsx:LineDecisionBody": { ignores: "a line run's gate; a card is never a flow decision" },
-  "components/line/widgets/LineDecision.tsx:Talk": { ignores: "a line run's gate; a card is never a flow decision" },
   "components/line/widgets/OriginTrail.tsx:OriginTrail": { ignores: "a line card's path from its problem; a priority card has none" },
   "components/org/orgDecisions.ts:orgDecisions": { ignores: "pure over the items it is handed; useOrgAsks leaves cards out (a chokepoint below)" },
   "components/simple/lane.ts:isOpenApproval": { ignores: "a session's own approval, never a decide row" },

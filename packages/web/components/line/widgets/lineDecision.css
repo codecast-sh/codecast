@@ -60,12 +60,10 @@
 .ld-run:hover, .ld-id:hover { color: var(--sol-text); }
 .ld-id { font-family: var(--font-mono); margin-left: auto; }
 
-/* Reading column, and the chat beside it when the surface is wide. */
+/* The reading column, centered. */
 .ld-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; padding: 24px 20px 64px; flex: none; }
-/* Beside the words, the chat takes the width the reading column leaves, so neither is squeezed beside an empty margin. */
 @container (min-width: 900px) {
-  .ld-grid { grid-template-columns: minmax(0, 74ch) minmax(320px, 560px); justify-content: center; gap: 32px; padding-inline: 28px; }
-  .ld-talk { position: sticky; top: 56px; align-self: start; max-height: calc(100cqh - 80px); overflow: auto; }
+  .ld-grid { grid-template-columns: minmax(0, 74ch); justify-content: center; padding-inline: 28px; }
 }
 .ld-main { min-width: 0; max-width: 74ch; }
 .ld-banner { margin-bottom: 16px; }
@@ -204,24 +202,6 @@
 .ld-full > summary:hover { color: var(--sol-text); }
 .ld-full-body { margin-top: 18px; display: flex; flex-direction: column; gap: 24px; }
 
-/* The chat with the session that asked. */
-.ld-talk {
-  min-width: 0; border-radius: 12px; padding: 14px;
-  background: color-mix(in srgb, var(--sol-bg-alt) 45%, var(--sol-card));
-  border: 1px solid color-mix(in srgb, var(--sol-border) 50%, transparent);
-}
-.ld-talk-h { font-size: 12.5px; color: var(--sol-text-muted); margin-bottom: 10px; display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ld-talk-h b { font-weight: 600; color: var(--sol-text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ld-talk-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--sol-text-dim); opacity: 0.6; }
-.ld-talk-dot[data-live] { background: var(--sol-green); opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--sol-green) 22%, transparent); }
-.ld-talk-open { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-meta); color: var(--sol-text-dim); padding: 2px 6px; border-radius: 6px; transition: color 120ms ease, background-color 120ms ease; }
-.ld-talk-open:hover { color: var(--sol-text); background: var(--sol-bg-alt); }
-/* What the session last said, in the app's own conversation blocks, scaled to the column. */
-.ld-talk-said { display: flex; flex-direction: column-reverse; margin: 0 -6px 12px; max-height: 44cqh; overflow: auto; border-bottom: 1px solid color-mix(in srgb, var(--sol-border) 40%, transparent); }
-.ld-talk-said .th-card-open { border: 0; padding: 0 6px 10px; background: transparent; }
-.ld-talk-other { margin: -4px 0 10px; font-size: 12px; color: var(--sol-yellow); display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
-.ld-talk-other a { color: var(--sol-blue); }
-
 @media (prefers-reduced-motion: reduce) {
   .ld-full > summary::before { transition: none; }
 }
@@ -237,34 +217,16 @@
 }
 .ld-nosession > .ld-reask { flex: 1 1 auto; }
 
-/* What the session said before it asked waits behind one quiet button: the chat opens on the box and who answers. */
-.ld-talk-earlier { display: block; margin: 0 0 10px; padding: 2px 0; font-size: var(--fs-meta); font-weight: 600; color: var(--sol-text-dim); transition: color 120ms ease; }
-.ld-talk-earlier:hover { color: var(--sol-blue); }
-
 /* In a page's flow (the problem page): as tall as its content, the answers docked to the viewport's foot. */
 .ld.ld-inline { height: auto; overflow: visible; }
-.ld.ld-inline .ld-talk { max-height: calc(100vh - 120px); }
 .ld.ld-inline .ld-dock { max-height: 46vh; }
 
-/* The chat folded to one line while it holds nothing: the decision takes the whole width. */
-.ld-grid[data-talk="folded"] { grid-template-columns: minmax(0, 74ch); }
+/* The link that opens the session to talk the decision over. */
 .ld-talk-fold { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0 18px; padding: 4px 10px; border-radius: 8px; font-size: 12.5px; color: var(--sol-text-muted); border: 1px solid color-mix(in srgb, var(--sol-border) 70%, transparent); transition: color 120ms ease, background-color 120ms ease; }
 .ld-talk-fold:hover { color: var(--sol-text); background: var(--sol-bg-alt); }
 
 /* The one real case an older card leads with, under its words. */
 .ld-case { margin: 4px 0 18px; }
-
-/* With the chat open the answers sit under it, one column: asking and answering in one place. On a narrow pane the
-   chat and its answers are the pane's foot, as the dock is. */
-.ld-talk-answers { margin-top: 14px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--sol-border) 50%, transparent); }
-.ld-talk-answers .ld-answers { margin: 0; }
-.ld-talk-answers [data-option-list] { display: flex; flex-direction: column; gap: 6px; }
-.ld-talk-answers [data-option-list] > * { margin-top: 0 !important; }
-@container (max-width: 899px) {
-  .ld-talk[data-with-answers] { position: sticky; bottom: 0; z-index: 3; max-height: 60cqh; overflow: auto; }
-}
-/* A message's own tools (copy, link, bookmark, send on) have no job beside a decision. */
-.ld-talk :is([data-cc-assistant-message-toolbar], [data-cc-user-message-toolbar]) { display: none; }
 
 /* The change's code, folded under the decision. */
 .ld-code { margin-top: 28px; }

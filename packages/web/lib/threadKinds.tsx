@@ -19,7 +19,6 @@ import { CodeExpanded, CodeLabel, CodeMeta } from "../components/threads/kinds/C
 import { TaskExpanded, TaskLabel, TaskMeta } from "../components/threads/kinds/TaskKind";
 import { SessionExpanded, SessionLabel } from "../components/threads/kinds/SessionKind";
 import { PageExpanded, PageLabel } from "../components/threads/kinds/PageKind";
-import { DecisionThreadExpanded, DecisionThreadLabel } from "../components/threads/kinds/DecisionThreadKind";
 
 // The Threads page's kind registry: one spec per card kind, each saying how a
 // thread's head is labelled, what its body shows, and how it marks itself read. The
@@ -76,7 +75,6 @@ export const THREAD_KIND_SPECS: Record<ThreadCardKind, ThreadKindSpec> = {
   task: { ...THREAD_KIND_META.task, Label: TaskLabel, Meta: TaskMeta, Expanded: TaskExpanded, markRead: markServerRead },
   session: { ...THREAD_KIND_META.session, Label: SessionLabel, Expanded: SessionExpanded, markRead: markSessionSeen },
   page: { ...THREAD_KIND_META.page, Label: PageLabel, Expanded: PageExpanded, markRead: markServerRead },
-  decision: { ...THREAD_KIND_META.decision, Label: DecisionThreadLabel, Expanded: DecisionThreadExpanded, markRead: markServerRead },
 };
 
 /** Mark every unread card of a view read. Server kinds go through the one
@@ -100,7 +98,4 @@ export function markViewRead(cards: ThreadCardModel[], chip: ChipKey): void {
     return;
   }
   if (SWEEPABLE_CHIPS.has(chip)) st.markEveryThreadRead(chip as ThreadKind);
-  // Decision threads file under Comments, but the server's comment sweep
-  // covers only the comment kind: mark the ones on screen one by one.
-  if (chip === "comment") for (const c of cards) if (c.unread > 0 && c.kind === "decision") THREAD_KIND_SPECS.decision.markRead(c);
 }

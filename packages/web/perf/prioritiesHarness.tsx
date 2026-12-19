@@ -385,8 +385,10 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
 
 /** The -pick stage: a tab split into a pinned /priorities pane and a conversation pane, the conversation focused. */
 async function pickStage({ useInboxStore, convId }: Lent) {
+  // The conversation pane's comment dock loads lazily (ConversationView); loaded here, its mount lands inside the
+  // click every run instead of whenever the chunk resolves.
   const [{ default: StageSplitView }, { stageFocus, stageRenderLayout }, { leavesOf }] = await Promise.all([
-    import("../components/stage/StageSplitView"), import("../lib/stage"), import("../store/stageSplit"),
+    import("../components/stage/StageSplitView"), import("../lib/stage"), import("../store/stageSplit"), import("../components/comments/CommentDock"),
   ]);
   // Linked sessions 0 and 2 are the first two priorities' first lines: the
   // pane shows the first, the pick opens the second's.
