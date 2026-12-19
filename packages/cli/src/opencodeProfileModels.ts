@@ -5,13 +5,17 @@
 // only on a machine that has profiles. A run that fails or times out keeps the last
 // good list. Only model ids leave this module: the output is parsed line by line
 // and every id passes the contract's rule, so no path, key or error text can ride along.
+// It runs in an empty folder of the profile.
 
+import * as fs from "fs";
+import * as path from "path";
 import {
   MAX_OPENCODE_MODELS_PER_PROFILE,
   isOpencodeModelId,
   isOpencodeProfileId,
 } from "@codecast/shared/contracts/opencodeProfile";
 import { parseOpencodeModels } from "./modelInventory.js";
+import { opencodeProfileDirs, opencodeProfileEnv } from "./opencodeProfileEnv.js";
 
 /** A profile's list is refreshed this often after a run that worked. */
 export const MODELS_REFRESH_MS = 6 * 60 * 60 * 1000;
@@ -50,16 +54,31 @@ export type ModelsDeps = {
   run?: (id: string) => Promise<string>;
 };
 
+/** An empty folder inside the profile for the probe to run in, made owner-only when missing. OpenCode v2 resolves a
+ *  project for its cwd, and the daemon's own (`/`) may hold a project config and would be recorded in the profile's db.
+ *  The profile's dir must exist: a profile removed meanwhile fails the run instead of coming back as an empty dir. */
+async function probeCwd(id: string): Promise<string> {
+  const dir = path.join(opencodeProfileDirs(id).dir, "probe-cwd");
+  try {
+    fs.mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  fs.chmodSync(dir, 0o700);
+  return dir;
+}
+
 async function runModels(id: string): Promise<string> {
-  const { opencodeProfileEnv } = await import("./opencodeProfileEnv.js");
   const { agentSpawnPath } = await import("./agentSpawnPath.js");
   const { launchBinary } = await import("./launchCommand.js");
   const { execFileAsync, whichBin } = await import("./proc.js");
   const env = { ...opencodeProfileEnv(id), PATH: agentSpawnPath() };
   const bin = whichBin(launchBinary("opencode"), env.PATH);
   if (!bin) throw new Error("opencode not found");
+  const cwd = await probeCwd(id);
   const { stdout } = await execFileAsync(bin, ["models", "--standalone"], {
     env,
+    cwd,
     encoding: "utf8",
     timeout: MODELS_TIMEOUT_MS,
     maxBuffer: MODELS_MAX_OUTPUT_BYTES,
