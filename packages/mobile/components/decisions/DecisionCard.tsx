@@ -26,7 +26,7 @@ import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { heldForWords, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
@@ -136,22 +136,44 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
     );
   }
   if (docked && !settledOf(row)) {
-    const inline = (row.kind ?? 'single') === 'single' && options.length > 0 && options.length <= 4;
+    const single = (row.kind ?? 'single') === 'single';
+    const inline = single && options.length > 0 && options.length <= 4;
+    // The person's own words lead here too (CC-design-5); while they hold words, the options wait (heldForWords).
+    const dockText = draft.otherText ?? '';
     return (
       <View style={[styles.card, styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
         <Pressable onPress={open} accessibilityRole="button" accessibilityHint="Opens the decision">
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
+        {single ? (
+          <View style={styles.dockWords}>
+            <TextInput
+              style={[styles.input, { flex: 1 }]}
+              value={dockText}
+              onChangeText={(t) => patchDraft({ otherText: t })}
+              placeholder="Answer in your own words"
+              accessibilityLabel="Answer in your own words"
+              placeholderTextColor={Theme.inputPlaceholder}
+              multiline
+            />
+            {dockText.trim() ? (
+              <Pressable accessibilityRole="button" onPress={() => answer({ text: dockText.trim() })} style={[styles.compact, styles.dockSend]}>
+                <Text style={styles.compactText}>Send</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
         <View style={styles.compactRow}>
           {inline ? options.map((o, i) => (
             <Pressable
               key={`${i}-${o.label}`}
               accessibilityRole="button"
-              accessibilityHint={o.description}
+              accessibilityHint={heldForWords(!!dockText.trim(), o) ?? o.description}
+              disabled={!!heldForWords(!!dockText.trim(), o)}
               // Revise sends the builder a note: it opens the decision with its note box open.
               onPress={() => { if (takesReviseNote(o)) { patchDraft({ revising: i }); open(); } else answer({ index: i }); }}
-              style={[styles.compact, i === (row.blocking ? -1 : row.default_option) && { borderColor: Theme.text }]}
+              style={[styles.compact, i === (row.blocking ? -1 : row.default_option) && { borderColor: Theme.text }, !!heldForWords(!!dockText.trim(), o) && styles.held]}
             >
               {approveNeedsPresence(row, i) ? <Feather name="lock" size={11} color={Theme.textMuted} /> : null}
               <Text style={styles.compactText} numberOfLines={1}>{o.label}</Text>
@@ -267,6 +289,9 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     textAlignVertical: 'top',
   },
   compactRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  dockWords: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  dockSend: { minHeight: 48, justifyContent: 'center' },
+  held: { opacity: 0.45 },
   compact: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '100%', borderWidth: 1, borderColor: Theme.borderLight, backgroundColor: Theme.card, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
   compactText: { fontSize: 14, fontWeight: '500', color: Theme.text },
   permission: { borderWidth: 1, borderColor: Theme.yellow + '55', gap: 12 },

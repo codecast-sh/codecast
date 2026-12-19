@@ -319,6 +319,9 @@ test("words in the open box hold the other options: on a plain card, on a Ship g
   const ship = card.container.querySelector("[data-verdict=ship]") as HTMLButtonElement;
   expect(ship.disabled).toBe(true);
   expect(ship.title).toBe("Send or clear your words");
+  // It looks held too: no recommended outline that reads as pressable.
+  expect(ship.classList.contains("is-held")).toBe(true);
+  expect(ship.classList.contains("is-recommended")).toBe(false);
   await act(() => { (card.container.querySelector("[data-verdict=revise]") as HTMLElement).click(); });
   expect(answers[1]).toEqual({ index: 1, text: "Revise: Keep the greeting" });
   card.unmount();
