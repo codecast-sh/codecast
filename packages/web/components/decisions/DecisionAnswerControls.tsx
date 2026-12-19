@@ -10,7 +10,7 @@ import { OwnWordsBox } from "./OwnWordsBox";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, heldForWords, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
 import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeCardView";
 import { PassDecision } from "./PassDecision";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
@@ -86,9 +86,6 @@ function GenericAnswerControls({
 
   const held = useHeldOption(decision);
   const gate = useApproveGate(decision);
-  const answerSingle = useCallback((index: number) => {
-    if (!held(index)) gate.answer(index, (presence) => onAnswer({ index, presence }));
-  }, [onAnswer, held, gate]);
   // A Revise option sends the builder a note, so picking it opens a box rather than answering.
   // A gate takes no free words, but its Revise does: there that note box is the
   // free answer, open ahead of the options before anyone presses Revise (CC-design-5).
@@ -96,6 +93,12 @@ function GenericAnswerControls({
   const pickedRevise = kind === "single" && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
   const revising = pickedRevise >= 0 ? pickedRevise : gateNote;
   const [reviseNote, setReviseNote] = useDecisionDraftText(decision._id, "reviseNote");
+  // Words in the open box hold the other options until they are sent or cleared (heldForWords).
+  const wordsTyped = !!(takesWords ? otherText : gateNote >= 0 ? reviseNote : "").trim();
+  const holdOf = useCallback((index: number) => held(index) ?? heldForWords(wordsTyped, decision.options[index]), [held, wordsTyped, decision.options]);
+  const answerSingle = useCallback((index: number) => {
+    if (!holdOf(index)) gate.answer(index, (presence) => onAnswer({ index, presence }));
+  }, [onAnswer, holdOf, gate]);
   const reviseRef = useRef<HTMLTextAreaElement>(null);
   const setRevising = useCallback((index: number) => {
     patchDraft({ revising: index });
@@ -212,9 +215,9 @@ function GenericAnswerControls({
             keys={keys}
             compact={compact}
             onPick={pickSingle}
-            tone={(n) => (onRecord.includes(n) || (n === revising && n !== gateNote) ? "picked" : onRecord.length === 0 && n === primary && !held(n) ? "primary" : "plain")}
+            tone={(n) => (onRecord.includes(n) || (n === revising && n !== gateNote) ? "picked" : onRecord.length === 0 && n === primary && !holdOf(n) ? "primary" : "plain")}
             tags={tags}
-            held={held}
+            held={holdOf}
             gated={gate.gated}
             confirming={gate.confirming}
           />
@@ -288,7 +291,7 @@ function GenericAnswerControls({
       </div>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, pickSingle, revising, gateNote, held, gate, move, submit, togglePick, setValue]);
+  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, pickSingle, revising, gateNote, holdOf, gate, move, submit, togglePick, setValue]);
 
   const noteBox = (
     <div className={revising === gateNote ? "mb-3" : "mt-3"} data-revise-note>

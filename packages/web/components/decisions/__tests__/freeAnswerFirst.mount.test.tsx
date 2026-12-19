@@ -268,10 +268,60 @@ test("the priority change card: the box for the person's words is open before th
   const box = wordsFirst(container, container.querySelector('[data-option="0"]'));
   await act(() => { (container.querySelector('[data-option="0"]') as HTMLElement).click(); });
   expect(answers).toEqual([{ kind: "accept", ids: card.suggested }]);
-  box.value = "Keep checkout at #9 until the holiday freeze.";
+  expect((container.querySelector("[data-pcc-send]") as HTMLButtonElement).disabled).toBe(true);
+  await typeInto(box, "Keep checkout at #9 until the holiday freeze.");
+  // Words in the box hold Accept, so a press cannot answer and drop them.
+  expect((container.querySelector('[data-option="0"]') as HTMLButtonElement).disabled).toBe(true);
   await act(() => { (container.querySelector("[data-pcc-send]") as HTMLElement).click(); });
   expect(answers[1]).toEqual({ kind: "text", text: "Keep checkout at #9 until the holiday freeze." });
   unmount();
+});
+
+// The Ship / No / Revise card every session posts with `cast decide`: a single
+// with a Revise option, on no run. Docked, it takes the person's own words too.
+test("a docked Ship / No / Revise ask off a run offers the own-words box, and its words answer the ask", async () => {
+  const row: any = { _id: "d-snr-dock", conversation_id: "c1", session_id: "s1", question: "Ship the bounce guard?", kind: "single", options: [{ label: "Ship" }, { label: "No" }, { label: "Revise" }], blocking: false, status: "pending", created_at: 0 };
+  useInboxStore.setState((s: any) => ({ sessionDecisions: { ...s.sessionDecisions, [row._id]: row } }));
+  const docked = { ...sessionItem, key: "decide:d-snr-dock", decisionId: row._id, question: row.question, options: row.options, blocking: false, contextMd: undefined };
+  const { container, unmount } = await mount(
+    <ThemeContext.Provider value={{ theme: "light", toggleTheme: () => {}, visualStyle: "modern", setVisualStyle: () => {} } as any}>
+      <SessionDecisionCard item={docked} stepper={null} />
+    </ThemeContext.Provider>,
+  );
+  const box = container.querySelector("[data-decision-dock] [data-decision-words]") as HTMLInputElement;
+  expect(box).not.toBeNull();
+  await typeInto(box, "Ship it after the holiday freeze");
+  await act(() => { box.form!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
+  expect(useInboxStore.getState().sessionDecisions[row._id]?.answer_text).toBe("Ship it after the holiday freeze");
+  unmount();
+});
+
+// Words typed in the open box are never dropped by a pick: they hold the other
+// options until they are sent or cleared, and a Revise sends them.
+test("words in the open box hold the other options: on a plain card, on a Ship gate, and on the Ship card", async () => {
+  const answers: any[] = [];
+  const plain = await mount(<DecisionAnswerControls decision={{ ...queued, _id: "dp-hold" }} onAnswer={(a) => answers.push(a)} />);
+  await typeInto(plain.container.querySelector("[data-own-words] textarea") as HTMLTextAreaElement, "Hold until Monday");
+  const first = plain.container.querySelector('[data-option="0"]') as HTMLButtonElement;
+  expect(first.disabled).toBe(true);
+  expect(first.textContent).toContain("Send or clear your words");
+  plain.unmount();
+
+  const gate = await mount(<DecisionAnswerControls decision={{ ...shipGate, _id: "d-gate-hold" }} onAnswer={(a) => answers.push(a)} />);
+  await typeInto(gate.container.querySelector("[data-revise-note] textarea") as HTMLTextAreaElement, "Keep the greeting");
+  expect((gate.container.querySelector('[data-option="0"]') as HTMLButtonElement).disabled).toBe(true);
+  await act(() => { (gate.container.querySelector('[data-option="1"]') as HTMLElement).click(); });
+  expect(answers).toEqual([{ index: 1, text: "Revise: Keep the greeting" }]);
+  gate.unmount();
+
+  const card = await mount(<DecisionAnswerControls decision={{ ...shipDecision, _id: "d-ship-hold" }} onAnswer={(a) => answers.push(a)} />);
+  await typeInto(card.container.querySelector(".cc-note textarea") as HTMLTextAreaElement, "Keep the greeting");
+  const ship = card.container.querySelector("[data-verdict=ship]") as HTMLButtonElement;
+  expect(ship.disabled).toBe(true);
+  expect(ship.title).toBe("Send or clear your words");
+  await act(() => { (card.container.querySelector("[data-verdict=revise]") as HTMLElement).click(); });
+  expect(answers[1]).toEqual({ index: 1, text: "Revise: Keep the greeting" });
+  card.unmount();
 });
 
 function priorityChangeCardFixture() { return priorityCardFixture; }

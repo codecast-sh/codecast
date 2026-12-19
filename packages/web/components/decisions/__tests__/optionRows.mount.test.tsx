@@ -122,7 +122,12 @@ test("a presenter's Revise note box is open before the options, Revise sends not
   expect(send.disabled).toBe(false);
   await act(() => { send.click(); });
   expect(answers).toEqual([{ index: 2, text: "Revise: Cap retries at three" }]);
-  // Ship still answers in one press.
+  // A note still in the box holds Ship, so a press never drops it; cleared, Ship answers in one press.
+  expect((rows[0] as HTMLButtonElement).disabled).toBe(true);
+  await act(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, "");
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
   await act(() => { (rows[0] as HTMLElement).click(); });
   expect(answers[1]).toEqual({ index: 0 });
   unmount();

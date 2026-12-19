@@ -16,6 +16,7 @@ import {
 } from "@codecast/shared/contracts/priorityCard";
 import type { DecisionOption } from "../../store/inboxStore";
 import { DecisionOptionList } from "./DecisionOptionList";
+import { heldForWords } from "../../lib/decisionAnswer";
 import { acceptLabel, toggleTicked } from "../../lib/priorityCardTicks";
 import { priorityCardHeadline } from "../../lib/priorityCardDecision";
 import { TooltipProvider } from "../ui/tooltip";
@@ -217,8 +218,9 @@ const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.l
 
 /** The card's own answers: a box for the person's words, open and first (CC-design-5), then the proposal's option rows. */
 function Answers({ total, ticked, suggested, onAnswer, keys }: { total: number; ticked: string[]; suggested: string[]; onAnswer: (a: PriorityCardAnswer) => void; keys: boolean }) {
-  // Uncontrolled: a keystroke here re-renders nothing.
+  // Uncontrolled: a keystroke here re-renders only when the box fills or empties.
   const box = useRef<HTMLTextAreaElement>(null);
+  const [wordsTyped, setWordsTyped] = useState(false);
   const options: DecisionOption[] = [
     // Nothing ticked: the first answer is held and says why, with no count and no suggestion.
     ticked.length === 0
@@ -234,16 +236,17 @@ function Answers({ total, ticked, suggested, onAnswer, keys }: { total: number; 
   return (
     <div className="pcc-answers" data-pcc-answers>
       <div className="pcc-write" data-pcc-write>
-        <Textarea ref={box} rows={2} placeholder="Say what the pass got wrong, in your own words" aria-label="What the pass got wrong" />
+        <Textarea ref={box} rows={2} placeholder="Say what the pass got wrong, in your own words" aria-label="What the pass got wrong" onChange={(e) => setWordsTyped(!!e.target.value.trim())} />
         <div className="pcc-write-actions">
-          <Button type="button" size="sm" variant="outline" onClick={send} data-pcc-send>Send</Button>
+          <Button type="button" size="sm" variant="outline" onClick={send} disabled={!wordsTyped} data-pcc-send>Send</Button>
         </div>
       </div>
       <DecisionOptionList
         options={options}
         keys={keys}
         tone={(n) => (n === 0 ? "primary" : "plain")}
-        held={(n) => (n === 0 && ticked.length === 0 ? "Nothing ticked" : undefined)}
+        // Words in the box hold the answers until they are sent or cleared (heldForWords).
+        held={(n) => heldForWords(wordsTyped, options[n]) ?? (n === 0 && ticked.length === 0 ? "Nothing ticked" : undefined)}
         onPick={(n) => (n === 0 ? onAnswer({ kind: "accept", ids: ticked }) : onAnswer({ kind: "none" }))}
       />
     </div>
