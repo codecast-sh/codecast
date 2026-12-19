@@ -230,6 +230,36 @@ describe("cast priorities done --at, set --done-when, link and unlink", () => {
     expect((await w.t.mutation(pri.cliSet, { api_token: BEA, short_id: "pri-1", done_when: "x" })).error).toContain("only they can change it");
   });
 
+  test("set --progress appends an estimate, keeps the newest PROGRESS_KEPT, and the row reads the latest whole with the earlier ones", async () => {
+    const w = await world();
+    await w.seatSession();
+    const set = (args: Record<string, unknown>) => w.t.mutation(pri.cliSet, { api_token: ADA, short_id: "pri-1", conversation_id: "uuid-jx7pri1", ...args });
+    expect((await set({ progress: 40, basis: "spec agreed" })).error).toContain("--confidence");
+    expect((await set({ progress: 40, confidence: "medium" })).error).toContain("--basis");
+    expect((await set({ progress: 140, confidence: "medium", basis: "x" })).error).toContain("0 to 100");
+    expect((await set({ progress: 40, confidence: "sure", basis: "x" })).error).toContain("--confidence");
+    expect((await set({ progress: 40, confidence: "low", basis: "x".repeat(201) })).error).toContain("at most 200");
+    expect((await w.row()).progress).toBeUndefined();
+
+    const res = await set({ progress: 20.4, confidence: "low", basis: "  research read;\n  nothing built  " });
+    expect(res.progress).toMatchObject({ pct: 20, confidence: "low", basis: "research read; nothing built" });
+    await set({ progress: 45, confidence: "medium", basis: "prototype in use; rollout left" });
+    const row = await w.t.query(pri.cliShow, { api_token: ADA, short_id: "pri-1" });
+    expect(row.progress).toMatchObject({ pct: 45, confidence: "medium", basis: "prototype in use; rollout left" });
+    expect(row.progress_history).toEqual([{ pct: 20, confidence: "low", at: res.progress.at }]);
+    const listed = (await w.t.query(pri.cliList, { api_token: ADA, open: true })).priorities.find((r: any) => r.short_id === "pri-1");
+    expect(listed.progress.pct).toBe(45);
+    // A teammate reads it where they read the done condition.
+    expect((await w.t.query(pri.cliShow, { api_token: BEA, short_id: "pri-1" })).progress.pct).toBe(45);
+
+    for (let i = 0; i < 35; i++) await set({ progress: i, confidence: "high", basis: `step ${i}` });
+    const kept = (await w.row()).progress;
+    expect(kept.length).toBe(30);
+    expect(kept.at(-1).pct).toBe(34);
+    expect((await set({ progress: 50 })).error).toContain("--confidence");
+    expect((await w.t.mutation(pri.cliSet, { api_token: BEA, short_id: "pri-1", progress: 90, confidence: "high", basis: "x" })).error).toContain("only they can change it");
+  });
+
   test("link adds a task or plan of its workspace, held from the pass; unlink takes it off", async () => {
     const w = await world();
     await w.t.run(async (ctx: any) => {
