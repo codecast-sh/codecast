@@ -84,6 +84,23 @@ describe("a run's comment on its task", () => {
     expect((await read()).comments[0]).toMatchObject({ author: "Change run" });
   });
 
+  test("a run started from Jason's session: its step signs as the run, his own subagent stays Jason", async () => {
+    const { t, comment, read, runSession, session } = await setup();
+    await t.run(async (ctx) => {
+      const run = (await ctx.db.get(runSession))!.workflow_run_id!;
+      await ctx.db.patch(run, { primary_conversation_id: session, node_statuses: [{ node_id: "review", status: "running", session_id: "jx7step" }] } as any);
+      await ctx.db.patch(session, { workflow_run_id: run } as any);
+      const stepOf = async (fields: Record<string, unknown>) => ctx.db.insert("conversations", {
+        user_id: (await ctx.db.get(session))!.user_id, agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, is_private: true, status: "active", parent_conversation_id: session, ...fields,
+      } as any);
+      await stepOf({ session_id: "sess-step", short_id: "jx7step" });
+      await stepOf({ session_id: "sess-helper", short_id: "jx7help", title: "a helper Jason spawned" });
+    });
+    await comment({ text: "Verdict: approve", comment_type: "review", conversation_id: "sess-step" });
+    await comment({ text: "Found the file", conversation_id: "sess-helper" });
+    expect((await read()).comments.map((c: any) => c.author)).toEqual(["Change run · Review", "Jason Benn"]);
+  });
+
   test("Jason's own session is still Jason", async () => {
     const { comment, read } = await setup();
     await comment({ text: "Picking this up", comment_type: "note", conversation_id: "sess-jason" });
