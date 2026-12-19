@@ -5,19 +5,19 @@ import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { usePathname, useRootNavigationState, useRouter, useSegments } from 'expo-router';
+import { usePathname, useRouter, useSegments } from 'expo-router';
 import { chatPushIsOnScreen } from '@/lib/chatFocus';
 import { useNotificationCatchUp } from '@/hooks/useNotificationCatchUp';
 import { acceptInvite, declineInvite, joinCall } from '@/lib/calls/callManager';
 import { useAuth } from '@/lib/auth';
 import { captureError } from '@/lib/analytics';
 import { catchUpConversation } from '@/lib/foregroundResume';
-import { goToTab } from '@/lib/tabNavigation';
+import { openAppRoute } from '@/lib/links';
 import { setDevicePushToken } from '@/lib/devicePushToken';
 import {
   NotificationResponseDeduper,
   canRunNotificationAction,
-  chooseNotificationNav,
+  isScreenOpen,
   notificationResponseData,
   planNotificationAction,
   type PlannedNotificationAction,
@@ -36,12 +36,12 @@ import {
 // simultaneous native stack transitions.
 const handledResponses = new NotificationResponseDeduper();
 
+// A JS reload (an OTA update applying) forgets the deduper, so the native copy
+// of the handled tap goes too, or the reloaded app would open it again. Throws
+// on a binary whose native module lacks the call; nothing else depends on it.
 function clearNativeLastResponse() {
   try {
-    const fn = (Notifications as any).clearLastNotificationResponseAsync;
-    if (typeof fn === 'function') {
-      void Promise.resolve(fn()).catch(() => {});
-    }
+    Notifications.clearLastNotificationResponse();
   } catch {}
 }
 
@@ -101,7 +101,6 @@ export function usePushNotifications() {
   const responseListener = useRef<Notifications.Subscription | null>(null);
   const storePushToken = useMutation(api.users.storePushToken);
   const router = useRouter();
-  const rootNavState = useRootNavigationState();
   const segments = useSegments();
   const pathname = usePathname();
   const { isAuthenticated, isLoading } = useAuth();
@@ -111,6 +110,9 @@ export function usePushNotifications() {
     const sub = AppState.addEventListener('change', (next) => {
       setAppActive(next === 'active');
     });
+    // RN can correct currentState without a change event, and an 'active'
+    // event can land between the first render and this subscription.
+    setAppActive(AppState.currentState === 'active');
     return () => sub.remove();
   }, []);
 
@@ -120,13 +122,14 @@ export function usePushNotifications() {
   const recordRef = useRef(recordLivePush);
   recordRef.current = recordLivePush;
 
-  const navReady = !!rootNavState?.key && segments.length > 0;
+  // The router has resolved a screen. (expo-router itself queues a push made
+  // before its navigator is ready, so this is not what keeps a cold start safe.)
+  const navReady = segments.length > 0;
   const inAuthGroup = segments[0] === 'auth';
 
   const envRef = useRef({
     router,
     pathname,
-    segments,
     navReady,
     appActive,
     isAuthenticated,
@@ -136,7 +139,6 @@ export function usePushNotifications() {
   envRef.current = {
     router,
     pathname,
-    segments,
     navReady,
     appActive,
     isAuthenticated,
@@ -144,16 +146,21 @@ export function usePushNotifications() {
     inAuthGroup,
   };
 
-  // Every notification tap is buffered here until the root navigator is
-  // mounted, the app has finished returning to foreground (`active`), and any
-  // required auth/login redirect has settled. On cold start or lock-screen
-  // wake, firing `router.push` synchronously inside the native callback races
-  // with `<Stack>` mount / `RealAuthGate` / UIKit scene activation and crashes.
+  // Every notification tap is buffered here until the router has a screen,
+  // the app is back in the foreground (`active`), and sign-in has settled, so
+  // a tap never navigates while UIKit is still bringing the app up from the
+  // lock screen or while RealAuthGate is redirecting to or from the login
+  // screen. A call ring additionally waits for auth (its answer is a mutation)
+  // and is dropped after its 45 s TTL.
   const pendingRef = useRef<{ plan: PlannedNotificationAction; receivedAt: number } | null>(null);
   const [pendingTick, setPendingTick] = useState(0);
 
   const executePlan = (plan: PlannedNotificationAction) => {
-    const { router: currentRouter, pathname: currentPathname, segments: currentSegments } = envRef.current;
+    const { router: currentRouter, pathname: currentPathname } = envRef.current;
+    // The tapped screen is already open: opening it again would stack a copy.
+    const open = (route: string) => {
+      if (!isScreenOpen(route, currentPathname)) openAppRoute(currentRouter, route);
+    };
     try {
       if (plan.kind === 'huddle_decline') {
         void declineInvite(plan.inviteId);
@@ -161,25 +168,15 @@ export function usePushNotifications() {
       }
       if (plan.kind === 'huddle_join') {
         void acceptInvite(plan.inviteId, plan.roomKey);
-        if (currentPathname !== '/call') currentRouter.push('/call');
+        open('/call');
         return;
       }
       if (plan.kind === 'guest_waiting') {
         void joinCall(plan.roomKey);
-        if (currentPathname !== '/call') currentRouter.push('/call');
+        open('/call');
         return;
       }
-      const nav = chooseNotificationNav(plan.route, {
-        pathname: currentPathname,
-        segments: currentSegments,
-      });
-      if (nav.kind === 'tab') {
-        goToTab(currentRouter, nav.route);
-      } else if (nav.kind === 'replace') {
-        currentRouter.replace(nav.route as never);
-      } else if (nav.kind === 'push') {
-        currentRouter.push(nav.route as never);
-      }
+      open(plan.route);
     } catch (err) {
       captureError(err instanceof Error ? err : new Error(String(err)), {
         where: 'usePushNotifications.executePlan',
@@ -190,56 +187,43 @@ export function usePushNotifications() {
   };
 
   useEffect(() => {
-    const entry = pendingRef.current;
-    if (!entry) return;
-    const env = envRef.current;
-    const verdict = canRunNotificationAction(entry.plan, {
-      now: Date.now(),
-      receivedAt: entry.receivedAt,
-      navReady: env.navReady,
-      appActive: env.appActive,
-      isAuthenticated: env.isAuthenticated,
-      isLoading: env.isLoading,
-      inAuthGroup: env.inAuthGroup,
-    });
-    if (verdict === 'drop') {
-      pendingRef.current = null;
-      return;
-    }
-    if (verdict === 'wait') return;
-
-    // Background-only actions (lock-screen Decline) run immediately without
-    // waiting for a foreground animation frame.
-    if (!entry.plan.requiresForeground) {
+    // The waiting tap when it may run now; null while it waits, and once it
+    // has expired (it is dropped then).
+    const runnable = () => {
+      const entry = pendingRef.current;
+      if (!entry) return null;
+      const env = envRef.current;
+      const verdict = canRunNotificationAction(entry.plan, {
+        now: Date.now(),
+        receivedAt: entry.receivedAt,
+        navReady: env.navReady,
+        appActive: env.appActive,
+        isAuthenticated: env.isAuthenticated,
+        isLoading: env.isLoading,
+        inAuthGroup: env.inAuthGroup,
+      });
+      if (verdict === 'drop') pendingRef.current = null;
+      return verdict === 'run' ? entry : null;
+    };
+    const run = (entry: { plan: PlannedNotificationAction }) => {
       pendingRef.current = null;
       executePlan(entry.plan);
+    };
+
+    const entry = runnable();
+    if (!entry) return;
+    // A lock-screen Decline opens nothing, so it runs at once, in the background.
+    if (!entry.plan.requiresForeground) {
+      run(entry);
       return;
     }
-
-    // Defer navigation by one frame so the root stack / scene activation has
-    // finished committing before mutating UINavigationController.
+    // Navigation waits one more frame, so the screen the app came back to
+    // has finished committing before another is pushed over it.
     let cancelled = false;
     const raf = requestAnimationFrame(() => {
       if (cancelled) return;
-      const liveEntry = pendingRef.current;
-      if (!liveEntry) return;
-      const liveEnv = envRef.current;
-      const liveVerdict = canRunNotificationAction(liveEntry.plan, {
-        now: Date.now(),
-        receivedAt: liveEntry.receivedAt,
-        navReady: liveEnv.navReady,
-        appActive: liveEnv.appActive,
-        isAuthenticated: liveEnv.isAuthenticated,
-        isLoading: liveEnv.isLoading,
-        inAuthGroup: liveEnv.inAuthGroup,
-      });
-      if (liveVerdict === 'drop') {
-        pendingRef.current = null;
-        return;
-      }
-      if (liveVerdict === 'wait') return;
-      pendingRef.current = null;
-      executePlan(liveEntry.plan);
+      const live = runnable();
+      if (live) run(live);
     });
     return () => {
       cancelled = true;

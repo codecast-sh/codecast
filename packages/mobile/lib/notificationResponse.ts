@@ -7,8 +7,8 @@
  * screen, twice for the same cold-start tap (live listener + getLastResponse),
  * or with a null/malformed payload on iOS (`EXNotificationSerializer` sends
  * `NSNull` when `userInfo.body` is absent). Keeping the payload parsing,
- * deduplication, readiness gate and stack-navigation choice pure makes every
- * crash mode directly unit-testable.
+ * deduplication and readiness gate pure makes each of those cases directly
+ * unit-testable.
  */
 
 import {
@@ -19,7 +19,6 @@ import {
   parseRecordingSummaryPush,
 } from '@codecast/shared/contracts';
 import { mobileNotificationRoute } from './linkRoutes';
-import { insideTabs, isTabAddress } from './tabNavigation';
 
 /** Call rings and guest-at-the-door pushes expire after 45 s; don't join a dead call later. */
 export const CALL_PUSH_TTL_MS = 45_000;
@@ -67,12 +66,6 @@ export type NotificationRunEnv = {
 };
 
 export type NotificationRunVerdict = 'run' | 'wait' | 'drop';
-
-export type NotificationNavDecision =
-  | { kind: 'tab'; route: string }
-  | { kind: 'push'; route: string }
-  | { kind: 'replace'; route: string }
-  | { kind: 'noop' };
 
 function nonEmptyString(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
@@ -273,31 +266,13 @@ function normalizePath(p: string): string {
 }
 
 /**
- * Picks the safest single stack operation for navigating from a push tap:
- *  - Tab targets always go through `goToTab` (never stacked).
- *  - Already on the exact same screen with no query params → noop (avoid
- *    pushing a duplicate copy on top of itself).
- *  - Currently on a pushed non-modal screen → `replace` in one atomic op so
- *    repeated notification taps keep `(tabs)` at the root instead of piling up
- *    live `SessionScreen` / Reanimated / store-listener stacks in RAM.
- *  - Currently inside `(tabs)` or on the full-screen `call` modal → `push`.
+ * Whether a tap's route is the screen already open (same path, nothing new in
+ * the address). Opening it again would only stack a copy of that screen over
+ * itself, so the tap leaves it be. Every other route opens through
+ * `openAppRoute` like any in-app link: a tab is gone to, any other screen is
+ * pushed over what is open, so Back still returns to where the person was.
  */
-export function chooseNotificationNav(
-  route: string,
-  env: { pathname: string; segments: readonly string[] },
-): NotificationNavDecision {
-  if (isTabAddress(route)) {
-    return { kind: 'tab', route };
-  }
-  const targetPath = normalizePath(route);
-  const currentPath = normalizePath(env.pathname);
-  const hasQuery = route.includes('?');
-
-  if (targetPath === currentPath) {
-    return hasQuery ? { kind: 'replace', route } : { kind: 'noop' };
-  }
-  if (!insideTabs(env.segments) && env.segments[0] !== 'call' && env.segments[0] !== 'auth') {
-    return { kind: 'replace', route };
-  }
-  return { kind: 'push', route };
+export function isScreenOpen(route: string, pathname: string): boolean {
+  if (/[?#]/.test(route)) return false;
+  return normalizePath(route) === normalizePath(pathname);
 }

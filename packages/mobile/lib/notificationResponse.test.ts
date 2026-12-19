@@ -3,7 +3,7 @@ import {
   CALL_PUSH_TTL_MS,
   NotificationResponseDeduper,
   canRunNotificationAction,
-  chooseNotificationNav,
+  isScreenOpen,
   notificationResponseData,
   notificationResponseKey,
   planNotificationAction,
@@ -203,28 +203,20 @@ describe('canRunNotificationAction', () => {
   });
 });
 
-describe('chooseNotificationNav', () => {
-  test('routes tab destinations through goToTab', () => {
-    expect(chooseNotificationNav('/(tabs)/notifications', { pathname: '/session/a', segments: ['session', '[id]'] }))
-      .toEqual({ kind: 'tab', route: '/(tabs)/notifications' });
+describe('isScreenOpen', () => {
+  test('is true only for the screen already open with nothing new in the address', () => {
+    expect(isScreenOpen('/session/a', '/session/a')).toBe(true);
+    expect(isScreenOpen('/session/a/', '/session/a')).toBe(true);
+    expect(isScreenOpen('/call', '/call')).toBe(true);
   });
 
-  test('pushes from inside tabs and replaces when already on a pushed screen', () => {
-    expect(chooseNotificationNav('/session/b', { pathname: '/inbox', segments: ['(tabs)', 'inbox'] }))
-      .toEqual({ kind: 'push', route: '/session/b' });
-    expect(chooseNotificationNav('/session/b', { pathname: '/session/a', segments: ['session', '[id]'] }))
-      .toEqual({ kind: 'replace', route: '/session/b' });
+  test('is false for any other screen, so the tap pushes and Back returns to where the person was', () => {
+    expect(isScreenOpen('/session/b', '/session/a')).toBe(false);
+    expect(isScreenOpen('/chat/thread/t1?channel=c1', '/chat/c1')).toBe(false);
+    expect(isScreenOpen('/session/b', '/call-board')).toBe(false);
   });
 
-  test('no-ops when already on the same screen without new query params, replaces when query changes', () => {
-    expect(chooseNotificationNav('/session/a', { pathname: '/session/a', segments: ['session', '[id]'] }))
-      .toEqual({ kind: 'noop' });
-    expect(chooseNotificationNav('/session/a?message=m1', { pathname: '/session/a', segments: ['session', '[id]'] }))
-      .toEqual({ kind: 'replace', route: '/session/a?message=m1' });
-  });
-
-  test('pushes instead of replacing the full-screen call modal', () => {
-    expect(chooseNotificationNav('/session/b', { pathname: '/call', segments: ['call'] }))
-      .toEqual({ kind: 'push', route: '/session/b' });
+  test('is false when the address carries something new for the open screen', () => {
+    expect(isScreenOpen('/chat/thread/t1?channel=c1&m=m2', '/chat/thread/t1')).toBe(false);
   });
 });
