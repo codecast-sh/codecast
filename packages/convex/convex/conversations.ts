@@ -10525,20 +10525,17 @@ export function deriveProducingParents(
   return parents;
 }
 
-// How many live conversations outside the scan one execution gets by id. An
-// account keeps every session its daemons beat alive, hibernated ones included
-// (1,828 on one account on 2026-12-19, three in four hibernated), and a get
-// each put the overlay past Convex's 4,096 reads (ct-114590).
+// How many live conversations outside the scan one execution gets by id. An account keeps every session its daemons
+// beat alive, hibernated ones included (1,828 on one account on 2026-12-19, three in four hibernated), and a get each
+// put the overlay past Convex's 4,096 reads (ct-114590).
 const LIVE_POOL_GET_BUDGET = 500;
 
-// The candidate pool the child rollups read: the scan's rows, the LIVE
-// conversations the windows missed (a producing child keeps its settled parent
-// working), and every row holding a pending `cast decide` (a spawned worker's
-// decision lifts its parent whether or not the worker is still live). Past
-// LIVE_POOL_GET_BUDGET the live ones whose status can still move a parent come
-// first: an unsettled status (producing, asking, child_live), then a settled
-// one that may hold an open AskUserQuestion, then idle, which moves nothing;
-// newest status first within each. `cut` says the budget left some out.
+// The candidate pool the child rollups read: the scan's rows, the LIVE conversations the windows missed (a producing
+// child keeps its settled parent working), and every row holding a pending `cast decide` (a spawned worker's decision
+// lifts its parent whether or not the worker is still live). Past LIVE_POOL_GET_BUDGET the live ones whose status can
+// still move a parent come first: an unsettled status (producing, asking, child_live), then a settled one that may hold
+// an open AskUserQuestion, then idle, which moves nothing; newest status first within each. `cut` says the budget left
+// some out.
 async function hydrateLivePool(ctx: any, conversations: any[], maps: InboxSessionMaps, extraIds: Iterable<string> = []): Promise<{ pool: any[]; cut: boolean }> {
   const seen = new Set<string>(conversations.map((c: any) => c._id.toString()));
   const pool = [...conversations];
@@ -11125,8 +11122,7 @@ async function newestMessageFacts(ctx: any, conv: any): Promise<NewestMessageFac
 // and persists to IndexedDB). The client compensates with isLivenessStale
 // (@codecast/shared/contracts). syncOverlay ignores ids it doesn't have.
 //
-// Reads per execution: the scan, the live-pool hydration (at most
-// LIVE_POOL_GET_BUDGET gets), the viewer's
+// Reads per execution: the scan, the live-pool hydration (at most LIVE_POOL_GET_BUDGET gets), the viewer's
 // pending-decide set (decision_inbox + the legacy owner index), at most one newest-message read per row (fallback + AUQ probe share
 // it), the child AUQ probes (at most CHILD_PROBE_BUDGET), and the priority-ordered
 // foreign children scans (bounded by FOREIGN_SCAN_BUDGET). Stamping the
