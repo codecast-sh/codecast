@@ -38,8 +38,9 @@ export type MachineCandidate = {
   /** Claude provider profiles the machine reports, and the looks a person gave them (new-session picker). */
   claude_profiles?: import("@codecast/shared/contracts/modelOptions").DeviceClaudeProfileInventory;
   claude_profile_looks?: import("@codecast/shared/contracts/claudeProfileLook").ClaudeProfileLooks;
-  /** The same for Codex (the new-session picker). */
+  /** The same for Codex and OpenCode (the new-session picker). */
   codex_profiles?: import("@codecast/shared/contracts/codexProfile").DeviceCodexProfileInventory;
+  opencode_profiles?: import("@codecast/shared/contracts/opencodeProfile").DeviceOpencodeProfileInventory;
   agent_profile_looks?: import("@codecast/shared/contracts/agentProfile").AgentProfileLooks;
 };
 

@@ -451,6 +451,7 @@ function DeviceDetails({ d }: { d: Device }) {
       <DeviceAppearance d={d} />
       <ClaudeProfileLooks d={d} />
       <AgentProfileLooks d={d} agent="codex" />
+      <AgentProfileLooks d={d} agent="opencode" />
       <div className="mt-2 flex items-center gap-4 text-meta text-sol-text-dim">
         <span>{d.platform}</span>
         <span>

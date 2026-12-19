@@ -191,6 +191,7 @@ export const SESSIONS_UNDO_POLICY: UndoPolicy = {
   setConversationAgentDefinition: LIVE_SWITCH,
   setConversationClaudeProfile: LIVE_SWITCH,
   setConversationCodexProfile: LIVE_SWITCH,
+  setConversationOpencodeProfile: LIVE_SWITCH,
   restoreSession: onSession("Restored"),
   updateBucket: { spec: { label: bucketLabel } },
   stashSession: onSession("Stashed", HIDE),

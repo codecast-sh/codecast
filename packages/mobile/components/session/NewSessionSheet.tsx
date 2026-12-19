@@ -22,6 +22,7 @@ import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
 import type { AgentProfileLooks } from '@codecast/shared/contracts/agentProfile';
 import type { DeviceCodexProfileInventory } from '@codecast/shared/contracts/codexProfile';
+import type { DeviceOpencodeProfileInventory } from '@codecast/shared/contracts/opencodeProfile';
 import { NO_PROFILE, newSessionProfile, type ProfileChoice } from '@/lib/newSessionProfile';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
@@ -124,7 +125,7 @@ type StableModePick = (typeof STABLE_MODES)[number]["key"];
 
 // listDevices reports each machine's model inventory; the shared mobile Device
 // shape (DevicesSection) predates the field.
-type MachineDevice = Device & { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks; codex_profiles?: DeviceCodexProfileInventory; agent_profile_looks?: AgentProfileLooks };
+type MachineDevice = Device & { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks; codex_profiles?: DeviceCodexProfileInventory; opencode_profiles?: DeviceOpencodeProfileInventory; agent_profile_looks?: AgentProfileLooks };
 
 // One launch choice in the sheet's settings card: label left, the current
 // value right, tapping opens its picker.

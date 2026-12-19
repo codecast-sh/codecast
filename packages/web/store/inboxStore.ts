@@ -739,6 +739,8 @@ export type InboxSession = ToolBlockerRow & {
   claude_profile?: string; claude_profile_model?: string;
   /** A Codex profile id and the id of its model (store/agentProfileSlice). */
   codex_profile?: string; codex_profile_model?: string;
+  /** An OpenCode profile id and the id of its model (store/agentProfileSlice). */
+  opencode_profile?: string; opencode_profile_model?: string;
   stable_exclude?: string[];
   message_count: number;
   idle_summary?: string;
@@ -3782,7 +3784,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     s.git_remote_url || "",
     s.git_branch || "",
     s.worktree_branch || "",
-    s.owner_device_id || "", s.claude_profile ? `${s.claude_profile}:${s.claude_profile_model ?? ""}` : "", s.codex_profile ? `${s.codex_profile}:${s.codex_profile_model ?? ""}` : "", // the card's profile icon and model name
+    s.owner_device_id || "", s.claude_profile ? `${s.claude_profile}:${s.claude_profile_model ?? ""}` : "", s.codex_profile ? `${s.codex_profile}:${s.codex_profile_model ?? ""}` : "", s.opencode_profile ? `${s.opencode_profile}:${s.opencode_profile_model ?? ""}` : "", // the card's profile icon and model name
     // The workspace chip filters on it; it moves only on "Move to workspace" or a share.
     workspaceChipKeyOf(s) || "",
     s.cloud_placement || "",
@@ -7033,7 +7035,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   confirmSessionCommand: (requestId: string) => void;
   dismissSessionCommand: (requestId: string) => void;
   convCommand: (convId: string, command: string, extraArgs?: Record<string, any>, optimistic?: Record<string, any>) => Promise<any>;
-  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
+  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
   // Create the server session for a DEFERRED stub, sourcing project + agent from
   // the LIVE stub row (the new-session pickers write it via updateSessionProject /
   // setConversationAgent) rather than a begin-time closure. This is what makes a
@@ -12904,7 +12906,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // first_message/first_message_client_id ride the dispatch only: a hosted
   // conversation's start queues its first message server side, matched to
   // the optimistic bubble by its client id.
-  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
+  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
     const sessionId = opts.session_id || (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
     if (!opts.session_id) opts.session_id = sessionId;
     const existing = this.sessions[sessionId];
@@ -17079,6 +17081,7 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     : undefined;
   const claudePick = launchClaudeProfilePick(agentType === "claude_code" ? stamped : null, cur?.claude_profile, cur?.claude_profile_model);
   const codexPick = launchAgentProfilePick(agentType === "codex" ? stamped : null, "codex", cur?.codex_profile, cur?.codex_profile_model);
+  const opencodePick = launchAgentProfilePick(agentType === "opencode" ? stamped : null, "opencode", cur?.opencode_profile, cur?.opencode_profile_model);
   return {
     agent_type: agentType,
     project_path: projectPath,
@@ -17104,8 +17107,10 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
       ? { claude_profile: claudePick.profile, ...(claudePick.model ? { model: claudePick.model } : {}) }
       : codexPick.profile
         ? { codex_profile: codexPick.profile, ...(codexPick.model ? { model: codexPick.model } : {}) }
-        // A Codex stub's model is its profile's own id while one is set, so a profile this machine cannot start leaves no model behind.
-        : modelKey !== "default" && !(agentType === "codex" && cur?.codex_profile) ? { model: modelKey } : {}),
+        : opencodePick.profile
+          ? { opencode_profile: opencodePick.profile, ...(opencodePick.model ? { model: opencodePick.model } : {}) }
+          // A Codex or OpenCode stub's model is its profile's own id while one is set, so a profile this machine cannot start leaves no model behind.
+          : modelKey !== "default" && !(agentType === "codex" && cur?.codex_profile) && !(agentType === "opencode" && cur?.opencode_profile) ? { model: modelKey } : {}),
     ...(cur?.effort ? { effort: cur.effort } : {}),
     // A cloud session's worktree is made on the HOST, by the daemon that
     // prepares it — so `isolated` (which asks a local daemon to make one
