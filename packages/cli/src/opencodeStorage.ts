@@ -86,15 +86,22 @@ export function registerOpencodeStore(dbPath: string, profileId: string): void {
 // must outlive a daemon restart), capped, and emptied of a session the moment a store holds it again.
 const removedProfileSessions = rebindingStore<string>(() => codecastPath("opencode-removed-profile-sessions.json"));
 const MAX_REMOVED_PROFILE_SESSIONS = 2_000;
+// `cast opencode profile remove` runs in a terminal and writes this file from another process, so a read that may be the
+// running daemon's looks at the file's mtime first (one stat) and picks up what it holds.
+function removedProfileSessionsNow() {
+  const store = removedProfileSessions();
+  store.reloadIfChanged();
+  return store;
+}
 
 /** The profile a session lived in before the profile was removed from this machine, or null. */
 export function removedOpencodeProfileOfSession(sessionId: string): string | null {
-  return removedProfileSessions().get(sessionId) ?? null;
+  return removedProfileSessionsNow().get(sessionId) ?? null;
 }
 
 /** Put sessions on the removed list (oldest first, so the newest stay), then drop the oldest past the cap, once. */
 export function rememberRemovedProfileSessions(sessionIds: string[], profileId: string): void {
-  const gone = removedProfileSessions();
+  const gone = removedProfileSessionsNow();
   for (const sessionId of sessionIds) {
     gone.delete(sessionId); // re-insert: the oldest entry is the first to go
     gone.set(sessionId, profileId);
