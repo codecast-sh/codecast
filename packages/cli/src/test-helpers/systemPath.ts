@@ -18,10 +18,25 @@ const mirrors = new Map<string, string>();
  * own HOME should not find them there.
  */
 export function systemPathWithout(command: string): string {
-  const cached = mirrors.get(command);
+  return mirrorWithout(["/usr/bin", "/bin"], command);
+}
+
+/**
+ * /usr/local/bin mirrored the same way. A script that puts /usr/local/bin on
+ * its own PATH (hostTools' HOST_TOOLS_PATH, as a real host needs) finds a gh a
+ * developer machine keeps there whatever PATH the test passes; a test swaps
+ * this mirror in for that directory.
+ */
+export function localBinWithout(command: string): string {
+  return mirrorWithout(["/usr/local/bin"], command);
+}
+
+function mirrorWithout(dirs: string[], command: string): string {
+  const key = `${dirs.join(":")}\0${command}`;
+  const cached = mirrors.get(key);
   if (cached && fs.existsSync(cached)) return cached;
   const mirror = fs.mkdtempSync(path.join(os.tmpdir(), `sysbin-no-${command}-`));
-  for (const dir of ["/usr/bin", "/bin"]) {
+  for (const dir of dirs) {
     let entries: string[] = [];
     try { entries = fs.readdirSync(dir); } catch { continue; }
     for (const name of entries) {
@@ -31,6 +46,6 @@ export function systemPathWithout(command: string): string {
       try { fs.symlinkSync(path.join(dir, name), link); } catch { /* racing or unreadable: skip */ }
     }
   }
-  mirrors.set(command, mirror);
+  mirrors.set(key, mirror);
   return mirror;
 }
