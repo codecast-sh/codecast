@@ -124,6 +124,7 @@ export function projectAxisNoun(key: string): "project" | "machine" | "priority"
 type SessionLike = {
   _id: string;
   project_id?: string | null;
+  project_via_link?: string | null;
   active_task?: { _id: string } | null;
   active_plan?: { _id: string } | null;
   parent_conversation_id?: string | null;
@@ -141,7 +142,7 @@ export type WorkProjectSource = {
 // digest (each unchanged row's hash is cached by its ref) and a beat rebuilds
 // nothing: every card's selector reads the same map.
 const projectFieldsSig = makeCollectionSig<SessionLike>((s) =>
-  `${s.project_id ?? ""}|${s.active_task?._id ?? ""}|${s.active_plan?._id ?? ""}|${s.parent_conversation_id ?? ""}|${s.spawned_by_conversation_id ?? ""}`);
+  `${s.project_id ?? ""}|${s.project_via_link ?? ""}|${s.active_task?._id ?? ""}|${s.active_plan?._id ?? ""}|${s.parent_conversation_id ?? ""}|${s.spawned_by_conversation_id ?? ""}`);
 
 // One adapter per session row object: a rebuild walks every row (and every
 // child walks its parents), and allocating each time was most of its cost.
@@ -154,6 +155,7 @@ const row = (s: SessionLike): SessionProjectRow => {
 const adapt = (s: SessionLike): SessionProjectRow => ({
   _id: s._id,
   project_id: s.project_id,
+  project_via_link: s.project_via_link,
   active_task_id: s.active_task?._id,
   active_plan_id: s.active_plan?._id,
   parent_conversation_id: s.parent_conversation_id,

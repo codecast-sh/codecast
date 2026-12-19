@@ -1,4 +1,4 @@
-// The viewer's repo icons: the synced collection, registered in
+// The viewer's repo icons and project-to-repo links: the synced collections, registered in
 // CLIENT_SYNC_REGISTRY by spread (store/clientSyncRegistry.ts), kept here to
 // hold that file under its size.
 import type { ClientSyncRegistryEntry } from "./clientSyncRegistry";
@@ -20,7 +20,21 @@ export const REPO_ICON_SYNC_COLLECTIONS = {
     indexes: "_id, repo_key",
     feeds: ["projects.listRepoIcons"],
   },
+  // The viewer's links from projects to repos (projects.listRepoLinks): their own
+  // rows, and a SNAPSHOT. A link paints a stub whose `_id` is the row's
+  // `client_key` (`${project_id}|${target}`); the server row carrying that key
+  // supersedes it. The project page reads its links here.
+  projectRepoLinks: {
+    writtenBy: ["projects"],
+    persistence: { kind: "collection", key: "projectRepoLinks" },
+    hydration: { phase: "deferred" },
+    localFirst: true,
+    sync: { altKey: "client_key" },
+    unprotectedFields: ["updated_at"],
+    indexes: "_id, project_id",
+    feeds: ["projects.listRepoLinks"],
+  },
 } as const satisfies Record<string, ClientSyncRegistryEntry>;
 
-/** Replicated to every window: a pick made in one shows in all. */
-export const REPO_ICON_REPLICATION = { userRepoIcons: "shared" } as const;
+/** Replicated to every window: a pick or a link made in one shows in all. */
+export const REPO_ICON_REPLICATION = { userRepoIcons: "shared", projectRepoLinks: "shared" } as const;
