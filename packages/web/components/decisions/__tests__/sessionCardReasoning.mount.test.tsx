@@ -126,15 +126,13 @@ test("in the queue an advisory card opens as the sheet, with its place in the qu
   unmount();
 });
 
-test("the sheet seats the reasoning, the options and the thread as cells of one grid, so a wide pane can set the options beside the other two", async () => {
+test("the sheet seats the reasoning and the options as cells of one grid, so a wide pane can set the options beside the reasoning", async () => {
   const { pane, unmount } = await mount(<SessionDecisionCard item={item(true)} stepper={null} />);
   const grid = pane.querySelector(".decision-sheet-grid")!;
   expect(grid.getAttribute("data-split")).toBe("true");
-  expect(grid.children).toHaveLength(3);
+  expect(grid.children).toHaveLength(2);
   expect(grid.children[0].classList.contains("decision-sheet-context")).toBe(true);
   expect(grid.children[1].classList.contains("decision-sheet-options")).toBe(true);
-  // The thread's cell stays empty inside the session (its composer is the way to talk), and CSS hides it.
-  expect(grid.children[2].classList.contains("decision-sheet-thread")).toBe(true);
   unmount();
 });
 
@@ -143,7 +141,7 @@ test("a question with no reasoning keeps one column", async () => {
   const { pane, unmount } = await mount(<SessionDecisionCard item={bare} stepper={null} />);
   const grid = pane.querySelector(".decision-sheet-grid")!;
   expect(grid.getAttribute("data-split")).toBe("false");
-  expect([...grid.children].map((c) => c.className.split(" ")[0])).toEqual(["decision-sheet-options", "decision-sheet-thread"]);
+  expect([...grid.children].map((c) => c.className.split(" ")[0])).toEqual(["decision-sheet-options"]);
   unmount();
 });
 

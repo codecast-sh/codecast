@@ -20,9 +20,7 @@ import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./decisio
 import { OptionPages } from "./decisions/OptionPages";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./decisions/ChangeCardView";
 import { DecisionDiscussion } from "./decisions/DecisionDiscussion";
-import { DecisionThreadPeek } from "./decisions/DecisionThreadPeek";
 import { OwnWordsBox } from "./decisions/OwnWordsBox";
-import { revealDecisionThread } from "../lib/decisionThread";
 import { toast } from "sonner";
 import { PassDecision } from "./decisions/PassDecision";
 import { DecisionBody, DecisionFacts, DecisionLadder, hasDecisionBody } from "./decisions/DecisionSections";
@@ -303,7 +301,6 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     else if (isOnThreadRoute()) void jumpToDecisionAsk();
   }, [canJumpToAsk, messages, item.decisionId, item.question, scrollToMessage, jumpToDecisionAsk]);
   const grow = useCallback(() => setSize("full"), []);
-  const openThread = useCallback(() => { setSize("full"); revealDecisionThread(rootRef, decideId); }, [decideId]);
   // The pinned state's `You` line names this ask ("answer the card…"); it opens
   // the sheet through here, so the line is a way in, not a dead end.
   useWatchEffect(() => registerDecisionOpener(item.conversationId, grow), [item.conversationId, grow]);
@@ -648,8 +645,6 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
       {!cardBar && ladderBlock && <div className="mt-6">{ladderBlock}</div>}
     </div>
   );
-  // Off a run, the box to talk to the session is always there, with the thread above it. It reads under the reasoning, at its measure, with the options in view beside it (decisions.css): in the options' own column a long reply was a ribbon.
-  const threadBlock = threaded && !gateOnly ? <div className="decision-sheet-thread min-w-0"><DecisionDiscussion decisionId={decideId!} compact /></div> : null;
 
   if (full) {
     return (
@@ -714,14 +709,13 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             {cardBar ? (
               <>
                 <ChangeCardVerdictBar card={card!}>{answerBlock}</ChangeCardVerdictBar>
-                <div className="mt-6 space-y-6">{contextBlock}{threadBlock}</div>
+                <div className="mt-6 space-y-6">{contextBlock}</div>
                 {escapeHatch}
               </>
             ) : (
               <div className="decision-sheet-grid" data-split={contextBlock ? "true" : "false"}>
                 {contextBlock}
                 {answerBlock}
-                {threadBlock}
               </div>
             )}
           </div>
@@ -742,7 +736,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const excerptSource = item.contextMd || poll?.question.detail;
   if (modern) return (
     <div ref={rootRef} tabIndex={-1} data-session-decision={item.conversationId} className="decision-card decision-fold relative z-20 shrink-0 conv-col mx-auto w-full px-2 sm:px-3 md:px-4 outline-none" onWheel={(e) => { if (e.deltaY > 0 && stepper) grow(); }}>
-      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={otherText} onText={setOtherText} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={(i) => !!held(i)} onAnswer={answer} thread={threaded ? <DecisionThreadPeek decisionId={decideId!} onOpen={openThread} /> : undefined} onAnswerText={wordsOffered ? answerFreeText : undefined} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
+      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={otherText} onText={setOtherText} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={(i) => !!held(i)} onAnswer={answer} onAnswerText={wordsOffered ? answerFreeText : undefined} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
     </div>
   );
   return (
