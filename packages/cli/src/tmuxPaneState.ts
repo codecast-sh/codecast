@@ -203,6 +203,43 @@ export function isAgentLoginScreen(text: string): boolean {
 // held only padding + "Grok Build  1.0.30 [stable]".
 export const GROK_TRUST_PANE_CAPTURE_LINES = 80;
 
+// Claude Code's first-run setup (claudeOnboarding.ts seeds the config that skips it).
+/**
+ * Claude Code's first-run theme step, as the last thing the pane painted: its
+ * heading, then the "/theme" row and a theme option under a ❯, with no composer
+ * rule (a run of ─) after it. Anchored that way because a live session's own
+ * transcript can quote the heading (a session working on this code), and that
+ * pane is ready, not on the picker. The picker's own rules are dashed (╌).
+ */
+export function isClaudeOnboardingScreen(pane: string): boolean {
+  const at = pane.search(/Choose the text style that looks best with your terminal/i);
+  if (at < 0) return false;
+  const after = pane.slice(at);
+  return /To change this later, run \/theme/i.test(after)
+    && /^\s*❯\s*(?:✔\s*)?(?:Auto \(match terminal\)|(?:Dark|Light) mode)/m.test(after)
+    && !/─{8,}/.test(after);
+}
+
+export const CLAUDE_ONBOARDING_HOLD_REASON = "Claude Code is showing its first-run setup on this machine";
+
+/** The unknown-state message a pane on the setup screen fails with; the delivery layer rebuilds on it at once. */
+export const ONBOARDING_PANE_ERROR = "AGENT_UNKNOWN_STATE: Claude Code first-run setup on screen";
+
+// Relaunches into the setup screen are bounded: once the config holds the keys,
+// a fresh Claude Code skips setup, so one that draws it again reads a config we
+// did not find, and relaunching more would loop. Then the message is held.
+const RELAUNCH_CAP = 3;
+const RELAUNCH_WINDOW_MS = 10 * 60_000;
+const relaunches = new Map<string, number[]>();
+
+/** Record a relaunch for `sessionId`; false once the cap is spent inside the window. */
+export function noteOnboardingRelaunch(sessionId: string, now = Date.now(), store = relaunches): boolean {
+  const recent = (store.get(sessionId) ?? []).filter((t) => now - t < RELAUNCH_WINDOW_MS);
+  if (recent.length >= RELAUNCH_CAP) { store.set(sessionId, recent); return false; }
+  store.set(sessionId, [...recent, now]);
+  return true;
+}
+
 export type TmuxLiveState =
   | "idle"          // empty input prompt — safe to paste
   | "busy"          // spinner / "esc to interrupt" — wait
@@ -215,6 +252,7 @@ export type TmuxLiveState =
   | "limit_dialog"  // usage/spend limit dialog — Escape (its options are billing actions and a day-long wait)
   | "offer_dialog"  // agent's own suggestion ("esc not now") — Escape declines it (Enter would accept a settings change)
   | "cwd_picker"    // Codex resume "Choose working directory" picker — answered by answerResumeCwdPicker
+  | "onboarding"    // Claude Code's first-run setup (theme picker) — seed the config and relaunch, never type into it
   | "signed_out"    // the agent's own login splash — hold, press nothing; the machine must log in
   | "menu"          // a select dialog (parseSelectDialog) or a numbered dialog with its cursor on an option — only a card answer moves it; press nothing, hold delivery
   | "exited"        // bare shell, agent has exited — abort
@@ -363,6 +401,8 @@ export function backgroundAgentPanelOnPane(text: string): boolean {
 export function classifyTmuxLiveState(region: string): TmuxLiveState {
   if (/Resume this session with:/i.test(region)) return "exited";
   if (/-(?:ba)?sh:.*(?:No such file|command not found)/.test(region)) return "exited";
+  // First-run setup: its theme list carries a ❯ cursor the idle rule reads as a composer (claudeOnboarding.ts).
+  if (isClaudeOnboardingScreen(region)) return "onboarding";
   // Why: a painted composer is not proof the TUI reads stdin. codex paints
   // "› Ask Codex to do anything" while it is still replaying a resumed session
   // ("Resuming session…", header still "model: loading"), the ›-glyph rule below

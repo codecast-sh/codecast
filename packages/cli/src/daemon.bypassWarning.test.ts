@@ -87,7 +87,7 @@ test.each(panes)("%s: a resumed session showing the warning is answered, not hel
     acceptTrustPrompt: async (target: string) => { accepted.push(target); return true; },
     isClaudeBypassWarning, parseInteractivePrompt: interactivePrompt.parseInteractivePrompt,
     InputBlockedError: class extends Error {}, isCodexUpdateDialog: () => false, isMachineDeliveredMessage: () => false,
-    isClaudeIdleResumeDialog: () => false, isDeliveryVerdict: () => false, parsePollMessage: () => null, isAgentLoginScreen: () => false, logDelivery: () => {},
+    isClaudeIdleResumeDialog: () => false, isDeliveryVerdict: () => false, parsePollMessage: () => null, isAgentLoginScreen: () => false, isClaudeOnboardingScreen: () => false, logDelivery: () => {},
   }, "run");
   await run();
   expect(accepted).toEqual(["target"]);
