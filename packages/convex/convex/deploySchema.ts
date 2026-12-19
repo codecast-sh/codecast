@@ -97,7 +97,7 @@ export const deployTables = {
     // How long a send may take to go live, in ms (DeployTarget.deadline): the release sweep calls a target late past it.
     // A publish from a cast that does not send it clears it, and the sweep holds the target to its kind's default.
     deadline: v.optional(v.number()),
-    // "merge": an auto target sent when its commit lands, CI still running, up to two sends at once (DeployTarget.start).
+    // "merge": an auto target sent when its commit lands, CI still running, one send at a time (DeployTarget.start).
     start: v.optional(v.literal("merge")),
     publisher_user_id: v.id("users"),
     // The commit the publishing checkout was at, and when it was made: a publish from an older commit is refused, so

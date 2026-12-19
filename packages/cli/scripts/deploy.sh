@@ -157,6 +157,10 @@ if ! git push origin "refs/tags/v$VERSION"; then
   echo "ABORT: pushing tag v$VERSION failed; nothing is published. Is v$VERSION another release's? git ls-remote --tags origin v$VERSION" >&2
   exit 1
 fi
+if [[ "$(git rev-parse "v$VERSION^{commit}")" != "$SOURCE_SHA" ]]; then
+  echo "ABORT: v$VERSION names $(git rev-parse "v$VERSION^{commit}"), not HEAD ($SOURCE_SHA); nothing is published. Release a new version from HEAD." >&2
+  exit 1
+fi
 
 # Upload binaries
 echo ""

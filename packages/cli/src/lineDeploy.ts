@@ -334,6 +334,8 @@ export async function runDeployStep(opts: {
 export async function watchDeploy(opts: { deploy: string; watchDays: number; read: DeployRead; post: Post }): Promise<string> {
   const d = await opts.read(opts.deploy);
   if (!d) throw new Error(`No deploy ${opts.deploy} you can read`);
+  // A deploy a newer one carried stays closed: reporting it live would make its older commit the live one.
+  if (d.status === "cancelled" && d.superseded_by) return `${opts.deploy} is carried by ${d.superseded_by}; its fixes are watched with that deploy`;
   await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "live", ...(d.sha ? { sha: d.sha } : {}), watch_days: opts.watchDays });
   return `${opts.deploy} is live${d.sha ? ` at ${String(d.sha).slice(0, 10)}` : ""}; ${(n => `${n} fix${n === 1 ? " is" : "es are"}`)(d.carries?.length ?? 0)} watched for ${opts.watchDays} days from now`;
 }
