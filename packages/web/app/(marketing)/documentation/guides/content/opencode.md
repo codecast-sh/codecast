@@ -66,15 +66,23 @@ This is command line only so far. These commands create and manage profiles, and
 
 A profile starts with no OpenCode login and no OpenCode config of its own. OpenCode runs in it with its data, config and state folders inside the profile, so it never opens the ones under `~/.config/opencode` and `~/.local/share/opencode`.
 
-The environment is a short list. A profile gets `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, the terminal and locale settings, the temp folders, `XDG_RUNTIME_DIR` and `XDG_CACHE_HOME`, the proxy and certificate settings, `SSH_AUTH_SOCK`, and on Windows the handful of variables a process needs to start. Every other variable is left out, so a provider key or token set in your shell, such as `OPENROUTER_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK` or `COPILOT_GITHUB_TOKEN`, never reaches OpenCode, and neither does an `OPENCODE_` setting. The AWS config and credentials files and the gcloud config folder are pointed into the profile's folder, so OpenCode looks for AWS and gcloud credentials there and not in `~/.aws` or `~/.config/gcloud`.
+The environment is a short list. A profile gets `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, the terminal and locale settings, the temp folders, `XDG_RUNTIME_DIR` and `XDG_CACHE_HOME`, the proxy and certificate settings, `SSH_AUTH_SOCK`, `DISPLAY`, `WAYLAND_DISPLAY` and `BROWSER`, and on Windows the handful of variables a process needs to start. Every other variable is left out, so a provider key or token set in your shell, such as `OPENROUTER_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK` or `COPILOT_GITHUB_TOKEN`, never reaches OpenCode, and neither does an `OPENCODE_` setting. The AWS config and credentials files and the gcloud config folder are pointed into the profile's folder, so OpenCode looks for AWS and gcloud credentials there and not in `~/.aws` or `~/.config/gcloud`.
 
 A profile still sees some things on your machine, because OpenCode looks for them itself:
 
 - `HOME` stays your home folder. OpenCode walks up from the folder you start it in and reads the `.opencode` folder and the `opencode.json` or `opencode.jsonc` file in each parent. Started anywhere under your home folder, that includes `~/.opencode` and `~/opencode.json`, along with the `.opencode` and `opencode.json` of the project itself.
 - OpenCode also reads `~/.claude` and `~/.agents`, and the same two folders in each parent of the working folder.
-- The machine-wide OpenCode policy folder, `/etc/opencode` on Linux, applies to every profile.
+- The machine-wide OpenCode policy applies to every profile. It is read from `/etc/opencode` on Linux, from `/Library/Application Support/opencode` and the managed preferences plist `/Library/Managed Preferences/ai.opencode.managed.plist` on macOS, and from `C:\ProgramData\opencode` and the `HKLM\SOFTWARE\Policies\opencode` registry key on Windows.
 
 Anything in those places reaches the profile. Starting OpenCode from a folder outside your home folder avoids `~/.opencode` and `~/opencode.json`. The others are read wherever it starts.
+
+The variables a profile keeps also carry what they point to:
+
+- `SSH_AUTH_SOCK` gives it your SSH agent, so it can use the keys the agent holds.
+- A proxy variable that has a user name and password in its address gives it that login.
+- `XDG_RUNTIME_DIR` is the folder of per-user sockets on Linux, such as the gpg-agent and the desktop session bus.
+- `DISPLAY`, `WAYLAND_DISPLAY` and `BROWSER` let `auth login` open your browser. Without them it would ask you to paste the address by hand.
+- On a cloud VM, OpenCode's Amazon Bedrock sign-in can use the VM's instance role. It asks the AWS default credential chain, which includes the instance metadata service, and that service answers any process on the VM.
 
 To give a profile your agents, MCP servers or plugins, link them into its config folder. When `add` finishes it prints the profile's folder, which is `~/.codecast/opencode-profiles/work` for the profile above. Its OpenCode config lives in `config/opencode` inside it.
 
