@@ -111,6 +111,28 @@ test("closing it keeps that call gone, and a later call shows", async () => {
   expect(banner()?.querySelector("[data-call-changed-priority]")?.getAttribute("href")).toBe("/priorities/pri-5?call=cl-10");
 });
 
+test("Discuss in every state opens the composer on the call's draft, in the call's team folder", async () => {
+  const opened: Array<[string | undefined, any]> = [];
+  const realOpen = (useInboxStore.getState() as any).openCompose;
+  useInboxStore.setState({ openCompose: (q: string | undefined, ctx: any) => opened.push([q, ctx]) } as any);
+  try {
+    for (const heard of [null, { noted: [], started: [] }, { noted: ["pri-3"], started: [] }]) {
+      answer = { call: { ...call, team_id: "team1" }, ended_at: Date.now() - H, until: heard ? null : Date.now() + H, heard };
+      await render();
+      expect(banner()?.querySelector("[data-call-discuss]")?.textContent).toBe("Discuss");
+    }
+    // No folder mapped to the team: where a new session usually opens.
+    await act(async () => (banner()!.querySelector("[data-call-discuss]") as HTMLButtonElement).click());
+    expect(opened.map(([, ctx]) => ctx)).toEqual([undefined]);
+    expect(opened[0][0]).toContain("`cast call cl-9 --transcript`");
+    // Wherever the session opens, it reads the call's team's priorities.
+    expect(opened[0][0]).toContain("`cast priorities ls --team team1`");
+    expect(opened[0][0]!.endsWith("What I want to reshape: ")).toBe(true);
+  } finally {
+    useInboxStore.setState({ openCompose: realOpen } as any);
+  }
+});
+
 test("gone after the window; gone once a wait ran out with nothing heard (a pass, or a run that never came); gone with no call", async () => {
   answer = { call, ended_at: Date.now() - 13 * H, until: null, heard: { noted: ["pri-3"], started: [] } };
   await render();

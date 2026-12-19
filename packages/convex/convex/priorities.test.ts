@@ -140,6 +140,25 @@ describe("reads", () => {
     expect(lanes).toEqual({ "pri-1": 2, unassigned: 1 });
   });
 
+  test("a session item carries the checkout it ran in, worktrees folded, to who started it alone, never for the priority's own session or one filed from another workspace", async () => {
+    const { t, as, ada, bea, acme, ws, p1, c1, c3 } = await world();
+    await t.run(async (ctx) => {
+      await ctx.db.patch(c1, { project_path: "/code/app/.codecast/worktrees/fix-x/web", git_root: "/code/app/.codecast/worktrees/fix-x" } as any);
+      await ctx.db.patch(c3, { project_path: "/Users/ada" } as any);
+      await ctx.db.patch(p1, { session_id: c3 } as any);
+      await ctx.db.insert("conversations", {
+        user_id: ada, team_id: acme, agent_type: "claude_code", session_id: "acr1", short_id: "jx7acr1", title: "filed across", project_path: "/code/other",
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active", priority_id: p1, priority_set_by: "person", priority_across: true,
+      } as any);
+    });
+    const folders = (row: any) => Object.fromEntries(row.items.filter((i: any) => i.kind === "session").map((i: any) => [i.short_id, i.folder ?? null]));
+    const [row] = await rowsOf(as(ada), { workspace: ws });
+    expect(folders(row)).toMatchObject({ jx7one1: "/code/app", jx7pvt3: null, jx7acr1: null });
+    expect(folders(await as(ada).query(pri.show, { short_id: "pri-1" }))).toMatchObject({ jx7one1: "/code/app" });
+    const [theirs] = await rowsOf(as(bea), { workspace: ws });
+    expect(folders(theirs).jx7one1).toBeNull();
+  });
+
   test("a priority's items: a live owning session filed here stands for its task or plan, once; one filed elsewhere or nowhere, or a worker, never stands; done tasks stay, marked done; needs you, idle, unstarted, done", async () => {
     const { t, as, ada, bea, acme, ws, p1, c1, c3 } = await world();
     await t.run(async (ctx) => {

@@ -431,7 +431,13 @@ ${PAGE_VIEWS_CSS}
   #__cc_notes .__cc_np.__cc_on .__cc_nd { border-color: #ffffff; }
   #__cc_notes .__cc_nl { position: absolute; left: 16px; top: -10px; max-width: 16rem; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; border-radius: 4px; background: rgba(0,0,0,.75); color: rgba(255,255,255,.85); padding: 2px 6px;
-    font-size: 11px; line-height: 16px; }
+    font-size: 11px; line-height: 16px; transition: opacity .15s ease, transform .15s ease; }
+  /* The label never takes the pointer: over it, it steps aside toward its
+     dot so the words beneath can be read and selected; over the dot, it
+     shows the whole note. */
+  #__cc_notes .__cc_np.__cc_away .__cc_nl { opacity: .08; transform: translateX(-6px); }
+  #__cc_notes .__cc_nd:hover + .__cc_nl { opacity: 1; transform: none; white-space: normal; width: max-content; max-width: 20rem;
+    background: rgba(0,0,0,.88); color: #ffffff; }
   #__cc_notes .__cc_ne { position: absolute; width: 288px; box-sizing: border-box; padding: 8px; border-radius: 8px;
     background: var(--cc-card); color: var(--cc-ink); border: 1px solid var(--cc-line); box-shadow: 0 12px 32px var(--cc-shadow);
     pointer-events: auto; cursor: auto; animation: __cc_npop .14s ease; }
@@ -742,6 +748,22 @@ ${PAGE_VIEWS_CSS}
       if(!src.sticky)setPin(false,true);
     },true);
     document.addEventListener("keydown",function(e){if(e.key==="Escape"){hideQ();if(on)setPin(false,true);}});
+    // A label under the pointer steps aside (CSS __cc_away) so the page
+    // beneath it can be read; it comes back once the pointer leaves.
+    var px=-1,py=-1,awayRaf=0;
+    var away=function(){
+      awayRaf=0;
+      Object.keys(nodes).forEach(function(k){
+        var lab=nodes[k].childNodes[1],r=lab.getBoundingClientRect(),m=8;
+        var over=!!r.width&&px>=r.left-m&&px<=r.right+m&&py>=r.top-m&&py<=r.bottom+m;
+        nodes[k].classList.toggle("__cc_away",over);
+      });
+    };
+    var track=function(e){px=e.clientX;py=e.clientY;if(!awayRaf&&layer)awayRaf=requestAnimationFrame(away);};
+    document.addEventListener("pointermove",track,{passive:true});
+    document.addEventListener("pointerdown",track,{passive:true});
+    window.addEventListener("scroll",function(){if(!awayRaf&&layer&&px>=0)awayRaf=requestAnimationFrame(away);},{passive:true,capture:true});
+    document.documentElement.addEventListener("pointerleave",function(){px=py=-1;if(layer)away();});
     document.addEventListener("mousedown",function(e){if(qb&&e.target!==qb&&!qb.contains(e.target))hideQ();});
     // A text selection offers a note on those words, pinned at the end of the
     // selection.

@@ -235,11 +235,12 @@ export function serverSection(m: Model): Section {
 // livenessHeldAt, hooks/livenessHold.ts).
 export const clientNow = (m: Model) => Math.min(m.t, m.hold.heldAt ?? Infinity);
 
-// A send of the person's this window still waits to confirm, inside the
-// placement bound (inboxOverlays.ts convHasPendingSend with now).
+// A send of the person's this window still waits to confirm: inside the
+// placement bound, or with no bound while the window's copy says the server
+// still holds a queued message (inboxOverlays.ts convHasPendingSend with now).
 export function sendInFlight(m: Model): boolean {
   const now = clientNow(m);
-  return m.sends.some((s) => !s.echoed && now - s.at < PENDING_SEND_WORKING_TTL_MS);
+  return m.sends.some((s) => !s.echoed && (m.client.queued || now - s.at < PENDING_SEND_WORKING_TTL_MS));
 }
 
 // What this window renders: the shared placement over its own copy of the
