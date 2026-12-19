@@ -43,14 +43,15 @@ async function runOfPrimary(ctx: Ctx, conversation: any): Promise<Doc<"workflow_
 }
 
 /** The run a step's session works in, and the step's label when the run still names the session at it. A step's
- *  session hangs under its run's own session and carries no run stamp (threadReads postedByFlowStep). */
+ *  session hangs under its run's own session and carries no run stamp (threadReads postedByFlowStep). A run started
+ *  from a person's own session logs there (workflow_runs create), so under it only a session the run names is a step. */
 async function stepOfRun(ctx: Ctx, conversation: any): Promise<{ run: Doc<"workflow_runs">; step: string | null } | null> {
   const parent = conversation?.parent_conversation_id ? await ctx.db.get(conversation.parent_conversation_id) : null;
-  const run = parent?.is_workflow_primary ? await runOfPrimary(ctx, parent) : null;
+  const run = parent ? await runOfPrimary(ctx, parent) : null;
   if (!run) return null;
   const refs = new Set([conversation.short_id, conversation.session_id, conversation._id].filter(Boolean).map(String));
   const node = run.node_statuses.find((n) => !!n.session_id && refs.has(n.session_id));
-  if (!node) return { run, step: null };
+  if (!node) return parent.is_workflow_primary ? { run, step: null } : null;
   const flow = await runWorkflowOf(ctx, run);
   return { run, step: flow?.nodes.find((n) => n.id === node.node_id)?.label ?? node.label ?? node.node_id };
 }
