@@ -10526,12 +10526,36 @@ export function deriveProducingParents(
 // conversation (a producing child keeps its settled parent working), and every
 // row holding a pending `cast decide` (a spawned worker's decision lifts its
 // parent whether or not the worker is still live).
-async function hydrateLivePool(ctx: any, conversations: any[], maps: InboxSessionMaps, extraIds: Iterable<string> = []): Promise<any[]> {
+// The live pool reads one conversation per live session the scan did not
+// return, and the AUQ probe one message per live child with an open status.
+// Both grow with how many sessions the viewer's daemons beat, not with the
+// inbox: on 2026-12-19 an account beating about 2,000 sessions (52 of them
+// live in its inbox) pushed sessionsLiveness past Convex's 4,096-call limit,
+// and every web overlay subscription on that account failed from 14:00 UTC.
+// Each is capped, the most relevant first, and an overflow is named in
+// `truncated` rather than failing the whole query.
+export const LIVE_POOL_HYDRATE_BUDGET = 400;
+export const CHILD_AUQ_PROBE_BUDGET = 150;
+
+// Pending-decision ids first (they lift a row outright), then sessions with a
+// non-idle status, newest status change first, then the rest by heartbeat.
+export function prioritizeLivePoolIds(missing: string[], maps: Pick<InboxSessionMaps, "agentStatusMap" | "agentStatusUpdatedAtMap" | "lastHeartbeatMap">, extra: ReadonlySet<string>): string[] {
+  const rank = (cid: string) => (extra.has(cid) ? 0 : (maps.agentStatusMap.get(cid) ?? "idle") !== "idle" ? 1 : 2);
+  const at = (cid: string) => maps.agentStatusUpdatedAtMap.get(cid) ?? maps.lastHeartbeatMap.get(cid) ?? 0;
+  return [...missing].sort((a, b) => rank(a) - rank(b) || at(b) - at(a));
+}
+
+async function hydrateLivePool(ctx: any, conversations: any[], maps: InboxSessionMaps, extraIds: Iterable<string> = [], truncated?: Set<InboxTruncation>): Promise<any[]> {
   const seen = new Set<string>(conversations.map((c: any) => c._id.toString()));
   const pool = [...conversations];
-  const missingLiveIds = [...new Set([...maps.liveConvIds, ...extraIds])].filter((cid) => !seen.has(cid));
+  const extra = new Set(extraIds);
+  const missingLiveIds = [...new Set([...maps.liveConvIds, ...extra])].filter((cid) => !seen.has(cid));
+  if (missingLiveIds.length > LIVE_POOL_HYDRATE_BUDGET) truncated?.add("live_pool");
+  const hydrateIds = missingLiveIds.length > LIVE_POOL_HYDRATE_BUDGET
+    ? prioritizeLivePoolIds(missingLiveIds, maps, extra).slice(0, LIVE_POOL_HYDRATE_BUDGET)
+    : missingLiveIds;
   const hydratedLive = await Promise.all(
-    missingLiveIds.map((cid) => Promise.resolve(ctx.db.get(cid as Id<"conversations">)).catch(() => null))
+    hydrateIds.map((cid) => Promise.resolve(ctx.db.get(cid as Id<"conversations">)).catch(() => null))
   );
   for (const c of hydratedLive) if (c) pool.push(c);
   return pool;
@@ -10627,6 +10651,7 @@ export async function buildAskingParents(
   // child the scan did not return joins the pool only while it is live
   // (hydrateLivePool), so its ask leaves with its heartbeat.
   pooledAt: (cid: string, t: number) => boolean = () => true,
+  truncated?: Set<InboxTruncation>,
 ): Promise<{
   asking: Set<string>;
   probedAuqOpen: Map<string, boolean>;
@@ -10673,9 +10698,21 @@ export async function buildAskingParents(
       }
     }
   }
-  // `undefined` marks a probe skipped because its parent resolved first — a
-  // skipped probe is never cached (its answer was never read).
-  const results = await Promise.all(probes.map((p) => asking.has(p.pid) ? undefined : newestMessage(ctx, p.convId)));
+  // Past the budget, the most recently updated children are probed; the rest
+  // are skipped like a probe whose parent resolved first.
+  let probeIdx = probes.map((_, i) => i);
+  if (probes.length > CHILD_AUQ_PROBE_BUDGET) {
+    truncated?.add("child_probe");
+    const updatedAt = new Map<string, number>();
+    for (const children of childrenByParent.values()) for (const c of children) updatedAt.set(c._id.toString(), c.updated_at ?? 0);
+    probeIdx = probeIdx
+      .sort((a, b) => (updatedAt.get(probes[b].cid) ?? 0) - (updatedAt.get(probes[a].cid) ?? 0))
+      .slice(0, CHILD_AUQ_PROBE_BUDGET);
+  }
+  const probed = new Set(probeIdx);
+  // `undefined` marks a probe skipped because its parent resolved first or the
+  // budget ran out — a skipped probe is never cached (its answer was never read).
+  const results = await Promise.all(probes.map((p, i) => asking.has(p.pid) || !probed.has(i) ? undefined : newestMessage(ctx, p.convId)));
   probes.forEach((p, i) => {
     const msg = results[i];
     if (msg === undefined) return;
@@ -11115,11 +11152,11 @@ export async function computeSessionsLiveness(
   // never spends child message probes (see buildAskingParents), and a child
   // holding one joins the pool so its parent is lifted.
   const pendingDecisionIds = await loadPendingDecisionConvIds(ctx, userId);
-  const pool = await hydrateLivePool(ctx, conversations, maps, pendingDecisionIds);
+  const pool = await hydrateLivePool(ctx, conversations, maps, pendingDecisionIds, truncated);
   const childrenByParent = groupPoolChildren(pool);
   const scannedIds = new Set(conversations.map((c: any) => c._id.toString()));
   const pooledAt = (cid: string, t: number) => scannedIds.has(cid) || pendingDecisionIds.has(cid) || isLiveAt(maps, cid, t);
-  const { asking: askingParents, probedAuqOpen, liftUntil } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds, pooledAt);
+  const { asking: askingParents, probedAuqOpen, liftUntil } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds, pooledAt, truncated);
   const uid = userId.toString();
   const shownConvs = conversations.filter((conv) => shouldShowInInbox(conv));
 
