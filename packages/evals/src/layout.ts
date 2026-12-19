@@ -18,6 +18,20 @@ export function runFolderName(surfaceId: string, freezeId: string, rep: number, 
   return `${surfaceId}-${freezeId.slice(0, 8)}-seed${rep}-${stampOf(at)}`;
 }
 
+/** Creates a rep's run folder exclusively: two reps started in the same millisecond take the next free stamp instead of sharing one folder. */
+export function claimRunFolder(root: string, surfaceId: string, freezeId: string, rep: number, at: number): { dir: string; at: number } {
+  mkdirSync(root, { recursive: true });
+  for (let t = at; ; t++) {
+    const dir = join(root, runFolderName(surfaceId, freezeId, rep, t));
+    try {
+      mkdirSync(dir);
+      return { dir, at: t };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  }
+}
+
 export interface RunJson {
   freezeId: string;
   notes: string | null;
