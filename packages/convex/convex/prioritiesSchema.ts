@@ -297,6 +297,28 @@ export const priorityTables = {
     // A regulated delete of a call reaches the listener notes that copied its lines (lib/deletionPlans).
     .index("by_source_transcript", ["source_transcript_id"]),
 
+  // A priority's progress, one row per event, never edited
+  // (lib/priorityProgress): its session's estimate of how far along it is
+  // toward its done condition, and each change of that condition, which
+  // resets the estimate. Written only by `cast priorities set`. `owner` is
+  // the priority's owner (moved with it on a pass, reached by an account's
+  // deletion).
+  priority_progress: defineTable({
+    priority_id: v.id("priorities"),
+    owner: v.id("users"),
+    kind: v.union(v.literal("estimate"), v.literal("goal")),
+    /** An estimate: the percent of the way to its done condition, how sure its session is, and one line on what is done and what is left. */
+    pct: v.optional(v.number()),
+    confidence: v.optional(v.union(v.literal("low"), v.literal("medium"), v.literal("high"))),
+    basis: v.optional(v.string()),
+    /** A goal change: the done condition it changed to, unset when it was cleared. */
+    done_when: v.optional(v.string()),
+    created_at: v.number(),
+  })
+    .index("by_priority_created", ["priority_id", "created_at"])
+    // An account's deletion reaches its rows by owner (accountDelete).
+    .index("by_owner_created", ["owner", "created_at"]),
+
   // What the person told the pass about one of their priorities, in their
   // words. Every later pass in its workspace reads
   // it until the person deletes it; the first that succeeds after reading it
