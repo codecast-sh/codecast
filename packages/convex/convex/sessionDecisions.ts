@@ -897,7 +897,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
   const ciEdit = ciEditStamp(run);
   if (ciEdit) await ctx.db.patch(row._id, { ci_edit: ciEdit });
   const key: string | undefined = verdict.answer_index !== undefined ? run.gate_choices?.[verdict.answer_index]?.key : undefined;
-  const response = gateResponseOf(key, verdict.answer_text, answerLabel(row, verdict));
+  const response = gateResponseOf(key, verdict.answer_text, answerLabel(row, verdict), verdict.answer_index !== undefined);
   await ctx.db.patch(run._id, { gate_response: response, status: "running", updated_at: now });
   return true;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { alignGateChoices, gateMirror, optionMoves } from "./gateChoices";
+import { alignGateChoices, gateMirror, gateResponseOf, optionMoves } from "./gateChoices";
+import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
 
 const gate = [{ key: "S", label: "[S] Ship", target: "trial_ship" }, { key: "R", label: "[R] Revise", target: "revise_build" }, { key: "D", label: "[D] Drop", target: "trial_drop" }];
 
@@ -48,5 +49,26 @@ describe("optionMoves", () => {
     const before = [{ label: "Ship the separate read" }, { label: "Let the agent handle it" }, { label: "Drop it" }];
     expect(optionMoves(before, [before[1], before[0], before[2]])).toEqual([1, 0, 2]);
     expect(optionMoves(before, [{ label: "Let the agent handle it" }, { label: "Drop it" }])).toEqual([undefined, 0, 1]);
+  });
+});
+
+describe("gateResponseOf", () => {
+  const approve = [{ key: "A", label: "[A] Approve", target: "exit" }, { key: "R", label: "[R] Revise", target: "revise" }];
+  test("a person's own words never choose an option, even when they open with its key", () => {
+    for (const words of ["A few concerns before this goes: who reads the log?", "a few more cases first", "R why not wait?"]) {
+      const reply = gateResponseOf(undefined, words, words, false);
+      expect(ownWordsOf(reply)).toBe(words);
+      expect(matchGateChoice(reply, approve)).toBeUndefined();
+    }
+  });
+  test("words that name a key outright still route to it (a dispatcher's gather, a deliberate pick)", () => {
+    expect(matchGateChoice(gateResponseOf(undefined, "R: gather more evidence first", undefined, false), approve)?.key).toBe("R");
+    expect(matchGateChoice(gateResponseOf(undefined, "[A] fine by me", undefined, false), approve)?.key).toBe("A");
+    expect(matchGateChoice(gateResponseOf(undefined, "a", undefined, false), approve)?.key).toBe("A");
+  });
+  test("a picked option routes by its key, with the note after it", () => {
+    expect(matchGateChoice(gateResponseOf("A", undefined, "[A] Approve", true), approve)?.key).toBe("A");
+    expect(gateResponseOf("R", "tighten the copy", "[R] Revise", true)).toBe("R: tighten the copy");
+    expect(gateResponseOf(undefined, undefined, "Leave it", true)).toBe("Leave it");
   });
 });
