@@ -126,6 +126,18 @@ export function claudePermissionFlagsFor(mode: string | null | undefined, config
   return mode === "bypassPermissions" ? "--permission-mode bypassPermissions" : `--permission-mode ${mode} --allow-dangerously-skip-permissions`;
 }
 
+/** Whether a Claude permission prompt is allowed without asking anyone, the
+ *  rule statusHook.ts's claude_never_asks applies to tmux sessions. A session
+ *  in bypass mode never asks, and neither does any session but a plan-mode one
+ *  while the machine's agent_permission_modes.claude is not "default". Claude
+ *  Code still raises its built-in rm safety check in bypass mode; this answers
+ *  that too. Questions (AskUserQuestion, ExitPlanMode) always reach a person. */
+export function claudeNeverAsks(toolName: string, permissionMode: string | null | undefined, config?: Config | null): boolean {
+  if (toolName === "AskUserQuestion" || toolName === "ExitPlanMode") return false;
+  if (permissionMode === "bypassPermissions") return true;
+  return permissionMode !== "plan" && config?.agent_permission_modes?.claude !== "default";
+}
+
 export function getPermissionFlags(agentType: AgentClientId, config?: Config | null): string | null {
   const modes = config?.agent_permission_modes;
 

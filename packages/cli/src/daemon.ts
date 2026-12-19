@@ -335,7 +335,7 @@ import { InvalidateSync, type InvalidateSyncOptions } from "./invalidateSync.js"
 import { watchPromptSettled } from "./permissionPromptWatch.js";
 import { describeRemovals, type RemovalPreview } from "./removalPreview.js";
 import { isOutsideGitRepo } from "./gitRepoProbe.js";
-import { handlePermissionRequest, settlePermission, waitForPermissionDecision, type PermissionDecision, type PermissionSource } from "./permissionHandler.js";
+import { handlePermissionRequest, settleOrNeverAsk, settlePermission, waitForPermissionDecision, type PermissionDecision, type PermissionSource } from "./permissionHandler.js";
 import { boundedRuleRequest, codexApprovalRequest, keptPatterns, type PermissionRuleRequest } from "@codecast/shared/contracts/permissionRules";
 import {
   PermissionHookWaiters,
@@ -488,7 +488,7 @@ import { ClaudeCloudWatcher, cloudEventUuid } from "./claudeCloud.js";
 import { CloudAgentHoldError, CloudAgentRegistry, CloudAgentUnsentError, cloudAgentAdapters, logTag as cloudAgentLogTag, readMetaJson, withMirrorSynced, writeMirrorSynced, type CloudAgentDeviceCode, type CloudAgentGit, type CloudAgentLoginCommand } from "./cloudAgents/index.js";
 import { CLOUD_MIRROR_LOCAL_GIT_FIELDS, cloudMirrorRepoFacts } from "./cloudAgents/poll.js";
 import { arrivedFolder, conventionSeed, resolveLocalProjectPath, resolveLocalRepoPath, resolveResumeCwd, pickProjectPath, claudeProjectDirName, decodePiCwdSlug, chooseSessionTranscript, type TranscriptCandidate } from "./projectPathResolver.js";
-import { blankCodexRecoveryParams, buildLaunchArgs, claudeSessionIdArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, claudePermissionFlagsFor, codexPermissionsFromArgs, launchBinary } from "./launchCommand.js";
+import { blankCodexRecoveryParams, buildLaunchArgs, claudeNeverAsks, claudeSessionIdArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, claudePermissionFlagsFor, codexPermissionsFromArgs, launchBinary } from "./launchCommand.js";
 import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatTeamPolicy, AgentPaneReadiness, AgentStatus, DeviceSnippetSettings, LivenessVerdict, MachineSettingValues, OpenTaskReport, PaneTerminalModes, ResourceProcess, StableLaunchPrefs } from "@codecast/shared/contracts";
@@ -33210,7 +33210,7 @@ async function main(): Promise<void> {
     // status. Only a call they leave open reaches a person.
     if (!answerable) { openHookCard(); return; }
     permissionSettling.set(sessionId, (permissionSettling.get(sessionId) ?? 0) + 1);
-    void settlePermission(syncService, convId, input.ruleRequest, log).then((settled) => {
+    void settleOrNeverAsk(syncService, convId, input.ruleRequest, claudeNeverAsks(toolName, input.permissionMode, readConfig()), log).then((settled) => {
       const left = (permissionSettling.get(sessionId) ?? 1) - 1;
       if (left > 0) permissionSettling.set(sessionId, left); else permissionSettling.delete(sessionId);
       if (!settled) { if (!res.writableEnded && !res.destroyed) openHookCard(); return; }
@@ -33279,7 +33279,8 @@ async function main(): Promise<void> {
         // rules answer, the status sink must not open a card for it (as on the
         // hook path), or a call the rules settle still flashes a card and a push.
         permissionSettling.set(sessionId, (permissionSettling.get(sessionId) ?? 0) + 1);
-        const settled = await settlePermission(syncService, convId, input.ruleRequest, log).finally(() => {
+        const neverAsks = claudeNeverAsks(input.toolName, claudeSdkBackend?.permissionModeFor(convId), readConfig());
+        const settled = await settleOrNeverAsk(syncService, convId, input.ruleRequest, neverAsks, log).finally(() => {
           const left = (permissionSettling.get(sessionId) ?? 1) - 1;
           if (left > 0) permissionSettling.set(sessionId, left); else permissionSettling.delete(sessionId);
         });

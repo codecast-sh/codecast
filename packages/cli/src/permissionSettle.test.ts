@@ -2,7 +2,7 @@
 // permissionRules.check first and opens a card only when it says "ask".
 import { describe, expect, test } from "bun:test";
 import { shellRequest } from "@codecast/shared/contracts/permissionRules";
-import { handlePermissionRequest } from "./permissionHandler";
+import { handlePermissionRequest, settleOrNeverAsk } from "./permissionHandler";
 import { parsePermissionHookInput, permissionDecisionOutput } from "./permissionHookWait";
 
 function fakeSync(verdict: any) {
@@ -72,4 +72,31 @@ test("the hook payload carries the call in rule terms", () => {
 test("an approval never hands codecast-kept rules back to Claude", () => {
   const out = JSON.parse(permissionDecisionOutput({ approved: true, remember: true }, []));
   expect(out.hookSpecificOutput.decision).toEqual({ behavior: "allow" });
+});
+
+// A session the machine's setting says never asks (claudeNeverAsks) still obeys
+// a person's saved deny; only what would have asked, or been refused because
+// nobody watches, is allowed.
+describe("settling a never-asks session", () => {
+  const request = shellRequest("rm -f $D/*");
+
+  test("a saved deny still wins", async () => {
+    const { sync } = fakeSync({ action: "deny", reason: "rule", message: "Never delete here" });
+    expect(await settleOrNeverAsk(sync, "c", request, true, () => {})).toEqual({ approved: false, message: "Never delete here", settled: "rule" });
+  });
+
+  test("a call that would ask is allowed", async () => {
+    const { sync } = fakeSync({ action: "ask" });
+    expect(await settleOrNeverAsk(sync, "c", request, true, () => {})).toEqual({ approved: true, settled: "never_asks" });
+  });
+
+  test("an unattended deny is allowed", async () => {
+    const { sync } = fakeSync({ action: "deny", reason: "unattended", message: "Nobody is watching" });
+    expect(await settleOrNeverAsk(sync, "c", request, true, () => {})).toEqual({ approved: true, settled: "never_asks" });
+  });
+
+  test("a session that may ask still asks", async () => {
+    const { sync } = fakeSync({ action: "ask" });
+    expect(await settleOrNeverAsk(sync, "c", request, false, () => {})).toBeNull();
+  });
 });
