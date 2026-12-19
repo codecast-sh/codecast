@@ -47,12 +47,13 @@ describe("a landing run's sha must be on its branch", () => {
   });
 
   test("a fork's head the mirror holds is refused", () => {
-    expect(landingRefusal(mirror, "ana/feature", forkHead)).toContain("is not on the repository's branch ana/feature");
+    expect(landingRefusal(mirror, "ana/feature", forkHead)?.why).toContain("is not on the repository's branch ana/feature");
+    expect(landingRefusal(mirror, "ana/feature", forkHead)?.gone).toBeUndefined();
   });
 
-  test("a branch the repository lacks, or a name that is not one, is refused", () => {
-    expect(landingRefusal(mirror, "nobody/here", onBranch)).toBe("the repository has no branch nobody/here");
-    expect(landingRefusal(mirror, "--upload-pack=x", onBranch)).toContain("is not a branch name");
+  test("a branch the repository lacks is gone (its landing landed or was dropped); a name that is not one is refused", () => {
+    expect(landingRefusal(mirror, "nobody/here", onBranch)).toEqual({ why: "the repository has no branch nobody/here", gone: true });
+    expect(landingRefusal(mirror, "--upload-pack=x", onBranch)?.why).toContain("is not a branch name");
   });
 
   test("a branch nested under one this host tested before still passes, and the reverse (no ref is left behind)", () => {

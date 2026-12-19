@@ -396,7 +396,7 @@ export const finish = mutation({
     await supersedeJudged(ctx, team, repository, args.lane, row, args.conclusion);
     // A run that ended without judging the commit records no verdict of its own: its row, if it got as far as one,
     // ends infra rather than reading as running forever.
-    if (args.conclusion === "infra" || args.conclusion === "refused") await closeRunnerRows(ctx, repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
+    if (args.conclusion === "infra" || args.conclusion === "refused" || args.conclusion.startsWith("superseded")) await closeRunnerRows(ctx, repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
     return { finished: true, holder: row.host };
   },
 });
