@@ -7,8 +7,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitBySha, targetDeploys } from "./deployTargetsState";
-import { DISPATCH_SKEW_MS, onDeployStatus, recordDeployMarker } from "./deploys";
-import { OPEN } from "./lib/deployRows";
+import { onDeployStatus, recordDeployMarker } from "./deploys";
+import { DISPATCH_SKEW_MS, OPEN } from "./lib/deployRows";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
 import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, runnerRowOnMain, RUNNER_FALLBACK_MS, RUNNER_MIRROR_WORKFLOW, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 

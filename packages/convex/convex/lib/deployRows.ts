@@ -4,7 +4,7 @@
 
 import type { Doc } from "../_generated/dataModel";
 import { normalizeRepository } from "./gitRefs";
-import { targetDeploys } from "../deployTargetsState";
+import { mainAtOf, targetDeploys } from "../deployTargetsState";
 import { actionsRunKey, DEPLOY_SHORT_ID_RE, liveDeployOf, normalizeDeployTarget, type DeployStatus } from "@codecast/shared/contracts/deploys";
 
 /** A marker reads this many of the workspace's deploys; the live deploy is looked for among this many of the target's. */
@@ -21,6 +21,9 @@ export async function latestLiveDeploy(ctx: any, workspace: string, target: stri
   if (!t) return null;
   return liveOf(await targetDeploys(ctx, workspace, t, MARKER_SCAN), t, repository ? normalizeRepository(repository) : undefined) ?? null;
 }
+
+/** How much earlier than its send's stamp a dispatched run may start: GitHub stamps the run before it answers the dispatch. */
+export const DISPATCH_SKEW_MS = 60_000;
 
 export const OPEN: ReadonlySet<DeployStatus> = new Set(["requested", "running"]);
 
@@ -84,4 +87,23 @@ export async function deployByRef(ctx: any, ref: string): Promise<Doc<"deploys">
   if (DEPLOY_SHORT_ID_RE.test(ref)) return await ctx.db.query("deploys").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.toLowerCase())).first();
   const id = ctx.db.normalizeId("deploys", ref);
   return id ? await ctx.db.get(id) : null;
+}
+
+/**
+ * What a marker tries, in order, and the open deploys whose send fell back to their target's GitHub cut (DP13) that the
+ * marker's commit finishes. Such a cut builds main's head, not the deploy's own commit, so its live reader's report of a
+ * commit at or after its own on main finishes it. Of two such deploys, the one whose cut ran is the one that release
+ * came from: the stable sort puts it first. Only a live reader's report counts.
+ */
+export async function fallbackCuts(ctx: any, recent: Doc<"deploys">[], sha: string | undefined, reader: boolean, target: string, repository: string | undefined): Promise<{ candidates: Doc<"deploys">[]; cutHolds: Set<string> }> {
+  const ranCut = (d: Doc<"deploys">) => (reader && d.dispatch?.workflow && (d.workflow_run || d.dispatch.passed_at) ? 1 : 0);
+  const candidates = [...recent].sort((a, b) => ranCut(b) - ranCut(a));
+  const cutHolds = new Set<string>();
+  if (!reader || !sha || !repository) return { candidates, cutHolds };
+  for (const d of recent) {
+    if (d.target !== target || !d.dispatch?.workflow || !OPEN.has(d.status) || !d.sha) continue;
+    const [at, own] = [await mainAtOf(ctx, repository, sha), await mainAtOf(ctx, repository, d.sha)];
+    if (at != null && own != null && at >= own) cutHolds.add(d.short_id);
+  }
+  return { candidates, cutHolds };
 }

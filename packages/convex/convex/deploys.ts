@@ -39,7 +39,7 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
-import { devPushedOver, mainAtOf, targetRows } from "./deployTargetsState";
+import { devPushedOver, targetRows } from "./deployTargetsState";
 import { activePauseOf } from "./deployPause";
 import { sendsThroughGithub } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
@@ -55,7 +55,7 @@ import {
   workspaceMerges,
 } from "./deployCarries";
 import { stageTextAlert } from "./lib/textRail";
-import { closeSuperseded, deployByRef, deploysOfRun, finishable, liveOf, MARKER_SCAN, OPEN, urlFields } from "./lib/deployRows";
+import { closeSuperseded, deployByRef, deploysOfRun, DISPATCH_SKEW_MS, fallbackCuts, finishable, liveOf, MARKER_SCAN, OPEN, urlFields } from "./lib/deployRows";
 import type { DeployMarker } from "./lib/deployMarker";
 import { capNames, deployDropper, NAME_MAX, newNames, noticeDroppedWork, scheduleDroppedWork } from "./lib/droppedWork";
 import {
@@ -70,8 +70,6 @@ import {
 
 /** A line deploy older than this, still waiting for its marker, no longer takes one. */
 const OPEN_DEPLOY_MAX_AGE_MS = DAY;
-/** How much earlier than its send's stamp a dispatched run may start: GitHub stamps the run before it answers the dispatch. */
-export const DISPATCH_SKEW_MS = 60_000;
 export const NOTE_MAX = 2000;
 /** The source a json live reader's marker carries (deployTargets.recordLiveRead): a report of what the target runs. */
 export const LIVE_READER_SOURCE = "live reader";
@@ -190,20 +188,8 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   // A flow run's own deploy (ship_run) is one per run: two runs ending Live at one sha are two deploys, each carrying
   // its task. It never lands on another deploy (the run's end updates its own, lib/runDeploy.ts).
   const own = !!m.ship_run;
-  // A deploy whose send fell back to its target's GitHub cut (DP13) is cut from main's head, not from its own commit: its
-  // live reader's report of a commit at or after its own on main (the release's latest.json) finishes it. Of two such
-  // deploys, the one whose cut ran is the one that release came from (the stable sort puts it first).
-  const reader = m.source === LIVE_READER_SOURCE;
-  const ranCut = (d: Doc<"deploys">) => (reader && d.dispatch?.workflow && (d.workflow_run || d.dispatch.passed_at) ? 1 : 0);
-  const candidates = [...recent].sort((a, b) => ranCut(b) - ranCut(a));
-  const cutHolds = new Set<string>();
-  if (reader && m.sha && repository) {
-    for (const d of recent) {
-      if (d.target !== target || !d.dispatch?.workflow || !OPEN.has(d.status) || !d.sha) continue;
-      const [at, own] = [await mainAtOf(ctx, repository, m.sha), await mainAtOf(ctx, repository, d.sha)];
-      if (at != null && own != null && at >= own) cutHolds.add(d.short_id);
-    }
-  }
+  // A send that fell back to its target's GitHub cut (DP13) is finished by its reader's report of a later commit.
+  const { candidates, cutHolds } = await fallbackCuts(ctx, recent, m.sha, m.source === LIVE_READER_SOURCE, target, repository);
   const same = ownNamed || ownRun || sentRun || (own ? undefined : candidates.find((d) =>
     d.target === target && (liveMatch(d) || (OPEN.has(d.status) && !uncommitted)) && runFree(d)
     && (!d.repository || !repository || d.repository === repository)
