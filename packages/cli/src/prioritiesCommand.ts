@@ -8,7 +8,7 @@ import type { Command } from "commander";
 import { apiPost, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { ago, sparkline } from "./externalDataCli.js";
-import { GOAL_BRIEF_MAX, MILESTONES_GONE, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityNoteOut, type PriorityRow, type PrioritySpend } from "@codecast/shared/contracts/priorities";
+import { GOAL_BRIEF_MAX, MILESTONES_GONE, PROGRESS_BASIS_MAX, PROGRESS_CONFIDENCES, progressEntries, progressWord, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityNoteOut, type PriorityRow, type PrioritySpend } from "@codecast/shared/contracts/priorities";
 
 function fail(message: string): never {
   console.error(`Error: ${message}`);
@@ -102,16 +102,39 @@ function statusWord(r: Pick<PriorityRow, "status" | "done_at" | "abandoned" | "s
   return STATUS_WORD[r.status] ?? r.status;
 }
 
-/** One line per priority: rank, id, title, critical path, status, last active. */
+/**
+ * `show`'s progress: the current estimate with what it moved from (the one
+ * before it, or the goal change it was the first estimate against) and its
+ * basis; after a goal change no estimate followed, that it was reset; and, to
+ * a priority's own session with a done condition and no estimate, how to set one.
+ */
+function progressLines(p: PriorityDetail, now: number): string[] {
+  const history = p.progress_history ?? [];
+  const last = history.at(-1);
+  const entry = progressEntries(history).at(-1);
+  const how = `cast priorities set ${p.short_id} --progress <0-100> --confidence low|medium|high --basis "<done; left>"`;
+  if (p.progress) {
+    const before = history.at(-2);
+    const from = entry?.kind === "estimate" && entry.from != null && before ? ` · was ${entry.from}% ${ago(before.at, now)}` : entry?.kind === "estimate" && entry.afterGoal && before ? ` · first against the goal set ${ago(before.at, now)}` : "";
+    return [`Progress: ${p.progress.pct}% (${p.progress.confidence} confidence) · ${ago(p.progress.at, now)}${from}`, `  ${p.progress.basis}`];
+  }
+  if (last?.kind === "goal" && history.some((e) => e.kind === "estimate")) return [`Progress: reset by the goal change ${ago(last.at, now)}; not estimated against it (${how})`];
+  if (p.priority_session !== undefined && p.done_when) return [`Progress: not estimated (${how})`];
+  return [];
+}
+
+/** One line per priority: rank, id, title, progress (when any row has an estimate), critical path, status, last active. */
 export function formatPriorityLines(rows: PriorityRow[], now = Date.now()): string[] {
   const titleWidth = Math.min(48, Math.max(0, ...rows.map((r) => r.title.length)));
   const idWidth = Math.max(0, ...rows.map((r) => r.short_id.length));
+  const anyProgress = rows.some((r) => r.progress);
   return rows.map((r) => {
     const status = statusWord(r, now);
     return [
       (r.rank != null && r.status === "active" ? `#${r.rank}` : "-").padStart(3),
       r.short_id.padEnd(idWidth),
       clip(r.title, titleWidth).padEnd(titleWidth),
+      ...(anyProgress ? [(r.progress ? progressWord(r.progress) : "").padStart(5)] : []),
       `critical ${r.counts.critical_done}/${r.counts.critical_total}`.padEnd(13),
       status.padEnd(15),
       ago(r.last_active_at, now),
@@ -183,6 +206,7 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
   if (p.spend) out.push(formatSpend(p.spend));
   if (p.goal_brief) out.push(`Goal: ${p.goal_brief}`);
   if (p.done_when) out.push(`Done when: ${p.done_when}`);
+  out.push(...progressLines(p, now));
   if (p.notes_since) {
     out.push("", p.notes_since.length ? "Notes since you last looked" : "No notes since you last looked.");
     for (const n of p.notes_since) out.push(...formatNote(n, now));
@@ -389,22 +413,31 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
 
   pri
     .command("set <id>")
-    .description("Set a priority's done condition, and the one-line brief of it its list row shows")
+    .description("Set a priority's done condition, the one-line brief of it its list row shows, or its session's progress estimate toward it")
     .option("--done-when <line>", "Its done condition, one line: the goal its session judges")
     .option("--goal <line>", `A brief of the goal for its list row, about 10 words (at most ${GOAL_BRIEF_MAX} characters)`)
+    .option("--progress <pct>", "How far along it is toward its done condition, 0-100: the share of the way there, as its session judges it")
+    .option("--confidence <level>", `With --progress: how sure the estimate is (${PROGRESS_CONFIDENCES.join(", ")})`)
+    .option("--basis <line>", `With --progress: one line on what is done and what is left (at most ${PROGRESS_BASIS_MAX} characters)`)
     .option("--json", "As JSON")
-    .action(async (id: string, options: { doneWhen?: string; goal?: string; json?: boolean }) => {
-      if (options.doneWhen === undefined && options.goal === undefined) fail("nothing to set: pass --done-when, --goal or both");
+    .action(async (id: string, options: { doneWhen?: string; goal?: string; progress?: string; confidence?: string; basis?: string; json?: boolean }) => {
+      if (options.doneWhen === undefined && options.goal === undefined && options.progress === undefined) fail("nothing to set: pass --done-when, --goal or --progress");
       if (options.goal !== undefined && options.goal.trim().length > GOAL_BRIEF_MAX) fail(`a goal brief is at most ${GOAL_BRIEF_MAX} characters; this one is ${options.goal.trim().length}`);
+      if (options.progress === undefined && (options.confidence !== undefined || options.basis !== undefined)) fail("--confidence and --basis go with --progress");
+      if (options.progress !== undefined && !/^\d+(\.\d+)?%?$/.test(options.progress.trim())) fail(`--progress is a percent from 0 to 100; got "${options.progress}"`);
+      const progress = options.progress === undefined ? undefined : Number(options.progress.trim().replace(/%$/, ""));
       const res = await apiPost(deps, "/cli/priorities/set", {
         short_id: priorityId(id),
         ...(options.doneWhen !== undefined ? { done_when: options.doneWhen } : {}),
         ...(options.goal !== undefined ? { goal_brief: options.goal } : {}),
+        ...(progress !== undefined ? { progress, ...(options.confidence !== undefined ? { confidence: options.confidence } : {}), ...(options.basis !== undefined ? { basis: options.basis } : {}) } : {}),
         ...calledFrom(),
       });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       if ("done_when" in res) console.log(`ok ${res.short_id} done when: ${res.done_when ?? "(cleared)"}`);
       if ("goal_brief" in res) console.log(`ok ${res.short_id} goal: ${res.goal_brief ?? "(cleared)"}`);
+      if (res.progress_reset) console.log(`ok ${res.short_id} goal changed: its progress estimate is reset${res.progress ? "" : "; estimate it against the new goal with --progress"}`);
+      if (res.progress) console.log(`ok ${res.short_id} progress: ${res.progress.pct}% (${res.progress.confidence} confidence)`);
     });
 
   pri
