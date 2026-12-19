@@ -30,3 +30,10 @@ export async function getGitLocation(projectPath: string): Promise<{ root: strin
   const [root, commonDir] = paths?.split("\n") ?? [];
   return root ? { root, repoRoot: repoCheckoutRoot(commonDir, root), remoteUrl } : undefined;
 }
+
+/** getGitLocation for the daemon's session sync: the first sight of a checkout with a remote also guesses its repo icon (repoIcon/guess.ts, loaded only now, in the background). */
+export async function getCheckoutLocation(projectPath: string): ReturnType<typeof getGitLocation> {
+  const location = await getGitLocation(projectPath);
+  if (location?.remoteUrl) void import("./repoIcon/guess.js").then((m) => m.noteCheckout(location.repoRoot ?? location.root, location.remoteUrl)).catch(() => {});
+  return location;
+}

@@ -44,6 +44,7 @@ export class CachedJsonStore<V> {
   private readonly flushDelayMs: number;
   private readonly keepOnLoad?: (key: string, value: V) => boolean;
   private readonly keepOnLoadAsync?: (key: string, value: V) => Promise<boolean>;
+  private readonly mode?: number;
 
   constructor(opts: {
     filePath: string;
@@ -52,11 +53,14 @@ export class CachedJsonStore<V> {
     /** Return false to drop an entry at load time (e.g. its file no longer exists). */
     keepOnLoad?: (key: string, value: V) => boolean;
     keepOnLoadAsync?: (key: string, value: V) => Promise<boolean>;
+    /** File mode for the written file (default: the process umask's), e.g. 0o600 for a file naming private things. */
+    mode?: number;
   }) {
     this.filePath = opts.filePath;
     this.flushDelayMs = opts.flushDelayMs ?? 1000;
     this.keepOnLoad = opts.keepOnLoad;
     this.keepOnLoadAsync = opts.keepOnLoadAsync;
+    this.mode = opts.mode;
   }
 
   /** The file's mtime and size, or null when there is none. */
@@ -230,7 +234,8 @@ export class CachedJsonStore<V> {
       const tmp = `${this.filePath}.tmp`;
       try {
         this.ensureDir();
-        await fs.promises.writeFile(tmp, data);
+        await fs.promises.writeFile(tmp, data, this.mode === undefined ? undefined : { mode: this.mode });
+        if (this.mode !== undefined) await fs.promises.chmod(tmp, this.mode);
         await fs.promises.rename(tmp, this.filePath);
       } catch {
         // Re-journal so the next flush retries. Don't clobber a newer pending value.
@@ -259,7 +264,7 @@ export class CachedJsonStore<V> {
     const data = this.buildMerged(writes, deletes);
     try {
       this.ensureDir();
-      atomicWriteFile(this.filePath, data);
+      atomicWriteFile(this.filePath, data, this.mode === undefined ? {} : { mode: this.mode });
     } catch {
       for (const [k, v] of writes) if (!this.pendingWrites.has(k)) this.pendingWrites.set(k, v);
       for (const k of deletes) if (!this.pendingWrites.has(k)) this.pendingDeletes.add(k);
@@ -287,7 +292,7 @@ export class CachedJsonStore<V> {
  */
 export function rebindingStore<V>(
   resolvePath: () => string,
-  opts: { flushDelayMs?: number; keepOnLoad?: (key: string, value: V) => boolean; keepOnLoadAsync?: (key: string, value: V) => Promise<boolean> } = {},
+  opts: { flushDelayMs?: number; keepOnLoad?: (key: string, value: V) => boolean; keepOnLoadAsync?: (key: string, value: V) => Promise<boolean>; mode?: number } = {},
 ): () => CachedJsonStore<V> {
   let current: { filePath: string; store: CachedJsonStore<V> } | null = null;
   return () => {
