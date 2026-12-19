@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, setDefaultTimeout, spyOn } from "bun:test";
 import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -18,6 +18,9 @@ import {
 } from "./lifecycle.js";
 import { readState, setState, writeState } from "./contract.js";
 import { SWEEPING_PREFIX } from "./trash.js";
+
+// Every test runs real git worktree commands: well under a second alone, past bun's 5s default on a loaded machine.
+setDefaultTimeout(30_000);
 
 let repoRoot: string;
 let codecastDir: string | undefined;
@@ -657,7 +660,8 @@ describe("listWorkspaces", () => {
 // are tested without launching a real browser.
 describe("workspace browser: on demand only", () => {
   let savedChromium: string | undefined;
-  const cdpBase = 38700;
+  // A port the OS reports free for this run, so another run of this file on the machine holds a different one.
+  let cdpBase = 0;
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const manifest = (enabled: boolean) => {
     fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
@@ -667,6 +671,11 @@ describe("workspace browser: on demand only", () => {
   const opts = { skipSetup: true, skipHooks: true, skipPool: true };
 
   beforeEach(() => {
+    do {
+      const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+      cdpBase = probe.port;
+      probe.stop(true);
+    } while (cdpBase > 65535 - 100);
     savedChromium = process.env.CODECAST_CHROMIUM;
     const fake = path.join(repoRoot, "fake-chrome");
     fs.writeFileSync(fake, `#!${process.execPath}
