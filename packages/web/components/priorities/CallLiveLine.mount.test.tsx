@@ -36,7 +36,7 @@ mock.module("../../hooks/usePriorityDetail", () => ({
 const fed: string[] = [];
 const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../../store/inboxStore");
-const { CallLiveLine } = await import("./CallLiveLine");
+const { CallLiveLine, discussPrompt } = await import("./CallLiveLine");
 
 const H = 3600_000;
 let root: Root;
@@ -109,6 +109,26 @@ test("closing it keeps that call gone, and a later call shows", async () => {
   answer = { call: { ...call, short_id: "cl-10" }, ended_at: ended + 60_000, until: null, heard: { noted: ["pri-5"], started: [] } };
   await render();
   expect(banner()?.querySelector("[data-call-changed-priority]")?.getAttribute("href")).toBe("/priorities/pri-5?call=cl-10");
+});
+
+test("Discuss in every state opens the composer on the call's draft, in the call's team folder", async () => {
+  const opened: Array<[string | undefined, any]> = [];
+  const realOpen = (useInboxStore.getState() as any).openCompose;
+  useInboxStore.setState({ openCompose: (q: string | undefined, ctx: any) => opened.push([q, ctx]) } as any);
+  try {
+    for (const heard of [null, { noted: [], started: [] }, { noted: ["pri-3"], started: [] }]) {
+      answer = { call: { ...call, team_id: "team1" }, ended_at: Date.now() - H, until: heard ? null : Date.now() + H, heard };
+      await render();
+      expect(banner()?.querySelector("[data-call-discuss]")?.textContent).toBe("Discuss");
+    }
+    // No folder mapped to the team: where a new session usually opens.
+    await act(async () => (banner()!.querySelector("[data-call-discuss]") as HTMLButtonElement).click());
+    expect(opened).toEqual([[discussPrompt("cl-9"), undefined]]);
+    expect(opened[0][0]).toContain("`cast call cl-9 --transcript`");
+    expect(opened[0][0]!.endsWith("What I want to reshape: ")).toBe(true);
+  } finally {
+    useInboxStore.setState({ openCompose: realOpen } as any);
+  }
 });
 
 test("gone after the window; gone once a wait ran out with nothing heard (a pass, or a run that never came); gone with no call", async () => {
