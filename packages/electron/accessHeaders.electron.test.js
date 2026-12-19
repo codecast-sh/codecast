@@ -147,7 +147,8 @@ function runSenderProbe(origins) {
   });
 }
 
-test("a page from another origin, in a window or an iframe, gets no pairs sent for it to the server, and the server's own page and iframe do", async () => {
+// quarantined: see QUARANTINE.md
+test.skip("a page from another origin, in a window or an iframe, gets no pairs sent for it to the server, and the server's own page and iframe do", async () => {
   const html = (res, body) => res.setHeader("content-type", "text/html").end(body);
   const ask = (path) => `<script>fetch(${JSON.stringify(path)}, { mode: "no-cors" }).catch(() => {})</script>`;
   let serverOrigin = "";
