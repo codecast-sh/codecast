@@ -549,47 +549,50 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
   // Ignored files and whole ignored folders ("dir/"), when only those travel.
   // Outside a git repo nothing else carries the files, so all of them travel.
   const inRepo: boolean = opts.agentContextOnly ? yield { op: "inRepo", path: root } : false;
-  // A folder reached through a link git tracks inside the project (union-mobile
-  // tracks `outreach/.agents -> .claude`, a repo may track `.codex ->
+  // A folder or file reached through a link git tracks inside the project
+  // (union-mobile tracks `outreach/.agents -> .claude` and each
+  // `outreach/.claude/skills/*/SKILL.md` as a link, a repo may track `.codex ->
   // ../shared-agents`) is located at its real path, in the project or in home:
   // the host's checkout recreates that link, and its receiver never writes
   // through one. Behind an untracked link the host has no link, so the logical
   // name stays. The index names a link by its located name, so a link behind
   // another tracked link is looked up there.
-  const locatedDirs = new Map<string, string>([[root, root]]);
-  const locateDir = function* (dir: string): ContextSteps<string> {
-    const known = locatedDirs.get(dir);
+  const locatedPaths = new Map<string, string>([[root, root]]);
+  const locate = function* (entry: string): ContextSteps<string> {
+    const known = locatedPaths.get(entry);
     if (known !== undefined) return known;
-    if (!homeRelative(dir, root)) return dir;
-    const name = path.join(yield* locateDir(path.dirname(dir)), path.basename(dir));
+    if (!homeRelative(entry, root)) return entry;
+    const name = path.join(yield* locate(path.dirname(entry)), path.basename(entry));
     let located = name;
-    const link: fs.Stats | undefined = yield { op: "lstat", path: dir };
+    const link: fs.Stats | undefined = yield { op: "lstat", path: entry };
     if (link?.isSymbolicLink() && tracked.has(homeRelative(name, root)!)) {
       try {
-        const real: string = yield { op: "realpath", path: dir };
+        const real: string = yield { op: "realpath", path: entry };
         if (homeRelative(real, root) !== null || homeRelative(real, home) !== null) located = real;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT" && (err as NodeJS.ErrnoException).code !== "ELOOP") throw err;
       }
     }
-    locatedDirs.set(dir, located);
+    locatedPaths.set(entry, located);
     return located;
   };
-  // Each tracked link with the real folder it is located at: every name an
-  // agent can read a located file by, so its kind never depends on which name
-  // the walk met first.
+  // Each tracked link with the real folder or file it is located at: every
+  // name an agent can read a located file by, so its kind never depends on
+  // which name the walk met first. A located path is behind a link when it is
+  // the link's real path itself (a link to a file) or anything under it.
   const linkAliases: Array<{ path: string; target: string; real: string }> = [];
   for (const entry of index) {
     if (!entry.link) continue;
     const link = path.join(root, entry.path);
-    const real = yield* locateDir(link);
+    const real = yield* locate(link);
     if (real !== link) linkAliases.push({ path: link, target: yield { op: "readlink", path: link }, real });
   }
+  const behind = (name: string, link: { real: string }) => name === link.real || name.startsWith(`${link.real}/`);
   const agentNames = (file: string): string[] => {
     const names = [file];
     for (let i = 0; i < names.length && names.length < 32; i++) {
       for (const link of linkAliases) {
-        const alias = names[i]!.startsWith(`${link.real}/`) ? link.path + names[i]!.slice(link.real.length) : null;
+        const alias = behind(names[i]!, link) ? link.path + names[i]!.slice(link.real.length) : null;
         if (alias && !names.includes(alias)) names.push(alias);
       }
     }
@@ -643,10 +646,10 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
     }
     if (!actual.isFile()) return;
     // A file behind a tracked in-project link, or one that is itself a tracked
-    // link (union-mobile's outreach/.claude/skills/*/SKILL.md), is judged and
-    // carried once, at its real path (locateDir), whichever name reaches it
-    // first; a name that reaches it later inherits its credential verdict.
-    const located = projectPath !== null ? yield* locateDir(logical) : logical;
+    // link, is judged and carried once, at its real path (locate), whichever
+    // name reaches it first; a name that reaches it later inherits its
+    // credential verdict.
+    const located = projectPath !== null ? yield* locate(logical) : logical;
     if (scanned.has(logical) || scanned.has(located)) {
       if (credentialPaths.has(located)) credentialPaths.add(logical);
       return;
@@ -663,7 +666,7 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
     // so the walk can still name what to leave out; a required one fails here.
     const droppable = !includeAll || optionalReference;
     // Only what ships counts against the cap; a file read just for its references does not.
-    const throughLink = scope === "home" && projectPath !== null ? linkAliases.find((link) => located.startsWith(`${link.real}/`)) : undefined;
+    const throughLink = scope === "home" && projectPath !== null ? linkAliases.find((link) => behind(located, link)) : undefined;
     // Behind a tracked link leaving the project, only what an agent reads by
     // one of the project's names travels when only agent context does.
     const emit = scope !== "project"
