@@ -1,9 +1,12 @@
 // The set of "quote units" inside a rendered assistant message body — the
 // smallest pieces a reader can quote on their own. Normally each unit is a
 // top-level block (paragraph, heading, code fence, table, blockquote, the
-// ★ Insight card…), i.e. a direct child of the `.cc-content` column. The one
-// exception: a bulleted/numbered LIST is expanded into one unit per <li>, so a
-// reader can quote a single bullet/number instead of the whole list.
+// ★ Insight card…), i.e. a direct child of the `.cc-content` column. Two
+// exceptions: a bulleted/numbered LIST is expanded into one unit per <li>, and a
+// TABLE into one unit per row (header row included), so a reader can quote a
+// single bullet or row instead of the whole list or table. The phone splits a
+// message the same way (packages/mobile/lib/messageComments), so both number a
+// message's units alike.
 //
 // `blockIndex` (PendingComment) is just a flat index into this ordering, so BOTH
 // quote entry points — the hover handle in MessageReview and the text-selection
@@ -16,7 +19,8 @@
 export const CANVAS_HOST_CLASS = "cc-canvas-host";
 
 // Ordered quote units for a content column. A top-level <ul>/<ol> contributes its
-// direct <li> children; every other top-level block contributes itself. A doc
+// direct <li> children, a top-level <table> its rows; every other top-level
+// block contributes itself. A doc
 // transclusion ([data-doc-embed], see DocEmbed) contributes the blocks of its
 // body under the same rules, so each line of an embedded doc is quotable on its
 // own — the card's header stays un-quotable chrome.
@@ -39,6 +43,13 @@ function collectUnits(container: HTMLElement, units: HTMLElement[]) {
         continue;
       }
     }
+    if (child.tagName === "TABLE") {
+      const rows = tableRows(child);
+      if (rows.length) {
+        units.push(...rows);
+        continue;
+      }
+    }
     if (child.hasAttribute("data-doc-embed")) {
       // First match in document order is this embed's own body (a nested
       // embed's body comes later), so recursion sees each level exactly once.
@@ -50,6 +61,29 @@ function collectUnits(container: HTMLElement, units: HTMLElement[]) {
     }
     units.push(child);
   }
+}
+
+// A table's rows in document order: those of its <thead>/<tbody>/<tfoot>
+// sections, and any <tr> that sits directly under the table.
+function tableRows(table: HTMLElement): HTMLElement[] {
+  const rows: HTMLElement[] = [];
+  for (const part of Array.from(table.children) as HTMLElement[]) {
+    if (part.tagName === "TR") rows.push(part);
+    else if (part.tagName === "THEAD" || part.tagName === "TBODY" || part.tagName === "TFOOT") {
+      rows.push(...(Array.from(part.children) as HTMLElement[]).filter((tr) => tr.tagName === "TR"));
+    }
+  }
+  return rows;
+}
+
+// A unit's words as a quote carries them. A table row reads as its cells joined
+// by " | " (innerText would join them with tabs), the same text the phone gives
+// a row, so a quote made on one device finds its row on the other.
+export function unitText(el: HTMLElement): string {
+  if (el.tagName === "TR") {
+    return (Array.from(el.children) as HTMLElement[]).map((cell) => (cell.innerText ?? cell.textContent ?? "").trim()).join(" | ");
+  }
+  return el.innerText ?? el.textContent ?? "";
 }
 
 // The quote unit containing `target` (a hovered node or a selection anchor), and

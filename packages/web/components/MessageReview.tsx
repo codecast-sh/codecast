@@ -8,8 +8,9 @@
 // column that shrinks the text. The message renders as ONE MessageMarkdown (no
 // splitting); we measure each quote unit's offset with a ResizeObserver and place
 // the cards + the hover handle at those offsets. A "unit" is a top-level block,
-// except a bulleted/numbered list, which is split into one unit per <li> so each
-// bullet is independently quotable (see lib/quoteUnits).
+// except a bulleted/numbered list, split into one unit per <li>, and a table,
+// split into one unit per row, so each bullet or row is quotable on its own
+// (see lib/quoteUnits).
 //
 // Cross-component state is in inboxStore's ephemeral review fields; the store
 // choreography is in lib/reviewActions.
@@ -22,7 +23,7 @@ import { VerdictLabel } from "./ReviewVerdictLabel";
 import { ProsePlacementChip } from "./comments/AnchorPlacementNote";
 import { resolveProseAnchor, type ProsePlacement } from "@codecast/shared/comments";
 import { AvatarImg } from "../lib/avatarCache";
-import { getQuoteUnits, quoteUnitAt, unitTop } from "../lib/quoteUnits";
+import { getQuoteUnits, quoteUnitAt, unitText, unitTop } from "../lib/quoteUnits";
 import { createReviewComment, exitReviewMode, setBlockVerdict, undoLastVerdict } from "../lib/reviewActions";
 import { quoteSelectionIntoReply } from "../lib/quoteSelection";
 import { stepReviewBlock } from "../lib/reviewNav";
@@ -239,7 +240,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
         ? prev
         : next,
     );
-    const texts = units.map((u) => u.innerText ?? u.textContent ?? "");
+    const texts = units.map(unitText);
     setBlockTexts((prev) => (prev.length === texts.length && prev.every((t, i) => t === texts[i]) ? prev : texts));
     // Empty space to the left of the content, inside the scroll viewport. Use it
     // for the rail (at whatever width fits) so the text column keeps full width;
@@ -364,7 +365,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
 
   const blockText = useCallback((i: number): string => {
     const el = getQuoteUnits(contentRef.current)[i];
-    return el ? el.innerText : "";
+    return el ? unitText(el) : "";
   }, []);
 
   const startComment = useCallback(
