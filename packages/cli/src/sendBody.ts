@@ -123,7 +123,10 @@ export function expandCommandStdinDashes(cmd: Command, readStdin: () => string =
     // positional that takes '-' holds text and the command has a --title option for it, say so, since naming only
     // the stdin options sent agents to `--title -`, which reads the wrong field. A positional that is itself the
     // title (`task create "Title" -`) keeps the option-first message: its body goes through an option.
-    const stdinArg = declared.findIndex((arg) => takesStdinDash(arg.description));
+    // The positional just before the stray '-' is the one it was meant for (`project remember pj-x "Title" -` means
+    // <fact>, not <project-or-fact>), so take the last filled one that takes '-'.
+    let stdinArg = -1;
+    declared.forEach((arg, i) => { if (takesStdinDash(arg.description) && cmd.args[i] !== undefined) stdinArg = i; });
     const titleOpt = cmd.options.find((opt) => opt.attributeName() === "title");
     if (stdinArg >= 0 && cmd.args[stdinArg] !== "-" && titleOpt && declared[stdinArg].name() !== "title") {
       const name = `<${declared[stdinArg].name()}>`;

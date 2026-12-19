@@ -147,6 +147,16 @@ describe("expandCommandStdinDashes", () => {
     expect(reads).toBe(0);
   });
 
+  test("with two positionals that take stdin, the hint names the one just before the stray '-' (project remember pj-x \"Title\" -)", () => {
+    let reads = 0;
+    const t = parsed((cmd) => {
+      cmd.argument("<project-or-fact>", stdinText("Project or fact")).argument("[fact]", stdinText("Fact")).option("--title <title>", stdinText("Title"));
+      cmd.hook("preAction", (_: any, action: any) => expandCommandStdinDashes(action, () => { reads++; return "body"; }));
+    }, ["pj-x", "My title", "-"]);
+    expect(() => t.run()).toThrow(/<fact> already holds "My title"\. If that is the title, pass it as --title "My title" and write '-' in place of <fact>/);
+    expect(reads).toBe(0);
+  });
+
   test("a stray '-' after a title positional keeps pointing at the body option (task create \"Title\" -)", () => {
     let reads = 0;
     const t = parsed((cmd) => {
