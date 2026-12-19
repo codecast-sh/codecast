@@ -30,6 +30,7 @@ import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorit
 import { useT } from "../../hooks/useI18n";
 import { callTitle } from "../../lib/calls/roomLabels";
 import { priorityHref, RANK_FILL } from "../../lib/priorities";
+import { discussPrompt } from "../../lib/priorityDiscuss";
 import { ago } from "../../lib/priorityList";
 import { workspaceStartFolderInStore } from "../../lib/priorityStartFolder";
 import { cn } from "../../lib/utils";
@@ -45,20 +46,11 @@ function callLineState(line: PriorityCallLine | null | undefined, now: number): 
   return line.heard ? "heard" : null;
 }
 
-/** Discuss's draft: the call against the viewer's priorities, ending where they say what they want to reshape. */
-export function discussPrompt(call: string): string {
-  return `Let's talk through huddle ${call} against my priorities. Read the call (\`cast call ${call} --transcript\`) and my active priorities (\`cast priorities ls\`, mine only).
-
-In under 300 words, quoting the lines behind each point: what my list misses, what should merge or split, which ranks changed. Propose the list as before → after, and change nothing until I agree.
-
-What I want to reshape: `;
-}
-
 /** Open the new-session composer on Discuss's draft, in the call's team folder when the viewer maps one (else where a new session usually opens). */
 function openDiscuss(call: string, teamId: string | undefined): void {
   const st = useInboxStore.getState();
   const folder = teamId ? workspaceStartFolderInStore(st, `team:${teamId}`)?.path : undefined;
-  st.openCompose(discussPrompt(call), folder ? { projectPath: folder, gitRoot: folder } : undefined);
+  st.openCompose(discussPrompt(call, teamId), folder ? { projectPath: folder, gitRoot: folder } : undefined);
 }
 
 /** A priority's page at a call's entry in its History. */
