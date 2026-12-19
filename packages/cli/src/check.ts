@@ -832,16 +832,19 @@ export async function checkProject(
     // --fresh starts from the files alone, with or without a watcher running: one stopped to make room left its build
     // info behind, and the next watcher would start from it again.
     if (opts.fresh) {
-      if (state) await stopWatcher(dir, state.pid, kill);
+      await retireWithBuildState(dir, state, kill);
       state = null;
-      discardBuildState(dir);
     }
   } finally {
     release();
   }
   // A death is told by what the log gains from here: an earlier watcher's last words are not this one's.
-  const logFrom = (() => { try { return fs.statSync(logPath(dir)).size; } catch { return 0; } })();
-  if (!state || !isPidAlive(state.pid)) started = await startWhenSlotFrees(target, root, { ...opts, start: opts.start ?? startDetachedWatcher, note, kill, deadline });
+  const logSize = (): number => { try { return fs.statSync(logPath(dir)).size; } catch { return 0; } };
+  let logFrom = logSize();
+  const startOne = () => startWhenSlotFrees(target, root, { ...opts, start: opts.start ?? startDetachedWatcher, note, kill, deadline });
+  if (!state || !isPidAlive(state.pid)) started = await startOne();
+  // A stale answer gets one restart from the files alone before it is reported; --fresh already was one.
+  let restarted = !!opts.fresh;
   // Mark the ask, which keeps the watcher alive.
   const askedAt = Date.now();
   const current = readWatchState(dir);
@@ -891,6 +894,28 @@ export async function checkProject(
       if (behind?.finishedAt !== s.finishedAt) behind = { finishedAt: s.finishedAt, since: Date.now() };
       else if (Date.now() - behind.since > grace) {
         const named = notAsChecked.slice(0, 3).map((f) => path.relative(root, f)).join(", ") + (notAsChecked.length > 3 ? ` and ${notAsChecked.length - 3} more` : "");
+        // The watcher's build info and the disk disagree and tsc is not going to fix it. Whatever left them so (a tree
+        // swapped under it, state left by a watcher stopped to make room), a watcher started from the files alone
+        // cannot inherit it. Asks that never passed --fresh (the change flow's Check) answered stale for an hour
+        // otherwise (ct-113399). A second stale answer is the watching itself failing, and is reported.
+        if (!restarted) {
+          restarted = true;
+          note(`the ${project} watcher has not checked ${named} as it is on disk; restarting it from the files alone`);
+          logWatcherEvent("stop", { project, root }, "its answer stayed stale");
+          const relock = await lockFor(path.join(dir, "start.lock"), { describe: `cast check ${project}` });
+          try {
+            await retireWithBuildState(dir, readWatchState(dir), kill);
+          } finally {
+            relock();
+          }
+          logFrom = logSize();
+          started = (await startOne()) || started;
+          behind = null;
+          deadSince = null;
+          const fresh = readWatchState(dir);
+          if (fresh) writeWatchState(dir, { ...fresh, askedAt: Date.now() });
+          continue;
+        }
         throw new CheckFailure(`the ${project} typecheck watcher has not checked ${named} as it is on disk, and tsc started no pass in ${Math.round(grace / 1000)}s`, "stale");
       }
     }
@@ -911,6 +936,12 @@ export async function checkProject(
     }
     await sleep(300);
   }
+}
+
+/** Stop the project's watcher, if one runs, and throw away the build state its successor would start from. */
+async function retireWithBuildState(dir: string, state: WatchState | null, kill: (pid: number) => void): Promise<void> {
+  if (state) await stopWatcher(dir, state.pid, kill);
+  discardBuildState(dir);
 }
 
 /** Module resolution as the project's own tsc does it (paths aliases, index files, .d.ts); undefined when the tree's TypeScript cannot be loaded. */

@@ -175,13 +175,30 @@ describe("an answer describes the files on disk", () => {
     expect(r.errors).toBe(0);
   });
 
-  test("a watcher that never sees the change is named as behind, with the way out, and nothing is stopped", async () => {
-    const { tree } = treeWithPass("export const x = 1;\n", "export const x = 1;\nexport const y = 2;\n", 1);
+  test("a watcher that never sees the change is restarted once from the files alone; one still behind after that is named, with the way out", async () => {
+    const recorded = "export const x = 1;\n";
+    const { tree, dir, pass } = treeWithPass(recorded, "export const x = 1;\nexport const y = 2;\n", 1);
+    // Stand-in watchers: each its own process, so stopping one never signals this test.
+    const standIns: Array<ReturnType<typeof Bun.spawn>> = [];
+    const standIn = () => {
+      const w = Bun.spawn(["sleep", "60"]);
+      standIns.push(w);
+      writeWatchState(dir, { ...readWatchState(dir)!, pid: w.pid });
+    };
+    watcherIdentity.matches = (command, pid) => standIns.some((w) => w.pid === pid) || realIdentity(command, pid);
+    standIn();
+    const first = standIns[0]!.pid;
     const killed: number[] = [];
-    const err = await checkProject({ name: "app", tsconfig: "x" }, tree, { start: () => {}, kill: (pid) => killed.push(pid), unseenGraceMs: 300 }).catch((e) => e);
-    expect(err.message).toMatch(/has not checked a\.ts as it is on disk/);
-    expect(summarize([{ project: "app", failure: err }])).toEqual({ exit: EXIT_BUSY, hint: expect.stringContaining("cast check --fresh app") });
-    expect(killed).toEqual([]);
+    try {
+      // The restarted watcher's tsc does not see the change either.
+      const start = () => { pass(recorded, 1, Date.now()); standIn(); };
+      const err = await checkProject({ name: "app", tsconfig: "x" }, tree, { start, kill: (pid) => { killed.push(pid); process.kill(pid, "SIGTERM"); }, unseenGraceMs: 300 }).catch((e) => e);
+      expect(err.message).toMatch(/has not checked a\.ts as it is on disk/);
+      expect(summarize([{ project: "app", failure: err }])).toEqual({ exit: EXIT_BUSY, hint: expect.stringContaining("cast check --fresh app") });
+      expect(killed).toEqual([first]);
+    } finally {
+      for (const w of standIns) w.kill(9);
+    }
   });
 
   test("files the pass does not list count too: a new file the globs take in, and a config written since the pass began", () => {
