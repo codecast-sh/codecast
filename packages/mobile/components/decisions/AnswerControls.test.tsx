@@ -101,3 +101,12 @@ test('a run gate without Revise has no free-text box', () => {
   TestRenderer.act(() => { option('Approve').props.onPress(); });
   expect(answers).toEqual([{ index: 0 }]);
 });
+
+test('a change card leads with its Revise note: Send answers Revise, never bare words', () => {
+  const { answers, boxes, r } = mount(true, { ...decision, card: {} });
+  expect(boxes()).toHaveLength(1);
+  TestRenderer.act(() => { boxes()[0].props.onChangeText('Tighten the copy'); });
+  const send = r.root.findAll((n) => (n.type as unknown) === 'Pressable' && n.findAll((c) => (c.type as unknown) === 'Text' && c.props.children === 'Send back with this note').length > 0)[0];
+  TestRenderer.act(() => { send.props.onPress(); });
+  expect(answers).toEqual([{ index: 2, text: 'Revise: Tighten the copy' }]);
+});
