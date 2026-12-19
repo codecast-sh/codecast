@@ -16,7 +16,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { ArrowUpRight, ChevronDown, ChevronUp, GitBranch, MessageSquareQuote, Phone, ListTodo, Bot, User } from "lucide-react";
-import { originByline, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
+import { originByline, originLine, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
 import { entityRoute } from "@codecast/shared/entities";
 import { useTrackedStore } from "../../store/inboxStore";
 import { orWords, useDecisionFlowPlace, useDecisionOrigin, type SourceDecision } from "../../lib/decisionSource";
@@ -78,7 +78,7 @@ export function DecisionSourceLines({ decision, className = "" }: { decision: De
             {open ? <RawQuote raw={origin.raw} full /> : (
               <button type="button" onClick={() => setOpen(true)} className="block w-full text-left min-w-0 group" title={t("Show the whole source")} data-source-expand>
                 <span className="text-sol-text-muted">{originByline(origin.raw)}{" · "}{formatTimeAgo(origin.raw.at)}: </span>
-                <span className="text-sol-text line-clamp-2 [overflow-wrap:anywhere] group-hover:text-sol-blue">“{rawText(origin.raw)}”</span>
+                <span className="text-sol-text line-clamp-2 [overflow-wrap:anywhere] group-hover:text-sol-blue">“{originLine(origin.raw)}”</span>
               </button>
             )}
             {open && <button type="button" onClick={() => setOpen(false)} className="mt-1 inline-flex items-center gap-0.5 text-sol-text-dim hover:text-sol-text"><ChevronUp className="w-3 h-3" />{t("Less")}</button>}
@@ -106,7 +106,6 @@ function SourceHead({ label }: { label: string }) {
   return <div className="px-3 pt-2.5 pb-1.5 text-meta font-semibold uppercase tracking-wider text-sol-text-dim">{label}</div>;
 }
 
-const rawText = (raw: DecisionOriginRaw) => (raw.kind === "call" ? raw.summary ?? raw.title ?? "" : raw.text).replace(/\s+/g, " ").trim();
 
 function rawHref(raw: DecisionOriginRaw): string | null {
   if (raw.kind === "message") return `/conversation/${raw.conversation_id}#msg-${raw.message_id}`;
