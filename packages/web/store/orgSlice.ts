@@ -66,7 +66,9 @@ export type OrgIntent =
   /** A role's fields (pause and resume, caps, trust, name, charter, scope):
    *  `from` holds the prior value of every touched field, so a refusal
    *  restores them at once instead of waiting for a push. */
-  | { kind: "roleFields"; id: string; role_id: string; fields: OrgUpdateRoleInput; from: OrgUpdateRoleInput; at: number }
+  // `stale`: per field, every value a push computed before this edit landed
+  // could show (orgIntentSatisfied).
+  | { kind: "roleFields"; id: string; role_id: string; fields: OrgUpdateRoleInput; from: OrgUpdateRoleInput; stale?: Partial<Record<keyof OrgUpdateRoleInput, unknown[]>>; at: number }
   | { kind: "retireRole"; id: string; role_id: string; handle: string; at: number }
   /** The role's line (the-line.md L2): the workflow slug its scope runs on.
    *  `from` is the slug the tree row held before, for a refusal to restore. */
@@ -599,14 +601,20 @@ export function orgIntentSatisfied(tree: OrgTree | null, intent: OrgIntent, chan
     case "roleFields": {
       const role = tree.roles.find((r) => r._id === intent.role_id);
       if (!role) return true;
-      return roleFieldKeys(intent.fields).every((k) => sameValue(role[k], intent.fields[k]));
+      // The server stores some fields in its own form (a handle lowercased, a
+      // scope without the plans its projects cover, a cleared limit as no
+      // key), so a field has landed once it shows none of the values a stale
+      // push could. A value sent back to one of those (a pause undone by a
+      // resume) proves nothing; it waits for its TTL (roleFieldsShown).
+      return roleFieldKeys(intent.fields).every((k) => !(intent.stale?.[k] ?? [intent.from[k]]).some((v) => sameStored(role[k], v)));
     }
     case "retireRole":
       return !tree.roles.some((r) => r._id === intent.role_id);
     case "line": {
-      // org.tree carries no slug today (orgRoles.line does), so a push
-      // cannot confirm this one; the settings tab drops it when its per view
-      // read echoes the slug (lineIntentEchoed), else it ages out quietly.
+      // org.tree carries the stored slug (the role row), so its echo settles
+      // this; the settings tab's per view read (lineIntentEchoed) does too.
+      // Picking the shipped line on a role with none stored writes nothing,
+      // and that one ages out quietly.
       const role = tree.roles.find((r) => r._id === intent.role_id) as (OrgRole & { line_workflow_slug?: string }) | undefined;
       return !role || role.line_workflow_slug === intent.slug;
     }
@@ -770,6 +778,21 @@ export function roleFieldKeys(fields: OrgUpdateRoleInput): (keyof OrgUpdateRoleI
 }
 
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** A value as the server stores it, for comparing: keys sorted, and null, a
+ *  missing key, an empty list and an empty object all read as nothing. */
+function stored(v: unknown): unknown {
+  if (v === null || v === undefined) return undefined;
+  if (Array.isArray(v)) return v.length ? v.map(stored) : undefined;
+  if (typeof v !== "object") return v;
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(v).sort()) {
+    const s = stored((v as Record<string, unknown>)[k]);
+    if (s !== undefined) out[k] = s;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+const sameStored = (a: unknown, b: unknown) => JSON.stringify(stored(a)) === JSON.stringify(stored(b));
 
 /** Write `keys` of `fields` onto a role (undefined clears), one body for the
  *  action, the replay and the revert. A scope write keeps the names of ids
@@ -944,9 +967,9 @@ export function orgIntentNoticeText(intent: OrgIntent, reason: "refused" | "expi
       const what = intent.fields.status === "active" ? "Resuming" : intent.fields.status === "paused" ? "Pausing" : `Updating ${roleFieldKeys(intent.fields).join(", ")} on`;
       return `${what} the role ${tail}; put back.`;
     }
-    // Expiry says nothing: the tree never echoes the slug, so an aged line
-    // intent is not evidence the write failed (the per view read shows the
-    // server's value either way).
+    // Expiry says nothing: picking the shipped line on a role with none
+    // stored writes nothing, so an aged line intent is not evidence the
+    // write failed (the per view read shows the server's value either way).
     case "line": return reason === "refused" ? `Setting the line to ${intent.slug} ${tail}; put back.` : "";
     case "retireRole": return `Retiring @${intent.handle} ${tail}; the role is back.`;
     case "moveBack": return intent.keep ? `Keeping @${intent.handle} on ${intent.from.to?.label ?? "its new host"} ${tail}.` : `Moving @${intent.handle} back to ${intent.from.from.label} ${tail}.`;
@@ -958,6 +981,13 @@ export function orgIntentNoticeText(intent: OrgIntent, reason: "refused" | "expi
     case "follow": return `${intent.follow ? "Following" : "Unfollowing"} the channel ${tail}.`;
     case "undoChange": return `${intent.redo ? "Applying" : "Taking back"} "${intent.line}"${intent.redo ? " again" : ""} ${tail}; the record is as it was.`;
   }
+}
+
+/** The server's tree shows every field as this edit sent it: it landed, even
+ *  when a stale push could have shown the same (a pause undone by a resume). */
+function roleFieldsShown(tree: OrgTree | null | undefined, intent: Extract<OrgIntent, { kind: "roleFields" }>): boolean {
+  const role = tree?.roles.find((r) => r._id === intent.role_id);
+  return !!role && roleFieldKeys(intent.fields).every((k) => sameStored(role[k], intent.fields[k]));
 }
 
 /**
@@ -978,8 +1008,12 @@ export function pruneOrgIntents(draft: Pick<OrgDraft, "orgTree" | "orgIntents" |
     if (i.kind === "undoChange" && orgIntentSatisfied(draft.orgTree as OrgTree, i, undefined, undefined, draft.orgLog)) continue;
     const aged = now - i.at >= ORG_INTENT_TTL_MS;
     if (aged) {
+      if (i.kind === "roleFields" && roleFieldsShown(draft.orgTreeServer, i)) continue;
       revertOrgIntent(draft, i);
-      const text = orgIntentNoticeText(i, "expired");
+      // A session the server's tree shows nowhere (beyond every top N) may
+      // well have moved: its expiry is no news.
+      const unseen = i.kind === "moveSession" && !!draft.orgTreeServer && !orgSessionParent(draft.orgTreeServer, i.conversation_id);
+      const text = unseen ? "" : orgIntentNoticeText(i, "expired");
       if (text) draft.orgIntentNotice = { text, at: now };
       continue;
     }
@@ -1016,7 +1050,20 @@ export function pushRoleFieldsIntent(draft: OrgDraft, roleId: string, fields: Or
   if (keys.length === 0) return;
   const from: OrgUpdateRoleInput = {};
   for (const k of keys) (from as Record<string, unknown>)[k] = JSON.parse(JSON.stringify(role[k] ?? null)) ?? undefined;
-  const intent: OrgIntent = { kind: "roleFields", id: intentId(), role_id: roleId, fields, from, at: Date.now() };
+  // What a stale push may show: the value now, and what each earlier edit of
+  // the field still open started from and sent. Plain copies, once each.
+  const stale: Partial<Record<keyof OrgUpdateRoleInput, unknown[]>> = {};
+  for (const k of keys) {
+    const seen: unknown[] = [];
+    const add = (v: unknown) => { if (!seen.some((w) => sameStored(w, v))) seen.push(JSON.parse(JSON.stringify(v ?? null))); };
+    add(from[k]);
+    for (const i of draft.orgIntents) {
+      if (i.kind !== "roleFields" || i.role_id !== roleId || !roleFieldKeys(i.fields).includes(k)) continue;
+      for (const v of [i.from[k], i.fields[k], ...(i.stale?.[k] ?? [])]) add(v);
+    }
+    stale[k] = seen;
+  }
+  const intent: OrgIntent = { kind: "roleFields", id: intentId(), role_id: roleId, fields, from, stale, at: Date.now() };
   applyOrgIntent(tree, intent);
   pushIntent(draft, intent);
 }
