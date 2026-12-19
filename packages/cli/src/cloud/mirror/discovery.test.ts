@@ -508,19 +508,47 @@ test("a file behind a tracked linked folder is named once by its real path, in t
   ]);
 });
 
-// jx7ax9m2:326: union-mobile tracks each outreach/.claude/skills/*/SKILL.md as a link into backend/agent-skills; the
+// jx7ax9m2:326: a repo tracked each server/.claude/skills/*/SKILL.md as a link into backend/agent-skills; the
 // laptop named the file by the link, and the host's receiver, which never writes through a link, refused every one.
 test("a tracked link to a file is named by the file it points at, never by the link the host's checkout recreates", async () => {
   execFileSync("git", ["init", "-q", root]);
   write("src/repo/backend/agent-skills/quality/SKILL.md", "quality skill\n");
-  fs.mkdirSync(path.join(root, "outreach/.claude/skills/quality"), { recursive: true });
-  fs.symlinkSync("../../../../backend/agent-skills/quality/SKILL.md", path.join(root, "outreach/.claude/skills/quality/SKILL.md"));
-  execFileSync("git", ["-C", root, "add", "outreach/.claude/skills/quality/SKILL.md"]);
+  fs.mkdirSync(path.join(root, "server/.claude/skills/quality"), { recursive: true });
+  fs.symlinkSync("../../../../backend/agent-skills/quality/SKILL.md", path.join(root, "server/.claude/skills/quality/SKILL.md"));
+  execFileSync("git", ["-C", root, "add", "server/.claude/skills/quality/SKILL.md"]);
   const sync = collectProjectContext({ root, home, includeAncestors: false });
   expect(await collectProjectContextAsync({ root, home, includeAncestors: false })).toEqual(sync);
   const linked = sync.files.filter((f) => f.relativePath.endsWith("quality/SKILL.md"));
   expect(linked.map((f) => ({ path: f.relativePath, source: f.sourcePath }))).toEqual([
     { path: "backend/agent-skills/quality/SKILL.md", source: path.join(root, "backend/agent-skills/quality/SKILL.md") },
+  ]);
+});
+
+test("a file behind a tracked file link is judged by the link's name too, even when its real path is reached first", async () => {
+  execFileSync("git", ["init", "-q", root]);
+  write("src/repo/backend/agent-config/settings.json", JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ command: `${home}/.local/bin/tool` }] }] } }));
+  write(".local/bin/tool", "#!/bin/sh\n");
+  fs.mkdirSync(path.join(root, "server/.claude"), { recursive: true });
+  fs.symlinkSync("../../backend/agent-config/settings.json", path.join(root, "server/.claude/settings.json"));
+  execFileSync("git", ["-C", root, "add", "server/.claude/settings.json"]);
+  // AGENTS.md sorts before server/, so the real path is visited first.
+  write("src/repo/AGENTS.md", "Hooks are set in [settings](backend/agent-config/settings.json).\n");
+  const sync = collectProjectContext({ root, home, includeAncestors: false });
+  expect(await collectProjectContextAsync({ root, home, includeAncestors: false })).toEqual(sync);
+  expect(sync.files.filter((f) => f.relativePath.endsWith("settings.json")).map((f) => ({ path: f.relativePath, kind: f.kind }))).toEqual([
+    { path: "backend/agent-config/settings.json", kind: "claude-settings" },
+  ]);
+});
+
+test("a tracked file link leaving the project ships its home file with the link, so the host can check where the link lands", async () => {
+  execFileSync("git", ["init", "-q", root]);
+  write("dotfiles/CLAUDE.md", "shared instructions\n");
+  fs.symlinkSync("../../dotfiles/CLAUDE.md", path.join(root, "CLAUDE.md"));
+  execFileSync("git", ["-C", root, "add", "CLAUDE.md"]);
+  const sync = collectProjectContext({ root, home, includeAncestors: false });
+  expect(await collectProjectContextAsync({ root, home, includeAncestors: false })).toEqual(sync);
+  expect(sync.files.map((f) => ({ path: f.relativePath, scope: f.scope, link: f.throughLink }))).toEqual([
+    { path: "dotfiles/CLAUDE.md", scope: "home", link: { path: path.join(root, "CLAUDE.md"), target: "../../dotfiles/CLAUDE.md", real: path.join(home, "dotfiles/CLAUDE.md") } },
   ]);
 });
 
