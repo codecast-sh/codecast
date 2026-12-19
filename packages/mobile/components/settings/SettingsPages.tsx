@@ -35,6 +35,7 @@ import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
 import { LanguageRow } from './LanguageRow';
 import { TextSizeRow } from './TextSizeRow';
 import { ClearOnPrGroup } from './ClearOnPrGroup';
+import { RecapDefaultRow } from './RecapDefaultRow';
 import { serverImageSource } from '@/lib/serverSources';
 
 export const THEME_OPTIONS = [
@@ -219,6 +220,8 @@ function ProfilePage() {
       </SettingsGroup>
 
       <ClearOnPrGroup />
+
+      <RecapDefaultRow />
 
       <SettingsGroup title="Danger Zone" footnote="Permanently delete your account and all data. This cannot be undone.">
         <NavRow

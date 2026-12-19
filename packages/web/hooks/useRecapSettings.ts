@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useInboxStore } from "../store/inboxStore";
-import { recapPrefsOf, withEntry, type RecapMode, type RecapPrefs, type RecapSessionChoice } from "../lib/recapSetting";
+import { foldPatch, recapPrefsOf, sessionChoicePatch, type RecapMode, type RecapPrefs, type RecapSessionChoice } from "../lib/recapSetting";
 
 /** The person's recap settings for one session, and the writes that change them.
  *  They live in the person's client state, so a write paints at once and
@@ -19,10 +19,10 @@ export function useRecapSettings(conversationId: string | undefined): {
   const updateUI = useInboxStore((s) => s.updateClientUI);
   const prefs = useMemo(() => recapPrefsOf({ recap_mode: mode, recap_min: min, recap_sessions: sessions }, conversationId), [mode, min, sessions, conversationId]);
   const setSessionChoice = useCallback((choice: RecapSessionChoice) => {
-    if (conversationId) updateUI({ recap_sessions: withEntry(sessions, conversationId, choice === "default" ? undefined : choice) });
+    if (conversationId) updateUI(sessionChoicePatch({ recap_sessions: sessions }, conversationId, choice));
   }, [conversationId, sessions, updateUI]);
   const setOpen = useCallback((open: boolean) => {
-    if (conversationId) updateUI({ recap_folded: withEntry(folded, conversationId, open ? undefined : true as const) });
+    if (conversationId) updateUI(foldPatch({ recap_folded: folded }, conversationId, open));
   }, [conversationId, folded, updateUI]);
   return { prefs, open: !(conversationId && folded?.[conversationId]), setSessionChoice, setOpen };
 }

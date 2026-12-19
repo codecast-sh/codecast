@@ -56,3 +56,13 @@ export function withEntry<T>(map: Record<string, T> | undefined, key: string, va
   const keys = Object.keys(next);
   return keys.length <= RECAP_MAP_MAX ? next : Object.fromEntries(keys.slice(keys.length - RECAP_MAP_MAX).map((k) => [k, next[k]]));
 }
+
+/** The `clientState.ui` patch for a session's own choice; "use my default" removes the entry. One write for web and phone, so both store the same keys the same way. */
+export function sessionChoicePatch(ui: RecapClientUI | undefined, conversationId: string, choice: RecapSessionChoice): Pick<RecapClientUI, "recap_sessions"> {
+  return { recap_sessions: withEntry(ui?.recap_sessions, conversationId, choice === "default" ? undefined : choice) };
+}
+
+/** The patch that folds or opens a session's tile; an open tile has no entry. */
+export function foldPatch(ui: RecapClientUI | undefined, conversationId: string, open: boolean): Pick<RecapClientUI, "recap_folded"> {
+  return { recap_folded: withEntry(ui?.recap_folded, conversationId, open ? undefined : (true as const)) };
+}
