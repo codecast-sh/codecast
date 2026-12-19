@@ -11,7 +11,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { insertDecision } from "./decisions";
 import { parseWorkspaceKey } from "./lib/access";
-import { CARD_GATE_NODE_ID, verdictLabel, verdictOfOption } from "@codecast/shared/contracts/changeCard";
+import { CARD_GATE_NODE_ID, optionVerdict, verdictLabel } from "@codecast/shared/contracts/changeCard";
 import { fnv1a32 } from "@codecast/shared/contracts";
 
 type Answer = { status: string; answer_index?: number; answer_text?: string };
@@ -59,7 +59,7 @@ const firstLine = (text: string, max: number) => {
 export async function learnFromCardGate(ctx: any, row: Doc<"session_decisions">, answer: Answer, answeredBy: Id<"users"> | undefined): Promise<void> {
   if (!isCardGate(row) || answer.status !== "answered" || answer.answer_index === undefined) return;
   const option = row.options[answer.answer_index]?.label;
-  const verdict = verdictOfOption(option);
+  const verdict = optionVerdict(row.options[answer.answer_index]);
   if (!verdict) return;
   const run = await ctx.db.get(row.workflow_run_id!);
   const key: string | undefined = run?.gate_choices?.[answer.answer_index]?.key;

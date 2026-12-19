@@ -7,7 +7,7 @@ import { roleGrants } from "./orgAccess";
 import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
 import { conversationOfSessionRef } from "../conversationSessionLookup";
 import { answerLabel } from "./decisionVerdict";
-import { optionIsShip } from "@codecast/shared/contracts/shipAnswer";
+import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer";
 
 type DecisionRow = Doc<"session_decisions">;
 type Ctx = { db: any };
@@ -110,6 +110,7 @@ export function approvalOutsideOwners(
   by: { kind: string; user_id?: Id<"users"> },
 ): boolean {
   if (verdict.status !== "answered" || by.kind !== "user" || !by.user_id) return false;
-  if (!optionIsShip(row.options[verdict.answer_index ?? -1]?.label)) return false;
+  const chosen = row.options[verdict.answer_index ?? -1]; // a Ship by its route or its words: the stricter reading
+  if (!shipOption(chosen) && !optionIsShip(chosen?.label)) return false;
   return !(row.asked_user_ids ?? [row.user_id]).some((id) => String(id) === String(by.user_id));
 }

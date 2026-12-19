@@ -42,7 +42,7 @@ export function OptionPages({
             picked={!!chosen?.has(i)}
             decisionId={decision._id}
             // A Revise takes a note, which the answer controls below collect.
-            onAnswer={canAnswer && !takesReviseNote(o.label) ? () => onAnswer!(i) : undefined}
+            onAnswer={canAnswer && !takesReviseNote(o) ? () => onAnswer!(i) : undefined}
           />
         ) : null,
       )}

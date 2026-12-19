@@ -105,7 +105,7 @@ describe("a cause's history", () => {
     expect(h.attempts[0].outcome.text).toMatch(/^Stopped at Prove/);
     expect(h.attempts[0].found).toBeTruthy();
     expect(h.attempts[1].ended).toBe("shipped");
-    expect(h.attempts[1].card).toMatchObject({ ref: "sd-9", headline: "Keep the sender fixed per thread", answer: "Ship", note: "Ship it, but watch Dana's threads" });
+    expect(h.attempts[1].card).toMatchObject({ ref: "sd-9", headline: "Keep the sender fixed per thread", answer: "Ship", ship: true, note: "Ship it, but watch Dana's threads" });
     expect(h.attempts[1].proposed).toBe("Pin the sender identity on the thread's first send");
     expect(h.attempts[1].diff).toEqual({ files: 3, added: 42, removed: 7, pr: "https://github.com/unionmatching/union/pull/812" });
     expect(h.attempts[1].merge).toMatchObject({ sha: SHA, into: "main", repository: "unionmatching/union" });

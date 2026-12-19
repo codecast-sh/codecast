@@ -136,7 +136,7 @@ export function AnswerControls({
           const o = options[i];
           if (!o) return null;
           const picked = kind === 'multi' && view.picked.includes(i);
-          const revise = kind === 'single' && takesReviseNote(o.label);
+          const revise = kind === 'single' && takesReviseNote(o);
           const onPress = revise ? () => patchDraft({ revising: revising === i ? -1 : i })
             : kind === 'single' ? () => onAnswer({ index: i })
             : kind === 'multi' ? () => { void Haptics.selectionAsync().catch(() => {}); setError(null); patchDraft((cur) => togglePicked(cur, i)); }

@@ -20,3 +20,15 @@ export function verdictOfOption(label: string | undefined): ChangeVerdict | null
   const leads = (w: string) => word.startsWith(w) && (word.length === w.length || /^[ :,.;]/.test(word.slice(w.length)));
   return taggedVerdict(label) ?? CHANGE_VERDICTS.find((v) => leads(v)) ?? (leads("no") ? "drop" : null);
 }
+
+const ROUTE_VERDICTS: Record<string, ChangeVerdict> = { ship: "ship", s: "ship", revise: "revise", r: "revise", drop: "drop", d: "drop" };
+
+/**
+ * The verdict an option takes: the route it was posted with (`cast decide --option-route n=ship`), else its words
+ * (verdictOfOption). One reading for every reader (the gate's mirror, the merge checks, the card's outcome, learning,
+ * calibration), so the run and the record never say different things about one answer.
+ */
+export function optionVerdict(option: { label?: string; route?: string } | undefined): ChangeVerdict | null {
+  const route = option?.route?.trim().toLowerCase();
+  return route ? ROUTE_VERDICTS[route] ?? null : verdictOfOption(option?.label);
+}

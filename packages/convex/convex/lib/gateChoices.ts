@@ -1,9 +1,10 @@
 // A gate whose asking station posted its own decision (workflow `asker=`):
 // that decision's options, in the order the session wrote them, matched onto
 // the gate's edges, so an answer by option index routes the run. An option
-// names its edge by label, or leads with it ("Revise: tighten the close
-// note"), else by verdict; one that names no edge carries no key, and its
-// label routes as text.
+// takes the edge the presenter posted it with (`cast decide --option-route`);
+// one posted without names its edge by label, or leads with it ("Revise:
+// tighten the close note"), else by verdict; one that names no edge carries
+// no key, and its label routes as text.
 import { taggedVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import { isPriorityCard } from "./priorityCardAccess";
 
@@ -11,9 +12,9 @@ export type GateChoice = { key: string; label: string; description?: string; tar
 
 const bare = (s: string) => s.replace(/^\s*\[?[A-Za-z0-9]{1,3}\]\s*/, "").trim().toLowerCase();
 
-// Each edge is taken by one option, except that with `shareVerdicts` every option naming a verdict takes that
+// Each edge is taken by one option, except in a run's gate mirror (`shareVerdicts`), where every option naming a verdict, or posted with a route, takes that
 // verdict's edge: a card may offer three ways to revise (sd-7221), and each is a Revise.
-export function alignGateChoices(options: ReadonlyArray<{ label: string }>, choices: ReadonlyArray<GateChoice>, opts: { shareVerdicts?: boolean } = {}): Array<GateChoice | null> {
+export function alignGateChoices(options: ReadonlyArray<{ label: string; route?: string }>, choices: ReadonlyArray<GateChoice>, opts: { shareVerdicts?: boolean } = {}): Array<GateChoice | null> {
   const taken = new Set<string>();
   const pick = (test: (c: GateChoice) => boolean, shared = false) => {
     const c = choices.find((x) => (shared || !taken.has(x.key)) && test(x));
@@ -21,6 +22,10 @@ export function alignGateChoices(options: ReadonlyArray<{ label: string }>, choi
     return c ?? null;
   };
   return options.map((o) => {
+    // A route the presenter gave the option (--option-route) is the edge it takes, whatever its words say; one the gate
+    // has no edge for takes none.
+    const route = o.route?.trim().toLowerCase();
+    if (route && opts.shareVerdicts) return pick((c) => c.key.toLowerCase() === route || verdictOfOption(c.label) === route || bare(c.label) === route, true);
     const label = bare(o.label);
     const verdict = verdictOfOption(o.label);
     const leads = (c: GateChoice) => { const g = bare(c.label); return label === g || label.startsWith(`${g} `) || label.startsWith(`${g}:`); };
@@ -34,7 +39,7 @@ export function alignGateChoices(options: ReadonlyArray<{ label: string }>, choi
 // the edge option i names, or a keyless entry in that option's words. Every
 // reader maps an answer's option index through it, so it is rebuilt from the
 // options' words whenever they change (followOptions), never kept by position.
-export function gateMirror(options: ReadonlyArray<{ label: string }>, choices: ReadonlyArray<GateChoice>): GateChoice[] {
+export function gateMirror(options: ReadonlyArray<{ label: string; route?: string }>, choices: ReadonlyArray<GateChoice>): GateChoice[] {
   return alignGateChoices(options, choices.filter((c) => c.key), { shareVerdicts: true }).map((c, i) => (c ? { key: c.key, label: c.label, target: c.target } : { key: "", label: options[i].label, target: "" }));
 }
 

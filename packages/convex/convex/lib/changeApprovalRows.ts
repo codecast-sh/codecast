@@ -6,7 +6,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts";
-import { optionIsShip } from "./taskVerdicts";
+import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
 import { mayBeJudged } from "./judgedDiff";
 
@@ -230,9 +230,9 @@ export async function settleCardApproval(
   if (!row.workflow_run_id || row.trial || by.kind !== "user" || !by.user_id) return;
   const run: any = await ctx.db.get(row.workflow_run_id);
   if (!run) return;
-  const offered = row.options.some((o) => optionIsShip(o.label));
+  const offered = row.options.some((o) => shipOption(o));
   if (!offered) return;
-  const ship = verdict.status === "answered" && optionIsShip(row.options[verdict.answer_index ?? -1]?.label);
+  const ship = verdict.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
   if (ship) {
     // Only a card that showed a judged diff ({pr, judged_key, files}) approves, and only that diff: an unstamped card's
     // Ship approves nothing, and the status asks again. The run's card read the change whole, so its Ship also binds to
@@ -308,7 +308,7 @@ export async function approvalCardRefusal(
   if (by.kind !== "user" || !by.user_id) return `Only ${who} answers this approval card, in person: a role or a policy does not.`;
   if (by.via) return `Only ${who} answers this approval card, in person: an answer a session gives for its person does not count. Answer it on the web, or from a plain shell.`;
   if (!asked.includes(String(by.user_id))) return `Only ${who} answers this approval card: it asks them, not you.`;
-  const approving = verdict?.status === "answered" && optionIsShip(row.options[verdict.answer_index ?? -1]?.label);
+  const approving = verdict?.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
   const barred = !row.approval.run_id || row.approval.reason === "held";
   if (approving && barred && row.approval.pr_number !== undefined && String(await prAuthor(ctx, row.approval.repository, row.approval.pr_number)) === String(by.user_id)) {
     const others = names.length > 1 ? `; ${who} can, besides you` : "";
@@ -405,7 +405,7 @@ async function settleApprovalCard(
 ): Promise<void> {
   if (by.kind !== "user" || !by.user_id) return;
   const a = row.approval;
-  if (verdict.status === "answered" && optionIsShip(row.options[verdict.answer_index ?? -1]?.label)) {
+  if (verdict.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1])) {
     const asked = (a.asked ?? row.asked_user_ids ?? []).some((id) => String(id) === String(by.user_id));
     const authorBarred = !a.run_id || a.reason === "held";
     if (by.via || !asked || (authorBarred && a.pr_number !== undefined && String(await prAuthor(ctx, a.repository, a.pr_number)) === String(by.user_id))) return;

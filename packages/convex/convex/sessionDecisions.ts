@@ -77,7 +77,7 @@ import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
-import { CARD_GATE_NODE_ID, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { CARD_GATE_NODE_ID, optionVerdict, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
@@ -89,6 +89,7 @@ export const optionValidator = v.object({
   risk: v.optional(v.string()),
   // A published page of its own (the-line.md L6), rendered as a comparison row.
   page_slug: v.optional(v.string()),
+  route: v.optional(v.string()), // the gate edge it takes, a verdict or a gate key (lib/gateChoices.ts alignGateChoices)
 });
 
 export const formValidator = v.object({
@@ -227,14 +228,15 @@ export { roleOfConversation } from "./lib/actor";
 // read the answer 1 by position as Ship, and the ladder still said
 // "recommends 1" beside a Ship note.
 async function followOptions(ctx: Ctx, row: DecisionRow, options: DecisionRow["options"], now: number): Promise<{ hops?: Hop[] }> {
-  if (JSON.stringify(row.options.map((o) => o.label)) === JSON.stringify(options.map((o) => o.label))) return {};
+  const sameWords = JSON.stringify(row.options.map((o) => o.label)) === JSON.stringify(options.map((o) => o.label));
+  if (sameWords && JSON.stringify(row.options.map((o) => o.route ?? "")) === JSON.stringify(options.map((o) => o.route ?? ""))) return {};
   if (row.workflow_run_id) {
     const run = await ctx.db.get(row.workflow_run_id);
     if (run?.gate_choices && String(run.gate_decision_id ?? "") === String(row._id)) {
       await ctx.db.patch(run._id, { gate_choices: gateMirror(options, run.gate_choices), updated_at: now });
     }
   }
-  if (!row.hops?.some((h: Hop) => h.recommendation !== undefined)) return {};
+  if (sameWords || !row.hops?.some((h: Hop) => h.recommendation !== undefined)) return {};
   const moves = optionMoves(row.options, options);
   return { hops: row.hops.map((h: Hop) => (h.recommendation === undefined ? h : { ...h, recommendation: moves[h.recommendation] })) };
 }
@@ -1119,7 +1121,7 @@ async function closeStackIfDone(ctx: Ctx, stackId: Id<"decision_stacks"> | undef
 export type AskArgs = {
   session_id: string;
   question: string;
-  options: Array<{ label: string; description?: string; body_md?: string; evidence?: { label: string; url: string }[]; cost?: string; risk?: string; page_slug?: string }>;
+  options: Array<{ label: string; description?: string; body_md?: string; evidence?: { label: string; url: string }[]; cost?: string; risk?: string; page_slug?: string; route?: string }>;
   context_md?: string;
   report_slug?: string;
   /** A change card (LE10) the decision is about; rendered natively by the web. */
@@ -1576,7 +1578,8 @@ export const edit = mutation({
     const now = Date.now();
 
     const question = args.question ?? row.question;
-    const options = args.options ?? row.options;
+    // An option given again in the same words keeps the route it was posted with unless the edit names a new one.
+    const options = args.options?.map((o) => (o.route || !row.options.find((x) => x.label === o.label)?.route ? o : { ...o, route: row.options.find((x) => x.label === o.label)!.route })) ?? row.options;
     const blocking = args.blocking ?? row.blocking;
     const kind = (args.kind ?? row.kind ?? "single") as DecisionKind;
     const form = args.form ?? row.form;
@@ -1934,6 +1937,7 @@ export async function listAnsweredSinceCore(
       question: r.question,
       options: r.options.map((o) => o.label),
       ...resolvedSummary(r),
+      ...(r.answer_index !== undefined && optionVerdict(r.options[r.answer_index]) ? { answer_verdict: optionVerdict(r.options[r.answer_index]) } : {}),
       answered_by: by
         ? { kind: by.kind, name: by.kind === "role" ? await nameOf("org_roles", by.id) : by.kind === "user" ? await nameOf("users", by.id) : undefined }
         : r.resolved_by

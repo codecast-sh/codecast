@@ -1,5 +1,5 @@
 import type { DecisionAnswerInput, SessionDecisionItem } from "../store/inboxStore";
-import { verdictOfOption } from "@codecast/shared/contracts/changeCard";
+import { optionVerdict } from "@codecast/shared/contracts/changeCard";
 
 // A decision's answer in progress (decisions-as-documents.md D1 / D4), as kept
 // in the store's `drafts` by useDecisionDraft, and the rules that turn it into
@@ -82,8 +82,8 @@ export function buildDecisionAnswer(
   return null;
 }
 
-/** Whether answering this option sends the builder a note: a Revise ("Revise: tighten the close"), on any decision. */
-export const takesReviseNote = (label: string | undefined): boolean => verdictOfOption(label) === "revise";
+/** Whether answering this option sends the builder a note: a Revise, by its route or its words ("Revise: tighten the close"), on any decision. */
+export const takesReviseNote = (option: { label?: string; route?: string } | undefined): boolean => optionVerdict(option) === "revise";
 
 /** A Revise answer with the person's note, or null while the note is empty. The note rides as the answer's text,
  *  after "Revise:", so the agent and the run read it as the verdict plus what to change. */

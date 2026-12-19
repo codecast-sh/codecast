@@ -5905,6 +5905,7 @@ export default defineSchema({
         // A published page of its own (the-line.md L6): a mockup or a report
         // the option is judged by; rendered as a comparison row.
         page_slug: v.optional(v.string()),
+        route: v.optional(v.string()), // the gate edge it takes (--option-route)
       })
     ),
     // A gate on the line (the-line.md L4): the run this decision pauses and

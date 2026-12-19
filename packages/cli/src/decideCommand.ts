@@ -70,6 +70,7 @@ export interface DecideOption {
   // on the rows it returns. A spec may carry `page` instead: a file to
   // publish or an existing slug or url, resolved before the ask is sent.
   page_slug?: string;
+  route?: string; // the gate edge the option takes: ship, revise, drop or a gate key (--option-route)
   page_url?: string;
   page?: string;
 }
@@ -181,15 +182,8 @@ export function parseAnswerSpec(
   return { answer_index: idx(raw) };
 }
 
-// `--option-body 2=body.md` and `--option-page 2=mockup.html`: one grammar,
-// n=file, for every flag that attaches a file to option n.
-export function parseOptionFileArg(raw: string, flag: string, example: string): { index: number; file: string } {
-  const m = raw.match(/^(\d+)\s*[=:]\s*(.+)$/);
-  if (!m) throw new Error(`${flag} expects n=file (e.g. ${example}), got "${raw}"`);
-  return { index: parseInt(m[1], 10) - 1, file: m[2].trim() };
-}
-export const parseOptionBodyArg = (raw: string) => parseOptionFileArg(raw, "--option-body", "2=why-b.md");
-export const parseOptionPageArg = (raw: string) => parseOptionFileArg(raw, "--option-page", "2=mockup-b.html");
+export { parseOptionBodyArg, parseOptionFileArg, parseOptionPageArg } from "./decideOptions";
+import { applyOptionRoutes, parseOptionBodyArg, parseOptionPageArg } from "./decideOptions";
 
 // An option page reference that is already published: a codecast page url
 // (…/a/<slug>) or a bare slug. Anything else is a file to publish. A path
@@ -493,7 +487,7 @@ export function formatAnsweredList(rows: AnsweredRow[]): string {
 const CONFIDENCE_BANDS: ReadonlyArray<[number, number]> = [[0, 49], [50, 69], [70, 79], [80, 89], [90, 99], [100, 100]];
 
 /** The route an answer took: a card's answer that opens with neither Ship nor Drop goes back to the build, as a Revise. */
-export const answeredVerdict = (r: AnsweredRow): ChangeVerdict => verdictOfOption(r.answer_label) ?? "revise";
+export const answeredVerdict = (r: AnsweredRow): ChangeVerdict => r.answer_verdict ?? verdictOfOption(r.answer_label) ?? "revise";
 
 /**
  * Whether the cards' confidence can be trusted: answered cards grouped by the
@@ -525,6 +519,7 @@ export interface AnsweredRow {
   question: string;
   options: string[];
   answer_label?: string;
+  answer_verdict?: ChangeVerdict; // the chosen option's verdict, by its route else its words (optionVerdict)
   answer_text?: string;
   answered_by?: { kind: string; name?: string };
   resolved_at?: number;
@@ -727,7 +722,7 @@ function runDecisionKit(args: string[], serve = false): void {
 export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   ls: { usage: "cast decide ls [--mine | --stack <ds-N> | --answered-since <time>] [--json]", summary: "This session's decisions with their answers; --mine every pending one you hold; --answered-since a team's answered cards", flags: ["--mine", "--stack", "--answered-since", "--team", "--limit", "--calibration", "--session", "--json"] },
   show: { usage: "cast decide show <sd-N> [--json]", summary: "One decision with its document, ladder and answer", flags: ["--json"] },
-  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--report", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
+  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--option-route", "--report", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
   cancel: { usage: "cast decide cancel [sd-N] [--note -]", summary: "Withdraw this session's open decision when it no longer applies (default: the open one); another session's, with --note saying why, and that session is told", flags: ["--note", "--session", "--json"] },
   answer: { usage: 'cast decide answer <sd-N> <n | "1,3" | "2>1>3"> [--note -] [--form k=v]', summary: "Answer a decision: as a person at a plain shell, as the holder role under a grant, or for your human at their explicit word", flags: ["--note", "--form", "--for-human", "--json"] },
   recommend: { usage: "cast decide recommend <sd-N> <n> [--note -]", summary: "As a role on the decision's ladder, recommend an option to the people who decide", flags: ["--note", "--session", "--json"] },
@@ -779,6 +774,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option("--to <who>", "Who answers: a person's name, email or @handle in the session's workspace (repeatable; default: whoever the session reports to). pass: the one teammate it goes to", (val: string, acc: string[]) => [...acc, val], [] as string[])
     .option("--doc <file>", stdinText("Markdown document as the decision's long body (creates a decision doc)"))
     .option("--spec <file>", "JSON spec: { question, kind, category, options[{label,description,body_md,evidence,cost,risk,page}], form{fields}, doc_md, task, station, stack, advisory, default, impact, impact_reason }")
+    .option("--option-route <n=route>", "The gate edge option n takes, ship|revise|drop or a gate's key (repeatable): --option-route 1=ship. A run's gate routes the answer by it", (val: string, acc: string[]) => [...acc, val], [] as string[])
     .option(
       "--option-body <n=file>",
       "Markdown body for option n (repeatable): --option-body 2=why-b.md",
@@ -872,6 +868,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (!optionList || index < 0 || index >= optionList.length) fail(`--option-body ${raw}: no option ${index + 1}.`);
         optionList[index] = { ...optionList[index], body_md: bodyFromArg(file, "--option-body") };
       }
+      try { if ((options.optionRoute as string[]).length) applyOptionRoutes(optionList, options.optionRoute as string[]); } catch (err) { fail(err instanceof Error ? err.message : String(err)); }
 
       const contextMd: string | undefined = options.context?.trim() || spec?.context_md?.trim() || undefined;
 

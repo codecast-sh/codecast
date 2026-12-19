@@ -24,6 +24,20 @@ describe("alignGateChoices", () => {
     expect(mirror.map((c) => c.key)).toEqual(["S", "R", "R", "D"]);
     expect(mirror[0].target).toBe("trial_ship");
   });
+  // sd-7330: "Yes, ship it all as built" names no verdict, and its words alone routed it nowhere.
+  test("in a run's mirror an option posted with a route takes that edge, whatever its words or order", () => {
+    const options = [
+      { label: "Ship the teammate list, hold request sharing", route: "revise" },
+      { label: "Yes, ship it all as built", route: "ship" },
+      { label: "No, keep things as they are", route: "drop" },
+      { label: "Start the holdout", route: "S" },
+    ];
+    expect(gateMirror(options, gate).map((c) => c.target)).toEqual(["revise_build", "trial_ship", "trial_drop", "trial_ship"]);
+    expect(gateMirror([{ label: "Ship it", route: "hold" }], gate)[0].key).toBe("");
+  });
+  test("a route reorders nothing outside the gate mirror (optionMoves still follows words)", () => {
+    expect(optionMoves([{ label: "Ship it" }, { label: "Drop it" }], [{ label: "Drop it", route: "drop" }, { label: "Ship it", route: "ship" }] as any)).toEqual([1, 0]);
+  });
   test("an option that names no edge carries no key", () => {
     expect(alignGateChoices([{ label: "Ask Jason first" }], gate)).toEqual([null]);
   });

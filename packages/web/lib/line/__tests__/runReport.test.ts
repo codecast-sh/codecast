@@ -89,10 +89,13 @@ describe("runPath", () => {
   });
 
   test("a card answered with a yes to merge, by either label, reads approved until the ship step starts", () => {
-    const answered = (gate_answer: string): ReportRun => ({ ...shippedRun, status: "running", current_node_id: "decide", gate_answer, node_statuses: shippedRun.node_statuses!.slice(0, 12) });
+    const answered = (gate_answer: string, gate_response = gate_answer.match(/^\[(\w+)\]/)?.[1]): ReportRun => ({ ...shippedRun, status: "running", current_node_id: "decide", gate_answer, gate_response, node_statuses: shippedRun.node_statuses!.slice(0, 12) });
     expect(runOutcome(answered("[S] Approve merge :: Merge the change")).text).toBe("Approved: waiting for the ship step to start.");
     expect(runOutcome(answered("[S] Ship :: Land the change")).text).toBe("Approved: waiting for the ship step to start.");
     expect(runOutcome(answered("[R] Revise :: Send it back")).text).toBe("Working: at Decide.");
+    // The edge the answer took decides, whatever the option's words say.
+    expect(runOutcome(answered("Ship the teammate list as built", "R")).text).toBe("Working: at Decide.");
+    expect(runOutcome(answered("Agents may answer them, as built", "S")).text).toBe("Approved: waiting for the ship step to start.");
   });
 
   test("a card taken back, a run cut off, a station interrupted: none reads as a failure or as under way", () => {

@@ -23,6 +23,12 @@ describe("unlandedFix", () => {
     expect(unlandedFix({ status: "open", history: h({ attempts: [failed] }) })).toBeNull();
     expect(unlandedFix({ status: "done", history: h({ attempts: [failed] }) }, { shipOutput })).toBeNull();
   });
+  test("a routed answer is read by its route: a ship-routed option in other words waits to land, a revise-routed 'Ship ...' does not", () => {
+    const shipOutput = "refusing to land: codecast/line-ct-58259 is behind origin/main; rebase first";
+    const routed = (answer: string, ship: boolean) => h({ attempts: [attempt({ ended: "failed" as never, card: { ...card, answer, ship } as never })] });
+    expect(unlandedFix({ status: "open", history: routed("Yes, ship it all as built", true) }, { shipOutput })).toMatchObject({ behind: "main" });
+    expect(unlandedFix({ status: "open", history: routed("Ship the teammate list, hold request sharing", false) }, { shipOutput })).toBeNull();
+  });
   test("findings back after an approval nothing landed: still approved, not merged", () => {
     expect(unlandedFix({ status: "done", history: h({ cameBack: true }) })).toMatchObject({ runId: "r1", behind: null });
   });
