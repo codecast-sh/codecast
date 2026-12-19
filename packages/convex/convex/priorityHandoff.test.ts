@@ -31,6 +31,8 @@ async function passed() {
     for (const [conv, line] of [[w.c1, "ship the sync fix"], [w.c3, "my private aside"]] as const) {
       await ctx.db.insert("priority_notes", { priority_id: p1, owner: ada, text: "a note", wake: false, source_conversation_id: conv, source_line: line, source_kind: "session", created_at: NOW } as any);
     }
+    // Its progress: a goal change and the estimate written with it, sharing a moment.
+    for (const kind of ["goal", "estimate"] as const) await ctx.db.insert("priority_progress", { priority_id: p1, owner: ada, kind, created_at: NOW } as any);
     // A private session of Ada's that she and Bea already co-own: Bea reads it as an owner.
     const both = await ctx.db.insert("conversations", {
       user_id: ada, team_id: acme, agent_type: "claude_code", session_id: "both", short_id: "jx7both", title: "Ours",
@@ -66,6 +68,7 @@ describe("passing a priority to a teammate", () => {
       const corrections = await ctx.db.query("priority_corrections").withIndex("by_priority_created", (q) => q.eq("priority_id", p1)).collect();
       const notes = await ctx.db.query("notifications").collect();
       const told = await ctx.db.query("priority_notes").withIndex("by_priority_created", (q) => q.eq("priority_id", p1)).collect();
+      const progress = await ctx.db.query("priority_progress").withIndex("by_priority_created", (q) => q.eq("priority_id", p1)).collect();
       return {
         owner: String(p.user_id), person_pos: p.person_pos,
         assignees,
@@ -75,6 +78,7 @@ describe("passing a priority to a teammate", () => {
         both: await owners(both),
         corrections: corrections.map((c) => String(c.user_id)),
         told: told.map((n) => [String(n.owner), n.source_line ?? null]),
+        progress: progress.map((e) => String(e.owner)),
         notified: notes.filter((n: any) => String(n.recipient_user_id) === String(bea)).map((n: any) => n.type),
         notice: notes.filter((n: any) => String(n.recipient_user_id) === String(bea)).map((n: any) => [n.entity_type, n.entity_id, n.message]),
       };
@@ -92,6 +96,7 @@ describe("passing a priority to a teammate", () => {
     expect(after.corrections).toEqual([String(bea)]);
     // The notes go with it; the line quoted from her private session stays behind.
     expect(after.told).toEqual([[String(bea), "ship the sync fix"], [String(bea), null]]);
+    expect(after.progress).toEqual([String(bea), String(bea)]);
     // Told once (no session per session or task).
     expect(after.notified.filter((type: string) => type === "task_assigned")).toEqual([]);
     expect(after.notified.filter((type: string) => type === "priority_passed").length).toBe(1);

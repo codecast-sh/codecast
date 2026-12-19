@@ -4,6 +4,7 @@
 // with "No goal agreed yet" while none is written; opening the priority's screen,
 // which holds the goal whole. The line says the goal's brief (`goal_brief`,
 // display only) when its session wrote one, else the done condition itself.
+// Its session's progress estimate sits at its end, a short bar and its percent.
 // An evaluating priority's line wears the flag filled in the rank's cyan and, at
 // its end, when its session next checks the goal ("in 40m", "check due"; web
 // lib/priorityList checkLabel). It never draws the session's state: the session
@@ -17,7 +18,8 @@ import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { seedComposer } from '@codecast/web/lib/composerPrefill';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
-import type { PriorityRow } from '@codecast/shared/contracts/priorities';
+import { progressWord, type PriorityProgress, type PriorityRow } from '@codecast/shared/contracts/priorities';
+import { relTimeShort } from '@codecast/shared/time';
 import { checkLabel, goalParts, type PrioritySessionLine } from '@codecast/web/lib/priorityList';
 import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
 import { GoalGlyph } from '@codecast/web/components/priorities/GoalGlyph';
@@ -49,7 +51,7 @@ export function HourglassMark({ size, testID }: { size: number; testID?: string 
 }
 
 /** Its goal line, opening the priority's screen; nothing for a priority no session runs. */
-export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 'session_run' | 'done_when' | 'goal_brief' | 'status' | 'check_at'> }) {
+export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 'session_run' | 'done_when' | 'goal_brief' | 'status' | 'check_at' | 'progress'> }) {
   const Theme = useTheme();
   const router = useRouter();
   if (!row.session_run) return null;
@@ -61,7 +63,7 @@ export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 
       onPress={() => router.push(`/priority/${row.short_id}` as never)}
       activeOpacity={0.6}
       accessibilityRole="link"
-      accessibilityLabel={goal ? `Goal: ${goal}. Opens the priority` : 'No goal agreed yet. Opens the priority'}
+      accessibilityLabel={`${goal ? `Goal: ${goal}.` : 'No goal agreed yet.'}${row.progress ? ` ${row.progress.pct}% done.` : ''} Opens the priority`}
       testID={`priorities-goal-line-${row.short_id}`}
     >
       <RNView style={styles.mark}>
@@ -70,6 +72,7 @@ export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 
           : <GoalMark defined={!!goal} size={13} testID={goal ? 'priorities-goal' : 'priorities-no-goal'} />}
       </RNView>
       <RNText style={[styles.text, { color: goal ? Theme.textMuted : Theme.textDim }]} numberOfLines={1} testID="priorities-goal-text">{goal || 'No goal agreed yet'}</RNText>
+      {row.progress ? <ProgressMeter progress={row.progress} /> : null}
       {evaluating && row.check_at != null ? <CheckAt at={row.check_at} /> : null}
     </TouchableOpacity>
   );
@@ -87,8 +90,46 @@ function CheckAt({ at }: { at: number }) {
   );
 }
 
+/** A bar `width` wide filled to the percent, in the rank's cyan (web PriorityProgress Bar). */
+function Bar({ pct, width }: { pct: number; width: number }) {
+  const Theme = useTheme();
+  return (
+    <RNView style={[styles.bar, { width, backgroundColor: mixColor(Theme.borderLight, 60, Theme.bg) }]}>
+      <RNView style={[styles.barFill, { width: `${Math.max(0, Math.min(100, pct))}%`, backgroundColor: mixColor(Theme.cyan, 70, Theme.text) }]} />
+    </RNView>
+  );
+}
+
+/** The goal line's estimate at its end: its percent alone, "~" when its session is unsure; a phone row is too narrow for the bar web shows beside it (web PriorityProgress ProgressMeter). */
+function ProgressMeter({ progress }: { progress: PriorityProgress }) {
+  const Theme = useTheme();
+  return (
+    <RNView style={styles.meter} testID="priorities-goal-progress">
+      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.check, { color: Theme.textDim }]}>{progressWord(progress)}</RNText>
+    </RNView>
+  );
+}
+
+const ago = (age: string) => (age === 'now' ? 'just now' : `${age} ago`);
+
+/** Under the screen's goal: the estimate with its confidence and age, then its basis; or that a goal change reset it (web PriorityProgress ProgressSummary). */
+function ProgressSummary({ progress, reset }: { progress?: PriorityProgress; reset?: boolean }) {
+  const Theme = useTheme();
+  const now = useNowWhen((n) => (progress ? relTimeShort(progress.at, n) : ''), 60_000);
+  if (!progress) return reset ? <RNText style={styles.empty} testID="priority-progress-reset">Reset by new goal · not estimated yet</RNText> : null;
+  return (
+    <RNView style={styles.summary} testID="priority-progress">
+      <RNView style={styles.meter}>
+        <Bar pct={progress.pct} width={80} />
+        <RNText style={[styles.check, { color: Theme.textMuted }]}>{`${progress.pct}% done · ${progress.confidence} confidence · ${ago(relTimeShort(progress.at, now))}`}</RNText>
+      </RNView>
+      <RNText style={styles.part} testID="priority-progress-basis">{progress.basis}</RNText>
+    </RNView>
+  );
+}
+
 /** The priority screen's Goal: a small heading (its flag filled while its session evaluates the goal, as the list's line), then its conditions as a quiet list, or "No goal agreed yet". */
-export function GoalSection({ goal, evaluating }: { goal: string | undefined; evaluating?: boolean }) {
+export function GoalSection({ goal, evaluating, progress, reset }: { goal: string | undefined; evaluating?: boolean; progress?: PriorityProgress; reset?: boolean }) {
   const parts = goal?.trim() ? goalParts(goal) : [];
   return (
     <RNView style={styles.section} testID="priority-goal">
@@ -106,6 +147,7 @@ export function GoalSection({ goal, evaluating }: { goal: string | undefined; ev
           <RNText style={[styles.part, styles.bulletText]} testID="priority-goal-part">{p}</RNText>
         </RNView>
       )) : null}
+      <ProgressSummary progress={progress} reset={reset} />
     </RNView>
   );
 }
@@ -167,6 +209,10 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   bulleted: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   bullet: { width: 4, height: 4, borderRadius: 2, marginTop: 8, backgroundColor: Theme.textDim, opacity: 0.7 },
   bulletText: { flex: 1, minWidth: 0 },
+  meter: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  bar: { height: 4, borderRadius: 2, overflow: 'hidden' },
+  barFill: { position: 'absolute', top: 0, bottom: 0, left: 0, borderRadius: 2 },
+  summary: { gap: 2, marginTop: 4 },
   button: {
     flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, minHeight: 44, paddingHorizontal: 14, borderRadius: 8,
     backgroundColor: Theme.bgAlt, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.borderLight,
