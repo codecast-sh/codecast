@@ -1547,8 +1547,9 @@ export function gatePayload(node: WorkflowNode, graph: WorkflowGraph, context: R
     ...(card && "proposal" in card ? { proposal: card.proposal } : {}),
     ...(card && "judge_fix" in card ? { judge_fix: card.judge_fix } : {}),
     // The presenting station the gate names, and its session when it ran: such a gate asks only the card it posted.
+    // By full conversation id when it has one: a shared short id sent ct-86756's gate to another session, back to Build.
     ...(node.asker ? { asker: node.asker } : {}),
-    ...(node.asker && context[`${node.asker}.session_id`] ? { asker_session_id: context[`${node.asker}.session_id`] } : {}),
+    ...(node.asker && (context[`${node.asker}.conversation_id`] || context[`${node.asker}.session_id`]) ? { asker_session_id: context[`${node.asker}.conversation_id`] || context[`${node.asker}.session_id`] } : {}),
     ...reaskSince(context), // what stopped the run since a gate was last answered, for a card asked again (ct-109650)
   };
 }

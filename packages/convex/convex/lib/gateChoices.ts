@@ -67,7 +67,8 @@ export async function standingCard(
   nodeId: string,
   askerRef: string | undefined,
 ) {
-  const asker = askerRef ? run.node_statuses?.find((n) => n.session_id === askerRef) : undefined;
+  // The runner names the asker by its full conversation id when it has one; the run's row keeps the short id it reported.
+  const asker = askerRef ? run.node_statuses?.find((n) => !!n.session_id && (n.session_id === askerRef || (n.session_id.length >= 7 && askerRef.startsWith(n.session_id)))) : undefined;
   const presentedAt = asker?.started_at ?? Infinity;
   // A presenting visit a resume abandoned (resumeRunAt clears a running station's start) presented nothing, so an answer
   // the run never took an edge on still stands (ct-113062 resumed at Decide reads Ashot's Ship on sd-7221). One it routed

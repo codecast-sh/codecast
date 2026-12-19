@@ -198,6 +198,16 @@ describe("a gate holds on a card still with its readers", () => {
     expect(card?._id).toBe(asked.id);
     expect(card?.status).toBe("checking");
   });
+
+  // The runner names its presenting station by full conversation id; the run's row keeps the 7-character short id the
+  // runner reported. An answer given after that station presented is still the gate's (ct-86756).
+  test("standingCard finds the asker's visit when it is named by full id and the row holds its short id", async () => {
+    const { ctx, row } = await world(false);
+    Object.assign(row(), { status: "answered", answer_index: 0, resolved_at: 200 });
+    const run = { _id: "workflow_runs_1", node_statuses: [{ node_id: "build", session_id: "convers", started_at: 100 }] };
+    expect((await standingCard(ctx, run, "conversations_plain", "decide", "conversations_plain"))?._id).toBe(row()._id);
+    expect(await standingCard(ctx, run, "conversations_plain", "decide", "kx9unrelated0")).toBeNull();
+  });
 });
 
 describe("the page-less refusal", () => {

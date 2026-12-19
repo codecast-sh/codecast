@@ -1442,6 +1442,8 @@ describe("gatePayload asker", () => {
     expect(graphToPushPayload(g).nodes.find((n) => n.id === "decide")).toMatchObject({ asker: "card_write" });
     expect(gatePayload(node, g, { "card_write.session_id": "sess-card" })).toMatchObject({ asker_session_id: "sess-card" });
     expect(gatePayload(node, g, {})).not.toHaveProperty("asker_session_id");
+    // A short id can be shared by two sessions, so the full conversation id goes when the runner has it (ct-86756).
+    expect(gatePayload(node, g, { "card_write.session_id": "jx7agpk", "card_write.conversation_id": "jx7agpkvwtdhhk9p9hn0az2fx98m1zyt" })).toMatchObject({ asker_session_id: "jx7agpkvwtdhhk9p9hn0az2fx98m1zyt" });
   });
   // The server finds the run's change session itself (workflow_runs.pauseAtGate); its validator refuses any field it
   // does not declare, so a payload naming the subject stopped every run nobody's session started at its gate (ct-113347).
