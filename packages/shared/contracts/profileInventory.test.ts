@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { isCodexProfileId, MAX_CODEX_MODELS_PER_PROFILE, MAX_CODEX_PROFILES, normalizeCodexProfileInventory } from "./codexProfile";
+import { isClaudeProviderModelId, isClaudeProviderModelName } from "./modelOptions";
 import { normalizeProfileInventory } from "./profileInventory";
 
-const rules = { maxProfiles: 2, maxModels: 3, isId: (id: string) => /^[a-z]+$/.test(id) };
+const rules = { maxProfiles: 2, maxModels: 3, isId: (id: string) => /^[a-z]+$/.test(id), isModelId: isClaudeProviderModelId, isModelName: isClaudeProviderModelName };
 const models = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `p/m${i}` }));
 
 describe("normalizeProfileInventory", () => {
@@ -25,6 +26,12 @@ describe("normalizeProfileInventory", () => {
   test("drops an id the agent's rule refuses, a repeat, and a model that is not drawable", () => {
     const kept = normalizeProfileInventory({ profiles: [{ id: "A1", models: [] }, { id: "a", models: [{ id: "p/m" }, { id: "p/m" }, { id: "bad model" }, { id: "p/n", name: "https://x.invalid" }] }, { id: "a", models: [] }] }, rules)!;
     expect(kept.profiles).toEqual([{ id: "a", models: [{ id: "p/m" }, { id: "p/n" }] }]);
+  });
+
+  test("a model id and name pass the agent's own rule, not a fixed one", () => {
+    const own = { ...rules, isModelId: (id: string) => id.startsWith("ok-"), isModelName: (name: string) => name.length < 4 };
+    const kept = normalizeProfileInventory({ profiles: [{ id: "a", models: [{ id: "ok-1", name: "short" }, { id: "p/m" }, { id: "ok-2", name: "m" }] }] }, own)!;
+    expect(kept.profiles[0].models).toEqual([{ id: "ok-1" }, { id: "ok-2", name: "m" }]);
   });
 
   test("returns null without a profile list and ignores keys it does not know", () => {

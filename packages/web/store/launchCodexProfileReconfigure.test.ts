@@ -1,0 +1,154 @@
+import { describe, expect, it, beforeEach } from "bun:test";
+import { useInboxStore } from "./inboxStore";
+
+// A Codex stub picked onto another profile while its create is still parked
+// (offline outbox): the pick must reach the server at rekey, as one
+// reconfigureSession carrying codex_profile and the profile's own model id.
+// Without it the server keeps the create's profile while the picker shows the
+// new one.
+
+const REAL_ID = "jx7000000000000000000000000codex";
+const BASE = { agent_type: "codex", project_path: "/Users/me/proj", git_root: "/Users/me/proj" };
+const ROSTER = [
+  {
+    device_id: "laptop",
+    codex_profiles: { hash: "a", collected_at: 1, can_launch: true, profiles: [{ id: "work", models: [{ id: "gpt-x" }] }, { id: "personal", models: [{ id: "gpt-y" }] }] },
+    claude_profiles: { hash: "c", collected_at: 1, can_launch: true, profiles: [{ id: "zai", models: [{ id: "glm-5.4", aliases: [] }] }] },
+  },
+  { device_id: "desktop" },
+];
+
+let refuse: string | null = null;
+function fakeDispatch() {
+  const calls: Array<{ action: string; args: any[] }> = [];
+  (useInboxStore.getState() as any)._setDispatch((action: string, args: any[]) => {
+    calls.push({ action, args });
+    if (refuse && action === "convCommand" && args[1] === "reconfigureSession") return Promise.reject(new Error(refuse));
+    return Promise.resolve(undefined);
+  });
+  return calls;
+}
+
+/**
+ * A parked stub holding `snapshot` (what its create carried) and `row` (what is on it now), then the create landing.
+ * A row on another agent than the create's got there through setConversationAgent (which locks it until the server
+ * echoes), and the echo carries the agent the create made.
+ */
+async function land(stubId: string, snapshot: Record<string, unknown>, row: Record<string, unknown>) {
+  const calls = fakeDispatch();
+  const created = { ...BASE, ...snapshot };
+  const { agent_type: rowAgent, ...rest } = { ...BASE, ...row } as Record<string, any>;
+  useInboxStore.setState({
+    machineRoster: ROSTER,
+    sessions: { [stubId]: { _id: stubId, session_id: stubId, title: "New session", ...BASE, agent_type: created.agent_type, message_count: 0, is_idle: true, has_pending: false, updated_at: Date.now(), _launchSnapshot: created } as any },
+    conversations: {},
+    pendingMessages: {},
+    pendingSessionCreates: {},
+  } as any);
+  if (rowAgent !== created.agent_type) useInboxStore.getState().setConversationAgent(stubId, rowAgent);
+  useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [stubId]: { ...s.sessions[stubId], ...rest } } }) as any);
+  useInboxStore.getState().syncTable("sessions", [{ _id: REAL_ID, session_id: stubId, title: "New session", ...BASE, agent_type: created.agent_type, message_count: 0, is_idle: true, has_pending: false, updated_at: Date.now() } as any]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return calls.find((c) => c.action === "convCommand" && c.args[1] === "reconfigureSession")?.args[2];
+}
+
+describe("the parked create's launch reconfigure with a codex profile", () => {
+  beforeEach(() => {
+    refuse = null;
+    useInboxStore.setState({ sessions: {}, conversations: {}, pendingMessages: {}, pendingSessionCreates: {}, bucketAssignments: {}, activeBucketFilter: null } as any);
+  });
+
+  it("a profile picked while the create is in flight is sent with its own model at rekey", async () => {
+    // The create carried `work` on gpt-x; the picker then moved the stub to `personal` on gpt-y.
+    const stub = "codexpickinflightaaaaa";
+    const calls = fakeDispatch();
+    useInboxStore.setState({ machineRoster: ROSTER, sessions: {}, conversations: {}, pendingMessages: {}, pendingSessionCreates: {} } as any);
+    const store = useInboxStore.getState();
+    store.setConversationCodexProfile(stub, "work", "gpt-x");
+    useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [stub]: { ...s.sessions[stub], _id: stub, session_id: stub, title: "New session", ...BASE, target_device_id: "laptop", message_count: 0, is_idle: true, has_pending: false, updated_at: Date.now() } } }) as any);
+    void store.createSession({ ...BASE, session_id: stub, target_device_id: "laptop", codex_profile: "work", model: "gpt-x" } as any).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    useInboxStore.getState().setConversationCodexProfile(stub, "personal", "gpt-y");
+    useInboxStore.getState().syncTable("sessions", [{ _id: REAL_ID, session_id: stub, title: "New session", ...BASE, message_count: 0, is_idle: true, has_pending: false, updated_at: Date.now() } as any]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const args = calls.find((c) => c.action === "convCommand" && c.args[1] === "reconfigureSession")?.args[2];
+    expect(args).toMatchObject({ agent_type: "codex", codex_profile: "personal", model: "gpt-y" });
+    const row: any = useInboxStore.getState().sessions[REAL_ID];
+    expect(row).toMatchObject({ codex_profile: "personal", codex_profile_model: "gpt-y" });
+  });
+
+  it("sends the profile and the profile's model id picked after the create was parked", async () => {
+    const args = await land("codexparkedpickaaaaaaa", {}, { codex_profile: "personal", model: "gpt-y", codex_profile_model: "gpt-y", target_device_id: "laptop" });
+    expect(args).toMatchObject({ codex_profile: "personal", model: "gpt-y" });
+    expect(args).not.toHaveProperty("claude_profile");
+  });
+
+  it("a profile with no model of its own asks for the profile's default", async () => {
+    const args = await land("codexparkeddefaultaaaa", { codex_profile: "work", model: "gpt-x" }, { codex_profile: "personal", target_device_id: "laptop" });
+    expect(args).toMatchObject({ codex_profile: "personal", model: "default" });
+  });
+
+  it("leaving a profile the create carried sends an explicit null", async () => {
+    const args = await land("codexparkedleaveaaaaaa", { codex_profile: "work", model: "gpt-x" }, { target_device_id: "laptop" });
+    expect(args.codex_profile).toBeNull();
+    expect(args).not.toHaveProperty("claude_profile");
+  });
+
+  it("a stub with no profile before or after sends no codex profile at all", async () => {
+    const args = await land("codexparkednoneaaaaaaa", {}, { model: "gpt-5", effort: "high" });
+    expect(args).not.toHaveProperty("codex_profile");
+  });
+
+  it("a profile the stamped machine lacks is left, so the reconcile is not refused whole", async () => {
+    const args = await land("codexparkedlacksaaaaaa", {}, { codex_profile: "personal", model: "gpt-y", codex_profile_model: "gpt-y", target_device_id: "desktop", effort: "high" });
+    expect(args).toMatchObject({ codex_profile: null, model: "default", effort: "high" });
+    expect(useInboxStore.getState().sessions[REAL_ID]?.codex_profile).toBeUndefined();
+  });
+
+  it("a refused reconcile puts the row back to the profile the create carried", async () => {
+    refuse = "[Request ID: x] Server Error Uncaught Error: Update codecast on this machine to start sessions under a Codex profile";
+    await land("codexparkedrefusedaaaaa", { codex_profile: "work", model: "gpt-x" }, { codex_profile: "personal", model: "gpt-y", codex_profile_model: "gpt-y", target_device_id: "laptop" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(useInboxStore.getState().sessions[REAL_ID]).toMatchObject({ codex_profile: "work", codex_profile_model: "gpt-x", model: "gpt-x" });
+  });
+
+  // The picker switched the agent and picked a profile on the new one before the create's echo.
+  const CLAUDE_ON_ZAI = { agent_type: "claude_code", claude_profile: "zai", model: "glm-5.4" };
+  const CODEX_ON_WORK = { agent_type: "codex", codex_profile: "work", model: "gpt-x" };
+  const ROW_CLAUDE = { agent_type: "claude_code", claude_profile: "zai", claude_profile_model: "glm-5.4", model: "glm-5.4", target_device_id: "laptop" };
+  const ROW_CODEX = { agent_type: "codex", codex_profile: "work", codex_profile_model: "gpt-x", model: "gpt-x", target_device_id: "laptop" };
+
+  it("Claude zai switched to Codex work before the echo sends both profiles, the left one as null, and the row ends Codex on work", async () => {
+    const args = await land("switchclaudetocodexaaa", CLAUDE_ON_ZAI, ROW_CODEX);
+    expect(args).toMatchObject({ agent_type: "codex", claude_profile: null, codex_profile: "work", model: "gpt-x" });
+    expect(useInboxStore.getState().sessions[REAL_ID]).toMatchObject({ agent_type: "codex", codex_profile: "work", codex_profile_model: "gpt-x" });
+    expect(useInboxStore.getState().sessions[REAL_ID]?.claude_profile).toBeUndefined();
+  });
+
+  it("Codex work switched to Claude zai before the echo: the mirror", async () => {
+    const args = await land("switchcodextoclaudeaaa", CODEX_ON_WORK, ROW_CLAUDE);
+    expect(args).toMatchObject({ agent_type: "claude_code", codex_profile: null, claude_profile: "zai", model: "glm-5.4" });
+    expect(useInboxStore.getState().sessions[REAL_ID]).toMatchObject({ agent_type: "claude_code", claude_profile: "zai", claude_profile_model: "glm-5.4" });
+    expect(useInboxStore.getState().sessions[REAL_ID]?.codex_profile).toBeUndefined();
+  });
+
+  it("a refused switch plus pick (Claude zai to Codex work) puts both fields and the agent back, never Claude zai beside Codex work", async () => {
+    refuse = "[Request ID: x] Server Error Uncaught Error: Update codecast on this machine to start sessions under a Codex profile";
+    await land("switchrefusedclaudeaaa", CLAUDE_ON_ZAI, ROW_CODEX);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const row: any = useInboxStore.getState().sessions[REAL_ID];
+    expect(row).toMatchObject({ agent_type: "claude_code", claude_profile: "zai", claude_profile_model: "glm-5.4", model: "glm-5.4" });
+    expect(row.codex_profile).toBeUndefined();
+    expect(row.codex_profile_model).toBeUndefined();
+  });
+
+  it("a refused switch plus pick (Codex work to Claude zai) puts both fields and the agent back: the mirror", async () => {
+    refuse = "[Request ID: x] Server Error Uncaught Error: Update codecast on this machine to change a provider profile";
+    await land("switchrefusedcodexaaaaa", CODEX_ON_WORK, ROW_CLAUDE);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const row: any = useInboxStore.getState().sessions[REAL_ID];
+    expect(row).toMatchObject({ agent_type: "codex", codex_profile: "work", codex_profile_model: "gpt-x", model: "gpt-x" });
+    expect(row.claude_profile).toBeUndefined();
+    expect(row.claude_profile_model).toBeUndefined();
+  });
+});

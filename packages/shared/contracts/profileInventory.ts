@@ -1,11 +1,9 @@
 // What every agent after Claude reports for its machine-local profiles: an id
 // and the model ids that profile lists, with one rule for reading an untrusted
-// report. Codex and OpenCode differ only in their profile id rule and their
-// caps, so a new agent passes those and copies nothing. PURE isomorphic data
+// report. Codex and OpenCode differ only in their profile id and model rules and
+// their caps, so a new agent passes those and copies nothing. PURE isomorphic data
 // for the daemon, the server and the apps. Import it by path, never through a
 // barrel.
-
-import { isClaudeProviderModelId, isClaudeProviderModelName } from "./modelOptions";
 
 /** One model a profile lists. Readers fall back to `id`. */
 export interface ProfileInventoryModel {
@@ -41,6 +39,10 @@ export interface ProfileInventoryRules {
   maxModelsTotal?: number;
   /** The agent's profile id rule. */
   isId: (id: string) => boolean;
+  /** The agent's model id rule. */
+  isModelId: (id: string) => boolean;
+  /** The agent's model display name rule. */
+  isModelName: (name: string) => boolean;
 }
 
 /**
@@ -48,8 +50,7 @@ export interface ProfileInventoryRules {
  * profile or model is dropped alone, ids repeat once, counts are capped, and
  * null comes back when there is no profile list. Nothing the daemon adds
  * survives, so a path or a key it names by mistake is never stored. A model id
- * and name follow the same charset and no-URL discipline as a Claude provider
- * model.
+ * and name pass the agent's own rule.
  */
 export function normalizeProfileInventory(raw: unknown, rules: ProfileInventoryRules): Omit<DeviceProfileInventory, "hash"> | null {
   const report = raw as { collected_at?: unknown; profiles?: unknown; can_launch?: unknown; live_profile?: unknown } | null | undefined;
@@ -64,9 +65,9 @@ export function normalizeProfileInventory(raw: unknown, rules: ProfileInventoryR
     for (const model of profile.models) {
       if (models.size >= rules.maxModels || modelTotal >= (rules.maxModelsTotal ?? Infinity)) break;
       const modelId: unknown = model?.id;
-      if (typeof modelId !== "string" || !isClaudeProviderModelId(modelId) || models.has(modelId)) continue;
+      if (typeof modelId !== "string" || !rules.isModelId(modelId) || models.has(modelId)) continue;
       const name: unknown = model.name;
-      models.set(modelId, { id: modelId, ...(typeof name === "string" && isClaudeProviderModelName(name) ? { name } : {}) });
+      models.set(modelId, { id: modelId, ...(typeof name === "string" && rules.isModelName(name) ? { name } : {}) });
       modelTotal++;
     }
     profiles.set(id, { id, models: [...models.values()] });

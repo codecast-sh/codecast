@@ -13,15 +13,35 @@ import { useInboxStore } from "../store/inboxStore";
  */
 export function putBackCreatedProfile(
   conversationId: string,
-  created: { claude_profile?: string | null; model?: string | null } | undefined,
-  sent: { claude_profile?: string | null; model?: string | null },
+  created: { agent_type?: string; claude_profile?: string | null; codex_profile?: string | null; model?: string | null } | undefined,
+  sent: { agent_type?: string; claude_profile?: string | null; codex_profile?: string | null; model?: string | null },
 ): void {
-  if (!created || sent.claude_profile === undefined) return;
-  const shown = sent.claude_profile === null ? { profile: null, model: null } : { profile: sent.claude_profile, model: sent.model && sent.model !== "default" ? sent.model : null };
+  if (!created) return;
   const store = useInboxStore.getState();
   const row: any = store.sessions[conversationId] ?? store.conversations[conversationId];
-  if ((row?.claude_profile ?? null) !== shown.profile || (row?.claude_profile_model ?? null) !== shown.model) return;
-  const profile = created.claude_profile ?? null;
-  const model = profile ? created.model ?? null : null;
-  withoutUndo(() => store.setConversationClaudeProfile(conversationId, profile, model, { model: created.model ?? undefined }));
+  // Both are sent when the reconcile also switched the agent (the null clears the agent left): the row goes back whole.
+  const agents = (["claude", "codex"] as const).filter((agent) => sent[`${agent}_profile`] !== undefined);
+  if (agents.length === 0) return;
+  // The row shows the reconcile's paint, or already the create's own (the refused command took its paint back).
+  const stillOurs = agents.every((agent) => {
+    const field = `${agent}_profile` as const;
+    const sentProfile = sent[field] as string | null;
+    const painted = sentProfile === null ? { profile: null, model: null } : { profile: sentProfile, model: sent.model && sent.model !== "default" ? sent.model : null };
+    const carried = { profile: created[field] ?? null, model: created[field] ? created.model ?? null : null };
+    const shown = { profile: row?.[field] ?? null, model: row?.[`${field}_model`] ?? null };
+    return [painted, carried].some((p) => p.profile === shown.profile && p.model === shown.model);
+  });
+  if (!stillOurs) return;
+  const prior = { model: created.model ?? undefined };
+  withoutUndo(() => {
+    // The refusal leaves the server row on the agent the create made, so a switch the reconcile carried is taken back too (a profile pick after a switch is refused whole).
+    // A local stamp, as switchSessionAgent's own take-back is; it clears model and effort, and the paints below restore the model.
+    if (created.agent_type && sent.agent_type === row?.agent_type && row.agent_type !== created.agent_type) store.setConversationAgent(conversationId, created.agent_type);
+    for (const agent of agents) {
+      const profile = created[`${agent}_profile`] ?? null;
+      const model = profile ? created.model ?? null : null;
+      if (agent === "claude") store.setConversationClaudeProfile(conversationId, profile, model, prior);
+      else store.setConversationCodexProfile(conversationId, profile, model, prior);
+    }
+  });
 }

@@ -46,5 +46,7 @@ export function normalizeOpencodeProfileInventory(raw: unknown): Omit<DeviceOpen
     maxModels: MAX_OPENCODE_MODELS_PER_PROFILE,
     maxModelsTotal: MAX_OPENCODE_MODELS_TOTAL,
     isId: isOpencodeProfileId,
+    isModelId: isOpencodeModelId,
+    isModelName: isOpencodeModelName,
   });
 }

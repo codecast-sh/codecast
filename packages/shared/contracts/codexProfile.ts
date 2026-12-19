@@ -37,5 +37,5 @@ export function isCodexModelName(name: string): boolean {
 
 /** A daemon's report rebuilt from the keys known here (see normalizeProfileInventory). */
 export function normalizeCodexProfileInventory(raw: unknown): Omit<DeviceCodexProfileInventory, "hash"> | null {
-  return normalizeProfileInventory(raw, { maxProfiles: MAX_CODEX_PROFILES, maxModels: MAX_CODEX_MODELS_PER_PROFILE, isId: isCodexProfileId });
+  return normalizeProfileInventory(raw, { maxProfiles: MAX_CODEX_PROFILES, maxModels: MAX_CODEX_MODELS_PER_PROFILE, isId: isCodexProfileId, isModelId: isCodexModelId, isModelName: isCodexModelName });
 }
