@@ -12951,6 +12951,8 @@ export const reconfigureSession = mutation({
     claude_profile: v.optional(v.union(v.string(), v.null())),
     // The same for a Codex session's profile (null = the machine's own login).
     codex_profile: v.optional(v.union(v.string(), v.null())),
+    // And an OpenCode session's (null = the machine's own setup).
+    opencode_profile: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -12966,8 +12968,9 @@ export const reconfigureSession = mutation({
     // compares the requested folder against it.
     const priorProjectPath = conv.project_path;
     // The provider profile is the runner's credential choice, like the cloud move below.
-    if ((args.claude_profile !== undefined || args.codex_profile !== undefined) && userId !== conv.user_id) {
-      throw new Error(`Only the session's runner can pick its ${args.claude_profile !== undefined && args.codex_profile !== undefined ? "Claude or Codex" : args.claude_profile !== undefined ? "Claude" : "Codex"} profile`);
+    const pickedProfileAgents = [["Claude", args.claude_profile], ["Codex", args.codex_profile], ["OpenCode", args.opencode_profile]].filter(([, p]) => p !== undefined).map(([name]) => name);
+    if (pickedProfileAgents.length > 0 && userId !== conv.user_id) {
+      throw new Error(`Only the session's runner can pick its ${pickedProfileAgents.join(" or ")} profile`);
     }
     if (args.cloud_device_id) {
       if (userId !== conv.user_id) throw new Error("Only the session's runner can move it to the cloud");
@@ -13059,7 +13062,7 @@ export const reconfigureSession = mutation({
     }
 
     // A machine that can't start the session's provider profile refuses before the row changes.
-    // changesProfile looks only at claude_profile: enough for Codex today, since every daemon reporting Codex can_launch also reports live_profile. Look at codex_profile too if that stops holding.
+    // changesProfile looks only at claude_profile: enough for Codex and OpenCode today, since every daemon reporting either can_launch also reports live_profile. Look at their profile too if that stops holding.
     await requireClaudeProfileRestart(ctx, { ...conv, ...patch, owner_device_id: conv.owner_device_id }, args.cloud_device_id ?? args.target_device_id ?? conv.owner_device_id, !!profilePick && (args.claude_profile ?? undefined) !== conv.claude_profile);
     await ctx.db.patch(args.conversation_id, patch);
     // A project-path change re-resolves team/privacy; if the access inputs

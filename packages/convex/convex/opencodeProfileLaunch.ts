@@ -71,6 +71,25 @@ export async function opencodeProfileCreate<
   };
 }
 
+/**
+ * reconfigureSession's `opencode_profile`: the row fields a profile pick (or
+ * `null`, back to the machine's own setup) changes, and whether the call's
+ * `model` is then the profile's own id rather than a catalog key. Null when the
+ * call names no profile. Whether the machine has the profile and the model is
+ * checked by requireClaudeProfileRestart once the row is patched, the refusal a
+ * create under the profile gets (opencodeProfileRefusal).
+ */
+export function opencodeProfileReconfigure(
+  agentType: string,
+  args: { opencode_profile?: string | null; model?: string },
+): { patch: { opencode_profile: string | undefined; opencode_profile_model: string | undefined; model: string | undefined }; providerModel: boolean } | null {
+  if (args.opencode_profile === undefined) return null;
+  if (args.opencode_profile === null) return { patch: { opencode_profile: undefined, opencode_profile_model: undefined, model: undefined }, providerModel: false };
+  if (fromConvexAgentType(agentType) !== "opencode") throw new Error(OPENCODE_PROFILE_NOT_OPENCODE);
+  const model = args.model && args.model !== "default" ? args.model : undefined;
+  return { patch: { opencode_profile: args.opencode_profile, opencode_profile_model: model, model }, providerModel: true };
+}
+
 /** A fork of a session under an OpenCode profile is refused in this release. An
  *  OpenCode fork is made by the machine's own OpenCode server, which would copy
  *  the session out of the machine's database and run it on the machine's login.
