@@ -123,6 +123,17 @@ describe("normalizeGitRemote", () => {
     }
   });
 
+  test("a percent-encoded path segment makes the text no remote", () => {
+    // `%40` is an encoded `@`: git reads this as host `u` with a path, and a key must stay plain.
+    const encoded = ["https://u:1/S%40github.com", "o/r"].join("/");
+    expect(normalizeGitRemote(encoded)).toBeNull();
+    expect(normalizeGitRemote("https://github.com/o/r%2Fx")).toBeNull();
+    expect(normalizeGitRemote("git@github.com:o%40x/r")).toBeNull();
+    // A plain remote still gets its key, with or without credentials in front.
+    expect(normalizeGitRemote("https://github.com/o/r")).toBe("github.com/o/r");
+    expect(normalizeGitRemote(withCredentials(["user", "p%40ss"].join(":"), "github.com/o/r.git"))).toBe("github.com/o/r");
+  });
+
   test("a key longer than the cap gives null", () => {
     expect(normalizeGitRemote(`https://github.com/o/${"r".repeat(GIT_REMOTE_KEY_MAX)}`)).toBeNull();
   });
@@ -149,6 +160,8 @@ describe("isGitRemoteKey", () => {
     expect(isGitRemoteKey("github.com/o/r@x")).toBe(false);
     expect(isGitRemoteKey("github.com/o:r")).toBe(false);
     expect(isGitRemoteKey("github.com/o/r:22")).toBe(false);
+    expect(isGitRemoteKey("u/S%40github.com/o/r")).toBe(false);
+    expect(isGitRemoteKey("github.com/o/r%2Fx")).toBe(false);
     expect(isGitRemoteKey(5)).toBe(false);
   });
 });

@@ -14,6 +14,8 @@
 export const GIT_REMOTE_KEY_MAX = 300;
 
 const SEGMENT_SIGN_IN = /[@:]/;
+// A repo name never holds a `%`. In a path it is an encoded sign-in or host (`S%40github.com`) that a key must not carry.
+const SEGMENT_ENCODED = /%/;
 const URL_SCHEMES = new Set(["http", "https", "ssh", "git", "git+ssh", "ssh+git"]);
 // Hosts whose owner and repo names compare without case. Everywhere else the
 // path keeps its case, since a self-hosted server may tell `A/b` from `a/b`.
@@ -82,7 +84,8 @@ export function normalizeGitRemote(raw: string | null | undefined): string | nul
     .filter((s) => s.length > 0);
   // A `@` or `:` in a path segment is a sign-in or a host that slipped past the
   // parse above (`user:pw/x@host:o/r`): such text is not a key, and never becomes one.
-  if (segments.length === 0 || segments.some((s) => s === "." || s === ".." || SEGMENT_SIGN_IN.test(s))) return null;
+  // The same goes for a `%`, which can only be one of those, encoded.
+  if (segments.length === 0 || segments.some((s) => s === "." || s === ".." || SEGMENT_SIGN_IN.test(s) || SEGMENT_ENCODED.test(s))) return null;
   const repoPath = segments.join("/");
   const key = `${host}/${CASE_INSENSITIVE_HOSTS.has(host) ? repoPath.toLowerCase() : repoPath}`;
   return key.length <= GIT_REMOTE_KEY_MAX ? key : null;
