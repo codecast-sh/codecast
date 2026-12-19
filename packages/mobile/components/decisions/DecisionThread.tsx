@@ -14,7 +14,9 @@ export function DecisionThread({ decisionId, conversationId }: { decisionId: str
   const { ready, owner } = useDecisionOwner(decisionId);
   const sessionId = owner?.conversation_id ?? (ready ? '' : conversationId ?? '');
   const title = useInboxStore((s) => (s.sessions[sessionId] as { title?: string } | undefined)?.title);
-  if (!sessionId) return null;
+  // A priority card is its person's alone and names no session to talk to.
+  const priorityCard = useInboxStore((s) => !!(s.sessionDecisions[decisionId] as { priority_card?: unknown } | undefined)?.priority_card);
+  if (!sessionId || priorityCard) return null;
   const name = owner?.name || title || 'the session that asked';
   return (
     <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={() => router.push(`/session/${sessionId}` as never)} accessibilityRole="link" testID="decision-open-session">

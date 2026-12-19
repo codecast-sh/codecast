@@ -562,7 +562,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
       {card && <ChangeCardView card={card} density="inline" change={false} recommend={!richControls} summarized={cardBar} />}
       {/* A run's gate is owned by the session that started the run or the
           project's lead, not this log: discuss it with them (ct-58330). */}
-      {decideId && decisionRow?.workflow_run_id && <DecisionDiscussion decisionId={decideId} compact />}
+      {decideId && decisionRow?.workflow_run_id && <DecisionDiscussion decisionId={decideId} />}
       {reasoning && (
         <div className="decision-body text-sm text-sol-text-muted border-l-2 border-sol-border pl-4" data-decision-context>
           {reasoning}

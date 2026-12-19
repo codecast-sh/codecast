@@ -551,24 +551,6 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
         cellsOf(ctx, "codeComments", "content").map((c) => call("editCodeComment", c.id, typeof c.before === "string" ? c.before : "")),
     },
   },
-  // A decision's team thread (decisionThread.ts): an edit goes back to the
-  // words it replaced; a resolve is reopened, and a reopen resolved again.
-  editDecisionComment: {
-    spec: {
-      label: () => "Edited a comment on a decision",
-      inverse: (ctx) =>
-        cellsOf(ctx, "decisionComments", "content").map((c) => call("editDecisionComment", c.id, typeof c.before === "string" ? c.before : "")),
-    },
-  },
-  resolveDecisionThread: {
-    spec: {
-      label: (ctx) => (ctx.args[1] ? "Resolved a decision's thread" : "Reopened a decision's thread"),
-      inverse: (ctx) => {
-        const [decisionId, resolved] = ctx.args as [string, boolean];
-        return cellsOf(ctx, "decisionComments", "resolved_at").length ? [call("resolveDecisionThread", decisionId, !resolved)] : null;
-      },
-    },
-  },
   // A decision's park is the viewer's own: undo puts back the time, thing and note the row held before the press,
   // read whole from the state before it. The note always rides along ("" clears it), so undoing a first park takes
   // its note away too, and undoing a re-park keeps the earlier note.

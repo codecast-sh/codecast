@@ -398,8 +398,6 @@ test("on an ordinary decision, Return answers with the typed words", async () =>
   const calls: string[] = [];
   const real = useInboxStore.getState();
   useInboxStore.setState({
-    commentOnDecision: (async (_id: string, text: string) => { calls.push(`comment:${text}`); }) as any,
-    askDecisionSession: (async () => { calls.push("ask"); }) as any,
     answerDecision: (async (_id: string, input: any) => { calls.push(`answer:${input.text}`); }) as any,
   });
   const card = { ...item(true), key: "decide:d6", decisionId: "d6", question: "Which shim?" };
@@ -418,7 +416,7 @@ test("on an ordinary decision, Return answers with the typed words", async () =>
   await typeAndPress("go with Swift, revisit after the spike");
   expect(calls).toEqual(["answer:go with Swift, revisit after the spike"]);
   expect(done).toEqual(["done"]);
-  useInboxStore.setState({ commentOnDecision: real.commentOnDecision, askDecisionSession: real.askDecisionSession, answerDecision: real.answerDecision });
+  useInboxStore.setState({ answerDecision: real.answerDecision });
   useInboxStore.getState().clearDraft("decision:d6");
   unmount();
 });
@@ -429,8 +427,6 @@ test("on the docked card, Return answers with the typed words", async () => {
   const calls: string[] = [];
   const real = useInboxStore.getState();
   useInboxStore.setState({
-    commentOnDecision: (async (_id: string, text: string) => { calls.push(`comment:${text}`); }) as any,
-    askDecisionSession: (async () => { calls.push("ask"); }) as any,
     answerDecision: (async (_id: string, input: any) => { calls.push(`answer:${input.text}`); }) as any,
   });
   const pane = document.createElement("div");
@@ -444,7 +440,7 @@ test("on the docked card, Return answers with the typed words", async () => {
   await act(() => { setValue.call(box(), "go with 1"); box().dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
   await act(async () => { box().form!.requestSubmit(); await new Promise((r) => setTimeout(r, 0)); });
   expect(calls).toEqual(["answer:go with 1"]);
-  useInboxStore.setState({ commentOnDecision: real.commentOnDecision, askDecisionSession: real.askDecisionSession, answerDecision: real.answerDecision });
+  useInboxStore.setState({ answerDecision: real.answerDecision });
   useInboxStore.getState().clearDraft("decision:d7");
   await act(() => root.unmount());
 });

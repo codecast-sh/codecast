@@ -38,7 +38,7 @@ import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { isSessionDismissed, isSessionKilled, isSessionStashed } from "../lib/sessionRetirement";
 export { isSessionDismissed, isSessionKilled, isSessionStashed } from "../lib/sessionRetirement";
 import { create } from "zustand";
-import { decisionCommentStub, decisionCommentStubId, type DecisionCommentRow, type DecisionThreadItem } from "./decisionThreadTypes";
+import type { DecisionThreadItem } from "./decisionThreadTypes";
 import type { SideAnswerRow } from "@codecast/shared/contracts";
 import { assignedSpeaker, confirmedSpeaker, speakerLabel, wireSpeakers, withSpeaker, type SpeakerAssignment, type WireCallSpeaker } from "@codecast/shared/contracts";
 import { sideAnswerStub, sideAnswerStubId } from "./sideAnswerTypes";
@@ -1741,7 +1741,7 @@ export type HandledDecisionItem = SessionDecisionItem & {
 // decision id: the doc body, the task, the stack, the ladder with role names,
 // the people, the holder role, and the grant offer.
 // A decision's team thread (convex decisionThread.ts): store/decisionThreadTypes.ts.
-export type { DecisionThreadItem, DecisionCommentRow, DecisionThreadOwnerVia } from "./decisionThreadTypes";
+export type { DecisionThreadItem, DecisionThreadOwnerVia } from "./decisionThreadTypes";
 
 export type DecisionDetailItem = {
   _id: string;
@@ -7506,20 +7506,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   handledDecisions: Record<string, HandledDecisionItem>;
   decisionDetails: Record<string, DecisionDetailItem>;
   decisionThreads: Record<string, DecisionThreadItem>;
-  decisionComments: Record<string, DecisionCommentRow>;
   sideAnswers: Record<string, SideAnswerRow>;
   askSideQuestion: (conversationId: string, question: string, clientId: string) => Promise<unknown>;
   dropSideAnswer: (clientId: string) => void;
-  // A comment in a decision's team thread, relayed to the session that owns it (decisionThread.ts).
-  // Resolves with the server's answer; a refusal comes back as { error } (lib/decisionThread sendDecisionComment).
-  commentOnDecision: (decisionId: string, text: string, clientId: string, parentId?: string) => Promise<unknown>;
-  // Takes back a stub the server refused.
-  dropDecisionComment: (clientId: string) => void;
-  // Ask the decision's session about its thread: a "thinking" placeholder its answer fills.
-  askDecisionSession: (decisionId: string, clientId: string) => Promise<unknown>;
-  editDecisionComment: (commentId: string, text: string) => Promise<unknown>;
-  deleteDecisionComment: (commentId: string) => Promise<unknown>;
-  resolveDecisionThread: (decisionId: string, resolved: boolean) => void;
   // Resolve a decision locally (status flips instantly; patch rides the
   // outbox) and, for answers, send the chosen option into the session as a
   // normal user message. `text` is the free-form escape hatch. The promise is
@@ -11256,7 +11245,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
   handledDecisions: {},
   decisionDetails: {},
   decisionThreads: {},
-  decisionComments: {},
   // Side answers (lib/sideAnswers): the question paints pending at once; the
   // askSideQuestion side effect stores it and schedules the answer, and the
   // feed's row with the same client id supersedes the stub. A refusal is
@@ -11283,34 +11271,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // Answered from a surface that read the decision's document (a session opened on it, its page): adopt that copy first.
     adoptDecisionDraft(this, decisionId);
     answerDecisionDraft(this, decisionId, answer);
-  }),
-  // The comment paints at once as a stub; the commentOnDecision side effect
-  // writes the row and relays it to the session that owns the decision, and
-  // the thread feed's row with the same client id supersedes the stub. A
-  // refusal (commentCore's { error }) is returned, not thrown, so the caller
-  // awaits it and takes the stub back (lib/decisionThread sendDecisionComment).
-  commentOnDecision: asyncAction(function (this: Draft, decisionId: string, text: string, clientId: string, parentId?: string) {
-    const me = (this as any).currentUser as { _id?: string; name?: string } | undefined;
-    const stub = decisionCommentStub({ decisionId, text, clientId, parentId, me });
-    this.decisionComments[stub._id] = stub;
-  }),
-  dropDecisionComment: sync(function (this: Draft, clientId: string) {
-    delete this.decisionComments[decisionCommentStubId(clientId)];
-  }),
-  askDecisionSession: asyncAction(function (this: Draft, decisionId: string, clientId: string) {
-    const stub = decisionCommentStub({ decisionId, text: "", clientId, me: undefined });
-    this.decisionComments[stub._id] = { ...stub, author_kind: "agent", agent_status: "thinking", author_name: "" };
-  }),
-  editDecisionComment: asyncAction(function (this: Draft, commentId: string, text: string) {
-    const row = this.decisionComments[commentId];
-    if (row) { row.content = text.trim(); row.updated_at = Date.now(); }
-  }),
-  deleteDecisionComment: asyncAction(function (this: Draft, commentId: string) {
-    delete this.decisionComments[commentId];
-  }),
-  resolveDecisionThread: action(function (this: Draft, decisionId: string, resolved: boolean) {
-    const now = Date.now();
-    for (const row of Object.values(this.decisionComments)) if (row.decision_id === decisionId) row.resolved_at = resolved ? now : undefined;
   }),
   // A decision the viewer may answer but whose queue row they lack: a role on
   // its ladder heard it first (org-staffing.md S28), or it was asked of

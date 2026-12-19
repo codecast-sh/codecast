@@ -374,7 +374,7 @@ export function DecisionCompactCardView({
       {/* The team thread, with the session that owns it, without leaving the queue (ct-74449). A
           priority card is its person's alone, acted on only through the card: it has no thread. */}
       {talk && !folded && !decision.priority_card && (
-        <div className={embedded ? "pb-3" : "px-4 pb-3"}><DecisionDiscussion decisionId={decision._id} compact /></div>
+        <div className={embedded ? "pb-3" : "px-4 pb-3"}><DecisionDiscussion decisionId={decision._id} /></div>
       )}
     </div>
   );
