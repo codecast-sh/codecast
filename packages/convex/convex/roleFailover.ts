@@ -218,10 +218,12 @@ export const sweep = internalMutation({
  * session on a teammate's unshared machine), and so is a host still past the
  * quiet threshold, which the next sweep would only move it off again.
  */
-async function requireSettleableMove(ctx: any, userId: Id<"users">, roleId: string): Promise<{ role: any; f: any }> {
+async function requireSettleableMove(ctx: any, userId: Id<"users">, roleId: string): Promise<{ role: any; f: any | null }> {
   const role = await requireRole(ctx, userId, roleId, "access");
   const f = role.failover;
-  if (!f?.to) throw new Error("This role has no failover to undo");
+  // No move to settle: none happened (a Stuck line has no `to`), or it was
+  // settled already. Each caller says what that means for it.
+  if (!f?.to) return { role, f: null };
   const priorRunner = String(f.from.user_id) === String(userId);
   if (!priorRunner && !(await userCanAdminRole(ctx, userId, role))) throw new Error("Only an admin of the role, or whoever ran it there, can move it back");
   return { role, f };
@@ -229,6 +231,7 @@ async function requireSettleableMove(ctx: any, userId: Id<"users">, roleId: stri
 
 export async function performMoveRoleBack(ctx: any, userId: Id<"users">, args: { role_id: string }): Promise<any> {
   const { role, f } = await requireSettleableMove(ctx, userId, args.role_id);
+  if (!f) throw new Error("This role has no failover to undo");
   const device = await resolveSessionLaunchDevice(ctx, userId, f.from.device_id);
   const machines = device ? [{ device_id: device.device_id, user_id: String(device.user_id), last_seen: device.last_seen }] : [];
   const state = roleMoveBackState(asFailover(f), machines, Date.now());
@@ -240,10 +243,12 @@ export async function performMoveRoleBack(ctx: any, userId: Id<"users">, args: {
 }
 
 /** Keep here: the session stays on the host the failover moved it to, and the
- *  move's line leaves the role. Same people as Move back. */
+ *  move's line leaves the role. Same people as Move back. With no move left
+ *  (an earlier press cleared it) what the press asks for already holds, so it
+ *  succeeds and writes nothing; a Stuck line is not a move, and stays. */
 export async function performKeepRoleHere(ctx: any, userId: Id<"users">, args: { role_id: string }): Promise<void> {
-  const { role } = await requireSettleableMove(ctx, userId, args.role_id);
-  await ctx.db.patch(role._id, { failover: undefined });
+  const { role, f } = await requireSettleableMove(ctx, userId, args.role_id);
+  if (f) await ctx.db.patch(role._id, { failover: undefined });
 }
 
 export const keepHere = mutation({
