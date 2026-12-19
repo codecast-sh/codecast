@@ -116,23 +116,11 @@ test("leads with the session's words, answers pinned at the foot, the session be
   expect(answers.textContent).toContain("Try a softer wording");
   expect(answers.textContent!.toLowerCase()).not.toContain("own words");
 
-  // With nothing said yet the chat is one line naming the session; opening it shows the session for what it is, with its
-  // state and a way to open it. What it said before asking waits behind one button: never the session's working notes.
-  expect(container.querySelector("[data-line-decision-talk]")).toBeNull();
-  const openTalk = container.querySelector("[data-line-decision-talk-open]") as HTMLButtonElement;
-  expect(openTalk.textContent).toContain("the session presenting this fix");
-  // Asking sits with the answers in the dock, in view at every scroll, never only at the end of the words.
-  expect(openTalk.closest("[data-line-decision-dock]")).not.toBeNull();
-  expect(sweet.querySelector("[data-line-decision-talk-open]")).toBeNull();
-  await act(async () => { openTalk.click(); });
-  const talk = container.querySelector("[data-line-decision-talk]")!;
-  expect(talk.querySelector("[data-line-decision-talk-head]")!.textContent).toContain("The session presenting this fix");
-  expect(talk.querySelector("[data-line-decision-open-session]")).not.toBeNull();
-  expect(talk.querySelector("[data-line-decision-said]")).toBeNull();
-  expect(talk.querySelector("[data-line-decision-earlier]")).not.toBeNull();
-  // Open, the chat holds the answers under it: asking and answering in one place, no second copy at the foot.
-  expect(talk.querySelector("[data-line-decision-answers]")!.textContent).toContain("Ship it");
-  expect(container.querySelector("[data-line-decision-dock]")).toBeNull();
+  // Talking it over is one link that opens the session presenting the fix, beside the answers in the dock.
+  const openSession = container.querySelector("[data-decision-open-session]") as HTMLAnchorElement;
+  expect(openSession.textContent).toContain("the session presenting this fix");
+  expect(openSession.closest("[data-line-decision-dock]")).not.toBeNull();
+  expect(sweet.querySelector("[data-decision-open-session]")).toBeNull();
   // A fix's answers already hold leaving things as they are: no Dismiss beside them.
   expect(container.textContent).not.toContain("Dismiss");
   // The code is folded under the words, never left out, and read only once opened.
@@ -362,7 +350,7 @@ test("a run waiting at a step its line dropped offers no answers: one reason, on
   expect(reask.textContent).toBe("Asking again");
   expect(reask.disabled).toBe(true);
   // The session is still there to talk to.
-  expect(container.querySelector("[data-line-decision-talk-open]")).not.toBeNull();
+  expect(container.querySelector("[data-decision-open-session]")).not.toBeNull();
   unmount();
 });
 

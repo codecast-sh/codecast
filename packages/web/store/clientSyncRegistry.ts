@@ -523,8 +523,9 @@ export const CLIENT_SYNC_REGISTRY = {
   // Whom a priority can be passed to (priorities.takers), per short id: its team's people, not
   // necessarily the open workspace's roster. Fed while its Pass to… is open (hooks/usePriorityTakers).
   priorityTakers: { sync: { isDelta: true, deepFields: ["people"] }, feeds: ["priorities.takers"] },
-  // A decision's team thread (decisionThread.thread, store/decisionThreadTypes.ts).
-  // decisionThreads: who the thread talks to, one row per decision viewed.
+  // A decision's team thread (store/decisionThreadTypes.ts).
+  // decisionThreads: who answers for a decision (decisionThread.owner), one row
+  // per decision a surface links from.
   // decisionComments: every entry, keyed by its review_comments id. Delta:
   // each surface feeds its own decision and must not evict the others. A
   // comment paints from its stub, keyed by the client id it was sent with,
@@ -534,7 +535,7 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     // Only the owner moves on a row, so it compares by content.
     sync: { isDelta: true, deepFields: ["owner"] },
-    feeds: ["decisionThread.thread"],
+    feeds: ["decisionThread.owner"],
   },
   decisionComments: {
     persistence: { kind: "collection", key: "decisionComments" },

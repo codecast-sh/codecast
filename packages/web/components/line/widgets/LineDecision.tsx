@@ -5,35 +5,30 @@
 // the run) asked by the run's own session, which stays alive to talk it
 // through. The page leads with the sweet spot (the session's own words and
 // the page it wrote: what was wrong, what the fix changes, shown on a real
-// case), then the answers, with the chat to the asking session beside it, and
+// case), then the answers with a link that opens the session to talk it over, and
 // everything the run measured folded under as its record. A decision from
 // before sessions presented their own carries a structured card instead: its
 // words lead the same way and its tiles and cases wait in the fold. The answers
-// are pinned to the foot of the pane (under the chat while it is open, so asking
-// and answering sit together), the run's recommended one marked, so however
+// are pinned to the foot of the pane, the run's recommended one marked, so however
 // long the session's words run the way to decide is always in view. The code
 // is folded under the words (ChangeCode), never left out.
 // A trial run's decision also carries what its card measured as one row of
 // number chips (TrialEvidenceBand; the session's words tell the case once),
-// and its words ask what you would do, since a trial answer ships nothing. The
-// chat is the box and who answers until someone writes; what the session said
-// before it asked waits behind one button. It reuses the decision
+// and its words ask what you would do, since a trial answer ships nothing. It
+// reuses the decision
 // page's pieces (DecisionAnswering, DecisionDiscussion, ChangeCardView), so
 // an answer reads and lands the same as on /decisions.
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { MessageSquare, PanelRight, X } from "lucide-react";
+import { X } from "lucide-react";
 import type { DecisionDetailItem, InboxSession, SessionDecisionItem } from "../../../store/inboxStore";
 import { useInboxStore } from "../../../store/inboxStore";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../../hooks/useSyncDecisionDetail";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
-import { useDecisionThread } from "../../../hooks/useDecisionThread";
 import { useTrialCards, useTrialHref, useTrialProjects } from "../../../hooks/useSyncTrial";
 import { bareVerbAnswers, recommendedOption, trialWords } from "../../../lib/line/fixDecision";
 import { cardAsRead, cardProse, proposalAsRead } from "../../../lib/trialEvidence";
-import { openConversationBeside } from "../../../hooks/useOpenLinkedSession";
-import { SessionInlineThread } from "../../conversation/SessionInlineThread";
 import { TrialEvidenceBand, quotesConversation } from "./TrialEvidenceBand";
 import { ReaskNotice } from "./ReaskRun";
 import { ChangeCode } from "./ChangeCode";
@@ -44,7 +39,7 @@ import { causeName } from "../../../lib/lineFlow";
 import { decisionWaitLabel } from "../../../lib/decisionLinks";
 import { formatTimeAgo } from "../../../lib/messageNavigator";
 import { MarkdownRenderer } from "../../tools/MarkdownRenderer";
-import { PreloadPublishedPage, PublishedPageEmbed, PublishedPagesAsLinks } from "../../PublishedPageEmbed";
+import { PreloadPublishedPage, PublishedPageEmbed } from "../../PublishedPageEmbed";
 import { usePageInfo } from "../../../hooks/usePageInfo";
 import { DoubtChip } from "../DoubtChip";
 import { AskingSessionView } from "../../decisions/DecisionParties";
@@ -177,21 +172,9 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
   // A decision taken back or dismissed has nobody left to talk it over with when its session is gone.
   const askingSession = useInboxStore((s) => s.sessions[decision.conversation_id] as InboxSession | undefined);
   const talkable = !((decision.status === "withdrawn" || decision.status === "dismissed") && (!askingSession || !!askingSession.inbox_killed_at || askingSession.status === "completed"));
-  // The chat stays folded to one line until it holds a message or the person opens it: an empty column is noise beside the decision.
-  const { rows: talkThread } = useDecisionThread(decision._id, talkable);
-  const [talkOpen, setTalkOpen] = useState(false);
-  // Closed by its own Esc, a chat that holds messages stays closed until it is asked for again.
-  const [talkClosed, setTalkClosed] = useState(false);
-  const talkShown = talkable && (talkOpen || (talkThread.length > 0 && !talkClosed));
-  const openTalk = () => { setTalkOpen(true); setTalkClosed(false); };
-  const closeTalk = () => { setTalkOpen(false); setTalkClosed(true); };
-  const talkRef = useRef<HTMLElement>(null);
-  // Opened from the answers' foot, the chat comes into view wherever the reading stands (beside the words it is sticky).
-  useWatchEffect(() => { if (talkOpen) talkRef.current?.scrollIntoView?.({ block: "nearest" }); }, [talkOpen]);
-  const askAct = talkable && !talkShown ? (
-    <button type="button" className="ld-talk-fold" onClick={openTalk} data-line-decision-talk-open>
-      <MessageSquare className="w-3.5 h-3.5" aria-hidden />Ask {askerLabel ? askerLabel.replace(/^The /, "the ") : "the session that asked"}
-    </button>
+  // Talking it over happens in the session itself: one link that opens whoever answers for the decision.
+  const askAct = talkable ? (
+    <DecisionDiscussion decisionId={decision._id} conversationId={decision.conversation_id} className="ld-talk-fold" askerName={askerLabel ? askerLabel.replace(/^The /, "the ") : undefined} />
   ) : null;
 
   // The page the session wrote, filed on the decision or on its trial card. It reads in the open under the session's
@@ -243,10 +226,8 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
       ) : null}
     </section>
   );
-  // While it waits on you the answers are pinned to the pane's foot, or under the chat while it is open; settled, the
-  // answer on record reads in place.
+  // While it waits on you the answers are pinned to the pane's foot; settled, the answer on record reads in place.
   const inPlace = docked || stale ? null : answers;
-  const withTalk = talkShown && (docked || stale);
 
   // The sweet spot: a structured card's top, or the session's own words. A decision with no short context leads with its doc,
   // and one with neither leads with its published proposal (a trial station writes its case there).
@@ -313,7 +294,7 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
       </div>
       </>}
 
-      <div className="ld-grid" data-talk={talkShown ? "open" : "folded"}>
+      <div className="ld-grid">
         <div className="ld-main">
           {a.banner && <div className="decision-status-banner ld-banner" role="status" data-decision-banner={decision.status}>{a.banner}</div>}
           {a.doubt && <DoubtChip doubt={a.doubt} className="mb-4" />}
@@ -333,15 +314,8 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
             </details>
           )}
         </div>
-        {talkShown && (
-          <aside ref={talkRef} className="ld-talk" aria-label="Talk to the session that asked" data-line-decision-talk data-with-answers={withTalk ? "" : undefined}>
-            <Talk decision={decision} label={askerLabel} onClose={closeTalk} />
-            {/* Asking and answering in one place: with the chat open, the answers sit under it. */}
-            {withTalk && <div className="ld-talk-answers">{answers}</div>}
-          </aside>
-        )}
       </div>
-      {(docked || stale) && !withTalk && <footer className="ld-dock" data-line-decision-dock>{answers}</footer>}
+      {(docked || stale) && <footer className="ld-dock" data-line-decision-dock>{answers}</footer>}
     </article>
   );
 }
@@ -353,52 +327,3 @@ function Asker({ decision, label }: { decision: SessionDecisionItem; label?: str
   return <AskingSessionView decision={decision} session={session} onJumpToAsk={jumpToAsk} label={label} />;
 }
 
-/**
- * The chat with the session presenting the fix: who it is and whether it is
- * running, then the decision's discussion, whose words reach it as a turn
- * about this decision. Until someone writes there is only the box and the line
- * saying who answers. What the session said up to its ask (its own working
- * notes, then the decision this page already shows) waits behind one button,
- * and a page it published reads as a link in this column. When the discussion
- * goes elsewhere (decisionDiscussion's owner fell back to the run's starter, a
- * lead or the workspace agent), the head names who it goes to and links the
- * session that asked, so nobody mistakes one for the other.
- */
-function Talk({ decision, label, onClose }: { decision: SessionDecisionItem; label?: string; onClose: () => void }) {
-  const { owner, rows: thread } = useDecisionThread(decision._id);
-  const elsewhere = !!owner && owner.via !== "asker";
-  // The session the words go to: its messages are the transcript above the box.
-  const sessionId = owner?.conversation_id ?? decision.conversation_id;
-  const session = useInboxStore((s) => s.sessions[sessionId] as InboxSession | undefined);
-  const live = session?.status === "running" || session?.status === "working" || session?.status === "active";
-  const name = elsewhere ? owner!.name : label ?? session?.title ?? decision.session_title ?? "The session that asked";
-  const [earlier, setEarlier] = useState(false);
-  return (
-    <>
-      <div className="ld-talk-h" data-line-decision-talk-head>
-        <span className="ld-talk-dot" data-live={live ? "" : undefined} title={live ? "Running now" : "Idle: it wakes when you write"} aria-label={live ? "running" : "idle"} />
-        {/* A named session keeps its station title off the page, hover included. */}
-        <b title={elsewhere || label ? undefined : session?.title ?? decision.session_title ?? undefined}>{name}</b>
-        <button type="button" className="ld-talk-open" onClick={() => openConversationBeside(sessionId)} title={elsewhere || label ? "Open the session" : session?.title ?? decision.session_title ?? "Open the session"} data-line-decision-open-session>
-          <PanelRight className="w-3 h-3" aria-hidden />Open
-        </button>
-      </div>
-      {elsewhere && (
-        <p className="ld-talk-other" data-line-decision-other-asker={owner!.via}>
-          Not the session that asked
-          <Link href={`/conversation/${decision.conversation_id}`}>Open the asking session</Link>
-        </p>
-      )}
-      {session && (earlier ? (
-        <div className="ld-talk-said" data-line-decision-said>
-          <PublishedPagesAsLinks.Provider value>
-            <SessionInlineThread session={session} seen={false} maxRows={6} foot={false} composer={false} before={thread[0]?.created_at} />
-          </PublishedPagesAsLinks.Provider>
-        </div>
-      ) : (
-        <button type="button" className="ld-talk-earlier" onClick={() => setEarlier(true)} data-line-decision-earlier>Its work before it asked</button>
-      ))}
-      <DecisionDiscussion decisionId={decision._id} open title={false} askerName={label ? label.replace(/^The /, "the ") : undefined} />
-    </>
-  );
-}
