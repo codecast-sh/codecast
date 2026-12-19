@@ -186,8 +186,11 @@ export function useConversationMessages(
   const [trackedConvId, setTrackedConvId] = useState(conversationId);
   const [jumpTimestamp, setJumpTimestamp] = useState<number | null>(null);
   const [jumpMode, setJumpMode] = useState<"start" | "center" | null>(null);
-  // Declared here, above the jump-request block, which resets it.
+  // Declared here, above the jump-request block, which resets them.
   const [targetIsLoadingOlder, setTargetIsLoadingOlder] = useState(false);
+  const [targetLoadOlderTs, setTargetLoadOlderTs] = useState<number | undefined>(undefined);
+  const [targetLoadNewerTs, setTargetLoadNewerTs] = useState<number | undefined>(undefined);
+  const [targetIsLoadingNewer, setTargetIsLoadingNewer] = useState(false);
   // jump-to-end means "leave the target, go to the live tail". The page keeps
   // targetMessageId/highlight set for the WHOLE visit (cleared only on
   // navigate-away — see QueuePageClient scrollTarget), so without remembering
@@ -650,15 +653,17 @@ export function useConversationMessages(
       // block already queued targetMode on for the new target (its dismissal
       // mark is written here, after it ran), and the last write wins.
       setTargetMode(!inLoadedTail);
-      // A message jump starts clean after a timestamp jump, as jumpToEnd
-      // leaves things: that jump set jumpMode "center", which gates the
-      // around-window query off, kept its window in targetAroundData, and
-      // (when still in flight) its loading flag, which its callbacks drop
-      // once the generation moved on.
+      // A message jump starts clean: a timestamp jump's jumpMode "center"
+      // gates the around-window query off, and pages still in flight for the
+      // old window are dropped. The old window stays on screen until the new
+      // one lands (dropping it showed the live tail at the old offset).
       if (jumpMode !== null) setJumpMode(null);
       if (jumpTimestamp !== null) setJumpTimestamp(null);
-      if (targetAroundData) setTargetAroundData(null);
+      if (inLoadedTail && targetAroundData) setTargetAroundData(null);
       if (targetIsLoadingOlder) setTargetIsLoadingOlder(false);
+      if (targetIsLoadingNewer) setTargetIsLoadingNewer(false);
+      if (targetLoadOlderTs !== undefined) setTargetLoadOlderTs(undefined);
+      if (targetLoadNewerTs !== undefined) setTargetLoadNewerTs(undefined);
     }
   }
 
@@ -688,10 +693,6 @@ export function useConversationMessages(
       setTargetHasMoreBelow(aroundData.has_more_below ?? false);
     }
   }, [aroundData]);
-
-  const [targetLoadOlderTs, setTargetLoadOlderTs] = useState<number | undefined>(undefined);
-  const [targetLoadNewerTs, setTargetLoadNewerTs] = useState<number | undefined>(undefined);
-  const [targetIsLoadingNewer, setTargetIsLoadingNewer] = useState(false);
 
   // eslint-disable-next-line no-restricted-syntax -- one-shot older page into the transient target window
   useEffect(() => {
@@ -761,11 +762,10 @@ export function useConversationMessages(
   // Unified message list: store for normal mode, local state for target mode
   // =============================================
   const rawMessages: Message[] = targetMode
-    // Prefer the local target copy; before the init effect copies it over, read
-    // the live around-window query directly so a warm (prefetched) result paints
-    // the right window on the FIRST frame instead of the stale tail. Falls back
-    // to the cached store list only while the around-window is still loading.
-    ? (targetAroundData?.messages ?? aroundData?.messages ?? mergedMessages)
+    // Before the init effect copies a new window over, read the around-window
+    // query directly so a warm (prefetched) result paints on the FIRST frame;
+    // until it answers, the previous window (or the cached tail) stays.
+    ? ((targetInitializedRef.current ? targetAroundData ?? aroundData : aroundData ?? targetAroundData)?.messages ?? mergedMessages)
     : mergedMessages;
 
   // Resolve image URLs as soon as messages arrive — BEFORE the virtualized
@@ -834,7 +834,8 @@ export function useConversationMessages(
 
   const loadOlder = useCallback(() => {
     if (targetMode) {
-      const msgs = targetAroundData?.messages;
+      // No page (nor target search below) while a jump's window is pending.
+      const msgs = targetInitializedRef.current ? targetAroundData?.messages : null;
       if (msgs?.length > 0 && targetHasMoreAbove && !targetIsLoadingOlder) {
         setTargetIsLoadingOlder(true);
         setTargetLoadOlderTs(msgs[0].timestamp);
@@ -856,7 +857,7 @@ export function useConversationMessages(
 
   const loadNewer = useCallback(() => {
     if (targetMode) {
-      const msgs = targetAroundData?.messages;
+      const msgs = targetInitializedRef.current ? targetAroundData?.messages : null;
       if (msgs?.length > 0 && targetHasMoreBelow && !targetIsLoadingNewer) {
         setTargetIsLoadingNewer(true);
         setTargetLoadNewerTs(msgs[msgs.length - 1].timestamp);
@@ -1016,7 +1017,7 @@ export function useConversationMessages(
       searchAttempts.current = 0;
       return;
     }
-    if (targetMode && targetHasMoreAbove && !targetIsLoadingOlder && searchAttempts.current < 20) {
+    if (targetMode && targetInitializedRef.current && targetHasMoreAbove && !targetIsLoadingOlder && searchAttempts.current < 20) {
       const oldest = rawMessages[0]?.timestamp;
       if (oldest !== undefined && targetMessageTimestamp.timestamp < oldest) {
         setIsSearchingForTarget(true);
@@ -1039,7 +1040,7 @@ export function useConversationMessages(
       highlightSearchAttempts.current = 0;
       return;
     }
-    if (targetMode && targetHasMoreAbove && !targetIsLoadingOlder && highlightSearchAttempts.current < 20) {
+    if (targetMode && targetInitializedRef.current && targetHasMoreAbove && !targetIsLoadingOlder && highlightSearchAttempts.current < 20) {
       const oldest = rawMessages[0]?.timestamp;
       if (oldest !== undefined && highlightMessageResult.timestamp < oldest) {
         setIsSearchingForTarget(true);
