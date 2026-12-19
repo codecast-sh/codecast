@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { QUEUE_START_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
+import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
@@ -19,10 +21,19 @@ function deferred() {
   return { promise, resolve };
 }
 
+const GB = 1024 ** 3;
+
 function harness() {
   const gate = new AccountLifecycleGate();
   const events: string[] = [];
-  const state = { account: "old", forbidden: false, owner: "local", ownerReads: 0, resumeAcquires: 0, switchAcquires: 0, swapping: new Set<string>() };
+  const now = 1_800_000_000_000;
+  const state = {
+    account: "old", forbidden: false, owner: "local", ownerReads: 0, resumeAcquires: 0, switchAcquires: 0, swapping: new Set<string>(),
+    now,
+    // A session's transcript: parked on a limit (owed) unless the test says it finished.
+    parks: new Map<string, SwitchPark>(),
+    sample: { at: now, memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal" } as QueueSample,
+  };
   const hooks = {
     launch: (async () => true) as Resume,
     swap: (_profile: string) => {},
@@ -45,16 +56,24 @@ function harness() {
       await hooks.ownerRead();
       return { ownerDeviceId: state.owner, ownerOnline: true };
     },
-    enqueueUserMessage: async (conversation: string) => {
+    enqueueUserMessage: async (conversation: string, _content?: string, _clientId?: string) => {
       events.push(`enqueue:${conversation}`);
       await hooks.enqueue(conversation);
     },
   };
+  const switchContinues = new SwitchContinueQueue({
+    now: () => state.now,
+    deviceId: () => "local",
+    sample: () => ({ ...state.sample, at: state.now }),
+    parkOf: (conversation) => state.parks.get(conversation) ?? { owed: true, mark: `limit:${conversation}` },
+    enqueue: async (conversation, clientId) => { await sync.enqueueUserMessage(conversation, "continue", clientId); return true; },
+    log: () => {},
+  });
   const deps = {
+    switchContinues: async () => switchContinues,
     accountLifecycleGate: gate, resumeInFlight, resumeInFlightStarted, resumeSessionCache,
     hibernationInFlight, expectedHibernationExits, lastResumeAt: new Map<string, number>(),
-    pacedAccountRevive: null,
-    RESUME_IN_FLIGHT_TIMEOUT_MS: 60_000, SWITCH_CONTINUE_SPACING_MS: 1,
+    RESUME_IN_FLIGHT_TIMEOUT_MS: 60_000, FLEET_REREAD_WAIT_MS: 40_000,
     swapHeld: (id: string) => state.swapping.has(id),
     backendSwitchHeld: () => false,
     claudeSdkBackend: null, resumedAs: (id: string) => id,
@@ -101,7 +120,7 @@ function harness() {
     resume: Resume;
     switchAccount: (args: Record<string, unknown>) => Promise<{ result?: string; error?: string }>;
   };
-  return { ...runtime, gate, state, hooks, events, resumeInFlight, resumeInFlightStarted, resumeSessionCache, hibernationInFlight, expectedHibernationExits };
+  return { ...runtime, switchContinues, gate, state, hooks, events, resumeInFlight, resumeInFlightStarted, resumeSessionCache, hibernationInFlight, expectedHibernationExits };
 }
 
 test("account switch proceeds once Claude has spawned, without waiting for the prompt", async () => {
@@ -329,14 +348,14 @@ test("failed boot, failed swap and no-profile recovery all release the productio
   expect((await h.switchAccount({ profile: "bad", conversation_ids: ["conv"] })).error).toContain("swap failed");
   expect(h.events).not.toContain("kill:conv");
   const recovery = await h.switchAccount({ conversation_ids: ["conv"], continue_blocked: false });
-  expect(JSON.parse(recovery.result!)).toEqual({ switched: null, killed: 1, continued: 0 });
+  expect(JSON.parse(recovery.result!)).toMatchObject({ switched: null, killed: 1, continued: 0, queued: 0 });
   h.hooks.launch = async () => false;
   expect(await h.resume("failed", "", {}, undefined, "conv", "claude")).toBe(false);
   expect(h.events).not.toContain("clear:failed");
   (await h.gate.acquireSwitch())();
 });
 
-test("profile maintenance bypasses the switch hold and paced continues do not hold it for minutes", async () => {
+test("profile maintenance bypasses the switch hold, and continues waiting for room do not hold the gate", async () => {
   const h = harness(), release = await h.gate.acquireSwitch();
   try {
     for (const args of [{ save_as: "saved" }, { remove: "saved" }, { refresh_usage: true }]) {
@@ -344,14 +363,22 @@ test("profile maintenance bypasses the switch hold and paced continues do not ho
     }
     expect(h.state.switchAcquires).toBe(1);
   } finally { release(); }
-  const rest = deferred();
-  h.hooks.enqueue = async conv => { if (conv === "rest") await rest.promise; };
-  try {
-    const result = await h.switchAccount({ profile: "new", conversation_ids: ["first", "rest"] });
-    expect(JSON.parse(result.result!).continued).toBe(2);
-    (await h.gate.acquireSwitch())();
-    await waitFor(() => h.events.includes("enqueue:rest"));
-  } finally { rest.resolve(); }
+  const result = JSON.parse((await h.switchAccount({ profile: "new", conversation_ids: ["first", "rest"] })).result!);
+  expect(result).toMatchObject({ continued: 1, queued: 2 });
+  (await h.gate.acquireSwitch())();
+  expect(h.switchContinues.waiting).toEqual(["rest"]);
+  h.state.now += QUEUE_START_SPACING_MS;
+  expect(await h.switchContinues.drain()).toBe(1);
+  expect(h.events).toContain("enqueue:rest");
+});
+
+test("a switch to another account waits while a continue is still starting, then goes ahead", async () => {
+  const h = harness();
+  await h.switchAccount({ profile: "a", conversation_ids: ["first"] });
+  expect(JSON.parse((await h.switchAccount({ profile: "b", conversation_ids: [] })).result!)).toMatchObject({ held_for: "a" });
+  h.state.now += QUEUE_START_SPACING_MS;
+  expect((await h.switchAccount({ profile: "b", conversation_ids: [] })).result).not.toContain("held_for");
+  expect(h.state.account).toBe("b");
 });
 
 test("daemon wires one shared account gate without wrapping the Codex app-server", () => {
@@ -373,4 +400,46 @@ test("production resume releases the account gate at spawn, before the readiness
   expect(poll).toBeGreaterThan(grace);
   expect(source).toContain("export const CLAUDE_SPAWN_CREDENTIAL_GRACE_MS");
   expect(resumeSource).toContain("onProcessSpawned:");
+});
+
+// ct-113255: about thirty switches in an hour each re-continued the same ~250
+// sessions, answered ones included, with nothing asking the machine for room.
+test("overlapping switches continue each parked session once, none that finished, and no more than room allows", async () => {
+  const h = harness();
+  const parked = ["p0", "p1", "p2", "p3", "p4", "p5"];
+  const finished = ["f0", "f1", "f2", "f3"];
+  for (const id of finished) h.state.parks.set(id, { owed: false, why: "turn finished" });
+  // The server still lists every one of them: its park flag outlives the answer.
+  const listed = [...parked, ...finished];
+  const enqueued = () => h.events.filter(e => e.startsWith("enqueue:")).map(e => e.slice("enqueue:".length));
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+  const switches = [
+    h.switchAccount({ profile: "acct2", conversation_ids: listed }),
+    h.switchAccount({ profile: "acct2", conversation_ids: listed }),
+  ];
+  for (const s of await Promise.all(switches)) expect(s.error).toBeUndefined();
+  await flush();
+
+  // (b) a finished session is neither torn down nor continued.
+  for (const id of finished) {
+    expect(h.events).not.toContain(`kill:${id}`);
+    expect(enqueued()).not.toContain(id);
+  }
+  // (c) the machine had room for one start at this moment.
+  expect(enqueued().length).toBeLessThanOrEqual(1);
+
+  // Room comes back one start per spacing window, except while memory is short.
+  for (let step = 1; step <= 3 * parked.length && enqueued().length < parked.length; step++) {
+    h.state.now += QUEUE_START_SPACING_MS;
+    const short = step === 2;
+    h.state.sample = { ...h.state.sample, memoryAvailable: short ? 4 * GB : 40 * GB };
+    const before = enqueued().length;
+    await h.switchContinues.drain();
+    expect(enqueued().length - before).toBeLessThanOrEqual(short ? 0 : 1);
+  }
+
+  // (a) every parked session was continued, exactly once.
+  expect([...enqueued()].sort()).toEqual(parked);
+  expect(h.switchContinues.waiting).toEqual([]);
 });
