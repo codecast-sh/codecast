@@ -58,24 +58,40 @@ export function serversPath(configDir: string = defaultConfigDir()): string {
 
 const EMPTY = (): ServerStore => ({ servers: {}, rules: [] });
 
-/** Parse the file's text. An entry or a rule that is not what it should be throws: dropping it would silently shrink the rule set. */
+const TOP_KEYS = new Set(["version", "servers", "rules"]);
+const SERVER_KEYS = new Set(["url", "auth_token", "user_id", "team_id", "web_url"]);
+const RULE_KEYS = new Set(["path_prefix", "server"]);
+
+/** A key the format does not have is a typo ("Rules") that would otherwise read as no rules at all and send every folder to the default. */
+function onlyKeys(entry: object, allowed: ReadonlySet<string>, where: string): void {
+  for (const key of Object.keys(entry)) if (!allowed.has(key)) throw new Error(`${where} has an unknown key "${key}"`);
+}
+
+/** Parse the file's text. An entry or a rule that is not what it should be, or a key the format does not have, throws: dropping it would silently shrink the rule set. */
 function parse(text: string): ServerStore {
   const out = EMPTY();
   const raw = JSON.parse(text) as { servers?: unknown; rules?: unknown } | null;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("the top level is not an object");
+  onlyKeys(raw, TOP_KEYS, "the top level");
   if (raw.servers !== undefined) {
     if (!raw.servers || typeof raw.servers !== "object" || Array.isArray(raw.servers)) throw new Error('"servers" is not an object');
     for (const [name, entry] of Object.entries(raw.servers as Record<string, Record<string, unknown>>)) {
       if (!entry || typeof entry !== "object" || typeof entry.url !== "string") throw new Error(`server ${name} has no url`);
+      onlyKeys(entry, SERVER_KEYS, `server ${name}`);
       const s: StoredServer = { url: entry.url };
-      for (const key of ["auth_token", "user_id", "team_id", "web_url"] as const) if (typeof entry[key] === "string") s[key] = entry[key] as string;
+      for (const key of ["auth_token", "user_id", "team_id", "web_url"] as const) {
+        if (entry[key] === undefined) continue;
+        if (typeof entry[key] !== "string") throw new Error(`server ${name}: ${key} is not text`);
+        s[key] = entry[key] as string;
+      }
       out.servers[name] = s;
     }
   }
   if (raw.rules !== undefined) {
     if (!Array.isArray(raw.rules)) throw new Error('"rules" is not a list');
     for (const [i, r] of (raw.rules as Array<Record<string, unknown>>).entries()) {
-      if (!r || typeof r.path_prefix !== "string" || typeof r.server !== "string") throw new Error(`rule ${i + 1} needs a path_prefix and a server`);
+      if (!r || typeof r !== "object" || typeof r.path_prefix !== "string" || typeof r.server !== "string") throw new Error(`rule ${i + 1} needs a path_prefix and a server`);
+      onlyKeys(r, RULE_KEYS, `rule ${i + 1}`);
       out.rules.push({ path_prefix: r.path_prefix, server: r.server });
     }
   }
@@ -87,6 +103,26 @@ export function storeProblems(store: ServerStore, defaultUrl?: string): string[]
   return validateServerRules(new Map(Object.entries(store.servers).map(([n, s]) => [n, s.url])), store.rules, defaultUrl);
 }
 
+type Parsed = { store: ServerStore } | { problem: string };
+const parsedFiles = new Map<string, { stamp: string; parsed: Parsed; problems?: { url: string | undefined; list: string[] } }>();
+const PARSED_CAP = 16;
+/** A file written this recently may be rewritten within the same filesystem timestamp tick, with the same size: its stamp cannot vouch for its text yet. */
+const RACY_MS = 25;
+
+function parseFile(file: string): Parsed {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf-8");
+  } catch (err) {
+    return { problem: `${file} cannot be read: ${(err as Error).message}` };
+  }
+  try {
+    return { store: parse(text) };
+  } catch (err) {
+    return { problem: `${file} ${err instanceof SyntaxError ? "is not valid JSON" : `is not a servers file: ${(err as Error).message}`}` };
+  }
+}
+
 /**
  * The stored servers and rules. A missing file is an empty store. A file that
  * exists and cannot be read, parsed or understood is an empty store marked
@@ -94,25 +130,57 @@ export function storeProblems(store: ServerStore, defaultUrl?: string): string[]
  * mistaken for "no rules" (which would send every folder to the default
  * server): the rules it held are unknown, so everything not already pinned is
  * held back until it is fixed.
+ *
+ * Callers ask on every stable-context call and local read, so the parsed file
+ * is kept and read again only when its stat stamp changes: a machine with no
+ * servers.json pays one stat, one with one pays one stat and a copy. The
+ * copy is the caller's to edit.
  */
 export function readServerStore(configDir: string = defaultConfigDir(), defaultUrl?: string): ReadStore {
-  let text: string;
+  const file = serversPath(configDir);
+  let stamp: string;
+  let racy = false;
   try {
-    text = fs.readFileSync(serversPath(configDir), "utf-8");
+    const st = fs.statSync(file);
+    stamp = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+    racy = Date.now() - Math.max(st.mtimeMs, st.ctimeMs) < RACY_MS;
   } catch (err) {
+    parsedFiles.delete(file);
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { ...EMPTY(), problems: [] };
-    return { ...EMPTY(), problems: [`${serversPath(configDir)} cannot be read: ${(err as Error).message}`], unreadable: true };
+    return { ...EMPTY(), problems: [`${file} cannot be read: ${(err as Error).message}`], unreadable: true };
   }
-  let store: ServerStore;
-  try {
-    store = parse(text);
-  } catch (err) {
-    const why = err instanceof SyntaxError ? "is not valid JSON" : `is not a servers file: ${(err as Error).message}`;
-    return { ...EMPTY(), problems: [`${serversPath(configDir)} ${why}`], unreadable: true };
+  let hit = parsedFiles.get(file);
+  if (!hit || racy || hit.stamp !== stamp) {
+    hit = { stamp, parsed: parseFile(file) };
+    // What was read inside the racy window is not kept: the next call, once the window has passed, reads it again and keeps that.
+    if (racy) parsedFiles.delete(file);
+    else {
+      if (parsedFiles.size >= PARSED_CAP && !parsedFiles.has(file)) parsedFiles.delete(parsedFiles.keys().next().value as string);
+      parsedFiles.set(file, hit);
+    }
   }
+  if ("problem" in hit.parsed) return { ...EMPTY(), problems: [hit.parsed.problem], unreadable: true };
+  const store = structuredClone(hit.parsed.store);
+  if (!hit.problems || hit.problems.url !== defaultUrl) hit.problems = { url: defaultUrl, list: storeProblems(store, defaultUrl) };
   // A rule whose folder cannot be compared (relative, or "/") leaves its reach unknown.
   const unreadable = store.rules.some((r) => prefixError(r.path_prefix) !== null);
-  return { ...store, problems: storeProblems(store, defaultUrl), ...(unreadable ? { unreadable } : {}) };
+  return { ...store, problems: [...hit.problems.list], ...(unreadable ? { unreadable } : {}) };
+}
+
+/**
+ * Every stored sign-in the file holds, whether or not the file as a whole can
+ * take effect: a rule typo or a clash between two servers leaves the tokens on
+ * disk, and a transcript must still never carry them. Reads what parses and
+ * skips the rest.
+ */
+export function storedAuthTokens(configDir: string = defaultConfigDir()): string[] {
+  try {
+    const raw = JSON.parse(fs.readFileSync(serversPath(configDir), "utf-8")) as { servers?: Record<string, { auth_token?: unknown }> } | null;
+    const servers = raw && typeof raw === "object" && raw.servers && typeof raw.servers === "object" ? Object.values(raw.servers) : [];
+    return servers.flatMap((e) => (e && typeof e === "object" && typeof e.auth_token === "string" && e.auth_token ? [e.auth_token] : []));
+  } catch {
+    return [];
+  }
 }
 
 /** Write the store after validating it: a store that could send one session to two servers is never written. */

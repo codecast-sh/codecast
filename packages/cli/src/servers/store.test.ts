@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -55,5 +55,100 @@ describe("servers.json", () => {
     expect(s.servers.a).toEqual({ url: "https://a.example", auth_token: "enc:A", team_id: "t1" });
     expect(s.servers.b.auth_token).toBe("enc:B");
     expect(updateStoredServer("zzz", { team_id: "t" }, dir)).toBe(false);
+  });
+});
+
+describe("a key the format does not have", () => {
+  const TYPOS: Array<[string, object]> = [
+    ["a misspelled top-level key", { servers: { a: { url: "https://a.example" } }, Rules: [{ path_prefix: "/x", server: "a" }] }],
+    ["an unknown top-level key", { servers: {}, rules: [], extra: 1 }],
+    ["a misspelled key in a server", { servers: { a: { url: "https://a.example", authtoken: "enc:A" } } }],
+    ["a misspelled key in a rule", { servers: { a: { url: "https://a.example" } }, rules: [{ path_prefix: "/x", server: "a", servr: "default" }] }],
+    ["a sign-in that is not text", { servers: { a: { url: "https://a.example", auth_token: 7 } } }],
+  ];
+  for (const [what, body] of TYPOS) {
+    test(`${what} makes the file unreadable, never an empty rule set`, () => {
+      fs.writeFileSync(serversPath(dir), JSON.stringify(body));
+      const read = readServerStore(dir);
+      expect(read.unreadable).toBe(true);
+      expect(read.rules).toEqual([]);
+      expect(read.problems[0]).toContain(serversPath(dir));
+    });
+  }
+
+  test("the keys the writers produce still read", () => {
+    fs.writeFileSync(serversPath(dir), JSON.stringify({ version: 1, servers: { a: { url: "https://a.example", auth_token: "enc:A", user_id: "u", team_id: "t", web_url: "https://w.example" } }, rules: [{ path_prefix: "/x", server: "a" }] }));
+    const read = readServerStore(dir);
+    expect(read.problems).toEqual([]);
+    expect(read.unreadable).toBeUndefined();
+  });
+});
+
+describe("what reading the file costs", () => {
+  const put = (url: string) => fs.writeFileSync(serversPath(dir), JSON.stringify({ servers: { a: { url } }, rules: [] }));
+
+  test("a machine with no servers.json asks the disk once per call and never opens a file", () => {
+    const read = spyOn(fs, "readFileSync");
+    const stat = spyOn(fs, "statSync");
+    try {
+      for (let i = 0; i < 50; i++) readServerStore(dir);
+      expect(read.mock.calls.filter((c) => String(c[0]).endsWith("servers.json"))).toHaveLength(0);
+      expect(stat.mock.calls.filter((c) => String(c[0]).endsWith("servers.json"))).toHaveLength(50);
+    } finally {
+      read.mockRestore();
+      stat.mockRestore();
+    }
+  });
+
+  test("a stored file is parsed once while it holds still, and again the moment it changes", async () => {
+    put("https://a.example");
+    await Bun.sleep(40);
+    const read = spyOn(fs, "readFileSync");
+    try {
+      for (let i = 0; i < 20; i++) expect(readServerStore(dir).servers.a.url).toBe("https://a.example");
+      expect(read.mock.calls.filter((c) => String(c[0]).endsWith("servers.json"))).toHaveLength(1);
+      put("https://b.example");
+      expect(readServerStore(dir).servers.a.url).toBe("https://b.example");
+      expect(read.mock.calls.filter((c) => String(c[0]).endsWith("servers.json"))).toHaveLength(2);
+      await Bun.sleep(40);
+      for (let i = 0; i < 5; i++) readServerStore(dir);
+      expect(read.mock.calls.filter((c) => String(c[0]).endsWith("servers.json"))).toHaveLength(3);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  test("a file rewritten in place with the same size within one timestamp tick is read again", () => {
+    for (let i = 0; i < 200; i++) {
+      put(`https://a${String(i % 10)}.example`);
+      expect(readServerStore(dir).servers.a.url).toBe(`https://a${String(i % 10)}.example`);
+      put(`https://a${String((i + 1) % 10)}.example`);
+      expect(readServerStore(dir).servers.a.url).toBe(`https://a${String((i + 1) % 10)}.example`);
+    }
+  });
+
+  test("a caller that edits what it read does not change what the next one reads", () => {
+    put("https://a.example");
+    const mine = readServerStore(dir);
+    mine.servers.a.url = "https://changed.example";
+    mine.rules.push({ path_prefix: "/z", server: "a" });
+    const next = readServerStore(dir);
+    expect(next.servers.a.url).toBe("https://a.example");
+    expect(next.rules).toEqual([]);
+  });
+
+  test("the file removed or torn is seen at once", () => {
+    put("https://a.example");
+    expect(readServerStore(dir).servers.a).toBeDefined();
+    fs.rmSync(serversPath(dir));
+    expect(readServerStore(dir)).toEqual({ servers: {}, rules: [], problems: [] });
+    fs.writeFileSync(serversPath(dir), "{");
+    expect(readServerStore(dir).unreadable).toBe(true);
+  });
+
+  test("the validation problems follow the default's address asked for, not the first one cached", () => {
+    put("https://me.example");
+    expect(readServerStore(dir, "https://other.example").problems).toEqual([]);
+    expect(readServerStore(dir, "https://me.example").problems).not.toEqual([]);
   });
 });
