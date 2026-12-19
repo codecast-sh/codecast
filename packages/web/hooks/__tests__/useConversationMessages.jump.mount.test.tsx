@@ -23,6 +23,8 @@ const h = React.createElement;
 // A convex-shaped id, so the hook believes it can query.
 const CONV = "k57abcdefghijklmnopqrstuvwxyz012";
 const TARGET_TS = 500;
+// What getMessageTimestamp answers for the target asked.
+let targetTs = TARGET_TS;
 const msg = (id: string, timestamp: number) => ({ _id: id, role: "assistant", content: id, timestamp });
 
 const convexReal = await import("convex/react");
@@ -40,11 +42,12 @@ mock.module("../useQueryNoThrow", () => ({
       if (args !== "skip") aroundArgs.push(args);
       return { data: args === "skip" ? undefined : aroundAnswer };
     }
-    if (name === "messages:getMessageTimestamp" && args !== "skip") return { data: { timestamp: TARGET_TS } };
+    if (name === "messages:getMessageTimestamp" && args !== "skip") return { data: { timestamp: targetTs } };
     return { data: undefined };
   },
 }));
 mock.module("../useConvexSync", () => ({ useConvexSync: () => {} }));
+const olderCalls: unknown[] = [];
 let timestampFetch: { resolve: (v: unknown) => void } | null = null;
 const realInboxWarm = { ...(await import("../inboxWarm")) };
 mock.module("../inboxWarm", () => ({
@@ -52,7 +55,7 @@ mock.module("../inboxWarm", () => ({
   WARM_DEEP_ROWS: 50,
   deepenConversation: async () => {},
   fetchOlderPage: async () => {},
-  fetchOlderMessages: async () => ({ messages: [] }),
+  fetchOlderMessages: async (...args: unknown[]) => { olderCalls.push(args); return { messages: [] }; },
   // The timestamp jump's one-shot fetch: held until the test lets it land.
   fetchMessagesAround: () => new Promise((resolve) => { timestampFetch = { resolve }; }),
 }));
@@ -67,7 +70,7 @@ const { createRoot } = await import("react-dom/client");
 let api_: ReturnType<typeof useConversationMessages> | null = null;
 function Probe({ messageId, nonce }: { messageId?: string; nonce?: number }) {
   api_ = useConversationMessages(CONV, messageId, undefined, undefined, nonce);
-  return h("div", { "data-loading-older": String(api_.isLoadingOlder), "data-rows": api_.conversation?.messages.length ?? 0, "data-target-mode": String(api_.targetMode) });
+  return h("div", { "data-loading-older": String(api_.isLoadingOlder), "data-rows": api_.conversation?.messages.length ?? 0, "data-target-mode": String(api_.targetMode), "data-ids": (api_.conversation?.messages ?? []).map((m: any) => m._id).join(",") });
 }
 const root = createRoot(document.getElementById("root")!);
 const render = async (p: { messageId?: string; nonce?: number }) => { await act(async () => { root.render(h(Probe, p)); }); };
@@ -142,4 +145,68 @@ test("a message outside the loaded tail still opens its window", async () => {
   expect(probe().dataset.targetMode).toBe("true");
   expect(aroundArgs[0]).toMatchObject({ center_timestamp: TARGET_TS });
   expect(probe().dataset.rows).toBe("3");
+});
+
+test("a second message jump keeps the window on screen until its own window arrives", async () => {
+  // The thread is a window around m-target; the next target is outside the
+  // tail too, and its window is still loading.
+  expect(probe().dataset.ids).toBe("m-before,m-target,m-after");
+  aroundAnswer = undefined;
+  await render({ messageId: "w-target", nonce: 6 });
+  await flush();
+  expect(probe().dataset.targetMode).toBe("true");
+  // Not the live tail (t-1..t-3) at the old scroll offset: the window stays.
+  expect(probe().dataset.ids).toBe("m-before,m-target,m-after");
+  expect(api_!.isJumpingToTarget).toBe(true);
+  aroundAnswer = { messages: [msg("w-before", 480), msg("w-target", TARGET_TS)], has_more_above: true, has_more_below: true };
+  await render({ messageId: "w-target", nonce: 6 });
+  await flush();
+  expect(probe().dataset.ids).toBe("w-before,w-target");
+  expect(api_!.isJumpingToTarget).toBe(false);
+});
+
+test("no page is fetched for the old window while a jump's window is pending", async () => {
+  // On a window with more above; the next jump's window has not answered.
+  expect(probe().dataset.ids).toBe("w-before,w-target");
+  aroundAnswer = undefined;
+  await render({ messageId: "x-target", nonce: 7 });
+  await flush();
+  expect(probe().dataset.ids).toBe("w-before,w-target");
+  olderCalls.length = 0;
+  // Scrolling to the top of the old window while waiting pages nothing: the
+  // page would land in the new window and leave a gap it can never fill.
+  await act(async () => { api_!.loadOlder(); api_!.loadNewer(); });
+  await flush();
+  expect(olderCalls).toEqual([]);
+  aroundAnswer = { messages: [msg("x-before", 470), msg("x-target", TARGET_TS)], has_more_above: true, has_more_below: false };
+  await render({ messageId: "x-target", nonce: 7 });
+  await flush();
+  expect(probe().dataset.ids).toBe("x-before,x-target");
+  // Once the window has landed, paging works again.
+  await act(async () => { api_!.loadOlder(); });
+  await flush();
+  expect(olderCalls.length).toBe(1);
+});
+
+test("a target older than the kept window searches nothing above it while its own window is pending", async () => {
+  // The kept window has more above, and the new target sits further up, so the
+  // target search would page above it; that page would land in the new window.
+  aroundAnswer = { messages: [msg("z-before", 480), msg("z-target", TARGET_TS)], has_more_above: true, has_more_below: true };
+  await render({ messageId: "z-target", nonce: 8 });
+  await flush();
+  expect(probe().dataset.ids).toBe("z-before,z-target");
+  targetTs = 100;
+  aroundAnswer = undefined;
+  olderCalls.length = 0;
+  await render({ messageId: "y-target", nonce: 9 });
+  await flush();
+  await flush();
+  expect(probe().dataset.ids).toBe("z-before,z-target");
+  expect(olderCalls).toEqual([]);
+  aroundAnswer = { messages: [msg("y-before", 90), msg("y-target", 100)], has_more_above: true, has_more_below: true };
+  await render({ messageId: "y-target", nonce: 9 });
+  await flush();
+  expect(probe().dataset.ids).toBe("y-before,y-target");
+  expect(olderCalls).toEqual([]);
+  targetTs = TARGET_TS;
 });
