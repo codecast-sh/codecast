@@ -6,7 +6,7 @@ import { type DecisionStepper } from "../../hooks/useDecisionQueue";
 import { type QueueItem } from "../../lib/decisionQueue";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { SessionDecisionCard, type Size } from "../SessionDecisionCard";
-import { DecisionHomeSessionContext } from "./DecisionDiscussion";
+import { DecisionHomeSessionContext } from "../../lib/decisionHomeSession";
 
 /**
  * A thread's card: the ask picked from it while that ask is still open, else

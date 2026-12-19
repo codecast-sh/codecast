@@ -16,7 +16,7 @@ mock.module("../../../hooks/useJumpToDecisionAsk", () => ({ useJumpToDecisionAsk
 
 import { useInboxStore } from "../../../store/inboxStore";
 import { DecisionCompactCard } from "../DecisionCompactCard";
-import { DecisionHomeSessionContext } from "../DecisionDiscussion";
+import { DecisionHomeSessionContext } from "../../../lib/decisionHomeSession";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/questions" });
