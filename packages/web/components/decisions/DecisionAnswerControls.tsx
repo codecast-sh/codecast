@@ -89,7 +89,7 @@ function GenericAnswerControls({
   // A Revise option sends the builder a note, and the card's one open box is that note: the own-words
   // box on a card that takes words, else a gate's note box, open ahead of the options (CC-design-5).
   const gateNote = kind === "single" && !takesWords ? decision.options.findIndex((o) => takesReviseNote(o)) : -1;
-  const pickedRevise = kind === "single" && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
+  const pickedRevise = kind === "single" && !takesWords && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
   const revising = pickedRevise >= 0 ? pickedRevise : gateNote;
   const [reviseNote, setReviseNote] = useDecisionDraftText(decision._id, "reviseNote");
   // Words in the open box hold the other options until they are sent or cleared (heldForWords).
