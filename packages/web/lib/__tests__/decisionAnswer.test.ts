@@ -57,5 +57,7 @@ describe("decisionAnswer", () => {
     const gate = [{ label: "Approve" }, { label: "Revise" }];
     expect(leadingBox({ options: gate, workflow_run_id: "r1" })).toEqual({ field: "reviseNote", revise: 1 });
     expect(leadingBox({ options: opts, workflow_run_id: "r1" })).toEqual({ field: null, revise: -1 });
+    // A change card answers only Ship, Revise or Drop: its box is its Revise note, in the card's own draft.
+    expect(leadingBox({ options: [{ label: "Ship" }, { label: "Revise" }, { label: "Drop" }], card: {} })).toEqual({ field: "note", revise: 1 });
   });
 });
