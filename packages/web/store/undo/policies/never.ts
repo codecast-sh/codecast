@@ -255,6 +255,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setAgentDefaultParams: SETTINGS,
   setAgentPermissionModes: SETTINGS,
   setClaudeBackend: SETTINGS,
+  setRepoIcon: SETTINGS,
   setCapabilityBinding: SETTINGS,
   shareToKit: never("share: it publishes to the team; Remove from kit takes it back"),
   removeKitItem: never("remove: it uninstalls on every machine; share it again to restore"),

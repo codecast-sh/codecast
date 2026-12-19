@@ -63,6 +63,7 @@ import { useZenBarPeek } from "../hooks/useZenBarPeek";
 import { PhoneCallStrip } from "./calls/PhoneCallStrip";
 import { AnchorPanel } from "./anchor/AnchorPanel";
 import { useSyncViewerRoles } from "../hooks/useSyncViewerRoles";
+import { useSyncUserRepoIcons } from "../hooks/useSyncUserRepoIcons";
 import { useSyncAnchors } from "../hooks/useSyncAnchors";
 import { useSyncTeamExternalEvents } from "../hooks/useSyncExternalEvents";
 import { useSyncIssueSyncSources } from "../hooks/useSyncIssueSyncSources";
@@ -436,6 +437,8 @@ function HostFeeders() {
   // Every role the viewer can see, in any workspace: the one home of a role's
   // face and name, so a role from another workspace still wears its own.
   useSyncViewerRoles();
+  // The viewer's repo icons and the teammates' they may see: every session tile reads them.
+  useSyncUserRepoIcons();
   // The team's git activity: the team feed reads it, and so does any page that
   // wants recent events without opening a scope of its own.
   useSyncTeamExternalEvents();
