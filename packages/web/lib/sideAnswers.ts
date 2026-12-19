@@ -4,13 +4,12 @@
 // composer command itself is parseSideQuestion (lib/builtinCommands).
 //
 // A side answer never reaches the agent or its transcript. The composer hands
-// the question to askSideQuestion, which paints a pending row in the
+// the question to askSideQuestion (sendSideQuestion here, toasted on the web), which paints a pending row in the
 // sideAnswers collection at once; the askSideQuestion dispatch side effect
 // (convex/sideAnswers.ts) stores it and the cheap model's answer replaces it.
 
 import { humanizeConvexError, SIDE_ANSWER_EXPIRE_MS, type SideAnswerRow } from "@codecast/shared/contracts";
 import { isConvexId, useInboxStore } from "../store/inboxStore";
-import { toast } from "sonner";
 import { settleEchoedSend } from "./decisionDiscussion";
 
 export function newSideAnswerClientId(): string {
@@ -74,20 +73,28 @@ export function sideRefusalText(refusal: string): string {
   return text === "Unknown dispatch action" ? "Side answers are not available here yet." : text;
 }
 
-/** Ask a side question: it paints pending at once. A refusal takes the row back,
- *  says why, and resolves with the reason so the caller can return the text. */
-export async function askSideQuestion(conversationId: string, question: string): Promise<string | null> {
+const sending = new Map<string, Promise<string | null>>();
+
+/** Ask a side question: it paints pending at once. A refusal takes the row back
+ *  and resolves with the reason in plain words so the caller can show it (the
+ *  web toasts it, lib/askSideQuestion; the phone writes it under its box). No
+ *  toast here: this file is on the phone's bundle, which has no DOM toast. */
+export function sendSideQuestion(conversationId: string, question: string): Promise<string | null> {
   const q = question.trim();
-  if (!q) return null;
+  if (!q) return Promise.resolve(null);
   // A session still on its stub id has no server row to read yet.
-  if (!isConvexId(conversationId)) { const text = "This session is still starting. Ask again in a moment."; toast.error(text); return text; }
+  if (!isConvexId(conversationId)) return Promise.resolve("This session is still starting. Ask again in a moment.");
+  // The same question to the same session while its first send is still
+  // settling is a double tap, not a second question: both callers get the one
+  // send (Ask again on a failed row, a doubled Ask button).
+  const key = `${conversationId}\n${q}`;
+  const inFlight = sending.get(key);
+  if (inFlight) return inFlight;
   const clientId = newSideAnswerClientId();
-  const refusal = await settleEchoedSend(
+  const send = settleEchoedSend(
     useInboxStore.getState().askSideQuestion(conversationId, q, clientId),
     () => useInboxStore.getState().dropSideAnswer(clientId),
-  );
-  if (!refusal) return null;
-  const text = sideRefusalText(refusal);
-  toast.error(text);
-  return text;
+  ).then((refusal) => (refusal ? sideRefusalText(refusal) : null)).finally(() => { sending.delete(key); });
+  sending.set(key, send);
+  return send;
 }

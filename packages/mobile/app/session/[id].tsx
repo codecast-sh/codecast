@@ -10,7 +10,7 @@ import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/
 import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Modal, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
-import { useQuery, useMutation } from 'convex/react';
+import { useQuery, useMutation, useConvex } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
 import { memo, useState, useCallback, useContext, useEffect, useRef, useMemo, type ReactNode } from 'react';
@@ -63,6 +63,7 @@ import { WorkflowEventBlock, parseWorkflowEventContent } from '@/components/sess
 import { MessageTickRail, MessageListButton } from '@/components/session/MessageTickRail';
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
 import { useConversationMessages } from '@codecast/web/hooks/useConversationMessages';
+import { useMessageJump } from '@/hooks/useMessageJump';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import { usePendingMessageStatus, usePendingPermissions } from '@codecast/web/hooks/useSyncPendingPermissions';
 import { pendingMessageHoldReason } from '@codecast/web/lib/pendingBanner';
@@ -87,6 +88,8 @@ import { SessionPriorityChip } from '@/components/session/SessionPriorityChip';
 import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
+import { AskSessionSheet } from '@/components/session/AskSessionSheet';
+import { invertedIndexOf } from '@/lib/scrollToMessage';
 import { appAlert, showActionSheet, type SheetItem } from '@/lib/popups';
 import { mutePatch, NOTIFY_LEVELS, useSessionNotify } from '@codecast/web/lib/sessionNotify';
 import { MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
@@ -3440,11 +3443,9 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // Scroll the inverted list to a message already in the loaded window.
   // Returns false when the message is not loaded.
   const scrollToLoadedMessage = useCallback((messageId: string): boolean => {
-    const msgs = allMessagesRef.current;
-    const idx = msgs.findIndex(m => m._id === messageId);
-    if (idx < 0) return false;
+    const invertedIdx = invertedIndexOf(allMessagesRef.current, messageId);
+    if (invertedIdx < 0) return false;
     scrollRetryRef.current = { index: -1, count: 0 };
-    const invertedIdx = msgs.length - 1 - idx;
     flatListRef.current?.scrollToIndex({ index: invertedIdx, animated: true, viewPosition: 0.3 });
     return true;
   }, []);
@@ -3459,39 +3460,47 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     setTimeout(() => setHighlightedMessageId(cur => (cur === messageId ? null : cur)), 3000);
   }, []);
 
-  // Jump to any message. In the loaded window: scroll (viewPosition 0.3) and
-  // highlight for 3s. Outside it: ask the hook for a window around the target's
-  // timestamp — jumpToTimestamp resets the hook's target latch, so a SECOND
-  // out-of-window jump (or one after a ?message= deep link) still moves the
-  // window; setParams alone would be ignored once the first target loaded. The
-  // param is still set so the URL carries the target. The pending scroll effect
-  // below finishes the jump when the window lands.
-  const jumpToMessage = useCallback((messageId: string) => {
-    if (scrollToLoadedMessage(messageId)) {
-      flashHighlight(messageId);
-      return;
-    }
-    setPendingScrollId(messageId);
-    const target = useInboxStore.getState().userMessages[id as string]?.find(m => m._id === messageId);
-    if (target) hookJumpToTimestamp(target.timestamp);
-    router.setParams({ message: messageId });
-  }, [scrollToLoadedMessage, flashHighlight, router, id, hookJumpToTimestamp]);
-
-  // A ?message= param set after mount (a jump outside the loaded window, or an
-  // external deep link) owes the same scroll as the one the screen opened with.
-  useEffect(() => {
-    if (highlightMessageParam) setPendingScrollId(highlightMessageParam);
-  }, [highlightMessageParam]);
-
   // A far jump waits over a second for its window while the list keeps
   // painting the old frame; dim it so the wait reads as in flight rather
-  // than a stall. Restored by the landing timeout below, so the settle and
-  // the fade release read as one gesture.
+  // than a stall. Restored by the pending-scroll effect below when the window
+  // lands, or by useMessageJump's safety timeout when it never does (a failed
+  // window fetch only logs), so the list is never left dimmed.
   const listOpacity = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     if (!pendingScrollId) return;
     Animated.timing(listOpacity, { toValue: 0.55, duration: 120, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
   }, [pendingScrollId, listOpacity]);
+
+  // Jump to any message. In the loaded window: scroll (viewPosition 0.3) and
+  // highlight for 3s. Outside it: load a window around the target's timestamp
+  // through the hook's jumpToTimestamp, which re-arms the hook for every jump
+  // (setParams alone is ignored once the target loaded or was dismissed by
+  // jump-to-end). A message the store has no timestamp for, such as an
+  // assistant message an Ask answer cites, is looked up first; one that is gone
+  // takes the dim off the list. The pending scroll effect below finishes the
+  // jump when the window lands. This is the one jump every surface uses
+  // (navigator, Ask's chips, the recap tile); hooks/useMessageJump has the order.
+  const convexClient = useConvex();
+  const { jumpToMessage, cancel: cancelJump } = useMessageJump({
+    conversationId: id as string,
+    paramMessageId: highlightMessageParam || undefined,
+    pendingScrollId,
+    messagesRef: allMessagesRef,
+    knownTimestamp: (mid) => useInboxStore.getState().userMessages[id as string]?.find(m => m._id === mid)?.timestamp,
+    lookupTimestamp: async (mid) => {
+      const found = await convexClient.query(api.messages.getMessageTimestamp, {
+        conversation_id: id as Id<'conversations'>,
+        message_id: mid as Id<'messages'>,
+      });
+      return found ? found.timestamp : null;
+    },
+    scrollToLoaded: scrollToLoadedMessage,
+    flash: flashHighlight,
+    jumpToTimestamp: hookJumpToTimestamp,
+    setParams: (mid) => router.setParams({ message: mid }),
+    setPendingScrollId,
+    onUnreachable: () => Animated.timing(listOpacity, { toValue: 1, duration: 150, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(),
+  });
 
   // Deep links and jumps outside the window settle here: once the target is
   // in the loaded window, scroll to it (the 250ms delay lets the inverted list
@@ -3896,6 +3905,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // so an open sheet shows live state (a favorite just toggled, a huddle
   // someone joined).
   const [actionsVisible, setActionsVisible] = useState(false);
+  const [askVisible, setAskVisible] = useState(false);
   const hasDiff = !!conversation?.git_branch && diffShown;
   const handleMoreActions = useCallback(() => {
     Keyboard.dismiss();
@@ -3909,6 +3919,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const openGalleryAtNewest = () => { setGalleryIndex(Math.max(0, allSessionImages.length - 1)); setGalleryVisible(true); };
   const actionTiles: SessionTile[] = [
     { key: 'search', label: 'Search', icon: 'search', onPress: () => setSearchVisible(v => !v) },
+    ...(isRealConversation ? [{ key: 'ask', label: 'Ask', icon: 'help-circle' as const, onPress: () => setAskVisible(true) }] : []),
     { key: 'share', label: 'Share', icon: 'share', onPress: handleShareConversation },
     { key: 'copy', label: 'Copy', icon: 'copy', onPress: handleCopyMenu },
     ...(huddle.enabled && (huddle.inRoom > 0 || !huddle.pressDisabled)
@@ -3992,6 +4003,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     openedAtLastMessageTsRef.current = null;
     lastScrollYRef.current = 0;
     setNavSheetVisible(false);
+    setAskVisible(false);
     stickyActiveRef.current = null;
     // The old conversation's viewability snapshot must not resolve against
     // the new one's list when the array-identity effect re-runs.
@@ -4074,6 +4086,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
   const handleJumpToEnd = useCallback(() => {
     if (!id || jumpingToEnd) return;
+    // A message lookup still in flight must not drag the reader back from the end.
+    cancelJump();
     setJumpingToEnd(true);
     try {
       hookJumpToEnd();
@@ -4087,10 +4101,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     } finally {
       setTimeout(() => setJumpingToEnd(false), 120);
     }
-  }, [id, jumpingToEnd, hookJumpToEnd, showToast]);
+  }, [id, jumpingToEnd, hookJumpToEnd, cancelJump, showToast]);
 
   const handleJumpToStart = useCallback(() => {
     if (!id || jumpingToStart) return;
+    cancelJump();
 
     if (!hasMoreAbove) {
       flatListRef.current?.scrollToEnd({ animated: true });
@@ -4111,7 +4126,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     } finally {
       setTimeout(() => setJumpingToStart(false), 400);
     }
-  }, [id, jumpingToStart, hasMoreAbove, hookJumpToStart, showToast]);
+  }, [id, jumpingToStart, hasMoreAbove, hookJumpToStart, cancelJump, showToast]);
 
   useEffect(() => {
     if (!pendingStartScrollRef.current || loadingOlder) return;
@@ -5064,6 +5079,15 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         tiles={actionTiles}
         groups={actionGroups}
       />
+      {isRealConversation && (
+        <AskSessionSheet
+          key={String(conversation._id)}
+          conversationId={String(conversation._id)}
+          visible={askVisible}
+          onClose={() => setAskVisible(false)}
+          onJump={jumpToMessage}
+        />
+      )}
       <RenameSessionSheet
         conversationId={String(conversation._id)}
         title={conversation.title || ''}

@@ -168,7 +168,7 @@ import { useSenderContext } from "../hooks/useSenderContext";
 import { createScrollProgressSignal } from "./conversation/scrollProgressSignal";
 import { AskSessionPanel } from "./conversation/AskSessionPanel";
 import { RecapSessionSubmenu } from "./conversation/RecapMenu";
-import { askSideQuestion } from "../lib/sideAnswers";
+import { askSideQuestion } from "../lib/askSideQuestion";
 import { openSessionAtMessage } from "../lib/openSessionAtMessage";
 import type { MentionItem } from "./editor/MentionList";
 import { HeaderPinMenuItem } from "./anchor/AnchorPanel";

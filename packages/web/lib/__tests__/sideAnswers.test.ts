@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { useInboxStore } from "../../store/inboxStore";
 import { parseSideQuestion, SIDE_QUESTION_COMMAND, withSideQuestionCommand } from "../builtinCommands";
 import { resolveSessionSkills } from "../sessionSkills";
-import { SIDE_ANSWER_STALL_MS, sideAnswerErrorText, sideAnswerView, sideRefusalText, visibleSideAnswers } from "../sideAnswers";
+import { readFileSync } from "node:fs";
+import { SIDE_ANSWER_STALL_MS, sendSideQuestion, sideAnswerErrorText, sideAnswerView, sideRefusalText, visibleSideAnswers } from "../sideAnswers";
 import { jointCandidatesOf } from "../jointSend";
 import { sideAnswerStub } from "../../store/sideAnswerTypes";
 
@@ -93,5 +95,47 @@ describe("send together", () => {
       { user_id: "u2", user_name: "Bo", draft_text: "also bump the timeout" },
     ] as any;
     expect(jointCandidatesOf(rows).map((c) => c.from)).toEqual(["Bo"]);
+  });
+});
+
+describe("sendSideQuestion", () => {
+  test("a blank question is not sent, and a session still on its stub id says it is starting", async () => {
+    expect(await sendSideQuestion("any", "   ")).toBeNull();
+    expect(await sendSideQuestion("stub-not-a-convex-id", "why?")).toBe("This session is still starting. Ask again in a moment.");
+  });
+
+  // "Ask again" on a failed row, tapped twice before the first send settles,
+  // is one question, not two rows.
+  test("the same question sent twice while the first is settling is sent once", async () => {
+    const CONV = "k57abcdefghijklmnopqrstuvwxyz012";
+    const sent: string[] = [];
+    const original = useInboxStore.getState().askSideQuestion;
+    const settle: Record<string, () => void> = {};
+    useInboxStore.setState({
+      askSideQuestion: ((_c: string, q: string) => { sent.push(q); return new Promise<void>((r) => { settle[q] = r; }); }) as never,
+    });
+    try {
+      const first = sendSideQuestion(CONV, "why?");
+      const second = sendSideQuestion(CONV, "  why?  ");
+      const other = sendSideQuestion(CONV, "how?");
+      expect(sent).toEqual(["why?", "how?"]);
+      settle['why?']();
+      settle['how?']();
+      await Promise.all([first, second, other]);
+      // Settled: asking it again later is a new question.
+      const again = sendSideQuestion(CONV, "why?");
+      expect(sent).toEqual(["why?", "how?", "why?"]);
+      settle['why?']();
+      await again;
+    } finally {
+      useInboxStore.setState({ askSideQuestion: original });
+    }
+  });
+
+  // The phone's bundle reaches this file (the Ask sheet), and a DOM toast
+  // library does not belong in it: the web toasts in lib/askSideQuestion.
+  test("lib/sideAnswers draws no toast, so the phone's bundle takes it as is", () => {
+    const source = readFileSync(new URL("../sideAnswers.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/from ["']sonner["']/);
   });
 });
