@@ -70,6 +70,20 @@ describe("a spawned worker's settle wakes its parent", () => {
     expect(wakes(tables)).toHaveLength(1);
   });
 
+  test("a worker whose short id another session shares is named by the prefix that picks it out", async () => {
+    // jx7eahf was told "cast read jx7afey" and read a Dec 1 session of the same
+    // owner: four sessions shared that short id and the read opened another.
+    const shared = { short_id: "jx7afey" };
+    const w = worker("jx7afey", { ...shared, _id: "jx7afeyaw0rker" });
+    const other = { _id: "jx7afeycother1", user_id: USER, status: "active", title: "RC33 soak check", ...shared };
+    const { ctx, tables } = world([w, other], [{ ...session("jx7afey", "stopped"), conversation_id: "jx7afeyaw0rker" }]);
+    expect(await performTellParent(ctx, { conversation_id: "jx7afeyaw0rker" as any, status_ts: STATUS_TS })).toEqual({ told: 1 });
+    const [msg] = wakes(tables);
+    expect(msg.content).toContain('id="jx7afeya"');
+    expect(msg.content).toContain("cast read jx7afeya ");
+    expect(msg.content).toContain('title="Worker jx7afeya has stopped"');
+  });
+
   test("a worker that works on and settles again tells again", async () => {
     const { ctx, tables } = world([worker("jx75tw6")], [session("jx75tw6", "done")]);
     await tell(ctx, "jx75tw6");
