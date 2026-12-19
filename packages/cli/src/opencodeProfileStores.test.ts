@@ -11,7 +11,6 @@ import {
   assembleOpencodeSession,
   launchedInOpencodeStore,
   opencodeDbPath,
-  opencodeProfileResumeRefusal,
   opencodeStoreProfileId,
   registerOpencodeStore,
   rememberOpencodeProfileIds,
@@ -388,40 +387,6 @@ describe("the daemon wiring", () => {
     expect(daemon).not.toMatch(/^import .*opencodeProfileStores/m);
     expect(daemon).not.toContain("opencodeProfileStores.js");
     expect(daemon.match(/opencodeProfileInventory\.js/g)).toHaveLength(1);
-  });
-});
-
-describe("resuming a profile's session", () => {
-  test("is refused with the profile named, and a machine session or an unknown id is not", () => {
-    seed(machineDb(), "ses_machine", "/machine-cwd");
-    const work = opencodeProfileDbPath("work");
-    seed(work, "ses_work", "/work-cwd");
-    registerOpencodeStore(work, "work");
-    expect(sessionExistsInOpencodeDb("ses_work")).toBe(true); // the daemon's own existence check finds and remembers it
-    expect(opencodeProfileResumeRefusal("ses_work")).toBe('this session runs under OpenCode profile "work", and resuming it comes with launch support');
-    expect(opencodeProfileResumeRefusal("ses_machine")).toBeNull();
-    expect(opencodeProfileResumeRefusal("ses_nowhere")).toBeNull();
-  });
-
-  test("is not refused when the machine store holds the id too, as a profile seeded with its copy does", () => {
-    seed(machineDb(), "ses_copied", "/machine-cwd");
-    const work = opencodeProfileDbPath("work");
-    seed(work, "ses_copied", "/machine-cwd");
-    seed(work, "ses_only_work", "/work-cwd");
-    registerOpencodeStore(work, "work");
-    rememberOpencodeStore("ses_copied", work); // the profile watcher's first poll mapped the id to its store
-    rememberOpencodeStore("ses_only_work", work);
-    expect(opencodeStoreProfileId("ses_copied")).toBe("work");
-    expect(opencodeProfileResumeRefusal("ses_copied")).toBeNull();
-    expect(opencodeProfileResumeRefusal("ses_only_work")).toContain('profile "work"');
-  });
-
-  test("the daemon refuses before it rebuilds or starts anything", () => {
-    const daemon = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
-    const at = daemon.indexOf("const profileRefusal = storeOwnedResumeType");
-    expect(at).toBeGreaterThan(daemon.indexOf("const storeLacksSession ="));
-    expect(daemon.slice(at, at + 420)).toMatch(/if \(profileRefusal\) \{[\s\S]*return false;/);
-    expect(at).toBeLessThan(daemon.indexOf("not found locally, reconstituting from codecast"));
   });
 });
 

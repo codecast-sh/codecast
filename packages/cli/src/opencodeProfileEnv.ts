@@ -40,20 +40,31 @@ const KEPT_NAMES: ReadonlySet<string> = new Set([
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "LANG", "TZ",
   // Temp dirs, and the two XDG roots that hold no login or config.
   "TMPDIR", "TMP", "TEMP", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME",
+  // What OpenCode's editor key and the zsh its shell tool starts read. They name a program or a folder, never a login.
+  "EDITOR", "VISUAL", "ZDOTDIR",
   // The network the machine reaches out through.
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
   "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
   "SSH_AUTH_SOCK",
   // A desktop to open the login page in. DBUS_SESSION_BUS_ADDRESS stays out, so the session bus is not handed over by name.
   "DISPLAY", "WAYLAND_DISPLAY", "BROWSER",
-  // What a Windows process needs to start.
+  // What a Windows process needs to start, and what the shells and toolchains OpenCode's shell tool runs look for
+  // (Git for Windows builds its HOME from HOMEDRIVE and HOMEPATH, PowerShell and cmd read WINDIR, installers and
+  // compilers find their tools under the ProgramFiles and ProgramData names). None of them holds a login.
   "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ComSpec", "PATHEXT",
+  "WINDIR", "SystemDrive", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME", "ALLUSERSPROFILE", "PUBLIC",
+  "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432",
+  "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS", "PSModulePath",
 ]);
 /** Locale settings (LC_ALL, LC_CTYPE, ...). */
 const KEPT_PREFIX = "LC_";
 
 /** Windows names are not case sensitive: compare them upper-cased there. */
 const canon = (name: string): string => (process.platform === "win32" ? name.toUpperCase() : name);
+
+/** Every name the profile environment keeps, and the prefix of the locale names it keeps besides. A launch inside a
+ *  shell (opencodeProfileLaunch.ts) drops the names the shell holds that are not these. */
+export const opencodeProfileKeptNames = (): { names: string[]; prefix: string } => ({ names: [...KEPT_NAMES], prefix: KEPT_PREFIX });
 
 /** True for a name the profile environment keeps. */
 export function opencodeProfileKeeps(name: string): boolean {

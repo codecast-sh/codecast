@@ -46,7 +46,7 @@ export function reconcileOpencodeProfileStores(
   const wanted = new Set(ids);
   for (const [id, store] of running) {
     if (wanted.has(id)) continue;
-    stopStore(store);
+    stopStore(store, true);
     running.delete(id);
     log(`OpenCode profile "${id}" store no longer watched`);
   }
@@ -68,10 +68,11 @@ export function reconcileOpencodeProfileStores(
   }
 }
 
-function stopStore(store: { dbPath: string; watcher: OpencodeStorageWatcher; unregister: () => void }): void {
+/** `removed`: the profile is gone from the inventory, so the sessions it held are kept as a removed profile's. */
+function stopStore(store: { dbPath: string; watcher: OpencodeStorageWatcher; unregister: () => void }, removed = false): void {
   store.watcher.stop();
   store.unregister(); // out of the daemon's watcher list, and its retry registry released
-  unregisterOpencodeStore(store.dbPath);
+  unregisterOpencodeStore(store.dbPath, removed);
 }
 
 /** Stop every profile watcher: for tests, and a daemon that is shutting down. */

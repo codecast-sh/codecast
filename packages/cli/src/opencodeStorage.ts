@@ -80,15 +80,62 @@ export function registerOpencodeStore(dbPath: string, profileId: string): void {
   profileStores.set(dbPath, profileId);
 }
 
-/** Forget a profile's store and every session remembered in it. */
-export function unregisterOpencodeStore(dbPath: string): void {
+// Sessions that lived in a profile's store when the profile was removed from this machine (session id -> profile id).
+// Without it the holder is gone with the store, a session whose server row names no profile looks like the machine's
+// own, and a resume rebuilds it into the machine's store on the machine's login. Persisted beside the poll mtimes (it
+// must outlive a daemon restart), capped, and emptied of a session the moment a store holds it again.
+const removedProfileSessions = rebindingStore<string>(() => codecastPath("opencode-removed-profile-sessions.json"));
+const MAX_REMOVED_PROFILE_SESSIONS = 2_000;
+
+/** The profile a session lived in before the profile was removed from this machine, or null. */
+export function removedOpencodeProfileOfSession(sessionId: string): string | null {
+  return removedProfileSessions().get(sessionId) ?? null;
+}
+
+/** Put sessions on the removed list (oldest first, so the newest stay), then drop the oldest past the cap, once. */
+export function rememberRemovedProfileSessions(sessionIds: string[], profileId: string): void {
+  const gone = removedProfileSessions();
+  for (const sessionId of sessionIds) {
+    gone.delete(sessionId); // re-insert: the oldest entry is the first to go
+    gone.set(sessionId, profileId);
+  }
+  const ids = Object.keys(gone.getAll());
+  for (const old of ids.slice(0, Math.max(0, ids.length - MAX_REMOVED_PROFILE_SESSIONS))) gone.delete(old);
+}
+
+/** The newest session ids a profile's store file holds (at most the removed list's cap), oldest first, read-only the way
+ *  every OpenCode store is. null when the file is there but cannot be read; [] when there is none. */
+export function opencodeStoreSessionIds(dbPath: string): string[] | null {
+  if (!fs.existsSync(dbPath)) return [];
+  const db = openDb(dbPath);
+  if (!db) return null;
+  try {
+    return db.query<{ id: string }, [number]>("SELECT id FROM session ORDER BY time_updated DESC LIMIT ?").all(MAX_REMOVED_PROFILE_SESSIONS).map((row) => row.id).reverse();
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+/** Forget a profile's store and every session remembered in it. `removed`: the profile is gone from this machine (not
+ *  a daemon shutting down or a watcher that failed to start), so its sessions are kept in the removed list. */
+export function unregisterOpencodeStore(dbPath: string, removed = false): void {
+  const profileId = profileStores.get(dbPath);
   if (!profileStores.delete(dbPath)) return;
-  for (const [sessionId, store] of sessionStores) if (store === dbPath) sessionStores.delete(sessionId);
+  const ids: string[] = [];
+  for (const [sessionId, store] of sessionStores) {
+    if (store !== dbPath) continue;
+    sessionStores.delete(sessionId);
+    ids.push(sessionId);
+  }
+  if (removed && profileId !== undefined) rememberRemovedProfileSessions(ids, profileId);
 }
 
 /** Remember that a session lives in a registered profile store. Anything else is ignored. */
 export function rememberOpencodeStore(sessionId: string, dbPath: string): void {
   if (!profileStores.has(dbPath)) return;
+  if (removedProfileSessions().has(sessionId)) removedProfileSessions().delete(sessionId); // a restored profile holds it again
   sessionStores.delete(sessionId); // re-insert: the oldest entry is the first to go
   sessionStores.set(sessionId, dbPath);
   if (sessionStores.size > MAX_SESSION_STORES) sessionStores.delete(sessionStores.keys().next().value as string);
@@ -111,16 +158,6 @@ export function opencodeDbPath(sessionId?: string): string {
  *  store names it in `dbPath`; a read with no event asks where the session was last seen. */
 export function opencodeStoreProfileId(sessionId: string, dbPath?: string): string | null {
   return profileStores.get(dbPath ?? opencodeDbPath(sessionId)) ?? null;
-}
-
-/** Why a resume of this session is refused, or null when it may go ahead. A profile's session lives in that
- *  profile's own OpenCode, which a resume here does not start: `opencode --session` in the machine's would find no
- *  such id, and rebuilding it there would put one id in two stores. */
-export function opencodeProfileResumeRefusal(sessionId: string): string | null {
-  const profile = opencodeStoreProfileId(sessionId);
-  // A profile seeded with a copy of the machine store holds ids the machine store has too: that one resumes there.
-  if (profile === null || dbHasSession(machineOpencodeDbPath(), sessionId)) return null;
-  return `this session runs under OpenCode profile "${profile}", and resuming it comes with launch support`;
 }
 
 /** Key of a session's synced count: the same id in two stores (a profile seeded with a copy of the machine store)
@@ -285,6 +322,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
   private lastMtime = 0;
   private errorCount = 0;
   private pollInFlight = false;
+  private stopped = false;
   private worker: Worker | null = null;
   private workerSeq = 0;
   private readonly injectedQuery?: (dbPath: string, watermark: number) => OpencodeDelta | Promise<OpencodeDelta>;
@@ -303,6 +341,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
 
   start(): void {
     if (this.pollTimer) return;
+    this.stopped = false;
     // Resume from where the previous daemon left off. 0 on the first-ever run, which
     // makes the first poll emit every existing session (`time_updated > 0`) — the
     // one-time backfill; thereafter this is the last persisted high-water mark.
@@ -317,6 +356,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -346,6 +386,8 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
     this.lastMtime = mtime;
     try {
       const { globalMax, sessionIds } = await this.queryDelta(this.watermark);
+      // A watcher stopped while its query ran (its profile was removed) emits nothing and keeps no new position.
+      if (this.stopped) return;
       // Absorb any wal touch our own open caused so the next tick does not
       // treat it as a real write and query again.
       this.lastMtime = this.storeMtime() || mtime;
