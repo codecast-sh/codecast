@@ -48,8 +48,7 @@ export function emptyInboxTally(): InboxTally {
   return t;
 }
 
-// Every cap the inbox scan can hit, named so a truncated payload says so
-// instead of silently returning a smaller set (design C2).
+// Every cap the inbox scan can hit, named so a truncated payload says so instead of silently returning a smaller set (design C2).
 export const INBOX_TRUNCATION_KINDS = [
   "recent",
   "pinned",
@@ -63,9 +62,7 @@ export const INBOX_TRUNCATION_KINDS = [
   "members",
   "member_rows",
   "foreign_scan",
-  // The live children read for the parent rollups (asking, child_live,
-  // producing) hit a per-execution budget: some went unread.
-  "live_children",
+  "live_children", // the live-child reads behind the parent rollups (asking, child_live, producing) hit their budget
 ] as const;
 
 export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
