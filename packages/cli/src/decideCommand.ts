@@ -848,6 +848,11 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (sub) fail("--run asks a new decision; to change the command, cancel the decision and ask again.");
         if (rawOptions.length || card || options.advisory || options.kind || options.line || options.spec) fail("--run sets the answers itself (Yes, Not now) and always blocks: drop -o, --card, --advisory, --kind, --line and --spec.");
       }
+      // Flags only a new ask applies: an edit that took them would drop them in silence.
+      if (sub === "edit") {
+        const askOnly = [options.to?.length ? "--to" : "", options.proposal ? "--proposal" : "", options.line ? "--line" : ""].filter(Boolean);
+        if (askOnly.length) fail(`cast decide edit cannot change ${askOnly.join(", ")}: only a new ask sets ${askOnly.length > 1 ? "them" : "it"}. Cancel the card (cast decide cancel <sd-N> --note "<why>") and ask again with ${askOnly.join(" and ")}.`);
+      }
       let optionList: DecideOption[] | undefined = runLine !== undefined ? RUN_OPTIONS.map((o) => ({ ...o })) : rawOptions.length > 0 ? rawOptions.map(parseDecideOption) : spec?.options ?? (card && !sub ? CARD_DECISION_OPTIONS.map((o) => ({ ...o })) : undefined);
       // An advisory card proceeds with what the card recommends unless --default names another.
       if (card && options.advisory && !options.default && optionList) {

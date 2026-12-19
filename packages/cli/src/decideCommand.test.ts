@@ -547,6 +547,20 @@ describe("cast decide --category outside the vocabulary", () => {
     expect(calls.filter((c) => c === "/cli/decide")).toEqual([]);
     expect(errors.join("\n")).toContain("--category deploy is not a category");
   });
+
+  it("an edit with --to is refused before any request instead of dropping the recipient", async () => {
+    await expect(run("edit", "sd-7", "--to", "@ashot", "--question", "Ship it?")).rejects.toThrow("exit 1");
+    expect(calls).toEqual([]);
+    expect(errors.join("\n")).toContain("cast decide edit cannot change --to");
+  });
+
+  it("an edit with --line or --proposal is refused too", async () => {
+    await expect(run("edit", "sd-7", "--line", "Your email")).rejects.toThrow("exit 1");
+    expect(errors.join("\n")).toContain("cannot change --line");
+    await expect(run("edit", "sd-7", "--proposal", "xp-3", "--question", "Apply?")).rejects.toThrow("exit 1");
+    expect(errors.join("\n")).toContain("cannot change --proposal");
+    expect(calls).toEqual([]);
+  });
 });
 
 describe("the cards' confidence against their answers", () => {
