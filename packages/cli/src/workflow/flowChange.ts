@@ -772,27 +772,21 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       // pushing), here or from elsewhere. The worktree is on it (above), so the reset moves the branch here.
       change = { ...before, ...(await branchCarry(root, runDir, before, head, top)) };
     }
-    // A write while the refreeze ran would be lost to the reset: read the worktree once more first. A commit made there
-    // is a write too: it moves HEAD and leaves the files as they were, and the reset dropped it all the same.
+    // A write while the refreeze ran would be lost to the reset, a commit (HEAD moved, files as they were) as much as an edit: read once more.
+    // HEAD reads the new tip only where a rebuilt change's freeze moved the worktree's branch; the branch goes back only from there, as a commit on top is the session's own.
     const again = worktreePath ? await freezeWorktree(worktreePath) : null;
-    // The worktree is on the branch: a rebuilt change has moved it to the new tip, a named branch's change has not.
-    if (again && (again.tree !== seen || again.base !== (rebuilt ? change.tip : head))) {
-      // Put the branch back only from where this refreeze left it: a commit on top of that is the session's own.
-      if (rebuilt && (await gitTry(root, ["update-ref", `refs/heads/${before.branch}`, head, change.tip])) === null) {
-        throw new Error(`Something committed in the run's worktree ${worktreePath} while the run froze the change again (HEAD is now ${again.base.slice(0, 10)}), so it is left as it is`);
-      }
+    if (again && (again.tree !== seen || again.base !== (rebuilt && (await gitTry(worktreePath!, ["symbolic-ref", "--quiet", "--short", "HEAD"])) === before.branch ? change.tip : head))) {
+      if (rebuilt && (await gitTry(root, ["update-ref", `refs/heads/${before.branch}`, head, change.tip])) === null) throw new Error(`Something committed in the run's worktree ${worktreePath} while the run froze the change again (HEAD is now ${again.base.slice(0, 10)}), so it is left as it is`);
       if (reads < 2) continue;
       throw new Error(`The run's worktree ${worktreePath} kept changing while the run froze the change again, so it is left as it is`);
     }
     if (carry?.held.length) change.held = [...change.held.filter((h) => !carry.held.some((c) => c.path === h.path)), ...carry.held];
     const tree = (rev: string) => git(root, ["rev-parse", `${rev}^{tree}`]).then((s) => s.trim()).catch(() => rev);
     const moved = (await tree(before.tip)) !== (await tree(change.tip));
-    // The run's worktree holds no work of its own: it is the change, so it follows the new tip. What the reset puts
-    // back is what the run's own stations wrote there before the brief; what the carry held out waits in the run's directory.
+    // The run's worktree holds no work of its own: it is the change, so it follows the new tip. What the reset puts back is what the run's own stations wrote there before the brief; what the carry held out waits in the run's directory.
     if (worktreePath) {
       if (carry) setHeldAside(worktreePath, runDir, carry);
-      // A reset that fails puts back what the run controls: the branch where the worktree had it (a checkout's freeze
-      // has already moved it), the held files, change.json unwritten. Files it got partway through may be reset.
+      // A reset that fails puts back what the run controls: the branch where the worktree had it (a checkout's freeze has already moved it), the held files, change.json unwritten. Files it got partway through may be reset.
       await git(worktreePath, ["reset", "--quiet", "--hard", change.tip]).catch(async (err: Error) => {
         await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
         if (carry) restoreHeld(worktreePath, runDir, carry);

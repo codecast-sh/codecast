@@ -230,6 +230,37 @@ describe("edits left in the run's worktree", () => {
     expect(git(tree, "rev-parse", "HEAD")).toBe(change.tip);
     expect(git(tree, "status", "--porcelain")).toBe("");
   }, 180_000);
+  test("a clean run worktree on a detached HEAD refreezes and is reset to the new tip", async () => {
+    const { root, runDir, tree, show } = await carryWorld("cars");
+    git(tree, "checkout", "--quiet", "--detach");
+    await snapshotRunTree(tree, runDir);
+    write(root, "a.txt", "fixed in the checkout\n");
+    const { change, moved } = await refreezeSessionChange(root, runDir, tree);
+    expect(moved).toBe(true);
+    expect(show(change.tip, "a.txt")).toBe("fixed in the checkout");
+    expect(git(tree, "rev-parse", "HEAD")).toBe(change.tip);
+  }, 180_000);
+
+  test("a commit the session makes in the worktree while the refreeze runs refuses the refreeze and stays on the branch", async () => {
+    const { root, runDir, tree, branch } = await carryWorld("cart");
+    await snapshotRunTree(tree, runDir);
+    // The session stages a fix there and commits it at the refreeze's first ref update, after the carry read the worktree.
+    write(tree, "b.txt", "fixed in the worktree\n");
+    git(tree, "add", "b.txt");
+    const mark = path.join(sandbox, "cart-committed");
+    const hook = path.join(root, ".git", "hooks", "reference-transaction");
+    fs.writeFileSync(hook, `#!/bin/sh\n[ "$1" = committed ] || exit 0\n[ -e "${mark}" ] && exit 0\ntouch "${mark}"\nunset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\ngit -C "${tree}" commit --quiet -m "The session's own message"\n`, { mode: 0o755 });
+    try {
+      await expect(refreezeSessionChange(root, runDir, tree)).rejects.toThrow(/^Something committed in the run's worktree .* so it is left as it is$/);
+      expect(fs.existsSync(mark)).toBe(true);
+      expect(git(root, "log", "-1", "--format=%s", branch)).toBe("The session's own message");
+      expect(git(root, "show", `${branch}:b.txt`)).toBe("fixed in the worktree");
+      expect(git(tree, "rev-parse", "HEAD")).toBe(git(root, "rev-parse", branch));
+    } finally {
+      fs.rmSync(hook);
+    }
+  }, 180_000);
+
   test("a credential the session committed in the worktree refuses the refreeze, naming it, and moves nothing (ct-99118)", async () => {
     const { root, runDir, tree, branch } = await carryWorld("cari");
     const before = git(root, "rev-parse", branch);
