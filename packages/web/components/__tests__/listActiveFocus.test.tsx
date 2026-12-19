@@ -101,3 +101,34 @@ test("j/k move freely after the open row is focused, and reopening it focuses it
   expect(list.focused()).toBe("c");
   await list.cleanup();
 });
+
+test("with nothing open no row reads as focused until the keyboard is used, and j starts on row 0", async () => {
+  const list = mountList();
+  await list.render(ITEMS);
+  expect(list.focused()).toBe(null);
+  await list.press("j");
+  expect(list.focused()).toBe("a");
+  await list.press("j");
+  expect(list.focused()).toBe("b");
+  await list.cleanup();
+});
+
+test("with no row lit, Enter and the actions shortcut only light row 0; the next press acts on it", async () => {
+  const { useInboxStore } = await import("../../store/inboxStore");
+  const list = mountList();
+  await list.render(ITEMS);
+  await list.press("d");
+  expect(list.focused()).toBe("a");
+  expect(useInboxStore.getState().palette.open).toBe(false);
+  await list.press("d");
+  expect(useInboxStore.getState().palette.open).toBe(true);
+  expect((useInboxStore.getState().palette.targets as Item[] | undefined)?.map((t) => t.id)).toEqual(["a"]);
+  await list.cleanup();
+  await act(() => { useInboxStore.getState().closePalette(); });
+
+  const fresh = mountList();
+  await fresh.render(ITEMS);
+  await fresh.press("Enter");
+  expect(fresh.focused()).toBe("a");
+  await fresh.cleanup();
+});
