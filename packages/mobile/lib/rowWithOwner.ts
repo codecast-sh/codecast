@@ -1,6 +1,6 @@
 import { railRowPlacement } from '@codecast/web/store/inboxStore';
 import type { InboxSession } from '@codecast/web/store/inboxStore';
-import { convHasPendingSend } from '@codecast/web/store/inboxOverlays';
+import { answerHeldSince, convHasPendingSend } from '@codecast/web/store/inboxOverlays';
 import { sessionStatusOf } from '@codecast/web/lib/sessionStatus';
 import { pendingDecisionConvIds } from '@codecast/web/lib/decisionQueue';
 import { ownerRoleHandleOf, ownerSessionTitleOf, withOwnerFactsOf, withOwnerLabelOf, withOwnerShown } from '@codecast/web/lib/withOwner';
@@ -12,7 +12,7 @@ import { ownerRoleHandleOf, ownerSessionTitleOf, withOwnerFactsOf, withOwnerLabe
  *  own row it reads its placement. */
 export function rowWithOwnerLabel(s: any, session: InboxSession, { placedBucket, placedState, pendingSend, underParent = false }: { placedBucket?: string; placedState?: string; pendingSend?: boolean; underParent?: boolean }, now: number): string | null {
   const row = withOwnerFactsOf(s as never, session);
-  const pending = pendingSend ?? (s.sessionsWithQueuedMessages.has(session._id) || convHasPendingSend(s.pendingMessages?.[session._id], now));
+  const pending = pendingSend ?? (s.sessionsWithQueuedMessages.has(session._id) || convHasPendingSend(s.pendingMessages?.[session._id], now, answerHeldSince(session, now)));
   // A list that places nothing: the row's own placement, lifted into
   // Questions by a pending decide for you, as the inbox's placement lifts it.
   const placement = placedBucket ? { bucket: placedBucket, state: placedState } as never : railRowPlacement(row, now);

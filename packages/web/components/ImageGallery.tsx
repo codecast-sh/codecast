@@ -672,6 +672,20 @@ function ImagePin({ conversationId, comment, number, scale, editing, author, onD
 }) {
   const { x, y } = comment.image!.point!;
   const store = useInboxStore.getState;
+  // The label never takes the pointer: over it, it steps aside toward its
+  // dot so the picture beneath can be read; over the dot, it shows the
+  // whole note. Published pages do the same (artifactPages.ts, __cc_away).
+  const labelRef = useRef<HTMLDivElement>(null);
+  const stepAside = (e: PointerEvent) => {
+    const label = labelRef.current;
+    if (!label) return;
+    const r = label.getBoundingClientRect();
+    const m = 8;
+    const over = e.clientX >= r.left - m && e.clientX <= r.right + m && e.clientY >= r.top - m && e.clientY <= r.bottom + m;
+    label.toggleAttribute("data-away", over);
+  };
+  useEventListener("pointermove", stepAside, undefined, { passive: true });
+  useEventListener("pointerdown", stepAside, undefined, { passive: true });
   return (
     <div
       className="absolute z-10"
@@ -680,7 +694,7 @@ function ImagePin({ conversationId, comment, number, scale, editing, author, onD
     >
       <button
         type="button"
-        className={`absolute -left-3 -top-3 flex h-6 w-6 items-center justify-center rounded-full border-2 bg-sol-yellow text-meta font-bold text-black shadow-[0_0_0_2px_rgba(0,0,0,0.45)] transition-transform hover:scale-110 ${
+        className={`peer absolute -left-3 -top-3 flex h-6 w-6 items-center justify-center rounded-full border-2 bg-sol-yellow text-meta font-bold text-black shadow-[0_0_0_2px_rgba(0,0,0,0.45)] transition-transform hover:scale-110 ${
           editing ? "border-white" : "border-black/60"}`}
         title={comment.body || "Pinned note (click to edit)"}
         aria-label={`Note ${number}${comment.body ? `: ${comment.body}` : ""}`}
@@ -689,7 +703,10 @@ function ImagePin({ conversationId, comment, number, scale, editing, author, onD
         {number}
       </button>
       {!editing && comment.body && (
-        <div className="pointer-events-none absolute left-4 -top-2.5 max-w-[16rem] truncate rounded bg-black/75 px-1.5 py-0.5 text-meta text-white/85">
+        <div
+          ref={labelRef}
+          className="pointer-events-none absolute left-4 -top-2.5 max-w-[16rem] truncate rounded bg-black/75 px-1.5 py-0.5 text-meta text-white/85 transition-[opacity,transform] duration-150 data-[away]:-translate-x-1.5 data-[away]:opacity-[0.08] peer-hover:w-max peer-hover:max-w-[20rem] peer-hover:translate-x-0 peer-hover:whitespace-normal peer-hover:bg-black/90 peer-hover:text-white peer-hover:opacity-100"
+        >
           {comment.body}
         </div>
       )}

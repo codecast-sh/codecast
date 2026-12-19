@@ -1,6 +1,6 @@
-// The folder the new-session sheet opens in for a session started on a priority: one
-// mapped to the priority's team (web lib/priorityStartFolder), so the
-// session's link can hold; sharing stays what the folder gives.
+// The folder the new-session sheet opens in for a session started on a priority: the
+// priority's own folder, else one mapped to its team (web lib/priorityStartFolder),
+// so the session's link can hold; sharing stays what the folder gives.
 import type { SessionStart } from '@codecast/web/store/composeSlice';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { startFolderInStore } from '@codecast/web/lib/priorityStartFolder';
