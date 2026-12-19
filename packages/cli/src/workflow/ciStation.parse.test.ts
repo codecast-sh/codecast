@@ -51,6 +51,15 @@ ${STEP_END()}`;
     expect(failures[1]).toMatchObject({ assertion: "bun reported 1 error between tests", excerpt: expect.stringContaining('Cannot find module "./newFeature"') });
   });
 
+  test("errors between tests all printed under one file are that file's; spread over several, the step's", () => {
+    const t = "2026-12-19T10:00:00.0Z";
+    const unhandled = (file: string) => [`##[group]${file}:`, "# Unhandled error between tests", "NotFoundError: The node to be removed is not a child of this node.", "(pass) other > case [1.00ms]"];
+    const logOf = (...files: string[]) => [...files.flatMap(unhandled), ` ${files.length} errors`].map((l) => `${t} ${l}`).join("\n") + `\n${STEP_END()}`;
+    const between = (log: string) => parseFailures("test-web", log).find((f) => f.test === null);
+    expect(between(logOf("packages/web/a.mount.test.tsx", "packages/web/a.mount.test.tsx"))).toMatchObject({ assertion: "bun reported 2 errors between tests", file: "packages/web/a.mount.test.tsx" });
+    expect(between(logOf("packages/web/a.mount.test.tsx", "packages/web/b.mount.test.tsx"))).toMatchObject({ assertion: "bun reported 2 errors between tests", file: null });
+  });
+
   test("bun's closing list of failures, printed after a later file's group, repeats them and adds none", () => {
     const log = `2026-11-20T10:00:00.0Z ##[group]src/a.test.ts:\n2026-11-20T10:00:00.1Z error: boom\n2026-11-20T10:00:00.2Z (fail) a > breaks [1.00ms]\n2026-11-20T10:00:01.0Z ##[group]src/b.test.ts:\n2026-11-20T10:00:01.1Z (pass) b > works [1.00ms]\n2026-11-20T10:00:02.0Z 1 tests failed:\n2026-11-20T10:00:02.1Z (fail) a > breaks [1.00ms]\n2026-11-20T10:00:02.2Z  1 fail\n${STEP_END()}`;
     expect(parseFailures("test-cli", log).map((f) => [f.test, f.file])).toEqual([["a > breaks", "src/a.test.ts"]]);

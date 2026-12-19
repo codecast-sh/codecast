@@ -295,6 +295,19 @@ describe("failures", () => {
     });
   });
 
+  test("a failure whose stack names no test file is filed under the test file bun printed it in, for the rerun alone", () => {
+    const out = [
+      "components/__tests__/rail.mount.test.tsx:",
+      'error: "MissingAPIError: IndexedDB API missing"',
+      "      at openDB (/x/node_modules/@platform/auth/src/web/durableAuthStorage.ts:44:21)",
+      "(fail) rail > counts [5001.00ms]",
+      " 1 fail",
+    ].join("\n");
+    expect(stepFailures("test-web", { name: "bun test", cwd: join(ROOT, "packages/web") }, out, 1)[0]).toMatchObject({
+      test: "rail > counts", file: "packages/web/components/__tests__/rail.mount.test.tsx", line: null,
+    });
+  });
+
   test("always-run-tests' package groups place each test file header under its package", () => {
     const log = asJobLog({ name: "Always-run tests", cwd: ROOT }, "::group::packages/shared: 4 files\nratchet/maxLines.ratchet.test.ts:\n", 1);
     expect(log).toContain("##[group]packages/shared/ratchet/maxLines.ratchet.test.ts:");

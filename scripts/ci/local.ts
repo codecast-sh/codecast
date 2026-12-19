@@ -51,7 +51,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { LOCAL_AGENT_CLIENTS } from "../../packages/shared/contracts/agentClients";
-import { parseFailures, type CiFailure } from "../../packages/shared/contracts/ciFailures";
+import { jobFailures, type CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { alwaysRunFiles, SUITES } from "./always-run-tests";
 import { settledJobs, sortFlaky, suiteOf } from "./local-flaky";
 import { ADVISORY_JOBS, classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
@@ -462,12 +462,20 @@ export function asJobLog(step: Pick<Step, "name" | "cwd">, output: string, code:
   return [`${STAMP}##[group]Run ${step.name}`, ...lines, ...(code === 0 ? [] : [`${STAMP}##[error]Process completed with exit code ${code}`])].join("\n");
 }
 
-/** The failures in one red step's output, with every file repo-relative. */
+const UNDER_TEST_FILE = /^(\S+\.(?:test|spec)\.[cm]?[jt]sx?)::/;
+
+/**
+ * The failures in one red step's output, with every file repo-relative. A failure whose stack names no test file
+ * (a timeout under load whose last stack is a dependency's console error) is filed under the test file bun printed
+ * it in, which is what the rerun alone and the check against main run: under node_modules neither could judge it,
+ * and the change stayed red on a timeout that passes alone (ct-114137). CI's own station keeps the frame.
+ */
 export function stepFailures(job: string, step: Pick<Step, "name" | "cwd">, output: string, code: number): CiFailure[] {
-  return parseFailures(job, asJobLog(step, output, code)).map((failure) => ({
-    ...failure,
-    file: failure.file?.startsWith(`${ROOT}/`) ? relative(ROOT, failure.file) : failure.file,
-  }));
+  return jobFailures(job, asJobLog(step, output, code)).map(({ failure, id }) => {
+    const file = failure.file?.startsWith(`${ROOT}/`) ? relative(ROOT, failure.file) : failure.file;
+    const printedIn = UNDER_TEST_FILE.exec(id)?.[1];
+    return printedIn && !(file && /\.(test|spec)\./.test(file)) ? { ...failure, file: printedIn, line: null } : { ...failure, file };
+  });
 }
 
 /** A step this run could not judge: a hang, a timeout, a typecheck with no answer. It is the station's, not the change's. */
