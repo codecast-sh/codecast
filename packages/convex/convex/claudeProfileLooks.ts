@@ -74,6 +74,7 @@ export async function performSetAgentProfileLook(
   });
   if (next) looks[profileId] = next;
   else delete looks[profileId];
+  // A backstop: the looks are already limited to ids the machine reported, and a report holds at most this many.
   if (Object.keys(looks).length > maxAgentProfiles(agent)) throw new Error(`Too many ${agent} profiles`);
   const all: AgentProfileLooks = { ...stored };
   if (Object.keys(looks).length > 0) all[agent] = looks;

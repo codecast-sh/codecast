@@ -20,18 +20,19 @@ import { action } from "./mutativeMiddleware";
 export interface AgentProfileSliceActions {
   setAgentProfileLook: (deviceId: string, agent: AgentProfileAgent, profileId: string, change: ClaudeProfileLookChange) => void;
   /** Blank Codex session: the profile it starts under (null = the machine's own
-   *  login) and the profile's model id (null = the profile's own default). */
-  setConversationCodexProfile: (id: string, profile: string | null, model?: string | null) => void;
+   *  login) and the profile's model id (null = the profile's own default).
+   *  `prior` puts a refused pick back: the row's own `model` as it was before the pick. */
+  setConversationCodexProfile: (id: string, profile: string | null, model?: string | null, prior?: { model?: string }) => void;
 }
 
-/** A blank session row's Codex profile, the way the create will carry it. */
-export function paintCodexProfile(draft: any, id: string, profile: string | null, model?: string | null): void {
+/** A session row's Codex profile, the way the create carries it and reconfigureSession's codex_profile writes it (convex codexProfileReconfigure). */
+export function paintCodexProfile(draft: any, id: string, profile: string | null, model?: string | null, prior?: { model?: string }): void {
   for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
     if (!row) continue;
     row.codex_profile = profile ?? undefined;
     row.codex_profile_model = profile && model ? model : undefined;
     // The server stamps the profile's own model id as the row's model too; with no profile the launch model starts over.
-    row.model = profile && model ? model : undefined;
+    row.model = prior ? prior.model : profile && model ? model : undefined;
   }
 }
 
@@ -50,8 +51,8 @@ export function createAgentProfileSlice() {
       else delete all[agent];
       row.agent_profile_looks = Object.keys(all).length > 0 ? all : undefined;
     }),
-    setConversationCodexProfile: action(function (this: any, id: string, profile: string | null, model?: string | null) {
-      paintCodexProfile(this, id, profile, model);
+    setConversationCodexProfile: action(function (this: any, id: string, profile: string | null, model?: string | null, prior?: { model?: string }) {
+      paintCodexProfile(this, id, profile, model, prior);
     }),
   };
 }

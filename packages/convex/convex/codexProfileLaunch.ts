@@ -70,6 +70,25 @@ export async function codexProfileCreate<
   };
 }
 
+/**
+ * reconfigureSession's `codex_profile`: the row fields a profile pick (or `null`,
+ * back to the machine's own login) changes, and whether the call's `model` is
+ * then the profile's own id rather than a catalog key. Null when the call names
+ * no profile. Whether the machine has the profile and the model is checked by
+ * requireClaudeProfileRestart once the row is patched, the refusal a create
+ * under the profile gets (codexProfileRefusal).
+ */
+export function codexProfileReconfigure(
+  agentType: string,
+  args: { codex_profile?: string | null; model?: string },
+): { patch: { codex_profile: string | undefined; codex_profile_model: string | undefined; model: string | undefined }; providerModel: boolean } | null {
+  if (args.codex_profile === undefined) return null;
+  if (args.codex_profile === null) return { patch: { codex_profile: undefined, codex_profile_model: undefined, model: undefined }, providerModel: false };
+  if (fromConvexAgentType(agentType) !== "codex") throw new Error(CODEX_PROFILE_NOT_CODEX);
+  const model = args.model && args.model !== "default" ? args.model : undefined;
+  return { patch: { codex_profile: args.codex_profile, codex_profile_model: model, model }, providerModel: true };
+}
+
 /** What a fork keeps of its source's Codex profile: only the forker's own (the
  *  id names a setup on their machines), and only into a Codex fork. */
 export function codexProfileCarry(source: Doc<"conversations">, forkerId: Id<"users">, forkAgentType: string | undefined) {

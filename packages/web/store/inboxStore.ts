@@ -412,7 +412,8 @@ import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type 
 import { createSessionTagSlice, type SessionTagSliceActions } from "./sessionTagSlice";
 import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
-import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
+import { launchSnapshotFromRow, pendingLaunchReconfigure, type SessionLaunchSnapshot } from "./launchSnapshot";
+import { launchClaudeProfilePick } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
 import { createAgentProfileSlice, type AgentProfileSliceActions } from "./agentProfileSlice";
 import { launchAgentProfilePick } from "@codecast/shared/contracts/agentProfile";
@@ -8914,66 +8915,6 @@ function rekeyPending(pending: Record<string, any>, oldId: string, newId: string
   if (oldId !== newId) moveProjectInLocks(pending, oldId, newId);
 }
 
-type SessionLaunchSnapshot = {
-  agent_type?: string;
-  project_path?: string;
-  git_root?: string;
-  model?: string | null;
-  effort?: string | null;
-  claude_profile?: string;
-  stable_mode?: string;
-  stable_exclude?: string[];
-};
-
-function launchSnapshotFromRow(row: any): SessionLaunchSnapshot {
-  return {
-    agent_type: row?.agent_type,
-    project_path: row?.project_path,
-    git_root: row?.git_root,
-    model: row?.model,
-    effort: row?.effort,
-    claude_profile: row?.agent_type === "claude_code" ? row.claude_profile : undefined,
-    stable_mode: row?.stable_mode,
-    stable_exclude: Array.isArray(row?.stable_exclude) ? [...row.stable_exclude] : undefined,
-  };
-}
-
-function launchSnapshotsEqual(a: SessionLaunchSnapshot, b: SessionLaunchSnapshot): boolean {
-  return a.agent_type === b.agent_type
-    && a.project_path === b.project_path
-    && a.git_root === b.git_root
-    && a.model === b.model
-    && a.effort === b.effort
-    && a.claude_profile === b.claude_profile
-    && a.stable_mode === b.stable_mode
-    && JSON.stringify(a.stable_exclude ?? []) === JSON.stringify(b.stable_exclude ?? []);
-}
-
-function pendingLaunchReconfigure(row: any): Record<string, any> | null {
-  const requested = row?._launchSnapshot as SessionLaunchSnapshot | undefined;
-  if (!requested) return null;
-  const latest = launchSnapshotFromRow(row);
-  // The profile counts only on a machine that can start it (what the picker shows); the server refuses the whole reconcile otherwise.
-  const leftProfile = !!latest.claude_profile && !launchClaudeProfilePick(useInboxStore.getState().machineRoster.find((d: any) => d.device_id === launchDeviceId(row)) as any, latest.claude_profile, row.claude_profile_model).profile;
-  if (leftProfile) { latest.claude_profile = undefined; latest.model = undefined; }
-  if (launchSnapshotsEqual(requested, latest)) return null;
-  const agentType = latest.agent_type || requested.agent_type || "claude_code";
-  // A profile's model is the provider's id; leaving a profile sends null so the server drops it.
-  const model = latest.claude_profile ? (latest.model ?? "default") : modelOptionKey(latest.model ?? undefined, agentType);
-  return {
-    agent_type: agentType,
-    ...(latest.claude_profile || requested.claude_profile || leftProfile ? { claude_profile: latest.claude_profile ?? null } : {}),
-    ...(latest.project_path !== undefined ? { project_path: latest.project_path } : {}),
-    ...(latest.git_root !== undefined ? { git_root: latest.git_root } : {}),
-    // Explicit defaults clear a launch pin that was selected when the parked
-    // create was first enqueued and then removed on the still-local stub.
-    model,
-    effort: latest.effort || "default",
-    ...(latest.stable_mode ? { stable_mode: latest.stable_mode } : {}),
-    ...(latest.stable_exclude?.length ? { stable_exclude: latest.stable_exclude } : {}),
-  };
-}
-
 // Coalesce the normal caller continuation with the rekey safety net. The
 // caller sends in a promise microtask after resolveSessionId; the fallback runs
 // on the next task. A short in-memory window prevents a second outbox entry in
@@ -13556,7 +13497,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         const match = incomingByAlt.get((old as any)[config.altKey!] || oldId);
         if (match) {
           const launchReconfigure =
-            field === "sessions" ? pendingLaunchReconfigure(old) : null;
+            field === "sessions" ? pendingLaunchReconfigure(old, useInboxStore.getState().machineRoster) : null;
           rekeyId(this, oldId, match._id);
           rekeyPending(mutPending(), oldId, match._id);
           if (oldId !== match._id && table[oldId]) {
@@ -14520,7 +14461,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   resolveSessionId: (sessionId: string, convexId: string) => {
-    const stub = get().sessions[sessionId] || get().conversations[sessionId], launchReconfigure = pendingLaunchReconfigure(stub);
+    const stub = get().sessions[sessionId] || get().conversations[sessionId], launchReconfigure = pendingLaunchReconfigure(stub, useInboxStore.getState().machineRoster);
     (get() as any)._rekeySession(sessionId, convexId);
     scheduleResolvedSessionContinuations(convexId, launchReconfigure, stub);
   },
