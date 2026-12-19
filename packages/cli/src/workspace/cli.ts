@@ -376,11 +376,20 @@ export function registerWorkspaceCommand(program: Command): void {
   // -----------------------------------------------------------------------
   ws.command("destroy <name>")
     .description("Tear down a workspace: run teardown, remove worktree, drop state; with no record, remove the folder at its name")
-    .action(async (name: string) => {
+    .option("--despite-runs", "Destroy it even while a live run on this machine works in it (the run fails its next read there)")
+    .action(async (name: string, opts: { despiteRuns?: boolean }) => {
       // A workspace is recorded under the checkout it was acquired from, so one run from another worktree of the
       // repository (a change flow's, say) looks in each, as `cast ws path` does.
       const here = findRepoRoot();
       const repoRoot = readState(here, name) ? here : locateWorkspace([here, ...linkedCheckouts(here)], name)?.root ?? here;
+      if (!opts.despiteRuns) {
+        const { runsUsingWorkspace } = await import("./runGuard.js");
+        const refusal = await runsUsingWorkspace(repoRoot, name);
+        if (refusal) {
+          console.error(refusal);
+          process.exit(1);
+        }
+      }
       const how = await destroyWorkspace(repoRoot, name).catch((err: Error) => {
         console.error(`destroy failed: ${err.message}`);
         process.exit(1);

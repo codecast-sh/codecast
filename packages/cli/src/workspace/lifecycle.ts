@@ -60,7 +60,7 @@ import type {
 } from "./types.js";
 
 /** Default location for codecast worktrees within a repo. */
-const WORKTREES_DIR = ".codecast/worktrees";
+export const WORKTREES_DIR = ".codecast/worktrees";
 
 /** Default branch prefix for codecast-created branches. */
 const BRANCH_PREFIX = "codecast/";

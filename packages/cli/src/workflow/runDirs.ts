@@ -46,26 +46,52 @@ export function runTreeNames(root: string): Set<string> {
   try { return new Set(fs.readdirSync(lineRunsRoot(root))); } catch { return new Set(); }
 }
 
+/** The checkpoints of the runs `runIds` under a checkout's run dirs: each with the run dir it sits in and the context it
+ *  saved (empty while half written). */
+function runCheckpointsOf(cwd: string, runIds: Iterable<string>): Array<{ dir: string; runId: string; context: Record<string, unknown> }> {
+  const root = lineRunsRoot(cwd);
+  const ids = [...runIds];
+  const found: Array<{ dir: string; runId: string; context: Record<string, unknown> }> = [];
+  let dirs: string[];
+  try { dirs = fs.readdirSync(root); } catch { return found; }
+  for (const dir of dirs) {
+    for (const runId of ids) {
+      const file = path.join(root, dir, "runs", `${runId.replace(/[^\w-]/g, "")}.json`);
+      if (!fs.existsSync(file)) continue;
+      let context: Record<string, unknown> = {};
+      try { context = JSON.parse(fs.readFileSync(file, "utf-8"))?.context ?? {}; } catch { /* half written: the dir names it */ }
+      found.push({ dir, runId, context });
+    }
+  }
+  return found;
+}
+
 /**
  * The worktrees of a checkout that the runs `runIds` work in: each run's
  * checkpoint names its worktree (`context.worktree`), else the run dir it sits
  * in carries the name.
  */
 export function runTreesOf(cwd: string, runIds: Iterable<string>): Set<string> {
-  const root = lineRunsRoot(cwd);
-  const names = [...runIds].map((id) => `${id.replace(/[^\w-]/g, "")}.json`);
   const trees = new Set<string>();
-  let dirs: string[];
-  try { dirs = fs.readdirSync(root); } catch { return trees; }
-  for (const d of dirs) {
-    for (const name of names) {
-      const file = path.join(root, d, "runs", name);
-      if (!fs.existsSync(file)) continue;
-      let tree = d;
-      try { tree = JSON.parse(fs.readFileSync(file, "utf-8"))?.context?.worktree || d; } catch { /* half written: the dir names it */ }
-      trees.add(tree);
-      trees.add(d);
-    }
+  for (const { dir, context } of runCheckpointsOf(cwd, runIds)) {
+    trees.add(typeof context.worktree === "string" && context.worktree ? context.worktree : dir);
+    trees.add(dir);
   }
   return trees;
+}
+
+/**
+ * Which of the runs `runIds` work in `tree`, with the task each is on: its runner works in the checkout the run started
+ * from (`context.project_path`), and its stations in its run tree. Destroying either under a live run fails every read
+ * it makes after: ct-114604's Go live, waiting hours after Land, missed its deploy going live once its session
+ * destroyed the checkout it started from.
+ */
+export function runsWorkingIn(cwd: string, tree: string, runIds: Iterable<string>): Array<{ runId: string; taskId: string | null }> {
+  const inside = (p: unknown) => typeof p === "string" && (p === tree || p.startsWith(`${tree}${path.sep}`));
+  const runs = new Map<string, string | null>();
+  for (const { dir, runId, context } of runCheckpointsOf(cwd, runIds)) {
+    const runTree = typeof context.worktree === "string" && context.worktree ? context.worktree : dir;
+    if (inside(context.project_path) || path.basename(tree) === runTree) runs.set(runId, typeof context.task_id === "string" ? context.task_id : null);
+  }
+  return [...runs].map(([runId, taskId]) => ({ runId, taskId }));
 }

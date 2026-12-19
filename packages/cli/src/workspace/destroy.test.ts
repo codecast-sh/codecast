@@ -38,14 +38,14 @@ afterEach(() => {
 });
 
 /** `cast ws destroy <name>` as a person runs it, in the checkout (or in another worktree of it). */
-async function destroy(name: string, cwd = repoRoot) {
+async function destroy(name: string, cwd = repoRoot, ...flags: string[]) {
   const child = Bun.spawn([process.execPath, "-e", `
     import { Command } from "commander";
     import { registerWorkspaceCommand } from ${JSON.stringify(path.join(import.meta.dir, "cli.ts"))};
     process.chdir(${JSON.stringify(cwd)});
     const program = new Command();
     registerWorkspaceCommand(program);
-    await program.parseAsync(["bun", "cast", "workspace", "destroy", ${JSON.stringify(name)}]);
+    await program.parseAsync(["bun", "cast", "workspace", "destroy", ${JSON.stringify(name)}, ...${JSON.stringify(flags)}]);
   `], { stdout: "pipe", stderr: "pipe", env: process.env });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { stdout: stdout.trim(), stderr: stderr.trim(), code };
@@ -123,4 +123,47 @@ describe("cast ws destroy on a name with no workspace record", () => {
     await pollUntil(() => trash().length === 0, "the detached rm deletes the trashed folder");
     expect(fs.readFileSync(path.join(shared, "dep.js"), "utf8")).toBe("kept");
   });
+});
+
+// A session destroys its tree once its change lands, while the run that landed it still waits at Go live in that tree
+// for the deploy: ct-114604's wait lost every read there and stopped at Deploy stuck though its deploy went live.
+describe("cast ws destroy while a live run works in the tree", () => {
+  /** A live run on this machine: its runner's pid file (this test's own process stands in for the runner) and the
+   *  checkpoint naming the checkout it started from and its run tree. */
+  function liveRun(runId: string, task: string, projectPath: string, runTree: string) {
+    const runs = path.join(repoRoot, ".git", "cast-line", runTree, "runs");
+    fs.mkdirSync(runs, { recursive: true });
+    fs.writeFileSync(path.join(runs, `${runId}.json`), JSON.stringify({ run_id: runId, context: { project_path: projectPath, worktree: runTree, task_id: task } }));
+    const pids = path.join(process.env.CODECAST_DIR!, "workflow-runs");
+    fs.mkdirSync(pids, { recursive: true });
+    fs.writeFileSync(path.join(pids, `${runId}.pid`), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    return () => fs.rmSync(path.join(pids, `${runId}.pid`));
+  }
+
+  test("refuses the checkout a live run started from and its run tree, naming the run, until the run ends or --despite-runs", async () => {
+    const session = path.join(worktrees(), "hosttools");
+    git("worktree", "add", "-q", "-b", "codecast/hosttools", session);
+    const runTree = path.join(worktrees(), "change-ct-9");
+    git("worktree", "add", "-q", "-b", "codecast/change-ct-9", runTree);
+    // A scratch tree a station makes inside the run tree and removes itself (Local CI's) is not the run's.
+    const scratch = path.join(worktrees(), "localci-ct-9");
+    git("worktree", "add", "-q", "-b", "codecast/localci-ct-9", scratch);
+    const ended = liveRun("run-9", "ct-9", session, "change-ct-9");
+
+    const refused = await destroy("hosttools");
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("refused: hosttools is in use by a live run: ct-9 (run run-9).");
+    expect(refused.stderr).toContain("--despite-runs");
+    expect(fs.existsSync(session)).toBe(true);
+    expect((await destroy("change-ct-9")).code).toBe(1);
+    expect(fs.existsSync(runTree)).toBe(true);
+    expect((await destroy("localci-ct-9")).code).toBe(0);
+
+    // The override removes it with the run still live.
+    expect(await destroy("change-ct-9", repoRoot, "--despite-runs")).toMatchObject({ code: 0, stdout: "destroyed: change-ct-9 (no workspace record; its folder went to the trash)" });
+    // Once the run has ended, the checkout it started from goes as any other.
+    ended();
+    expect((await destroy("hosttools")).code).toBe(0);
+    expect(fs.existsSync(session)).toBe(false);
+  }, 60_000);
 });

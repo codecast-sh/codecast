@@ -37,6 +37,13 @@ export function liveRunIdsOf(data: LiveRunsOnDevice | null | undefined): Set<str
   if (!data?.runs) return null;
   for (const status of ["running", "paused"]) if (data.runs.filter((r) => r.status === status).length >= LIVE_RUNS_PAGE) return null;
   const ids = new Set(data.runs.map((r) => String(r.run_id)));
+  for (const id of localRunnerIds()) ids.add(id);
+  return ids;
+}
+
+/** The runs a live runner on this machine holds, read from their pid files alone. */
+export function localRunnerIds(): Set<string> {
+  const ids = new Set<string>();
   try {
     for (const f of fs.readdirSync(path.dirname(runnerPidFile("run")))) {
       const id = f.endsWith(".pid") ? f.slice(0, -4) : null;
