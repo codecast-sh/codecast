@@ -148,7 +148,7 @@ test("the decision page draws the card in place of its question, options and ans
   expect(doc).toContain("{!priorityCard && (\n          <section className=\"mt-5\" id=\"discuss\" data-decision-discuss-section>");
   expect(doc).toContain("openSession={priorityCard ? undefined : jumpToAsk}");
   const compact = readFileSync(join(import.meta.dir, "..", "DecisionCompactCard.tsx"), "utf8");
-  expect(compact).toContain("{!folded && !decision.priority_card && (");
+  expect(compact).toContain("{talk && !folded && !decision.priority_card && (");
 });
 
 test("a compact row asks how many changes the card proposes, and a settled one says how many were taken", async () => {
