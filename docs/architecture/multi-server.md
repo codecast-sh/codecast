@@ -97,7 +97,10 @@ created lazily.
   the pin, never by a path argument. A create goes to the server the folder rule
   names, and is pinned *before* the call so a failed first attempt still never
   moves. A call that binds a session to a conversation pins them to the server
-  the call was sent to.
+  the call was sent to, once it went through: a call that failed binds nothing,
+  so the next try is routed again. A call that hands out command ids (a peer
+  transfer's export request) remembers them against the server that issued them,
+  so the outcomes and the discard that name them go back to that server.
 - **Machine calls** (resource snapshots, managed-session heartbeats, browser
   tabs, tree snapshots, message counts, local mirror activity, live sessions)
   are split by owner. Each server gets the machine's own facts (CPU, memory,
@@ -123,21 +126,32 @@ created lazily.
   default, so a rule added later cannot move it.
 - **Images follow the conversation.** A storage id is good only on the server
   that holds the file, so `getImageUrl(storageId, conversationId)` resolves the
-  server from the conversation's pin at every call site. A conversation on a
-  server this machine cannot reach is refused, not asked of the default.
+  server from the conversation's pin at every call site, the peer transfers' bundle
+  downloads included. A conversation on a server this machine cannot reach is
+  refused, not asked of the default.
 - **Rules reload while the daemon runs.** The router checks the stamp of
   `servers.json` (mtime, size, inode) when it is used, at most once a second. A
   changed file governs the next new session, lanes start, stop or restart to
   match, a sign-in changed with `cast server login` is used from the next call,
-  and a pinned session never moves. A file that stops parsing holds new sessions
+  and a pinned session never moves. The feed subscriptions follow the file too:
+  a server that was removed or signed in again loses its subscription and its
+  connection, a server added gets one, and an unchanged server keeps its own. A file that stops parsing holds new sessions
   as above and a fixed file frees them. A daemon that booted with no
   `servers.json` runs the plain `SyncService` and cannot reload, so it exits when
-  the file first appears and the watchdog or service manager starts it again with
+  the file first appears through the daemon's own restart path
+  (`restartDaemonProcess`: launchd, a self-spawned lineage, systemd or an
+  unsupervised daemon, with the log queue persisted), which starts it again with
   the router, as after a self-update.
 - **`servers.json` is edited under a file lock** (`servers.json.lock`), by the
   `cast server` commands and by the daemon when it saves a refreshed team id, and
   a sign-in re-reads the file under the lock before it writes, so neither loses
   the other's edit.
+- **Reading the file is cheap.** The parsed file is kept and read again only when
+  its stat stamp changes (a file written in the last 25 ms is always read again,
+  since a rewrite in the same timestamp tick would carry the same stamp). A
+  machine with no `servers.json` pays one stat per question and opens nothing, and
+  the only timer a single-server daemon runs for this is the 5 second stat of the
+  file.
 
 ### What each server sees
 
@@ -154,7 +168,7 @@ goes:
 | Managed-session heartbeat batch, tree snapshots, message counts, local mirror activity, live sessions | its sessions | its sessions |
 | Browser tabs | its tabs, and an empty report so stale rows clear | the same |
 | Heartbeat | full beat, with project roots, git plane and line checkouts limited to folders it owns, sync backlog counted for its sessions | identity and health, backlog counted for its sessions |
-| Remote logs | lines that name nothing of another server's work, read from the message and its metadata (`session_id`, and any id or path in the serialized metadata) | not uploaded |
+| Remote logs | lines that name nothing of another server's work, read from the message and its metadata (`session_id`, and any path or id in the serialized metadata). An id counts whole or by its first 8 or more characters, as log lines print it, Convex ids and UUIDs alike | not uploaded |
 | Checkout reports after a sweep, repo icons | folders it owns | not sent |
 | Transcript export and resume, screen recordings | by the conversation's server credentials | the same |
 | Workflow run ingest | runs whose session and folder it owns | not sent |
@@ -327,6 +341,10 @@ entry on a scratch home. `hold.test.ts` (unreadable file, ledger without a
 server), `admit.test.ts` (the default's commands), `routing.test.ts` (id-typed
 routing, `pinAfter`, images) and `reload.test.ts` (reload, lanes, the lock, the
 first-server restart) drive the real router, ledger, chooser and boot code.
+`transfer.test.ts` (peer transfers, a failed call binding nothing),
+`subscriptions.test.ts` and `mux.test.ts` (feed subscriptions and connections
+following the file) and `cost.test.ts` (what a single-server machine pays) do the
+same for the review's later findings.
 
 `servers/dataPaths.test.ts` asserts for each path in the table above that a
 ruled folder's work never appears in what the default receives, with a control
