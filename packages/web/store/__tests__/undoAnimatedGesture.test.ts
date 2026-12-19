@@ -104,12 +104,19 @@ describe("a gesture's write after its exit animation is registered before the wa
 // Convex refuses a dispatch argument object with more than 1024 keys, and a
 // kill dispatch keys its patch by conversation id. A kill of thousands went out
 // as one dispatch, was refused on every retry and never reached the server.
+// The test runs in about 0.1 s because a bulk kill reads the store's nesting
+// once, not once per row; a per-row scan of 1201 rows runs past the 5 s limit.
 describe("a kill of thousands goes out in slices the server accepts", () => {
   test("every killSessions call carries at most 500 rows, and the gesture is one undo", async () => {
     _resetUndoStacks();
     document.body.innerHTML = "";
     const ids = Array.from({ length: 1201 }, (_, i) => i.toString(36).padStart(32, "k"));
-    const rows = Object.fromEntries(ids.map((id) => [id, { _id: id, title: id, updated_at: 1 }]));
+    // Every lead was closed once (a close stamp outlives the lead's return),
+    // and the first one's close adopted a child: the kill gives it back to the
+    // lead without a scan of the whole store per row.
+    const rows: Record<string, any> = Object.fromEntries(ids.map((id) => [id, { _id: id, title: id, updated_at: 1, inbox_closed_at: 7 }]));
+    const CHILD = "c".repeat(32);
+    rows[CHILD] = { _id: CHILD, title: CHILD, updated_at: 1, parent_conversation_id: ids[0], inbox_adopted_at: 7 };
     useInboxStore.setState({ pending: {}, sessions: rows, conversations: structuredClone(rows) } as any);
     const real = useInboxStore.getState().killSessions;
     const sizes: number[] = [];
@@ -121,6 +128,7 @@ describe("a kill of thousands goes out in slices the server accepts", () => {
     }
     expect(sizes).toEqual([500, 500, 201]);
     expect(ids.every((id) => !!row(id)?.inbox_dismissed_at)).toBe(true);
+    expect(row(CHILD)?.inbox_adopted_at).toBeNull();
     expect(getUndoHistory().items).toHaveLength(1);
-  }, 20_000); // 1201 rows through the store: about 3 s on a quiet runner, past the 5 s default on a busy one
+  });
 });

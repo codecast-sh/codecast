@@ -9676,8 +9676,6 @@ function hideSessionInDraft(
 ): HideResult {
   const field = mode === "kill" ? "inbox_dismissed_at" : "inbox_stashed_at";
   const stashHiddenValue = mode === "stash" ? true : null;
-  // A kill (or a fresh close) stamps the lead anew, ending any earlier close.
-  if (mode === "kill") releaseCloseAdoptionsInDraft(draft, id);
   // The removed set must match what the card visually contains, so the sweep
   // uses the SAME nesting definition the renderer does (nestParentIdOf): Task
   // subagents (parent_conversation_id) AND agent-team teammates (spawned_by +
@@ -9686,6 +9684,8 @@ function hideSessionInDraft(
   // lead deliberately floats first-class, so the categorizer can't hide it;
   // the cascade is the only place the group can be taken down together.
   const groupIds = (children ?? nestedChildIndex(draft)).get(id)?.filter((cid) => cid !== id && draft.sessions[cid]) ?? [];
+  // A kill (or a fresh close) stamps the lead anew, ending any earlier close (its adoptions are all in the group).
+  if (mode === "kill") releaseCloseAdoptionsInDraft(draft, id, groupIds.map((cid) => draft.sessions[cid]));
   // A stash stamps no child (store/stashRide). A kill takes every child down.
   if (mode === "stash") rideLeadStashInDraft(draft, groupIds, now, bridgeUserId(draft));
   const childIds = mode === "stash"
@@ -9706,7 +9706,7 @@ function hideSessionInDraft(
   const me = draft.currentUser?._id?.toString?.();
   // Only within the window the server reads (shared closeAdoptionWindow), so
   // the release, which reads that window, always covers what was adopted.
-  const adoptWindow = close ? closeAdoptionWindow(Object.values(draft.sessions) as InboxSession[], id) : null;
+  const adoptWindow = close ? closeAdoptionWindow(groupIds.map((cid) => draft.sessions[cid]), id) : null;
   const standing = adoptWindow
     ? groupIds.filter((cid) => !childIds.includes(cid) && isConvexId(cid) && adoptWindow.has(cid)
       && !isForeignSession(draft.sessions[cid], draft.conversations[cid], me)
@@ -9818,10 +9818,10 @@ function adoptInDraft(draft: any, id: string, at: number | null) {
 // adoptions that close stamped on its children (shared adoptedByClose, keyed
 // on the lead's inbox_closed_at), so they nest under it again. The server's
 // db wrapper (convex lib/adoptionRelease) does the same on every rail.
-function releaseCloseAdoptionsInDraft(draft: any, leadId: string) {
+function releaseCloseAdoptionsInDraft(draft: any, leadId: string, rows?: InboxSession[]) {
   const lead = draft.sessions[leadId] ?? draft.conversations[leadId];
   if (lead?.inbox_closed_at == null) return;
-  for (const row of Object.values(draft.sessions) as InboxSession[]) {
+  for (const row of rows ?? (Object.values(draft.sessions) as InboxSession[])) {
     if (row.parent_conversation_id === leadId && adoptedByClose(row, lead.inbox_closed_at)) adoptInDraft(draft, row._id, null);
   }
 }
@@ -10147,14 +10147,13 @@ function closeInDraft(draft: any, ids: string[]): { aside: string[] } {
   // whole: a close of it would take those down with it (hideSessionInDraft
   // and the server's cascade), killing that member's turn or wake. A spawned
   // child with its own process stays up, so it never holds the lead's close.
-  const rows = Object.values(draft.sessions) as InboxSession[];
+  const children = nestedChildIndex(draft);
   const aside = ids.filter((id) => {
     const row = draft.sessions[id] ?? draft.conversations[id];
-    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now), nestedInFlightOf(rows, id, now)));
+    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now), nestedInFlightOf((children.get(id) ?? []).map((cid) => draft.sessions[cid]).filter(Boolean), id, now)));
   });
   const merge = (mode: "stash" | "kill", list: string[]) => {
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };
-    const children = nestedChildIndex(draft);
     for (const id of list) {
       const r = hideSessionInDraft(draft, id, mode, now, mode === "kill", children);
       merged.hidden.push(...r.hidden);
