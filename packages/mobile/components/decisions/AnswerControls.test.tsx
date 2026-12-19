@@ -47,10 +47,10 @@ beforeAll(async () => {
 const look: any = { text: '#000', muted: '#555', faint: '#777', surface: '#fff', border: '#ddd', picked: 'green', accent: 'blue', onAccent: '#fff', danger: 'red', placeholder: '#999', radius: 8 };
 const decision = { kind: 'single' as const, options: [{ label: 'Ship' }, { label: 'No' }, { label: 'Revise' }] };
 
-function mount(ownWords: boolean) {
+function mount(ownWords: boolean, d: any = decision) {
   const answers: any[] = [];
   let r!: import('react-test-renderer').ReactTestRenderer;
-  TestRenderer.act(() => { r = TestRenderer.create(<AnswerControls decisionId="d1" decision={decision} onAnswer={(a) => answers.push(a)} look={look} ownWords={ownWords} />); });
+  TestRenderer.act(() => { r = TestRenderer.create(<AnswerControls decisionId="d1" decision={d} onAnswer={(a) => answers.push(a)} look={look} ownWords={ownWords} />); });
   const option = (label: string) => r.root.findAll((n) => (n.type as unknown) === 'Pressable' && n.props.accessibilityRole === 'button' && n.findAll((c) => (c.type as unknown) === 'Text' && c.props.children === label).length > 0)[0];
   const boxes = () => r.root.findAll((n) => (n.type as unknown) === 'TextInput');
   return { r, answers, option, boxes };
@@ -77,4 +77,27 @@ test('without it (a hosted approval), Revise opens its own note box', () => {
   TestRenderer.act(() => { option('Revise').props.onPress(); });
   expect(answers).toEqual([]);
   expect(boxes()).toHaveLength(1);
+});
+
+// A gate on a workflow run reads free text as its gate reply, and a leading option letter as that option, so
+// "A few concerns" sent as own words could approve an [A] gate. The phone treats run gates as the web does.
+const gate = { kind: 'single' as const, workflow_run_id: 'run1', options: [{ label: 'Approve' }, { label: 'Revise' }] };
+
+test('a run gate with Revise leads with its Revise note, and its Send answers Revise, never bare words', () => {
+  const { answers, option, boxes, r } = mount(true, gate);
+  expect(boxes()).toHaveLength(1);
+  expect(boxes()[0].props.accessibilityLabel).toBe('What should change? This goes back as Revise.');
+  TestRenderer.act(() => { boxes()[0].props.onChangeText('A few concerns about the copy'); });
+  expect(option('Approve').props.onPress).toBeUndefined();
+  const send = r.root.findAll((n) => (n.type as unknown) === 'Pressable' && n.findAll((c) => (c.type as unknown) === 'Text' && c.props.children === 'Send back with this note').length > 0)[0];
+  TestRenderer.act(() => { send.props.onPress(); });
+  expect(answers).toEqual([{ index: 1, text: 'Revise: A few concerns about the copy' }]);
+  expect(answers.some((a) => a.index === undefined)).toBe(false);
+});
+
+test('a run gate without Revise has no free-text box', () => {
+  const { answers, option, boxes } = mount(true, { ...gate, options: [{ label: 'Approve' }, { label: 'Drop' }] });
+  expect(boxes()).toHaveLength(0);
+  TestRenderer.act(() => { option('Approve').props.onPress(); });
+  expect(answers).toEqual([{ index: 0 }]);
 });

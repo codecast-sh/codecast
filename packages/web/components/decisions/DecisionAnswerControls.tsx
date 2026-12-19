@@ -10,7 +10,7 @@ import { OwnWordsBox } from "./OwnWordsBox";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, heldForWords, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, heldForWords, leadingBox, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
 import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeCardView";
 import { PassDecision } from "./PassDecision";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
@@ -69,9 +69,10 @@ function GenericAnswerControls({
   // not here: this component unmounts whenever its card folds or its page
   // changes, and a choice must never fold away with it.
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decision._id);
-  // A gate on a run takes only its options (its Revise and Drop carry a note), so it has no box for words.
-  // Every other single leads with an open box for the person's own words (CC-design-5).
-  const takesWords = kind === "single" && !decision.workflow_run_id;
+  // Every single leads with one open box (CC-design-5): the person's own words, or on a run's gate,
+  // which takes only its options, its Revise note (leadingBox).
+  const box = leadingBox(decision);
+  const takesWords = box.field === "otherText";
   const [otherText, setOtherText] = useDecisionDraftText(decision._id, "otherText");
   const otherRef = useRef<HTMLTextAreaElement>(null);
   const view = useMemo(() => answerView(decision, draft), [decision, draft]);
@@ -88,7 +89,7 @@ function GenericAnswerControls({
   const gate = useApproveGate(decision);
   // A Revise option sends the builder a note, and the card's one open box is that note: the own-words
   // box on a card that takes words, else a gate's note box, open ahead of the options (CC-design-5).
-  const gateNote = kind === "single" && !takesWords ? decision.options.findIndex((o) => takesReviseNote(o)) : -1;
+  const gateNote = box.field === "reviseNote" ? box.revise : -1;
   const pickedRevise = kind === "single" && !takesWords && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
   const revising = pickedRevise >= 0 ? pickedRevise : gateNote;
   const [reviseNote, setReviseNote] = useDecisionDraftText(decision._id, "reviseNote");

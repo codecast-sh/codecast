@@ -93,6 +93,17 @@ export function reviseAnswer(index: number, note: string): DecisionAnswerInput |
   return t ? { index, text: `Revise: ${t}` } : null;
 }
 
+/** The open box a single leads with (CC-design-5). An ordinary single takes the person's own words. A gate on a
+ *  workflow run takes only its options, since free words would reach the run as its gate reply and a leading option
+ *  letter would read as that option: its box is its Revise note, sent back as Revise, and a gate without a Revise has
+ *  none. `revise` is the option the note answers (-1 for an own-words box). */
+export function leadingBox(decision: { kind?: SessionDecisionItem["kind"]; options: { label?: string; route?: string }[]; workflow_run_id?: string | null }): { field: "otherText" | "reviseNote" | null; revise: number } {
+  if ((decision.kind ?? "single") !== "single") return { field: null, revise: -1 };
+  if (!decision.workflow_run_id) return { field: "otherText", revise: -1 };
+  const revise = decision.options.findIndex((o) => takesReviseNote(o));
+  return revise >= 0 ? { field: "reviseNote", revise } : { field: null, revise: -1 };
+}
+
 /** Words typed in a card's open box hold its other options until they are sent or cleared, so a pick never answers
  *  and drops them without a word (CC-design-5, CC-store-2). A Revise is never held: pressing it sends the words. */
 export function heldForWords(wordsTyped: boolean, option: { label?: string; route?: string } | undefined): string | undefined {

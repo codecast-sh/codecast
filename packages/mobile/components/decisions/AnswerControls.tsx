@@ -4,8 +4,11 @@
 // send; form = one input per field and send. With `ownWords`, a single leads
 // with an open box for the person's own words (CC-design-5), and that box is
 // a Revise option's note: Revise sends what is typed there, or moves into the
-// box when it is empty. Without it (a hosted approval), a Revise opens a note
-// box under it and answers with the note once one is typed. The draft lives in the store
+// box when it is empty. A gate on a workflow run takes only its options, as on
+// the web: free words would reach the run as its gate reply, so its open box
+// is its Revise note (sent back as Revise), and a gate without Revise has no
+// box. Without `ownWords` (a hosted approval), a Revise opens a note box under
+// it and answers with the note once one is typed. The draft lives in the store
 // (useDecisionDraft), so a choice survives the screen closing and every
 // surface answering the same decision sees the same ticks; the rules that
 // turn it into an answer are lib/decisionAnswer's, shared with the web.
@@ -24,7 +27,7 @@ import { openLink } from '@/lib/links';
 import { mixColor } from '@/lib/solColor';
 import type { DecisionAnswerInput, SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, heldForWords, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, heldForWords, leadingBox, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 
 export interface AnswerLook {
   text: string;
@@ -107,14 +110,14 @@ export function AnswerControls({
   ownWords,
 }: {
   decisionId: string;
-  decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind'>;
+  decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind'> & { workflow_run_id?: string | null };
   onAnswer: (input: DecisionAnswerInput) => void;
   look: AnswerLook;
   /** The option a non-blocking ask goes ahead with if nobody answers. */
   proceedingWith?: number;
   /** Options that take a passkey before they answer; they carry a lock. */
   guarded?: (index: number) => boolean;
-  /** Lead a single with the person's own-words box, which is also its Revise note. */
+  /** Lead a single with the person's own-words box, which is also its Revise note (on a run's gate, only its Revise note). */
   ownWords?: boolean;
 }) {
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
@@ -123,19 +126,26 @@ export function AnswerControls({
   const kind = decision.kind ?? 'single';
   const view = answerView(decision, draft);
   const setValue = (key: string, v: unknown) => patchDraft((cur) => ({ values: { ...cur.values, [key]: v } }));
-  const revising = kind === 'single' && !ownWords ? draft.revising ?? -1 : -1;
   const reviseNote = draft.reviseNote ?? '';
   const sendRevise = (i: number) => { const input = reviseAnswer(i, reviseNote); if (input) onAnswer(input); };
-  const wordsBox = ownWords && kind === 'single';
+  // The one open box this card leads with: own words, or on a run's gate only its Revise note (leadingBox).
+  const box = ownWords ? leadingBox(decision) : { field: null, revise: -1 };
+  const wordsBox = box.field === 'otherText';
+  const gateNote = box.field === 'reviseNote' ? box.revise : -1;
   const otherText = draft.otherText ?? '';
+  const boxText = wordsBox ? otherText : gateNote >= 0 ? reviseNote : '';
+  // A Revise other than the open box's opens its own note under it; an own-words card has none.
+  const pickedRevise = kind === 'single' && !wordsBox ? draft.revising ?? -1 : -1;
+  const revising = pickedRevise === gateNote ? -1 : pickedRevise;
   const wordsRef = useRef<RNTextInput>(null);
-  // Words in the own-words box hold the other options until they are sent or cleared; a Revise sends them.
-  const wordsTyped = kind === 'single' && !!otherText.trim();
+  // Words in the open box hold the other options until they are sent or cleared; a Revise sends them.
+  const wordsTyped = !!boxText.trim();
   const pressRevise = (i: number) => {
-    if (!wordsBox) return patchDraft({ revising: revising === i ? -1 : i });
-    const input = reviseAnswer(i, otherText);
+    if (!wordsBox && i !== gateNote) return patchDraft({ revising: revising === i ? -1 : i });
+    const input = reviseAnswer(i, boxText);
     if (input) onAnswer(input); else wordsRef.current?.focus();
   };
+  const boxPlaceholder = wordsBox ? WORDS_PLACEHOLDER : GATE_NOTE_PLACEHOLDER;
 
   const submit = () => {
     const built = buildDecisionAnswer(decision, view);
@@ -146,19 +156,21 @@ export function AnswerControls({
 
   return (
     <View style={{ gap: Spacing.md }}>
-      {wordsBox ? (
+      {wordsBox || gateNote >= 0 ? (
         <View style={styles.field}>
           <TextInput
             ref={wordsRef}
             style={[styles.input, styles.words, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
-            value={otherText}
-            onChangeText={(t) => patchDraft({ otherText: t })}
-            placeholder={WORDS_PLACEHOLDER}
+            value={boxText}
+            onChangeText={(t) => patchDraft(wordsBox ? { otherText: t } : { reviseNote: t })}
+            placeholder={boxPlaceholder}
             placeholderTextColor={look.placeholder}
-            accessibilityLabel={WORDS_PLACEHOLDER}
+            accessibilityLabel={boxPlaceholder}
             multiline
           />
-          {wordsTyped ? <AnswerButton look={look} label="Send" onPress={() => onAnswer({ text: otherText.trim() })} /> : null}
+          {wordsTyped ? (
+            <AnswerButton look={look} label={wordsBox ? 'Send' : REVISE_SEND} onPress={() => (wordsBox ? onAnswer({ text: otherText.trim() }) : pressRevise(gateNote))} />
+          ) : null}
         </View>
       ) : null}
       <View style={styles.options}>
@@ -275,6 +287,7 @@ export function AnswerControls({
 }
 
 const WORDS_PLACEHOLDER = 'Answer in your own words';
+const GATE_NOTE_PLACEHOLDER = 'What should change? This goes back as Revise.';
 const REVISE_PLACEHOLDER = 'What should the builder change?';
 const REVISE_SEND = 'Send back with this note';
 
