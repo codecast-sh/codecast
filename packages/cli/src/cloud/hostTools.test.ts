@@ -1,4 +1,4 @@
-import { systemPathWithout } from "../test-helpers/systemPath.js";
+import { localBinWithout, systemPathWithout } from "../test-helpers/systemPath.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -7,7 +7,7 @@ import * as path from "node:path";
 import type { RemoteHost } from "../remote/session-move";
 import {
   hostInstalls,
-  commandWords, GH_DEFAULT_VERSION, HOST_TOOLS_REMOTE_COMMAND, hostToolsDetailLines, hostToolsScript, isMachO, minMajorOfRange, NODE_22_VERSION,
+  commandWords, GH_DEFAULT_VERSION, HOST_TOOLS_PATH, HOST_TOOLS_REMOTE_COMMAND, hostToolsDetailLines, hostToolsScript, isMachO, minMajorOfRange, NODE_22_VERSION,
   NODE_FLOOR_MAJOR, NODE_INSTALL_MAJOR, nodeRequirement, parseHostToolsOutput, parseHostToolsStamp, requiredHostTools, runHostTools, safeVersion, scanMirroredHelpers,
   settingsHookCommands, shebangInterpreter, summarizeHostTools, type McpSources, type RequiredHostTools,
   classifyMcp, codecastFileWriteCommand, mcpChecks, parseCodexMcpServers, parseMcpLines, readMcpSources, reconcileMcp, staticMcpVerdict,
@@ -289,6 +289,18 @@ function localRun(_host: RemoteHost, script: string) {
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", ...(r.error ? { error: r.error } : {}) };
 }
 
+/**
+ * localRun with no gh anywhere on the script's PATH. The script puts
+ * /usr/local/bin on its own PATH (HOST_TOOLS_PATH), where a developer machine
+ * may keep a real gh that the PATH a test passes cannot hide, so it runs with
+ * a mirror of that directory minus gh in its place.
+ */
+function localRunWithoutGh(host: RemoteHost, script: string) {
+  const swapped = HOST_TOOLS_PATH.replace("/usr/local/bin", localBinWithout("gh"));
+  expect(script).toContain(HOST_TOOLS_PATH);
+  return localRun(host, script.replace(HOST_TOOLS_PATH, swapped));
+}
+
 function stub(name: string, body: string): void {
   write(home, `.local/bin/${name}`, `#!/bin/sh\n${body}\n`, 0o755);
 }
@@ -338,9 +350,9 @@ describe("the script run locally against a temp HOME (stubs on PATH, no network)
     // like a real install. So mirror the system directories minus gh.
     process.env.PATH = systemPathWithout("gh");
     const required: RequiredHostTools = { node: { minMajor: 20, install: NODE_22_VERSION, source: "floor 20" }, clients: {}, tools: [{ tool: "gh", version: "2.86.0" }], unsupported: [] };
-    expect(runHostTools(host, required, { install: false, run: localRun }).missing.map((m) => m.tool)).toEqual(["gh"]);
+    expect(runHostTools(host, required, { install: false, run: localRunWithoutGh }).missing.map((m) => m.tool)).toEqual(["gh"]);
     write(home, REAL_GH_REL, "#!/bin/sh\necho gh version 2.86.0\n", 0o755);
-    const r = runHostTools(host, required, { install: false, run: localRun });
+    const r = runHostTools(host, required, { install: false, run: localRunWithoutGh });
     expect(r.missing).toEqual([]);
     expect(r.ok.find((t) => t.tool === "gh")?.version).toBe("gh version 2.86.0");
   });
@@ -358,7 +370,7 @@ describe("the script run locally against a temp HOME (stubs on PATH, no network)
     // Removing the stub is not enough where the machine has its own gh: a
     // runner keeps one at /usr/bin/gh, which counts as installed.
     process.env.PATH = systemPathWithout("gh");
-    const r = runHostTools(host, { node: { minMajor: 20, install: NODE_22_VERSION, source: "floor 20" }, clients: {}, tools: [{ tool: "gh", version: "2.86.0" }], unsupported: [] }, { install: true, run: localRun });
+    const r = runHostTools(host, { node: { minMajor: 20, install: NODE_22_VERSION, source: "floor 20" }, clients: {}, tools: [{ tool: "gh", version: "2.86.0" }], unsupported: [] }, { install: true, run: localRunWithoutGh });
     const node = r.missing.find((m) => m.tool === "node");
     expect(node?.error).toMatch(/Could not resolve host/);
     expect(fs.existsSync(path.join(home, ".local", `node-${NODE_22_VERSION}`))).toBe(false);
@@ -377,7 +389,7 @@ describe("the script run locally against a temp HOME (stubs on PATH, no network)
     expect(spawnSync("tar", ["-czf", tarball, "-C", src, `gh_2.86.0_linux_${arch}`]).status).toBe(0);
     stub("curl", `cat ${JSON.stringify(tarball)}`);
     process.env.PATH = systemPathWithout("gh");
-    const r = runHostTools(host, { node: { minMajor: 20, install: NODE_22_VERSION, source: "floor 20" }, clients: {}, tools: [{ tool: "gh", version: "2.86.0" }], unsupported: [] }, { install: true, run: localRun });
+    const r = runHostTools(host, { node: { minMajor: 20, install: NODE_22_VERSION, source: "floor 20" }, clients: {}, tools: [{ tool: "gh", version: "2.86.0" }], unsupported: [] }, { install: true, run: localRunWithoutGh });
     expect(r.installed.map((t) => t.tool)).toContain("gh");
     expect(fs.readFileSync(path.join(home, REAL_GH_REL), "utf-8")).toContain("echo gh version");
     expect(fs.readFileSync(path.join(home, ".local", "bin", "gh"), "utf-8")).toContain(GH_WRAPPER_MARKER);
