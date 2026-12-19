@@ -2712,9 +2712,10 @@ export const addComment = mutation({
     // A post from inside a session is an agent's: no actor, so the owner's
     // thread lights up. A person running the CLI by hand is the actor. The
     // name is the server resolved identity (lib/actor): a role's standing
-    // session signs as the role, a run's own session as the run, everyone
-    // else as the token's owner. The author argument is accepted for older
-    // CLIs and never read.
+    // session signs as the role, a run's own session as the run, a session
+    // running one of its steps as the run at that step, everyone else as the
+    // token's owner. The author argument is accepted for older CLIs and never
+    // read.
     const actor = await resolveActor(ctx, auth.userId, conv);
     if (args.to_owner && actor.kind !== "run") throw new Error("to_owner is for a run's own comments");
     // A run is nobody's session to open: its notification names the run and leads to the task.

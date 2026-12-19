@@ -9,12 +9,16 @@
 //   keeps its host as the actor, and is still known to belong to the role so
 //   the wake rail's loop rules can tell "the role's own work" from a
 //   stranger's;
+// - a workflow run's own session speaks as the run ("Change run"), and a
+//   session running one of its steps as the run at that step ("Change run ·
+//   Review"), never as the person whose account and machine run it;
 // - anything else is the person whose token made the call.
 //
 // One function, called from every write path, so the answer to "who did
 // this" cannot drift between tables.
 
 import { Doc, Id } from "../_generated/dataModel";
+import { runWorkflowOf } from "./runGraph";
 
 type Ctx = { db: any };
 
@@ -28,7 +32,7 @@ export type Actor = {
   role: Doc<"org_roles"> | null;
   anchor: any | null;
   conversation: any | null;
-  // kind "run": the workflow run whose own session made the call. Its user_id is its owner (the machine's account).
+  // kind "run": the workflow run whose own session, or one of whose steps, made the call. Its user_id is its owner (the machine's account).
   run?: Doc<"workflow_runs">;
 };
 
@@ -36,6 +40,19 @@ export type Actor = {
 async function runOfPrimary(ctx: Ctx, conversation: any): Promise<Doc<"workflow_runs"> | null> {
   const run = conversation?.workflow_run_id ? await ctx.db.get(conversation.workflow_run_id) : null;
   return run && String(run.primary_conversation_id ?? "") === String(conversation._id) ? run : null;
+}
+
+/** The run a step's session works in, and the step's label when the run still names the session at it. A step's
+ *  session hangs under its run's own session and carries no run stamp (threadReads postedByFlowStep). */
+async function stepOfRun(ctx: Ctx, conversation: any): Promise<{ run: Doc<"workflow_runs">; step: string | null } | null> {
+  const parent = conversation?.parent_conversation_id ? await ctx.db.get(conversation.parent_conversation_id) : null;
+  const run = parent?.is_workflow_primary ? await runOfPrimary(ctx, parent) : null;
+  if (!run) return null;
+  const refs = new Set([conversation.short_id, conversation.session_id, conversation._id].filter(Boolean).map(String));
+  const node = run.node_statuses.find((n) => !!n.session_id && refs.has(n.session_id));
+  if (!node) return { run, step: null };
+  const flow = await runWorkflowOf(ctx, run);
+  return { run, step: flow?.nodes.find((n) => n.id === node.node_id)?.label ?? node.label ?? node.node_id };
 }
 
 /** How a run signs what it writes: its flow's label ("Ship run"), else its name. */
@@ -113,6 +130,12 @@ export async function resolveActor(
   if (conversation?.is_workflow_primary) {
     const run = await runOfPrimary(ctx, conversation);
     if (run) return { user_id: callerUserId, name: await runVoiceName(ctx, run), kind: "run", role: null, anchor: null, conversation, run };
+  }
+  // A session running one of a run's steps is the run at that step.
+  const step = await stepOfRun(ctx, conversation);
+  if (step) {
+    const name = await runVoiceName(ctx, step.run);
+    return { user_id: callerUserId, name: step.step ? `${name} · ${step.step}` : name, kind: "run", role: null, anchor: null, conversation, run: step.run };
   }
   if (conversation?.org_role_id) {
     const role = await ctx.db.get(conversation.org_role_id);

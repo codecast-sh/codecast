@@ -1,6 +1,7 @@
 // A comment a workflow run posts on its task reads as the run (ct-85594): the
 // author and every notification name the flow, never the person whose account
-// and machine run it; a run's note for its owner reaches the owner alone.
+// and machine run it; a run's note for its owner reaches the owner alone. A
+// session running one of the run's steps signs as the run at that step.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -25,22 +26,24 @@ async function setup() {
     } as any);
     // Ashot follows the task: he commented on it by hand.
     await ctx.db.insert("entity_subscriptions", { user_id: ashot, entity_type: "task", entity_id: String(taskId), reason: "commenter", via: "human", muted: false, created_at: now } as any);
-    const workflowId = await ctx.db.insert("workflows", { user_id: jason, name: "change", label: "Change", nodes: [], edges: [], created_at: now, updated_at: now } as any);
+    const workflowId = await ctx.db.insert("workflows", { user_id: jason, name: "change", label: "Change", nodes: [{ id: "review", label: "Review", shape: "box", type: "agent" }], edges: [], created_at: now, updated_at: now } as any);
     const runId = await ctx.db.insert("workflow_runs", { user_id: jason, workflow_id: workflowId, workflow_name: "change", task_id: taskId, status: "running", node_statuses: [], created_at: now, updated_at: now } as any);
     const conv = (fields: Record<string, unknown>) => ctx.db.insert("conversations", {
       user_id: jason, agent_type: "claude_code", started_at: now, updated_at: now, message_count: 1, is_private: true, status: "active", ...fields,
     } as any);
     const runSession = await conv({ session_id: `wf-${runId}`, title: "change", workflow_run_id: runId, is_workflow_primary: true });
-    await ctx.db.patch(runId, { primary_conversation_id: runSession } as any);
+    // The Review step's session hangs under the run's session, and the run names it at the step by its short id.
+    const stepSession = await conv({ session_id: "sess-review", short_id: "jx73mts", title: "Review · ct-85594", parent_conversation_id: runSession });
+    await ctx.db.patch(runId, { primary_conversation_id: runSession, node_statuses: [{ node_id: "review", status: "running", session_id: "jx73mts" }] } as any);
     const session = await conv({ session_id: "sess-jason", short_id: "jx756fb", title: "Cam request rules" });
-    return { jason, ashot, taskId, runSession, session };
+    return { jason, ashot, taskId, runSession, stepSession, session };
   });
   const comment = (args: Record<string, unknown>) => t.mutation(api.tasks.addComment, { api_token: TOKEN, short_id: "ct-85594", ...args } as any);
   const read = () => t.run(async (ctx) => ({
     comments: await ctx.db.query("task_comments").collect(),
     notifications: await ctx.db.query("notifications").collect(),
   }));
-  return { ...ids, comment, read };
+  return { t, ...ids, comment, read };
 }
 
 describe("a run's comment on its task", () => {
@@ -56,6 +59,35 @@ describe("a run's comment on its task", () => {
     expect(toAshot!.conversation_id).toBeUndefined();
     // Jason runs the machine, not the comment: he hears his run's blocker too.
     expect(notifications.some((n: any) => String(n.recipient_user_id) === String(jason))).toBe(true);
+  });
+
+  test("a step's verdict is signed by the run at that step, and its notification names them, not Jason", async () => {
+    const { t, comment, read, stepSession, ashot } = await setup();
+    // Ashot takes every agent comment, so a step's verdict reaches him.
+    await t.run((ctx) => ctx.db.patch(ashot, { notification_preferences: { task_agent_comments: "all" } } as any));
+    await comment({ text: "Verdict: approve", comment_type: "review", conversation_id: "sess-review" });
+    const { comments, notifications } = await read();
+    expect(comments[0]).toMatchObject({ author: "Change run · Review", conversation_id: stepSession });
+    expect(comments[0].author_user_id).toBeUndefined();
+    const toAshot = notifications.find((n: any) => String(n.recipient_user_id) === String(ashot));
+    expect(toAshot).toMatchObject({ type: "task_commented", actor_name: "Change run · Review" });
+    expect(toAshot!.actor_user_id).toBeUndefined();
+  });
+
+  test("a step's session the run has moved past still signs as the run", async () => {
+    const { t, comment, read, runSession } = await setup();
+    await t.run(async (ctx) => {
+      const run = (await ctx.db.get(runSession))!.workflow_run_id!;
+      await ctx.db.patch(run, { node_statuses: [{ node_id: "review", status: "running", session_id: "jx7later" }] } as any);
+    });
+    await comment({ text: "One more finding", conversation_id: "sess-review" });
+    expect((await read()).comments[0]).toMatchObject({ author: "Change run" });
+  });
+
+  test("Jason's own session is still Jason", async () => {
+    const { comment, read } = await setup();
+    await comment({ text: "Picking this up", comment_type: "note", conversation_id: "sess-jason" });
+    expect((await read()).comments[0]).toMatchObject({ author: "Jason Benn" });
   });
 
   test("a note for the run's owner reaches Jason alone", async () => {
