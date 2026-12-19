@@ -163,6 +163,28 @@ describe("a change placed on another machine", () => {
     expect(git(origin, "rev-parse", branch)).toBe(git(laptop, "rev-parse", branch));
   });
 
+  test("a branch origin already holds at this tip is not pushed again", () => {
+    const laptop = path.join(sandbox, "laptop");
+    const branch = "codecast/change-ct-up-to-date";
+    git(laptop, "branch", "-f", branch, "main");
+    git(laptop, "push", "-q", "origin", branch);
+    // Any push from here now fails: only a skipped push answers null.
+    const fetchUrl = git(laptop, "remote", "get-url", "origin");
+    git(laptop, "remote", "set-url", "--push", "origin", path.join(sandbox, "no-such-remote.git"));
+    try {
+      for (const source of ["branch", "task", "session"] as const) expect(pushChangeBranch(laptop, { source, branch })).toBeNull();
+      // A tip origin lacks still goes through the push, and says it could not.
+      fs.writeFileSync(path.join(laptop, "c.ts"), "new\n");
+      git(laptop, "checkout", "-q", branch);
+      git(laptop, "add", "c.ts");
+      git(laptop, "commit", "-q", "-m", "not on origin");
+      git(laptop, "checkout", "-q", "main");
+      expect(pushChangeBranch(laptop, { source: "branch", branch })).toContain("Could not push");
+    } finally {
+      git(laptop, "remote", "set-url", "--push", "origin", fetchUrl);
+    }
+  });
+
   test("a worktree the run's machine cannot make fails the run with why", async () => {
     const box = path.join(sandbox, "box");
     const change: FrozenChange = { source: "branch", base: "x", tip: "x", branch: "main", worktree: "no-room", paths: [], shared: [], held: [], pushed: true };
