@@ -1119,7 +1119,7 @@ export function ChangeCardAnswer({
             aria-expanded={v === "ship" && realShip ? reviewing : undefined}
             disabled={current === v || !!noteHolds(v)}
             data-verdict={v}
-            className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current ? "is-recommended" : ""} ${current === v ? "is-current" : ""} ${wentAhead === v ? "is-taken" : ""} ${v === "revise" && note.trim() ? "is-open" : ""} ${armed === v ? "is-armed" : ""} ${v === "ship" && weakShip && !current ? "is-weak" : ""}`}
+            className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current && !noteHolds(v) ? "is-recommended" : ""} ${noteHolds(v) ? "is-held" : ""} ${current === v ? "is-current" : ""} ${wentAhead === v ? "is-taken" : ""} ${v === "revise" && note.trim() ? "is-open" : ""} ${armed === v ? "is-armed" : ""} ${v === "ship" && weakShip && !current ? "is-weak" : ""}`}
             title={noteHolds(v) || (wentAhead === v ? `The agent went ahead with ${verdictLabel(v)}` : v === "ship" && weakShip ? `Not every failing case passes yet. ${decision.options[indexes[v]]?.description ?? ""}`.trim() : recommended === v && why ? `Suggested: ${why}` : decision.options[indexes[v]]?.description)}
           >
             {showKeys && indexes[v] < 9 && current !== v && <KeyCap size="xs">{String(indexes[v] + 1)}</KeyCap>}
@@ -1171,7 +1171,7 @@ export function ChangeCardAnswer({
               onClick={() => dockPick(v)}
               disabled={current === v || !!noteHolds(v)}
               title={noteHolds(v) || undefined}
-              className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current ? "is-recommended" : ""} ${current === v ? "is-current" : ""}`}
+              className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current && !noteHolds(v) ? "is-recommended" : ""} ${noteHolds(v) ? "is-held" : ""} ${current === v ? "is-current" : ""}`}
             >
               <span>{verdictLabel(v)}</span>
               {current === v && <Check className="cc-verdict-check w-3 h-3" aria-hidden />}
