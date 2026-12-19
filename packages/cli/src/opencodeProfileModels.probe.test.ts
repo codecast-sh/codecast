@@ -15,6 +15,7 @@ import {
   resetOpencodeProfileModelsForTests,
   type ModelsDeps,
 } from "./opencodeProfileModels.js";
+import { PROBE_MARKER_STALE_MS, launchedRecently, noteProfileLaunch, waitForProbeMarker } from "./opencodeProfileProbeMarker.js";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
@@ -41,9 +42,9 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-/** A stand-in `opencode`: `models` records the folder it runs in, then prints models.txt.
- *  When `hang` exists it ignores SIGTERM and sleeps (the ignore survives the exec, so the sleep is the process the
- *  timeout has to kill). When `fork` exists it starts a grandchild, records its pid in `gpid` and waits for
+/** A stand-in `opencode`: `models` records the folder it runs in and the probe marker as it was at that moment, then
+ *  prints models.txt. When `hang` exists it ignores SIGTERM and sleeps (the ignore survives the exec, so the sleep is the
+ *  process the timeout has to kill). When `fork` exists it starts a grandchild, records its pid in `gpid` and waits for
  *  it, like a wrapper whose child is the real binary. */
 function installStub(): void {
   fs.writeFileSync(path.join(stub, "models.txt"), "go/one\n");
@@ -52,6 +53,7 @@ function installStub(): void {
     'dir="$(dirname "$0")"',
     'if [ "$1" = "models" ]; then',
     '  pwd -P >> "$dir/cwds"',
+    '  if [ -e "$dir/markerpath" ]; then cp "$(cat "$dir/markerpath")" "$dir/marker-at-exec"; fi',
     '  if [ -e "$dir/fork" ]; then sleep 8 & echo $! > "$dir/gpid"; wait; fi',
     '  if [ -e "$dir/hang" ]; then trap \'\' TERM; exec sleep 30; fi',
     '  cat "$dir/models.txt"; exit 0',
@@ -66,6 +68,8 @@ function profile(id: string): void {
   const { data, config, state } = opencodeProfileDirs(id);
   for (const d of [data, config, state]) fs.mkdirSync(path.join(d, "opencode"), { recursive: true });
 }
+const markerFile = (id: string): string => path.join(opencodeProfileDirs(id).dir, "models-probe.marker");
+const noteFile = (id: string): string => path.join(opencodeProfileDirs(id).dir, "launch.note");
 
 function deps(over: Partial<ModelsDeps> & { clock?: { t: number } } = {}): ModelsDeps {
   const clock = over.clock ?? { t: 1_000_000 };
@@ -130,6 +134,8 @@ function gone(pid: number): boolean {
   }
 }
 const grandchild = (): number => Number(fs.readFileSync(path.join(stub, "gpid"), "utf8"));
+/** The grandchild's pid is written by the stub a moment after the run starts. */
+const grandchildStarted = (): Promise<number> => pollUntil(() => fs.existsSync(path.join(stub, "gpid")) && fs.readFileSync(path.join(stub, "gpid"), "utf8").trim() !== "", "the stub's grandchild to start");
 
 describe("a probe whose OpenCode starts a process of its own", () => {
   test("a timeout kills the whole group: the grandchild is dead when the pass settles", async () => {
@@ -140,6 +146,7 @@ describe("a probe whose OpenCode starts a process of its own", () => {
     expect(Date.now() - started).toBeLessThan(5_000); // not the grandchild's 8 s sleep
     const pid = grandchild();
     await pollUntil(() => gone(pid), "the grandchild to die");
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
   }, 20_000);
 
   test("output over the cap fails the run and kills the group", async () => {
@@ -159,4 +166,115 @@ describe("a probe whose OpenCode starts a process of its own", () => {
     const pid = grandchild();
     await pollUntil(() => gone(pid), "the grandchild to die");
   }, 30_000);
+
+  test("a launch that arrives mid-probe kills the group, and the launch's wait ends quickly", async () => {
+    profile("go");
+    fs.writeFileSync(path.join(stub, "fork"), "");
+    const pass = refreshOpencodeProfileModels(["go"], deps({ timeoutMs: 20_000 }));
+    const pid = await grandchildStarted().then(() => grandchild());
+    expect(fs.existsSync(markerFile("go"))).toBe(true);
+    const arrived = Date.now();
+    noteProfileLaunch("go"); // what a launch does first, before it waits for the marker
+    expect(launchedRecently("go")).toBe(true);
+    await waitForProbeMarker("go");
+    expect(Date.now() - arrived).toBeLessThan(3_000); // not the probe's 20 s timeout
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+    expect(await pass).toBe(false);
+    await pollUntil(() => gone(pid), "the grandchild to die");
+    expect(opencodeProfileRunModels("go")).toBeNull();
+  }, 30_000);
+
+  test("a note from before the probe began does not stop it", async () => {
+    profile("go");
+    // A recent note keeps the pass off the profile altogether, so this one is aged past the grace: older than the run.
+    noteProfileLaunch("go", Date.now() - 70_000);
+    expect(await refreshOpencodeProfileModels(["go"], deps())).toBe(true);
+    expect(opencodeProfileRunModels("go")).toEqual(["go/one"]);
+  });
+});
+
+describe("the marker a probe holds", () => {
+  test("is refreshed just before OpenCode starts", async () => {
+    profile("go");
+    fs.writeFileSync(path.join(stub, "markerpath"), markerFile("go"));
+    let afterRecheck = 0;
+    const answers: (() => Promise<"not-live">)[] = [
+      async () => "not-live",
+      async () => { await new Promise((r) => setTimeout(r, 80)); afterRecheck = Date.now(); return "not-live"; },
+    ];
+    await refreshOpencodeProfileModels(["go"], deps({ liveness: () => (answers.shift() ?? answers[0] ?? (async () => "not-live" as const))() }));
+    const at = (JSON.parse(fs.readFileSync(path.join(stub, "marker-at-exec"), "utf8")) as { at: number }).at;
+    expect(afterRecheck).toBeGreaterThan(0);
+    expect(at).toBeGreaterThanOrEqual(afterRecheck); // written after the recheck, not when the marker was taken
+  });
+
+  test("is there while OpenCode runs and gone after a success", async () => {
+    profile("go");
+    let during: boolean | undefined;
+    await refreshOpencodeProfileModels(["go"], deps({ run: async () => { during = fs.existsSync(markerFile("go")); return "p/m"; } }));
+    expect(during).toBe(true);
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+  });
+
+  test("is gone after a failure", async () => {
+    profile("go");
+    await refreshOpencodeProfileModels(["go"], deps({ run: async () => { throw new Error("exit 1"); } }));
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+  });
+
+  test("is gone after a timeout", async () => {
+    profile("go");
+    fs.writeFileSync(path.join(stub, "hang"), "");
+    await refreshOpencodeProfileModels(["go"], deps({ timeoutMs: 300 }));
+    expect(cwds()).toHaveLength(1);
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+  }, 20_000);
+
+  test("held by a live marker: the profile is skipped, tried again on the next pass, and the marker is left alone", async () => {
+    profile("go");
+    const mine = JSON.stringify({ pid: process.pid, at: Date.now() });
+    fs.writeFileSync(markerFile("go"), mine);
+    let runs = 0;
+    const d = deps({ run: async () => { runs++; return "p/m"; } });
+    await refreshOpencodeProfileModels(["go"], d);
+    expect(runs).toBe(0);
+    expect(fs.readFileSync(markerFile("go"), "utf8")).toBe(mine);
+    fs.rmSync(markerFile("go"));
+    await refreshOpencodeProfileModels(["go"], d);
+    expect(runs).toBe(1);
+  });
+
+  test("a stale marker does not stop a probe, and is replaced then removed", async () => {
+    profile("go");
+    fs.writeFileSync(markerFile("go"), JSON.stringify({ pid: process.pid, at: Date.now() - PROBE_MARKER_STALE_MS - 1000 }));
+    let runs = 0;
+    await refreshOpencodeProfileModels(["go"], deps({ run: async () => { runs++; return "p/m"; } }));
+    expect(runs).toBe(1);
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+  });
+});
+
+describe("a launch or session that appears first", () => {
+  test("a launch that just prepared the profile keeps the probe off it until the next pass", async () => {
+    profile("go");
+    const clock = { t: 1_000_000 };
+    fs.writeFileSync(noteFile("go"), String(clock.t - 1000));
+    let runs = 0;
+    const d = deps({ clock, run: async () => { runs++; return "p/m"; } });
+    await refreshOpencodeProfileModels(["go"], d);
+    expect(runs).toBe(0);
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+    clock.t += 10 * 60 * 1000;
+    await refreshOpencodeProfileModels(["go"], d);
+    expect(runs).toBe(1);
+  });
+
+  test("a session that went live after the first check, before the marker, skips the run", async () => {
+    profile("go");
+    const answers: ("not-live" | "live")[] = ["not-live", "live"];
+    let runs = 0;
+    await refreshOpencodeProfileModels(["go"], deps({ liveness: async () => answers.shift() ?? "live", run: async () => { runs++; return "p/m"; } }));
+    expect(runs).toBe(0);
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+  });
 });

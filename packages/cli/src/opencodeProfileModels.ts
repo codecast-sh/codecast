@@ -5,8 +5,9 @@
 // only on a machine that has profiles. A run that fails or times out keeps the last
 // good list. Only model ids leave this module: the output is parsed line by line
 // and every id passes the contract's rule, so no path, key or error text can ride along.
-// It runs in an empty folder of the profile, as its own process group that is killed outright when the run outlives
-// its timeout, so no process OpenCode started outlives the run.
+// It runs in an empty folder of the profile, holds a marker in the profile's dir for as long as it runs (a launch
+// waits for it, opencodeProfileProbeMarker.ts), and runs as its own process group: the group is killed outright when
+// the run outlives its timeout or a launch arrives, so no process OpenCode started outlives the marker.
 
 import * as fs from "fs";
 import * as path from "path";
@@ -17,14 +18,17 @@ import {
 } from "@codecast/shared/contracts/opencodeProfile";
 import { parseOpencodeModels } from "./modelInventory.js";
 import { opencodeProfileDirs, opencodeProfileEnv } from "./opencodeProfileEnv.js";
+import { PROBE_TIMEOUT_MS, holdProbeMarker, launchNoteAt, launchedRecently, type ProbeMarker } from "./opencodeProfileProbeMarker.js";
 
 /** A profile's list is refreshed this often after a run that worked. */
 export const MODELS_REFRESH_MS = 6 * 60 * 60 * 1000;
 /** After a run that failed, or while OpenCode is not v2, the next try waits this long. */
 export const MODELS_RETRY_MS = 30 * 60 * 1000;
-export const MODELS_TIMEOUT_MS = 30_000;
+export const MODELS_TIMEOUT_MS = PROBE_TIMEOUT_MS;
 /** More output than this is a failed run: a model list is a few thousand characters. */
 export const MODELS_MAX_OUTPUT_BYTES = 1024 * 1024;
+/** How often a running probe looks for a launch that arrived. */
+export const MODELS_NOTE_POLL_MS = 250;
 
 type State = { models: string[]; nextAt: number };
 // Per profile id: the last good list (empty until a run worked) and when it may run again.
@@ -80,7 +84,7 @@ function killGroup(child: { pid?: number; kill(signal: NodeJS.Signals): boolean 
   } catch {}
 }
 
-async function runModels(id: string, timeoutMs: number): Promise<string> {
+async function runModels(id: string, timeoutMs: number, marker?: ProbeMarker): Promise<string> {
   const { agentSpawnPath } = await import("./agentSpawnPath.js");
   const { launchBinary } = await import("./launchCommand.js");
   const { childDone, spawn, whichBin } = await import("./proc.js");
@@ -91,6 +95,8 @@ async function runModels(id: string, timeoutMs: number): Promise<string> {
   // The npm install of OpenCode is a node wrapper whose child is the real binary, so the run is its own process group
   // and every kill goes to the group: a kill of the wrapper alone would leave the binary running on the login.
   // stdin stays an open pipe nobody writes to (OpenCode's server child exits when it closes), shut in the end.
+  marker?.refresh();
+  const startedAt = Date.now();
   const child = spawn(bin, ["models", "--standalone"], { env, cwd, detached: true, stdio: ["pipe", "pipe", "ignore"] });
   const chunks: Buffer[] = [];
   let size = 0;
@@ -105,6 +111,11 @@ async function runModels(id: string, timeoutMs: number): Promise<string> {
     else chunks.push(chunk);
   });
   const timer = setTimeout(() => fail("timed out"), timeoutMs);
+  // A launch that arrived since the run began waits for the marker, so the run gives way to it.
+  const watch = setInterval(() => {
+    const at = launchNoteAt(id);
+    if (at !== null && at >= startedAt) fail("a launch arrived");
+  }, MODELS_NOTE_POLL_MS);
   try {
     const code = await childDone(child);
     if (failure) throw new Error(failure);
@@ -112,10 +123,13 @@ async function runModels(id: string, timeoutMs: number): Promise<string> {
     return Buffer.concat(chunks).toString("utf8");
   } finally {
     clearTimeout(timer);
+    clearInterval(watch);
     killGroup(child); // whatever the run left behind, however it ended
     child.stdin?.destroy();
   }
 }
+
+const defaultLiveness = async (id: string) => (await import("./opencodeProfileCli.js")).profileLiveness(id);
 
 /** One pass over `ids`, in order and one profile at a time. A profile is skipped when it is not due, when a session
  *  may be live in it (`unknown` counts as live, so nothing starts a second OpenCode on a login in use; it is tried
@@ -130,8 +144,7 @@ export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDe
   try {
     for (const id of ids) {
       if (!isOpencodeProfileId(id) || now() < (states.get(id)?.nextAt ?? 0)) continue;
-      const live = await (deps.liveness ?? (async (pid) => (await import("./opencodeProfileCli.js")).profileLiveness(pid)))(id);
-      if (live !== "not-live") continue;
+      if ((await (deps.liveness ?? defaultLiveness)(id)) !== "not-live") continue;
       try {
         await (deps.requireV2 ?? (async (pid) => (await import("./opencodeProfileLaunch.js")).requireOpencodeV2(pid)))(id);
       } catch {
@@ -140,8 +153,14 @@ export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDe
       }
       const state = states.get(id) ?? { models: [], nextAt: 0 };
       states.set(id, state);
+      // While the marker is held a launch waits, so no second OpenCode starts on this login. A held marker, or a
+      // session or launch that showed up since the liveness check, skips the profile until the next pass.
+      const marker = holdProbeMarker(id);
+      if (!marker) continue;
       try {
-        const models = parseProfileModels(await (deps.run ?? ((pid) => runModels(pid, deps.timeoutMs ?? MODELS_TIMEOUT_MS)))(id));
+        if (launchedRecently(id, now())) continue;
+        if ((await (deps.liveness ?? defaultLiveness)(id)) !== "not-live") continue;
+        const models = parseProfileModels(await (deps.run ?? ((pid) => runModels(pid, deps.timeoutMs ?? MODELS_TIMEOUT_MS, marker)))(id));
         // An empty list is not a good one: a profile that lists models keeps them until a run lists others.
         if (models.length > 0) {
           if (models.join("\n") !== state.models.join("\n")) changed = true;
@@ -150,6 +169,8 @@ export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDe
         state.nextAt = now() + MODELS_REFRESH_MS;
       } catch {
         state.nextAt = now() + MODELS_RETRY_MS;
+      } finally {
+        marker.release();
       }
     }
   } finally {
