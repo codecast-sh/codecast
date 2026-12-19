@@ -7,7 +7,7 @@
 // no key, and its label routes as text.
 import { taggedVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import { isPriorityCard } from "./priorityCardAccess";
-import { namesGateKey } from "@codecast/shared/contracts/gateReply";
+import { OWN_WORDS_LEAD, namesGateKey } from "@codecast/shared/contracts/gateReply";
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
 
@@ -92,8 +92,7 @@ export async function standingCard(
 // answer) go behind OWN_WORDS_LEAD: the runner also reads "K words" as option K,
 // and "A few concerns" must never approve. Led this way they name no key, so the
 // runner hands them to the presenting station as a question back
-// (runner.ts executeRemoteHumanGate), on every CLI version.
-export const OWN_WORDS_LEAD = "(in their own words) ";
+// (runner.ts executeRemoteHumanGate, which takes the lead off), on every CLI version.
 export function gateResponseOf(key: string | undefined, note: string | undefined, label: string | undefined, picked: boolean): string {
   const text = note?.trim();
   if (!picked) return !text ? "" : namesGateKey(text) ? text : `${OWN_WORDS_LEAD}${text}`;

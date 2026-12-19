@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { alignGateChoices, gateMirror, gateResponseOf, optionMoves } from "./gateChoices";
-import { matchGateChoice } from "@codecast/shared/contracts/gateReply";
+import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
 
 const gate = [{ key: "S", label: "[S] Ship", target: "trial_ship" }, { key: "R", label: "[R] Revise", target: "revise_build" }, { key: "D", label: "[D] Drop", target: "trial_drop" }];
 
@@ -57,7 +57,7 @@ describe("gateResponseOf", () => {
   test("a person's own words never choose an option, even when they open with its key", () => {
     for (const words of ["A few concerns before this goes: who reads the log?", "a few more cases first", "R why not wait?"]) {
       const reply = gateResponseOf(undefined, words, words, false);
-      expect(reply).toContain(words);
+      expect(ownWordsOf(reply)).toBe(words);
       expect(matchGateChoice(reply, approve)).toBeUndefined();
     }
   });

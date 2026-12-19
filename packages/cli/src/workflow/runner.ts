@@ -5,7 +5,7 @@ import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { NO_CAUSE_HISTORY } from "@codecast/shared/contracts/causeHistory";
-import { matchGateChoice } from "@codecast/shared/contracts/gateReply";
+import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
@@ -1643,11 +1643,13 @@ async function executeRemoteHumanGate(
 
   for (;;) {
     // The human's message is context for the next hand.
-    context["human.message"] = response;
+    context["human.message"] = ownWordsOf(response);
 
-    // The key alone, or the key opening the reply (matchGateChoice).
+    // The key alone, or the key opening the reply (matchGateChoice). It reads the reply as sent, so a person's own
+    // words behind the server's lead never match; past the match, every reader gets the words as written (ownWordsOf).
     const trimmed = response.trim();
     const match = matchGateChoice(trimmed, choices);
+    const said = ownWordsOf(trimmed);
 
     if (match) {
       // Strip the key prefix from the message so the agent gets clean instructions
@@ -1677,13 +1679,13 @@ async function executeRemoteHumanGate(
     const answerer = node.asker || node.answerer;
     const asker = answerer ? graph.nodes.get(answerer) : undefined;
     if (asker) {
-      context["human.gate.question"] = trimmed;
+      context["human.gate.question"] = said;
       context["human.gate.target"] = asker.id;
       console.log(`  ${c.yellow}? question back to ${asker.label}${c.reset}`);
       return "success";
     }
     console.log(`  ${c.yellow}? a question, not a choice: asking again${c.reset}`);
-    response = await reportGate(options, node.id, { ...payload, doc_md: `**You asked:** ${trimmed}` }, choices, failed);
+    response = await reportGate(options, node.id, { ...payload, doc_md: `**You asked:** ${said}` }, choices, failed);
     if (!response) return "failure";
   }
 }
