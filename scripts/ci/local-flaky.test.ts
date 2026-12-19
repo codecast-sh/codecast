@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
-import { MAX_RERUNS, settledJobs, sortFlaky, suiteOf } from "./local-flaky";
+import { aloneVerdict, MAX_RERUNS, ranNoTests, settledJobs, sortFlaky, suiteOf } from "./local-flaky";
 
 const failure = (file: string | null, test = "t", job = "test-web"): CiFailure => ({ job, test, assertion: null, file, line: null, excerpt: "" });
 
@@ -79,5 +79,27 @@ describe("settledJobs", () => {
       ["test-web", "no verdict", `1 not judged, ${logs}`],
       ["lint", "pass", undefined],
     ]);
+  });
+});
+
+test("a run alone that ran no test is unjudged, never flaky: a real red cannot pass by running nothing", async () => {
+  const out = await sortFlaky([failure("src/sharded.cost.test.ts", "c1", "test-platform")], async () => "unrun");
+  expect(out.flaky).toEqual([]);
+  expect(out.failing).toEqual([]);
+  expect(out.unjudged.map((f) => f.test)).toEqual(["c1"]);
+  expect(out.unjudged[0].assertion).toContain("could not be run again alone: the run found no test at its path");
+});
+
+describe("aloneVerdict reads bun's output, not only its exit code", () => {
+  const noMatch = 'bun test v1.4.4 (38afee6c8)\nTest filter "./src/sharded.cost.test.ts" had no matches in --cwd="/r"\n';
+  test("no matching file is unrun whether bun exits 0 or 1", () => {
+    expect(aloneVerdict(0, noMatch)).toBe("unrun");
+    expect(aloneVerdict(1, noMatch)).toBe("unrun");
+    expect(aloneVerdict(0, "\n 0 pass\n 0 fail\nRan 0 tests across 1 file. [3.00ms]\n")).toBe("unrun");
+  });
+  test("a run that ran tests is judged by its exit code", () => {
+    expect(aloneVerdict(0, " 3 pass\n 0 fail\nRan 3 tests across 1 file. [225.00ms]\n")).toBe("pass");
+    expect(aloneVerdict(1, " 2 pass\n 1 fail\nRan 3 tests across 1 file. [5.00s]\n")).toBe("fail");
+    expect(ranNoTests("Ran 10 tests across 1 file.")).toBe(false);
   });
 });

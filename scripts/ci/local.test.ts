@@ -313,6 +313,13 @@ describe("failures", () => {
     expect(log).toContain("##[group]packages/shared/ratchet/maxLines.ratchet.test.ts:");
   });
 
+  test("the platform mirror's package headers place each test file header under its package, local and on Actions", () => {
+    for (const header of ["== platform/packages/engine", "::group::platform/packages/engine"]) {
+      const log = asJobLog({ name: "Unit tests (vendored platform packages)", cwd: ROOT }, `${header}\nsrc/sharded.cost.test.ts:\n`, 1);
+      expect(log).toContain("##[group]platform/packages/engine/src/sharded.cost.test.ts:");
+    }
+  });
+
   test("a red step that names no test is still one failure", () => {
     const failures = stepFailures("lint", { name: "Lint", cwd: ROOT }, "something broke", 2);
     expect(failures.length).toBe(1);

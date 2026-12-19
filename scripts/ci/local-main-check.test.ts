@@ -17,6 +17,7 @@ describe("whose: main's CI first, then the file alone on main", () => {
     ["main's CI passes it, passes on main here", ciFailing([]), "pass", "change", false],
     ["main's CI passes it, fails here and passes a rerun", ciFailing([]), "flaky", "unknown", true],
     ["main's CI passes it, its run on main stopped", ciFailing([]), "stopped", "unknown", false],
+    ["its run on main found no test at its path", ciFailing([]), "unrun", "unknown", false],
     ["no judged main CI, fails on main here", null, "fail", "main", true],
     ["no judged main CI, passes on main here", null, "pass", "change", false],
     ["no judged main CI, its run on main stopped", null, "stopped", "unknown", false],
