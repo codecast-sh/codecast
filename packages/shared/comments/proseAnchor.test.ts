@@ -176,6 +176,35 @@ describe("resolveProseAnchor", () => {
   });
 });
 
+describe("a whole table quoted before its rows were split", () => {
+  // A message's table is now one block per row, cells joined by " | ".
+  const rows = Array.from({ length: 8 }, (_, i) => `${i + 1} | Line ${i + 1} of the script read aloud | Shot ${i + 1} on screen`);
+  const blocks = ["The clip script:", "# | You say | Shot", ...rows, "That is all."];
+
+  test("the web's tab-joined table text lands on the table's first row, where it was", () => {
+    const table = ["#\tYou say\tShot", ...rows.map((r) => r.replaceAll(" | ", "\t"))].join("\n");
+    const anchor: ProseAnchor = { text: table, before: "The clip script:", after: "That is all.", index: 1 };
+    expect(resolveProseAnchor(anchor, blocks)).toEqual({ state: "current", index: 1, match: "split" });
+  });
+
+  test("the phone's row-per-line table text lands there too", () => {
+    const anchor: ProseAnchor = { text: blocks.slice(1, 10).join("\n"), index: 1 };
+    expect(resolveProseAnchor(anchor, blocks)).toEqual({ state: "current", index: 1, match: "split" });
+  });
+
+  test("a table cut at the anchor's character cap still finds its first row", () => {
+    const long = ["#\tYou say\tShot", ...Array.from({ length: 40 }, (_, i) => `${i + 1}\tA much longer line ${i + 1} of the script read aloud\tShot ${i + 1}`)];
+    const anchor: ProseAnchor = { text: long.join("\n").slice(0, PROSE_ANCHOR_MAX_CHARS), index: 1 };
+    const split = ["The clip script:", ...long.map((l) => l.replaceAll("\t", " | "))];
+    expect(resolveProseAnchor(anchor, split)).toEqual({ state: "current", index: 1, match: "split" });
+  });
+
+  test("tabbed text a block still holds (a code block) matches as it is", () => {
+    const code = "if (x) {\n\treturn y;\n}";
+    expect(resolveProseAnchor({ text: code, index: 0 }, [code])).toEqual({ state: "current", index: 0, match: "exact" });
+  });
+});
+
 describe("proseSimilarity", () => {
   test("bounds", () => {
     expect(proseSimilarity("same text", "same text")).toBe(1);

@@ -17,6 +17,7 @@ import { isCriticalTask, type PriorityCorrection, type PriorityDetail, type Prio
 import type { Doc, Id } from "./_generated/dataModel";
 import { personDriven } from "./lib/priorityPassSchedule";
 import { callsFor } from "./lib/priorityCallHistory";
+import { conversationProjectRoot } from "./projectPaths";
 
 export const DAY = 86_400_000;
 /** Sessions a list shows per priority, and how many of the owner's mapped sessions it reads to count them before the pass stored a count ("50+" past that). */
@@ -327,6 +328,19 @@ async function listable(reads: LinkReads, c: Doc<"conversations"> | null): Promi
   return c && personDriven(c) && (await reads.listed(c)) ? c : null;
 }
 
+/**
+ * The checkout a session ran in (conversationProjectRoot: none for home or a
+ * temp folder, as the priority's own session runs in), for the person who
+ * started it only (a teammate's folder is on their machine), and never for one
+ * filed here from another workspace, whose folder would start a session the
+ * priority cannot hold: New session on the priority opens there (web lib/priorityStartFolder).
+ */
+function folderOf(c: Doc<"conversations">, viewer: Id<"users">): { folder?: string } {
+  if (String(c.user_id) !== String(viewer) || c.priority_across) return {};
+  const folder = conversationProjectRoot(c);
+  return folder ? { folder } : {};
+}
+
 /** A live session: not done or closed. Only a live one stands for the task or plan it works. */
 const isLive = (state: PrioritySessionState) => state !== "done" && state !== "killed";
 
@@ -412,6 +426,7 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
       last_active_at: roundActive(c.updated_at),
       mine: f.mine,
       started_by_viewer: String(c.user_id) === String(r.viewer),
+      ...folderOf(c, r.viewer),
       ...(String(c.priority_id ?? "") === String(p._id) && c.priority_set_by === "person" ? { set_by_person: true } : {}),
       ...f.through,
     });
