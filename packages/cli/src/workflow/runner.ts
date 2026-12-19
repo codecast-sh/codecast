@@ -48,6 +48,7 @@ import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from ".
 import { carriedFailureNote } from "./unpushedCommits.js";
 import { webBaseUrl } from "../config/readLocalConfig.js";
 import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAnswerMessage, lastSaid, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
+import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
 import { freeRunPreview, releaseEndedRunTree, restoreRunTree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
@@ -449,7 +450,7 @@ async function executeSessionNode(
 // settle, then freezes its change again, so the stages after read it as it is
 // now. A run whose change came from no session gives the brief to a hand of its own in
 // the run's worktree, then freezes again the same way; with no worktree it stops here.
-async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions): Promise<NodeOutcome> {
+async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions, checkpoint?: () => void): Promise<NodeOutcome> {
   const subject = subjectOf(context);
   const found = context["stop_reason"] ? ` ${context["stop_stage"] || "The stage"} said: ${context["stop_reason"]}` : "";
   // A checkout's change: the finding goes to the writers of the files it names; one that names none goes on to the subject.
@@ -480,17 +481,21 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   const expanded = expandAgentPrompt(node.prompt ?? "", graph, context).trim();
   const carried = carriedFailureNote(readFrozenChange(context["run_dir"]) ?? { paths: [] }, `${context["stop_reason"] ?? ""}\n${expanded}`, await findingRoots(cwd, context["worktree"]));
   const brief = withHeld(carried ? `${expanded}\n\n${carried}` : expanded, context);
+  // A runner resumed mid-wait waits on the brief its checkpoint kept, never sending it twice (subjectBrief.ts).
+  const left = options.resumed?.node_id === node.id ? briefLeft(context, node.id) : null;
+  if (left) console.log(`${c.dim}  the brief went to ${subject.shortId} before this runner stopped: waiting on its answer, not sending it again${c.reset}`);
   // Quiet: a subject a person put out of sight stays there; it surfaces itself if it pins blocked.
-  if (!options.runSession) console.log(`${c.dim}  this run has no session of its own, so the brief to ${subject.shortId} cannot go quietly: it brings it back to the inbox${c.reset}`);
-  await recordBriefTree(cwd, context);
+  else if (!options.runSession) console.log(`${c.dim}  this run has no session of its own, so the brief to ${subject.shortId} cannot go quietly: it brings it back to the inbox${c.reset}`);
+  if (!left) await recordBriefTree(cwd, context);
   // Taken before the send: only a pin the session sets after this can be its answer (waitOnStation).
-  const sentAt = Date.now();
-  const sent = await sendToSubject(options, context, subject, brief, subjectSendKey(options, context, node.id), true);
+  const sentAt = left?.sentAt ?? Date.now();
+  const sent = left ?? await sendToSubject(options, context, subject, brief, subjectSendKey(options, context, node.id), true);
   if (!sent) {
     context["last_error"] = `Could not send ${node.label} to session ${subject.shortId}.${found}`;
     context["station_dead"] = node.id;
     return "failure";
   }
+  const kept = keepBrief(context, node.id, left ?? { visit: context[`${node.id}.visits`] ?? "", sentAt, count: row.message_count ?? 0, at: sentAt, delivery: true }, checkpoint);
   const waiting = (on: Record<string, any> | null) => options.runId ? reportProgress(options, { current_node_id: node.id, node_id: node.id, node_status: "running", waiting_on_session: on }) : Promise.resolve();
   const on = { node_id: node.id, conversation_id: subject.conversationId, since: Date.now(), note: (context["stop_reason"] || brief).slice(0, 600) };
   await waiting(on);
@@ -500,8 +505,11 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
     onPerson: (pin) => waiting(pin === null ? on : { ...on, since: Date.now(), note: pin.slice(0, 600), blocked: true }),
     onTaskWait: (what) => waiting({ ...on, since: Date.now(), note: `Waiting on ${what}; goes on when ${subject.shortId} next ends a turn` }),
   }).then((o) => (o === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, `session ${subject.shortId}'s change`) : o));
+  // Each wait is kept as it starts, so a resume waits on the same turn.
+  const awaiting = (count: number, at: number, delivery: boolean) => (kept.keep({ count, at, delivery }), answer(count, at, delivery));
   // A turn that changed nothing and disputed nothing is not checked again where the station holds unchanged (subjectHold.ts).
-  const outcome = await (await import("./subjectHold.js")).holdUnchanged({ hold: !!node.hold_unchanged, nodeId: node.id, context, subject, sentAt, taskId: options.taskId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, since: Date.now(), note }), tell: (body) => cliCall(options, "/cli/messages/send", { to: subject.conversationId, ...(options.runSession ? { from: options.runSession } : {}), body, wake: true }), count: async () => (await subjectRow((route, body) => cliCall(options, route, body), subject))?.message_count ?? 0, first: await answer(row.message_count ?? 0, sentAt, true), again: (count) => answer(count, Date.now(), false) });
+  const outcome = await (await import("./subjectHold.js")).holdUnchanged({ hold: !!node.hold_unchanged, nodeId: node.id, context, subject, sentAt, taskId: options.taskId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, since: Date.now(), note }), told: !!kept.now.told, tell: (body) => cliCall(options, "/cli/messages/send", { to: subject.conversationId, ...(options.runSession ? { from: options.runSession } : {}), body, wake: true }).then((r) => (kept.keep({ told: true }), r)), count: async () => (await subjectRow((route, body) => cliCall(options, route, body), subject))?.message_count ?? 0, first: await awaiting(kept.now.count, kept.now.at, kept.now.delivery), again: (count) => awaiting(count, Date.now(), false) });
+  kept.drop();
   return waiting(null).then(() => outcome);
 }
 
@@ -657,16 +665,6 @@ function noteHeld(context: Record<string, string>, held: Array<{ path: string; w
 
 /** A brief, with what the last refreeze held out of the change, so the session knows where those files went and why. */
 const withHeld = (brief: string, context: Record<string, string>) => (context["carry_held"] ? `${brief}\n\n${context["carry_held"]}` : brief);
-
-/** The run's worktree as a brief finds it (snapshotRunTree): the refreeze carries what the session changes there after. */
-async function recordBriefTree(cwd: string, context: Record<string, string>): Promise<void> {
-  const tree = await runWorktreePath(cwd, context["worktree"]);
-  if (!tree || !context["run_dir"]) return;
-  const { snapshotRunTree } = await import("./flowChange.js");
-  await snapshotRunTree(tree, context["run_dir"]).catch((err: Error) => {
-    console.log(`${c.yellow}  could not record the run's worktree before the brief (${err.message.split("\n")[0]}): the refreeze carries every uncommitted file there${c.reset}`);
-  });
-}
 
 /** What a send of the run to its subject is, as the start of its client_id: the run, and what is sent (a station, an answer, the end). */
 function subjectSendKey(options: RunOptions, context: Record<string, string>, what: string): string {
@@ -2733,7 +2731,7 @@ async function runNodeLoop(
     } else if ((current.type === "agent" || current.type === "prompt") && current.backend === "subject") {
       // The station is the subject's own: nothing parks it while it works on the brief.
       await parker?.pause();
-      outcome = await executeSubjectNode(current, graph, state.context, cwd, options);
+      outcome = await executeSubjectNode(current, graph, state.context, cwd, options, () => checkpoint());
       parker?.resume();
     } else if ((current.type === "agent" || current.type === "prompt") && current.backend === "session") {
       outcome = await executeSessionNode(current, graph, state.context, cwd, options, () => checkpoint());
