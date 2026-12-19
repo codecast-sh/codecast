@@ -15,6 +15,7 @@
 //    constraints) and restore `{ noiseSuppression: true, voiceIsolation: false }`
 //    whenever Krisp is turned off, unsupported, or refused by a non-Cloud SFU.
 import { ConnectionState, Track, type LocalAudioTrack, type Room } from "livekit-client";
+import { track as trackEvent } from "../analytics";
 
 export const KRISP_PROCESSOR_NAME = "livekit-noise-filter";
 
@@ -206,9 +207,7 @@ async function reconcileTrack(room: Room, track: LocalAudioTrack, enabled: boole
       try {
         await existing.setEnabled?.(false);
       } catch {}
-      try {
-        await track.stopProcessor?.();
-      } catch {}
+      await detachFilter(track);
     }
     await applyFallbackConstraints(track);
     return false;
@@ -225,9 +224,7 @@ async function reconcileTrack(room: Room, track: LocalAudioTrack, enabled: boole
     // node but keeps the "ready" flag of the old one, so enabling it throws
     // WASM_OR_WORKER_NOT_READY. A fresh processor waits for its own node, and
     // starts with nothing buffered.
-    try {
-      await track.stopProcessor?.();
-    } catch {}
+    await detachFilter(track);
   }
 
   const mod = await loadKrisp();
@@ -270,12 +267,107 @@ async function reconcileTrack(room: Room, track: LocalAudioTrack, enabled: boole
     await applyKrispRawConstraints(track);
     return true;
   } catch {
-    try {
-      await track.stopProcessor?.();
-    } catch {}
+    await detachFilter(track);
     await applyFallbackConstraints(track);
     return false;
   }
+}
+
+// A FILTER THAT WILL NOT COME OFF CLEANLY MUST NOT TAKE THE VOICE WITH IT.
+//
+// livekit-client's `stopProcessor` (2.21) stops the filter's output first, then
+// awaits the filter's `destroy` and an `applyConstraints` on the raw capture,
+// and only after both hands the raw capture back to the sender. When either
+// throws, the sender keeps the stopped output: the publication still reads
+// unmuted, the capture is still live, and nothing leaves the machine (measured
+// in Chrome against the real package: 100 packets in two seconds before, 1
+// after). Nothing in LiveKit notices, and only a new track, which is what a
+// rejoin makes, brings the voice back. The ways off the filter are a stall's
+// rebuild, a stall's switch to the browser's suppression and the person's own
+// toggle, and on 2026-12-19 a voice on a Bluetooth headset whose filter fell
+// behind went silent twice in a row until the person left and came back
+// (ct-114721). So whatever the stop does, the filter is let go here and the
+// raw capture goes back on the sender.
+async function detachFilter(track: LocalAudioTrack): Promise<void> {
+  try {
+    await track.stopProcessor?.();
+  } catch (err: any) {
+    trackEvent("call_noise_filter_error", { step: "stop", error: String(err?.name ?? "Error").slice(0, 32) });
+  }
+  const left: any = track.getProcessor?.();
+  if (left) {
+    try {
+      left.processedTrack?.stop?.();
+    } catch {}
+    try {
+      await left.destroy?.();
+    } catch {}
+    const t = track as any;
+    t.processor = undefined;
+    try {
+      t.processorElement?.remove?.();
+    } catch {}
+    t.processorElement = undefined;
+  }
+  await putRawOnSender(track);
+}
+
+/** The raw capture back on the sender, when what the sender holds has stopped
+ *  and no filter stands between them. A sender LiveKit itself let go of
+ *  (`isUpstreamPaused`: the device went quiet) is LiveKit's to resume. */
+async function putRawOnSender(track: LocalAudioTrack): Promise<boolean> {
+  const t = track as any;
+  const sender: RTCRtpSender | undefined = t.sender;
+  const raw: MediaStreamTrack | undefined = t._mediaStreamTrack;
+  if (!sender || t.isUpstreamPaused || track.getProcessor?.()) return false;
+  if (sender.track?.readyState === "live" || raw?.readyState !== "live" || sender.track === raw) return false;
+  try {
+    await sender.replaceTrack(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What the room's microphone sender is holding: `live` while it carries a
+ *  capture that is running, `ended` when it holds a stopped one or none while
+ *  the microphone reads open, `paused` when LiveKit let go of it because the
+ *  device stopped delivering. Null with no published microphone. */
+export function micSenderState(room: Room | null): "live" | "ended" | "paused" | null {
+  const track = micTrackOf(room) as any;
+  if (!track?.sender) return null;
+  if (track.isUpstreamPaused) return "paused";
+  return track.sender.track?.readyState === "live" ? "live" : "ended";
+}
+
+/**
+ * Get this side's voice out again after the watch found it not leaving.
+ *
+ * A sender holding a stopped capture gets the raw one back, with the filter
+ * taken off for the rest of the call: a filter that broke the sender once is
+ * this machine's filter misbehaving, the same verdict as falling behind
+ * twice. A capture that ended, or a device LiveKit let go of, or packets that
+ * stopped with everything reading live, gets a fresh capture from the same
+ * device. Resolves once the attempt settles; the next beat judges it.
+ */
+export async function repairMicSender(room: Room | null): Promise<void> {
+  const track = micTrackOf(room);
+  if (!room || !track) return;
+  const t = track as any;
+  const raw: MediaStreamTrack | undefined = t._mediaStreamTrack;
+  if (micSenderState(room) === "ended" && track.getProcessor?.()) {
+    stalls.set(room, STALLS_ALLOWED + 1);
+    await syncRoomNoiseCancellation(room, wanted.get(room) ?? true);
+    if (micSenderState(room) === "live") return;
+  }
+  if (micSenderState(room) === "ended" && raw?.readyState === "live" && (await putRawOnSender(track))) return;
+  try {
+    await track.restartTrack?.();
+  } catch {
+    return;
+  }
+  // A restart hands the filter a new capture it does not enable by itself.
+  await syncRoomNoiseCancellation(room, wanted.get(room) ?? true);
 }
 
 /** True when Krisp is currently attached and enabled on the room's microphone. */
