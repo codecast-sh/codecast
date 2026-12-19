@@ -273,7 +273,7 @@ function useStoreSessionsOf(userId: string | null, now: number): OrgSession[] {
   return useMemo(() => {
     if (!userId) return [];
     const st = useInboxStore.getState() as any;
-    const opts = { queued: st.sessionsWithQueuedMessages ?? new Set<string>(), pendingSendIds: sessionsWithPendingSend(st.pendingMessages, now), now };
+    const opts = { queued: st.sessionsWithQueuedMessages ?? new Set<string>(), pendingSendIds: sessionsWithPendingSend(st.pendingMessages, now, st.sessions), now };
     return fleetCountedSessions(st, opts)
       .filter((row) => String(row.user_id ?? '') === userId)
       .map((row): OrgSession => {
