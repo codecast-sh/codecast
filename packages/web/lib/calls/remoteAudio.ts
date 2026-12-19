@@ -9,10 +9,10 @@
 import { Room, RemoteTrack, Track } from "livekit-client";
 import { useInboxStore } from "../../store/inboxStore";
 import { track as trackEvent } from "../analytics";
-import { arriving, unheardAfter, voiceFault, type VoiceFault } from "./audioHealth";
+import { arriving, arrivingNow, sendFault, unheardAfter, voiceFault, type SendFault, type VoiceFault } from "./audioHealth";
 import { micKindOf, newCallQuality, noteMic, noteVoices, summarizeCall, type CallQuality, type VoiceStats } from "./callQuality";
 import { verifyClearMic } from "./joinPrefs";
-import { isKrispActiveOnRoom, noiseFilterFellBehind, noiseFilterStalls } from "./krispFilter";
+import { isKrispActiveOnRoom, micSenderState, noiseFilterFellBehind, noiseFilterStalls, repairMicSender, takeNoiseFilterErrors } from "./krispFilter";
 
 type Held = { el: HTMLMediaElement; track: RemoteTrack };
 
@@ -81,7 +81,7 @@ export function clearAudio() {
   for (const { el } of audioEls.values()) el.remove();
   audioEls.clear();
   markAudioBlocked(false);
-  setCall({ unheard: [] });
+  setCall({ unheard: [], notArriving: [] });
 }
 
 /** Whether the browser is holding the room's sound (autoplay), with the one
@@ -149,6 +149,11 @@ function stopAudioWatch() {
   if (audioWatch) clearInterval(audioWatch);
   audioWatch = null;
   ownMic = null;
+  lastSent = null;
+  sendMisses = 0;
+  sendFaultSeen = null;
+  reportedSendFaults.clear();
+  if (useInboxStore.getState().call.micNotSent) setCall({ micNotSent: false });
   const heard = quality && summarizeCall(quality);
   quality = null;
   if (heard) trackEvent("call_audio_quality", heard);
@@ -189,13 +194,11 @@ export async function checkAudio(): Promise<VoiceFault[]> {
   checkOwnMic(r);
   audioWatchBusy = true;
   try {
+    await checkOwnSend(r);
     const readings = await Promise.all(
       remoteVoices(r).map(async (v) => {
         const held = audioEls.get(v.key);
-        let stats: VoiceStats | null = null;
-        try {
-          stats = ((await (v.track as any)?.getReceiverStats?.()) as VoiceStats | undefined) ?? null;
-        } catch {}
+        const stats = v.track ? await voiceStats(v.track) : null;
         const packets = stats?.packetsReceived ?? null;
         const fault = voiceFault({
           identity: v.identity,
@@ -204,6 +207,7 @@ export async function checkAudio(): Promise<VoiceFault[]> {
           element: held && v.track
             ? { current: held.track === v.track && elementPlays(held.el, v.track), paused: held.el.paused }
             : null,
+          arriving: arrivingNow(lastPackets.get(v.identity), packets),
         });
         const came = arriving(lastPackets.get(v.identity), packets);
         lastPackets.set(v.identity, packets);
@@ -220,6 +224,8 @@ export async function checkAudio(): Promise<VoiceFault[]> {
         reportedFaults.add(`${v.identity}:${fault}`);
         trackEvent("call_audio_fault", { fault, arriving: came });
       }
+      // Nothing here can bring back a voice the speaker stopped sending.
+      if (fault === "silent") continue;
       if (fault === "paused" && held) {
         held.el.play().catch(() => markAudioBlocked(true));
       } else {
@@ -231,12 +237,124 @@ export async function checkAudio(): Promise<VoiceFault[]> {
       audioMisses,
       readings.map((x) => ({ identity: x.v.identity, fault: x.fault, arriving: x.arriving })),
     );
-    const prev = useInboxStore.getState().call.unheard ?? [];
-    if (prev.join() !== unheard.join()) setCall({ unheard });
+    // A voice whose element fails is this window's to repair; a voice whose
+    // packets stopped is the speaker's (their own watch repairs it), so it is
+    // named apart and offers no fix here.
+    const silentIds = new Set(readings.filter((x) => x.fault === "silent").map((x) => x.v.identity));
+    const fixable = unheard.filter((id) => !silentIds.has(id));
+    const notArriving = unheard.filter((id) => silentIds.has(id));
+    const call = useInboxStore.getState().call;
+    if ((call.unheard ?? []).join() !== fixable.join()) setCall({ unheard: fixable });
+    if ((call.notArriving ?? []).join() !== notArriving.join()) setCall({ notArriving });
     return readings.map((x) => x.fault);
   } finally {
     audioWatchBusy = false;
   }
+}
+
+/**
+ * One voice's receive totals. LiveKit's `getReceiverStats` (2.21) leaves out
+ * the packet counts, and without them no voice ever read as arriving: the
+ * "no sound from" notice could not fire and every call reported zero seconds
+ * heard. So the receiver's own inbound-rtp report is read for them.
+ */
+async function voiceStats(track: RemoteTrack): Promise<VoiceStats | null> {
+  const receiver: RTCRtpReceiver | undefined = (track as any).receiver;
+  try {
+    if (receiver?.getStats) {
+      let out: VoiceStats | null = null;
+      (await receiver.getStats()).forEach((v: any) => {
+        if (v.type !== "inbound-rtp") return;
+        out = {
+          packetsReceived: v.packetsReceived,
+          packetsLost: v.packetsLost,
+          concealedSamples: v.concealedSamples,
+          silentConcealedSamples: v.silentConcealedSamples,
+          totalSamplesDuration: v.totalSamplesDuration,
+          jitter: v.jitter,
+        };
+      });
+      return out;
+    }
+    return ((await (track as any).getReceiverStats?.()) as VoiceStats | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// ── is my own voice leaving ──────────────────────────────────────────────
+//
+// Every listener's watch above sees only what reaches it, and a voice that
+// stops leaving its own machine looks the same to all of them. The speaker is
+// the one who can fix it, and the one who has to know: on 2026-12-19 a voice
+// went silent mid-sentence twice and the speaker learned it from the others
+// saying so (ct-114721). So the watch also reads this side's sender on each
+// beat, repairs what it finds, and says so when the repair did not take.
+
+let lastSent: number | null = null;
+let sendMisses = 0;
+let sendFaultSeen: SendFault | null = null;
+const reportedSendFaults = new Set<SendFault>();
+
+async function packetsSent(sender: RTCRtpSender | undefined): Promise<number | null> {
+  if (!sender?.getStats) return null;
+  try {
+    let n: number | null = null;
+    (await sender.getStats()).forEach((v: any) => {
+      if (v.type === "outbound-rtp" && typeof v.packetsSent === "number") n = (n ?? 0) + v.packetsSent;
+    });
+    return n;
+  } catch {
+    return null;
+  }
+}
+
+function reportSendFault(r: Room, fault: SendFault, repaired: boolean) {
+  if (fault === "ok" || reportedSendFaults.has(fault)) return;
+  reportedSendFaults.add(fault);
+  const track: any = r.localParticipant?.getTrackPublication?.(Track.Source.Microphone)?.track;
+  const raw: MediaStreamTrack | undefined = track?._mediaStreamTrack ?? track?.mediaStreamTrack;
+  trackEvent("call_mic_send_fault", {
+    fault,
+    repaired,
+    mic: micKindOf(raw?.label),
+    filter: noiseFilterFellBehind(r) ? "fell_behind" : isKrispActiveOnRoom(r) ? "krisp" : "browser",
+    filter_stalls: noiseFilterStalls(r),
+  });
+}
+
+async function checkOwnSend(r: Room): Promise<SendFault> {
+  for (const error of takeNoiseFilterErrors()) trackEvent("call_noise_filter_error", { step: "stop", error });
+  const pub: any = r.localParticipant?.getTrackPublication?.(Track.Source.Microphone);
+  const track: any = pub?.audioTrack ?? pub?.track;
+  const call = useInboxStore.getState().call;
+  const open = !!track && !pub.isMuted && !call.muted && !call.reconnecting;
+  const sent = open ? await packetsSent(track.sender) : null;
+  const fault = sendFault({ open, sender: micSenderState(r), sent }, lastSent);
+  lastSent = sent;
+  if (fault === "ok") {
+    if (sendFaultSeen) reportSendFault(r, sendFaultSeen, true);
+    sendFaultSeen = null;
+    sendMisses = 0;
+    if (call.micNotSent) setCall({ micNotSent: false });
+    return fault;
+  }
+  sendMisses += 1;
+  // One beat is repaired quietly; still faulted on the next, it is the
+  // person's to know, and what the repair could not do is reported.
+  if (sendMisses >= 2) {
+    if (!call.micNotSent) setCall({ micNotSent: true });
+    reportSendFault(r, sendFaultSeen ?? fault, false);
+  }
+  sendFaultSeen ??= fault;
+  await repairMicSender(r);
+  return fault;
+}
+
+/** The person's own press on "your mic isn't reaching anyone": the same
+ *  repair the watch tries, at once, and the next beat judges it. */
+export async function repairOwnMic(r: Room | null): Promise<void> {
+  if (r) await repairMicSender(r);
 }
 
 /** Unblock the room's sound after the browser held it (autoplay), and set
@@ -258,5 +376,5 @@ export async function rebuildRoomAudio(r: Room | null): Promise<void> {
   }
   audioMisses.clear();
   await playRoomAudio(r);
-  setCall({ unheard: [] });
+  setCall({ unheard: [], notArriving: [] });
 }

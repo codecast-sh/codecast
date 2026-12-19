@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { arriving, unheardAfter, voiceFault } from "./audioHealth";
+import { arriving, arrivingNow, sendFault, unheardAfter, voiceFault } from "./audioHealth";
 
 const probe = (over: Partial<Parameters<typeof voiceFault>[0]> = {}) => ({
   identity: "jason",
@@ -52,5 +52,39 @@ describe("unheardAfter", () => {
     unheardAfter(misses, bad);
     unheardAfter(misses, bad);
     expect(unheardAfter(misses, [])).toEqual([]);
+  });
+});
+
+describe("a voice that stopped coming", () => {
+  test("an open voice whose packets stopped is silent, and told on the second beat", () => {
+    expect(voiceFault(probe({ arriving: false }))).toBe("silent");
+    expect(voiceFault(probe({ arriving: null }))).toBe("ok");
+    expect(voiceFault(probe({ expected: false, arriving: false }))).toBe("ok");
+    expect(arrivingNow(undefined, 10)).toBeNull();
+    expect(arrivingNow(10, 10)).toBe(false);
+    const misses = new Map<string, number>();
+    const beat = () => unheardAfter(misses, [{ identity: "cam", fault: "silent", arriving: false }]);
+    expect(beat()).toEqual([]);
+    expect(beat()).toEqual(["cam"]);
+    expect(unheardAfter(misses, [{ identity: "cam", fault: "ok", arriving: true }])).toEqual([]);
+  });
+});
+
+describe("sendFault", () => {
+  const open = { open: true, sender: "live" as const, sent: 300 };
+  test("an open microphone sending its 50 a second is fine", () => {
+    expect(sendFault(open, 150)).toBe("ok");
+    expect(sendFault(open, null)).toBe("ok");
+  });
+  test("names each way this side's voice stops leaving", () => {
+    expect(sendFault({ ...open, sender: "ended" }, 150)).toBe("ended");
+    expect(sendFault({ ...open, sender: "paused" }, 150)).toBe("paused");
+    expect(sendFault({ ...open, sent: 152 }, 150)).toBe("stalled");
+    // A replaced sender counts from zero again: a new starting point.
+    expect(sendFault({ ...open, sent: 3 }, 9000)).toBe("ok");
+  });
+  test("a closed microphone owes nothing", () => {
+    expect(sendFault({ open: false, sender: "ended", sent: null }, 150)).toBe("ok");
+    expect(sendFault({ open: true, sender: null, sent: null }, null)).toBe("ok");
   });
 });
