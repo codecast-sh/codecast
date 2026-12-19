@@ -137,6 +137,16 @@ describe("expandCommandStdinDashes", () => {
     expect(reads).toBe(0);
   });
 
+  test("a stray '-' after a positional that takes stdin points at that positional (the trigger add \"Title\" - bug)", () => {
+    let reads = 0;
+    const t = parsed((cmd) => {
+      cmd.argument("<prompt>", stdinText("Prompt")).option("--title <title>", stdinText("Title"));
+      cmd.hook("preAction", (_: any, action: any) => expandCommandStdinDashes(action, () => { reads++; return "body"; }));
+    }, ["Nanny call reminder", "-"]);
+    expect(() => t.run()).toThrow(/<prompt> already holds "Nanny call reminder"\. To read <prompt> from stdin, write '-' in its place.*--title -/);
+    expect(reads).toBe(0);
+  });
+
   test("a variadic positional splits stdin on --- lines, one section per '-'", () => {
     const t = parsed((cmd) => {
       cmd.argument("[directions...]", stdinText("Directions", { many: true }));
