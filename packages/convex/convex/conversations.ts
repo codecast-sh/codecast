@@ -25,7 +25,7 @@ import { cloudPlacementFor,
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
-import { refuseOpencodeProfileFork } from "./opencodeProfileLaunch";
+import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
@@ -13339,6 +13339,20 @@ export const markInteractive = mutation({
     if (flags.includes("--interactive") || flags.includes("--print")) return { marked: false };
     await ctx.db.patch(conversation._id, { cli_flags: [...flags, "--interactive"].join(" ") });
     return { marked: true };
+  },
+});
+
+/** The daemon found this session in an OpenCode profile's own store (its machine store does not hold it): record the
+ *  profile on the row so every server rule and the web see it. Owner's own token and conversation only; never changes a
+ *  profile the row already has (opencodeProfileLaunch.ts). */
+export const recordOpencodeStoreProfile = mutation({
+  args: { api_token: v.string(), conversation_id: v.id("conversations"), opencode_profile: v.string(), opencode_profile_model: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ recorded: boolean; opencode_profile: string }> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) throw new Error("Unauthorized");
+    const conversation = await ctx.db.get(args.conversation_id);
+    if (!conversation || String(conversation.user_id) !== String(auth.userId)) throw new Error("Only the session's own account records its profile");
+    return await stampOpencodeStoreProfile(ctx, conversation, args.opencode_profile, args.opencode_profile_model);
   },
 });
 

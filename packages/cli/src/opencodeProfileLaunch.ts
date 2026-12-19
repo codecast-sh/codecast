@@ -88,7 +88,7 @@ export function noteOpencodeProfileOfMessage(conversationId: string, msg: { conv
 }
 
 /** The row a message, resume or start carried for the conversation, while it is recent. */
-const carriedRow = (conversationId: string | undefined): OpencodeProfileRow | undefined => {
+export const carriedRow = (conversationId: string | undefined): OpencodeProfileRow | undefined => {
   const entry = conversationId ? carried.get(conversationId) : undefined;
   return entry && Date.now() - entry.at <= CARRIED_MS ? entry.row : undefined;
 };
