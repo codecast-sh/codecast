@@ -193,10 +193,19 @@ describe("following the copy", () => {
     registerManagedStartedSession(CONV, original.sessionId, TMUX);
     return { original, copy, token: launchTokenLedger().issue(TMUX, original.sessionId) };
   }
-  function claim(sessionId: string, launch_token: string) {
+  const claimFile = (sessionId: string) => {
     const dir = path.join(defaultConfigDir(), "session-registry");
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${sessionId}.json`), JSON.stringify({ pid: 1, ts: Date.now() / 1000, launch_token }));
+    return path.join(dir, `${sessionId}.json`);
+  };
+  function claim(sessionId: string, launch_token: string) {
+    fs.writeFileSync(claimFile(sessionId), JSON.stringify({ pid: 1, ts: Date.now() / 1000, launch_token }));
+  }
+  /** The claim as the SessionStart hook writes it: from its own process, which a busy daemon's event loop cannot hold back. */
+  function claimLater(sessionId: string, launch_token: string, seconds: number) {
+    const file = claimFile(sessionId);
+    const body = JSON.stringify({ pid: 1, ts: Date.now() / 1000 + seconds, launch_token });
+    return Bun.spawn(["sh", "-c", 'sleep "$1" && printf %s "$2" > "$3.tmp" && mv "$3.tmp" "$3"', "sh", String(seconds), body, file]).exited;
   }
 
   async function pass(copy: { file: string; sessionId: string; dir: string }, originalId: string) {
@@ -248,8 +257,9 @@ describe("following the copy", () => {
 
   test("a claim that lands after the transcript is waited for", async () => {
     const { original, copy, token } = copied();
-    setTimeout(() => claim(copy.sessionId, token), 1_000);
+    const claimed = claimLater(copy.sessionId, token, 1);
     expect((await pass(copy, original.sessionId)).conversation).toBe(CONV);
+    expect(await claimed).toBe(0);
   }, 90_000);
 
   test.each([
