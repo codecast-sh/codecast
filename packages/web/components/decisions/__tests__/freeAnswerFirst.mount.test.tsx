@@ -327,4 +327,25 @@ test("words in the open box hold the other options: on a plain card, on a Ship g
   card.unmount();
 });
 
+// The Ship / No / Revise card off a run has one open box, its own words, and that box is the Revise note:
+// Revise sends what is typed there, or moves into it when it is empty; a second note box never opens.
+test("a Ship / No / Revise ask off a run: Revise sends the own words, and no second box opens", async () => {
+  const answers: any[] = [];
+  const snr: any = { _id: "d-snr-revise", conversation_id: "c1", session_id: "s1", question: "Ship the bounce guard?", kind: "single", options: [{ label: "Ship" }, { label: "No" }, { label: "Revise" }], blocking: true, status: "pending", created_at: 0 };
+  const { container, unmount } = await mount(<DecisionAnswerControls decision={snr} onAnswer={(a) => answers.push(a)} />);
+  const box = wordsFirst(container, container.querySelector("[data-option]"));
+  const revise = container.querySelector('[data-option="2"]') as HTMLElement;
+  await act(() => { revise.click(); });
+  await settle();
+  expect(answers).toEqual([]);
+  expect(document.activeElement).toBe(box);
+  await typeInto(box, "Keep the greeting");
+  expect((container.querySelector('[data-option="0"]') as HTMLButtonElement).disabled).toBe(true);
+  await act(() => { revise.click(); });
+  expect(answers).toEqual([{ index: 2, text: "Revise: Keep the greeting" }]);
+  expect(container.querySelectorAll("textarea").length).toBe(1);
+  expect(container.querySelector("[data-revise-note]")).toBeNull();
+  unmount();
+});
+
 function priorityChangeCardFixture() { return priorityCardFixture; }

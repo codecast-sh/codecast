@@ -17,7 +17,7 @@ import { themedStyles, useTheme } from '@/constants/Theme';
 import { MarkdownContent } from '@/components/MarkdownRenderer';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
-import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
+import { AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { PageEmbed } from '@/components/PageEmbed';
 import { decisionWords } from '@codecast/shared/contracts/changeCard';
 import { confirmPresence } from '@/lib/presence';
@@ -26,7 +26,7 @@ import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { heldForWords, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { heldForWords, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
@@ -172,8 +172,8 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
               accessibilityHint={heldForWords(!!dockText.trim(), o) ?? o.description}
               disabled={!!heldForWords(!!dockText.trim(), o)}
               accessibilityState={{ disabled: !!heldForWords(!!dockText.trim(), o) }}
-              // Revise sends the builder a note: it opens the decision with its note box open.
-              onPress={() => { if (takesReviseNote(o)) { patchDraft({ revising: i }); open(); } else answer({ index: i }); }}
+              // Revise sends the words in the box as the builder's note, or opens the decision to write one.
+              onPress={() => { if (!takesReviseNote(o)) answer({ index: i }); else { const input = reviseAnswer(i, dockText); if (input) answer(input); else open(); } }}
               style={[styles.compact, i === (row.blocking ? -1 : row.default_option) && { borderColor: Theme.text }, !!heldForWords(!!dockText.trim(), o) && styles.held]}
             >
               {approveNeedsPresence(row, i) ? <Feather name="lock" size={11} color={Theme.textMuted} /> : null}
@@ -197,7 +197,6 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
     );
   }
   const kind = row.kind ?? 'single';
-  const otherText = draft.otherText ?? '';
   const settled = settledOf(row);
 
   return (
@@ -221,20 +220,6 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
           ) : null}
           {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} kicker="Report" height={220} /> : null}
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
-          {kind === 'single' ? (
-            <View style={{ gap: 8 }}>
-              <TextInput
-                style={styles.input}
-                value={otherText}
-                onChangeText={(t) => patchDraft({ otherText: t })}
-                placeholder="Answer in your own words"
-                placeholderTextColor={Theme.inputPlaceholder}
-                accessibilityLabel="Answer in your own words"
-                multiline
-              />
-              {otherText.trim() ? <AnswerButton look={look} label="Send" onPress={() => answer({ text: otherText.trim() })} /> : null}
-            </View>
-          ) : null}
           <AnswerControls
             decisionId={decisionId}
             decision={{ options, form: row.form, kind }}
@@ -242,6 +227,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
             look={look}
             proceedingWith={row.blocking ? undefined : row.default_option}
             guarded={(i) => approveNeedsPresence(row, i)}
+            ownWords
           />
           <View style={styles.footer}>
             <View />

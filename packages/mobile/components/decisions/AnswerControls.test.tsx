@@ -1,0 +1,80 @@
+// The phone's answer controls on a Ship / No / Revise card (CC-design-5): the
+// person's own-words box leads, and it is the Revise note. Revise sends what is
+// typed there, or moves into the box when it is empty; a second note box never
+// opens. A hosted approval (no own-words box) keeps Revise's own note box.
+import { beforeAll, expect, mock, test } from 'bun:test';
+import React, { useState } from 'react';
+
+const host = (name: string) => name;
+// A disabled Pressable has no press, as on the phone.
+function Pressable(props: any) {
+  return React.createElement('Pressable', { ...props, style: undefined, onPress: props.disabled ? undefined : props.onPress });
+}
+const focused: string[] = [];
+const TextInput = React.forwardRef((props: any, ref: any) => {
+  React.useImperativeHandle(ref, () => ({ focus: () => focused.push(props.accessibilityLabel) }));
+  return React.createElement('TextInput', props);
+});
+mock.module('react-native', () => ({
+  View: host('View'), Pressable, TextInput,
+  StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1 },
+}));
+mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput }));
+mock.module('expo-haptics', () => ({ selectionAsync: async () => {} }));
+mock.module('@expo/vector-icons/FontAwesome', () => ({ default: host('FontAwesome') }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
+mock.module('@/constants/Theme', () => ({ Spacing: { sm: 8, md: 12, lg: 16 }, BorderRadius: { sm: 4, md: 8, lg: 12, pill: 99 } }));
+mock.module('@/lib/links', () => ({ openLink: () => {} }));
+mock.module('@/lib/solColor', () => ({ mixColor: (a: string) => a }));
+// The draft as component state: the store's persistence is not what this tests.
+mock.module('@codecast/web/hooks/useDecisionDraft', () => ({
+  useDecisionDraft: () => {
+    const [d, setD] = useState<Record<string, any>>({});
+    return [d, (p: any) => setD((cur) => ({ ...cur, ...(typeof p === 'function' ? p(cur) : p) }))];
+  },
+}));
+
+let TestRenderer: typeof import('react-test-renderer');
+let AnswerControls: typeof import('./AnswerControls').AnswerControls;
+beforeAll(async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const error = console.error;
+  console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
+  TestRenderer = await import('react-test-renderer');
+  ({ AnswerControls } = await import('./AnswerControls'));
+});
+
+const look: any = { text: '#000', muted: '#555', faint: '#777', surface: '#fff', border: '#ddd', picked: 'green', accent: 'blue', onAccent: '#fff', danger: 'red', placeholder: '#999', radius: 8 };
+const decision = { kind: 'single' as const, options: [{ label: 'Ship' }, { label: 'No' }, { label: 'Revise' }] };
+
+function mount(ownWords: boolean) {
+  const answers: any[] = [];
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  TestRenderer.act(() => { r = TestRenderer.create(<AnswerControls decisionId="d1" decision={decision} onAnswer={(a) => answers.push(a)} look={look} ownWords={ownWords} />); });
+  const option = (label: string) => r.root.findAll((n) => (n.type as unknown) === 'Pressable' && n.props.accessibilityRole === 'button' && n.findAll((c) => (c.type as unknown) === 'Text' && c.props.children === label).length > 0)[0];
+  const boxes = () => r.root.findAll((n) => (n.type as unknown) === 'TextInput');
+  return { r, answers, option, boxes };
+}
+
+test('with the own-words box, Revise sends the typed words and no second box opens', () => {
+  const { answers, option, boxes } = mount(true);
+  expect(boxes()).toHaveLength(1);
+  // Empty: Revise moves into the box, answering nothing.
+  TestRenderer.act(() => { option('Revise').props.onPress(); });
+  expect(answers).toEqual([]);
+  expect(focused).toEqual(['Answer in your own words']);
+  TestRenderer.act(() => { boxes()[0].props.onChangeText('Keep the greeting'); });
+  // Words hold Ship and No, never Revise.
+  expect(option('Ship').props.onPress).toBeUndefined();
+  TestRenderer.act(() => { option('Revise').props.onPress(); });
+  expect(answers).toEqual([{ index: 2, text: 'Revise: Keep the greeting' }]);
+  expect(boxes()).toHaveLength(1);
+});
+
+test('without it (a hosted approval), Revise opens its own note box', () => {
+  const { answers, option, boxes } = mount(false);
+  expect(boxes()).toHaveLength(0);
+  TestRenderer.act(() => { option('Revise').props.onPress(); });
+  expect(answers).toEqual([]);
+  expect(boxes()).toHaveLength(1);
+});

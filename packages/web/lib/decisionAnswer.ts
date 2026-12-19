@@ -1,5 +1,6 @@
 import type { DecisionAnswerInput, SessionDecisionItem } from "../store/inboxStore";
 import { optionVerdict } from "@codecast/shared/contracts/changeCard";
+import { tActive } from "@codecast/shared/i18n";
 
 // A decision's answer in progress (decisions-as-documents.md D1 / D4), as kept
 // in the store's `drafts` by useDecisionDraft, and the rules that turn it into
@@ -95,5 +96,5 @@ export function reviseAnswer(index: number, note: string): DecisionAnswerInput |
 /** Words typed in a card's open box hold its other options until they are sent or cleared, so a pick never answers
  *  and drops them without a word (CC-design-5, CC-store-2). A Revise is never held: pressing it sends the words. */
 export function heldForWords(wordsTyped: boolean, option: { label?: string; route?: string } | undefined): string | undefined {
-  return wordsTyped && !takesReviseNote(option) ? "Send or clear your words" : undefined;
+  return wordsTyped && !takesReviseNote(option) ? tActive("Send or clear your words") : undefined;
 }
