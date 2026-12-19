@@ -248,6 +248,7 @@ export const UNDO_WRITERS: Record<string, UndoWriter> = {
 /** Local-first keys off the patch rail that need no writer, with the reason. */
 export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   userRepoIcons: "Written only by setRepoIcon, a preference the person sets and resets in the same picker; it is never undoable.",
+  projectRepoLinks: "Written only by setProjectRepoLink and removeProjectRepoLink, a preference the person turns on and off in the same control; the move it offers has its own Undo.",
   callDetails:
     "Written by setCallAgentFace and the speaker corrections (assignCallSpeaker, confirmCallSpeaker, moveCallLineSpeaker), which are never undoable.",
   myVoiceprint: "Written only by setVoiceIdEnabled and deleteMyVoiceprints, which delete voice samples and are never undoable.",

@@ -29,6 +29,7 @@ import { goalStatusVisual, projectStatusVisual, PROJECT_STATUS_ORDER, sessionRow
 import { EntityKindIcon, ProjectStatusMark } from '@/components/marks';
 import { ProjectMark } from '@/components/projects/ProjectMark';
 import { ProjectIconSheet } from '@/components/projects/ProjectIconSheet';
+import { ProjectRepoLinks } from '@/components/projects/ProjectRepoLinks';
 
 export default function ProjectScreen() {
   const Theme = useTheme();
@@ -125,6 +126,10 @@ function ProjectBody({ project, now, Theme, router }: { project: ProjectItem; no
         ) : null}
 
         <ProgressBlock progress={progress} />
+
+        <RNView style={styles.section}>
+          <ProjectRepoLinks project={project} />
+        </RNView>
 
         {serves.length > 0 && (
           <RNView style={styles.section}>

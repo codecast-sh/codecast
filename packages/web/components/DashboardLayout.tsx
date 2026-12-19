@@ -64,6 +64,7 @@ import { PhoneCallStrip } from "./calls/PhoneCallStrip";
 import { AnchorPanel } from "./anchor/AnchorPanel";
 import { useSyncViewerRoles } from "../hooks/useSyncViewerRoles";
 import { useSyncUserRepoIcons } from "../hooks/useSyncUserRepoIcons";
+import { useSyncProjectRepoLinks } from "../hooks/useSyncProjectRepoLinks";
 import { useSyncAnchors } from "../hooks/useSyncAnchors";
 import { useSyncTeamExternalEvents } from "../hooks/useSyncExternalEvents";
 import { useSyncIssueSyncSources } from "../hooks/useSyncIssueSyncSources";
@@ -439,6 +440,7 @@ function HostFeeders() {
   useSyncViewerRoles();
   // The viewer's repo icons and the teammates' they may see: every session tile reads them.
   useSyncUserRepoIcons();
+  useSyncProjectRepoLinks();
   // The team's git activity: the team feed reads it, and so does any page that
   // wants recent events without opening a scope of its own.
   useSyncTeamExternalEvents();

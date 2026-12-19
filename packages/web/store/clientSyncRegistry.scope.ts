@@ -192,6 +192,8 @@ export const DATA_SCOPE = {
   projectUpdates: "entity",
   // The viewer's own repo icons (projects.listRepoIcons returns nothing of anyone else's).
   userRepoIcons: "viewer",
+  // The viewer's own project-to-repo links (projects.listRepoLinks returns nothing of anyone else's).
+  projectRepoLinks: "viewer",
   // Team git activity plus per-entity windows into one overlay. The team feed
   // reads it only through ActivityFeed's active-team filter.
   externalEvents: "team",
