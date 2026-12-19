@@ -36,6 +36,7 @@ import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, PendingMark, newSession, priorityMenuSheet, writes, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
+import { progressReset } from '@codecast/web/lib/priorityProgress';
 import { DiscussButton, GoalSection, OpenSessionButton } from '@/components/priorities/PriorityGoalLine';
 
 const api = _api as any;
@@ -110,7 +111,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
           </RNView>
         )}
 
-        {row.session_run ? <GoalSection goal={row.done_when} evaluating={row.status === 'evaluating'} /> : null}
+        {row.session_run ? <GoalSection goal={row.done_when} evaluating={row.status === 'evaluating'} progress={row.progress} reset={progressReset(row.progress_history ?? [])} /> : null}
 
         {model.session ? (
           <RNView style={styles.openSession}>
