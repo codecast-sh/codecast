@@ -161,6 +161,31 @@ describe("a log line's metadata", () => {
   });
 });
 
+describe("a log line that names an id the way the daemon prints it", () => {
+  const CONVEX_W = "k17abc2def9ghi3jkl4mno5pqr6stu7v";
+
+  test("a shortened id, a Convex id and a tmux name of another server's session keep the line off the default", () => {
+    withWork();
+    boot();
+    routedSync()!.ledger.pin(SESSION_W, CONVEX_W, "work");
+    routedSync()!.ledger.pin(SESSION_M, "k17zzz0yyy1xxx2www3vvv4uuu5ttt6s", "default");
+    expect(logBelongsToDefault(`updateSessionId failed for ${CONVEX_W.slice(0, 12)} <- ${SESSION_W.slice(0, 8)}: boom; queuing for retry`)).toBe(false);
+    expect(logBelongsToDefault(`[DISCOVER] Timed out discovering session for conversation ${CONVEX_W.slice(0, 12)} in tmux cc-x (cwd /x)`)).toBe(false);
+    expect(logBelongsToDefault(`[REMOTE] Started fresh session cc-${SESSION_W.slice(0, 8)} for conversation x`)).toBe(false);
+    expect(logBelongsToDefault("sync failed", { id: CONVEX_W })).toBe(false);
+    expect(logBelongsToDefault(`[REMOTE] ${SESSION_M.slice(0, 8)} and k17zzz0yyy1x are the default's own`)).toBe(true);
+    expect(logBelongsToDefault("conversation synchronization heartbeat for 20260101")).toBe(true);
+  });
+
+  test("an id added to the ledger after the first line is seen at once", () => {
+    withWork();
+    boot();
+    expect(logBelongsToDefault(`stopped ${SESSION_W.slice(0, 8)}`)).toBe(true);
+    routedSync()!.ledger.pin(SESSION_W, undefined, "work");
+    expect(logBelongsToDefault(`stopped ${SESSION_W.slice(0, 8)}`)).toBe(false);
+  });
+});
+
 describe("the extra servers' tokens in a transcript", () => {
   test("the redaction that hides the default token hides each extra server's, in every form it is stored or sent", () => {
     const stored = storedFromBearer(WORK_TOKEN);
@@ -177,14 +202,6 @@ describe("the extra servers' tokens in a transcript", () => {
   });
 });
 
-describe("the daemon and its workers", () => {
-  test("never inherit a server a `cast --server` call chose", () => {
-    const env: Record<string, string | undefined> = { CODECAST_SERVER: "work", PATH: "/bin" };
-    expect(scrubAgentEnv(env).CODECAST_SERVER).toBeUndefined();
-    expect(env.PATH).toBe("/bin");
-    expect(workerEnv({ CODECAST_SERVER: "work", PATH: "/bin" }).CODECAST_SERVER).toBeUndefined();
-  });
-});
 describe("the extra servers' tokens while servers.json has a problem", () => {
   const entry = (token: string) => ({ url: "https://x.example", auth_token: token });
   const tokens = () => routedSync()!.secrets();
@@ -221,3 +238,11 @@ describe("the extra servers' tokens while servers.json has a problem", () => {
   });
 });
 
+describe("the daemon and its workers", () => {
+  test("never inherit a server a `cast --server` call chose", () => {
+    const env: Record<string, string | undefined> = { CODECAST_SERVER: "work", PATH: "/bin" };
+    expect(scrubAgentEnv(env).CODECAST_SERVER).toBeUndefined();
+    expect(env.PATH).toBe("/bin");
+    expect(workerEnv({ CODECAST_SERVER: "work", PATH: "/bin" }).CODECAST_SERVER).toBeUndefined();
+  });
+});

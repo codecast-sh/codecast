@@ -222,8 +222,6 @@ export function defaultFolders<T extends { root: string }>(items: T[]): T[] {
   return hereScope().folders(items, (i) => i.root);
 }
 
-const UUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-
 /**
  * Whether a line of the daemon's own log, with the metadata it carries, may go
  * to the default server: not when it names a session or a folder that belongs
@@ -241,10 +239,7 @@ export function logBelongsToDefault(message: string, metadata?: unknown): boolea
   if (metadata !== undefined) {
     try { text += `\n${JSON.stringify(metadata)}`; } catch { return false; }
   }
-  for (const m of text.matchAll(UUID_IN_TEXT)) {
-    const owner = current.ledger.serverOf(m[0]);
-    if (owner && owner !== DEFAULT_SERVER) return false;
-  }
+  if (current.ledger.namesIdOutside(text, DEFAULT_SERVER)) return false;
   const rules = current.rules();
   for (const m of text.matchAll(/(?:^|[\s"'=(:,])((?:\/|~\/)[^\s"'),;]+)/g)) {
     if (folderIsRuled(rules, m[1]) && resolveServerForFolder(rules, m[1]) !== DEFAULT_SERVER) return false;
