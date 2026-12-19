@@ -839,7 +839,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
           .catch((e) => log(`[FOLDER] peer link not recorded: ${e instanceof Error ? e.message : String(e)}`));
       },
       download: async (storageId, signal) => {
-        const url = await svc.getImageUrl(storageId);
+        const url = await svc.getImageUrl(storageId, conversationId);
         if (!url) return null;
         const timeout = AbortSignal.timeout(5 * 60_000);
         const res = await fetch(url, { signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
@@ -1987,7 +1987,7 @@ function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog
   const token = remoteLogToken();
   if (!siteUrl || !token) return;
 
-  void import("./servers/boot.js").then(({ logBelongsToDefault }) => logBelongsToDefault(message) ? fetch(`${siteUrl}/cli/log`, {
+  void import("./servers/boot.js").then(({ logBelongsToDefault }) => logBelongsToDefault(message, metadata) ? fetch(`${siteUrl}/cli/log`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -4039,7 +4039,7 @@ async function executeCommandBatch(
   config: Config,
   source: string,
 ): Promise<void> {
-  const fresh = cmds.filter((c) => !processedCommandIds.has(c.id) && !processedPollCommandIds.has(c.id));
+  const fresh = (await (await import("./servers/boot.js")).admitCommands(cmds, config, log)).filter((c) => !processedCommandIds.has(c.id) && !processedPollCommandIds.has(c.id));
   if (fresh.length === 0) return;
   for (const cmd of fresh) {
     processedCommandIds.add(cmd.id);
@@ -7730,11 +7730,12 @@ async function executeRemoteCommand(
           // The session's SessionStart hook renders its stable context from the
           // cache with no network wait; read it now so this session's own org
           // read and a fresh feed are there by the time the hook runs.
-          const stableOpts = stableLaunchOptions(config, cwd, stablePrefs, conversationId);
+          const stableConfig = (await import("./servers/boot.js")).commandConfig(config, activeConfig);
+          const stableOpts = stableLaunchOptions(stableConfig, cwd, stablePrefs, conversationId);
           if (stableOpts) {
             void (agentType === "claude"
-              ? prepareLaunchStableContext(config, { ...stableOpts, session: conversationId })
-              : refreshStableCache(config, stableOpts)).catch(() => {});
+              ? prepareLaunchStableContext(stableConfig, { ...stableOpts, session: conversationId })
+              : refreshStableCache(stableConfig, stableOpts)).catch(() => {});
           }
           const claim = await syncServiceRef.claimConversationForStart(conversationId);
           startSteps.mark("claim");
@@ -28050,7 +28051,7 @@ function imageExtForContentType(contentType: string | null): string {
   return "png";
 }
 
-async function downloadImage(storageId: string, syncService: SyncService): Promise<string | null> {
+async function downloadImage(storageId: string, syncService: SyncService, conversationId?: string): Promise<string | null> {
   const dir = "/tmp/codecast/images";
   // A prior materialization may have used any extension — reuse it if present.
   for (const ext of ["jpg", "png", "webp", "jpeg", "gif", "heic"]) {
@@ -28058,7 +28059,7 @@ async function downloadImage(storageId: string, syncService: SyncService): Promi
     if (fs.existsSync(cached)) return readableImage(cached, `${dir}/${storageId}`);
   }
 
-  const imageUrl = await syncService.getImageUrl(storageId);
+  const imageUrl = await syncService.getImageUrl(storageId, conversationId);
   if (!imageUrl) {
     log(`downloadImage: no URL for storage id ${storageId} (auth rejected or file missing)`);
     return null;
@@ -31783,7 +31784,7 @@ async function main(): Promise<void> {
   }
 
   const syncService = (await import("./servers/boot.js")).createDaemonSync({
-    convexUrl, config, log, conversationCache: readConversationCache,
+    convexUrl, config, log, conversationCache: readConversationCache, restart: () => process.exit(0),
   });
   syncServiceRef = syncService;
   // Before any transcript is read: redactSecrets replaces this machine's real
@@ -34221,8 +34222,8 @@ async function main(): Promise<void> {
           }
           return registry;
         })(),
-        resolveImage: (storageId) => downloadImage(storageId, syncService),
-        resolveFile: (ref) => downloadAttachedFile(ref, (id) => syncService.getImageUrl(id), log),
+        resolveImage: (storageId, conversationId) => downloadImage(storageId, syncService, conversationId),
+        resolveFile: (ref, conversationId) => downloadAttachedFile(ref, (id) => syncService.getImageUrl(id, conversationId), log),
         onLog: log,
       })
     : null;
@@ -34508,7 +34509,7 @@ async function main(): Promise<void> {
           let fetchError: string | null = null;
           for (const storageId of imageIds) {
             try {
-              const imagePath = await downloadImage(storageId, syncService);
+              const imagePath = await downloadImage(storageId, syncService, msg.conversation_id);
               if (imagePath) {
                 imagePaths.push(imagePath);
                 log(`Downloaded image to ${imagePath}`);
@@ -34534,7 +34535,7 @@ async function main(): Promise<void> {
         // Files attached in the web composer: each tag becomes the path the
         // file was saved to here. A failed fetch re-pends, as for images.
         try {
-          messageContent = await materializeFileTags(messageContent, (ref) => downloadAttachedFile(ref, (id) => syncService.getImageUrl(id), log));
+          messageContent = await materializeFileTags(messageContent, (ref) => downloadAttachedFile(ref, (id) => syncService.getImageUrl(id, msg.conversation_id), log));
         } catch (err) {
           logDelivery(`File fetch failed for msg=${msg._id.slice(0, 8)} (${err instanceof Error ? err.message : String(err)}); re-pending instead of delivering without it`);
           releaseInFlight();

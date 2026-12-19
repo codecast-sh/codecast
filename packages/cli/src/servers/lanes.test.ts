@@ -9,8 +9,8 @@ import * as path from "node:path";
 import type { Config } from "../config/types.js";
 import { MANAGED_PREFS_ENV } from "../config/managedPolicy.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
-import { createDaemonSync, holdClaim, releaseHeldLaneClaims, routedSync } from "./boot.js";
-import { CLAIM_LEASE_MS, holdLaneClaim, isLaneConfig, laneRefusal, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
+import { admitCommands, commandConfig, createDaemonSync, holdClaim, releaseHeldLaneClaims, routedSync } from "./boot.js";
+import { CLAIM_LEASE_MS, holdLaneClaim, isLaneConfig, commandRefusal, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
 import { writeServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
@@ -73,25 +73,37 @@ const deps = (routed: ReturnType<typeof boot>) => ({ routed, rules: () => routed
 describe("what a lane refuses", () => {
   test("a machine-wide command from an extra server is refused, a per-session one is not", () => {
     const routed = boot();
-    expect(laneRefusal(deps(routed), "work", cmd("1", "restart_daemon"))).toContain("whole machine");
-    expect(laneRefusal(deps(routed), "work", cmd("2", "export_folder", { path: "/w/x" }))).toContain("whole machine");
-    expect(laneRefusal(deps(routed), "work", cmd("3", "send_keys", { conversation_id: CONV_W }))).toBeNull();
+    expect(commandRefusal(deps(routed), "work", cmd("1", "restart_daemon"))).toContain("whole machine");
+    expect(commandRefusal(deps(routed), "work", cmd("2", "export_folder", { path: "/w/x" }))).toContain("whole machine");
+    expect(commandRefusal(deps(routed), "work", cmd("3", "send_keys", { conversation_id: CONV_W }))).toBeNull();
   });
 
   test("a command for a conversation that syncs to another server is refused", () => {
     const routed = boot();
-    const why = laneRefusal(deps(routed), "work", cmd("1", "kill_session", { conversation_id: CONV_L }));
+    const why = commandRefusal(deps(routed), "work", cmd("1", "kill_session", { conversation_id: CONV_L }));
     expect(why).toContain("one session, one server");
     expect(why).toContain("lab");
   });
 
   test("a session start is allowed in a folder its server owns, and refused in another server's or the default's", () => {
     const routed = boot();
-    expect(laneRefusal(deps(routed), "work", cmd("1", "start_session", { project_path: "/w/app" }))).toBeNull();
-    expect(laneRefusal(deps(routed), "work", cmd("2", "start_session", { project_path: "/l/app" }))).toContain("server lab");
-    const home = laneRefusal(deps(routed), "work", cmd("3", "start_session", { project_path: "/elsewhere" }));
+    expect(commandRefusal(deps(routed), "work", cmd("1", "start_session", { project_path: "/w/app" }))).toBeNull();
+    expect(commandRefusal(deps(routed), "work", cmd("2", "start_session", { project_path: "/l/app" }))).toContain("server lab");
+    const home = commandRefusal(deps(routed), "work", cmd("3", "start_session", { project_path: "/elsewhere" }));
     expect(home).toContain("the default server");
     expect(home).toContain("cast server rule add");
+  });
+});
+
+describe("what the default server's commands are held to", () => {
+  test("the same two checks as a lane's: the pinned owner first, then the folder's rule", () => {
+    const routed = boot();
+    expect(commandRefusal(deps(routed), "default", cmd("1", "kill_session", { conversation_id: CONV_W }))).toContain("syncs to server work, not default");
+    expect(commandRefusal(deps(routed), "default", cmd("2", "start_session", { project_path: "/w/app" }))).toContain("/w/app is set to server work");
+    expect(commandRefusal(deps(routed), "default", cmd("3", "start_session", { project_path: "/elsewhere" }))).toBeNull();
+    expect(commandRefusal(deps(routed), "default", cmd("4", "restart_daemon"))).toBeNull();
+    routed.ledger.pin(undefined, "conv-d", "default");
+    expect(commandRefusal(deps(routed), "default", cmd("5", "resume_session", { conversation_id: "conv-d", project_path: "/w/app" }))).toBeNull();
   });
 });
 
@@ -145,6 +157,40 @@ describe("a lane's heartbeat and commands", () => {
     const results = sent.filter((s) => s.path === "/cli/command-result");
     expect(results.map((r) => [r.origin, r.body.command_id, r.body.api_token]).sort()).toEqual([[WORK.url, "bad-1", WORK.token], [WORK.url, "bad-2", WORK.token]]);
     expect(results.every((r) => typeof r.body.error === "string" && r.body.error.length > 0)).toBe(true);
+  });
+});
+
+describe("everything this machine sends while two servers run", () => {
+  test("no request to one server carries a token that belongs to another, whichever path made it", async () => {
+    const routed = boot();
+    (routed as any).service = () => ({ getSubscriptionClient: () => ({ onUpdate: () => () => {} }) });
+    commandsFor[WORK.url] = [cmd("ok-w", "send_keys", { conversation_id: CONV_W }), cmd("bad-w", "kill_session", { conversation_id: CONV_L })];
+    commandsFor[LAB.url] = [cmd("ok-l", "send_keys", { conversation_id: CONV_L })];
+    const executed: Array<{ config: Config }> = [];
+    const off = startServerLanes({
+      routed, machine: async () => ({ version: "9", device_id: "dev-1", boot_id: "boot-1" }), defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token, user_id: ME.user } as Config),
+      execute: async (_c, config) => { executed.push({ config }); }, rules: () => routed.rules(), home: () => "/home/x", defaultUrl: () => ME.url, log: (l) => logs.push(l),
+    });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+    off();
+    for (const e of executed) holdClaim(e.config, `lease-${e.config.convex_url}`, () => {});
+    // The default's own refusal and the lanes' leases handed back.
+    await admitCommands([cmd("bad-d", "kill_session", { conversation_id: CONV_W })], { convex_url: "https://me.convex.cloud", auth_token: ME.token } as Config, () => {});
+    await releaseHeldLaneClaims();
+    expect(sent.length).toBeGreaterThan(5);
+    const tokenOf: Record<string, string> = { [WORK.url]: WORK.token, [LAB.url]: LAB.token };
+    for (const s of sent) {
+      const text = JSON.stringify(s.body);
+      const own = tokenOf[s.origin] ?? (s.origin.startsWith("https://me.") ? ME.token : undefined);
+      expect(own).toBeDefined();
+      for (const token of [ME.token, WORK.token, LAB.token]) if (token !== own) expect(text).not.toContain(token);
+    }
+    // And a command the lane ran asks for its settings with the lane's own config.
+    const laneConfig = executed.find((e) => e.config.convex_url === WORK.url)!.config;
+    const live = { convex_url: ME.url, auth_token: ME.token } as Config;
+    expect(commandConfig(laneConfig, live)).toBe(laneConfig);
+    const batch = [cmd("again", "send_keys", { conversation_id: CONV_W })];
+    expect(await admitCommands(batch, laneConfig, () => {})).toBe(batch);
   });
 });
 

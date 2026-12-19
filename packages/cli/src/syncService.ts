@@ -481,8 +481,11 @@ export class SyncService {
   }
 
   /** Storage URL for an uploaded image, authed via api_token (the daemon's
-   * client has no cookie session — unauthenticated callers get null). */
-  async getImageUrl(storageId: string, _server?: string): Promise<string | null> {
+   * client has no cookie session — unauthenticated callers get null).
+   * `_conversationId` is the conversation whose message holds the file: the
+   * multi-server router asks the server that conversation syncs to, and a
+   * plain service, which has one server, ignores it. */
+  async getImageUrl(storageId: string, _conversationId?: string): Promise<string | null> {
     return await this.client.query("images:getImageUrl" as any, {
       storageId,
       api_token: this.apiToken,

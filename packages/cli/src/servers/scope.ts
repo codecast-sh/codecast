@@ -25,6 +25,8 @@ export type ScopeState = {
   rules: readonly ServerRule[];
   /** The rules cannot take effect (an invalid store): every folder they cover is held back from every server. */
   held: boolean;
+  /** The rules cannot be known (a servers.json that cannot be read): every folder, and every session no ledger line names, is held back from every server. */
+  heldAll?: boolean;
   /** The server a session or conversation id is pinned to, or undefined when none is. */
   serverOfId: (id: string) => string | undefined;
   /** No extra server is stored: nothing is filtered. */
@@ -48,10 +50,15 @@ export function makeScope(state: ScopeState): Scope {
   const open = state.open === true;
   const folder = (f: string | undefined): boolean => {
     if (open || !f) return true;
+    if (state.heldAll) return false;
     if (state.held) return !folderIsRuled(state.rules, f);
     return resolveServerForFolder(state.rules, f) === state.server;
   };
-  const session = (id: string | undefined): boolean => open || !id || (state.serverOfId(id) ?? DEFAULT_SERVER) === state.server;
+  const session = (id: string | undefined): boolean => {
+    if (open || !id) return true;
+    const pinned = state.serverOfId(id);
+    return pinned === undefined && state.heldAll ? false : (pinned ?? DEFAULT_SERVER) === state.server;
+  };
   // Open hands the very list back, so a single-server machine's callers see what they always saw.
   function folders<T>(items: readonly T[], folderOf: (item: T) => string | undefined): T[] {
     return open ? (items as T[]) : items.filter((i) => folder(folderOf(i)));
@@ -66,7 +73,8 @@ export function makeScope(state: ScopeState): Scope {
 export function diskScope(configDir: string = defaultConfigDir()): Scope {
   const server = activeServer.current?.name ?? DEFAULT_SERVER;
   const store = readServerStore(configDir);
-  if (Object.keys(store.servers).length === 0 && store.problems.length === 0) return makeScope({ server, rules: [], held: false, serverOfId: () => undefined, open: true });
   const ledger = new ServerLedger(path.join(configDir, LEDGER_FILE));
-  return makeScope({ server, rules: store.rules, held: store.problems.length > 0, serverOfId: (id) => ledger.serverOf(id) });
+  // A session pinned to a server that is no longer stored is still that server's: the machine is open only when nothing is pinned elsewhere either.
+  if (Object.keys(store.servers).length === 0 && store.problems.length === 0 && !ledger.hasExtraPins()) return makeScope({ server, rules: [], held: false, serverOfId: () => undefined, open: true });
+  return makeScope({ server, rules: store.rules, held: store.problems.length > 0, heldAll: store.unreadable === true, serverOfId: (id) => ledger.serverOf(id) });
 }

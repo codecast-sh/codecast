@@ -8,10 +8,15 @@
 //
 //  1. an id it names (a conversation, a session, a message or permission the
 //     server handed out, a session id inside a transcript path) is looked up
-//     in the ledger (ledger.ts), which never changes an entry;
+//     in the ledger (ledger.ts), which never changes an entry. Only what is
+//     typed as an id counts: a field named like one (conversationId,
+//     session_id, messageId), a bare argument that is not free text, and a
+//     path where the call names a transcript. A title or a message that
+//     happens to mention a session id routes nothing;
 //  2. a new session (createConversation) takes the server its folder's rule
 //     names, else the default, and is pinned there before the call is made;
-//  3. a call that names a folder takes that folder's rule's server;
+//  3. a call that names a folder and no pinned id takes that folder's rule's
+//     server. A pinned id always wins over a path argument;
 //  4. anything else goes to the default server, as every call did before.
 //
 // A call that names sessions of two servers is refused. A call for a server
@@ -20,8 +25,11 @@
 // managed-session heartbeat, the list of live sessions) go to every server,
 // each getting only its own sessions (filters.ts).
 //
-// Single-server machines never build this: boot.ts returns the plain
-// SyncService when no server is stored.
+// The rules, the servers and the lanes are read from servers.json again when
+// the file changes (a stat on use, at most once a second), so a rule added
+// while the daemon runs governs the next new session and a pinned session
+// never moves. Single-server machines never build this: boot.ts returns the
+// plain SyncService when no server is stored and no session is pinned to one.
 
 import type { SyncService, CreateConversationParams } from "../syncService.js";
 import { type ServerLedger } from "./ledger.js";
@@ -30,7 +38,26 @@ import { filterResourceSnapshot, mergeResourceAnswers } from "./filters.js";
 import { MuxHttpClient, MuxSubscriptionClient, type LaneAccess } from "./mux.js";
 
 /** What the router needs to know about an extra server. The token is read when a service is first built, never kept here. */
-export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; token: () => string | undefined };
+export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; token: () => string | undefined; /** Every form of the token a transcript could hold, for redaction. */ secrets?: () => string[] };
+
+/** What the stored servers say right now: the rules, the lanes, and whether they can take effect. */
+export type RuleState = {
+  rules: readonly ServerRule[];
+  lanes: ReadonlyMap<string, LaneEntry>;
+  /** What stops the stored servers taking effect. While any, no folder a rule covers syncs at all. */
+  problems: readonly string[];
+  /** The rules cannot be known (servers.json cannot be read): nothing is sent for a session no ledger line names. */
+  heldAll: boolean;
+};
+
+/** Where the rules come from, so a change to the file is seen while the daemon runs. */
+export type RuleSource = {
+  /** A cheap fingerprint of the file (a stat): a change means `load` is worth calling. */
+  stamp: () => string;
+  load: () => RuleState;
+};
+
+const RELOAD_CHECK_MS = 1_000;
 
 export type RoutedSyncDeps = {
   /** The default server's service: config.json's convex_url and auth_token, exactly as before. */
@@ -43,6 +70,14 @@ export type RoutedSyncDeps = {
   make: (lane: LaneEntry) => SyncService;
   /** What stops the stored servers taking effect. While any, no folder a rule covers syncs at all. */
   problems?: readonly string[];
+  /** The rules cannot be known: see RuleState. */
+  heldAll?: boolean;
+  /** Read again when the file changes; absent, the rules above stay as they are. */
+  source?: RuleSource;
+  /** The file's fingerprint taken before the rules above were read, so a change in between is still seen. */
+  stamp?: string;
+  /** How often the file is looked at, at most. */
+  reloadCheckMs?: number;
   log: (line: string) => void;
 };
 
@@ -57,9 +92,55 @@ const PATH_ARG: Record<string, (args: any[]) => string | undefined> = {
   recordGitActivity: (a) => a[0]?.root,
 };
 
-/** Fields of an argument object that can hold an id or a path worth looking up; long text (a message body) is never scanned. */
+/** Arguments that are a file path naming a transcript, where the session's id sits inside the path. */
+const TRANSCRIPT_ARG: Record<string, readonly number[]> = { getSyncCursor: [0] };
+
+/** Bare arguments that are free text, never an id: a title, a message body, an error, a path, a client id. */
+const FREE_TEXT_ARG: Record<string, readonly number[]> = {
+  updateTitle: [1],
+  updateAgentTitle: [1],
+  enqueueUserMessage: [1, 2],
+  sendMessageToSession: [1, 3],
+  setSessionError: [1],
+  setAvailableSkills: [1, 2],
+  updateProjectPath: [1, 2, 3],
+  updateSessionId: [2, 3, 4],
+  isWorktreeShared: [1],
+  noteFolderDrift: [2],
+  reportCloudPlacementFailure: [1, 2],
+  updateTaskStatus: [0, 1],
+  getPlanSnippet: [0],
+};
+
+/** A field of an argument object that holds an id: `conversationId`, `session_id`, `_id`, `messageIds`, `storageId`. */
+const ID_FIELD = /(?:^|_)ids?$|Ids?$/;
+/** A field of an argument object that holds a transcript path. */
+const TRANSCRIPT_FIELD = /^(?:file_?path|transcript_?path|jsonl_?path)$/i;
+
 const SCAN_MAX = 600;
 const SCAN_LIST = 200;
+
+/** The ids and transcript paths a call names, and nothing else. */
+export function namedBy(method: string, args: readonly unknown[]): { ids: string[]; paths: string[] } {
+  const ids: string[] = [];
+  const paths: string[] = [];
+  const idLike = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= SCAN_MAX;
+  const free = FREE_TEXT_ARG[method] ?? [];
+  const transcript = TRANSCRIPT_ARG[method] ?? [];
+  args.forEach((a, i) => {
+    if (typeof a === "string") {
+      if (transcript.includes(i)) { if (a.length <= SCAN_MAX * 4) paths.push(a); } else if (!free.includes(i) && idLike(a)) ids.push(a);
+    } else if (Array.isArray(a)) {
+      a.slice(0, SCAN_LIST).forEach((v) => idLike(v) && ids.push(v));
+    } else if (a && typeof a === "object") {
+      for (const [key, v] of Object.entries(a)) {
+        if (ID_FIELD.test(key)) (Array.isArray(v) ? v.slice(0, SCAN_LIST) : [v]).forEach((x) => idLike(x) && ids.push(x));
+        else if (TRANSCRIPT_FIELD.test(key) && typeof v === "string") paths.push(v);
+      }
+    }
+  });
+  return { ids, paths };
+}
 
 export class RoutedSync {
   private readonly services = new Map<string, SyncService>();
@@ -68,10 +149,57 @@ export class RoutedSync {
   private readonly proxy: SyncService;
   private echoes: Parameters<SyncService["setDeliveryEchoes"]>[0] = null;
   private readonly rejected = new Set<string>();
+  private state: RuleState;
+  private stamp: string;
+  private checkedAt = 0;
+  private readonly listeners = new Set<() => void>();
 
   constructor(private readonly deps: RoutedSyncDeps) {
     this.services.set(DEFAULT_SERVER, deps.def);
+    this.state = { rules: deps.rules, lanes: deps.lanes, problems: deps.problems ?? [], heldAll: deps.heldAll === true };
+    this.stamp = deps.stamp ?? "";
     this.proxy = new Proxy(deps.def, { get: (_t, prop) => this.member(prop) }) as SyncService;
+  }
+
+  /**
+   * Read servers.json again when it has changed since the rules in force were
+   * read. A stat at most once a second, so it is cheap enough to ask before
+   * every decision. A server whose address or sign-in changed gets a fresh
+   * service, one that was removed loses its service, and whoever watches the
+   * lanes is told. Sessions already pinned never move: the ledger is not read
+   * from this file.
+   */
+  private refresh(): void {
+    const source = this.deps.source;
+    if (!source) return;
+    const now = Date.now();
+    if (now - this.checkedAt < (this.deps.reloadCheckMs ?? RELOAD_CHECK_MS)) return;
+    this.checkedAt = now;
+    let stamp: string;
+    try { stamp = source.stamp(); } catch { return; }
+    if (stamp === this.stamp) return;
+    this.stamp = stamp;
+    const next = source.load();
+    const was = this.state.lanes;
+    for (const name of [...this.services.keys()]) {
+      if (name === DEFAULT_SERVER) continue;
+      const before = was.get(name);
+      const after = next.lanes.get(name);
+      if (after && before && before.url === after.url && before.token() === after.token() && before.userId === after.userId) continue;
+      this.services.delete(name);
+      this.rejected.delete(name);
+    }
+    this.state = next;
+    this.deps.log(`[SERVERS] servers.json changed: ${next.lanes.size} extra server(s), ${next.rules.length} folder rule(s)${next.heldAll ? ", unreadable: folders are held" : next.problems.length ? `, ${next.problems[0]}` : ""}`);
+    for (const listener of [...this.listeners]) {
+      try { listener(); } catch (err) { this.deps.log(`[SERVERS] reload listener failed: ${err instanceof Error ? err.message : String(err)}`); }
+    }
+  }
+
+  /** Call `listener` after servers.json is read again and differs. Returns the way to stop. */
+  onReload(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
   }
 
   /** The object the daemon holds in place of its SyncService. */
@@ -85,17 +213,32 @@ export class RoutedSync {
 
   /** The folder rules in force. */
   rules(): readonly ServerRule[] {
-    return this.deps.rules;
+    this.refresh();
+    return this.state.rules;
   }
 
   /** Whether the stored servers cannot take effect: every folder a rule covers is held back from every server. */
   held(): boolean {
-    return (this.deps.problems?.length ?? 0) > 0;
+    this.refresh();
+    return this.state.problems.length > 0;
+  }
+
+  /** Whether the rules cannot be known at all: every session no ledger line names is held back from every server. */
+  heldAll(): boolean {
+    this.refresh();
+    return this.state.heldAll;
+  }
+
+  /** The first thing stopping the stored servers taking effect, or undefined. */
+  problem(): string | undefined {
+    this.refresh();
+    return this.state.problems[0];
   }
 
   /** Names of the extra servers this machine is configured for. */
   laneNames(): string[] {
-    return [...this.deps.lanes.keys()];
+    this.refresh();
+    return [...this.state.lanes.keys()];
   }
 
   /** Every server's name, the default first. */
@@ -104,14 +247,22 @@ export class RoutedSync {
   }
 
   laneEntry(name: string): LaneEntry | undefined {
-    return this.deps.lanes.get(name);
+    this.refresh();
+    return this.state.lanes.get(name);
+  }
+
+  /** Every form of every extra server's token, for redaction of transcripts. */
+  secrets(): string[] {
+    this.refresh();
+    return [...this.state.lanes.values()].flatMap((lane) => lane.secrets?.() ?? []);
   }
 
   /** A server's own service: its URL and its token and no other. Throws when the machine is not signed in to it. */
   service(name: string): SyncService {
+    this.refresh();
     const hit = this.services.get(name);
     if (hit) return hit;
-    const lane = this.deps.lanes.get(name);
+    const lane = this.state.lanes.get(name);
     if (!lane) throw new ServerConfigError(`server ${name} is not configured on this machine (cast server ls), and its sessions are not sent anywhere else`);
     if (!lane.token()) throw new ServerConfigError(`this machine is not signed in to server ${name}: run cast server login ${name}`);
     const svc = this.deps.make(lane);
@@ -137,21 +288,31 @@ export class RoutedSync {
 
   /** The token a server's own requests carry, or undefined for the default (its own service holds that). */
   tokenOf(name: string): string | undefined {
-    return name === DEFAULT_SERVER ? this.deps.defaultIdentity.token : this.deps.lanes.get(name)?.token();
+    return name === DEFAULT_SERVER ? this.deps.defaultIdentity.token : this.laneEntry(name)?.token();
   }
 
-  /** The server a set of values (ids, a folder) belongs to. Refuses a set that spans two servers. */
-  serverFor(values: readonly unknown[], method: string, folder?: string): string {
+  /**
+   * The server a call's ids, transcript paths and folder belong to. A pinned id
+   * decides, and a call that names pinned ids on two servers is refused. With
+   * none pinned, the folder's rule decides (the default when it names none).
+   */
+  serverFor(ids: readonly string[], method: string, folder?: string, paths: readonly string[] = []): string {
     const found = new Set<string>();
-    for (const v of values) {
-      if (typeof v !== "string" || v.length === 0 || v.length > SCAN_MAX) continue;
+    for (const v of ids) {
       const hit = this.deps.ledger.serverOf(v);
+      if (hit) found.add(hit);
+    }
+    for (const v of paths) {
+      const hit = this.deps.ledger.serverOfPath(v);
       if (hit) found.add(hit);
     }
     if (found.size > 1) throw new ServerConfigError(`${method} names sessions on two servers (${[...found].join(" and ")}): one session syncs to one server, so it is refused`);
     if (found.size === 1) return [...found][0];
-    const rule = matchServerRule(this.deps.rules, folder);
-    return rule?.server ?? DEFAULT_SERVER;
+    if (folder) {
+      if (this.heldAll()) throw new ServerConfigError(`${this.problem()}, so ${folder} cannot be matched to a server and nothing is sent for it until it is fixed: cast server ls`);
+      return matchServerRule(this.rules(), folder)?.server ?? DEFAULT_SERVER;
+    }
+    return DEFAULT_SERVER;
   }
 
   /** Where a new session goes: the server it is already pinned to, its parent's, else its folder's rule, else the default. */
@@ -160,28 +321,25 @@ export class RoutedSync {
     if (pinned) return pinned;
     const parent = params.parentConversationId ? this.deps.ledger.serverOfConversation(params.parentConversationId) : undefined;
     if (parent) return parent;
-    if (this.deps.problems?.length && folderIsRuled(this.deps.rules, params.projectPath)) {
-      throw new ServerConfigError(`${params.projectPath} is under a server rule, and the server rules cannot be applied (${this.deps.problems[0]}). Its sessions wait until it is fixed: cast server ls`);
+    if (this.heldAll()) throw new ServerConfigError(`${this.problem()}, so a new session cannot be matched to a server. It waits until the file is fixed: cast server ls`);
+    if (this.held() && folderIsRuled(this.rules(), params.projectPath)) {
+      throw new ServerConfigError(`${params.projectPath} is under a server rule, and the server rules cannot be applied (${this.problem()}). Its sessions wait until it is fixed: cast server ls`);
     }
-    return matchServerRule(this.deps.rules, params.projectPath)?.server ?? DEFAULT_SERVER;
+    return matchServerRule(this.rules(), params.projectPath)?.server ?? DEFAULT_SERVER;
   }
 
-  /** The strings of a call's arguments that could be an id or a path: bare strings, strings in a list, and the string fields of an argument object. */
-  private ids(args: readonly unknown[]): string[] {
-    const out: string[] = [];
-    const push = (v: unknown) => { if (typeof v === "string") out.push(v); };
-    for (const a of args) {
-      if (typeof a === "string") out.push(a);
-      else if (Array.isArray(a)) a.slice(0, SCAN_LIST).forEach(push);
-      else if (a && typeof a === "object") for (const v of Object.values(a)) Array.isArray(v) ? v.slice(0, SCAN_LIST).forEach(push) : push(v);
-    }
-    return out;
+  /** The server an image's storage id is fetched from: its conversation's, else the server that handed the id out. Unknown is refused, never the default's. */
+  serverForImage(storageId: string, conversationId?: string): string {
+    const owner = (conversationId ? this.deps.ledger.serverOf(conversationId) : undefined) ?? this.deps.ledger.serverOf(storageId);
+    if (owner) return owner;
+    if (conversationId) return DEFAULT_SERVER;
+    throw new ServerConfigError("this file's server is not known (no conversation was named and no server handed out its id since this daemon started), so it is not asked of any server");
   }
 
   /** `args` as the lane's server should receive them: this machine's default identity swapped for the lane's, top-level fields only. */
   private asLane(name: string, args: any[]): any[] {
     if (name === DEFAULT_SERVER) return args;
-    const lane = this.deps.lanes.get(name)!;
+    const lane = this.laneEntry(name)!;
     const d = this.deps.defaultIdentity;
     return args.map((a) => {
       if (!a || typeof a !== "object" || Array.isArray(a)) return a;
@@ -199,6 +357,7 @@ export class RoutedSync {
     if (typeof prop === "symbol" || typeof def[prop] !== "function") return def[prop as string];
     switch (prop) {
       case "createConversation": return (p: CreateConversationParams) => this.createConversation(p);
+      case "getImageUrl": return async (storageId: string, conversationId?: string) => { const svc = this.service(this.serverForImage(storageId, conversationId)); return svc.getImageUrl(storageId, conversationId); };
       case "getClient": return () => (this.mux ??= new MuxHttpClient(this.laneAccess()));
       case "getSubscriptionClient": return () => (this.subs ??= new MuxSubscriptionClient(this.laneAccess()));
       case "setDeliveryEchoes": return (l: Parameters<SyncService["setDeliveryEchoes"]>[0]) => { this.echoes = l; for (const s of this.services.values()) s.setDeliveryEchoes(l); };
@@ -221,8 +380,8 @@ export class RoutedSync {
       client: (name) => this.service(name).getClient(),
       subscription: (name) => this.service(name).getSubscriptionClient(),
       token: (name) => this.tokenOf(name),
-      userId: (name) => (name === DEFAULT_SERVER ? this.deps.defaultIdentity.userId : this.deps.lanes.get(name)?.userId),
-      serverFor: (values, what) => this.serverFor(this.ids(values), what),
+      userId: (name) => (name === DEFAULT_SERVER ? this.deps.defaultIdentity.userId : this.laneEntry(name)?.userId),
+      serverFor: (values, what) => { const named = namedBy(what, values); return this.serverFor(named.ids, what, undefined, named.paths); },
       remember: (id, name) => this.deps.ledger.remember(id, name),
       isRejected: (name) => this.isRejected(name),
       noteRejected: (name) => this.noteRejected(name),
@@ -232,12 +391,12 @@ export class RoutedSync {
 
   private keyed(method: string, args: any[]): unknown {
     try {
-      const pathOf = PATH_ARG[method];
-      const name = this.serverFor(this.ids(args), method, pathOf?.(args));
+      const named = namedBy(method, args);
+      const name = this.serverFor(named.ids, method, PATH_ARG[method]?.(args), named.paths);
       const svc = this.service(name);
       const call = (svc as any)[method].bind(svc);
       const result = call(...this.asLane(name, args));
-      if (method === "updateSessionId" || method === "registerManagedSession") return this.pinAfter(method, args, result);
+      if (method === "updateSessionId" || method === "registerManagedSession") return this.pinAfter(method, args, result, name);
       return result;
     } catch (err) {
       // A refusal reaches the caller the way the method's own failures do: a rejection for an async method.
@@ -246,13 +405,10 @@ export class RoutedSync {
     }
   }
 
-  /** A call that binds a session to a conversation records the pair on the conversation's server. */
-  private pinAfter(method: string, args: any[], result: unknown): unknown {
+  /** A call that binds a session to a conversation records the pair on the server the call went to. */
+  private pinAfter(method: string, args: any[], result: unknown, server: string): unknown {
     const [sessionId, conversationId] = method === "updateSessionId" ? [args[1], args[0]] : [args[0], args[3]];
-    if (typeof sessionId === "string" && typeof conversationId === "string") {
-      const server = this.deps.ledger.serverOfConversation(conversationId) ?? this.deps.ledger.serverOf(conversationId);
-      if (server) this.deps.ledger.pin(sessionId, conversationId, server);
-    }
+    if (typeof sessionId === "string" && typeof conversationId === "string") this.deps.ledger.pin(sessionId, conversationId, server);
     return result;
   }
 

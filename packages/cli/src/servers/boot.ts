@@ -3,22 +3,28 @@
 // With no servers.json (every machine today) this is `new SyncService(...)`
 // with the arguments the daemon always passed, and nothing else is loaded or
 // written: a single-server machine behaves exactly as it did. With servers
-// stored, the daemon gets the router (routedSync.ts) in its place.
+// stored, or with any session still pinned to a server other than the default
+// (the file was deleted, or its last server removed), the daemon gets the
+// router (routedSync.ts) in its place: a session whose server is gone is
+// refused, never sent to the default.
 //
 // Loaded by dynamic import only: the daemon's static graph is at its ceiling.
 
 import { SyncService } from "../syncService.js";
-import { bearerFromStored } from "../bearerToken.js";
+import { bearerFromStored, secretFromStored } from "../bearerToken.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { effectivePolicy } from "../config/managedPolicy.js";
 import type { Config } from "../config/types.js";
+import * as fs from "node:fs";
 import * as path from "node:path";
+import { postCommandResult } from "../commandResult.js";
 import { LEDGER_FILE, ServerLedger } from "./ledger.js";
-import { RoutedSync, type LaneEntry } from "./routedSync.js";
-import { readServerStore, type StoredServer } from "./store.js";
+import { RoutedSync, type LaneEntry, type RuleState } from "./routedSync.js";
+import { readServerStore, serversPath, type StoredServer } from "./store.js";
 import { DEFAULT_SERVER, ServerConfigError, folderIsRuled, resolveServerForFolder } from "./rules.js";
-import { holdLaneClaim, isLaneConfig, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
+import { commandRefusal, holdLaneClaim, isLaneConfig, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
 import { makeScope, type Scope } from "./scope.js";
+import { extraSecrets } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
 
 export { isLaneConfig };
@@ -42,11 +48,47 @@ export function laneToken(entry: StoredServer): string | undefined {
   }
 }
 
+/** Every form of an extra server's token a transcript could hold: the bearer, the stored form and the secret inside it. */
+function laneSecrets(entry: StoredServer): string[] {
+  if (!entry.auth_token) return [];
+  const out = [entry.auth_token];
+  for (const read of [() => bearerFromStored(entry.auth_token!), () => secretFromStored(entry.auth_token!)]) {
+    try { out.push(read()); } catch { /* not readable on this machine: the stored form still counts */ }
+  }
+  return out;
+}
+
 export function laneEntries(servers: Record<string, StoredServer>): Map<string, LaneEntry> {
-  return new Map(Object.entries(servers).map(([name, s]) => [name, { name, url: s.url, userId: s.user_id, teamId: s.team_id, token: () => laneToken(s) }]));
+  return new Map(Object.entries(servers).map(([name, s]) => [name, { name, url: s.url, userId: s.user_id, teamId: s.team_id, token: () => laneToken(s), secrets: () => laneSecrets(s) }]));
 }
 
 export const POLICY_LOCK_PROBLEM = "your organization's policy sets the server, so extra servers are off";
+
+/** A cheap fingerprint of servers.json, to see it change without reading it. */
+function fileStamp(file: string): string {
+  try {
+    const st = fs.statSync(file);
+    return `${st.mtimeMs}:${st.size}:${st.ino}`;
+  } catch {
+    return "missing";
+  }
+}
+
+/**
+ * A daemon with no router has no rules to reload, and servers.json appearing
+ * under it (the first `cast server add`) would leave folders a new rule gives
+ * to another server syncing to the default until someone restarts it. So it
+ * looks for the file changing and restarts itself onto the router, once.
+ */
+function watchForServers(dir: string, bootStamp: string, log: (line: string) => void, restart: () => void, everyMs = 5_000): void {
+  const timer = setInterval(() => {
+    if (fileStamp(serversPath(dir)) === bootStamp) return;
+    clearInterval(timer);
+    log("[SERVERS] servers.json changed under a daemon that syncs to one server: restarting so folder rules take effect");
+    restart();
+  }, everyMs);
+  timer.unref?.();
+}
 
 export function createDaemonSync(opts: {
   convexUrl: string;
@@ -55,32 +97,56 @@ export function createDaemonSync(opts: {
   conversationCache: () => Record<string, string>;
   log: (line: string) => void;
   configDir?: string;
+  /** How often servers.json is looked at for a change, at most (tests set 0). */
+  reloadCheckMs?: number;
+  /**
+   * What the daemon does when servers.json changes under a daemon that booted
+   * with the plain service (no router): exit, so its supervisor starts one that
+   * routes. Without it nothing is watched, which is what a test wants.
+   */
+  restart?: () => void;
+  /** How often that file is looked at while no router runs (tests shorten it). */
+  watchMs?: number;
 }): SyncService {
   current = null;
   conversationTargets.of = null;
+  extraSecrets.of = null;
   const def = new SyncService({ convexUrl: opts.convexUrl, authToken: opts.config.auth_token, userId: opts.config.user_id });
-  const store = readServerStore(opts.configDir ?? defaultConfigDir(), opts.convexUrl);
+  const dir = opts.configDir ?? defaultConfigDir();
   const locked = !!effectivePolicy(opts.config as Config).values.convex_url;
-  const problems = [...store.problems, ...(locked && Object.keys(store.servers).length > 0 ? [POLICY_LOCK_PROBLEM] : [])];
-  if (Object.keys(store.servers).length === 0 && problems.length === 0) return def;
-  for (const p of problems) opts.log(`[SERVERS] ${p}`);
+  // The state the stored servers are in now: read again by the router when the file changes.
+  const load = (): RuleState => {
+    const store = readServerStore(dir, opts.convexUrl);
+    const problems = [...store.problems, ...(locked && Object.keys(store.servers).length > 0 ? [POLICY_LOCK_PROBLEM] : [])];
+    return { rules: store.rules, lanes: problems.length > 0 ? new Map<string, LaneEntry>() : laneEntries(store.servers), problems, heldAll: store.unreadable === true };
+  };
+  const stamp = fileStamp(serversPath(dir));
+  const first = load();
   const ledger = new ServerLedger(opts.configDir ? path.join(opts.configDir, LEDGER_FILE) : undefined);
-  const lanes = problems.length > 0 ? new Map<string, LaneEntry>() : laneEntries(store.servers);
-  const cache = opts.conversationCache();
-  ledger.pinAll(Object.entries(cache), DEFAULT_SERVER);
+  if (first.lanes.size === 0 && first.problems.length === 0 && !ledger.hasExtraPins()) {
+    if (opts.restart) watchForServers(dir, stamp, opts.log, opts.restart, opts.watchMs);
+    return def;
+  }
+  for (const p of first.problems) opts.log(`[SERVERS] ${p}`);
+  ledger.pinAll(Object.entries(opts.conversationCache()), DEFAULT_SERVER);
   const routed = new RoutedSync({
     def,
     defaultIdentity: { userId: opts.config.user_id, teamId: opts.config.team_id, token: opts.config.auth_token },
-    lanes,
-    rules: store.rules,
+    lanes: first.lanes,
+    rules: first.rules,
     ledger,
-    problems,
+    problems: first.problems,
+    heldAll: first.heldAll,
+    source: { stamp: () => fileStamp(serversPath(dir)), load },
+    stamp,
+    reloadCheckMs: opts.reloadCheckMs,
     make: (lane) => new SyncService({ convexUrl: lane.url, authToken: lane.token(), userId: lane.userId }),
     log: opts.log,
   });
   current = routed;
   conversationTargets.of = targetFor;
-  opts.log(`[SERVERS] default plus ${lanes.size} extra server(s): ${[...lanes.keys()].join(", ") || "none"}; ${store.rules.length} folder rule(s)`);
+  extraSecrets.of = () => routed.secrets();
+  opts.log(`[SERVERS] default plus ${first.lanes.size} extra server(s): ${[...first.lanes.keys()].join(", ") || "none"}; ${first.rules.length} folder rule(s)`);
   return routed.asSyncService();
 }
 
@@ -113,7 +179,7 @@ export function owns(server: string): ((id: string) => boolean) | undefined {
 export function hereScope(): Scope {
   if (!current) return makeScope({ server: DEFAULT_SERVER, rules: [], held: false, serverOfId: () => undefined, open: true });
   const routed = current;
-  return makeScope({ server: DEFAULT_SERVER, rules: routed.rules(), held: routed.held(), serverOfId: (id) => routed.ledger.serverOf(id) });
+  return makeScope({ server: DEFAULT_SERVER, rules: routed.rules(), held: routed.held(), heldAll: routed.heldAll(), serverOfId: (id) => routed.ledger.serverOf(id) });
 }
 
 /** What the default server's own reports may count: undefined (everything) on a single-server machine. */
@@ -148,15 +214,32 @@ export function defaultFolders<T extends { root: string }>(items: T[]): T[] {
   return hereScope().folders(items, (i) => i.root);
 }
 
-/** Whether a line of the daemon's own log may go to the default server: not when it names a session or a folder that belongs to another. */
-export function logBelongsToDefault(message: string): boolean {
+const UUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+/**
+ * Whether a line of the daemon's own log, with the metadata it carries, may go
+ * to the default server: not when it names a session or a folder that belongs
+ * to another. The metadata is read twice, as the session id it names and as
+ * the text it serializes to (a stack, a path, a nested id).
+ */
+export function logBelongsToDefault(message: string, metadata?: unknown): boolean {
   if (!current) return true;
-  for (const m of message.matchAll(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi)) {
+  const named = metadata && typeof metadata === "object" ? (metadata as { session_id?: unknown }).session_id : undefined;
+  if (typeof named === "string") {
+    const owner = current.ledger.serverOf(named);
+    if (owner && owner !== DEFAULT_SERVER) return false;
+  }
+  let text = message;
+  if (metadata !== undefined) {
+    try { text += `\n${JSON.stringify(metadata)}`; } catch { return false; }
+  }
+  for (const m of text.matchAll(UUID_IN_TEXT)) {
     const owner = current.ledger.serverOf(m[0]);
     if (owner && owner !== DEFAULT_SERVER) return false;
   }
-  for (const m of message.matchAll(/(?:^|[\s"'=(:,])((?:\/|~\/)[^\s"'),;]+)/g)) {
-    if (folderIsRuled(current.rules(), m[1]) && resolveServerForFolder(current.rules(), m[1]) !== DEFAULT_SERVER) return false;
+  const rules = current.rules();
+  for (const m of text.matchAll(/(?:^|[\s"'=(:,])((?:\/|~\/)[^\s"'),;]+)/g)) {
+    if (folderIsRuled(rules, m[1]) && resolveServerForFolder(rules, m[1]) !== DEFAULT_SERVER) return false;
   }
   return true;
 }
@@ -166,12 +249,59 @@ export function defaultOwnsRun(sessionId: string | undefined, folder: string | u
   if (!current) return true;
   const owner = sessionId ? current.ledger.serverOf(sessionId) : undefined;
   if (owner && owner !== DEFAULT_SERVER) return false;
-  return !folder || resolveServerForFolder(current.rules(), folder) === DEFAULT_SERVER;
+  return !folder || hereScope().folder(folder);
 }
 
-/** The logs the default server may receive: those that name nothing of another server's work. All of them on a single-server machine. */
-export function uploadableLogs<T extends { message: string }>(logs: T[]): T[] {
-  return current ? logs.filter((l) => logBelongsToDefault(l.message)) : logs;
+/** The logs the default server may receive: those that name nothing of another server's work, in their message or their metadata. All of them on a single-server machine. */
+export function uploadableLogs<T extends { message: string; metadata?: unknown }>(logs: T[]): T[] {
+  return current ? logs.filter((l) => logBelongsToDefault(l.message, l.metadata)) : logs;
+}
+
+const refusedCommands = new Set<string>();
+
+/**
+ * The commands of a delivery batch that this machine may run for the server
+ * that sent them. A command that names a conversation pinned to another server,
+ * or starts a session in a folder another server's rule owns, is answered with
+ * the reason and left out, and a conversation a command names is pinned to the
+ * server that sent it, so the daemon's own calls about it follow. The default
+ * server's commands go through the same check as a lane's. Everything passes on
+ * a single-server machine, and a lane's batch (already checked in lanes.ts)
+ * passes as it came.
+ */
+export async function admitCommands<T extends LaneCommand>(cmds: T[], config: Config, log: (line: string) => void): Promise<T[]> {
+  if (!current || isLaneConfig(config)) return cmds;
+  const routed = current;
+  const ok: T[] = [];
+  for (const cmd of cmds) {
+    const why = commandRefusal({ routed, rules: () => routed.rules(), home: () => process.env.HOME || "" }, DEFAULT_SERVER, cmd);
+    if (!why) {
+      const conversation = commandConversation(cmd);
+      if (conversation) routed.ledger.pin(undefined, conversation, DEFAULT_SERVER);
+      ok.push(cmd);
+      continue;
+    }
+    if (refusedCommands.has(cmd.id)) continue;
+    refusedCommands.add(cmd.id);
+    log(`[SERVERS] default: ${cmd.command} refused: ${why}`);
+    const site = config.convex_url?.replace(".cloud", ".site");
+    if (site && config.auth_token) await postCommandResult(site, config.auth_token, cmd.id, undefined, why).catch(() => {});
+  }
+  return ok;
+}
+
+function commandConversation(cmd: LaneCommand): string | undefined {
+  try {
+    const id = (JSON.parse(cmd.args ?? "{}") as { conversation_id?: unknown }).conversation_id;
+    return typeof id === "string" && id ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The config a command's handlers read settings from: a lane's own (it names that server), else the daemon's live one, as it always was. */
+export function commandConfig<T extends object>(config: T, active: T | null): T {
+  return isLaneConfig(config) ? config : active ?? config;
 }
 
 let claimBootId = "";
@@ -198,7 +328,7 @@ export function startLanes(opts: {
   health: (owns?: (id: string) => boolean) => Promise<Record<string, unknown>>;
 }): (() => void) | null {
   const routed = current;
-  if (!routed || routed.laneNames().length === 0) return null;
+  if (!routed) return null;
   claimBootId = opts.bootId;
   return startServerLanes({
     routed,

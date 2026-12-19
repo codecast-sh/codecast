@@ -15,6 +15,11 @@
 //  - A command that starts a session in a folder some other server's rule owns
 //    is refused, so a folder's sessions only ever reach the folder's server.
 //
+// The default server's commands go through the same two checks (boot.ts
+// admitCommands), so a session started from the default's web app in a folder
+// a rule gives to another server is refused there too, instead of being made
+// on the default and synced to the other one.
+//
 // What the lane's heartbeat answers about the account (team policy, sync
 // settings, permission modes, default models) is for the default server's
 // account and is not applied here.
@@ -22,7 +27,7 @@
 import { postCommandResult } from "../commandResult.js";
 import type { Config } from "../config/types.js";
 import type { RoutedSync } from "./routedSync.js";
-import { DEFAULT_SERVER, resolveServerForFolder } from "./rules.js";
+import { DEFAULT_SERVER, folderIsRuled, resolveServerForFolder } from "./rules.js";
 import { updateStoredServer } from "./store.js";
 
 export const LANE_BEAT_MS = 30_000;
@@ -125,22 +130,28 @@ function argsOf(cmd: LaneCommand): Record<string, unknown> {
   }
 }
 
-/** Why `server` may not run `cmd`, or null when it may. */
-export function laneRefusal(deps: Pick<LaneDeps, "routed" | "rules" | "home">, server: string, cmd: LaneCommand): string | null {
-  if (!LANE_COMMANDS.has(cmd.command)) return `${cmd.command} acts on the whole machine, which only the default server runs: it is not available from server ${server}`;
+/** Why `server` may not run `cmd`, or null when it may. The owner a conversation is pinned to comes first, the folder's rule only for a start that names no known conversation. */
+export function commandRefusal(deps: Pick<LaneDeps, "routed" | "rules" | "home">, server: string, cmd: LaneCommand): string | null {
+  if (server !== DEFAULT_SERVER && !LANE_COMMANDS.has(cmd.command)) return `${cmd.command} acts on the whole machine, which only the default server runs: it is not available from server ${server}`;
   const args = argsOf(cmd);
   const conversation = typeof args.conversation_id === "string" ? args.conversation_id : undefined;
   const owner = conversation ? deps.routed.ledger.serverOfConversation(conversation) : undefined;
   if (owner && owner !== server) return `conversation ${conversation!.slice(0, 12)} syncs to server ${owner}, not ${server}: one session, one server`;
   if (owner || !STARTS.has(cmd.command)) return null;
   const folder = typeof args.project_path === "string" && args.project_path ? args.project_path : deps.home();
+  if (deps.routed.heldAll()) return `${deps.routed.problem()}, so ${folder} cannot be matched to a server and no session starts there until it is fixed: cast server ls`;
   const ruled = resolveServerForFolder(deps.rules(), folder);
-  return ruled === server ? null : `${folder} is set to ${ruled === DEFAULT_SERVER ? "the default server" : `server ${ruled}`}, so ${server} cannot start a session there. Set it with: cast server rule add ${folder} ${server}`;
+  if (ruled === server && deps.routed.held() && folderIsRuled(deps.rules(), folder)) return `${folder} is under a server rule, and the server rules cannot be applied (${deps.routed.problem()}): cast server ls`;
+  const where = ruled === DEFAULT_SERVER ? "the default server" : `server ${ruled}`;
+  return ruled === server ? null : `${folder} is set to ${where}, so ${server === DEFAULT_SERVER ? "the default server" : server} cannot start a session there. Set it with: cast server rule add ${folder} ${server}`;
 }
 
 export function startServerLanes(deps: LaneDeps): () => void {
   const timers = new Set<ReturnType<typeof setInterval | typeof setTimeout>>();
   const unsubs = new Map<string, () => void>();
+  /** The lanes in motion, each with what stops it, and the address and sign-in it was started with. */
+  const running = new Map<string, () => void>();
+  const started = new Map<string, string>();
   const refused = new Set<string>();
   const warned = new Set<string>();
   let stopped = false;
@@ -158,7 +169,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
     if (!entry || !token || !Array.isArray(cmds) || cmds.length === 0) return;
     const ok: LaneCommand[] = [];
     for (const cmd of cmds) {
-      const why = laneRefusal(deps, name, cmd);
+      const why = commandRefusal(deps, name, cmd);
       if (why) {
         if (refused.has(cmd.id)) continue;
         refused.add(cmd.id);
@@ -198,7 +209,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
   };
 
   const subscribe = (name: string): void => {
-    if (stopped) return;
+    if (stopped || !running.has(name) || unsubs.has(name)) return;
     const entry = deps.routed.laneEntry(name);
     const token = entry?.token();
     if (!entry || !token) return;
@@ -220,7 +231,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
     }
   };
 
-  for (const name of deps.routed.laneNames()) {
+  const startLane = (name: string): void => {
     let last = 0;
     const tick = (): void => {
       const wait = deps.routed.isRejected(name) ? REJECTED_BEAT_MS : LANE_BEAT_MS;
@@ -228,14 +239,48 @@ export function startServerLanes(deps: LaneDeps): () => void {
       last = Date.now();
       void beat(name);
     };
-    tick();
     const t = setInterval(tick, LANE_BEAT_MS);
     t.unref?.();
     timers.add(t);
+    running.set(name, () => {
+      clearInterval(t);
+      timers.delete(t);
+      try { unsubs.get(name)?.(); } catch { /* already gone */ }
+      unsubs.delete(name);
+    });
+    tick();
     subscribe(name);
-  }
+  };
+
+  const fingerprint = (name: string): string => {
+    const entry = deps.routed.laneEntry(name);
+    return entry ? `${entry.url}\0${entry.token() ?? ""}\0${entry.userId ?? ""}` : "";
+  };
+
+  /** Make the lanes in motion the ones the stored servers name now: start an added server's, stop a removed one's, restart one whose address or sign-in changed. */
+  const sync = (): void => {
+    if (stopped) return;
+    const wanted = new Set(deps.routed.laneNames());
+    for (const [name, stop] of [...running]) {
+      if (wanted.has(name) && started.get(name) === fingerprint(name)) continue;
+      stop();
+      running.delete(name);
+      started.delete(name);
+      warned.delete(name);
+      if (!wanted.has(name)) deps.log(`[SERVERS] ${name}: no longer stored, its lane stopped`);
+    }
+    for (const name of wanted) {
+      if (running.has(name)) continue;
+      started.set(name, fingerprint(name));
+      startLane(name);
+    }
+  };
+
+  sync();
+  const unwatch = deps.routed.onReload(sync);
   return () => {
     stopped = true;
+    unwatch();
     for (const t of timers) clearTimeout(t as ReturnType<typeof setTimeout>);
     for (const u of unsubs.values()) { try { u(); } catch { /* already gone */ } }
   };

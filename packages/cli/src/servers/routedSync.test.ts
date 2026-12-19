@@ -212,7 +212,9 @@ describe("tokens stay with their own server", () => {
     await svc.getImageUrl("st-lab");
     expect(seen.map((s) => [s.origin, s.args.api_token])).toEqual([[LAB.url, LAB.token]]);
     seen.length = 0;
-    await svc.getImageUrl("st-unseen");
+    await expect(svc.getImageUrl("st-unseen")).rejects.toThrow(/server is not known/);
+    expect(seen).toHaveLength(0);
+    await svc.getImageUrl("st-unseen", "conv-not-pinned");
     expect(seen.map((s) => s.origin)).toEqual([ME.url]);
     seen.length = 0;
     await svc.offloadImages([{ images: [{ mediaType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==" }] }], "conv-lab");

@@ -8,7 +8,11 @@ import * as path from "node:path";
 import { MANAGED_PREFS_ENV, resetManagedPolicyCache } from "../config/managedPolicy.js";
 import { SyncService } from "../syncService.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
-import { createDaemonSync, credsFor, defaultBeat, defaultIds, defaultFolders, defaultOwns, defaultOwnsRun, owns, routedSync, uploadableLogs } from "./boot.js";
+import { KnownValueStore, redactKnownValues } from "../knownValueRedaction.js";
+import { storedFromBearer } from "../bearerToken.js";
+import { scrubAgentEnv } from "../agentEnv.js";
+import { workerEnv } from "../workers/invocation.js";
+import { createDaemonSync, credsFor, logBelongsToDefault, defaultBeat, defaultIds, defaultFolders, defaultOwns, defaultOwnsRun, owns, routedSync, uploadableLogs } from "./boot.js";
 import { writeServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
@@ -130,5 +134,49 @@ describe("a machine with an extra server", () => {
     expect(logs.join("\n")).toContain("policy sets the server");
     expect(routedSync()!.laneNames()).toEqual([]);
     expect(() => routedSync()!.serverForNewSession({ sessionId: SESSION_W, projectPath: "/w/app" })).toThrow(/cannot be applied/);
+  });
+});
+
+describe("a log line's metadata", () => {
+  test("the session it names and the text it holds are read as the message is, so a stack or a path never carries another server's work out", () => {
+    withWork();
+    boot();
+    routedSync()!.ledger.pin(SESSION_W, "conv-w", "work");
+    expect(logBelongsToDefault("sync failed", { session_id: SESSION_W, stack: "Error: x" })).toBe(false);
+    expect(logBelongsToDefault("sync failed", { stack: `Error: x\n  at ${SESSION_W}` })).toBe(false);
+    expect(logBelongsToDefault("sync failed", { nested: { file: "/w/app/src/index.ts" } })).toBe(false);
+    expect(logBelongsToDefault("sync failed", { session_id: SESSION_M, stack: "Error: x\n  at /x/app/a.ts" })).toBe(true);
+    expect(logBelongsToDefault("sync failed", undefined)).toBe(true);
+    const kept = uploadableLogs([
+      { message: "plain", metadata: { session_id: SESSION_W } },
+      { message: "plain", metadata: { session_id: SESSION_M } },
+      { message: "plain" },
+    ]).map((l) => l.metadata?.session_id ?? null);
+    expect(kept).toEqual([SESSION_M, null]);
+  });
+});
+
+describe("the extra servers' tokens in a transcript", () => {
+  test("the redaction that hides the default token hides each extra server's, in every form it is stored or sent", () => {
+    const stored = storedFromBearer("bearer-work-secret-0123456789");
+    writeServerStore({ servers: { work: { url: WORK.url, auth_token: stored, user_id: WORK.user } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
+    boot();
+    const store = new KnownValueStore({ home: dir, configDir: path.join(dir, "nothing"), env: () => ({}) });
+    try {
+      store.rebuild();
+      expect(redactKnownValues(`token ${stored} sent`)).toBe("token [redacted:known:codecast] sent");
+      expect(redactKnownValues("Authorization: Bearer bearer-work-secret-0123456789")).not.toContain("bearer-work-secret-0123456789");
+    } finally {
+      store.stop();
+    }
+  });
+});
+
+describe("the daemon and its workers", () => {
+  test("never inherit a server a `cast --server` call chose", () => {
+    const env: Record<string, string | undefined> = { CODECAST_SERVER: "work", PATH: "/bin" };
+    expect(scrubAgentEnv(env).CODECAST_SERVER).toBeUndefined();
+    expect(env.PATH).toBe("/bin");
+    expect(workerEnv({ CODECAST_SERVER: "work", PATH: "/bin" }).CODECAST_SERVER).toBeUndefined();
   });
 });

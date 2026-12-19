@@ -20,6 +20,8 @@ import { addVault, setVaultMirroring } from "../vault/vaultRegistry.js";
 import { publishWorktrees } from "../worktreeMirror.js";
 import { convexClient } from "../remote/convexClient.js";
 import { createDaemonSync, routedSync } from "./boot.js";
+import { readAuthConfig } from "../config/readAuthConfig.js";
+import { selectServer } from "./select.js";
 import { writeServerStore } from "./store.js";
 
 const ME = { url: "https://me.example.cloud", token: "tok-me", user: "u-me" };
@@ -199,5 +201,28 @@ describe("a call made through a client of its own", () => {
     const forHome = await convexClient({ conversationId: "conv-unpinned" });
     expect(forHome.token).toBe(ME.token);
     expect((forHome.client as any).address ?? (forHome.client as any)._address).toContain("me.example");
+  });
+});
+
+describe("a cast command that selected a server", () => {
+  test("every request goes to that server's address with its token, and the default's token is in none", async () => {
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ auth_token: ME.token, convex_url: ME.url, user_id: ME.user }));
+    selectServer({ name: "work", url: WORK.url, token: WORK.token, userId: WORK.user, via: "--server" });
+    try {
+      const { client, token } = await convexClient();
+      expect(token).toBe(WORK.token);
+      await client.query("conversations:list" as any, { api_token: token });
+      // The raw calls commands make straight against the site address read the same config.
+      const config = readAuthConfig(dir);
+      await fetch(`${config!.convex_url!.replace(".cloud", ".site")}/cli/ping`, { method: "POST", body: JSON.stringify({ api_token: config!.auth_token }) });
+    } finally {
+      selectServer(null);
+    }
+    expect(sent.length).toBeGreaterThanOrEqual(2);
+    for (const s of sent) {
+      expect(s.url.startsWith("https://work.example.")).toBe(true);
+      expect(`${s.url}${s.body}`).not.toContain(ME.token);
+      expect(`${s.url}${s.body}`).toContain(WORK.token);
+    }
   });
 });

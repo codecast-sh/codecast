@@ -11,14 +11,30 @@ import * as path from "node:path";
 const source = fs.readFileSync(path.join(import.meta.dir, "..", "daemon.ts"), "utf8");
 const lineWith = (needle: string) => source.split("\n").filter((l) => l.includes(needle));
 
+// What each line below does is tested where it lives, against the real modules
+// (admit.test.ts, boot.test.ts, routing.test.ts, reload.test.ts, hold.test.ts):
+// these only keep daemon.ts calling them, since it is too large to boot here.
 describe("daemon call sites", () => {
-  test("a started session reads its stable context with the config of the command that started it, so a lane's session asks its own server", () => {
-    for (const call of ["stableLaunchOptions(", "prepareLaunchStableContext(", "refreshStableCache("]) {
-      const used = lineWith(call).filter((l) => !/function |import /.test(l) && /\bconfig\b/.test(l) && l.includes("stableOpts"));
-      expect(used.length).toBeGreaterThan(0);
-      for (const l of used) expect(l).not.toContain("activeConfig");
-    }
-    expect(source).toContain("const stableOpts = stableLaunchOptions(config, cwd, stablePrefs, conversationId);");
+  test("every delivered command, the default's too, goes through the admission check before it runs", () => {
+    expect(source).toContain('const fresh = (await (await import("./servers/boot.js")).admitCommands(cmds, config, log)).filter(');
+  });
+
+  test("a started session reads its stable context with the config the command was delivered with, unless it is a lane's", () => {
+    expect(source).toContain('const stableConfig = (await import("./servers/boot.js")).commandConfig(config, activeConfig);');
+    expect(source).toContain("stableLaunchOptions(stableConfig, cwd, stablePrefs, conversationId)");
+  });
+
+  test("a log line goes out with its metadata, and a files fetch names the conversation it belongs to", () => {
+    expect(source).toContain("logBelongsToDefault(message, metadata)");
+    expect(source).toContain("svc.getImageUrl(storageId, conversationId)");
+    expect(source).toContain("syncService.getImageUrl(storageId, conversationId)");
+    expect(source).toContain("downloadImage(storageId, syncService, msg.conversation_id)");
+    expect(source).toContain("syncService.getImageUrl(id, msg.conversation_id)");
+    expect(source).toContain("syncService.getImageUrl(id, conversationId)");
+  });
+
+  test("a daemon that booted with one server restarts when servers.json appears", () => {
+    expect(source).toContain("conversationCache: readConversationCache, restart: () => process.exit(0),");
   });
 
   test("a lease taken from a lane is recorded for that lane, and every lane's is handed back on a graceful stop", () => {
