@@ -4,14 +4,21 @@
 //   1. Main's own CI, at no cost: the newest commit of the last CI_COMMITS on main with a finished run. A file
 //      that run failed is main's.
 //   2. Else the file alone on main, on this machine, in a scratch workspace at main's head (`bun test ./<rel>` from
-//      its suite, as local-flaky.ts reruns it). Failing there too, it is main's (or this machine's), and the
-//      Release Captain hears of it, once per file a day. Passing there, or missing from main, it is the change's.
+//      its suite, as local-flaky.ts reruns it). Passing there, or missing from main, it is the change's. Failing
+//      there too, it is main's (or this machine's), and the Release Captain hears of it, once per file a day.
+//      When main's pool CI judged the file and passed it, a failure here is run again up to MAIN_RERUNS times
+//      first. Failing every time, the Release Captain hears the file fails only on this machine when the pool judged
+//      main's head, or that a newer commit or this machine fails it when the pool's run is older. A pass on any rerun
+//      makes it flaky on this machine, a defect to fix or quarantine (QUARANTINE.md) and no red main, so it goes to
+//      the file's owner (tellFlake): the session cast blame names for the failing line while it is still live, else
+//      the role whose area the org's router finds, else the Release Captain. Both carry a failing run's output and
+//      the load here, once per file a day.
 // One file of the change's makes the run red (exit 1), naming each and the main it passed on; the session fixes it.
 // Otherwise the change goes on (exit 0) and the output says why: main fails it too, the failure is no test file's
 // (lint, typecheck, a station step), or main could not judge it (no scratch, a run stopped, past MAX_MAIN_RUNS).
 //   bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> --scratch <workspace name> [--task ct-N]
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { isTestFailure, suiteOf, type Alone } from "./local-flaky";
@@ -22,12 +29,31 @@ export const CI_COMMITS = 5;
 /** Files run alone on main at most; past this the rest are not judged. One of the change's is enough for red. */
 export const MAX_MAIN_RUNS = 6;
 const RUN_MS = 120_000;
+/** Runs after a failed one, when main's pool CI passed the file: a slow or loaded machine fails tests the pool passes. */
+export const MAIN_RERUNS = 2;
+/** Lines of the last failing run's output carried to the Release Captain. */
+const TAIL_LINES = 40;
 
 /** Main's newest finished CI run: its commit and the test files it failed. */
 export type MainCi = { sha: string; failing: Set<string> };
-/** How a file ran alone on main: as local-flaky's Alone, or "missing" when main has no such file. */
-export type OnMain = Alone | "missing";
-export type Whose = { file: string; whose: "main" | "change" | "unknown"; why: string; tell?: boolean };
+/** How a file ran alone on main: as local-flaky's Alone, "flaky" when it failed and then passed a rerun, or "missing" when main has no such file. */
+export type OnMain = Alone | "flaky" | "missing";
+/** A file's runs alone on main: how many, how many failed, and how many were stopped before a verdict. */
+export type Tally = { runs: number; failed: number; stopped: number };
+/** `poolSha`: the commit at which main's pool CI passed the file; a failure here is this machine's alone only when it is main's head. `flaky` when a rerun passed. */
+export type Whose = { file: string; whose: "main" | "change" | "unknown"; why: string; tell?: boolean; poolSha?: string; flaky?: boolean; tally?: Tally };
+
+const ALL_FAILED: Tally = { runs: 1 + MAIN_RERUNS, failed: 1 + MAIN_RERUNS, stopped: 0 };
+
+/** "all 3 runs failed", or how the runs split when some passed or were stopped. */
+export function runsSaid(t: Tally): string {
+  const passed = t.runs - t.failed - t.stopped;
+  if (t.failed === t.runs) return `all ${t.runs} runs failed`;
+  const parts = [`${t.failed} of ${t.runs} runs failed`];
+  if (t.stopped) parts.push(`${t.stopped} ${t.stopped === 1 ? "was" : "were"} stopped before a verdict`);
+  if (passed) parts.push(`${passed} passed`);
+  return parts.length === 2 ? parts.join(" and ") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
 type CiShow = { sha: string; runs?: Array<{ status?: string; conclusion?: string; jobs?: Array<{ failing?: Array<{ file?: string | null }> }> }> };
 
 const short = (sha: string) => sha.slice(0, 9);
@@ -44,11 +70,16 @@ export function newestJudged(shows: CiShow[]): MainCi | null {
 }
 
 /** One failing test file, judged against main: its CI first, then its run alone there. `unrun` says why it was not run. */
-export function whose(file: string, ci: MainCi | null, onMain: OnMain | undefined, mainSha: string, unrun = "it was not run on main"): Whose {
+export function whose(file: string, ci: MainCi | null, onMain: OnMain | undefined, mainSha: string, unrun = "it was not run on main", tally?: Tally): Whose {
   if (ci?.failing.has(file)) return { file, whose: "main", why: `main's own CI fails it too (${short(ci.sha)})` };
   const on = `main ${short(mainSha)}`;
   switch (onMain) {
-    case "fail": return { file, whose: "main", why: `it fails on ${on} on this machine too`, tell: true };
+    case "fail": return ci
+      ? { file, whose: "main", why: ci.sha === mainSha
+          ? `it fails on ${on} only on this machine (${runsSaid(tally ?? ALL_FAILED)}); main's pool CI passes it at the same commit`
+          : `it fails on ${on} on this machine (${runsSaid(tally ?? ALL_FAILED)}); main's pool CI passed it at an older commit (${short(ci.sha)}), so a commit since then or this machine fails it`, tell: true, poolSha: ci.sha, tally }
+      : { file, whose: "main", why: `it fails on ${on} on this machine too`, tell: true };
+    case "flaky": return { file, whose: "unknown", why: `flaky on ${hostname()}: it failed alone on ${on}, then passed a rerun; main's pool CI passed it${ci ? ` at ${short(ci.sha)}` : ""}`, tell: true, flaky: true, poolSha: ci?.sha, tally };
     case "pass": return { file, whose: "change", why: `it passes on ${on}` };
     case "missing": return { file, whose: "change", why: `${on} has no such file: this change added it` };
     case "stopped": return { file, whose: "unknown", why: `not judged against main: its run on ${on} was stopped before a verdict` };
@@ -73,8 +104,9 @@ export function report(failing: CiFailure[], judged: Whose[]): { red: boolean; l
 export type Deps = {
   revList: (ref: string, n: number) => string[];
   ciShow: (sha: string) => CiShow | null;
-  runOnMain: (files: string[], sha: string) => Promise<{ results: Map<string, OnMain>; problem?: string }>;
-  tellRelease: (j: Whose, sha: string) => void;
+  /** `reruns`: how many more runs a failed file gets; a pass on any makes it "flaky". */
+  runOnMain: (files: string[], sha: string, reruns: number) => Promise<{ results: Map<string, OnMain>; tallies?: Map<string, Tally>; problem?: string }>;
+  tell: (j: Whose, sha: string) => void;
   log: (line: string) => void;
 };
 
@@ -93,11 +125,11 @@ export async function check(last: { green?: boolean; failing?: CiFailure[] } | n
   if (!mainSha) throw new Error(`no commit at ${onto}`);
   const ci = files.length ? newestJudged([mainSha, ...older].map((sha) => deps.ciShow(sha)).filter((s): s is CiShow => !!s)) : null;
   const toRun = files.filter((f) => !ci?.failing.has(f));
-  const { results, problem } = toRun.length ? await deps.runOnMain(toRun.slice(0, MAX_MAIN_RUNS), mainSha) : { results: new Map<string, OnMain>() };
-  const judged = files.map((f) => whose(f, ci, results.get(f), mainSha, problem ?? `only ${MAX_MAIN_RUNS} files are run on main`));
+  const { results, tallies, problem } = toRun.length ? await deps.runOnMain(toRun.slice(0, MAX_MAIN_RUNS), mainSha, ci ? MAIN_RERUNS : 0) : { results: new Map<string, OnMain>(), tallies: undefined };
+  const judged = files.map((f) => whose(f, ci, results.get(f), mainSha, problem ?? `only ${MAX_MAIN_RUNS} files are run on main`, tallies?.get(f)));
   const { red, lines } = report(last.failing, judged);
   for (const line of lines) deps.log(line);
-  for (const j of judged) if (j.tell) deps.tellRelease(j, mainSha);
+  for (const j of judged) if (j.tell) deps.tell(j, mainSha);
   return red ? 1 : 0;
 }
 
@@ -111,9 +143,10 @@ const cast = (args: string[], log: string, cwd = process.cwd()) => {
   return r.exitCode === 0 ? r.stdout.toString().trim() : null;
 };
 
-/** Each file alone on main, in a scratch workspace made at `sha` and destroyed after. */
-async function runOnMain(files: string[], sha: string, scratch: string, logDir: string): Promise<{ results: Map<string, OnMain>; problem?: string }> {
+/** Each file alone on main, in a scratch workspace made at `sha` and destroyed after; a failed file runs up to `reruns` more times. */
+async function runOnMain(files: string[], sha: string, reruns: number, scratch: string, logDir: string): Promise<{ results: Map<string, OnMain>; tallies: Map<string, Tally>; problem?: string }> {
   const results = new Map<string, OnMain>();
+  const tallies = new Map<string, Tally>();
   const wsLog = join(logDir, "workspace.log");
   const drop = () => { cast(["ws", "destroy", scratch], wsLog); git(["branch", "-D", `codecast/${scratch}`]); };
   drop();
@@ -121,42 +154,166 @@ async function runOnMain(files: string[], sha: string, scratch: string, logDir: 
   const dir = made === null ? null : cast(["ws", "path", scratch], wsLog);
   if (!dir) {
     drop();
-    return { results, problem: `no scratch workspace could be made at main (${wsLog})` };
+    return { results, tallies, problem: `no scratch workspace could be made at main (${wsLog})` };
   }
   const env = runnerEnv(process.env, logDir);
   try {
     for (const file of files) {
       if (!existsSync(join(dir, file))) { results.set(file, "missing"); continue; }
       const { dir: cwd, rel } = suiteOf(dir, file);
-      const log = Bun.file(join(logDir, `main.${rel.replaceAll("/", "_")}.log`));
-      const proc = Bun.spawn(["bun", "test", `./${rel}`], { cwd, env, stdin: "ignore", stdout: log, stderr: log });
-      let stopped = false;
-      const timer = setTimeout(() => { stopped = true; void stopTree(proc.pid); }, RUN_MS);
-      const code = await proc.exited;
-      clearTimeout(timer);
-      results.set(file, stopped ? "stopped" : code === 0 ? "pass" : "fail");
+      const once = async (attempt: number): Promise<Alone> => {
+        const logPath = join(logDir, `main.${rel.replaceAll("/", "_")}${attempt ? `.rerun${attempt}` : ""}.log`);
+        // One descriptor for both streams, so they append in turn rather than each writing over the other from offset 0.
+        const log = openSync(logPath, "w");
+        const proc = Bun.spawn(["bun", "test", `./${rel}`], { cwd, env, stdin: "ignore", stdout: log, stderr: log });
+        let stopped = false;
+        const timer = setTimeout(() => { stopped = true; void stopTree(proc.pid); }, RUN_MS);
+        const code = await proc.exited;
+        clearTimeout(timer);
+        closeSync(log);
+        if (!stopped && code !== 0) lastFailureLog.set(file, logPath);
+        return stopped ? "stopped" : code === 0 ? "pass" : "fail";
+      };
+      const tally: Tally = { runs: 0, failed: 0, stopped: 0 };
+      const counted = async (attempt: number) => {
+        const r = await once(attempt);
+        tally.runs++;
+        if (r === "fail") tally.failed++;
+        if (r === "stopped") tally.stopped++;
+        return r;
+      };
+      const first = await counted(0);
+      let result: OnMain = first;
+      // A rerun that is stopped did not pass either, so only a pass changes the verdict; the tally says what happened.
+      for (let attempt = 1; first === "fail" && attempt <= reruns; attempt++) {
+        if (await counted(attempt) === "pass") { result = "flaky"; break; }
+      }
+      results.set(file, result);
+      tallies.set(file, tally);
     }
   } finally {
     drop();
   }
-  return { results };
+  return { results, tallies };
 }
 
-/** Tell @release that main fails a test on this machine, once per file a day (a mark in the repository's git dir). */
-function tellRelease(j: Whose, sha: string, task: string | undefined, logDir: string): void {
+/** Each file's last failing run's log, for what the Release Captain is told. */
+const lastFailureLog = new Map<string, string>();
+
+/** The last lines of a log, or a note saying it could not be read. */
+export function tailOf(path: string | undefined, lines = TAIL_LINES): string {
+  if (!path) return "(no output kept)";
+  try { return readFileSync(path, "utf8").trimEnd().split("\n").slice(-lines).join("\n"); } catch { return `(could not read ${path})`; }
+}
+
+/** What the Release Captain is told about a file main fails on this machine: its title line first. */
+export function releaseBody(j: Whose, sha: string, task: string | undefined, host: string, load: { avg: number[]; cores: number }, tail: string): string {
+  const run = `Run it: bun test ./${j.file} from its package, on main.`;
+  const found = `Local CI found it while judging ${task || "a change"}, and let that change go on.`;
+  if (!j.poolSha) {
+    return [
+      `Main fails ${j.file} on ${host}: run alone on main ${short(sha)} it failed, and main's own CI has not failed it.`,
+      `It is red on main or on this machine. ${found}`,
+      run,
+    ].join("\n");
+  }
+  const runs = runsSaid(j.tally ?? ALL_FAILED);
+  const head = j.flaky
+    ? [
+      `${j.file} is flaky on ${host}: it failed alone on main ${short(sha)}, then passed a rerun`,
+      `Run alone on main ${short(sha)} on ${host}, ${runs}, while main's pool CI passed it at ${short(j.poolSha)}. A flaky test is fixed or quarantined within 14 days (QUARANTINE.md). ${found}`,
+    ]
+    : j.poolSha === sha
+      ? [
+        `${j.file} fails only on ${host}, pool CI passes it at ${short(j.poolSha)}`,
+        `Run alone on main ${short(sha)} on ${host}, ${runs}, while main's pool CI passed the same commit. Something about this machine fails it: its load, a tool or a limit only it has. ${found}`,
+      ]
+      : [
+        `Main ${short(sha)} fails ${j.file} on ${host}; pool CI last passed it at an older commit, ${short(j.poolSha)}`,
+        `Run alone on main ${short(sha)} on ${host}, ${runs}. Main's pool CI has not judged that commit; it passed the file at ${short(j.poolSha)}. So a commit since ${short(j.poolSha)} broke it (red main), or something about this machine fails it. ${found}`,
+      ];
+  return [
+    ...head,
+    `Load on ${host}: ${load.avg.map((n) => n.toFixed(1)).join(" / ")} (1, 5, 15 min) on ${load.cores} cores.`,
+    run,
+    "",
+    j.flaky ? "A failing run's output:" : "Last failing run's output:",
+    "```",
+    tail,
+    "```",
+  ].join("\n");
+}
+
+/** The line of `file` a failing run's output points at (its stack frame), or null when none does. */
+export function failingLine(file: string, output: string): number | null {
+  const m = new RegExp(`${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(\\d+):\\d+`).exec(output);
+  return m ? Number(m[1]) : null;
+}
+
+/** The codecast session `cast blame --porcelain` names, or null. */
+export function blamedSession(porcelain: string): string | null {
+  return /^codecast-session (\S+)$/m.exec(porcelain)?.[1] ?? null;
+}
+
+/** Whether `cast sessions <id> --json` shows the session still running or waiting on a wake, rather than done, idle or killed. */
+export function sessionLive(json: string): boolean {
+  try {
+    const s = JSON.parse(json)?.sessions?.[0];
+    return !!s && !s.killed && ["working", "needs_input", "needs-input", "dormant"].includes(String(s.work_state ?? s.activity?.state ?? ""));
+  } catch { return false; }
+}
+
+/** The role handle `cast route --json` filed the request with, or null when its router was unsure and filed nothing. */
+export function routedTo(json: string): string | null {
+  try { return JSON.parse(json)?.owner?.handle ?? null; } catch { return null; }
+}
+
+const castIn = (args: string[], body: string) => Bun.spawnSync(["cast", ...args], { stdin: new TextEncoder().encode(body), stdout: "pipe", stderr: "pipe" });
+
+/**
+ * A flake's owner hears it: the session cast blame names for the failing line, while it is live (it wrote the code
+ * and can act now), else the role whose area the org's router places it with, else the Release Captain. Returns who.
+ */
+function tellFlake(j: Whose, sha: string, body: string, wsLog: string): string | null {
+  const log = (cmd: string, r: { stdout: Buffer; stderr: Buffer }) => writeFileSync(wsLog, `$ ${cmd}\n${r.stdout}${r.stderr}`, { flag: "a" });
+  const line = failingLine(j.file, tailOf(lastFailureLog.get(j.file), Infinity));
+  const blame = line === null ? null : Bun.spawnSync(["cast", "blame", "--porcelain", "--rev", sha, "-L", `${line},${line}`, j.file], { stdout: "pipe", stderr: "pipe" });
+  const session = blame?.exitCode === 0 ? blamedSession(blame.stdout.toString()) : null;
+  if (session) {
+    const state = Bun.spawnSync(["cast", "sessions", session, "--json"], { stdout: "pipe", stderr: "pipe" });
+    if (state.exitCode === 0 && sessionLive(state.stdout.toString())) {
+      const sent = castIn(["send", session, "-"], body);
+      log(`cast send ${session}`, sent);
+      if (sent.exitCode === 0) return `session ${session}, which wrote line ${line}`;
+    }
+  }
+  const routed = castIn(["route", "--json", "-"], body);
+  log("cast route --json", routed);
+  const role = routed.exitCode === 0 ? routedTo(routed.stdout.toString()) : null;
+  if (role) return `@${role}`;
+  const release = castIn(["route", "--to", "@release", "-"], body);
+  log("cast route --to @release", release);
+  return release.exitCode === 0 ? "the Release Captain (no owner found)" : null;
+}
+
+/** Tell who should hear of a file main fails on this machine, once per file a day (a mark in the repository's git dir). */
+function tell(j: Whose, sha: string, task: string | undefined, logDir: string): void {
   const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   const day = new Date().toISOString().slice(0, 10);
   const mark = common && join(common, "codecast", "main-red-told", day, encodeURIComponent(j.file));
   if (mark && existsSync(mark)) return;
-  const body = [
-    `Main fails ${j.file} on ${hostname()}: run alone on main ${short(sha)} it failed, and main's own CI has not failed it.`,
-    `It is red on main or on this machine. Local CI found it while judging ${task || "a change"}, and let that change go on.`,
-    `Run it: bun test ./${j.file} from its package, on main.`,
-  ].join("\n");
-  const r = Bun.spawnSync(["cast", "route", "--to", "@release", "-"], { stdin: new TextEncoder().encode(body), stdout: "pipe", stderr: "pipe" });
-  writeFileSync(join(logDir, "workspace.log"), `$ cast route --to @release\n${r.stdout}${r.stderr}`, { flag: "a" });
-  if (r.exitCode !== 0) return void console.log(`Could not tell the Release Captain about ${j.file} (cast route exited ${r.exitCode}).`);
-  console.log(`Told the Release Captain that main fails ${j.file}.`);
+  const body = releaseBody(j, sha, task, hostname(), { avg: loadavg(), cores: cpus().length }, tailOf(lastFailureLog.get(j.file)));
+  const wsLog = join(logDir, "workspace.log");
+  if (j.flaky) {
+    const who = tellFlake(j, sha, body, wsLog);
+    if (!who) return void console.log(`Could not tell anyone that ${j.file} is flaky on this machine.`);
+    console.log(`Told ${who} that ${j.file} is flaky on this machine.`);
+  } else {
+    const r = castIn(["route", "--to", "@release", "-"], body);
+    writeFileSync(wsLog, `$ cast route --to @release\n${r.stdout}${r.stderr}`, { flag: "a" });
+    if (r.exitCode !== 0) return void console.log(`Could not tell the Release Captain about ${j.file} (cast route exited ${r.exitCode}).`);
+    console.log(j.poolSha === sha ? `Told the Release Captain that ${j.file} fails only on this machine.` : `Told the Release Captain that main fails ${j.file} on this machine.`);
+  }
   if (mark) mkdirSync(dirname(mark), { recursive: true }), writeFileSync(mark, `${sha}\n`);
 }
 
@@ -179,8 +336,8 @@ if (import.meta.main) {
   check(last, onto, {
     revList: (ref, n) => git(["rev-list", "-n", String(n), ref])?.split("\n").filter(Boolean) ?? [],
     ciShow: (sha) => { const out = cast(["ci", "show", sha, "--json"], join(logDir, "ci-show.log")); try { return out ? JSON.parse(out) : null; } catch { return null; } },
-    runOnMain: (files, sha) => runOnMain(files, sha, scratch, logDir),
-    tellRelease: (j, sha) => tellRelease(j, sha, task, logDir),
+    runOnMain: (files, sha, reruns) => runOnMain(files, sha, reruns, scratch, logDir),
+    tell: (j, sha) => tell(j, sha, task, logDir),
     log: (line) => console.log(line),
   }).then((code) => process.exit(code), (err) => {
     console.log(`The check against main crashed: ${err instanceof Error ? err.message : String(err)}`);
