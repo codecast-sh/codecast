@@ -66,6 +66,7 @@ const { DecisionCompactCard } = await import("../DecisionCompactCard");
 const { DecisionAnswerControls } = await import("../DecisionAnswerControls");
 const { PriorityChangeCard } = await import("../PriorityChangeCard");
 const { useInboxStore } = await import("../../../store/inboxStore");
+const { ThemeContext } = await import("../../ThemeProvider");
 
 const convex = offlineConvexClient("https://example.convex.cloud");
 afterAll(() => { void convex.close(); closeDomWindow(dom); restoreGlobals(); });
@@ -222,6 +223,41 @@ test("the Ship card: words typed in the open box go back as Revise", async () =>
   await typeInto(box, "Keep the greeting");
   await press("Enter", box);
   expect(answers).toEqual([{ index: 1, text: "Revise: Keep the greeting" }]);
+  unmount();
+});
+
+// Most live Ship cards are a run's gate with no change card: they take no free
+// words, so their Revise note is the free answer, and it is open first too.
+const shipGate: any = { _id: "d-gate-ship", conversation_id: "c1", session_id: "s1", workflow_run_id: "run1", question: "Ship the bounce guard?", kind: "single", options: [{ label: "Ship" }, { label: "Revise" }, { label: "Drop" }], blocking: true, status: "pending", created_at: 0 };
+
+test("a Ship gate with no change card: the what-should-change box is open before the options, Ship stays one press, and words go back as Revise", async () => {
+  const answers: any[] = [];
+  const { container, unmount } = await mount(<DecisionAnswerControls decision={shipGate} onAnswer={(a) => answers.push(a)} keys />);
+  const box = wordsFirst(container, container.querySelector("[data-option]"));
+  expect(container.querySelector("[data-revise-note] textarea")).toBe(box);
+  await act(() => { (container.querySelector('[data-option="0"]') as HTMLElement).click(); });
+  expect(answers).toEqual([{ index: 0 }]);
+  await typeInto(box, "Keep the greeting");
+  await press("Enter", box);
+  expect(answers[1]).toEqual({ index: 1, text: "Revise: Keep the greeting" });
+  unmount();
+});
+
+test("a Ship gate docked above the composer offers the same what-should-change box, and its words go back as Revise", async () => {
+  const row = { ...shipGate, _id: "d-gate-dock", blocking: false };
+  useInboxStore.setState((s: any) => ({ sessionDecisions: { ...s.sessionDecisions, [row._id]: row } }));
+  const docked = { ...sessionItem, key: "decide:d-gate-dock", decisionId: row._id, question: row.question, options: row.options, blocking: false, contextMd: undefined };
+  const { container, unmount } = await mount(
+    <ThemeContext.Provider value={{ theme: "light", toggleTheme: () => {}, visualStyle: "modern", setVisualStyle: () => {} } as any}>
+      <SessionDecisionCard item={docked} stepper={null} />
+    </ThemeContext.Provider>,
+  );
+  const box = container.querySelector("[data-decision-dock] [data-decision-words]") as HTMLInputElement;
+  expect(box).not.toBeNull();
+  expect(box.placeholder).toContain("Revise");
+  await typeInto(box, "Keep the greeting");
+  await act(() => { box.form!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
+  expect(useInboxStore.getState().sessionDecisions[row._id]?.answer_text).toBe("Revise: Keep the greeting");
   unmount();
 });
 

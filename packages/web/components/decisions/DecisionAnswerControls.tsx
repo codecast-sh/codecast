@@ -90,21 +90,28 @@ function GenericAnswerControls({
     if (!held(index)) gate.answer(index, (presence) => onAnswer({ index, presence }));
   }, [onAnswer, held, gate]);
   // A Revise option sends the builder a note, so picking it opens a box rather than answering.
-  const revising = kind === "single" && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
+  // A gate takes no free words, but its Revise does: there that note box is the
+  // free answer, open ahead of the options before anyone presses Revise (CC-design-5).
+  const gateNote = kind === "single" && !takesWords ? decision.options.findIndex((o) => takesReviseNote(o)) : -1;
+  const pickedRevise = kind === "single" && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
+  const revising = pickedRevise >= 0 ? pickedRevise : gateNote;
   const [reviseNote, setReviseNote] = useDecisionDraftText(decision._id, "reviseNote");
   const reviseRef = useRef<HTMLTextAreaElement>(null);
   const setRevising = useCallback((index: number) => {
     patchDraft({ revising: index });
     if (index >= 0) setTimeout(() => reviseRef.current?.focus(), 0);
   }, [patchDraft]);
-  const pickSingle = useCallback((index: number) => {
-    if (takesReviseNote(decision.options[index])) setRevising(revising === index ? -1 : index);
-    else answerSingle(index);
-  }, [decision.options, setRevising, revising, answerSingle]);
+  const closeNote = useCallback(() => { reviseRef.current?.blur(); setRevising(-1); }, [setRevising]);
   const sendRevise = useCallback(() => {
     const input = revising >= 0 ? reviseAnswer(revising, reviseNote) : null;
     if (input) onAnswer(input);
   }, [revising, reviseNote, onAnswer]);
+  const pickSingle = useCallback((index: number) => {
+    // The gate's Revise sends what is in its open box, or moves into the box when it is empty.
+    if (index === gateNote) { if (reviseNote.trim()) sendRevise(); else reviseRef.current?.focus(); }
+    else if (takesReviseNote(decision.options[index])) setRevising(revising === index ? -1 : index);
+    else answerSingle(index);
+  }, [decision.options, gateNote, reviseNote, sendRevise, setRevising, revising, answerSingle]);
   const answerText = useCallback(() => {
     const t = otherText.trim();
     if (!t) return;
@@ -137,7 +144,7 @@ function GenericAnswerControls({
       const editing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable || target.tagName === "SELECT");
       if (editing) {
         if (target === reviseRef.current) {
-          if (e.key === "Escape") { e.preventDefault(); setRevising(-1); }
+          if (e.key === "Escape") { e.preventDefault(); closeNote(); }
           if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRevise(); }
         } else if (target === otherRef.current) {
           if (e.key === "Escape") { e.preventDefault(); otherRef.current?.blur(); }
@@ -166,7 +173,7 @@ function GenericAnswerControls({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, kind, takesWords, decision.options.length, pickSingle, sendRevise, setRevising, answerText, submit, onDismiss, togglePick, passOpen, canPass]);
+  }, [keys, keyScope, kind, takesWords, decision.options.length, pickSingle, sendRevise, closeNote, answerText, submit, onDismiss, togglePick, passOpen, canPass]);
 
   const compact = size !== "full";
   const submitBtn = (
@@ -205,7 +212,7 @@ function GenericAnswerControls({
             keys={keys}
             compact={compact}
             onPick={pickSingle}
-            tone={(n) => (onRecord.includes(n) || n === revising ? "picked" : onRecord.length === 0 && n === primary && !held(n) ? "primary" : "plain")}
+            tone={(n) => (onRecord.includes(n) || (n === revising && n !== gateNote) ? "picked" : onRecord.length === 0 && n === primary && !held(n) ? "primary" : "plain")}
             tags={tags}
             held={held}
             gated={gate.gated}
@@ -281,10 +288,38 @@ function GenericAnswerControls({
       </div>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, pickSingle, revising, held, gate, move, submit, togglePick, setValue]);
+  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, pickSingle, revising, gateNote, held, gate, move, submit, togglePick, setValue]);
+
+  const noteBox = (
+    <div className={revising === gateNote ? "mb-3" : "mt-3"} data-revise-note>
+      <textarea
+        ref={reviseRef}
+        value={reviseNote}
+        onChange={(e) => setReviseNote(e.target.value)}
+        rows={revising === gateNote ? 2 : 3}
+        placeholder="What should the builder change?"
+        className="w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50"
+        onKeyDown={(e) => {
+          if (keys) return; // the window listener handles it
+          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRevise(); }
+          if (e.key === "Escape") closeNote();
+        }}
+      />
+      {(revising !== gateNote || reviseNote.trim()) && (
+        <div className="flex items-center gap-3 mt-1.5">
+          <Button variant="green" size={compact ? "xs" : "default"} onClick={sendRevise} disabled={!reviseNote.trim()}>
+            {keys && <KeyCap size="xs">return</KeyCap>}
+            <span>Send back with this note</span>
+          </Button>
+          {revising !== gateNote && <button onClick={closeNote} className="flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text"><KeyCap size="xs">esc</KeyCap><span>cancel</span></button>}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div>
+      {revising === gateNote && gateNote >= 0 && noteBox}
       {takesWords && (
         <OwnWordsBox
           boxRef={otherRef}
@@ -305,30 +340,7 @@ function GenericAnswerControls({
       {gate.unanswered !== null && decision.status === "pending" && (
         <div className="mt-2 text-[12px] text-sol-orange" role="status" data-not-answered>Not answered: the passkey was not confirmed. Press it again to answer.</div>
       )}
-      {revising >= 0 && (
-        <div className="mt-3" data-revise-note>
-          <textarea
-            ref={reviseRef}
-            value={reviseNote}
-            onChange={(e) => setReviseNote(e.target.value)}
-            rows={3}
-            placeholder="What should the builder change?"
-            className="w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50"
-            onKeyDown={(e) => {
-              if (keys) return; // the window listener handles it
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRevise(); }
-              if (e.key === "Escape") setRevising(-1);
-            }}
-          />
-          <div className="flex items-center gap-3 mt-1.5">
-            <Button variant="green" size={compact ? "xs" : "default"} onClick={sendRevise} disabled={!reviseNote.trim()}>
-              {keys && <KeyCap size="xs">return</KeyCap>}
-              <span>Send back with this note</span>
-            </Button>
-            <button onClick={() => setRevising(-1)} className="flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text"><KeyCap size="xs">esc</KeyCap><span>cancel</span></button>
-          </div>
-        </div>
-      )}
+      {revising >= 0 && revising !== gateNote && noteBox}
       {(dismissBtn || snooze) && (
         <div className="mt-3 flex items-center gap-4 text-meta text-sol-text-dim">
           {canPass && <PassDecision decisionId={decision._id} open={passOpen} onOpenChange={setPassOpen} keys={keys} />}
