@@ -67,6 +67,8 @@ describe("the codecast event catalog", () => {
       ["inbox_drift_persistent", { scope: "mine", platform: "web", heals_in_window: 3, window_ms: 300000 }],
       ["inbox_digest_version_skew", { scope: "mine", platform: "web", payload_v: 4, client_v: 5 }],
       ["call_media_lost", { reason: "SIGNAL_CLOSE", rejoin: true }],
+      ["call_mic_send_fault", { fault: "ended", mic: "bluetooth", filter: "fell_behind", filter_stalls: 2, repaired: true }],
+      ["call_noise_filter_error", { step: "stop", error: "OverconstrainedError" }],
       [
         "call_audio_quality",
         {

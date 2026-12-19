@@ -57,7 +57,7 @@ import {
 import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
 import { bindRoomChannels } from "./roomChannels";
-import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, roomBlocked, startAudioWatch } from "./remoteAudio";
+import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, repairOwnMic, roomBlocked, startAudioWatch } from "./remoteAudio";
 import { announceScreenShare } from "./shareBanner";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
@@ -1152,6 +1152,13 @@ export async function repairCallAudio(): Promise<void> {
   await rebuildRoomAudio(room);
 }
 
+/** Get this side's own voice leaving again: the person's press on the notice
+ *  that says their microphone is not reaching the call. */
+export async function repairCallMic(): Promise<void> {
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("repairCallMic"))) return;
+  await repairOwnMic(room);
+}
+
 /** The attach path itself, for the test that proves it is idempotent — a track
  *  reaching it twice must not play the voice twice. */
 export function __attachAudioForTest(track: RemoteTrack, participantId: string): void {
@@ -1625,6 +1632,8 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
       return startCallAudio();
     case "repairCallAudio":
       return repairCallAudio();
+    case "repairCallMic":
+      return repairCallMic();
     case "startHuddle":
       return a[0] && typeof a[0] === "object" ? startHuddleHere(a[0]) : undefined;
     case "acceptInvite":
