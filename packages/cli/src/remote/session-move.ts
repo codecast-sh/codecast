@@ -57,14 +57,23 @@ export interface RemoteHost {
 }
 
 /** Where ~ is on the remote — the macOS default unless the host says otherwise. */
+export function remoteHome(host: RemoteHost): string {
+  return host.homeDir ?? `/Users/${host.user}`;
+}
+
 /** `p` is the home folder `home` itself (a session run there holds no project of its own). */
 export function isHomeFolder(p: string, home: string): boolean {
   const trim = (x: string) => x.replace(/\/+$/, "");
   return trim(p) === trim(home);
 }
 
-export function remoteHome(host: RemoteHost): string {
-  return host.homeDir ?? `/Users/${host.user}`;
+/**
+ * Why a pull leaves the working tree where it is because one end is a home
+ * folder (null when neither is). A home folder is the whole machine's files,
+ * not the session's, so copying one over the other is never right.
+ */
+export function homeFolderKept(move: { remoteCwd: string; localCwd: string }, homes: { remote: string; local: string }): string | null {
+  return isHomeFolder(move.remoteCwd, homes.remote) || isHomeFolder(move.localCwd, homes.local) ? "a home folder's files stay on their machine" : null;
 }
 
 // --------------------------------------------------------------------------
@@ -1207,9 +1216,8 @@ export async function pullSession(
   // A home folder is the whole machine's files, not the session's: copying the
   // host's home over this one (with --delete) would wipe it. Only the
   // transcript moves.
-  if (isHomeFolder(move.remoteCwd, remoteHome(host)) || isHomeFolder(move.localCwd, laptopHome())) {
-    return { ff: true, hostKept: "a home folder's files stay on their machine" };
-  }
+  const homeKept = homeFolderKept(move, { remote: remoteHome(host), local: laptopHome() });
+  if (homeKept) return { ff: true, hostKept: homeKept };
   // A host folder in no repository holds no git work to replay, and copying it
   // over a checkout here would replace that checkout's files with the host's
   // loose copies: its files stay on the host.
