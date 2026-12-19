@@ -396,8 +396,9 @@ export class RoutedSync {
       const svc = this.service(name);
       const call = (svc as any)[method].bind(svc);
       const result = call(...this.asLane(name, args));
-      if (method === "updateSessionId" || method === "registerManagedSession") return this.pinAfter(method, args, result, name);
-      return result;
+      // Only a call that went through binds or remembers anything: a failed one leaves the ledger as it was.
+      const settled = (value: unknown): unknown => { this.afterCall(method, args, value, name); return value; };
+      return typeof (result as Promise<unknown> | undefined)?.then === "function" ? (result as Promise<unknown>).then(settled) : settled(result);
     } catch (err) {
       // A refusal reaches the caller the way the method's own failures do: a rejection for an async method.
       if ((this.deps.def as any)[method]?.constructor?.name === "AsyncFunction") return Promise.reject(err);
@@ -405,11 +406,21 @@ export class RoutedSync {
     }
   }
 
-  /** A call that binds a session to a conversation records the pair on the server the call went to. */
-  private pinAfter(method: string, args: any[], result: unknown, server: string): unknown {
-    const [sessionId, conversationId] = method === "updateSessionId" ? [args[1], args[0]] : [args[0], args[3]];
-    if (typeof sessionId === "string" && typeof conversationId === "string") this.deps.ledger.pin(sessionId, conversationId, server);
-    return result;
+  /**
+   * What a call that went through leaves behind. One that binds a session to a
+   * conversation records the pair on the server the call went to. One that
+   * hands out command ids (a peer transfer's export request) remembers them
+   * against that server, so the outcomes and the discard that name them later
+   * go to the server that issued them, never the default.
+   */
+  private afterCall(method: string, args: any[], result: unknown, server: string): void {
+    // registerManagedSession answers undefined when the server did not take it (it catches its own failures); updateSessionId rejects.
+    if (method === "updateSessionId" || (method === "registerManagedSession" && result !== undefined)) {
+      const [sessionId, conversationId] = method === "updateSessionId" ? [args[1], args[0]] : [args[0], args[3]];
+      if (typeof sessionId === "string" && typeof conversationId === "string") this.deps.ledger.pin(sessionId, conversationId, server);
+    }
+    const ids = (result as { command_ids?: unknown } | null | undefined)?.command_ids;
+    if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") this.deps.ledger.remember(id, server);
   }
 
   private async createConversation(params: CreateConversationParams): Promise<string> {
