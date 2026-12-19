@@ -630,10 +630,12 @@ puts the same dp-N in codecast's GitHub queue (DP18) with that workflow and
 inputs `source_commit: ""` and `deploy: dp-N`, noted `<machine> is offline:
 cutting on GitHub`. The run builds main's head, which holds the deploy's
 commit; naming an older commit would reuse the tag of main's newest version
-bump (dp-7302). The cut names the deploy in its run-name and hands it to the
+bump (dp-7302). A deploy asked for with no commit takes main's head as
+codecast has read it, and one its machine has begun (a run, a step entered,
+a send that ran) never falls back. The cut names the deploy in its run-name and hands it to the
 finalize it starts, which names it too, and the deploy follows that run
-(`deployTargetsCi.ts recordFallbackCut`); a cut that names no deploy lands by
-its send, and one naming another records nothing. A run passing does not make
+(`deployTargetsCi.ts recordFallbackCut`); a cut codecast's app started that
+names no deploy yet lands by its send, and any other records nothing. A run passing does not make
 the deploy live: its target's reader does, once it names a commit at or after
 the deploy's own on main. A run failing fails it, and so does nothing going
 live within three hours of the last run passing ("The release was never

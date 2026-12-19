@@ -19,7 +19,7 @@ const MAC = "aaaa1111c0ffee01";
 const sha = (n: number) => `${n.toString(16).padStart(2, "0")}ab`.repeat(10);
 const CLI = { name: "cli", command: "scripts/cut.sh $sha", runs: "here" as const, live: { kind: "json" as const, url: "https://dl.example.dev/latest.json", sha_field: "sourceCommit", version_field: "version" }, policy: "press" as const, paths: ["cli/**"], machine: "aaaa1111", fallback_workflow: "cut-cli-release.yml" };
 
-async function world(opts: { macSeen?: number; target?: Record<string, unknown> } = {}) {
+async function world(opts: { macSeen?: number; target?: Record<string, unknown>; sha?: string | null } = {}) {
   const t = convexTest(schema, allModules);
   const now = Date.now();
   const ids = await t.run(async (ctx) => {
@@ -38,7 +38,7 @@ async function world(opts: { macSeen?: number; target?: Record<string, unknown> 
     return { user, team, workspace: `team:${team}` };
   });
   await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: ids.team, repository: REPO, targets: [(opts.target ?? CLI) as any], device_id: MAC, root: "/src/codecast" });
-  await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: ids.team, target: "cli", sha: sha(2) } as any);
+  await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: ids.team, target: "cli", ...(opts.sha === null ? {} : { sha: opts.sha ?? sha(2) }) } as any);
   const deploys = () => t.run(async (ctx) => await ctx.db.query("deploys").collect());
   const dp = async (short = "dp-1") => (await deploys()).find((d) => d.short_id === short)!;
   const command = () => t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect())[0]);
@@ -52,7 +52,7 @@ async function world(opts: { macSeen?: number; target?: Record<string, unknown> 
   });
   const sweep = () => t.mutation(internal.deploySenders.sweepUnclaimedSends, {});
   const next = () => t.mutation(internal.deployDispatch.next, { workspace: ids.workspace, target: "cli" });
-  const cut = (status: string, conclusion: string | null = null, name: string | null = "dp-1") => t.mutation(internal.deployDispatch.recordRun, { payload: cutRun(status, conclusion, name) });
+  const cut = (status: string, conclusion: string | null = null, name: string | null = "dp-1", actor = BOT) => t.mutation(internal.deployDispatch.recordRun, { payload: cutRun(status, conclusion, name, actor) });
   const finalize = (status: string, conclusion: string | null = null, name = "dp-1") => t.mutation(internal.deployDispatch.recordRun, { payload: finalizeRun(status, conclusion, name) });
   const scheduled = (fn: string) => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes(fn)));
   const readLive = async (n: number, version: string) => {
@@ -69,20 +69,21 @@ async function world(opts: { macSeen?: number; target?: Record<string, unknown> 
 }
 
 /** A dispatched workflow_run on main as GitHub reports it, its run-name naming a deploy (or, before GitHub fills it in, none). */
-const dispatchedRun = (id: number, file: string, name: string, title: string, status: string, conclusion: string | null) => {
+const BOT = "codecast-sh[bot]";
+const dispatchedRun = (id: number, file: string, name: string, title: string, status: string, conclusion: string | null, actor = BOT) => {
   const at = new Date().toISOString();
   return {
     workflow_run: {
       id, head_sha: sha(3), head_branch: "main", path: `.github/workflows/${file}`, event: "workflow_dispatch", run_attempt: 1,
       html_url: `https://github.com/${REPO}/actions/runs/${id}`, display_title: title, name,
-      run_started_at: at, created_at: at, updated_at: at, status, conclusion, triggering_actor: { login: "codecast-sh[bot]" },
+      run_started_at: at, created_at: at, updated_at: at, status, conclusion, actor: { login: actor }, triggering_actor: { login: actor },
     },
     repository: { full_name: REPO, default_branch: "main" },
     workflow: { name },
   };
 };
-const cutRun = (status: string, conclusion: string | null, deploy: string | null) =>
-  dispatchedRun(51000, "cut-cli-release.yml", "Cut signed CLI release", `Cut signed CLI release${deploy ? ` ${deploy}` : ""}`, status, conclusion);
+const cutRun = (status: string, conclusion: string | null, deploy: string | null, actor: string) =>
+  dispatchedRun(51000, "cut-cli-release.yml", "Cut signed CLI release", `Cut signed CLI release${deploy ? ` ${deploy}` : ""}`, status, conclusion, actor);
 const finalizeRun = (status: string, conclusion: string | null, deploy: string) =>
   dispatchedRun(52000, "finalize-cli-release.yml", "Finalize pre-uploaded CLI release", `Finalize CLI release 1.2.0 ${deploy}`, status, conclusion);
 
@@ -131,6 +132,26 @@ describe("a send its machine cannot take goes to the target's fallback workflow"
     await w.patchCommand({ claimed_at: undefined, claimed_by: undefined, executed_at: Date.now() });
     expect(await w.sweep()).toEqual({ moved: [] });
     expect((await w.dp()).dispatch).toBeUndefined();
+  });
+
+  test("a send its machine has begun (a claim that failed open) never falls back", async () => {
+    for (const begun of [{ sent_at: Date.now() }, { entered: "send" }]) {
+      const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+      await w.patchDeploy(begun);
+      expect(await w.sweep()).toEqual({ moved: [] });
+      expect((await w.dp()).dispatch).toBeUndefined();
+    }
+  });
+
+  test("a press with no commit takes main's head when it falls back, and goes live with its release", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1, sha: null });
+    expect((await w.dp()).sha).toBeUndefined();
+    await w.fallenBackAndSent();
+    expect((await w.dp()).sha).toBe(sha(3));
+    await w.cut("in_progress");
+    await w.cut("completed", "success");
+    expect(await w.readLive(3, "1.2.0")).toBe("dp-1");
+    expect((await w.dp()).status).toBe("live");
   });
 
   test("a target without a fallback_workflow waits for its machine as before; a rollback never falls back", async () => {
@@ -192,7 +213,9 @@ describe("the fallback cut's run", () => {
     await w.fallenBackAndSent();
     expect(await w.cut("in_progress", null, "dp-9")).toEqual([]);
     expect((await w.dp()).workflow_run).toBeUndefined();
-    // GitHub's first delivery can come before it fills in the run-name.
+    // A cut dispatched by hand names no deploy either, and never lands by time.
+    expect(await w.cut("in_progress", null, null, "ashot")).toEqual([]);
+    // GitHub's first delivery of codecast's own dispatch can come before it fills in the run-name.
     expect(await w.cut("queued", null, null)).toEqual(["dp-1"]);
     expect(await w.cut("in_progress")).toEqual(["dp-1"]);
     expect(await w.dp()).toMatchObject({ status: "running", workflow_run: "51000" });

@@ -11,7 +11,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { targetDeploys, targetRows } from "./deployTargetsState";
 import { activePauseOf } from "./deployPause";
 import { reachedRollout } from "@codecast/shared/contracts/deployPause";
-import { recordWorkflowRunDeploy } from "./deployTargetsCi";
+import { byCodecastApp, recordWorkflowRunDeploy } from "./deployTargetsCi";
 import { sameSha } from "./deployCarries";
 import { OPEN } from "./lib/deployRows";
 import { deployRunSteps, stopRunOfClosed } from "./deploySendHold";
@@ -364,9 +364,10 @@ export const readRun = internalAction({
       const runs: any[] = ((await res.json()) as any)?.workflow_runs ?? [];
       const after = (r: any) => Date.parse(r.created_at) >= job.since - MINUTE;
       const title = (r: any) => String(r.display_title ?? r.name ?? "");
-      // A run naming the deploy is its own; one naming no deploy is the oldest dispatched since the send (newest first).
+      // A run naming the deploy is its own; one naming no deploy is the oldest codecast's app dispatched since the send
+      // (newest first), never one dispatched by hand.
       run = (job.deploy
-        ? runs.find((r) => new RegExp(`\\b${job.deploy}\\b`, "i").test(title(r))) ?? runs.filter((r) => after(r) && !/\bdp-\d+\b/i.test(title(r))).at(-1)
+        ? runs.find((r) => new RegExp(`\\b${job.deploy}\\b`, "i").test(title(r))) ?? runs.filter((r) => after(r) && byCodecastApp(r) && !/\bdp-\d+\b/i.test(title(r))).at(-1)
         : runs.find((r) => title(r).includes(job.sha!) && after(r))) ?? null;
       if (!run) return "no run names it yet";
     }
