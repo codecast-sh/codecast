@@ -535,7 +535,8 @@ export type AwaitDeployOptions = { sha?: string; merge?: string; base: string; b
 /** What `cast flow await-deploy` needs from flowCommand: a cast call and a server post. */
 export type AwaitDeployEnv = {
   cwd: string;
-  cast: (args: string[]) => Promise<{ code: number; out: string; err: string }>;
+  /** A cast call, run in `dir` (the directory a station still has) or else in `cwd`. */
+  cast: (args: string[], dir?: string) => Promise<{ code: number; out: string; err: string }>;
   post: (path: string, body: Record<string, unknown>) => Promise<unknown>;
 };
 
@@ -616,7 +617,7 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
       if (!opts.run) console.log(text);
       else if (opts.node) void env.post("/cli/workflow-runs/progress", { run_id: opts.run, current_node_id: opts.node, node_id: opts.node, node_status: "running", result_preview: text }).catch(() => {});
     },
-    block: async (text) => { if (opts.task) await env.cast(["task", "comment", opts.task, text, "-t", "blocker"]); },
+    block: async (text) => { if (opts.task) await env.cast(["task", "comment", opts.task, text, "-t", "blocker"], here()); },
     clock: {
       // A handed clock first: without a merge file there is no clock file to read it back from.
       load: () => { if (back) return back.clock; try { return clockFile ? JSON.parse(fs.readFileSync(clockFile, "utf-8")) : null; } catch { return null; } },
