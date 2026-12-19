@@ -81,6 +81,17 @@ describe("an in-flight profile pick on a row still in the work queue", () => {
     expect((await w.row(w.id)).session_error).toBeUndefined();
   });
 
+  test("a queued row that also has an owner is pinned to the machine the check ran on", async () => {
+    const w = await setup("claude_code", true, [{ id: "laptop", free: 2 * GB }, { id: "desk", free: 2 * GB }]);
+    await w.t.run(async (ctx) => {
+      const d = (await ctx.db.query("devices").collect()).find((x) => x.device_id === "desk")!;
+      await ctx.db.patch(d._id, { claude_profiles: LAUNCHABLE("claude-go", "glm-5.4", { aliases: [] }) as any });
+      await ctx.db.patch(w.id, { owner_device_id: "desk" } as any);
+    });
+    await w.reconfigure({ agent_type: "claude_code", claude_profile: "claude-go", model: "glm-5.4" });
+    expect(await w.pin()).toEqual({ device: "desk", target: "desk" });
+  });
+
   test("a create machine without the profile still refuses the pick", async () => {
     const w = await setup("claude_code", false);
     const before = await w.row(w.id);
