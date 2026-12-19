@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { MANAGED_PREFS_ENV, resetManagedPolicyCache } from "../config/managedPolicy.js";
 import { SyncService } from "../syncService.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
-import { createDaemonSync, credsFor, defaultBeat, defaultFolders, defaultOwns, defaultOwnsRun, owns, routedSync, uploadableLogs } from "./boot.js";
+import { createDaemonSync, credsFor, defaultBeat, defaultIds, defaultFolders, defaultOwns, defaultOwnsRun, owns, routedSync, uploadableLogs } from "./boot.js";
 import { writeServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
@@ -80,6 +80,16 @@ describe("a machine with an extra server", () => {
       { message: "no ids at all" },
     ]).map((l) => l.message);
     expect(kept).toEqual([`started ${SESSION_M}`, "opened /x/app", "no ids at all"]);
+  });
+
+  test("the default server's heartbeat leaves out harness file changes under another server's folder and never names its sessions", () => {
+    withWork();
+    boot();
+    routedSync()!.ledger.pin(SESSION_W, "conv-w", "work");
+    const out = defaultBeat({ harness_changes: [{ file: "/w/app/.claude/agents/a.md", kind: "agent" }, { file: "/x/app/.claude/agents/b.md", kind: "agent" }, { file: "~/.claude/skills/s/SKILL.md", kind: "skill" }] });
+    expect(out.harness_changes.map((c) => c.file)).toEqual(["/x/app/.claude/agents/b.md", "~/.claude/skills/s/SKILL.md"]);
+    expect(defaultIds([SESSION_W, SESSION_M, "unpinned"])).toEqual([SESSION_M, "unpinned"]);
+    expect(defaultIds([SESSION_W, SESSION_M])).not.toContain(SESSION_W);
   });
 
   test("a conversation synced to an extra server is fetched with that server's site and token", async () => {

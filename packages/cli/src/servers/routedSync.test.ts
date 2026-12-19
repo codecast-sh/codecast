@@ -260,6 +260,14 @@ describe("what a server sees of the machine", () => {
     expect(seen.map((s) => [s.origin, s.args.sessions.map((x: any) => x.session_id)])).toEqual([[WORK.url, [SESSION_W]], [ME.url, [SESSION_M]]]);
   });
 
+  test("git activity read off a checkout goes to the server that owns the checkout's folder, and only there", async () => {
+    const svc = boot();
+    seen.length = 0;
+    for (const root of ["/w/a", "/l/b", "/home/me/c"]) await svc.recordGitActivity({ root, repository: `repo-${path.basename(root)}`, events: [{ kind: "commit", sha: `sha-of-${path.basename(root)}` }] });
+    expect(seen.map((s) => [s.origin, s.args.root])).toEqual([[WORK.url, "/w/a"], [LAB.url, "/l/b"], [ME.url, "/home/me/c"]]);
+    expect(seen.find((s) => s.origin === ME.url)!.text).not.toContain("sha-of-a");
+  });
+
   test("a browser-tab report reaches every server, an empty one for a server with no tabs, so its stale rows clear", async () => {
     const svc = boot();
     await svc.reportBrowserTabs([]);

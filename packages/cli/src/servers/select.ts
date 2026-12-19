@@ -17,6 +17,7 @@
 
 import { serverOverlay } from "../config/managedPolicy.js";
 import type { Config } from "../config/types.js";
+import { activeServer } from "./active.js";
 
 export type SelectedServer = {
   name: string;
@@ -35,6 +36,7 @@ let persist: ((fields: { team_id?: string; user_id?: string }) => void) | null =
 
 export function selectServer(server: SelectedServer | null, onIdentityChange?: (fields: { team_id?: string; user_id?: string }) => void): void {
   selected = server;
+  activeServer.current = server ? { name: server.name, url: server.url, token: server.token } : null;
   persist = onIdentityChange ?? null;
 }
 

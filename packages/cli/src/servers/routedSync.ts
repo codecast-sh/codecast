@@ -54,6 +54,7 @@ const PATH_ARG: Record<string, (args: any[]) => string | undefined> = {
   ingestLocalRepo: (a) => a[0]?.root,
   noteFolderDrift: (a) => a[2],
   reportFolderDrift: (a) => a[0]?.dir,
+  recordGitActivity: (a) => a[0]?.root,
 };
 
 /** Fields of an argument object that can hold an id or a path worth looking up; long text (a message body) is never scanned. */
@@ -85,6 +86,11 @@ export class RoutedSync {
   /** The folder rules in force. */
   rules(): readonly ServerRule[] {
     return this.deps.rules;
+  }
+
+  /** Whether the stored servers cannot take effect: every folder a rule covers is held back from every server. */
+  held(): boolean {
+    return (this.deps.problems?.length ?? 0) > 0;
   }
 
   /** Names of the extra servers this machine is configured for. */

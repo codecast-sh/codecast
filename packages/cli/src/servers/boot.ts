@@ -18,6 +18,8 @@ import { RoutedSync, type LaneEntry } from "./routedSync.js";
 import { readServerStore, type StoredServer } from "./store.js";
 import { DEFAULT_SERVER, ServerConfigError, folderIsRuled, resolveServerForFolder } from "./rules.js";
 import { holdLaneClaim, isLaneConfig, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
+import { makeScope, type Scope } from "./scope.js";
+import { conversationTargets } from "./active.js";
 
 export { isLaneConfig };
 import { hasTmux } from "../tmux.js";
@@ -55,6 +57,7 @@ export function createDaemonSync(opts: {
   configDir?: string;
 }): SyncService {
   current = null;
+  conversationTargets.of = null;
   const def = new SyncService({ convexUrl: opts.convexUrl, authToken: opts.config.auth_token, userId: opts.config.user_id });
   const store = readServerStore(opts.configDir ?? defaultConfigDir(), opts.convexUrl);
   const locked = !!effectivePolicy(opts.config as Config).values.convex_url;
@@ -76,6 +79,7 @@ export function createDaemonSync(opts: {
     log: opts.log,
   });
   current = routed;
+  conversationTargets.of = targetFor;
   opts.log(`[SERVERS] default plus ${lanes.size} extra server(s): ${[...lanes.keys()].join(", ") || "none"}; ${store.rules.length} folder rule(s)`);
   return routed.asSyncService();
 }
@@ -90,9 +94,26 @@ export async function credsFor<T extends { siteUrl: string | null; apiToken: str
   return { ...fallback, siteUrl: lane.url.replace(".cloud", ".site"), apiToken: token };
 }
 
+/** The address and token of the server a conversation syncs to, for a call made through a client of its own (one built from config.json would be the default's). Undefined for a default session. */
+function targetFor(conversationId: string): { convexUrl: string; token: string } | undefined {
+  const name = current?.ledger.serverOf(conversationId);
+  if (!current || !name || name === DEFAULT_SERVER) return undefined;
+  const lane = current.laneEntry(name);
+  const token = lane?.token();
+  if (!lane || !token) throw new ServerConfigError(`this machine is not signed in to server ${name}, which holds this session: run cast server login ${name}`);
+  return { convexUrl: lane.url, token };
+}
+
 /** Whether an id (a conversation, a session) syncs to `server`: what a per-server report counts or lists. */
 export function owns(server: string): ((id: string) => boolean) | undefined {
   return current ? (id) => (current!.ledger.serverOf(id) ?? DEFAULT_SERVER) === server : undefined;
+}
+
+/** What the default server may be told about this machine's folders and sessions, from the router's live rules and ledger. Open (everything) on a single-server machine. */
+export function hereScope(): Scope {
+  if (!current) return makeScope({ server: DEFAULT_SERVER, rules: [], held: false, serverOfId: () => undefined, open: true });
+  const routed = current;
+  return makeScope({ server: DEFAULT_SERVER, rules: routed.rules(), held: routed.held(), serverOfId: (id) => routed.ledger.serverOf(id) });
 }
 
 /** What the default server's own reports may count: undefined (everything) on a single-server machine. */
@@ -100,24 +121,31 @@ export function defaultOwns(): ((id: string) => boolean) | undefined {
   return owns(DEFAULT_SERVER);
 }
 
+/** The ids the default server may be asked about: a session the ledger gives to another server is never named to it. */
+export function defaultIds(ids: string[]): string[] {
+  return hereScope().sessions(ids, (id) => id);
+}
+
 /**
  * The default server's heartbeat body as it may go out: the folders,
- * repositories and line checkouts it lists are the ones its own sessions work in. Untouched on a
- * single-server machine.
+ * repositories, line checkouts and harness file changes it lists are the ones
+ * its own sessions work in. Untouched on a single-server machine.
  */
 export function defaultBeat<T extends Record<string, unknown>>(body: T): T {
   if (!current) return body;
-  const mine = (folder: string) => resolveServerForFolder(current!.rules(), folder) === DEFAULT_SERVER;
+  const scope = hereScope();
   const out: Record<string, unknown> = { ...body };
-  if (Array.isArray(out.local_project_roots)) out.local_project_roots = out.local_project_roots.filter((f) => typeof f === "string" && mine(f));
-  if (Array.isArray(out.git_plane)) out.git_plane = out.git_plane.filter((r) => typeof r?.root === "string" && mine(r.root));
-  if (Array.isArray(out.line_slots)) out.line_slots = out.line_slots.filter((s) => typeof s?.root === "string" && mine(s.root));
+  if (Array.isArray(out.local_project_roots)) out.local_project_roots = out.local_project_roots.filter((f) => typeof f === "string" && scope.folder(f));
+  if (Array.isArray(out.git_plane)) out.git_plane = out.git_plane.filter((r) => typeof r?.root === "string" && scope.folder(r.root));
+  if (Array.isArray(out.line_slots)) out.line_slots = out.line_slots.filter((s) => typeof s?.root === "string" && scope.folder(s.root));
+  // A file the harness changed under a ruled folder (a project's capability) names that folder.
+  if (Array.isArray(out.harness_changes)) out.harness_changes = out.harness_changes.filter((c) => typeof c?.file !== "string" || scope.folder(c.file.startsWith("~/") ? path.join(process.env.HOME || "", c.file.slice(2)) : c.file));
   return out as T;
 }
 
 /** The items whose `root` folder the default server owns: what the default server may be told about. All of them on a single-server machine. */
 export function defaultFolders<T extends { root: string }>(items: T[]): T[] {
-  return current ? items.filter((i) => resolveServerForFolder(current!.rules(), i.root) === DEFAULT_SERVER) : items;
+  return hereScope().folders(items, (i) => i.root);
 }
 
 /** Whether a line of the daemon's own log may go to the default server: not when it names a session or a folder that belongs to another. */
