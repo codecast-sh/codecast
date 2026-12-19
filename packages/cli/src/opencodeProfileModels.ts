@@ -5,7 +5,8 @@
 // only on a machine that has profiles. A run that fails or times out keeps the last
 // good list. Only model ids leave this module: the output is parsed line by line
 // and every id passes the contract's rule, so no path, key or error text can ride along.
-// It runs in an empty folder of the profile.
+// It runs in an empty folder of the profile, as its own process group that is killed outright when the run outlives
+// its timeout, so no process OpenCode started outlives the run.
 
 import * as fs from "fs";
 import * as path from "path";
@@ -52,6 +53,8 @@ export type ModelsDeps = {
   /** Runs `opencode models --standalone` under the profile and returns its stdout; rejects on a timeout, an exit
    *  code or output over the cap. */
   run?: (id: string) => Promise<string>;
+  /** How long the default run may take before it is killed. Tests shorten it; `run` replaces the run, and this with it. */
+  timeoutMs?: number;
 };
 
 /** An empty folder inside the profile for the probe to run in, made owner-only when missing. OpenCode v2 resolves a
@@ -68,22 +71,50 @@ async function probeCwd(id: string): Promise<string> {
   return dir;
 }
 
-async function runModels(id: string): Promise<string> {
+/** Kills `child` and everything it started: the child leads its own process group (`detached`). A gone group is no error. */
+function killGroup(child: { pid?: number; kill(signal: NodeJS.Signals): boolean }): void {
+  if (child.pid === undefined) return;
+  try {
+    if (process.platform === "win32") child.kill("SIGKILL");
+    else process.kill(-child.pid, "SIGKILL");
+  } catch {}
+}
+
+async function runModels(id: string, timeoutMs: number): Promise<string> {
   const { agentSpawnPath } = await import("./agentSpawnPath.js");
   const { launchBinary } = await import("./launchCommand.js");
-  const { execFileAsync, whichBin } = await import("./proc.js");
+  const { childDone, spawn, whichBin } = await import("./proc.js");
   const env = { ...opencodeProfileEnv(id), PATH: agentSpawnPath() };
   const bin = whichBin(launchBinary("opencode"), env.PATH);
   if (!bin) throw new Error("opencode not found");
   const cwd = await probeCwd(id);
-  const { stdout } = await execFileAsync(bin, ["models", "--standalone"], {
-    env,
-    cwd,
-    encoding: "utf8",
-    timeout: MODELS_TIMEOUT_MS,
-    maxBuffer: MODELS_MAX_OUTPUT_BYTES,
+  // The npm install of OpenCode is a node wrapper whose child is the real binary, so the run is its own process group
+  // and every kill goes to the group: a kill of the wrapper alone would leave the binary running on the login.
+  // stdin stays an open pipe nobody writes to (OpenCode's server child exits when it closes), shut in the end.
+  const child = spawn(bin, ["models", "--standalone"], { env, cwd, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let failure = "";
+  const fail = (why: string): void => {
+    failure ||= why;
+    killGroup(child);
+  };
+  child.stdout?.on("data", (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > MODELS_MAX_OUTPUT_BYTES) fail("output over the cap");
+    else chunks.push(chunk);
   });
-  return stdout;
+  const timer = setTimeout(() => fail("timed out"), timeoutMs);
+  try {
+    const code = await childDone(child);
+    if (failure) throw new Error(failure);
+    if (code !== 0) throw new Error(`exit ${code}`);
+    return Buffer.concat(chunks).toString("utf8");
+  } finally {
+    clearTimeout(timer);
+    killGroup(child); // whatever the run left behind, however it ended
+    child.stdin?.destroy();
+  }
 }
 
 /** One pass over `ids`, in order and one profile at a time. A profile is skipped when it is not due, when a session
@@ -110,7 +141,7 @@ export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDe
       const state = states.get(id) ?? { models: [], nextAt: 0 };
       states.set(id, state);
       try {
-        const models = parseProfileModels(await (deps.run ?? runModels)(id));
+        const models = parseProfileModels(await (deps.run ?? ((pid) => runModels(pid, deps.timeoutMs ?? MODELS_TIMEOUT_MS)))(id));
         // An empty list is not a good one: a profile that lists models keeps them until a run lists others.
         if (models.length > 0) {
           if (models.join("\n") !== state.models.join("\n")) changed = true;
