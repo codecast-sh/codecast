@@ -12,12 +12,12 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import Feather from '@expo/vector-icons/Feather';
-import { Text, TextInput } from '@/components/Themed';
+import { Text } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { MarkdownContent } from '@/components/MarkdownRenderer';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
-import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
+import { AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { PageEmbed } from '@/components/PageEmbed';
 import { decisionWords } from '@codecast/shared/contracts/changeCard';
 import { confirmPresence } from '@/lib/presence';
@@ -243,17 +243,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   context: { fontSize: 13.5, lineHeight: 20, color: Theme.textSecondary },
   muted: { fontSize: 13, color: Theme.textMuted },
   settled: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  input: {
-    minHeight: 48,
-    fontSize: 14,
-    color: Theme.text,
-    borderWidth: 1,
-    borderColor: Theme.borderLight,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    textAlignVertical: 'top',
-  },
   compactRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   compact: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '100%', borderWidth: 1, borderColor: Theme.borderLight, backgroundColor: Theme.card, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
   compactText: { fontSize: 14, fontWeight: '500', color: Theme.text },

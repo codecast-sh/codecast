@@ -5,6 +5,7 @@ import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { NO_CAUSE_HISTORY } from "@codecast/shared/contracts/causeHistory";
+import { matchGateChoice } from "@codecast/shared/contracts/gateReply";
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
@@ -1644,16 +1645,9 @@ async function executeRemoteHumanGate(
     // The human's message is context for the next hand.
     context["human.message"] = response;
 
-    // Match: exact key, OR message starts with "key:" / "key " / "[key]" prefix
+    // The key alone, or the key opening the reply (matchGateChoice).
     const trimmed = response.trim();
-    const match = choices.find(ch => {
-      const k = ch.key.toUpperCase();
-      const r = trimmed.toUpperCase();
-      return r === k
-        || r.startsWith(k + ":")
-        || r.startsWith(k + " ")
-        || r.startsWith(`[${k}]`);
-    });
+    const match = matchGateChoice(trimmed, choices);
 
     if (match) {
       // Strip the key prefix from the message so the agent gets clean instructions

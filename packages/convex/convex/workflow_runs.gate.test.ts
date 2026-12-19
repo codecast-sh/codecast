@@ -197,7 +197,8 @@ describe("answering a gate resumes the run (the-line.md L4)", () => {
     const row = tables.session_decisions[0];
     expect(row.answer_index).toBeUndefined();
     expect(row.answer_text).toBe("ship after the fix lands");
-    expect(tables.workflow_runs[0].gate_response).toBe("ship after the fix lands");
+    // Words that pick no option reach the run as words, never as an option's key (gateResponseOf).
+    expect(tables.workflow_runs[0].gate_response).toBe("(in their own words) ship after the fix lands");
     const second = await (respondToGateFromCli as any)._handler(ctx, { api_token: TOKEN, run_id: RUN, response: "A" });
     expect(second.error).toBe("Not paused");
     const late = await answerCore(ctx, { userId: HOST }, { decision_id: "sd-1", answer_index: 0 });
