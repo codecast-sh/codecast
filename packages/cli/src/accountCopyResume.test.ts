@@ -140,7 +140,7 @@ describe("the resume loop", () => {
       answerAccountCopyDialog: async (_pane: string, l: AccountCopyLaunch) => { asked.push(l.enabled); return l.enabled && asked.length < 2; },
       isClaudeBypassWarning: () => false, parseInteractivePrompt: () => ({ options: [] }),
       InputBlockedError: class extends Error {}, isCodexUpdateDialog: () => false, isMachineDeliveredMessage: () => false,
-      isClaudeIdleResumeDialog: () => false, isDeliveryVerdict: () => true, parsePollMessage: () => null, isAgentLoginScreen: () => false, logDelivery: () => {},
+      isClaudeIdleResumeDialog: () => false, isDeliveryVerdict: () => true, parsePollMessage: () => null, isAgentLoginScreen: () => false, isClaudeOnboardingScreen: () => false, logDelivery: () => {},
       ...over,
     };
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(`async function run() { const startTime = Date.now(), maxPollMs = 2000; let ready = false; ${loop} }`);

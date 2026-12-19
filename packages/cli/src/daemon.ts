@@ -448,7 +448,7 @@ import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDelive
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
 import { latestJsonlPermissionModeFromFile, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
-import { backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, composerTextStart, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
+import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, composerTextStart, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
   fetchExport,
   hasResumableMessages,
@@ -18061,8 +18061,8 @@ export const MID_TURN_COMMAND_HOLD_REASON = "waiting for the agent's turn to end
 export const UNREADABLE_SCREEN_HOLD_REASON = "the terminal shows a screen Codecast can't read";
 export class UnreadableScreenError extends Error {
   readonly screen: string;
-  constructor(screen: string) {
-    super("AGENT_UNKNOWN_STATE: deferring");
+  constructor(screen: string, message = "AGENT_UNKNOWN_STATE: deferring") {
+    super(message);
     this.screen = screen;
   }
 }
@@ -18245,6 +18245,10 @@ export async function ensureTmuxReady(target: string, agentType?: AgentClientId,
       throw new InputBlockedError("terminal is waiting for a human answer", undefined, holdScreen(stdout));
     }
     if (state === "signed_out") throw signedOutError(agentType, holdScreen(stdout));
+    if (state === "onboarding") {
+      log(`Claude Code first-run setup in ${target}; marked done in ${(await markClaudeOnboarded()).join(", ") || "configs already marked"}, the pane is rebuilt`);
+      throw new UnreadableScreenError(holdScreen(stdout), ONBOARDING_PANE_ERROR);
+    }
 
     // Grok is glyphless, so the skip below would swallow this as "still booting"
     // and never send `y`. Answer it here, before that continue.
@@ -19130,6 +19134,11 @@ export async function injectViaTmux(target: string, content: string, agentType?:
       ? { holdReason: UNREADABLE_SCREEN_HOLD_REASON, screen: error.screen }
       : undefined, error instanceof Error ? error.message : String(error));
   }
+}
+
+// Off the boot graph: it writes Claude Code's config (claudeOnboarding.ts).
+async function markClaudeOnboarded(): Promise<string[]> {
+  return (await import("./claudeOnboarding.js")).ensureClaudeOnboarded();
 }
 
 // Loaded on first delivery, so the daemon's boot graph stays out of
@@ -27105,6 +27114,13 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
             continue;
           }
           if (!parsePollMessage(content) && isAgentLoginScreen(paneContent)) throw signedOutError(agentType, holdScreen(paneContent));
+          if (agentType === "claude" && isClaudeOnboardingScreen(paneContent)) {
+            if (!noteOnboardingRelaunch(requestedId)) throw new InputBlockedError("claude first-run setup persists", CLAUDE_ONBOARDING_HOLD_REASON, holdScreen(paneContent));
+            await assertResumePaneReplaceable(tmuxSession);
+            logDelivery(`Auto-resume ${shortId}: Claude Code first-run setup; marked done in ${(await markClaudeOnboarded()).join(", ") || "configs already marked"}, relaunching`);
+            try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
+            return false;
+          }
           if (!parsePollMessage(content) && isClaudeBypassWarning(paneContent, true)) { await acceptTrustPrompt(tmuxSession); continue; }
           if (isAccountCopyDialog(paneContent) && !parsePollMessage(content) && !forkFromSessionId && await answerAccountCopyDialog(paneContent, { enabled: readConfig()?.claude_account_copy_auto === true,
             sessionId, jsonlPath, account: resumeAccount, accountPrefix: resumeAccountPrefix }, (isRow, dialog) => selectHighlightedOption(tmuxSession, isRow, dialog))) continue;
@@ -28677,7 +28693,7 @@ async function deliverMessageIntoSession(
       // failure it wraps still counts toward the rebuild, or the hold would
       // never end. One count per failure, wrapped or not.
       const wrapped = err instanceof TmuxDeliveryUncertainError ? err.wrappedMessage : undefined;
-      const rebuild = noteUnresolvablePane(sessionId, wrapped ?? msg);
+      const rebuild = noteUnresolvablePane(sessionId, wrapped ?? msg) || (wrapped ?? msg) === ONBOARDING_PANE_ERROR;
       if (isDeliveryVerdict(err) && !rebuild) throw err;
       const rebuilds = paneRebuilds.get(sessionId) ?? 0;
       if (rebuild && rebuilds >= PANE_REBUILD_CAP) {
@@ -31804,6 +31820,7 @@ async function main(): Promise<void> {
   // routes attached below need; /hook/status answers 503 until its handler
   // registers at the end of boot (setHookStatusSink).
   hookServer = startHookServer();
+  void markClaudeOnboarded().then((files) => files.forEach((f) => log(`Marked Claude Code first-run setup done in ${f}`)), () => {});
   // Every echo this daemon uploads names the delivery it settles. Nothing
   // above has awaited since syncService was built, so no upload precedes it.
   syncService.setDeliveryEchoes(deliveryEchoLedger());
