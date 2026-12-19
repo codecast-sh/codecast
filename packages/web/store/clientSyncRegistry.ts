@@ -523,13 +523,8 @@ export const CLIENT_SYNC_REGISTRY = {
   // Whom a priority can be passed to (priorities.takers), per short id: its team's people, not
   // necessarily the open workspace's roster. Fed while its Pass to… is open (hooks/usePriorityTakers).
   priorityTakers: { sync: { isDelta: true, deepFields: ["people"] }, feeds: ["priorities.takers"] },
-  // A decision's team thread (store/decisionThreadTypes.ts).
-  // decisionThreads: who answers for a decision (decisionThread.owner), one row
-  // per decision a surface links from.
-  // decisionComments: every entry, keyed by its review_comments id. Delta:
-  // each surface feeds its own decision and must not evict the others. A
-  // comment paints from its stub, keyed by the client id it was sent with,
-  // until the server row carrying that client id supersedes it.
+  // Who answers for a decision (decisionThread.owner, store/decisionThreadTypes.ts),
+  // one row per decision a surface links from.
   decisionThreads: {
     persistence: { kind: "collection", key: "decisionThreads" },
     hydration: { phase: "deferred" },
@@ -537,15 +532,7 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["owner"] },
     feeds: ["decisionThread.owner"],
   },
-  decisionComments: {
-    persistence: { kind: "collection", key: "decisionComments" },
-    hydration: { phase: "deferred" },
-    sync: { isDelta: true, altKey: "client_id", deepFields: ["event_to_names"] },
-    // Edit, delete and resolve paint here first and are held until the echo.
-    localFirst: true,
-    indexes: "_id, decision_id, created_at",
-    feeds: ["decisionThread.thread"],
-  },
+
   // Side answers (`/btw` in a conversation's composer, convex/sideAnswers.ts):
   // the viewer's own questions about a conversation and the cheap model's
   // answers, shown in the Ask panel and never in the transcript. Delta: each
@@ -865,8 +852,7 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     sync: { isDelta: true },
     indexes: "_id, kind, team_id, channel_id, conversation_id, task_id",
-    // decisionThread.myThreads: the viewer's decision threads, so a decision's row shows its unread.
-    feeds: ["threads.listMine", "threads.listMineRows", "decisionThread.myThreads"],
+    feeds: ["threads.listMine", "threads.listMineRows"],
   },
   // A published page's Threads slice (threads.listMine payload.pages): title,
   // slug and the newest comments of each page discussion, keyed by artifact
@@ -2530,7 +2516,6 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   orgTemplateInstances: "shared",
   orgWaiting: "shared",
   decisionThreads: "shared",
-  decisionComments: "shared",
   sideAnswers: "shared",
   sessionRecaps: "shared",
   taskEvidence: "shared",

@@ -542,7 +542,6 @@ export const DELETE_ACTIONS: ReadonlySet<string> = new Set<string>([
   "deleteTrigger", // the trigger task and its rows
   "deleteComment", // the comment (its id rides the receipt result)
   "deleteCodeComment", // the code comment
-  "deleteDecisionComment", // the decision thread comment
   "deletePriorityCorrection", // tombstones the correction (deleted_at)
   "deleteSavedView", // the saved view
   "deleteProjectUpdate", // the project update

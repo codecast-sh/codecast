@@ -16,8 +16,8 @@ import { cn } from "../../lib/utils";
 /** `askerName` names the session when it is the one that asked, where the
  *  surface calls it by what it is (a line run's session is titled after its
  *  pipeline step). `conversationId` is the asking session, for a caller holding a
- *  decision the store's list may lack. The other props are accepted for the callers' sake. */
-export function DecisionDiscussion({ decisionId, className, askerName, conversationId }: { decisionId: string; compact?: boolean; className?: string; open?: boolean; askerName?: string; title?: boolean; conversationId?: string }) {
+ *  decision the store's list may lack. */
+export function DecisionDiscussion({ decisionId, className, askerName, conversationId }: { decisionId: string; className?: string; askerName?: string; conversationId?: string }) {
   const t = useT();
   // The server names the owner (decisionOwner): the asker when it answers for itself, else the run's starter, the lead role's session or the workspace agent.
   const { ready, owner } = useDecisionOwner(decisionId);
