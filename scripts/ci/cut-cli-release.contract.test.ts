@@ -194,3 +194,64 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
     expect(step("Upload the staging objects to R2").run).toContain('echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"');
   });
 });
+
+describe("the version lives on the tag (ct-112573)", () => {
+  /** The identity step against an origin holding `tags`, a latest.json naming `latest`, and the inputs given. */
+  async function resolve(opts: { tags: string[]; latest: string; version?: string }) {
+    const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const root = mkdtempSync(join(tmpdir(), "cut-version-"));
+    const git = (cwd: string, ...a: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", cwd, ...a]).stdout.toString().trim();
+    try {
+      git(root, "init", "-q", "--bare", "-b", "main", "origin.git");
+      git(root, "clone", "-q", join(root, "origin.git"), "work");
+      const work = join(root, "work");
+      git(work, "commit", "-q", "--allow-empty", "-m", "c");
+      for (const t of opts.tags) git(work, "tag", t);
+      git(work, "push", "-q", "--tags", "origin", "HEAD:main");
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "curl"), `#!/bin/sh\necho '{"version":"${opts.latest}"}'\n`, { mode: 0o755 });
+      const env = join(root, "env");
+      const child = Bun.spawn(["bash", "-c", step("Resolve the release identity").run], {
+        cwd: work,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_ENV: env, REQUESTED_SOURCE: "", REQUESTED_VERSION: opts.version ?? "" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [code, out] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+      let written = "";
+      try { written = readFileSync(env, "utf8"); } catch {}
+      return { code, out, version: /RELEASE_VERSION=(.*)/.exec(written)?.[1] ?? null };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("the driver's version is cut as given", async () => {
+    expect(await resolve({ tags: ["v1.1.10"], latest: "1.1.10", version: "1.1.14" })).toMatchObject({ code: 0, version: "1.1.14" });
+  });
+
+  test("with none given (GitHub's fallback), one past the highest of the tags and latest.json, by number not by text", async () => {
+    expect(await resolve({ tags: ["v1.1.9", "v1.1.10", "v1.0.99"], latest: "1.1.8" })).toMatchObject({ code: 0, version: "1.1.11" });
+    expect(await resolve({ tags: ["v1.1.9"], latest: "1.1.12" })).toMatchObject({ code: 0, version: "1.1.13" });
+  });
+
+  test("a version whose tag exists is refused", async () => {
+    expect(await resolve({ tags: ["v1.1.10"], latest: "1.1.9", version: "1.1.10" })).toMatchObject({ code: 1, out: expect.stringContaining("tag v1.1.10 already exists") });
+  });
+
+  test("nothing reads or bumps main's package.json version, and finalize is dispatched without a predecessor", () => {
+    expect(step("Resolve the release identity").run).not.toContain("packages/cli/package.json");
+    expect(JSON.stringify(cut)).not.toContain("previous_version");
+    expect(JSON.stringify(finalize)).not.toContain("previous_version");
+  });
+
+  test("staging objects go under the version's own prefix, where finalize reads them", () => {
+    expect(step("Upload the staging objects to R2").run).toContain('staging="cli/staging/v$RELEASE_VERSION"');
+    const fin = (name: string) => finalize.jobs.finalize.steps.find((s: any) => s.name === name).run as string;
+    expect(fin("Wait for all five mutable staging objects")).toContain('--key "cli/staging/v$RELEASE_VERSION/$artifact"');
+    expect(fin("Download and validate the builder artifacts")).toContain('"s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact"');
+  });
+});

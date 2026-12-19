@@ -28,9 +28,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Usage: ./scripts/deploy.sh [patch|minor|major] [--force] [--no-bump] [--skip-checks]"
-      echo "  patch|minor|major  Version bump type (default: patch)"
+      echo "  patch|minor|major  Which part moves past the highest release so far (default: patch)"
       echo "  --force            Force all remote clients to update immediately"
-      echo "  --no-bump          Redeploy current version (recovery after partial failure)"
+      echo "  --no-bump          Redeploy the published version (recovery after partial failure)"
       echo "  --skip-checks      Skip the pre-deploy typecheck + test gate (NOT recommended)"
       exit 1
       ;;
@@ -86,12 +86,27 @@ BINARIES_DIR="../web/binaries"
 # as a duplicate object).
 ARTIFACTS=(codecast-darwin-arm64 codecast-darwin-x64 codecast-linux-arm64 codecast-linux-x64 codecast-windows-x64.exe)
 
-# Version bump (package.json is the single source of truth — update.ts imports it)
-OLD_VERSION=$(jq -r '.version' package.json)
+# The version lives on its release tag (ct-112573): one past the highest v* tag and the
+# published latest.json, never a bump committed to main. The release is cut from HEAD,
+# which must be on main. R2 is the authoritative latest.json; dl.codecast.sh serves it.
+REPO_ROOT="$(cd ../.. && pwd)"
+git fetch -q origin main --tags
+SOURCE_SHA=$(git rev-parse HEAD)
+if ! git merge-base --is-ancestor "$SOURCE_SHA" origin/main; then
+  echo "ABORT: HEAD ($SOURCE_SHA) is not on origin/main; a release is cut from a main commit." >&2
+  exit 1
+fi
+# Two commands, not a pipe: `set -e` ignores a failing left-hand side, and a
+# download that quietly produced nothing would compare against an empty string.
+aws s3 cp "s3://$R2_BUCKET/latest.json" /tmp/codecast-published-latest.json \
+  --endpoint-url "$R2_ENDPOINT"
+PUBLISHED_VERSION=$(jq -r '.version' /tmp/codecast-published-latest.json)
 if [[ "$NO_BUMP" == "true" ]]; then
-  VERSION="$OLD_VERSION"
+  VERSION="$PUBLISHED_VERSION"
 else
-  IFS='.' read -r MAJOR MINOR PATCH <<< "$OLD_VERSION"
+  HIGHEST=$( { git ls-remote --tags --refs origin 'refs/tags/v*' | sed -E 's#.*refs/tags/v##'; echo "$PUBLISHED_VERSION"; } |
+    { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+  IFS='.' read -r MAJOR MINOR PATCH <<< "$HIGHEST"
   case "$BUMP_TYPE" in
     major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
     minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
@@ -99,17 +114,6 @@ else
   esac
   VERSION="$MAJOR.$MINOR.$PATCH"
 fi
-
-# The bump is arithmetic on a local file, so a checkout behind main computes a
-# version that is already live and this script would then overwrite it with
-# older bytes. Compare against the published manifest before writing anything.
-# R2 is the authoritative copy; dl.codecast.sh serves it. (ct-49566)
-REPO_ROOT="$(cd ../.. && pwd)"
-# Two commands, not a pipe: `set -e` ignores a failing left-hand side, and a
-# download that quietly produced nothing would compare against an empty string.
-aws s3 cp "s3://$R2_BUCKET/latest.json" /tmp/codecast-published-latest.json \
-  --endpoint-url "$R2_ENDPOINT"
-PUBLISHED_VERSION=$(jq -r '.version' /tmp/codecast-published-latest.json)
 GATE_ARGS=(--channel "CLI" --published "$PUBLISHED_VERSION" --next "$VERSION")
 # --no-bump exists to republish the current version after a partial failure.
 if [[ "$NO_BUMP" == "true" ]]; then
@@ -117,12 +121,10 @@ if [[ "$NO_BUMP" == "true" ]]; then
 fi
 bun "$REPO_ROOT/scripts/ci/release-version-gate.ts" "${GATE_ARGS[@]}"
 
-if [[ "$NO_BUMP" == "true" ]]; then
-  echo "Redeploying v$VERSION (no bump)"
-else
-  jq --arg v "$VERSION" '.version = $v' package.json > package.json.tmp && mv package.json.tmp package.json
-  echo "Version: $OLD_VERSION -> $VERSION"
-fi
+# The build embeds package.json's version; the tree gets it back when the script ends.
+trap 'git checkout -q -- package.json npm/package.json npm/checksums.json' EXIT
+jq --arg v "$VERSION" '.version = $v' package.json > package.json.tmp && mv package.json.tmp package.json
+echo "Version: $VERSION from ${SOURCE_SHA:0:10}"
 
 echo "Deploying codecast CLI v$VERSION"
 
@@ -234,12 +236,11 @@ jq -n \
   '{"darwin-arm64":$da,"darwin-x64":$dx,"linux-arm64":$la,"linux-x64":$lx,"windows-x64":$wx}' \
   > npm/checksums.json
 
-# Commit version bump
-if [[ "$NO_BUMP" == "false" ]]; then
-  git add package.json npm/package.json npm/checksums.json
-  git commit -m "chore(cli): bump version to $VERSION"
-  git push
+# The release tag on the source commit: the version's only record in git.
+if ! git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+  git tag -a "v$VERSION" "$SOURCE_SHA" -m "Codecast CLI $VERSION"
 fi
+git push origin "refs/tags/v$VERSION" || echo "  WARNING: pushing tag v$VERSION failed — rerun: git push origin refs/tags/v$VERSION"
 
 if [[ "$FORCE_UPDATE" == "true" ]]; then
   echo ""
@@ -264,7 +265,7 @@ if gh release view "v$VERSION" >/dev/null 2>&1; then
   gh release upload "v$VERSION" "${RELEASE_FILES[@]}" --clobber \
     || echo "  WARNING: asset refresh failed (non-fatal)"
 else
-  gh release create "v$VERSION" "${RELEASE_FILES[@]}" --generate-notes \
+  gh release create "v$VERSION" "${RELEASE_FILES[@]}" --verify-tag --generate-notes \
     || echo "  WARNING: GitHub release failed (non-fatal) — rerun: gh release create v$VERSION with the files in $BINARIES_DIR"
 fi
 

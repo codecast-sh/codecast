@@ -7,16 +7,18 @@ name: Finalize pre-uploaded CLI release
 # hands in as ci_verdict, instead of GitHub's verify job. A dry run checks the
 # identity, rebuilds the non-macOS binaries against the builder's manifest and
 # checks the verdict, and writes nothing anywhere.
+#
+# The version lives on its tag, an annotated vX on the source commit itself:
+# nothing is committed to main. latest.json moves only forward: a release that
+# finishes after a newer one (codecast's machines overlap a cut with the
+# previous finalize) tags and publishes its GitHub release, and leaves
+# latest.json to the newer one.
 
 on:
   workflow_dispatch:
     inputs:
       version:
         description: Semver to publish
-        required: true
-        type: string
-      previous_version:
-        description: Exact currently published predecessor
         required: true
         type: string
       source_commit:
@@ -58,7 +60,6 @@ concurrency:
 env:
   R2_BUCKET: codecast
   RELEASE_VERSION: ${{ inputs.version }}
-  PREVIOUS_VERSION: ${{ inputs.previous_version }}
   SOURCE_COMMIT: ${{ inputs.source_commit }}
   EXPECTED_ARTIFACTS_JSON: ${{ inputs.artifact_manifest }}
   UPLOADED_AFTER: ${{ inputs.uploaded_after }}
@@ -95,8 +96,6 @@ jobs:
           gh --version
 
       - name: Validate immutable release identity and source
-        env:
-          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -108,9 +107,8 @@ jobs:
             codecast-windows-x64.exe
           )
 
-          if [[ ! "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
-            [[ ! "$PREVIOUS_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::versions must be canonical three-part semvers"
+          if [[ ! "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::version must be a canonical three-part semver"
             exit 1
           fi
           if [[ ! "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
@@ -127,15 +125,6 @@ jobs:
             exit 1
           fi
           date -u -d "$UPLOADED_AFTER" +%s >/dev/null
-
-          IFS=. read -r previous_major previous_minor previous_patch <<<"$PREVIOUS_VERSION"
-          IFS=. read -r release_major release_minor release_patch <<<"$RELEASE_VERSION"
-          if (( release_major != previous_major ||
-            release_minor != previous_minor ||
-            release_patch != previous_patch + 1 )); then
-            echo "::error::release version must be exactly one patch after previous_version"
-            exit 1
-          fi
 
           git fetch origin main --tags
           git checkout --detach origin/main
@@ -212,35 +201,11 @@ jobs:
           # CLI commits that landed on main after it are not carried; they go out with
           # the next release, cut at the new head (ct-102056).
 
-          current=$(jq -r '.version' packages/cli/package.json)
-          if [[ "$current" != "$PREVIOUS_VERSION" && "$current" != "$RELEASE_VERSION" ]]; then
-            echo "::error::main package version is neither the predecessor nor the recovery target"
-            exit 1
-          fi
-
           public_latest=$(curl -fsSL --retry 5 --retry-all-errors \
             --connect-timeout 20 --max-time 120 \
             -H 'Cache-Control: no-cache' \
             "https://dl.codecast.sh/latest.json")
           public_version=$(jq -r '.version' <<<"$public_latest")
-          public_predecessor="$PREVIOUS_VERSION"
-          if [[ "$public_version" != "$PREVIOUS_VERSION" &&
-            "$public_version" != "$RELEASE_VERSION" ]]; then
-            # A predecessor this workflow tagged and bumped but never published (its
-            # run stopped before latest.json, dp-6847) leaves main one version past the
-            # public one, and every later cut builds on main's. Its GitHub release is
-            # still a draft: this release goes out over it, from the public version.
-            unpublished=$(gh release view "v$PREVIOUS_VERSION" --json isDraft --jq .isDraft 2>/dev/null || true)
-            if [[ "$public_version" == "$previous_major.$previous_minor.$((previous_patch - 1))" &&
-              "$unpublished" == "true" ]]; then
-              echo "v$PREVIOUS_VERSION was never published; releasing $RELEASE_VERSION over $public_version"
-              public_predecessor="$public_version"
-            else
-              echo "::error::public latest.json is neither the predecessor nor the recovery target"
-              exit 1
-            fi
-          fi
-          echo "PUBLIC_PREDECESSOR=$public_predecessor" >> "$GITHUB_ENV"
           public_source=$(jq -r '.sourceCommit // ""' <<<"$public_latest")
           if [[ "$public_version" == "$RELEASE_VERSION" && "$public_source" != "$SOURCE_COMMIT" ]]; then
             echo "::error::$RELEASE_VERSION is already public from $public_source, not $SOURCE_COMMIT"
@@ -367,7 +332,7 @@ jobs:
               fi
               metadata=$(aws s3api head-object \
                 --bucket "$R2_BUCKET" \
-                --key "$artifact" \
+                --key "cli/staging/v$RELEASE_VERSION/$artifact" \
                 --endpoint-url "$R2_ENDPOINT")
               modified=$(jq -r '.LastModified' <<<"$metadata")
               bytes=$(jq -r '.ContentLength' <<<"$metadata")
@@ -424,7 +389,7 @@ jobs:
             if grep -Fxq "$artifact" $RUNNER_TEMP/cli-fallback-ready; then
               cp "$RUNNER_TEMP/cli-fallback/$artifact" "$RUNNER_TEMP/cli-release/$artifact"
             else
-              aws s3 cp "s3://$R2_BUCKET/$artifact" "$RUNNER_TEMP/cli-release/$artifact" \
+              aws s3 cp "s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact" "$RUNNER_TEMP/cli-release/$artifact" \
                 --endpoint-url "$R2_ENDPOINT" \
                 --no-progress
             fi
@@ -694,73 +659,31 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
           exit "$failed"
 
-      - name: Revalidate main and atomically publish version commit and tag
+      - name: Tag the source commit
         if: ${{ !inputs.dry_run }}
-        id: version_commit
         shell: bash
         run: |
           set -euo pipefail
           git fetch origin main --tags
-          git checkout main
-          git pull --ff-only origin main
-          git merge-base --is-ancestor "$SOURCE_COMMIT" HEAD
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          # The tag names exactly what the binaries hold: SOURCE_COMMIT plus the
-          # version bump, as a commit whose parent is SOURCE_COMMIT. Main's head may
-          # carry later CLI commits the release does not, so main gets its own bump
-          # commit and the tag never points at it (ct-102056).
+          git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          # The tag is the version: an annotated vX on the very commit the binaries were built from. Nothing is committed
+          # to main. A rerun finds its own tag there; a tag on any other commit is another release's, and stops this one.
           tag="v$RELEASE_VERSION"
-          created_tag=false
-          if git rev-parse "$tag^{commit}" >/dev/null 2>&1; then
-            release_sha=$(git rev-parse "$tag^{commit}")
-            tag_version=$(git show "$release_sha:packages/cli/package.json" | jq -r '.version')
-            tag_changes=$(git diff --name-only "$SOURCE_COMMIT" "$release_sha")
-            if [[ "$(git rev-parse "$release_sha^")" != "$SOURCE_COMMIT" ||
-              "$tag_version" != "$RELEASE_VERSION" ||
-              "$tag_changes" != "packages/cli/package.json" ]]; then
-              echo "::error::$tag at $release_sha is not $SOURCE_COMMIT plus the $RELEASE_VERSION bump"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            tagged=$(git rev-parse "$tag^{commit}")
+            if [[ "$tagged" != "$SOURCE_COMMIT" ]]; then
+              echo "::error::$tag is on $tagged, not $SOURCE_COMMIT"
               exit 1
             fi
           else
-            mode=$(git ls-tree "$SOURCE_COMMIT" packages/cli/package.json | awk '{print $1}')
-            blob=$(git show "$SOURCE_COMMIT:packages/cli/package.json" |
-              jq --arg version "$RELEASE_VERSION" '.version = $version' |
-              git hash-object -w --stdin)
-            export GIT_INDEX_FILE=$RUNNER_TEMP/release-index
-            git read-tree "$SOURCE_COMMIT"
-            git update-index --cacheinfo "$mode,$blob,packages/cli/package.json"
-            tree=$(git write-tree)
-            unset GIT_INDEX_FILE
-            release_sha=$(git commit-tree "$tree" -p "$SOURCE_COMMIT" \
-              -m "chore(cli): release $RELEASE_VERSION")
-            git tag -a "$tag" "$release_sha" -m "Codecast CLI $RELEASE_VERSION"
-            created_tag=true
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" "$SOURCE_COMMIT" -m "Codecast CLI $RELEASE_VERSION"
           fi
-
-          current=$(jq -r '.version' packages/cli/package.json)
-          refs=()
-          if [[ "$current" == "$PREVIOUS_VERSION" ]]; then
-            jq --arg version "$RELEASE_VERSION" '.version = $version' \
-              packages/cli/package.json > $RUNNER_TEMP/cli-package.json
-            mv $RUNNER_TEMP/cli-package.json packages/cli/package.json
-            git add packages/cli/package.json
-            git commit -m "chore(cli): bump version to $RELEASE_VERSION"
-            refs+=(HEAD:main)
-          elif [[ "$current" != "$RELEASE_VERSION" ]]; then
-            echo "::error::main package version changed to unexpected $current"
-            exit 1
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            git push origin "refs/tags/$tag"
           fi
-          if [[ "$created_tag" == true ]] ||
-            ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
-            refs+=("refs/tags/$tag")
-          fi
-          if (( ${#refs[@]} )); then
-            git push --atomic origin "${refs[@]}"
-          fi
-          echo "release_sha=$release_sha" >> "$GITHUB_OUTPUT"
-          echo "Release commit: \`$release_sha\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release tag: \`$tag\` on \`$SOURCE_COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or verify GitHub release
         if: ${{ !inputs.dry_run }}
@@ -909,44 +832,21 @@ jobs:
             exit 1
           fi
 
-      - name: Publish latest.json last
+      # Detached Ed25519 signature over the exact bytes the next step publishes. Clients
+      # refuse a latest.json that no pinned key signed
+      # (docs/architecture/release-signing.md), so a missing key fails the run.
+      - name: Sign latest.json
         if: ${{ !inputs.dry_run }}
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          RELEASE_MANIFEST_SIGNING_KEY: ${{ secrets.RELEASE_MANIFEST_SIGNING_KEY }}
+          RELEASE_MANIFEST_KEY_ID: ${{ secrets.RELEASE_MANIFEST_KEY_ID }}
         shell: bash
         run: |
           set -euo pipefail
           prefix=$(cat $RUNNER_TEMP/cli-release-prefix)
-          aws s3 cp "s3://$R2_BUCKET/latest.json" $RUNNER_TEMP/current-r2-latest.json \
-            --endpoint-url "$R2_ENDPOINT" \
-            --no-progress
-          current_public=$(curl -fsSL \
-            --retry 5 --retry-all-errors \
-            --connect-timeout 20 --max-time 120 \
-            -H 'Cache-Control: no-cache' \
-            "https://dl.codecast.sh/latest.json")
-          current_r2_version=$(jq -r '.version' $RUNNER_TEMP/current-r2-latest.json)
-          current_public_version=$(jq -r '.version' <<<"$current_public")
-          if [[ "$current_public_version" != "$current_r2_version" ]]; then
-            echo "::error::public and authoritative latest.json versions disagree"
-            exit 1
-          fi
-          current_version="$current_r2_version"
-          if [[ "$current_version" == "$RELEASE_VERSION" ]]; then
-            released=$(jq -r '.released' $RUNNER_TEMP/current-r2-latest.json)
-          elif [[ "$current_version" == "${PUBLIC_PREDECESSOR:-$PREVIOUS_VERSION}" ]]; then
-            released=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          else
-            echo "::error::refusing to overwrite unexpected public version $current_version"
-            exit 1
-          fi
-
           jq -n \
             --arg version "$RELEASE_VERSION" \
-            --arg released "$released" \
+            --arg released "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg source "$SOURCE_COMMIT" \
             --arg prefix "https://dl.codecast.sh/$prefix" \
             --slurpfile expected $RUNNER_TEMP/release-expected.json \
@@ -977,34 +877,6 @@ jobs:
                 }
               }
             }' > $RUNNER_TEMP/cli-release/latest.json
-
-          # The previous signature goes first, so the only gap a client can
-          # see is "unsigned" (refused for one poll, retried on the next),
-          # never a signature over other bytes. The sign step below uploads
-          # the new signature.
-          aws s3 rm "s3://$R2_BUCKET/latest.json.sig" --endpoint-url "$R2_ENDPOINT" --only-show-errors || true
-          aws s3 cp $RUNNER_TEMP/cli-release/latest.json "s3://$R2_BUCKET/latest.json" \
-            --endpoint-url "$R2_ENDPOINT" \
-            --content-type application/json \
-            --cache-control "no-cache, no-store, must-revalidate" \
-            --metadata "version=$RELEASE_VERSION,source-sha=$SOURCE_COMMIT" \
-            --no-progress
-
-      # Detached Ed25519 signature over the exact bytes just published. Clients
-      # refuse a latest.json that no pinned key signed
-      # (docs/architecture/release-signing.md), so a missing key fails the run.
-      - name: Sign latest.json
-        if: ${{ !inputs.dry_run }}
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          RELEASE_MANIFEST_SIGNING_KEY: ${{ secrets.RELEASE_MANIFEST_SIGNING_KEY }}
-          RELEASE_MANIFEST_KEY_ID: ${{ secrets.RELEASE_MANIFEST_KEY_ID }}
-        shell: bash
-        run: |
-          set -euo pipefail
           if [[ -z "${RELEASE_MANIFEST_SIGNING_KEY:-}" || -z "${RELEASE_MANIFEST_KEY_ID:-}" ]]; then
             echo "::error::no release manifest signing key configured; clients refuse the unsigned latest.json"
             exit 1
@@ -1019,6 +891,63 @@ jobs:
             --manifest $RUNNER_TEMP/cli-release/latest.json \
             --key-id "$RELEASE_MANIFEST_KEY_ID" \
             --out $RUNNER_TEMP/cli-release/latest.json.sig
+
+      # Only over an older version. The read, the compare and both writes run under one lock on the host, so two
+      # finalizes (codecast's machines overlap releases) never interleave a manifest with the other's signature, and a
+      # release that finishes after a newer one publishes nothing here: SUPERSEDED tells the steps after it.
+      - name: Publish latest.json last
+        if: ${{ !inputs.dry_run }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec 9>"${LATEST_JSON_LOCK:-/tmp/codecast-cli-latest-json.lock}"
+          flock 9
+          aws s3 cp "s3://$R2_BUCKET/latest.json" $RUNNER_TEMP/current-r2-latest.json \
+            --endpoint-url "$R2_ENDPOINT" \
+            --no-progress
+          current_version=$(jq -r '.version' $RUNNER_TEMP/current-r2-latest.json)
+          current_source=$(jq -r '.sourceCommit // ""' $RUNNER_TEMP/current-r2-latest.json)
+          newer() {
+            local a b i
+            IFS=. read -r -a a <<<"$1"
+            IFS=. read -r -a b <<<"$2"
+            for i in 0 1 2; do
+              (( a[i] > b[i] )) && return 0
+              (( a[i] < b[i] )) && return 1
+            done
+            return 1
+          }
+          if [[ "$current_version" == "$RELEASE_VERSION" ]]; then
+            if [[ "$current_source" != "$SOURCE_COMMIT" ]]; then
+              echo "::error::$RELEASE_VERSION is already public from $current_source, not $SOURCE_COMMIT"
+              exit 1
+            fi
+            # A rerun: this release is the public one already.
+            cp $RUNNER_TEMP/current-r2-latest.json $RUNNER_TEMP/cli-release/latest.json
+            echo "$RELEASE_VERSION is already public"
+            exit 0
+          fi
+          if ! newer "$RELEASE_VERSION" "$current_version"; then
+            echo "SUPERSEDED=true" >> "$GITHUB_ENV"
+            echo "::notice::superseded: latest.json already names $current_version, newer than $RELEASE_VERSION; it is left as it is"
+            echo "- Superseded by $current_version: latest.json not written" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The previous signature goes first, so the only gap a client can
+          # see is "unsigned" (refused for one poll, retried on the next),
+          # never a signature over other bytes.
+          aws s3 rm "s3://$R2_BUCKET/latest.json.sig" --endpoint-url "$R2_ENDPOINT" --only-show-errors || true
+          aws s3 cp $RUNNER_TEMP/cli-release/latest.json "s3://$R2_BUCKET/latest.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type application/json \
+            --cache-control "no-cache, no-store, must-revalidate" \
+            --metadata "version=$RELEASE_VERSION,source-sha=$SOURCE_COMMIT" \
+            --no-progress
           aws s3 cp $RUNNER_TEMP/cli-release/latest.json.sig "s3://$R2_BUCKET/latest.json.sig" \
             --endpoint-url "$R2_ENDPOINT" \
             --content-type application/json \
@@ -1031,6 +960,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "${SUPERSEDED:-}" == "true" ]]; then
+            echo "superseded: latest.json names a newer release"
+            exit 0
+          fi
           expected_manifest_sha=$(sha256sum $RUNNER_TEMP/cli-release/latest.json | awk '{print $1}')
           matched=false
           for attempt in $(seq 1 20); do
@@ -1094,6 +1027,13 @@ jobs:
             codecast-linux-x64
             codecast-windows-x64.exe
           )
+          # The version's staging objects, now copied to their immutable keys, are not needed again.
+          aws s3 rm "s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/" --recursive \
+            --endpoint-url "$R2_ENDPOINT" --only-show-errors || true
+          # The stable aliases follow latest.json: a superseded release leaves them on the newer one.
+          if [[ "${SUPERSEDED:-}" == "true" ]]; then
+            exit 0
+          fi
           prefix=$(cat $RUNNER_TEMP/cli-release-prefix)
           for artifact in "${artifacts[@]}"; do
             expected=$(sha256sum "$RUNNER_TEMP/cli-release/$artifact" | awk '{print $1}')

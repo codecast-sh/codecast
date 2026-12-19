@@ -88,6 +88,16 @@ describe("republishLanded", () => {
     expect(castVersionNeeded(checkout)).toBeNull();
   });
 
+  test("with release tags, the cast needed is the one after the newest tag the tree holds (ct-112573)", () => {
+    const tree = path.join(dir, "tagged");
+    write(tree, "packages/cli/package.json", JSON.stringify({ name: "@codecast/cli", version: "1.1.319" }));
+    git(tree, "init", "-q", "-b", "main");
+    git(tree, "add", ".");
+    git(tree, "commit", "-qm", "c");
+    git(tree, "tag", "-a", "v1.1.540", "-m", "v1.1.540");
+    expect(castVersionNeeded(tree)).toBe("v1.1.541");
+  });
+
   test("a failed publish says why; a tree that cannot be made names the command", async () => {
     const tree = async <T,>(fn: (d: string) => Promise<T>) => fn("/tree");
     expect(await republishLanded(landed, { tree, publish: async () => ({ republished: "none" as const, why: "both publishes failed" }) })).toBe("The line profile and deploy targets it changed were not republished: both publishes failed.");
