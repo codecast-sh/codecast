@@ -157,6 +157,7 @@ export function AnswerControls({
                 { borderRadius: look.radius, borderColor: look.border, backgroundColor: look.surface },
                 picked && { borderColor: look.picked, backgroundColor: mixColor(look.picked, 8, 'transparent') },
                 revising === i && { borderColor: look.accent },
+                !!held && { opacity: 0.45 },
               ]}
             >
               {kind === 'multi' ? (

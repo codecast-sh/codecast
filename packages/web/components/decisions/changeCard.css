@@ -380,6 +380,9 @@
 .cc-verdict.is-open { border-color: var(--cc-tone); background: color-mix(in srgb, var(--cc-tone) 16%, transparent); font-weight: 500; }
 .cc-verdict-check { color: var(--cc-tone-ink); flex-shrink: 0; }
 /* Ship while a failing case is still red: drawn back, so the eye goes to the suggested answer. */
+/* Held while a note sits in the box (heldForWords): plainly not pressable until it is sent or cleared. */
+.cc-verdict.is-held, .cc-verdict.is-held:hover, .cc-verdicts.is-described .cc-verdict.is-held { opacity: 0.45; cursor: not-allowed; background: transparent; border-color: var(--sol-border); box-shadow: none; }
+.cc-verdict.is-held:active { transform: none; }
 .cc-verdict.is-weak { border-style: dashed; color: var(--sol-text-muted); background: transparent; }
 /* Every surface draws a weak Ship the same: dashed, with the failing count
    in a small red tag inside the button. */
