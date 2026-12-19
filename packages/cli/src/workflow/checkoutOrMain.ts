@@ -2,7 +2,7 @@
 // destroyed its worktree while Go live waited on the deploy, every git and cast call there failed from then on, and
 // the wait missed dp-7313 going live and stopped at Deploy stuck four hours in. Reads that only need the repository
 // (fetch, ancestry, the server's records) go to its main checkout once the station's own is gone.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../proc.js";
 import * as fs from "node:fs";
 
 /** The directory to work in now: `cwd` while it exists, else the repository's main checkout, read while `cwd` still
