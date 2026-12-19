@@ -1,12 +1,15 @@
-// The folder a compose link to a priority opens the composer in, so the session lands
-// where its link to a team priority can hold (dispatch createSession keeps a
-// session in the team its folder rule names, and never widens sharing): a
+// The folder a new session on a priority opens the composer in (New session, a
+// compose link to it, the phone's sheet): the priority's own folder, where the
+// newest of the person's sessions on it ran (priorityOwnFolder). Without one, a
+// folder where its link to a team priority can hold (dispatch createSession
+// keeps a session in the team its folder rule names, and never widens sharing): a
 // folder the person maps to the priority's team with auto-share, the most
 // recently used first; else one mapped to that team without auto-share (its
 // session stays as private as the folder keeps it: sharing is the person's
 // own pick, never a default this sets); else nothing, and the composer starts
 // where it always does. Both apps.
 import { matchDirectoryMapping } from "@codecast/shared/team/directoryRules";
+import type { PriorityItem } from "@codecast/shared/contracts/priorities";
 import { lookup } from "./liveEntities";
 import { pathOnMyMachines, type MachineCandidate } from "./machinePicker";
 import { settingsDataKey } from "./settingsData";
@@ -42,10 +45,21 @@ export function startFolderFor(
   return mapped ? { path: mapped } : null;
 }
 
-/** The store's rows a priority's workspace comes from: the list's, else the detail's own copy (lib/priorityDetail `base`). */
+/** The priority's own folder: the one the newest of its sessions the person started ran in (the server sends `folder` to them alone), on one of their machines. */
+export function priorityOwnFolder(items: readonly PriorityItem[] | undefined, usable: (path: string) => boolean = () => true): StartFolder | null {
+  let newest: { folder: string; at: number } | null = null;
+  for (const i of items ?? []) {
+    if (i.kind !== "session" || !i.folder || !usable(i.folder)) continue;
+    if (!newest || i.last_active_at > newest.at) newest = { folder: i.folder, at: i.last_active_at };
+  }
+  return newest ? { path: newest.folder } : null;
+}
+
+type RowFields = { workspace?: string; items?: PriorityItem[] };
+/** The store's rows a priority comes from: the list's, else the detail's own copy (lib/priorityDetail `base`); the detail's full items when it holds them. */
 type PriorityRowsState = {
-  priorities?: Record<string, { workspace?: string } | undefined>;
-  priorityDetails?: Record<string, { base?: { workspace?: string } } | undefined>;
+  priorities?: Record<string, RowFields | undefined>;
+  priorityDetails?: Record<string, { base?: RowFields; items?: PriorityItem[] } | undefined>;
 };
 
 /** A priority's workspace from whichever row the store holds: the list's, else its detail's (one opened from its page or a pill, off the list). */
@@ -61,9 +75,12 @@ type StartFolderState = PriorityRowsState & {
   machineRoster?: ReadonlyArray<Pick<MachineCandidate, "local_project_roots">>;
 };
 
-/** The Start folder for priority `shortId` off the store, or null (lib/priorityStartFolder startFolderFor). */
+/** The Start folder for priority `shortId` off the store: its own folder (priorityOwnFolder), else one mapped to its team (startFolderFor), else null. */
 export function startFolderInStore(st: StartFolderState, shortId: string): StartFolder | null {
-  return workspaceStartFolderInStore(st, priorityWorkspaceIn(st, shortId));
+  const detail = lookup(st.priorityDetails as Record<string, any>, shortId) as { base?: RowFields; items?: PriorityItem[] } | undefined;
+  const items = detail?.items ?? (lookup(st.priorities as Record<string, any>, shortId) as RowFields | undefined)?.items ?? detail?.base?.items;
+  const roster = (st.machineRoster ?? []) as MachineCandidate[];
+  return priorityOwnFolder(items, (p) => pathOnMyMachines(roster, p)) ?? workspaceStartFolderInStore(st, priorityWorkspaceIn(st, shortId));
 }
 
 /** The Start folder for a workspace (`team:<id>`) off the store, or null: a team task's start uses it too (lib/taskCompose). */

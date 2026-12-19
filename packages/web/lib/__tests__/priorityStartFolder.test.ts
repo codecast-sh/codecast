@@ -45,3 +45,33 @@ test("off the store, a priority the list does not hold reads its workspace off i
   expect(startFolderInStore(st as any, "pri-7")).toEqual({ path: "/code/codecast/web" });
   expect(startFolderInStore({ ...st, priorityDetails: {} } as any, "pri-7")).toBeNull();
 });
+
+const session = (id: string, at: number, folder?: string) => ({ kind: "session", id, short_id: id, title: id, state: "idle", session_state: "idle", last_active_at: at, mine: true, started_by_viewer: true, ...(folder ? { folder } : {}) });
+
+test("its own folder: the newest of its sessions that carries one on the person's machines", async () => {
+  const { priorityOwnFolder } = await import("../priorityStartFolder");
+  const items = [session("a", 1, "/code/union"), session("b", 3, "/elsewhere/app"), session("c", 2, "/code/codecast"), session("d", 9), { kind: "task", id: "t", last_active_at: 99 }];
+  expect(priorityOwnFolder(items as any)).toEqual({ path: "/elsewhere/app" });
+  expect(priorityOwnFolder(items as any, (p) => p.startsWith("/code"))).toEqual({ path: "/code/codecast" });
+  expect(priorityOwnFolder([session("d", 9)] as any)).toBeNull();
+  expect(priorityOwnFolder(undefined)).toBeNull();
+});
+
+test("off the store, its own folder wins over the team's; the detail's full items over the list row's", async () => {
+  const { startFolderInStore } = await import("../priorityStartFolder");
+  const { settingsDataKey } = await import("../settingsData");
+  const st = {
+    priorities: { p7: { _id: "p7", short_id: "pri-7", workspace: "team:codecast", items: [session("a", 1, "/code/union")] } },
+    priorityDetails: {} as Record<string, unknown>,
+    settingsData: { [settingsDataKey("directoryMappings", "me")!]: { value: RULES } },
+    currentUser: { _id: "me" },
+    recentProjects: [{ path: "/code/codecast/web" }],
+    machineRoster: [{ local_project_roots: ["/code"] }],
+  };
+  expect(startFolderInStore(st as any, "pri-7")).toEqual({ path: "/code/union" });
+  const full = { ...st, priorityDetails: { p7: { _id: "p7", short_id: "pri-7", items: [session("b", 5, "/code/cc-docs")] } } };
+  expect(startFolderInStore(full as any, "pri-7")).toEqual({ path: "/code/cc-docs" });
+  // Its folder is not on the person's machines: the team's folder, as before.
+  const away = { ...st, priorities: { p7: { ...st.priorities.p7, items: [session("a", 1, "/other/union")] } } };
+  expect(startFolderInStore(away as any, "pri-7")).toEqual({ path: "/code/codecast/web" });
+});
