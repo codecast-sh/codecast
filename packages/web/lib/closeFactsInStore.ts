@@ -22,7 +22,7 @@ export function closeFactsInStore(st: CloseStore, row: CloseRow & { _id: string 
     row,
     (Object.values(st.agentTasks ?? {}) as TaskRow[]).filter((t) => t.originating_conversation_id === row._id && isArmedInjectTrigger(t)).length,
     now,
-    convHasPendingSend(st.pendingMessages?.[row._id], now),
+    convHasPendingSend(st.pendingMessages?.[row._id], now, !!st.sessions?.[row._id]?.has_pending),
     nestedInFlightOf(rows, row._id, now),
     closeTakesDownOf(rows, row._id).length,
   );

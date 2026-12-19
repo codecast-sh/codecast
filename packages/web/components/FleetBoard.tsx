@@ -416,7 +416,9 @@ export function FleetBoard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sessionsWakeSig(s.sessions), inboxScope, meId, teamInboxIdsOf(s), showOld, focusedId, s.sessionsWithQueuedMessages, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.blockedReviveRequestedAt, coarseNow],
   );
-  const pendingSendIds = useMemo(() => sessionsWithPendingSend(s.pendingMessages, coarseNow), [s.pendingMessages, coarseNow]);
+  // The rows' has_pending is read at each coarse tick, not on every heartbeat's new sessions ref.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const pendingSendIds = useMemo(() => sessionsWithPendingSend(s.pendingMessages, coarseNow, s.sessions), [s.pendingMessages, coarseNow]);
   const bands: FleetBands = useMemo(
     () => splitFleetBands(categorized, { queued: s.sessionsWithQueuedMessages, pendingSendIds, now: coarseNow }),
     [categorized, s.sessionsWithQueuedMessages, pendingSendIds, coarseNow],

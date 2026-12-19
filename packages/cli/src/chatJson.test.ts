@@ -32,4 +32,24 @@ describe("cast chat read --json", () => {
     });
     expect(out.messages.map((m) => [m.author_name, m.is_agent, m.text])).toEqual([["anchor", true, "on it"], ["Fix login", true, "done"], ["Cam", false, ""]]);
   });
+
+  test("a line mirrored from Slack names the Slack person, not the workspace bridge", () => {
+    const slack = { provider: "slack", direction: "inbound", user: "U1" };
+    const out = chatReadJson({
+      messages: [
+        { _id: "a", user_id: "bridge", content: "memex", created_at: 1, external: slack, external_author: { name: "Alex Green" } },
+        { _id: "b", user_id: "bridge", content: "deals", created_at: 2, external: { ...slack, user: "U2" }, external_author: { name: "Deal Bot", is_bot: true } },
+        { _id: "c", user_id: "u1", content: "mapped", created_at: 3, external: { ...slack, user: "U3" } },
+        // Typed in codecast and posted out to Slack: stamped, but not from Slack.
+        { _id: "d", user_id: "u1", content: "sent out", created_at: 4, external: { provider: "slack", direction: "outbound" } },
+      ],
+      authors: [{ _id: "bridge", name: "Acme (Slack)", is_bot: true }, { _id: "u1", name: "Cam" }],
+    });
+    expect(out.messages.map((m) => [m.author_name, m.is_agent, m.via])).toEqual([
+      ["Alex Green", false, "slack"],
+      ["Deal Bot", true, "slack"],
+      ["Cam", false, "slack"],
+      ["Cam", false, undefined],
+    ]);
+  });
 });

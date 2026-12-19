@@ -24,6 +24,18 @@ describe('messageUnits', () => {
       { index: 7, text: 'const x = 1', kind: 'code' },
     ]);
   });
+
+  it('makes each table row its own unit, its cells joined like the web joins them', () => {
+    const units = messageUnits(parseMarkdown('Intro.\n\n| # | You say |\n|---|---|\n| 1 | **I run** sessions |\n| 2 | Huddles |\n\nAfter.'));
+    expect(units).toEqual([
+      { index: 0, text: 'Intro.', kind: 'paragraph' },
+      { index: 1, text: '# | You say', kind: 'row' },
+      { index: 2, text: '1 | I run sessions', kind: 'row' },
+      { index: 3, text: '2 | Huddles', kind: 'row' },
+      { index: 4, text: 'After.', kind: 'paragraph' },
+    ]);
+    expect(commentLabel('row')).toBe('Comment on this row');
+  });
 });
 
 describe('placeComments', () => {
