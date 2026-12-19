@@ -21,6 +21,8 @@ export interface RepoIconRow {
   /** `${user_id}|${repo_key}`: a client paints its own pick under this key until this row supersedes it (altKey). */
   client_key: string;
   choice: string;
+  /** Whether a guess is held, even when the choice hides it: the picker offers the way back to it. */
+  has_guess?: boolean;
   guess_image?: string;
   updated_at: number;
 }
@@ -34,6 +36,7 @@ export function toWire(row: any): RepoIconRow {
     repo_key: row.repo_key,
     client_key: `${row.user_id}|${row.repo_key}`,
     choice: row.choice ?? "guess",
+    ...(row.guess_storage_id ? { has_guess: true } : {}),
     ...(drawsGuess(row.choice) && row.guess_storage_id ? { guess_image: String(row.guess_storage_id) } : {}),
     updated_at: row.updated_at,
   };
@@ -58,6 +61,12 @@ export async function guessIsCurrent(ctx: { db: any }, userId: Id<"users">, repo
   return !!row && row.guess_hash === hash && !!row.guess_storage_id;
 }
 
+/** Whether the user already holds as many rows as one person may: the list reads no more than that, so a row past it would never show. */
+async function atCap(ctx: { db: any }, userId: Id<"users">): Promise<boolean> {
+  const held = await ctx.db.query("user_repo_icons").withIndex("by_user_repo", (q: any) => q.eq("user_id", userId)).take(MAX_REPO_ICONS_PER_USER);
+  return held.length >= MAX_REPO_ICONS_PER_USER;
+}
+
 const dropObject = async (ctx: { storage: any }, id: Id<"_storage"> | undefined): Promise<void> => {
   if (!id) return;
   try {
@@ -71,8 +80,7 @@ const dropObject = async (ctx: { storage: any }, id: Id<"_storage"> | undefined)
 export async function recordGuess(ctx: { db: any; storage: any }, userId: Id<"users">, args: { repo_key: string; hash: string; storage_id: Id<"_storage"> }): Promise<{ stored: boolean }> {
   const row = await ownRow(ctx, userId, args.repo_key);
   if (!row) {
-    const held = await ctx.db.query("user_repo_icons").withIndex("by_user_repo", (q: any) => q.eq("user_id", userId)).take(MAX_REPO_ICONS_PER_USER);
-    if (held.length >= MAX_REPO_ICONS_PER_USER) {
+    if (await atCap(ctx, userId)) {
       await dropObject(ctx, args.storage_id);
       return { stored: false };
     }
@@ -88,7 +96,7 @@ export async function recordGuess(ctx: { db: any; storage: any }, userId: Id<"us
   return { stored: true };
 }
 
-/** The person's choice for a repo, on their own row. "guess" with no guess held leaves no row. */
+/** The person's choice for a repo, on their own row. "guess" with no guess held and no row yet leaves no row. */
 export async function setChoice(ctx: { db: any }, userId: Id<"users">, repoKey: string, raw: string): Promise<{ choice: RepoIconChoice }> {
   if (!isGitRemoteKey(repoKey)) throw new Error("That is not a repo");
   const choice = normalizeRepoIconChoice(raw);
@@ -97,9 +105,8 @@ export async function setChoice(ctx: { db: any }, userId: Id<"users">, repoKey: 
   const row = await ownRow(ctx, userId, repoKey);
   if (!row) {
     if (choice === "guess") return { choice };
+    if (await atCap(ctx, userId)) throw new Error(`You can keep icons for at most ${MAX_REPO_ICONS_PER_USER} repos`);
     await ctx.db.insert("user_repo_icons", { user_id: userId, repo_key: repoKey, choice, updated_at: Date.now() });
-  } else if (choice === "guess" && !row.guess_storage_id) {
-    await ctx.db.delete(row._id);
   } else {
     await ctx.db.patch(row._id, { choice: choice === "guess" ? undefined : choice, updated_at: Date.now() });
   }

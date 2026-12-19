@@ -79,7 +79,7 @@ describe("projects.reportRepoIcon", () => {
     expect(await bytesOf(t, held[0]._id)).toBe(png(64, 64));
     const rows = await as(owner).query(api.projects.listRepoIcons, {});
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ repo_key: "github.com/acme/app", client_key: `${owner}|github.com/acme/app`, choice: "guess", guess_image: held[0]._id });
+    expect(rows[0]).toMatchObject({ repo_key: "github.com/acme/app", client_key: `${owner}|github.com/acme/app`, choice: "guess", has_guess: true, guess_image: held[0]._id });
     // The wire row names the object and never carries the bytes.
     expect(JSON.stringify(rows[0])).not.toContain(png(64, 64).slice(0, 40));
     expect(rows[0]).not.toHaveProperty("png");
@@ -121,6 +121,18 @@ describe("projects.reportRepoIcon", () => {
     });
     expect(await report(t)).toEqual({ stored: false });
     expect(await objects(t)).toHaveLength(0);
+  });
+  test("a pick at the cap makes no new row, and a repo already held still takes one", async () => {
+    const { t, owner, as } = await world();
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 500; i++) await ctx.db.insert("user_repo_icons", { user_id: owner, repo_key: `github.com/acme/r${i}`, updated_at: 1 });
+    });
+    const me = as(owner);
+    await expect(me.mutation(api.projects.setRepoIcon, { repo_key: "github.com/acme/app", choice: "letter" })).rejects.toThrow(/at most 500/);
+    await me.mutation(api.projects.setRepoIcon, { repo_key: "github.com/acme/r7", choice: "letter" });
+    const rows = await t.run((ctx) => ctx.db.query("user_repo_icons").collect());
+    expect(rows).toHaveLength(500);
+    expect(rows.find((r) => r.repo_key === "github.com/acme/r7")?.choice).toBe("letter");
   });
   test("refuses a bad token, a key that is no repo key, a non-PNG, a big image and a bad hash", async () => {
     const { t } = await world();
@@ -172,6 +184,7 @@ describe("a guess never beats a choice", () => {
     let [row] = await me.query(api.projects.listRepoIcons, {});
     expect(row.choice).toBe("letter");
     expect(row.guess_image).toBeUndefined();
+    expect(row.has_guess).toBe(true);
     await me.mutation(api.projects.setRepoIcon, { repo_key: "github.com/acme/app", choice: "emoji:🚀" });
     await report(t, { hash: "2222222222222222", png: png(20, 20, 7) });
     [row] = await me.query(api.projects.listRepoIcons, {});
@@ -191,11 +204,14 @@ describe("a guess never beats a choice", () => {
     await report(t);
     expect((await as(owner).query(api.projects.listRepoIcons, {}))[0]).toMatchObject({ choice: "glyph:star" });
   });
-  test("going back to guess with none held leaves no row", async () => {
+  test("going back to guess with none held draws nothing, and the row stays harmless", async () => {
     const { t, as, owner } = await world();
     await as(owner).mutation(api.projects.setRepoIcon, { repo_key: "github.com/acme/app", choice: "letter" });
     await as(owner).mutation(api.projects.setRepoIcon, { repo_key: "github.com/acme/app", choice: "guess" });
-    expect(await t.run((ctx) => ctx.db.query("user_repo_icons").collect())).toEqual([]);
+    const [row] = await as(owner).query(api.projects.listRepoIcons, {});
+    expect(row).toMatchObject({ choice: "guess" });
+    expect(row.guess_image).toBeUndefined();
+    expect(row.has_guess).toBeUndefined();
   });
 });
 
@@ -228,7 +244,7 @@ describe("projects.setRepoIcon", () => {
     await session({ git_remote_url: "https://github.com/acme/app" });
     await report(t);
     await as(mate).mutation(api.projects.setRepoIcon, { repo_key: "github.com/acme/app", choice: "letter" });
-    expect(await as(owner).query(api.projects.listRepoIcons, {})).toMatchObject([{ user_id: owner, choice: "guess" }]);
+    expect(await as(owner).query(api.projects.listRepoIcons, {})).toMatchObject([{ user_id: owner, choice: "guess", has_guess: true }]);
     expect(await as(mate).query(api.projects.listRepoIcons, {})).toMatchObject([{ user_id: mate, choice: "letter" }]);
   });
 });
