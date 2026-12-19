@@ -1,9 +1,13 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, setDefaultTimeout } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { spawnSync } from "child_process";
 import { depsChangedBetween, fileDepDirs, reinstallWorkspace } from "./reinstall.js";
+
+// Every test drives real git in a temp repo: well under a second on an idle machine, past bun's 5s default on a
+// loaded Mac (6-7s at load 396), where the timeout kills the git still running and the next call fails.
+setDefaultTimeout(30_000);
 
 // What makes an install on one commit stale on another (the rule run/runnerSlots.ts keys warm trees by), and the
 // install step `cast ws install` runs. The rebase station's own tests drive it end to end (rebaseStation.test.ts).

@@ -2,7 +2,7 @@
 // main, owns the targets the change touches by their policy, and ends live,
 // failed or stuck at a deadline, never waiting out a week. Real git for the
 // merged commit; a fake server, CI and clock for the wait.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -15,6 +15,9 @@ import { awaitDeploy, ciGateOf, deployDuties, failedWords, sentNothing, holds, l
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
 let dir = "";
+// Its fixture is a real git clone of a bare remote: fast on an idle machine, past bun's 5s default on a loaded Mac.
+setDefaultTimeout(30_000);
+
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: ENV }).trim();
 const write = (cwd: string, f: string, t: string) => { fs.mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true }); fs.writeFileSync(path.join(cwd, f), t); };
 
