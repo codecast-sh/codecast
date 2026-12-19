@@ -60,7 +60,7 @@ import type {
 } from "./types.js";
 
 /** Default location for codecast worktrees within a repo. */
-export const WORKTREES_DIR = ".codecast/worktrees";
+const WORKTREES_DIR = ".codecast/worktrees";
 
 /** Default branch prefix for codecast-created branches. */
 const BRANCH_PREFIX = "codecast/";
@@ -464,8 +464,10 @@ export async function releaseWorkspace(repoRoot: string, name: string): Promise<
  * had one (a hand's own `git worktree add`): a Union line host kept 24, 17 half made, where git reaches this checkout.
  * A name with neither fails, so a destroy never says it removed what it never touched.
  */
-export async function destroyWorkspace(repoRoot: string, name: string): Promise<"released" | "unrecorded"> {
+export async function destroyWorkspace(repoRoot: string, name: string, opts: { despiteRuns?: boolean } = {}): Promise<"released" | "unrecorded"> {
   return withWorkspaceOperation(repoRoot, name, async (): Promise<"released" | "unrecorded"> => {
+    const refusal = opts.despiteRuns ? null : await (await import("./runGuard.js")).runsUsingWorkspace(repoRoot, name);
+    if (refusal) throw new Error(refusal);
     if (readState(repoRoot, name)) return releaseWorkspaceUnlocked(repoRoot, name).then(() => "released" as const);
     const root = path.join(repoRoot, WORKTREES_DIR);
     const tree = path.join(root, name);

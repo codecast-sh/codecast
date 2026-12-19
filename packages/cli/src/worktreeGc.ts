@@ -281,6 +281,15 @@ export async function releaseSessionWorktree(
     }
     return removeWorktree(wt.repoRoot, wt.name, worktreePath, log, { keepBranch: true });
   }
+  // A session's own tree is where a run it shipped started from, and that run's Go live waits there for hours after
+  // Land (runDirs.ts treesOfRun). When the server cannot say which runs are live, the runners alive here can.
+  if (runTreesInUse) {
+    const inUse = await runTreesInUse(wt.repoRoot).catch(() => null) ?? runTreesOf(wt.repoRoot, (await import("./workflow/liveRuns.js")).localRunnerIds());
+    if (inUse.has(wt.name)) {
+      log(`[WORKTREE-GC] kept ${wt.name}: a live run started from it`);
+      return { action: "kept", name: wt.name, path: worktreePath, reason: "a live run started from it" };
+    }
+  }
   const reason = await contentKeepReason(worktreePath, wt.repoRoot);
   if (reason) {
     log(`[WORKTREE-GC] kept ${wt.name}: ${reason}`);
