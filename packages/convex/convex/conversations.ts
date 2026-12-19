@@ -27,7 +27,7 @@ import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
-import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
+import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
@@ -12965,9 +12965,9 @@ export const reconfigureSession = mutation({
     // compares the requested folder against it.
     const priorProjectPath = conv.project_path;
     // The provider profile is the runner's credential choice, like the cloud move below.
-    const pickedProfileAgents = [["Claude", args.claude_profile], ["Codex", args.codex_profile], ["OpenCode", args.opencode_profile]].filter(([, p]) => p !== undefined).map(([name]) => name);
+    const pickedProfileAgents = [["Claude", args.claude_profile], ["Codex", args.codex_profile], ["OpenCode", args.opencode_profile]].filter(([, p]) => p !== undefined).map(([name]) => name as string);
     if (pickedProfileAgents.length > 0 && userId !== conv.user_id) {
-      throw new Error(`Only the session's runner can pick its ${pickedProfileAgents.join(" or ")} profile`);
+      throw new Error(`Only the session's runner can pick its ${orList(pickedProfileAgents)} profile`);
     }
     if (args.cloud_device_id) {
       if (userId !== conv.user_id) throw new Error("Only the session's runner can move it to the cloud");

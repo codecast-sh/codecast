@@ -228,6 +228,11 @@ export async function claudeProfileStart(
 const CLAUDE_PROFILE_UPDATE_TO_CHANGE = "Update codecast on this machine to change a session's Claude provider profile";
 const CLAUDE_PROFILE_UPDATE_TO_MOVE = "Update codecast on that machine to move a session under a Claude provider profile";
 
+/** Names in a sentence: "A", "A or B", "A, B or C". */
+export function orList(names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
 /** A hosted conversation runs in this backend, where no profile exists. */
 export function refuseHostedClaudeProfile(opts: { agent_type?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string }): void {
   refuseHostedCodexProfile(opts);
