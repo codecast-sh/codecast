@@ -4,7 +4,7 @@
 // Run: bun test store/__tests__/orgSlice.moveBack.test.ts
 import { describe, expect, it } from "bun:test";
 import { create as mutate } from "mutative";
-import { createOrgSlice, dropRejectedOrgIntent, mergeOrgTree, ORG_INTENT_TTL_MS, pruneOrgIntents, revertOrgIntent, orgIntentNoticeText, type OrgSliceData } from "../orgSlice";
+import { createOrgSlice, dropRejectedOrgIntent, mergeOrgTree, ORG_INTENT_TTL_MS, ORG_SYNC_REGISTRY, pruneOrgIntents, revertOrgIntent, orgIntentNoticeText, type OrgSliceData } from "../orgSlice";
 import { ORG_FIXTURE } from "../../components/org/orgFixture";
 import type { OrgTree } from "../../components/org/orgTypes";
 import type { RoleFailover } from "@codecast/shared/contracts/roleFailover";
@@ -90,5 +90,34 @@ describe("a refused or expired settle", () => {
 
   it("brings the line back while the server still holds the move", () => {
     expect(roleOf(refuse(pressed(true)).orgTree).failover).toEqual(FAILOVER);
+  });
+});
+
+// eg-6624's order (Dec 2026): Keep here pressed at 21:16:05 was accepted, and
+// the line was back on screen before the second press at 21:16:08. While the
+// dispatch was in flight the role's agent kept working, so org.tree (which
+// re-runs on every session write) and org.roles pushed trees computed before
+// the commit. Each push settled the open intents against the held tree, which
+// already showed the press, so the first stale push dropped the intent and
+// painted the line back. A push settles an intent only when the server's own
+// tree agrees.
+describe("an accepted settle with stale pushes in flight", () => {
+  const push = (st: OrgSliceData, payload: unknown) => mutate(st, (d) => { d.orgTree = ORG_SYNC_REGISTRY.orgTree.normalize(payload, d) as OrgTree; });
+  const rolesOnly = (t: OrgTree) => ({ ...JSON.parse(JSON.stringify(t)), roles_only: true, generated_at: 1 });
+
+  it("keeps the line gone from the press through the echo and past the intent's expiry", () => {
+    let st = push({ orgTree: null, orgTreeServer: null, orgIntents: [] } as unknown as OrgSliceData, withFailover());
+    st = runAs("keepOrgRoleHere", st, ROLE);
+    expect(roleOf(st.orgTree).failover).toBeUndefined();
+    st = push(st, withFailover());
+    expect(roleOf(st.orgTree).failover).toBeUndefined();
+    st = push(st, rolesOnly(withFailover()));
+    expect(roleOf(st.orgTree).failover).toBeUndefined();
+    expect(st.orgIntents).toHaveLength(1);
+    st = push(st, JSON.parse(JSON.stringify(ORG_FIXTURE)));
+    expect(roleOf(st.orgTree).failover).toBeUndefined();
+    expect(st.orgIntents).toHaveLength(0);
+    st = mutate(st, (d) => { pruneOrgIntents(d as any, Date.now() + 70_000); });
+    expect(roleOf(st.orgTree).failover).toBeUndefined();
   });
 });

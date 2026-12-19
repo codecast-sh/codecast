@@ -548,7 +548,7 @@ function headStub(tree: OrgTree, input: OrgStaffInput, now: number): OrgRole {
  * flip never sets, so that stamp is the acknowledgement. Without the rows the
  * verdict cannot be judged and stays open.
  */
-export function orgIntentSatisfied(tree: OrgTree, intent: OrgIntent, changes?: Record<string, OrgProposalChange>, proposals?: Record<string, OrgProposalListRow>, log?: Record<string, OrgLogEntry>): boolean {
+export function orgIntentSatisfied(tree: OrgTree | null, intent: OrgIntent, changes?: Record<string, OrgProposalChange>, proposals?: Record<string, OrgProposalListRow>, log?: Record<string, OrgLogEntry>): boolean {
   switch (intent.kind) {
     case "undoChange": {
       // The server names the batch that did the undo; the draft's mark does
@@ -582,6 +582,12 @@ export function orgIntentSatisfied(tree: OrgTree, intent: OrgIntent, changes?: R
       const row = proposals[intent.proposal_id];
       return !row || replyStampEchoed(row.reply, intent);
     }
+    default:
+      break;
+  }
+  // Every other kind reads the tree; with no server tree yet it stays open.
+  if (!tree) return false;
+  switch (intent.kind) {
     case "staff": {
       const head = liveHead(tree);
       return !!head && head._id !== intent.stub.client_id;
@@ -624,6 +630,8 @@ export function orgIntentSatisfied(tree: OrgTree, intent: OrgIntent, changes?: R
       if (!role) return true;
       return (role.follow_channel_ids ?? []).includes(intent.channel_id) === intent.follow;
     }
+    default:
+      return false;
   }
 }
 
@@ -832,7 +840,7 @@ function noteProposal(draft: OrgDraft, proposalId: string, stamp: OrgChangeReply
  * what they were. A move, a follow and a retire have nothing to undo here:
  * the next org.tree push is authoritative for them.
  */
-export function revertOrgIntent(draft: Pick<OrgDraft, "orgTree" | "orgProposalChanges"> & { orgProposals?: Record<string, OrgProposalListRow>; orgLog?: Record<string, OrgLogEntry> }, intent: OrgIntent): void {
+export function revertOrgIntent(draft: Pick<OrgDraft, "orgTree" | "orgProposalChanges"> & { orgTreeServer?: OrgTree | null; orgProposals?: Record<string, OrgProposalListRow>; orgLog?: Record<string, OrgLogEntry> }, intent: OrgIntent): void {
   switch (intent.kind) {
     case "undoChange": {
       for (const b of undoIntentBatches(intent)) {
@@ -896,7 +904,7 @@ export function revertOrgIntent(draft: Pick<OrgDraft, "orgTree" | "orgProposalCh
       else role.line_workflow_slug = intent.from;
       return;
     }
-    case "moveBack": return revertMoveBack(draft.orgTree, intent);
+    case "moveBack": return revertMoveBack(draft.orgTree, intent, draft.orgTreeServer);
     case "personProfile": return revertPersonProfile(draft.orgTree, intent);
     case "roleManagers": return revertRoleManagers(draft.orgTree, intent);
     default:
@@ -957,9 +965,13 @@ export function orgIntentNoticeText(intent: OrgIntent, reason: "refused" | "expi
  * coming for them, and for the staffing kinds no push replaces their rows)
  * and leaving a notice for the page to toast: a ghost that quietly reappears
  * reads as a bug. Runs on every org.tree push and every change push, so a
- * quiet workspace still settles its journal.
+ * quiet workspace still settles its journal. An echo is judged against the
+ * server's last tree (orgTreeServer), never the held tree: that one already
+ * shows every open intent, so every intent would read as echoed and the next
+ * stale push would undo it (eg-6624). Before the first push there is no
+ * server tree, and a tree intent waits for one.
  */
-export function pruneOrgIntents(draft: Pick<OrgDraft, "orgTree" | "orgIntents" | "orgProposalChanges"> & { orgProposals?: Record<string, OrgProposalListRow>; orgLog?: Record<string, OrgLogEntry>; orgIntentNotice?: OrgIntentNotice | null }, now = Date.now()): void {
+export function pruneOrgIntents(draft: Pick<OrgDraft, "orgTree" | "orgIntents" | "orgProposalChanges"> & { orgTreeServer?: OrgTree | null; orgProposals?: Record<string, OrgProposalListRow>; orgLog?: Record<string, OrgLogEntry>; orgIntentNotice?: OrgIntentNotice | null }, now = Date.now()): void {
   if (draft.orgIntents.length === 0) return;
   const keep: OrgIntent[] = [];
   for (const i of draft.orgIntents) {
@@ -971,7 +983,7 @@ export function pruneOrgIntents(draft: Pick<OrgDraft, "orgTree" | "orgIntents" |
       if (text) draft.orgIntentNotice = { text, at: now };
       continue;
     }
-    if (i.kind !== "undoChange" && draft.orgTree && orgIntentSatisfied(draft.orgTree, i, draft.orgProposalChanges, draft.orgProposals, draft.orgLog)) continue;
+    if (i.kind !== "undoChange" && orgIntentSatisfied(draft.orgTreeServer ?? null, i, draft.orgProposalChanges, draft.orgProposals, draft.orgLog)) continue;
     keep.push(i);
   }
   if (keep.length !== draft.orgIntents.length) draft.orgIntents = keep;
@@ -1194,7 +1206,7 @@ function replayOntoPush<F extends "orgProposalChanges" | "orgProposals" | "orgLo
   let settled = intents;
   let notice = draft.orgIntentNotice;
   const next = create(table, (rows: any) => {
-    const view = { orgTree: draft.orgTree, orgProposalChanges: draft.orgProposalChanges, orgProposals: draft.orgProposals, orgLog: draft.orgLog, orgIntents: intents, orgIntentNotice: notice, [field]: rows };
+    const view = { orgTree: draft.orgTree, orgTreeServer: draft.orgTreeServer, orgProposalChanges: draft.orgProposalChanges, orgProposals: draft.orgProposals, orgLog: draft.orgLog, orgIntents: intents, orgIntentNotice: notice, [field]: rows };
     pruneOrgIntents(view);
     settled = view.orgIntents;
     notice = view.orgIntentNotice;
