@@ -29,7 +29,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { spendCapsOf, withSpendCap } from "./lib/spendCaps";
 import { isTeamMember } from "./privacy";
-import { profileHasSetupToken } from "./ccAccountsShared";
+import { profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
@@ -627,7 +627,7 @@ async function fillUnmeasuredSharedUsage<P extends { name?: string; email?: stri
  * whose share no longer counts for `userId` are left out. Auto-switch and
  * the web read a pool profile's usage only through here.
  */
-export async function poolUsageOverlay<P extends { name?: string; email?: string; pool_share_id?: string; usage?: any }>(
+export async function poolUsageOverlay<P extends { name?: string; email?: string; pool_share_id?: string; usage?: any; access_refused_at?: number | null }>(
   ctx: Ctx,
   userId: Id<"users">,
   profiles: readonly P[],
@@ -645,7 +645,20 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
       const share = await reads.share(p.pool_share_id);
       if (!share || !(await reads.mayDraw(share, userId))) continue;
       const holder = holderProfile(await reads.holder(share), share.email);
-      out.push({ ...p, usage: accountUsage(holder?.usage, p.usage) });
+      // The holder's verdict on the account travels with its meter. A drawer
+      // never probes a copy it is not running, so without this a copy whose
+      // account lapsed kept its last reading (19% of the week, 74 hours old)
+      // and ranked as the roomiest target: the fleet moved onto it and every
+      // turn failed on "can't use your Claude subscription" (2026-12-18).
+      // The copy's own setup-token is the holder's sealed one, so it cannot
+      // vouch for the account: the copy reads as refused, which no live token
+      // overrides (canCarrySessions).
+      // The holder keeps the account's token, so a holder whose own login is
+      // dead with no live setup-token (a refused refresh, or an organization
+      // that refuses subscription access, which the heartbeat reports the same
+      // way) means every copy it sealed is dead with it.
+      const dead = p.access_refused_at ?? (profileNeedsSignIn(holder, Date.now()) ? holder?.login_expired_at : undefined);
+      out.push({ ...p, usage: accountUsage(holder?.usage, p.usage), ...(dead ? { access_refused_at: dead } : {}) });
     }
   } else {
     out.push(...profiles);

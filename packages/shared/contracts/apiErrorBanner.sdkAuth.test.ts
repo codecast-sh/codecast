@@ -22,3 +22,21 @@ describe("the SDK's authentication failures", () => {
     expect(classifyApiErrorBanner("Failed to authenticate: the deploy key is missing on this host.")).toBeNull();
   });
 });
+
+// The account's subscription itself refuses the session: a lapsed plan or an
+// organization that turned subscription access off. The SDK ends the turn on
+// oauth_org_not_allowed and syncs the provider's sentence as the reply.
+describe("subscription refusals", () => {
+  test.each([
+    "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)",
+    "Claude Code can’t use your Claude subscription, usually because your plan has ended or a payment is past due",
+    "Your organization has disabled Claude subscription access. Contact your admin.",
+  ])("park the session on auth: %s", (banner) => {
+    expect(classifyApiErrorBanner(banner)).toBe("auth");
+  });
+
+  test("a reply that discusses the subscription is no banner", () => {
+    expect(classifyApiErrorBanner("Claude Code can use your Claude subscription once the plan renews.")).toBeNull();
+    expect(classifyApiErrorBanner("The banner said Claude Code can't use your Claude subscription, so I switched accounts.")).toBeNull();
+  });
+});
