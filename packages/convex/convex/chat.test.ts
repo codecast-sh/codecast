@@ -933,6 +933,33 @@ describe("searchMessages", () => {
     expect(hit.external?.user).toBe("U123");
   });
 
+  test("cast chat read --since names the person behind a Slack line, not the bridge bot", async () => {
+    const BRIDGE = "user-bridge" as any;
+    const slack = { provider: "slack", direction: "inbound", workspace: "T1", channel: "C1" };
+    const line = (id: string, at: number, extra: Record<string, unknown>) => ({
+      _id: id, team_id: TEAM, channel_id: CHANNEL, user_id: BRIDGE, content: id, created_at: at, updated_at: at, ...extra,
+    });
+    const ctx = context(ALICE, {
+      users: [...users(), { _id: BRIDGE, name: "Union (Slack)", is_bot: true, bot_kind: "slack" }],
+      chat_messages: [
+        line("memex", 10, { external: { ...slack, ts: "1", user: "U1" }, external_author: { name: "Alex Green" } }),
+        line("deals", 11, { external: { ...slack, ts: "2", user: "U2" }, external_author: { name: "Deal Bot", is_bot: true } }),
+        line("mapped", 12, { user_id: ALICE, external: { ...slack, ts: "3", user: "U3" } }),
+        line("typed", 13, { user_id: ALICE }),
+        // Typed in codecast and posted out to Slack: stamped, but not from Slack.
+        line("sent out", 14, { user_id: ALICE, external: { ...slack, direction: "outbound", ts: "4" } }),
+      ],
+    });
+    const { lines } = await collectLinesSince(ctx, ALICE, [CHANNEL], 0, 20);
+    expect(lines.map((l) => [l.text, l.author_name, l.is_bot, l.is_agent, l.via])).toEqual([
+      ["memex", "Alex Green", false, false, "slack"],
+      ["deals", "Deal Bot", true, true, "slack"],
+      ["mapped", "Alice", false, false, "slack"],
+      ["typed", "Alice", false, false, undefined],
+      ["sent out", "Alice", false, false, undefined],
+    ]);
+  });
+
   test("a caller outside the team searches nothing", async () => {
     const ctx = context(ALICE);
     await call(sendMessage, ctx, { channel_id: CHANNEL, content: "internal plan" });
