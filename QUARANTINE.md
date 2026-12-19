@@ -23,3 +23,4 @@ Before quarantining, check that the failure is a flake. A test that fails alone 
 
 | Test | Date | Owner | Symptom | Link |
 |------|------|-------|---------|------|
+| packages/electron/accessHeaders.electron.test.js > a page from another origin, in a window or an iframe, gets no pairs sent for it to the server, and the server's own page and iframe do | 2026-12-19 | ct-113779 | test-electron, codecast-ci-2 only, 3 reds on 2026-12-18 (fa4217c061, 60e8347395, 4d520142b5): `/from-inner carries the pairs`, the server's own iframe's first fetch arrived without the pairs. 0 fails in ~200 runs on macOS and Linux. Suspect: the fetch reaches onBeforeSendHeaders before the browser has the iframe's commit, so `details.frame.url` is still empty and senderMayCarry refuses (fails closed). The sender rules stay covered by accessHeaders.test.js | ct-113779 |
