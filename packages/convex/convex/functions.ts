@@ -26,6 +26,7 @@ import { makeLifecycleEventDb } from "./lifecycleEvents";
 import { makeSessionStartsDb } from "./lib/sessionStarts";
 import { makeParkedWakeDb } from "./lib/parkedWake";
 import { makeWellFormedDb } from "./lib/wellFormed";
+import { makeRemoteAddressDb } from "./lib/remoteAddressDb";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
 import { makeObserverCloseDb } from "./lib/askObserver";
 import { makeDecisionParkWakeDb } from "./lib/decisionParkWake";
@@ -46,8 +47,9 @@ function withChangeLog(ctx: any): any {
   // A lead brought back releases the children its close adopted (lib/adoptionRelease.ts), and a task, plan or
   // decision finishing brings back the decisions parked on it (lib/decisionParkWake.ts).
   // A session that ends closes its open observer suggestions (lib/askObserver.ts).
-  // Outermost of all: every layer beneath sees only well-formed strings (lib/wellFormed.ts).
-  const wrapped: any = { ...ctx, db: makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeObserverCloseDb(makeLifecycleEventDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db)) };
+  // Outermost of all: every layer beneath sees only well-formed strings (lib/wellFormed.ts)
+  // and remote addresses without userinfo (lib/remoteAddressDb.ts).
+  const wrapped: any = { ...ctx, db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeObserverCloseDb(makeLifecycleEventDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
   wrapped[SYNC_ACK] = collector;
   return wrapped;
 }

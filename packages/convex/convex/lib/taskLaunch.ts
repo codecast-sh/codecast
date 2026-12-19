@@ -1,3 +1,4 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { Doc, Id } from "../_generated/dataModel";
 import { isViableInboxParent } from "../inboxFilters";
 import { startsOnPriority } from "./priorityLinks";
@@ -107,7 +108,7 @@ export async function resolveTaskGitContext(
   }
   const inherited = pickInheritedGitMeta(sources);
   if (inherited.git_remote_url) {
-    git_remote_url = inherited.git_remote_url;
+    git_remote_url = normalizeRemoteAddress(inherited.git_remote_url);
     // Prefer the real repo root over a foreign full path so the daemon can keep
     // the in-repo subpath when remapping to a local checkout.
     if (inherited.git_root && project_path

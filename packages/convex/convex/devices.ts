@@ -1,3 +1,4 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { hostsLineWork } from "./ccSwitchAhead";
 import { peerLinkRowsByDevice } from "./lib/peerLinkRows";
 import { mutation, query, internalQuery } from "./functions";
@@ -589,15 +590,16 @@ async function resolveRemoteForReparent(
   conv: any,
   explicit?: string,
 ): Promise<string | undefined> {
-  if (explicit?.trim()) return explicit.trim();
-  if (conv.git_remote_url) return conv.git_remote_url;
+  // It rides the move command to the destination and is stamped on the session, so without userinfo.
+  if (explicit?.trim()) return normalizeRemoteAddress(explicit.trim());
+  if (conv.git_remote_url) return normalizeRemoteAddress(conv.git_remote_url);
   if (!conv.git_root) return undefined;
   const siblings = await ctx.db
     .query("conversations")
     .withIndex("by_user_git_root", (q: any) =>
       q.eq("user_id", conv.user_id).eq("git_root", conv.git_root))
     .take(50);
-  return siblings.find((s: any) => s.git_remote_url)?.git_remote_url;
+  return normalizeRemoteAddress(siblings.find((s: any) => s.git_remote_url)?.git_remote_url);
 }
 
 export async function performReparentSessionToDevice(

@@ -1,3 +1,4 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { v } from "convex/values";
 import { claimShareToken } from "./lib/shareToken";
 import { linkFromPlan } from "./lib/priorityLinks";
@@ -1440,7 +1441,7 @@ export const webGet = query({
             agent_type: conv.agent_type,
             outcome_type: (conv as any).outcome_type,
             git_branch: (conv as any).git_branch,
-            git_remote_url: conv.git_remote_url,
+            git_remote_url: normalizeRemoteAddress(conv.git_remote_url),
             active_task_id: (conv as any).active_task_id?.toString() || null,
           });
         }

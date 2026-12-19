@@ -1,3 +1,4 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { lineSlotsValidator } from "./lib/lineSlotsValidator";
 import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
@@ -2448,7 +2449,7 @@ async function collectRecentProjects(ctx: QueryCtx, userId: Id<"users">, take = 
       existing.first_active = Math.min(existing.first_active, startedAt);
       existing.last_active = Math.max(existing.last_active, conv.updated_at);
       if (!existing.git_remote_url && conv.git_remote_url) {
-        existing.git_remote_url = conv.git_remote_url;
+        existing.git_remote_url = normalizeRemoteAddress(conv.git_remote_url);
       }
       continue;
     }
@@ -2456,7 +2457,7 @@ async function collectRecentProjects(ctx: QueryCtx, userId: Id<"users">, take = 
     projectMap.set(path, {
       path,
       git_root: conv.git_root || null,
-      git_remote_url: conv.git_remote_url,
+      git_remote_url: normalizeRemoteAddress(conv.git_remote_url),
       session_count: 1,
       first_active: startedAt,
       last_active: conv.updated_at,
@@ -3204,7 +3205,7 @@ export const getRecentProjectsWithGitInfo = query({
         return {
           path: data.path,
           is_git_repo: !!data.git_root,
-          git_remote_url: data.git_remote_url,
+          git_remote_url: normalizeRemoteAddress(data.git_remote_url),
           repository: repository ?? undefined,
           session_count: data.session_count,
           first_active: data.first_active,
@@ -3337,7 +3338,7 @@ export const getSuggestedTeamProjects = query({
 
         return {
           path: project.path,
-          git_remote_url: project.git_remote_url || null,
+          git_remote_url: normalizeRemoteAddress(project.git_remote_url || null),
           session_count: project.session_count,
           last_active: project.last_active,
           matched_member_count,
