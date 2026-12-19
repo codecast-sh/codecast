@@ -25,5 +25,5 @@
 # sandboxCodecastDir.ts sets CODECAST_DIR before isolatedTmuxServer.ts chooses
 # a socket directory and before daemon.ts reads it.
 [test]
-preload = ["./src/test-helpers/spawnTrace.ts", "./src/test-helpers/sandboxCodecastDir.ts", "./src/test-helpers/isolatedTmuxServer.ts", "./src/test-helpers/sandboxHarnessLedger.ts", "./src/test-helpers/gitIdentity.ts", "./src/test-helpers/remoteMarker.ts"]
+preload = ["./src/test-helpers/spawnTrace.ts", "./src/test-helpers/sandboxCodecastDir.ts", "./src/test-helpers/isolatedTmuxServer.ts", "./src/test-helpers/sandboxHarnessLedger.ts", "./src/test-helpers/gitIdentity.ts", "./src/test-helpers/remoteMarker.ts", "./src/test-helpers/trashSweepLock.ts"]
 pathIgnorePatterns = ["**/src/computer/**"]
