@@ -205,6 +205,47 @@ export async function fetchMessagesAround(
   });
 }
 
+/** The window a message jump subscribes to (useConversationMessages' target
+ *  mode). Convex keys a subscription by its args, key order included, so a
+ *  prefetch built here and the jump share one query. */
+export function aroundWindowArgs(conversationId: string, center: number) {
+  return {
+    conversation_id: conversationId as Id<"conversations">,
+    center_timestamp: center,
+    limit_before: 50,
+    limit_after: 50,
+    ...shareTokenArg(conversationId),
+  };
+}
+
+// Jump windows fetched ahead of the jump (a navigator row pointed at or
+// clicked), keyed by conversation and center. The live subscription a jump
+// opens waits behind every other query on the window's one socket, which on
+// a busy account is many seconds; a window primed here over a separate path
+// lands first and the jump paints from it. Entries are short-lived: a window
+// is only a starting point, and newer pages load through the usual paths.
+const PRIMED_TTL_MS = 60_000;
+const PRIMED_MAX = 30;
+const primedWindows = new Map<string, { at: number; result: Promise<any> }>();
+
+/** Start (or reuse) a jump window fetch. `fetchWindow` runs only when no
+ *  fresh entry exists; a failed fetch leaves no entry behind. */
+export function primeAroundWindow(conversationId: string, center: number, fetchWindow: () => Promise<any>): void {
+  const key = `${conversationId}:${center}`;
+  const held = primedWindows.get(key);
+  if (held && Date.now() - held.at < PRIMED_TTL_MS) return;
+  const result = fetchWindow();
+  primedWindows.set(key, { at: Date.now(), result });
+  result.catch(() => { if (primedWindows.get(key)?.result === result) primedWindows.delete(key); });
+  while (primedWindows.size > PRIMED_MAX) primedWindows.delete(primedWindows.keys().next().value!);
+}
+
+/** The primed window for this jump, if one was started and is still fresh. */
+export function primedAroundWindow(conversationId: string, center: number): Promise<any> | undefined {
+  const held = primedWindows.get(`${conversationId}:${center}`);
+  return held && Date.now() - held.at < PRIMED_TTL_MS ? held.result : undefined;
+}
+
 /** Prepend up to `limit` older rows before the oldest cached one. The one
  *  history fetch behind scroll-up (useConversationMessages.loadOlder), the
  *  deepen tier and the open-path backfill. Resolves false when there was
