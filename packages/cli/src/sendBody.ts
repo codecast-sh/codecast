@@ -119,13 +119,16 @@ export function expandCommandStdinDashes(cmd: Command, readStdin: () => string =
   const takesRest = declared.length > 0 && declared[declared.length - 1].variadic;
   if (!takesRest && options.length > 0 && cmd.args.slice(declared.length).includes("-")) {
     const flags = options.map((opt) => `${opt.long ?? opt.short} -`).join(", ");
-    // `cast trigger add "Title" - <<EOF` means the prompt from stdin: when a
-    // positional itself takes '-', point at it first, since naming only the
-    // options sent agents to `--title -`, which reads the wrong field.
+    // `cast trigger add "Title" - <<EOF` puts the title where the prompt goes and means the prompt from stdin. When a
+    // positional that takes '-' holds text and the command has a --title option for it, say so, since naming only
+    // the stdin options sent agents to `--title -`, which reads the wrong field. A positional that is itself the
+    // title (`task create "Title" -`) keeps the option-first message: its body goes through an option.
     const stdinArg = declared.findIndex((arg) => takesStdinDash(arg.description));
-    if (stdinArg >= 0 && cmd.args[stdinArg] !== "-") {
+    const titleOpt = cmd.options.find((opt) => opt.attributeName() === "title");
+    if (stdinArg >= 0 && cmd.args[stdinArg] !== "-" && titleOpt && declared[stdinArg].name() !== "title") {
       const name = `<${declared[stdinArg].name()}>`;
-      throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. ${name} already holds "${String(cmd.args[stdinArg]).slice(0, 40)}". To read ${name} from stdin, write '-' in its place and pass that text through an option instead; to read an option from stdin: ${flags}`);
+      const text = String(cmd.args[stdinArg]).slice(0, 40);
+      throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. ${name} already holds "${text}". If that is the title, pass it as ${titleOpt.long} "${text}" and write '-' in place of ${name} to read ${name} from stdin; to read an option from stdin: ${flags}`);
     }
     throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. To read stdin, pass it to the option: ${flags}`);
   }
