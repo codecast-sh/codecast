@@ -373,12 +373,15 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
 export const MERGE_SENDS = 2;
 
 /**
- * Why a start-at-merge target may not send `pick` now, or null: MERGE_SENDS of its deploys are already open (asked
- * for, running, or still sending after another path closed them), or the newest open one is at `pick` or a newer
- * commit, which already carries it.
+ * Why a start-at-merge target may not send `pick` now, or null: a redeploy or rollback of it is going out, MERGE_SENDS
+ * of its deploys are already open (asked for, running, or still sending after another path closed them), or the
+ * newest open one is at `pick` or a newer commit, which already carries it.
  */
 async function mergeSendsHold(ctx: any, t: Doc<"deploy_targets">, pick: { sha: string; at: number }): Promise<string | null> {
   const open = (await targetDeploys(ctx, t.workspace, t.name, 10)).filter((d) => (d.status === "requested" || d.status === "running") && (!d.repository || d.repository === t.repository));
+  // A redeploy or a rollback going out is not a release to overlap: it holds the target as it holds any other.
+  const other = open.find((d) => (d.action ?? "deploy") !== "deploy");
+  if (other) return `${other.short_id} (a ${other.action}) is going out`;
   const sends = new Map<string, Doc<"deploys">>([...open, ...(await targetSends(ctx, t))].map((d) => [String(d._id), d]));
   const all = [...sends.values()].sort((a, b) => b.created_at - a.created_at);
   if (all.length >= MERGE_SENDS) return `${all.map((d) => d.short_id).join(" and ")} are still going out`;

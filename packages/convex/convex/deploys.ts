@@ -222,6 +222,10 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   }
 
   if (open) {
+    // A deploy a newer one superseded stays closed when the marker names what that newer one sent: an older CLI release
+    // that finishes second is carried by the newer one, and reopening it would make two live rows (deploy_live twice).
+    const carrier = open.status === "cancelled" && open.superseded_by && m.sha ? await deployByRef(ctx, open.superseded_by) : null;
+    if (carrier?.sha && sameSha(carrier.sha, m.sha)) return carrier.short_id;
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
     if (m.event_id && !open.event_ids.some((e) => String(e) === String(m.event_id))) patch.event_ids = [...open.event_ids, m.event_id];
     if (finishable(open)) {

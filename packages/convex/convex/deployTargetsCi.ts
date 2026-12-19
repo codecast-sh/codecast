@@ -77,9 +77,10 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
   } else {
     await ctx.db.insert("commit_ci", { workspace: teamKey(team), team_id: team, repository, sha, name: row.name, kind: row.kind, ...fields });
   }
-  // A finished run a target decides on sends it now, and so does a run's first report for a target that starts at merge,
-  // whose commit goes out while its CI runs (a backfill's hundreds of old runs leave that to the cron).
-  if ((row.status === "completed" || !same) && !opts.backfill) await kickAutoDeploy(ctx, repository, { ...row, workspace: teamKey(team) });
+  // A finished run a target decides on sends it now, and so does a run's first report (a new run, a rerun included) for
+  // a target that starts at merge, whose commit goes out while its CI runs (a backfill's hundreds of old runs leave
+  // that to the cron).
+  if ((row.status === "completed" || !same || same.run_id !== row.run_id) && !opts.backfill) await kickAutoDeploy(ctx, repository, { ...row, workspace: teamKey(team) });
   return "written";
 }
 
