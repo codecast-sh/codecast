@@ -1,98 +1,53 @@
 /**
- * Human-like pointer and key timing for input sent to the human's Chrome.
+ * Human-like pointer, key and page-load timing for what reaches the human's
+ * Chrome.
  *
  * CDP input teleports: one mouseMoved straight to the exact centre of the
  * target, then a press and release a millisecond apart, and keys as fast as
  * the socket carries them. Behavioural bot detection (reCAPTCHA v3,
- * Cloudflare, DataDome, HUMAN) scores exactly that, and the human's own
- * Chrome carries their accounts, so a flagged session costs them. This module
- * sits in front of each Input.dispatchMouseEvent / Input.dispatchKeyEvent and
- * first sends what a hand would have: a curved, eased path from where the
- * pointer last was (a cubic Bezier bowed to one side, minimum-jerk velocity,
- * ~60-120 Hz samples, a little tremor, an occasional overshoot), timed by
- * distance (Fitts' law); a brief settle before pressing, a 60-140 ms press,
- * and 30-110 ms between keys. The caller's own event then goes out with its
- * semantics untouched; only its x/y move a pixel or two off dead centre.
+ * Cloudflare, DataDome, HUMAN, Amazon's own checkpoint) scores exactly that,
+ * and the human's own Chrome carries their accounts, so a flagged session
+ * costs them. This module sits in front of each Input.dispatchMouseEvent /
+ * Input.dispatchKeyEvent and first sends what a hand would have: a curved,
+ * eased path from where the pointer last was (a cubic Bezier bowed to one
+ * side, minimum-jerk velocity, ~60-120 Hz samples, a little tremor, an
+ * occasional overshoot), timed by distance (Fitts' law); a brief settle before
+ * pressing, a 60-140 ms press, and 30-110 ms between keys. The caller's own
+ * event then goes out with its semantics untouched; only its x/y move a pixel
+ * or two off dead centre.
+ *
+ * Page loads are the other half. An agent that loads a dozen search URLs on
+ * one site in a minute looks like a scraper however its clicks move (Amazon
+ * put up its "I am human" check after two such loads on a tab whose clicks
+ * were already paced). So `beforeNavigate` lets a couple of loads on a site go
+ * at once and spaces the rest NAV_GAP_MS apart, per site across every tab.
  *
  * The model is OpenCode browse's (execute/human-input.ts), which runs in its
  * relay the same way: here it is called by the bridge host for the real
  * Chrome (bridge/host.ts). The managed clone, through the engine or the
  * built-in driver, is unaffected, so nothing slows that path.
  *
- * Off by default: it costs about a second a click, and most pages do not
- * score input. It turns on by itself for a tab where challenge detection saw
- * a bot check (challenge.ts; the CLI lists the tab with markChallengedTab),
- * since that site is plainly scoring. The shared config's
- * `browser.human_input: true` turns it on for every tab and `false` keeps it
- * off even there; `CAST_BROWSER_HUMAN_INPUT` (1/on or 0/off) does the same for
- * a process. Even on, only the first KEY_PACED_BURST keys of a burst are
- * paced, so a long `type` costs a few seconds, never one gap per character.
+ * On by default, since everything it paces lands in the human's Chrome; it
+ * costs well under a second a click. The shared config's
+ * `browser.human_input: false` turns it off for the machine, and
+ * `CAST_BROWSER_HUMAN_INPUT` (1/on or 0/off) decides for a process. Even on,
+ * only the first KEY_PACED_BURST keys of a burst are paced, so a long `type`
+ * costs a few seconds, never one gap per character.
  */
 
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { getDomain } from "tldts";
 import { readSharedConfig } from "../config/sharedConfig.js";
 import { defaultConfigDir } from "../config/configDir.js";
 
 export type Point = { x: number; y: number };
 export type Send = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
-/** The explicit choice: the env override when set, else the machine
- *  setting; undefined when neither says, which means "only on challenged
- *  tabs". */
-export function humanInputChoice(env: NodeJS.ProcessEnv = process.env, setting: () => boolean | undefined = machineSetting): boolean | undefined {
+/** Whether input to the human's Chrome is paced: the env override when set,
+ *  else the machine setting, else on. */
+export function humanInputEnabled(env: NodeJS.ProcessEnv = process.env, setting: () => boolean | undefined = machineSetting): boolean {
   const v = env.CAST_BROWSER_HUMAN_INPUT?.trim();
   if (v) return !/^(0|false|off|no)$/i.test(v);
-  return setting();
-}
-
-/** Whether input to this tab is paced: the explicit choice, else whether the
- *  tab met a bot check. */
-export function humanInputEnabled(
-  tabKey: string | number,
-  env: NodeJS.ProcessEnv = process.env,
-  setting: () => boolean | undefined = machineSetting,
-  challenged: (tabKey: string | number) => boolean = isChallengedTab,
-): boolean {
-  return humanInputChoice(env, setting) ?? challenged(tabKey);
-}
-
-/** How long a tab stays paced after its bot check was seen. */
-export const CHALLENGED_TTL_MS = 2 * 60 * 60_000;
-
-function challengedFile(): string {
-  return path.join(defaultConfigDir(), "browser", "challenged-tabs.json");
-}
-
-function readChallenged(): Record<string, number> {
-  try {
-    const v = JSON.parse(fs.readFileSync(challengedFile(), "utf-8"));
-    return v && typeof v === "object" ? (v as Record<string, number>) : {};
-  } catch {
-    return {};
-  }
-}
-
-/** Called by the CLI when challenge detection fires on a real-Chrome tab (the
- *  bridge host's numeric tab id). Best effort: losing it costs pacing, never
- *  correctness. */
-export function markChallengedTab(tabId: number, now = Date.now()): void {
-  const live = Object.fromEntries(Object.entries(readChallenged()).filter(([, until]) => until > now));
-  live[String(tabId)] = now + CHALLENGED_TTL_MS;
-  try {
-    fs.mkdirSync(path.dirname(challengedFile()), { recursive: true });
-    const tmp = `${challengedFile()}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(live));
-    fs.renameSync(tmp, challengedFile());
-  } catch {
-    /* courtesy only */
-  }
-}
-
-let challengedCache: { at: number; value: Record<string, number> } | null = null;
-function isChallengedTab(tabKey: string | number): boolean {
-  if (!challengedCache || Date.now() - challengedCache.at >= 5_000) challengedCache = { at: Date.now(), value: readChallenged() };
-  return (challengedCache.value[String(tabKey)] ?? 0) > Date.now();
+  return setting() ?? true;
 }
 
 let cached: { at: number; value: boolean | undefined } | null = null;
@@ -179,6 +134,81 @@ export const KEY_GAP_MS: [number, number] = [30, 110];
 /** Keys paced per burst (keys less than a second apart); the rest go out at
  *  socket speed. Bot scoring reads the first keystrokes of a field. */
 export const KEY_PACED_BURST = 40;
+/** Page loads on one site that go at once within NAV_WINDOW_MS; later ones wait for NAV_GAP_MS. */
+export const NAV_FREE = 2;
+export const NAV_WINDOW_MS = 60_000;
+export const NAV_GAP_MS: [number, number] = [4_000, 8_000];
+
+/** Longest text `keyPresses` turns into key events; longer text goes in as one insert. */
+export const KEYED_TEXT_MAX = 80;
+
+/**
+ * Set on an Input.insertText that must land in one piece (a secret: its
+ * origin and focus were checked just before, and a key stream lasting seconds
+ * would let a page move focus or navigate mid-value). The host leaves such an
+ * insert whole and strips the flag; Chrome ignores unknown params, so the same
+ * call works unchanged against a browser with no host in front of it.
+ */
+export const ATOMIC_INSERT = "castAtomic";
+
+/** A US keyboard's physical key for each punctuation character: [code, keyCode, shifted]. */
+const PUNCTUATION: Record<string, [string, number, boolean]> = {};
+for (const [plain, shifted, code, vk] of [
+  ["`", "~", "Backquote", 192], ["-", "_", "Minus", 189], ["=", "+", "Equal", 187], ["[", "{", "BracketLeft", 219],
+  ["]", "}", "BracketRight", 221], ["\\", "|", "Backslash", 220], [";", ":", "Semicolon", 186], ["'", '"', "Quote", 222],
+  [",", "<", "Comma", 188], [".", ">", "Period", 190], ["/", "?", "Slash", 191],
+] as const) {
+  PUNCTUATION[plain] = [code, vk, false];
+  PUNCTUATION[shifted] = [code, vk, true];
+}
+")!@#$%^&*(".split("").forEach((ch, digit) => (PUNCTUATION[ch] = [`Digit${digit}`, 48 + digit, true]));
+
+const SHIFT = { key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 };
+
+/**
+ * The key presses that type `text` the way a US keyboard would, for
+ * Input.insertText: that command fires an input event with no keydown or
+ * keyup, which a page scoring its search box sees as text arriving from
+ * nowhere. Each character gets its physical key's code and keyCode, and a
+ * shifted one is wrapped in a real Shift press. Null for text such a keyboard
+ * does not type (beyond printable ASCII, or longer than KEYED_TEXT_MAX), which
+ * stays one insert.
+ */
+export function keyPresses(text: string): Array<Record<string, unknown>> | null {
+  if (!text || text.length > KEYED_TEXT_MAX || !/^[\x20-\x7e]+$/.test(text)) return null;
+  const events: Array<Record<string, unknown>> = [];
+  for (const ch of text) {
+    let code: string;
+    let vk: number;
+    let shifted: boolean;
+    if (/[a-z]/i.test(ch)) [code, vk, shifted] = [`Key${ch.toUpperCase()}`, ch.toUpperCase().charCodeAt(0), ch !== ch.toLowerCase()];
+    else if (/[0-9]/.test(ch)) [code, vk, shifted] = [`Digit${ch}`, ch.charCodeAt(0), false];
+    else if (ch === " ") [code, vk, shifted] = ["Space", 32, false];
+    else [code, vk, shifted] = PUNCTUATION[ch];
+    const key = { key: ch, code, windowsVirtualKeyCode: vk, ...(shifted ? { modifiers: 8 } : {}) };
+    if (shifted) events.push({ type: "rawKeyDown", ...SHIFT, modifiers: 8 });
+    events.push({ type: "keyDown", ...key, text: ch });
+    events.push({ type: "keyUp", ...key });
+    if (shifted) events.push({ type: "keyUp", ...SHIFT });
+  }
+  return events;
+}
+
+/** The site a page load counts against (amazon.com for www.amazon.com), or
+ *  null for what no bot check scores: a local or private address, a non-web URL. */
+export function navSite(url: string): string | null {
+  let host: string;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    host = u.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.startsWith("[")) return null;
+  if (/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host)) return null;
+  return getDomain(host, { allowPrivateDomains: true }) ?? host;
+}
 
 interface TabState {
   pointer?: Point;
@@ -194,7 +224,7 @@ export interface HumanInputDeps {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   rand?: Rand;
-  enabled?: (tabKey: string | number) => boolean;
+  enabled?: () => boolean;
 }
 
 const PACED = new Set(["Input.dispatchMouseEvent", "Input.dispatchKeyEvent"]);
@@ -210,7 +240,9 @@ export function createHumanInput(deps: HumanInputDeps = {}) {
   const sleep = deps.sleep ?? ((ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve()));
   const now = deps.now ?? Date.now;
   const rand = deps.rand ?? Math.random;
-  const enabled = deps.enabled ?? ((tabKey: string | number) => humanInputEnabled(tabKey));
+  const enabled = deps.enabled ?? (() => humanInputEnabled());
+  /** Recent page loads per site, oldest first. */
+  const loads = new Map<string, number[]>();
   const tabs = new Map<string | number, TabState>();
   const state = (key: string | number): TabState => {
     let t = tabs.get(key);
@@ -290,11 +322,23 @@ export function createHumanInput(deps: HumanInputDeps = {}) {
 
   return {
     beforeInput(tabKey: string | number, method: string, params: Record<string, unknown>, send: Send): Promise<void> {
-      if (!PACED.has(method) || !params || !enabled(tabKey)) return Promise.resolve();
+      if (!PACED.has(method) || !params || !enabled()) return Promise.resolve();
       const tab = state(tabKey);
       const run = tab.queue.then(() => (method === "Input.dispatchKeyEvent" ? paceKey(tab, params) : paceMouse(tab, params, send)));
       tab.queue = run.catch(() => undefined);
       return run;
+    },
+    /** Waits out the spacing before a page load on `url`, then counts it. */
+    async beforeNavigate(url: string): Promise<void> {
+      const site = navSite(url);
+      if (!site || !enabled()) return;
+      // The slot is taken before waiting, so loads from several tabs queue up rather than all reading the same gap.
+      const recent = (loads.get(site) ?? []).filter((at) => now() - at < NAV_WINDOW_MS);
+      // Capped at one full gap from now, so a crowd of tabs never holds one load past the
+      // reply budget the host's FOLLOW_COMMIT_MS assumes.
+      const at = recent.length >= NAV_FREE ? Math.min(now() + NAV_GAP_MS[1], Math.max(now(), recent[recent.length - 1] + between(rand, ...NAV_GAP_MS))) : now();
+      loads.set(site, [...recent, at].slice(-NAV_FREE));
+      await sleep(at - now());
     },
     forget(tabKey: string | number): void {
       tabs.delete(tabKey);

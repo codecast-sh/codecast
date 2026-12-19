@@ -51,9 +51,7 @@ import { captureSettled, type PageStamp, parseSettleProbe, settleProbeSource, sl
 import {
   awaitChallenge, CHALLENGE_PROBE_SOURCE, challengeReport, challengeWaitMs, parseChallengeProbe, type ChallengeOutcome, type ChallengeProbe,
 } from "./challenge.js";
-import { ensurePinnedTab, pinnedTabBrowser, readBoundTarget, recoverGoneTab, touchBoundTarget } from "./pinnedTab.js";
-import { markChallengedTab } from "./humanInput.js";
-import { tabIdOfTarget } from "./bridge/protocol.js";
+import { ensurePinnedTab, pinnedTabBrowser, recoverGoneTab, touchBoundTarget } from "./pinnedTab.js";
 import { retryOnStall, shouldRetryAfterStall, STALL_NOTE, STALL_RETRY_DELAY_MS } from "./stall.js";
 import { formatBytes, keepsOwnLogin, listRealProfiles } from "./profile.js";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
@@ -982,10 +980,6 @@ async function checkChallenge(verb: string, o: Ctx, started: number): Promise<Ch
     challengeWaitMs(),
   );
   if (!outcome) return null;
-  // That site scores input: pace it like a hand from now on, in the human's
-  // Chrome where the host paces input (humanInput.ts).
-  const tabId = isRealSession(o.session) ? tabIdOfTarget(readBoundTarget(o.session) ?? "") : null;
-  if (tabId !== null) markChallengedTab(tabId);
   if (outcome.cleared) console.log(fmt.muted(`  ${challengeReport(outcome)}`));
   else console.log(`${fmt.warning("!")} ${challengeReport(outcome)}`);
   return outcome;
