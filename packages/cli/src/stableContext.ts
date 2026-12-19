@@ -292,8 +292,16 @@ export async function runStableContextServed(config: StableContextConfig | null,
   ]);
 }
 
-/** Caches used within this window are kept warm by the daemon. */
+/** A cache unused for this long is deleted. */
 const STABLE_WARM_USED_WITHIN_MS = 3 * 24 * 60 * 60_000;
+/**
+ * Only caches used within this window are refreshed. Each refresh is about six
+ * HTTP actions, and every HTTP action makes prod's module cache look up every
+ * deployment module, so warming each folder of the last three days on every
+ * machine cost prod ~20 calls/s at the Dec 19 peak (ct-114283). An older cache
+ * still serves its next start, which refreshes it.
+ */
+const STABLE_WARM_ACTIVE_MS = 6 * 60 * 60_000;
 /** The daemon re-reads a cache once it is older than this. */
 export const STABLE_WARM_EVERY_MS = 10 * 60_000;
 
@@ -313,8 +321,10 @@ export async function warmStableCaches(config: StableContextConfig | null, dir =
     const cached = readJson<StableCacheFile>(file);
     if (!cached?.opts) continue;
     // Old org reads for single sessions are never read again.
-    if (now - usedAt > STABLE_WARM_USED_WITHIN_MS) { fs.rmSync(file, { force: true }); continue; }
-    if (now - cached.at < STABLE_WARM_EVERY_MS) continue;
+    // A removed worktree never starts a session again.
+    const gone = !!cached.opts.cwd && !fs.existsSync(cached.opts.cwd);
+    if (gone || now - usedAt > STABLE_WARM_USED_WITHIN_MS) { fs.rmSync(file, { force: true }); continue; }
+    if (now - usedAt > STABLE_WARM_ACTIVE_MS || now - cached.at < STABLE_WARM_EVERY_MS) continue;
     await refreshStableCache(config, { ...cached.opts, cacheDir: dir });
     // A refresh is not a use: keep the use time the window is judged by.
     try { fs.utimesSync(file, new Date(usedAt), new Date(usedAt)); } catch {}
