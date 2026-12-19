@@ -38,6 +38,13 @@ export const LANE_COMMANDS = new Set([
 /** The commands that begin a session, whose folder decides the server. */
 const STARTS = new Set(["start_session", "resume_session", "fork_session"]);
 
+const laneConfigs = new WeakSet<object>();
+
+/** Whether a config is one a lane built for an extra server's command (not the daemon's own). */
+export function isLaneConfig(config: object): boolean {
+  return laneConfigs.has(config);
+}
+
 export type LaneCommand = { id: string; command: string; args?: string };
 
 export type LaneDeps = {
@@ -87,7 +94,9 @@ export function startServerLanes(deps: LaneDeps): () => void {
 
   const laneConfig = (name: string, token: string): Config => {
     const entry = deps.routed.laneEntry(name)!;
-    return { ...(deps.defaultConfig() ?? {}), convex_url: entry.url, auth_token: token, user_id: entry.userId, team_id: entry.teamId };
+    const config: Config = { ...(deps.defaultConfig() ?? {}), convex_url: entry.url, auth_token: token, user_id: entry.userId, team_id: entry.teamId };
+    laneConfigs.add(config);
+    return config;
   };
 
   const run = async (name: string, cmds: LaneCommand[], source: string): Promise<void> => {

@@ -1987,7 +1987,7 @@ function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog
   const token = remoteLogToken();
   if (!siteUrl || !token) return;
 
-  fetch(`${siteUrl}/cli/log`, {
+  void import("./servers/boot.js").then(({ logBelongsToDefault }) => logBelongsToDefault(message) ? fetch(`${siteUrl}/cli/log`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1999,7 +1999,7 @@ function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog
       platform,
     }),
     signal: AbortSignal.timeout(10_000),
-  }).catch(() => {});
+  }) : undefined).catch(() => {});
 }
 
 const IDLE_DEBOUNCE_MS = 5_000;
@@ -7260,7 +7260,7 @@ async function executeRemoteCommand(
   }
   // Held from here until the result is reported, so a graceful stop in between
   // gives the command back instead of stranding it for the grace window.
-  if (claim?.claimed) holdClaim(commandId);
+  if (claim?.claimed && !(await import("./servers/boot.js")).isLaneConfig(config)) holdClaim(commandId);
 
   try {
     switch (command) {
@@ -32435,7 +32435,7 @@ async function main(): Promise<void> {
   }): Promise<void> {
     const siteUrl = (config.convex_url || "").replace(".cloud", ".site");
     const token = config.auth_token;
-    if (!siteUrl || !token) return;
+    if (!siteUrl || !token || !(await import("./servers/boot.js")).defaultOwnsRun(payload.session_id, payload.project_path)) return;
     // With the run's script as a graph until the server holds it (flows used in sessions); lazy: it stays off the boot graph.
     const { resp, respText, ok } = await (await import("./workflowRunGraph.js")).postWorkflowIngest(`${siteUrl}/cli/workflow-runs/ingest`, token, hostDir, payload);
     log(`Workflow snapshot ${ok ? "synced" : `FAILED(${resp.status}) ${respText.slice(0, 120)}`}: ${payload.external_run_id} (${payload.agents.length} agents, ${payload.status})`);

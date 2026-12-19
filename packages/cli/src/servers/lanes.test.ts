@@ -10,7 +10,7 @@ import type { Config } from "../config/types.js";
 import { MANAGED_PREFS_ENV } from "../config/managedPolicy.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
 import { createDaemonSync, routedSync } from "./boot.js";
-import { laneRefusal, startServerLanes, type LaneCommand } from "./lanes.js";
+import { isLaneConfig, laneRefusal, startServerLanes, type LaneCommand } from "./lanes.js";
 import { writeServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
@@ -140,6 +140,8 @@ describe("a lane's heartbeat and commands", () => {
     expect(executed.length).toBe(1);
     expect(executed[0].cmds.map((c) => c.id)).toEqual(["ok-1"]);
     expect(executed[0].config).toMatchObject({ convex_url: WORK.url, auth_token: WORK.token, user_id: WORK.user });
+    expect(isLaneConfig(executed[0].config)).toBe(true);
+    expect(isLaneConfig({ convex_url: ME.url })).toBe(false);
     const results = sent.filter((s) => s.path === "/cli/command-result");
     expect(results.map((r) => [r.origin, r.body.command_id, r.body.api_token]).sort()).toEqual([[WORK.url, "bad-1", WORK.token], [WORK.url, "bad-2", WORK.token]]);
     expect(results.every((r) => typeof r.body.error === "string" && r.body.error.length > 0)).toBe(true);

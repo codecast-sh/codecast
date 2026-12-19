@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { MANAGED_PREFS_ENV, resetManagedPolicyCache } from "../config/managedPolicy.js";
 import { SyncService } from "../syncService.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
-import { createDaemonSync, credsFor, defaultBeat, defaultFolders, defaultOwns, owns, routedSync, uploadableLogs } from "./boot.js";
+import { createDaemonSync, credsFor, defaultBeat, defaultFolders, defaultOwns, defaultOwnsRun, owns, routedSync, uploadableLogs } from "./boot.js";
 import { writeServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
@@ -49,6 +49,7 @@ describe("a machine with no extra server", () => {
     const lines = [{ message: `session ${SESSION_W} in /w/a` }];
     expect(uploadableLogs(lines)).toBe(lines);
     expect(owns("work")).toBeUndefined();
+    expect(defaultOwnsRun(SESSION_W, "/w/a")).toBe(true);
     expect(defaultOwns()).toBeUndefined();
     const fallback = { siteUrl: "https://me.site", apiToken: ME.token };
     expect(await credsFor("any-conversation", fallback)).toBe(fallback);
@@ -96,6 +97,16 @@ describe("a machine with an extra server", () => {
     expect(owns("work")!("conv-w")).toBe(true);
     expect(defaultOwns()!("conv-w")).toBe(false);
     expect(defaultOwns()!("conv-unknown")).toBe(true);
+  });
+
+  test("a workflow run is the default server's only when neither its session nor its folder is another server's", () => {
+    withWork();
+    boot();
+    routedSync()!.ledger.pin(SESSION_W, "conv-w", "work");
+    expect(defaultOwnsRun(SESSION_W, "/x")).toBe(false);
+    expect(defaultOwnsRun(SESSION_M, "/w/app")).toBe(false);
+    expect(defaultOwnsRun(SESSION_M, "/x")).toBe(true);
+    expect(defaultOwnsRun(undefined, undefined)).toBe(true);
   });
 
   test("an organization policy that sets the server turns extra servers off and holds their folders", () => {

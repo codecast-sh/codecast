@@ -17,7 +17,9 @@ import { LEDGER_FILE, ServerLedger } from "./ledger.js";
 import { RoutedSync, type LaneEntry } from "./routedSync.js";
 import { readServerStore, type StoredServer } from "./store.js";
 import { DEFAULT_SERVER, ServerConfigError, folderIsRuled, resolveServerForFolder } from "./rules.js";
-import { startServerLanes, type LaneCommand } from "./lanes.js";
+import { isLaneConfig, startServerLanes, type LaneCommand } from "./lanes.js";
+
+export { isLaneConfig };
 import { hasTmux } from "../tmux.js";
 import { deviceId, deviceLabel, stableHostnameAsync } from "../remote/device.js";
 
@@ -128,6 +130,14 @@ export function logBelongsToDefault(message: string): boolean {
     if (folderIsRuled(current.rules(), m[1]) && resolveServerForFolder(current.rules(), m[1]) !== DEFAULT_SERVER) return false;
   }
   return true;
+}
+
+/** Whether the default server may be told about a workflow run: its session is not another server's, and neither is its folder. */
+export function defaultOwnsRun(sessionId: string | undefined, folder: string | undefined): boolean {
+  if (!current) return true;
+  const owner = sessionId ? current.ledger.serverOf(sessionId) : undefined;
+  if (owner && owner !== DEFAULT_SERVER) return false;
+  return !folder || resolveServerForFolder(current.rules(), folder) === DEFAULT_SERVER;
 }
 
 /** The logs the default server may receive: those that name nothing of another server's work. All of them on a single-server machine. */
