@@ -28,7 +28,7 @@ import { useSyncOrgTreeFeeder } from "../../hooks/useSyncOrgTree";
 import { useSyncProjects } from "../../hooks/useSyncProjects";
 import { useSyncTasks } from "../../hooks/useSyncTasks";
 import { HEALTH_COLOR, INITIATIVE_ACCENT } from "../../lib/initiativeColors";
-import { projectDotClass } from "../../lib/projectColors";
+import { ProjectMark } from "../projects/ProjectMark";
 import { cn } from "../../lib/utils";
 import { SegmentedToggle } from "../SegmentedToggle";
 import { OwnerChip } from "../initiatives/InitiativeAtoms";
@@ -353,7 +353,7 @@ function Row({ r, top, now, x, tOf, selected, folded, onFold, onSelect, drag, on
 }
 
 function Glyph({ r, accent }: { r: RoadRow; accent: string }) {
-  if (r.kind === "project") return <span className={cn("h-[8px] w-[8px] shrink-0 rounded-[2px]", projectDotClass({ color: r.color, title: r.title }))} />;
+  if (r.kind === "project") return <ProjectMark icon={r.icon} color={r.color} title={r.title} shape="square" />;
   if (r.kind === "role") return <RoleFace role={r.lead as never} size={18} className="shrink-0" />;
   return <span className="h-[10px] w-[10px] shrink-0 rounded-full border-2" style={{ borderColor: accent, background: r.health && r.health !== "none" ? accent : "transparent" }} />;
 }

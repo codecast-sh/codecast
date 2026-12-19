@@ -7,7 +7,8 @@ import { Button } from "../ui/button";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { Mark } from "../Mark";
 import { useLabelColor, useWorkspaceColor } from "../../lib/labelColors";
-import { projectDotClass, workspaceColorOf } from "../../lib/projectColors";
+import { workspaceColorOf } from "../../lib/projectColors";
+import { ProjectMark } from "../projects/ProjectMark";
 import { WORK_PROJECT_SEP } from "../../lib/workProjectSig";
 import { workProjectChipKey } from "../../store/workProjects";
 import { clickProjectChip } from "../../store/chipFilterClicks";
@@ -53,14 +54,14 @@ export function ModernProjectChip({ project, label, directory, workProject, onFi
 }) {
   const getLabelColor = useLabelColor();
   const workspaceColor = useWorkspaceColor();
-  const [pid, color, title] = workProject ? workProject.split(WORK_PROJECT_SEP) : [];
+  const [pid, color, title, icon] = workProject ? workProject.split(WORK_PROJECT_SEP) : [];
   const known = project !== "unknown";
   // What the session runs in, before any label: its project, else its repository.
   const base = title || (known ? project : "");
   const name = label || base;
   if (!name && !device) return null;
   const baseDot = title
-    ? <Mark id="entity.project" tinted><span aria-hidden className={`w-1.5 h-1.5 rotate-45 rounded-[1px] shrink-0 ${projectDotClass({ color: color || undefined, title })}`} /></Mark>
+    ? <Mark id="entity.project" tinted><ProjectMark icon={icon} color={color} title={title} /></Mark>
     // A repository wears its workspace colour, the one the card's lead tile
     // is drawn in (WorkspaceTile).
     : base ? <Mark id="inbox.repo" tinted><span aria-hidden className={`w-1.5 h-1.5 rounded-full shrink-0 ${workspaceColorOf(base, workspaceColor).dot}`} /></Mark> : null;

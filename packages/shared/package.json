@@ -77,6 +77,7 @@
     "./contracts/authorityEvents": "./contracts/authorityEvents.ts",
     "./contracts/modelOptions": "./contracts/modelOptions.ts",
     "./contracts/claudeProfileLook": "./contracts/claudeProfileLook.ts",
+    "./contracts/projectIcon": "./contracts/projectIcon.ts",
     "./contracts/codexProfile": "./contracts/codexProfile.ts",
     "./contracts/opencodeProfile": "./contracts/opencodeProfile.ts",
     "./contracts/agentProfile": "./contracts/agentProfile.ts",

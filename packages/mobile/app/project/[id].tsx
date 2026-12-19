@@ -27,6 +27,8 @@ import { showActionSheet, appPrompt } from '@/lib/popups';
 import { FactChip, LinkRow, ObjectHeader, ObjectMissing, ProgressBlock, SectionLabel, SessionsBlock, objectStyles as styles, targetChip } from '@/components/objects/ObjectParts';
 import { goalStatusVisual, projectStatusVisual, PROJECT_STATUS_ORDER, sessionRowsFor } from '@/components/objects/objectStatus';
 import { EntityKindIcon, ProjectStatusMark } from '@/components/marks';
+import { ProjectMark } from '@/components/projects/ProjectMark';
+import { ProjectIconSheet } from '@/components/projects/ProjectIconSheet';
 
 export default function ProjectScreen() {
   const Theme = useTheme();
@@ -56,6 +58,7 @@ function ProjectBody({ project, now, Theme, router }: { project: ProjectItem; no
   const goals = useInitiatives();
   const serves = useMemo(() => initiativesOfProject(goals, project._id), [goals, project._id]);
   const [showDone, setShowDone] = useState(false);
+  const [iconOpen, setIconOpen] = useState(false);
 
   // The board's rows, by the same rule the progress bar counts (projectTaskCounts).
   const boardTasks = useMemo(
@@ -91,9 +94,15 @@ function ProjectBody({ project, now, Theme, router }: { project: ProjectItem; no
 
   return (
     <>
-      <ObjectHeader type="project" shortId={project.short_id} title={project.title} menu={[{ label: 'Rename', onPress: rename }, { label: 'Change status', onPress: pickStatus }]} />
+      <ObjectHeader type="project" shortId={project.short_id} title={project.title} menu={[{ label: 'Rename', onPress: rename }, { label: 'Change status', onPress: pickStatus }, { label: 'Change icon', onPress: () => setIconOpen(true) }]} />
       <ScrollView style={styles.container} contentContainerStyle={styles.content} testID={`project-screen-${project.short_id ?? project._id}`}>
-        <RNText style={styles.title}>{project.title}</RNText>
+        <RNView style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Change project icon" onPress={() => setIconOpen(true)} hitSlop={8} testID="project-icon">
+            <ProjectMark icon={project.icon} color={project.color} title={project.title} size={20} />
+          </TouchableOpacity>
+          <RNText style={[styles.title, { flex: 1 }]}>{project.title}</RNText>
+        </RNView>
+        <ProjectIconSheet project={project} visible={iconOpen} onClose={() => setIconOpen(false)} />
         <RNView style={styles.chips}>
           <FactChip mark={<ProjectStatusMark status={project.status} size={11} />} label={status.label} color={status.color} onPress={pickStatus} testID="project-status" />
           {lead && <FactChip icon="user-o" label={`@${lead.handle}`} color={Theme.textSecondary} link onPress={() => router.push(`/org/${lead.short_id}` as never)} />}

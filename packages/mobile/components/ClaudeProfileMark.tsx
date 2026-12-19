@@ -11,9 +11,9 @@ import { KIMI_MARK_PATH, type ClaudeProfileColor, type ClaudeProfileIcon } from 
  *  generic icon take it. `tile` is the little agent tile a session's face
  *  carries: a brand logo with the color as a thin ring, and every other icon
  *  white on a tile of the color. */
-export function ClaudeProfileMark({ icon, color, size = 16, tile = false }: { icon: ClaudeProfileIcon; color?: ClaudeProfileColor | null; size?: number; tile?: boolean }) {
+export function ClaudeProfileMark({ icon, color, size = 16, tile = false, tint: inkOverride }: { icon: ClaudeProfileIcon; color?: ClaudeProfileColor | null; size?: number; tile?: boolean; /** An ink of its own (a project's color, which the palette may not name). */ tint?: string }) {
   const Theme = useTheme();
-  const tint = color ? Theme[color] : Theme.textMuted;
+  const tint = inkOverride ?? (color ? Theme[color] : Theme.textMuted);
   const agent = profileIconAgent(icon);
   if (tile) {
     if (agent) {
