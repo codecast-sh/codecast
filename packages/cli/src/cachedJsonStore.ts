@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { randomUUID } from "crypto";
 import * as path from "path";
 import { atomicWriteFile } from "./atomicWrite.js";
 
@@ -39,6 +40,8 @@ export class CachedJsonStore<V> {
   private prunePromise: Promise<void> | null = null;
   private pruneTouched = new Set<string>();
   private diskStamp: string | null = null;
+  /** Keys of the journal an async flush is writing right now; the file does not hold them yet. */
+  private inFlightKeys = new Set<string>();
 
   private readonly filePath: string;
   private readonly flushDelayMs: number;
@@ -63,11 +66,11 @@ export class CachedJsonStore<V> {
     this.mode = opts.mode;
   }
 
-  /** The file's mtime and size, or null when there is none. */
-  private stampOfDisk(): string | null {
+  /** A file's mtime, size and inode, or null when there is none. A rename keeps all three, so a temp file's stamp is the stamp of what it becomes. */
+  private stampOfDisk(file = this.filePath): string | null {
     try {
-      const st = fs.statSync(this.filePath);
-      return `${st.mtimeMs}:${st.size}`;
+      const st = fs.statSync(file);
+      return `${st.mtimeMs}:${st.size}:${st.ino}`;
     } catch {
       return null;
     }
@@ -132,7 +135,7 @@ export class CachedJsonStore<V> {
   /**
    * Opt-in: pick up keys another process wrote to the file since this store last looked, for a store a second process
    * also writes (a terminal's `cast` command beside the daemon). One stat when the file did not change. Keys the disk
-   * has are added to the cache, and a key this store changed itself and has not flushed yet keeps its own value.
+   * has are added to the cache, and a key this store changed itself and has not finished flushing keeps its own value.
    * Nothing is removed: a file that is missing or unreadable leaves the cache as it was.
    */
   reloadIfChanged(): void {
@@ -142,7 +145,7 @@ export class CachedJsonStore<V> {
     this.diskStamp = stamp;
     const disk = this.readFromDisk();
     for (const key of Object.keys(disk)) {
-      if (this.pendingWrites.has(key) || this.pendingDeletes.has(key)) continue;
+      if (this.pendingWrites.has(key) || this.pendingDeletes.has(key) || this.inFlightKeys.has(key)) continue;
       this.cache[key] = disk[key];
     }
   }
@@ -202,15 +205,24 @@ export class CachedJsonStore<V> {
    * Build the next on-disk state by re-reading the current file and layering only
    * the journaled changes on top, then serialize. Mirrors the old read-modify-write
    * semantics so a concurrent writer's untouched keys survive.
+   *
+   * `readStamp` is the stamp of the file the merge read (null when it moved during the read), and `knownFile` says
+   * this store had already seen that file, so its write may stand in for a reload.
    */
   private buildMerged(
     writes: Array<[string, V]>,
     deletes: string[],
-  ): string {
+  ): { data: string; readStamp: string | null; knownFile: boolean } {
+    const before = this.stampOfDisk();
     const disk = this.readFromDisk();
+    const stable = this.stampOfDisk() === before;
     for (const [k, v] of writes) disk[k] = v;
     for (const k of deletes) delete disk[k];
-    return JSON.stringify(disk);
+    return {
+      data: JSON.stringify(disk),
+      readStamp: stable ? before : null,
+      knownFile: stable && before === this.diskStamp,
+    };
   }
 
   private async flushAsync(): Promise<void> {
@@ -228,16 +240,32 @@ export class CachedJsonStore<V> {
     const deletes = [...this.pendingDeletes];
     this.pendingWrites.clear();
     this.pendingDeletes.clear();
+    this.inFlightKeys = new Set([...writes.map(([k]) => k), ...deletes]);
 
     this.flushing = (async () => {
-      const data = this.buildMerged(writes, deletes);
-      const tmp = `${this.filePath}.tmp`;
+      let merged = this.buildMerged(writes, deletes);
+      // Ours alone: a temp another process could write would let the stamp below describe their bytes. Named the way
+      // atomicWriteFile names its temps, so the exit flush's sweep removes one a crash stranded (older than 60 s).
+      const tmp = path.join(path.dirname(this.filePath), `.${path.basename(this.filePath)}.${process.pid}.${randomUUID()}.tmp`);
       try {
         this.ensureDir();
-        await fs.promises.writeFile(tmp, data, this.mode === undefined ? undefined : { mode: this.mode });
-        if (this.mode !== undefined) await fs.promises.chmod(tmp, this.mode);
+        for (let attempt = 0; ; attempt++) {
+          // The first pass creates the temp exclusively and with the mode from the start, so the data is never in a
+          // file looser than it. A later pass rewrites that same temp, which is ours.
+          await fs.promises.writeFile(tmp, merged.data, attempt === 0 ? { flag: "wx", mode: this.mode } : {});
+          // The umask masks a create mode: set the mode itself, as the doc on `mode` says.
+          if (attempt === 0 && this.mode !== undefined) await fs.promises.chmod(tmp, this.mode);
+          // Another process may have replaced the file while the temp was being written: layer the journal on that.
+          // After the third pass the rename goes ahead and replaces whatever a newer outside write put there.
+          if (attempt >= 2 || this.stampOfDisk() === merged.readStamp) break;
+          merged = this.buildMerged(writes, deletes);
+        }
+        // Stamp the temp file before the rename: stat-ing the destination afterwards could catch another process's rename.
+        const own = this.stampOfDisk(tmp);
         await fs.promises.rename(tmp, this.filePath);
+        if (merged.knownFile) this.diskStamp = own;
       } catch {
+        await fs.promises.unlink(tmp).catch(() => {});
         // Re-journal so the next flush retries. Don't clobber a newer pending value.
         for (const [k, v] of writes) if (!this.pendingWrites.has(k) && !this.pendingDeletes.has(k)) this.pendingWrites.set(k, v);
         for (const k of deletes) if (!this.pendingWrites.has(k)) this.pendingDeletes.add(k);
@@ -249,6 +277,7 @@ export class CachedJsonStore<V> {
       await this.flushing;
     } finally {
       this.flushing = null;
+      this.inFlightKeys.clear();
     }
     // Mutations may have queued during the write; ensure they get flushed too.
     if (this.hasPending()) this.scheduleFlush();
@@ -261,9 +290,10 @@ export class CachedJsonStore<V> {
     const deletes = [...this.pendingDeletes];
     this.pendingWrites.clear();
     this.pendingDeletes.clear();
-    const data = this.buildMerged(writes, deletes);
+    const { data } = this.buildMerged(writes, deletes);
     try {
       this.ensureDir();
+      // exit path only: the stamp is left stale, so a later reload reads the file once
       atomicWriteFile(this.filePath, data, this.mode === undefined ? {} : { mode: this.mode });
     } catch {
       for (const [k, v] of writes) if (!this.pendingWrites.has(k)) this.pendingWrites.set(k, v);
