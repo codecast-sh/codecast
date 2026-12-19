@@ -32,6 +32,7 @@ import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
 import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
+import { DecisionSource } from '@/components/decisions/DecisionSource';
 import { useDecisionAnswer } from '@/components/decisions/DecisionCard';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
@@ -132,6 +133,7 @@ export default function DecisionScreen() {
               <Text style={styles.session} numberOfLines={1}>{row.session_title || 'Open the conversation'} ›</Text>
             </TouchableOpacity>
           ) : null}
+          {row && !isPriorityCard(row) ? <DecisionSource decision={row} /> : null}
           {flow}
           {nextId ? <AnswerButton look={look} label="Next decision" onPress={goNext} /> : null}
         </ScrollView>
@@ -153,6 +155,7 @@ export default function DecisionScreen() {
               <Text style={styles.session} numberOfLines={1}>{askingSessionLine(item)} ›</Text>
             </TouchableOpacity>
           ) : null}
+          {row && !isPriorityCard(row) ? <DecisionSource decision={row} /> : null}
           {flow}
 
           {/* The reasoning folds, so the answers stay in reach without scrolling. */}
