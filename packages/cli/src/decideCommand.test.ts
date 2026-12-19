@@ -551,7 +551,8 @@ describe("cast decide --category outside the vocabulary", () => {
   it("an edit with --to is refused before any request instead of dropping the recipient", async () => {
     await expect(run("edit", "sd-7", "--to", "@ashot", "--question", "Ship it?")).rejects.toThrow("exit 1");
     expect(calls).toEqual([]);
-    expect(errors.join("\n")).toContain("cast decide edit cannot change --to");
+    expect(errors.join("\n")).toContain("cast decide edit cannot change who answers");
+    expect(errors.join("\n")).toContain("cast decide pass <sd-N> --to <person>");
   });
 
   it("an edit with --line or --proposal is refused too", async () => {
