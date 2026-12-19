@@ -79,7 +79,11 @@ export type DeployTarget = {
   rollout?: string;
   /** Once live: what follows a deploy (raising the fleet's minimum CLI to the version that went out). `$version` expands. */
   finish?: string;
-  /** How long a change flow's Deploy stage waits for it to go live before calling the deploy stuck, in ms (deployDeadlineMs). */
+  /**
+   * How long a change flow's Deploy stage waits for it to go live before calling the deploy stuck, in ms (deployDeadlineMs).
+   * Published with the target, so the release sweep holds it to the same deadline; a publish without it (an older cast)
+   * leaves the server on the default for its kind.
+   */
   deadline?: number;
   /**
    * The GitHub Actions workflow file every deploy of this target runs as (`deploy.yml`), whoever starts it: each run
@@ -114,11 +118,11 @@ export type DeployTarget = {
 };
 
 /** The keys a target holds that only the CLI reads: the server stores the rest. */
-export const CLI_ONLY_TARGET_KEYS = ["after", "ci", "gate", "rollout", "finish", "deadline"] as const;
+export const CLI_ONLY_TARGET_KEYS = ["after", "ci", "gate", "rollout", "finish"] as const;
 
 /** A target as the server's publish takes it. */
 export function publishableTarget(t: DeployTarget): Omit<DeployTarget, (typeof CLI_ONLY_TARGET_KEYS)[number]> {
-  const { after: _a, ci: _c, gate: _g, rollout: _r, finish: _f, deadline: _d, ...rest } = t;
+  const { after: _a, ci: _c, gate: _g, rollout: _r, finish: _f, ...rest } = t;
   return rest;
 }
 

@@ -116,11 +116,13 @@ describe("a release's order and steps (DP15)", () => {
   });
 
   test("the server is sent the target without the keys only the CLI reads", () => {
-    const [t] = parse([{ name: "cli", run: "x", policy: "release", after: [], ci: "c", gate: "g", rollout: "r", finish: "f", unless: "**/*.test.ts" }]);
+    const [t] = parse([{ name: "cli", run: "x", policy: "release", after: [], ci: "c", gate: "g", rollout: "r", finish: "f", unless: "**/*.test.ts", deadline: "4h" }]);
     expect([t.ci, t.gate, t.rollout, t.finish]).toEqual(["c", "g", "r", "f"]);
     expect(t.unless).toEqual(["**/*.test.ts"]);
     // `unless` goes to the server: its reach and queue read what a target exempts as the CLI does.
-    expect(Object.keys(publishableTarget(t)).sort()).toEqual(["command", "live", "name", "paths", "policy", "runs", "ship_stage", "unless"]);
+    // So does `deadline`: the release sweep holds a target to the deadline its Deploy stage waits.
+    expect(Object.keys(publishableTarget(t)).sort()).toEqual(["command", "deadline", "live", "name", "paths", "policy", "runs", "ship_stage", "unless"]);
+    expect(publishableTarget(t).deadline).toBe(4 * 60 * 60_000);
     expect(() => parse([{ name: "cli", run: "x", gate: 3 }])).toThrow("'gate' must be a string");
     expect(() => parse([{ name: "cli", run: "x", unless: [3] }])).toThrow("'unless' must be a string or a list of strings");
     // Braces would match nothing (a missed deploy), so the file is refused, naming the target and the key.
