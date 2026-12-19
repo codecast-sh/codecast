@@ -120,16 +120,16 @@ describe("a tree replaced at the same path", () => {
   });
 });
 
-describe("--fresh", () => {
-  function leftovers(root: string): string {
+function leftovers(root: string): string {
     const dir = watchDir(root, project.name);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: ["../old.ts"], fileInfos: ["0".repeat(64)] }));
     fs.writeFileSync(path.join(dir, "disk-versions.json"), "{}");
     fs.writeFileSync(outputPath(dir), "old.ts(1,1): error TS2305: Module has no exported member 'x'.\n");
     return dir;
-  }
+}
 
+describe("--fresh", () => {
   test("after a watcher was stopped to make room, the next one starts without the build info it left", async () => {
     const root = makeTree();
     const dir = leftovers(root);
@@ -171,5 +171,43 @@ describe("--fresh", () => {
     // Only the one start after --fresh: later watchers seed as before.
     fs.rmSync(watchDir(root, project.name), { recursive: true, force: true });
     expect(seedBuildInfo(root, project.name)).toBe(true);
+  });
+});
+
+describe("an ask about to answer stale", () => {
+  test("without --fresh, restarts the watcher once from the files alone and answers from the new one", async () => {
+    const root = makeTree();
+    const dir = leftovers(root);
+    const pid = await standInWatcher(root);
+    // A watcher answering from build info the disk disagrees with, and tsc starting no pass to fix it.
+    writeWatchState(dir, finishedState(root, pid));
+    const { seen, start } = recordingStart(root);
+    const notes: string[] = [];
+    const r = await checkProject(project, root, { start, budgetMs: 10_000, unseenGraceMs: 300, note: (l) => notes.push(l) });
+    expect(r).toMatchObject({ started: true, errors: 0 });
+    expect(seen.starts).toBe(1);
+    expect(seen.buildInfoAtStart).toEqual([false]);
+    expect(isPidAlive(pid)).toBe(false);
+    expect(notes.join("\n")).toContain("restarting it from the files alone");
+  });
+
+  test("a watcher still stale after its restart is reported stale, and restarted only once", async () => {
+    const root = makeTree();
+    leftovers(root);
+    // Each start leaves a watcher whose pass names a file that is not on disk: tsc cannot watch this tree.
+    let starts = 0;
+    const ours = new Set<number>();
+    watcherIdentity.matches = (command, pid) => ours.has(pid) || realIdentity(command, pid);
+    const start = (_root: string, p: CheckProject) => {
+      starts++;
+      const w = Bun.spawn(["sleep", "60"]);
+      procs.push(w);
+      ours.add(w.pid);
+      leftovers(root);
+      writeWatchState(watchDir(root, p.name), finishedState(root, w.pid));
+    };
+    const err = await checkProject(project, root, { start, budgetMs: 10_000, unseenGraceMs: 300 }).catch((e) => e);
+    expect(err.kind).toBe("stale");
+    expect(starts).toBe(2);
   });
 });
