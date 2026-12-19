@@ -1,7 +1,7 @@
 // The CI pool's daemon tick against a real bare mirror whose origin moves: it queues each first-parent commit main
 // gained, claims queued shas only into free slots, starts `cast ci run --lease`, and frees a slot when its run's
 // process is gone. The lease rules themselves (one winner, takeover after 2 minutes) are ciLeases.test.ts's.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { entryArgv } from "./bunIsolation.js";
@@ -9,6 +9,10 @@ import path from "node:path";
 import { castArgv, readPoolMarker, tickCiPool, type PoolMarker } from "./ciPoolHost.js";
 import { sh } from "./ciRun/executor.js";
 import { markAvoid, type HostReadings } from "./ciRun/host.js";
+
+// Every test drives real git against a real mirror: 1-4s each on a loaded Mac, 7s at worst, where bun's 5s default
+// stops a test whose body then keeps running and fails the next one.
+setDefaultTimeout(30_000);
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "castci-pool-"));
 const HOME = process.env.HOME;
