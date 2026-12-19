@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decidingRow, runnerRow, verdictProblem, verdictState, type VerdictRow } from "./release-ci-verdict.ts";
+import { chainVerdict, decidingRow, runnerRow, verdictProblem, verdictState, type VerdictRow } from "./release-ci-verdict.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -58,6 +58,30 @@ describe("verdictState: what the driver waits on before finalize (start at merge
     const fallback: VerdictRow = { sha: A, kind: "workflow", name: "CI", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", fallback: true };
     expect(verdictState(fallback, A)).toBe("red");
     expect(verdictState({ ...fallback, conclusion: "success" }, A)).toBe("green");
+  });
+});
+
+describe("chainVerdict: a source the pool superseded is judged by the later main commits holding it", () => {
+  const C = "c".repeat(40);
+  const running = (sha: string): VerdictRow => ({ ...green(sha), status: "in_progress", conclusion: null });
+  const red = (sha: string): VerdictRow => ({ ...green(sha), conclusion: "failure" });
+  test("the source's own verdict decides when it has one", () => {
+    expect(chainVerdict(A, green(A), [red(B)])).toEqual({ state: "green", row: green(A) });
+    expect(chainVerdict(A, red(A), [green(B)])).toEqual({ state: "red", row: red(A) });
+  });
+  test("no verdict of its own (superseded): a green later commit holding it passes it, and the finalize gate agrees", () => {
+    const out = chainVerdict(A, null, [running(C), green(B)]);
+    expect(out).toEqual({ state: "green", row: green(B) });
+    expect(verdictProblem(out.row, A, (a, d) => a === A && d === B)).toBeNull();
+    // Green anywhere among them passes it, even under a newer red (the red came in later).
+    expect(chainVerdict(A, null, [red(C), green(B)]).state).toBe("green");
+  });
+  test("red when the newest later run that said something is red; waiting while it runs or said nothing", () => {
+    expect(chainVerdict(A, null, [red(C), running(B)])).toEqual({ state: "red", row: red(C) });
+    expect(chainVerdict(A, null, [{ ...green(C), conclusion: "cancelled" }, red(B)])).toEqual({ state: "red", row: red(B) });
+    expect(chainVerdict(A, null, [running(C), red(B)]).state).toBe("waiting");
+    expect(chainVerdict(A, running(A), [null]).state).toBe("waiting");
+    expect(chainVerdict(A, null, []).state).toBe("waiting");
   });
 });
 

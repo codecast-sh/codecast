@@ -4,7 +4,8 @@
 // cut that fails leaves its number unused. The cut workflow's own fallback (dispatched by hand on GitHub) computes the
 // same from tags and latest.json alone.
 
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { acquireFileLock } from "../packages/cli/src/lockFile";
 
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -32,34 +33,30 @@ export function allocateVersion(markFile: string, seen: Array<string | null | un
 }
 
 /**
- * A lock file holding its owner's pid, waited on while a live process holds it (a dead holder's is taken over).
- * Resolves to its release.
+ * Whether the public latest.json (null: it could not be read) names this very release, the only case its deploy is
+ * marked live from here. A newer release that finished first carries it, and the server closes its deploy then.
  */
-export async function acquireLock(file: string, onWait: (holder: number) => void = () => {}, pollMs = 2000): Promise<() => void> {
-  let told = false;
-  for (;;) {
-    try {
-      writeFileSync(file, `${process.pid}\n`, { flag: "wx" });
-      break;
-    } catch {}
-    let holder = 0;
-    try { holder = Number(readFileSync(file, "utf-8").trim()); } catch { continue; }
-    let alive = false;
-    try { if (holder > 0) { process.kill(holder, 0); alive = true; } } catch {}
-    if (!alive) {
-      // Taken over only by the one process that removes the dead holder's file; the rest retry the create.
-      try { if (Number(readFileSync(file, "utf-8").trim()) === holder) rmSync(file); } catch {}
-      continue;
-    }
-    if (!told) { onWait(holder); told = true; }
-    await Bun.sleep(pollMs);
-  }
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    try { if (readFileSync(file, "utf-8").trim() === String(process.pid)) rmSync(file); } catch {}
-  };
+export function publishedThis(live: { version?: string; sourceCommit?: string } | null, release: { version: string; source_commit: string }): boolean {
+  return !!live && live.version === release.version && live.sourceCommit === release.source_commit;
+}
+
+/** How long a second release waits for the cut in flight, and when a holder is presumed dead: a cut takes under an hour. */
+export const RELEASE_LOCK_WAIT_MS = 3 * 3_600_000;
+export const RELEASE_LOCK_STALE_MS = 2 * 3_600_000;
+
+/**
+ * This Mac's release lock (packages/cli/src/lockFile.ts): waited on while a live holder has it, taken over from a dead
+ * one or one older than `staleMs`. Resolves to its release.
+ */
+export function takeReleaseLock(file: string, onWait: (holder: number) => void = () => {}, opts: { staleMs?: number; waitMs?: number } = {}): Promise<() => void> {
+  return acquireFileLock(file, {
+    waitMs: opts.waitMs ?? RELEASE_LOCK_WAIT_MS,
+    staleMs: opts.staleMs ?? RELEASE_LOCK_STALE_MS,
+    signals: false,
+    onWait,
+    describe: "the CLI release lock",
+    what: "CLI release: version and cut",
+  });
 }
 
 /** The versions every release so far used: v* tags on the repository (`git ls-remote` output) and latest.json's. */

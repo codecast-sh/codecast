@@ -197,7 +197,7 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
 
 describe("the version lives on the tag (ct-112573)", () => {
   /** The identity step against an origin holding `tags`, a latest.json naming `latest`, and the inputs given. */
-  async function resolve(opts: { tags: string[]; latest: string; version?: string }) {
+  async function resolve(opts: { tags: string[]; latest: string; version?: string; originGone?: boolean }) {
     const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const { tmpdir } = await import("node:os");
@@ -214,6 +214,8 @@ describe("the version lives on the tag (ct-112573)", () => {
       mkdirSync(bin);
       writeFileSync(join(bin, "curl"), `#!/bin/sh\necho '{"version":"${opts.latest}"}'\n`, { mode: 0o755 });
       const env = join(root, "env");
+      // An origin that cannot be read once the checkout is made (GitHub down, a lost token).
+      if (opts.originGone) git(work, "remote", "set-url", "origin", join(root, "gone.git"));
       const child = Bun.spawn(["bash", "-c", step("Resolve the release identity").run], {
         cwd: work,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_ENV: env, REQUESTED_SOURCE: "", REQUESTED_VERSION: opts.version ?? "" },
@@ -238,6 +240,10 @@ describe("the version lives on the tag (ct-112573)", () => {
     expect(await resolve({ tags: ["v1.1.9"], latest: "1.1.12" })).toMatchObject({ code: 0, version: "1.1.13" });
   });
 
+  test("tags that cannot be read stop the cut, rather than counting from latest.json alone", async () => {
+    expect(await resolve({ tags: ["v1.1.20"], latest: "1.1.9", originGone: true })).toMatchObject({ code: 128, version: null });
+  });
+
   test("a version whose tag exists is refused", async () => {
     expect(await resolve({ tags: ["v1.1.10"], latest: "1.1.9", version: "1.1.10" })).toMatchObject({ code: 1, out: expect.stringContaining("tag v1.1.10 already exists") });
   });
@@ -253,5 +259,61 @@ describe("the version lives on the tag (ct-112573)", () => {
     const fin = (name: string) => finalize.jobs.finalize.steps.find((s: any) => s.name === name).run as string;
     expect(fin("Wait for all five mutable staging objects")).toContain('--key "cli/staging/v$RELEASE_VERSION/$artifact"');
     expect(fin("Download and validate the builder artifacts")).toContain('"s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact"');
+  });
+});
+
+describe("the laptop release (packages/cli/scripts/deploy.sh) picks its version (ct-112573)", () => {
+  /** deploy.sh's version block, from its checkout at HEAD against an origin with `tags` and a latest.json from `latest`. */
+  async function version(opts: { tags: string[]; latest: { version: string; source: "head" | "parent" | "newer" }; originGone?: boolean }) {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const start = deploy.indexOf("# The version lives on its release tag");
+    const end = deploy.indexOf('bun "$REPO_ROOT/scripts/ci/release-version-gate.ts"');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const root = mkdtempSync(join(tmpdir(), "deploy-version-"));
+    const git = (cwd: string, ...a: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", cwd, ...a]).stdout.toString().trim();
+    try {
+      git(root, "init", "-q", "--bare", "-b", "main", "origin.git");
+      git(root, "clone", "-q", join(root, "origin.git"), "work");
+      const work = join(root, "work");
+      git(work, "commit", "-q", "--allow-empty", "-m", "p");
+      const parent = git(work, "rev-parse", "HEAD");
+      git(work, "commit", "-q", "--allow-empty", "-m", "h");
+      const head = git(work, "rev-parse", "HEAD");
+      git(work, "commit", "-q", "--allow-empty", "-m", "n");
+      const newer = git(work, "rev-parse", "HEAD");
+      for (const t of opts.tags) git(work, "tag", t);
+      git(work, "push", "-q", "--tags", "origin", "HEAD:main");
+      git(work, "checkout", "-q", head);
+      if (opts.originGone) git(work, "remote", "set-url", "origin", join(root, "gone.git"));
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      const json = join(root, "latest.json");
+      writeFileSync(json, JSON.stringify({ version: opts.latest.version, sourceCommit: { head, parent, newer }[opts.latest.source] }));
+      writeFileSync(join(bin, "aws"), `#!/bin/sh\ncp "${json}" "$4"\n`, { mode: 0o755 });
+      const run = `set -e\nR2_BUCKET=fixture\nR2_ENDPOINT=x\nNO_BUMP=false\nBUMP_TYPE=patch\n${deploy.slice(start, end)}\necho "VERSION=$VERSION"\n`;
+      // git fetch of a gone origin fails at the top; a reachable one fetches. Either way the block's own checks decide.
+      const child = Bun.spawn(["bash", "-c", run], { cwd: work, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      return { code, out: out + err, version: /VERSION=(.*)/.exec(out)?.[1] ?? null };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("one past the highest of the tags and latest.json, from a checkout that holds the public release", async () => {
+    expect(await version({ tags: ["v1.1.9", "v1.1.10"], latest: { version: "1.1.10", source: "parent" } })).toMatchObject({ code: 0, version: "1.1.11" });
+  });
+
+  test("an older checkout than the public release's source is refused, whatever version it would count", async () => {
+    const r = await version({ tags: ["v1.1.10"], latest: { version: "1.1.10", source: "newer" } });
+    expect(r).toMatchObject({ code: 1, version: null });
+    expect(r.out).toContain("which HEAD");
+  });
+
+  test("tags that cannot be read stop it", async () => {
+    expect((await version({ tags: ["v1.1.20"], latest: { version: "1.1.9", source: "parent" }, originGone: true })).version).toBeNull();
   });
 });

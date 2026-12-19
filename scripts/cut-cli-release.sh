@@ -1,7 +1,7 @@
 #!/bin/bash
 # The cli deploy target's send (.codecast/deploy.toml): cut a CLI release in CI
-# (CLAUDE.md "CLI releases"). Two releases at once race on the version bump, so while
-# a cut or finalize run is in flight it waits for that release to finish (ct-102056).
+# (CLAUDE.md "CLI releases"). On GitHub one release runs at a time: while a cut or
+# finalize run is in flight it waits for that release to finish (ct-102056).
 # If the public release already holds this deploy's commit, the deploy is recorded
 # live at it and nothing is cut. Otherwise it cuts the newest main commit that CI
 # already passed, carries this deploy's commit and comes after the live release

@@ -364,7 +364,7 @@ binaries, uploads the staging objects to R2, and dispatches "Finalize
 pre-uploaded CLI release". Finalize waits for a green CI verdict on the commit,
 validates everything, tags the source commit, creates the GitHub release and
 publishes the immutable R2 objects and `latest.json` (only over an older
-version). Its version is one past the highest v* tag and `latest.json`. Pass
+release whose commit the source holds). Its version is one past the highest v* tag and `latest.json`. Pass
 `-f dry_run=true` to build and sign without publishing anything.
 
 ### Forcing a release out

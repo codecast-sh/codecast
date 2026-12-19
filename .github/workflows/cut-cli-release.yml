@@ -4,8 +4,7 @@ name: Cut signed CLI release
 # build all five binaries on a macOS runner, sign the two darwin ones with the
 # Developer ID identity held in repo secrets, upload the staging objects to R2,
 # then dispatch "Finalize pre-uploaded CLI release", which validates, publishes
-# the immutable objects, commits the version bump, tags, and creates the GitHub
-# release. Nobody needs the signing certificate in a personal keychain. The
+# the immutable objects, tags the source commit, and creates the GitHub release. Nobody needs the signing certificate in a personal keychain. The
 # version lives on the release's tag alone: main's package.json is never bumped.
 #
 # Secrets: MACOS_SIGN_CERT_P12 (base64 of the Developer ID Application .p12,
@@ -109,8 +108,10 @@ jobs:
           version="$REQUESTED_VERSION"
           if [[ -z "$version" ]]; then
             # One past the highest version any release used: the v* tags and the public latest.json.
+            # Each read on its own line: a failure inside a pipe or a group is lost, and would count from too low.
             public=$(curl -fsSL --retry 5 --retry-all-errors -H 'Cache-Control: no-cache' https://dl.codecast.sh/latest.json | jq -r '.version')
-            highest=$( { git ls-remote --tags --refs origin 'refs/tags/v*' | sed -E 's#.*refs/tags/v##'; echo "$public"; } |
+            tags=$(git ls-remote --tags --refs origin 'refs/tags/v*')
+            highest=$( { printf '%s\n' "$tags" | sed -E 's#.*refs/tags/v##'; echo "$public"; } |
               { grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true; } | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
             if [[ -z "$highest" ]]; then
               echo "::error::no release version to count from (no v* tag, no latest.json)"

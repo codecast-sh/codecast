@@ -131,15 +131,31 @@ const SETUP_INPUT = /(?:^|\/)(?:package\.json|bun\.lockb?|package-lock\.json|yar
  * checkout's workspace manifest sets up differently from the one it was made with (a tree's setup runs the manifest it
  * was made with). After that a step resets it to its commit (ignored files and its install stay), copies the
  * checkout's env files over it again (a rotated key reaches the next send), and runs the setup again only when a
- * setup input differs from the commit it was last set up at, or that setup never finished. One step at a time holds it.
+ * setup input differs from the commit it was last set up at, or that setup never finished. One step at a time holds a
+ * tree. A second step of the target at once (a target that starts at merge sends two at a time: the next release cuts
+ * while the last one finalizes) takes the target's spare tree, `deploy-<target>-2`, made the first time it is needed;
+ * a third waits for the first.
  */
 export function keptTree(target: string): (repo: string, at: string) => Promise<ScratchTree> {
   return async (repo, at) => {
-    const name = `deploy-${target.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+    const base = `deploy-${target.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
     const common = (await gitTry(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))?.trim() || path.join(repo, ".git");
     const dir = path.join(common, "codecast");
+    const lock = (tree: string, waitMs: number) => acquireFileLock(path.join(dir, `${tree}.lock`), { waitMs, staleMs: KEPT_TREE_STALE_MS, signals: false, describe: `the ${tree} tree`, what: `deploy step at ${at.slice(0, 7)}` });
+    let name = base;
+    let unlock: () => void;
+    try {
+      unlock = await lock(base, 0);
+    } catch {
+      try {
+        name = `${base}-2`;
+        unlock = await lock(name, 0);
+      } catch {
+        name = base;
+        unlock = await lock(base, 60_000);
+      }
+    }
     const setupMark = path.join(dir, `${name}.setup`);
-    const unlock = await acquireFileLock(path.join(dir, `${name}.lock`), { waitMs: 60_000, staleMs: KEPT_TREE_STALE_MS, signals: false, describe: `the ${name} tree`, what: `deploy step at ${at.slice(0, 7)}` });
     const { readState } = await import("./workspace/contract.js");
     const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("./workspace/lifecycle.js");
     const { stopSteps } = await import("./workflow/mergeScratch.js");

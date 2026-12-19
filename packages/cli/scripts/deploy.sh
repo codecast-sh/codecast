@@ -101,10 +101,18 @@ fi
 aws s3 cp "s3://$R2_BUCKET/latest.json" /tmp/codecast-published-latest.json \
   --endpoint-url "$R2_ENDPOINT"
 PUBLISHED_VERSION=$(jq -r '.version' /tmp/codecast-published-latest.json)
+PUBLISHED_SOURCE=$(jq -r '.sourceCommit // ""' /tmp/codecast-published-latest.json)
+# latest.json moves forward by commit, not only by version: a version counted from the tags is always higher, so an
+# older checkout would otherwise publish older code as newer (ct-49566).
+if [[ -n "$PUBLISHED_SOURCE" ]] && ! git merge-base --is-ancestor "$PUBLISHED_SOURCE" "$SOURCE_SHA" 2>/dev/null; then
+  echo "ABORT: the published release was built from $PUBLISHED_SOURCE, which HEAD ($SOURCE_SHA) does not hold; release from a main commit at or after it." >&2
+  exit 1
+fi
 if [[ "$NO_BUMP" == "true" ]]; then
   VERSION="$PUBLISHED_VERSION"
 else
-  HIGHEST=$( { git ls-remote --tags --refs origin 'refs/tags/v*' | sed -E 's#.*refs/tags/v##'; echo "$PUBLISHED_VERSION"; } |
+  TAGS=$(git ls-remote --tags --refs origin 'refs/tags/v*')
+  HIGHEST=$( { printf '%s\n' "$TAGS" | sed -E 's#.*refs/tags/v##'; echo "$PUBLISHED_VERSION"; } |
     { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
   IFS='.' read -r MAJOR MINOR PATCH <<< "$HIGHEST"
   case "$BUMP_TYPE" in

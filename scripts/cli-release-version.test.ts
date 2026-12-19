@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allocateVersion, compareVersions, nextVersion, seenVersions } from "./cli-release-version";
+import { allocateVersion, compareVersions, nextVersion, publishedThis, seenVersions } from "./cli-release-version";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -52,8 +52,8 @@ describe("allocateVersion: the Mac's high-water mark", () => {
     const dir = tmp();
     const worker = join(dir, "worker.ts");
     writeFileSync(worker, `
-import { acquireLock, allocateVersion } from ${JSON.stringify(join(import.meta.dir, "cli-release-version.ts"))};
-const release = await acquireLock(${JSON.stringify(join(dir, "lock"))}, () => {}, 5);
+import { allocateVersion, takeReleaseLock } from ${JSON.stringify(join(import.meta.dir, "cli-release-version.ts"))};
+const release = await takeReleaseLock(${JSON.stringify(join(dir, "lock"))});
 // Read, think, write: without the lock two would read the same mark.
 const v = allocateVersion(${JSON.stringify(join(dir, "mark"))}, ["v1.1.5"]);
 await Bun.sleep(20);
@@ -66,14 +66,43 @@ console.log(v);
     expect(versions.sort(compareVersions)).toEqual(["1.1.6", "1.1.7", "1.1.8", "1.1.9", "1.1.10", "1.1.11"]);
   }, 30_000);
 
-  test("a lock left by a process that died is taken over", async () => {
+  test("a lock left by a process that died is taken over at once", async () => {
     const dir = tmp();
-    const { acquireLock } = await import("./cli-release-version");
+    const { takeReleaseLock } = await import("./cli-release-version");
     const dead = Bun.spawn(["true"]);
     await dead.exited;
-    writeFileSync(join(dir, "lock"), `${dead.pid}\n`);
-    const release = await acquireLock(join(dir, "lock"), () => { throw new Error("waited on a dead holder"); }, 5);
-    expect(readFileSync(join(dir, "lock"), "utf-8").trim()).toBe(String(process.pid));
+    writeFileSync(join(dir, "lock"), JSON.stringify({ pid: dead.pid, at: Date.now(), nonce: "x" }));
+    const release = await takeReleaseLock(join(dir, "lock"), () => { throw new Error("waited on a dead holder"); });
+    expect(JSON.parse(readFileSync(join(dir, "lock"), "utf-8")).pid).toBe(process.pid);
     release();
+  });
+
+  test("a live holder past the stale bound is taken over too (a wedged cut, a reused pid); within it, the next one waits", async () => {
+    const dir = tmp();
+    const { takeReleaseLock } = await import("./cli-release-version");
+    const holder = Bun.spawn(["sleep", "30"]);
+    try {
+      writeFileSync(join(dir, "lock"), JSON.stringify({ pid: holder.pid, at: Date.now() - 60_000, nonce: "x" }));
+      let waited = 0;
+      await expect(takeReleaseLock(join(dir, "lock"), () => waited++, { staleMs: 120_000, waitMs: 300 })).rejects.toThrow();
+      expect(waited).toBe(1);
+      const release = await takeReleaseLock(join(dir, "lock"), () => {}, { staleMs: 30_000, waitMs: 300 });
+      expect(JSON.parse(readFileSync(join(dir, "lock"), "utf-8")).pid).toBe(process.pid);
+      release();
+    } finally {
+      holder.kill();
+    }
+  });
+});
+
+describe("publishedThis: the driver marks its deploy live only when latest.json names its own release", () => {
+  const release = { version: "1.1.12", source_commit: "a".repeat(40) };
+  test("its own release: marked", () => {
+    expect(publishedThis({ version: "1.1.12", sourceCommit: "a".repeat(40) }, release)).toBe(true);
+  });
+  test("a newer release carrying it, or latest.json unreadable: not marked (the server settles it)", () => {
+    expect(publishedThis({ version: "1.1.13", sourceCommit: "b".repeat(40) }, release)).toBe(false);
+    expect(publishedThis({ version: "1.1.12", sourceCommit: "b".repeat(40) }, release)).toBe(false);
+    expect(publishedThis(null, release)).toBe(false);
   });
 });

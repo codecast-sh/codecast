@@ -232,17 +232,23 @@ describe("where a deploy step runs", () => {
     expect(leftOver(checkout)).toEqual({ branches: "", worktrees: 2 });
   }, T);
 
-  test("one step at a time holds the tree: another waits for it", async () => {
+  test("a second step at once takes the target's spare tree; a third waits for the first", async () => {
     const first = await stepCheckout(checkout, landed, "scripts/send.sh $sha", { target: "cli" });
     if ("error" in first) throw new Error(first.error);
-    let second: Awaited<ReturnType<typeof stepCheckout>> | null = null;
-    const waiting = stepCheckout(checkout, landed, "scripts/send.sh $sha", { target: "cli" }).then((at) => { second = at; });
+    const second = await stepCheckout(checkout, landed, "scripts/send.sh $sha", { target: "cli" });
+    if ("error" in second) throw new Error(second.error);
+    expect(first.cwd).toBe(kept());
+    expect(second.cwd).toBe(`${kept()}-2`);
+    expect(git(second.cwd, "rev-parse", "HEAD")).toBe(landed);
+    let third: Awaited<ReturnType<typeof stepCheckout>> | null = null;
+    const waiting = stepCheckout(checkout, landed, "scripts/send.sh $sha", { target: "cli" }).then((at) => { third = at; });
     await new Promise((r) => setTimeout(r, 1500));
-    expect(second).toBeNull();
+    expect(third).toBeNull();
     await first.release();
     await waiting;
-    expect(second!).toMatchObject({ cwd: kept() });
-    await (second! as { release: () => Promise<void> }).release();
+    expect(third!).toMatchObject({ cwd: kept() });
+    await (third! as { release: () => Promise<void> }).release();
+    await second.release();
   }, T);
 });
 

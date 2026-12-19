@@ -94,6 +94,10 @@ describe("republishLanded", () => {
     git(tree, "init", "-q", "-b", "main");
     git(tree, "add", ".");
     git(tree, "commit", "-qm", "c");
+    git(tree, "tag", "-a", "v1.1.300", "-m", "v1.1.300");
+    // An old tag below package.json (the bump-era releases sit off main): package.json's version counts.
+    expect(castVersionNeeded(tree)).toBe("v1.1.320");
+    git(tree, "commit", "-q", "--allow-empty", "-m", "d");
     git(tree, "tag", "-a", "v1.1.540", "-m", "v1.1.540");
     expect(castVersionNeeded(tree)).toBe("v1.1.541");
   });
