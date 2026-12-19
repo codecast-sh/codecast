@@ -60,7 +60,8 @@ describe("a machine with an extra server", () => {
   test("the default server's heartbeat lists only the folders and repositories it owns", () => {
     withWork();
     boot();
-    const out = defaultBeat({ local_project_roots: ["/w/a", "/x", "/w"], git_plane: [{ root: "/w/a", branch: "m" }, { root: "/x", branch: "m" }], version: "1" });
+    const out = defaultBeat({ local_project_roots: ["/w/a", "/x", "/w"], git_plane: [{ root: "/w/a", branch: "m" }, { root: "/x", branch: "m" }], line_slots: [{ root: "/w/a", runs: 1 }, { root: "/x", runs: 2 }], version: "1" });
+    expect(out.line_slots).toEqual([{ root: "/x", runs: 2 }]);
     expect(out.local_project_roots).toEqual(["/x"]);
     expect(out.git_plane).toEqual([{ root: "/x", branch: "m" }]);
     expect(out.version).toBe("1");

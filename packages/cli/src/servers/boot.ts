@@ -101,8 +101,8 @@ export function defaultOwns(): ((id: string) => boolean) | undefined {
 }
 
 /**
- * The default server's heartbeat body as it may go out: the folders and
- * repositories it lists are the ones its own sessions work in. Untouched on a
+ * The default server's heartbeat body as it may go out: the folders,
+ * repositories and line checkouts it lists are the ones its own sessions work in. Untouched on a
  * single-server machine.
  */
 export function defaultBeat<T extends Record<string, unknown>>(body: T): T {
@@ -111,6 +111,7 @@ export function defaultBeat<T extends Record<string, unknown>>(body: T): T {
   const out: Record<string, unknown> = { ...body };
   if (Array.isArray(out.local_project_roots)) out.local_project_roots = out.local_project_roots.filter((f) => typeof f === "string" && mine(f));
   if (Array.isArray(out.git_plane)) out.git_plane = out.git_plane.filter((r) => typeof r?.root === "string" && mine(r.root));
+  if (Array.isArray(out.line_slots)) out.line_slots = out.line_slots.filter((s) => typeof s?.root === "string" && mine(s.root));
   return out as T;
 }
 
