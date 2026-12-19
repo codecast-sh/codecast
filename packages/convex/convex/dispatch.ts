@@ -55,6 +55,7 @@ import { withTaskBrief } from "./lib/taskBrief";
 import { api, internal } from "./_generated/api";
 import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
 import { VAULT_SIDE_EFFECTS } from "./dispatchVault";
+import { REPO_LINK_SIDE_EFFECTS, placeByLinkOnCreate } from "./dispatchRepoLinks";
 import { sentryStatusFor } from "./sources/sentry";
 import { fromConvexAgentType, type ConvexAgentType,
   isHostedAgentType,
@@ -1335,6 +1336,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       : null;
     const project = newProjectId ? await ctx.db.get(newProjectId) : await readableProject(ctx, userId, opts.project_id);
     const projectId = project?._id ?? null;
+    // No project named and nothing else placing the session: the person's repo link does (session-projects.md SP7).
+    const linkPlacement = await placeByLinkOnCreate(ctx, userId, { project, parent: parentConversationId, task: linkedTask, plan: workerPlanId, folder: conversationPath, session: { git_remote_url: resolvedGitRemoteUrl, git_root: resolvedGitRoot, project_path: resolvedProjectPath, owner_device_id: opts.target_device_id ?? opts.cloud_device_id }, runner: runnerUserId });
     if (project?.team_id && !resolvedTeamId && (await isTeamMember(ctx as any, userId, project.team_id))) resolvedTeamId = project.team_id;
     // Started from a priority: where nothing the person set names a
     // team (no folder rule, no project or task team), the priority's
@@ -1384,7 +1387,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       user_id: runnerUserId,
       ...(runnerUserId !== userId ? { author_user_id: userId } : {}),
       team_id: resolvedTeamId,
-      ...(projectId ? { project_id: projectId } : {}),
+      ...(projectId ? { project_id: projectId } : linkPlacement),
       ...profiled.fields,
       agent_type: agentType,
       session_id: sessionId,
@@ -3588,6 +3591,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // Settings › Voice, dictation and Phone (dispatchSettings.ts).
   ...SETTINGS_SIDE_EFFECTS,
   ...VAULT_SIDE_EFFECTS,
+  ...REPO_LINK_SIDE_EFFECTS,
   setCallAgentMuted: async (ctx, _userId, [roomKey, conversationId, muted]: [string, string, boolean]) => await ctx.runMutation!(api.callFace.setAgentMuted, { room_key: roomKey, conversation_id: conversationId, muted: !!muted }),
   // A picture of the call taken off its public link (store
   // deleteCallFrameShare drops the row first). Already gone is acknowledged.

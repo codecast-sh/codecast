@@ -13,6 +13,7 @@ import { projectCountsFor } from "./lib/projectTaskCounts";
 import { PROJECT_INSTRUCTIONS_MAX, utf8Bytes } from "@codecast/shared/contracts/projectContext";
 import { syncProjectTriggers } from "./lib/agentTaskRows";
 import { checkedProjectIcon } from "./lib/projectIcon";
+import { ownLinks, removeLink, runPage, setLink, startCount, startRun } from "./lib/projectRepoLinks";
 import { checkedGuessReport, guessIsCurrent, ownRepoIcons, recordGuess, setChoice } from "./lib/userRepoIcons";
 import {
   canAccessProject,
@@ -476,5 +477,90 @@ export const setRepoIcon = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
     return await setChoice(ctx, userId, args.repo_key, args.choice);
+  },
+});
+
+// The person's opt-in links from projects to repos (session-projects.md SP7). Every one is their own.
+
+/** Your own repo links. */
+export const listRepoLinks = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    return userId ? await ownLinks(ctx, userId) : [];
+  },
+});
+
+// A link is named by its project and what it links: a repo's normalized remote key, or a remote-less folder on one machine.
+const linkRefArgs = { project_id: v.id("projects"), repo_key: v.optional(v.string()), device_id: v.optional(v.string()), folder_path: v.optional(v.string()) };
+
+/** "This project is this repo". */
+export const setRepoLink = mutation({
+  args: linkRefArgs,
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const { project_id, ...target } = args;
+    return await setLink(ctx, userId, project_id, target);
+  },
+});
+
+/** Take a link away. The sessions it placed stay where they are. */
+export const removeRepoLink = mutation({
+  args: linkRefArgs,
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return await removeLink(ctx, userId, args);
+  },
+});
+
+const runKind = v.union(v.literal("count"), v.literal("move"), v.literal("undo"));
+
+/** One page of a link's count, move or undo, then the next page by the scheduler: each page is its own transaction over one page of
+ *  the person's sessions in the target (lib/repoLinkScan), however long the history. The state is the link row's. */
+export const repoLinkPage = internalMutation({
+  args: { link_id: v.id("project_repo_links"), kind: runKind, position: v.optional(v.string()), nonce: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<void> => {
+    const next = await runPage(ctx, args.link_id, args.kind, args.position ?? null, args.nonce);
+    if (next !== null) await ctx.scheduler.runAfter(0, internal.projects.repoLinkPage, { ...args, position: next });
+  },
+});
+
+/** Count what "move existing sessions too" would take, for its review: the count fills in on the link row (`preview`) under the nonce. */
+export const previewRepoLinkMove = mutation({
+  args: { ...linkRefArgs, nonce: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const { nonce: raw, ...ref } = args;
+    const nonce = raw.slice(0, 64);
+    const { started, link } = await startCount(ctx, userId, ref, nonce);
+    if (started) await ctx.scheduler.runAfter(0, internal.projects.repoLinkPage, { link_id: link._id, kind: "count" as const, nonce });
+    return { started };
+  },
+});
+
+/** "Move existing sessions too": starts the one-time move of the person's earlier sessions in the repo. The link row shows its progress. */
+export const moveSessionsToRepoLink = mutation({
+  args: linkRefArgs,
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const { started, link } = await startRun(ctx, userId, args, "move");
+    if (started) await ctx.scheduler.runAfter(0, internal.projects.repoLinkPage, { link_id: link._id, kind: "move" as const });
+    return { started };
+  },
+});
+
+/** Undo the move: the sessions that move placed leave the project. The link row shows its progress. */
+export const undoRepoLinkMove = mutation({
+  args: linkRefArgs,
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    const { started, link } = await startRun(ctx, userId, args, "undo");
+    if (started) await ctx.scheduler.runAfter(0, internal.projects.repoLinkPage, { link_id: link._id, kind: "undo" as const });
+    return { started };
   },
 });
