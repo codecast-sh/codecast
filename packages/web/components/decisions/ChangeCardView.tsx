@@ -2,7 +2,7 @@
 
 import { useTaskHref } from "../../lib/taskHrefContext";
 import { answererNameOf } from "../../lib/decisionLinks";
-import { reviseAnswer } from "../../lib/decisionAnswer";
+import { heldForWords, reviseAnswer } from "../../lib/decisionAnswer";
 export { answererNameOf };
 import { Suspense, lazy, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
@@ -1006,12 +1006,15 @@ export function ChangeCardAnswer({
     if (!note.trim() && suggested) setNote(suggested);
     setTimeout(() => noteRef.current?.focus(), 0);
   }, [note, suggested, setNote]);
+  // A note in the box holds Ship and Drop until it is sent or cleared, so a press never drops it (heldForWords).
+  const noteHolds = useCallback((v: ChangeVerdict) => heldForWords(!!note.trim(), decision.options[indexes[v]]), [note, decision.options, indexes]);
   const pick = useCallback((v: ChangeVerdict) => {
     if (v === "revise") return note.trim() ? sendRevise() : openNote();
+    if (noteHolds(v)) return noteRef.current?.focus();
     if (v === "ship" && realShip) return setReviewing(true);
     onAnswer({ index: indexes[v] });
     sent(v);
-  }, [onAnswer, indexes, note, sendRevise, openNote, realShip, sent]);
+  }, [onAnswer, indexes, note, noteHolds, sendRevise, openNote, realShip, sent]);
   // Ship on a line run's card is the One Ship control's press (ship.ts):
   // the same action the task, session and PR buttons run, which answers
   // the card on its own rail and records the ship run against it.
@@ -1114,10 +1117,10 @@ export function ChangeCardAnswer({
             onClick={() => pick(v)}
             aria-haspopup={v === "ship" && realShip ? "dialog" : undefined}
             aria-expanded={v === "ship" && realShip ? reviewing : undefined}
-            disabled={current === v}
+            disabled={current === v || !!noteHolds(v)}
             data-verdict={v}
             className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current ? "is-recommended" : ""} ${current === v ? "is-current" : ""} ${wentAhead === v ? "is-taken" : ""} ${v === "revise" && note.trim() ? "is-open" : ""} ${armed === v ? "is-armed" : ""} ${v === "ship" && weakShip && !current ? "is-weak" : ""}`}
-            title={wentAhead === v ? `The agent went ahead with ${verdictLabel(v)}` : v === "ship" && weakShip ? `Not every failing case passes yet. ${decision.options[indexes[v]]?.description ?? ""}`.trim() : recommended === v && why ? `Suggested: ${why}` : decision.options[indexes[v]]?.description}
+            title={noteHolds(v) || (wentAhead === v ? `The agent went ahead with ${verdictLabel(v)}` : v === "ship" && weakShip ? `Not every failing case passes yet. ${decision.options[indexes[v]]?.description ?? ""}`.trim() : recommended === v && why ? `Suggested: ${why}` : decision.options[indexes[v]]?.description)}
           >
             {showKeys && indexes[v] < 9 && current !== v && <KeyCap size="xs">{String(indexes[v] + 1)}</KeyCap>}
             {describe && !line ? (
@@ -1166,7 +1169,8 @@ export function ChangeCardAnswer({
             <button
               key={v}
               onClick={() => dockPick(v)}
-              disabled={current === v}
+              disabled={current === v || !!noteHolds(v)}
+              title={noteHolds(v) || undefined}
               className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current ? "is-recommended" : ""} ${current === v ? "is-current" : ""}`}
             >
               <span>{verdictLabel(v)}</span>
