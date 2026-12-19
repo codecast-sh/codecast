@@ -13,8 +13,8 @@ import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 
 type ObjectFieldOf<T> = { [K in keyof T]-?: NonNullable<T[K]> extends object ? K : never }[keyof T];
-/** Each object a priority row joins (items, steps, counts, sessions, call_items), typed over the row: a new object field fails the typecheck until it is listed here, and so a deep field. */
-export const PRIORITY_OBJECT_FIELDS: Record<ObjectFieldOf<PriorityRow>, true> = { items: true, steps: true, counts: true, sessions: true, call_items: true };
+/** Each object a priority row joins (items, steps, counts, sessions, call_items, progress, and progress_history, which only `show` sends), typed over the row: a new object field fails the typecheck until it is listed here, and so a deep field. */
+export const PRIORITY_OBJECT_FIELDS: Record<ObjectFieldOf<PriorityRow>, true> = { items: true, steps: true, counts: true, sessions: true, call_items: true, progress: true, progress_history: true };
 export { DATA_SCOPE, EPHEMERAL_SLOT_SCOPE, SCOPED_READ_KEYS, type DataScope } from "./clientSyncRegistry.scope";
 
 export type PersistenceKind = "collection" | "meta";
@@ -480,11 +480,11 @@ export const CLIENT_SYNC_REGISTRY = {
   // where the list row has none, and the row itself only for a priority the
   // list does not hold. Readers lay it over the `priorities` row, which wins
   // for every field it carries. Delta: each surface feeds its own; capped
-  // like the detail collections (lib/detailRows).
+  // like the detail collections (lib/detailRows). Every array it holds is a deep field, so a push that only lengthens History lands.
   priorityDetails: {
     persistence: { kind: "collection", key: "priorityDetails" },
     hydration: { phase: "deferred" },
-    sync: { isDelta: true, deepFields: ["corrections", "other_sessions", "links", "plan", "base"] },
+    sync: { isDelta: true, deepFields: ["corrections", "shipped_sessions", "calls", "progress_history", "other_sessions", "links", "plan", "base"] },
     feeds: ["priorities.show"],
     // A detail's items are their priority's home only while a feeder holds its answer live (hooks/usePriorityDetail), and none is at boot.
     hydrateRow: ({ items: _items, ...row }: any) => row,
