@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { foreignSessionWriter, foreignWriterScreen, ForeignWriterHoldError, parsePsRows, PS_ROWS_ARGS } from "./foreignSessionWriter.js";
+import { foreignSessionWriter, foreignWriterScreen, ForeignWriterHoldError, parsePsRows, readPsRows } from "./foreignSessionWriter.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 
 const SID = "0a671390-b53d-4050-9ab0-c17416ea0f7a";
@@ -78,7 +78,7 @@ describe("found on the live process table", () => {
     const pid = Number(out.trim());
     try {
       await new Promise((r) => setTimeout(r, 300));
-      const rows = parsePsRows(execFileSync("ps", PS_ROWS_ARGS, { encoding: "utf8" }));
+      const rows = await readPsRows();
       // No controlling terminal: "??" on macOS, "?" on Linux.
       expect(rows.find((r) => r.pid === pid)?.tty).toMatch(/^\?\??$/);
       expect(foreignSessionWriter(rows, SID, process.pid)?.pid).toBe(pid);

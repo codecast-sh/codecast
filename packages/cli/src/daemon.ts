@@ -375,7 +375,7 @@ import { ghosttyPane } from "./ghostty.js";
 import type { PaneTransport } from "./paneTransport.js";
 import { HERD_SESSION, findHerdrPaneForTty, herdrRequest, herdrSocketPath, herdrSocketPaths, openHerdrTab } from "./herdr.js";
 import { BlankStartHoldError, PromotionHoldError, RunLimitHoldError, TerminalHoldError, UndeliverableMessageError } from "./terminalHold.js";
-import { ForeignWriterHoldError, foreignSessionWriter, foreignWriterScreen, parsePsRows, PS_ROWS_ARGS, type PsRow } from "./foreignSessionWriter.js";
+import { ForeignWriterHoldError, foreignSessionWriter, foreignWriterScreen, readPsRows, type PsRow } from "./foreignSessionWriter.js";
 import { HERD_TAKE_PATH, SwapHeldError, abortableWait, closeHerdrPane, pollUntilUp, serveHerdTake, swapHeld, takeBusy, type HerdTakeDeps } from "./herdTake.js";
 import { herdViewerAlive } from "./herdViewer.js";
 import { HerdTitles, herdMembers, serverTitles, syncHerdStatus } from "./herdMirror.js";
@@ -26724,7 +26724,10 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // process on its card; "Send anyway", or a resume the person asked for,
   // goes ahead.
   if (!opts?.userInitiated && !isForcedPastDialog(opts?.delivery?.messageId)) {
-    const rows = await _execFileAsync("ps", PS_ROWS_ARGS, { timeout: 5_000 }).then(({ stdout }) => parsePsRows(String(stdout)), () => [] as PsRow[]);
+    const rows = await readPsRows().catch((err) => {
+      logDelivery(`Foreign-writer check for ${resumeShortId(sessionId)} could not read the process table: ${err instanceof Error ? err.message : String(err)}`);
+      return [] as PsRow[];
+    });
     const writer = foreignSessionWriter(rows, sessionId, process.pid);
     if (writer) {
       logDelivery(`Not resuming ${resumeShortId(sessionId)}: pid=${writer.pid} outside Codecast already runs it (${writer.args.slice(0, 160)})`);
