@@ -262,7 +262,7 @@ export function ScopeSettings({ tree, role, canEdit, overlaps, hostName, model, 
           </div>
           <div>
             <div className="text-meta mb-1" style={{ color: "var(--sol-text-dim)" }}>Handle</div>
-            <InlineEdit canEdit={canEdit} value={role.handle} onSave={(v) => v && onUpdate({ handle: v.replace(/^@/, "") })} className="text-[13px]" style={{ color: "var(--sol-violet)", fontFamily: "var(--font-mono)" }} />
+            <InlineEdit canEdit={canEdit} value={role.handle} onSave={(v) => { const h = v.replace(/^@/, "").trim().toLowerCase(); if (h && h !== role.handle) onUpdate({ handle: h }); }} className="text-[13px]" style={{ color: "var(--sol-violet)", fontFamily: "var(--font-mono)" }} />
           </div>
         </div>
       </Section>
