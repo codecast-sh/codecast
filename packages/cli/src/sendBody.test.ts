@@ -147,6 +147,15 @@ describe("expandCommandStdinDashes", () => {
     expect(reads).toBe(0);
   });
 
+  test("the suggested --title carries the positional's whole text, however long", () => {
+    const title = "Check whether CI is green on main after the sync fix lands";
+    const t = parsed((cmd) => {
+      cmd.argument("<prompt>", stdinText("Prompt")).option("--title <title>", stdinText("Title"));
+      cmd.hook("preAction", (_: any, action: any) => expandCommandStdinDashes(action, () => "body"));
+    }, [title, "-"]);
+    expect(() => t.run()).toThrow(`pass it as --title "${title}" and write '-' in place of <prompt>`);
+  });
+
   test("with two positionals that take stdin, the hint names the one just before the stray '-' (project remember pj-x \"Title\" -)", () => {
     let reads = 0;
     const t = parsed((cmd) => {
