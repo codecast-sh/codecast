@@ -1,0 +1,257 @@
+# Multi-server: one daemon, several servers, one server per session
+
+## Problem
+
+A person can have work on more than one codecast server: their own
+deployment, a client's, an employer's. Running one daemon per server doubles
+every cost of a daemon (processes, watchers, ports) and splits one machine into
+two that do not know about each other. This design puts one daemon in front of
+several servers and keeps what each server sees to its own work.
+
+This is the daemon and CLI half. The phone app and the desktop app still show
+one server (the default one) and are separate changes.
+
+## Rules
+
+- **Folder rules** map a path prefix to a server. The **longest matching
+  prefix wins**, resolved by the same helper the server uses for team folder
+  mappings (`matchDirectoryMapping`). A folder no rule covers goes to the
+  **default server**, which is `convex_url` and `auth_token` in `config.json`
+  and is always named `default`.
+- **Two rules for one folder are refused**, even for the same server and even
+  spelled differently (`/a/b` and `/a/b/`, a symlink and its target). A rule
+  naming a server that is not stored, a rule on `/`, a relative folder, and two
+  servers that share an origin are refused too. The check runs when a rule is
+  written (`cast server rule add`) and again when the file is read, so a hand
+  edit gets the same answer. A store that fails it takes no effect at all.
+- **A session syncs to exactly one server, ever.** The first server a session
+  is synced to is recorded in `session-servers.jsonl` (`servers/ledger.ts`) and
+  never changes. Moving or removing a rule later only decides where a *new*
+  session goes. History is never copied across. A session that existed before
+  any server was added is pinned to the default.
+- **A child session follows its parent's server**, whatever folder it runs in.
+- **A call that names sessions on two servers is refused** before anything is
+  sent.
+
+When rules cannot take effect (an invalid store, an organization policy that
+sets `convex_url`, a server this machine is not signed in to), the folders they
+cover are **held back**, not sent to the default. Folders no rule covers keep
+syncing as usual.
+
+## Where things live
+
+| Piece | File | Notes |
+| --- | --- | --- |
+| Default server | `config.json` | Unchanged. No migration. |
+| Extra servers, rules | `servers.json` (0600) | Each entry has its own `url`, `auth_token`, `user_id`, `team_id`, `web_url`. |
+| Session ledger | `session-servers.jsonl` | Append-only, first line per session or conversation wins. |
+
+`servers.json` is a separate file on purpose. A machine with no `servers.json`
+runs exactly the code path it always did: `createDaemonSync` returns the plain
+`SyncService`, and the tests assert the same requests go out and no file is
+written. Tokens stay out of `cast config` output.
+
+Each extra server's token is stored encrypted for this machine, the way
+`config.json`'s is, and is only ever sent to that server's origin. The tests
+record every request the daemon's HTTP layer makes and assert that none carries
+a token that belongs to another server.
+
+## The daemon
+
+`servers/routedSync.ts` is a router with the `SyncService` interface. The
+daemon holds it where it held one `SyncService`, and every existing call site
+works unchanged. Each server gets its own `SyncService` (own URL, own token),
+created lazily.
+
+- **Keyed calls** (a session id, a conversation id, a message id, a transcript
+  path) are scanned against the ledger and go to that session's server. A
+  create goes to the server the folder rule names, and is pinned *before* the
+  call so a failed first attempt still never moves.
+- **Machine calls** (resource snapshots, managed-session heartbeats, browser
+  tabs, tree snapshots, message counts, local mirror activity, live sessions)
+  are split by owner. Each server gets the machine's own facts (CPU, memory,
+  version) and only its own sessions' rows.
+- **Feeds** (pending messages, permission answers) are read from every server,
+  each with its own token, and joined. The ids are remembered against the
+  server that sent them, so the handler's answer goes back to the same one.
+  Image storage ids ride the same way, since a storage id is only good on the
+  server that holds the file.
+- **Lanes** (`servers/lanes.ts`) give each extra server its own presence: a
+  30 second heartbeat carrying identity and health only, and a subscription for
+  the commands that server sends. A lane command runs through the daemon's own
+  command executor with a config naming that server, so results, leases and
+  claims go to the right place. A lane refuses machine-wide commands (restart,
+  update, export a folder, config writes), commands for a conversation pinned to
+  another server, and session starts in a folder another server's rule owns.
+
+### What each server sees
+
+Every place the daemon reports per-session or per-machine data, and where it
+goes:
+
+| Data | Default server | Extra server |
+| --- | --- | --- |
+| Transcript sync, session registration, project paths, skills lists | its own sessions | its own sessions (router) |
+| Messages waiting for local sessions, permission answers | its feed | its feed, own token |
+| Message status, image offload and download | by id | by id (router, remembered ids) |
+| Commands, command results, command claims | heartbeat, subscription, poll | lane heartbeat and subscription, lane config |
+| Machine resource snapshot | machine sample, unattributed processes, its sessions' processes | machine sample, its sessions' processes |
+| Managed-session heartbeat batch, tree snapshots, message counts, local mirror activity, live sessions | its sessions | its sessions |
+| Browser tabs | its tabs, and an empty report so stale rows clear | the same |
+| Heartbeat | full beat, with project roots, git plane and line checkouts limited to folders it owns, sync backlog counted for its sessions | identity and health, backlog counted for its sessions |
+| Remote logs | lines that name nothing of another server's work | not uploaded |
+| Checkout reports after a sweep, repo icons | folders it owns | not sent |
+| Transcript export and resume, screen recordings | by the conversation's server credentials | the same |
+| Workflow run ingest | runs whose session and folder it owns | not sent |
+
+### One helper decides
+
+What the default server may be told about a folder or a session is decided in
+one place, `servers/scope.ts`. `makeScope` takes the rules, the ledger and the
+server it speaks for and answers `folder(f)`, `session(id)`, `folders(items,
+folderOf)` and `sessions(items, idOf)`. A folder a rule gives to another server
+belongs to nobody else, an unpinned session belongs to the default, and a
+machine with no extra server gets the list back as it was (same array). The
+daemon reads it through `hereScope()` in `servers/boot.ts`, and a process that
+has no router (a CLI command, the cloud mirror) through `diskScope()`, which
+reads `servers.json` and the ledger. Every path below that sends something
+derived from a folder, a session, a checkout, a transcript or a repository goes
+through it, or through a client that is addressed by the session.
+
+### Every path that sends something to a server
+
+| Path | What it sends | Derived from a folder or session | Server it goes to |
+| --- | --- | --- | --- |
+| Router calls (transcripts, session registration, messages, images, project paths, repo ingest, folder drift, git activity) | the session's rows | yes | the session's server from the ledger, or the folder's rule for a call that names a path (`recordGitActivity` by checkout root) |
+| Router machine calls (resources, managed-session heartbeats, tabs, trees, counts, live sessions) | the machine's facts plus per-session rows | partly | each server, its own sessions only |
+| Pending-message and permission feeds | reads and answers | yes | every server, each with its own token |
+| Default heartbeat | project roots, git plane, line checkouts, harness file changes | yes | default, limited to folders it owns |
+| Default heartbeat inventories (models, provider profiles, capabilities, device settings, host readiness, accounts, keys, tailnet, update state) | machine and account facts | no, see below | default |
+| Lane heartbeat and command subscription | identity and health | no | the lane's server |
+| Lane commands (results, claims, stream panes, line tries, workflow run reads) | the command's own data | by command | the lane's server, from the command's config |
+| Remote logs | log lines | yes | default, lines that name nothing of another server's work |
+| Checkout reports, repo icons, workflow run ingest | checkouts, icons, runs | yes | the server that owns the folder or session |
+| Transcript export and resume, screen recordings | a conversation's data | yes | the conversation's server |
+| Rewind files and turn snapshots (`convexClient({conversationId})`) | a conversation's snapshots and file lists | yes | the conversation's server, with its token |
+| Stable context (launch, warmer, hook reads) | the working directory and session | yes | the server the folder's rule names, and a client built for any other is refused |
+| Vault mirror | notes of a vault folder | yes | default, and a vault under another server's folder is not scanned or pushed |
+| Data sync folder declarations | folders a repo declares | yes | default, repos under another server's folder declare nothing |
+| Worktree publish (daemon and `cast`) | a repository's worktrees | yes | default, a checkout under another server's folder is not published |
+| Repository reads (a request for a file or diff) | file and diff content | yes | default, a request for another server's folder goes unanswered |
+| Herd titles | session ids of the panes | yes | default, ids pinned to another server are left out |
+| `cast repair`, `cast health --reconcile` | session ids and paths found on disk | yes | the selected server, and only its own sessions and folders |
+| Raw client (`convexClient`) | any CLI call that builds its own client | by call | the server the command selected, else the conversation's server, else the default |
+| Cloud start, cloud wake, cloud mirror | a conversation or a project's context | yes | refused for another server's folder or session, see below |
+
+### Account and machine data that stays on the default
+
+None of these is derived from a folder or a session, so none is filtered. The
+evidence is in the code that builds each one:
+
+- Model inventory runs the model list commands with no working directory and
+  returns model ids only (`modelInventory.ts`).
+- Claude, Codex and OpenCode profile inventories hold provider and profile ids
+  and models. A profile's config dir never leaves the machine, and no project
+  path is read.
+- Capability state and contents are collected for the home directory alone, with
+  no project path (`capabilities/heartbeat.ts`), so they describe user scope.
+- Device settings are snippet flags, stable mode, auto update and subagent caps.
+- Host readiness is a remote device's mirror, tools, setup and login ids.
+- Accounts, provider key, managed provider ids, cloud agent blocks, tailnet, git
+  public key, team host and the update fields describe the account or machine.
+- Also account level and default only: the account pool, Messages on this Mac,
+  plan auto dispatch (sends a status only), forced update and network status,
+  the cloud host registry report, the host work ticks that claim jobs by the
+  default server's own ids, the mods local runner, historical heal (sends
+  thresholds) and device token heal.
+- Line runs, the task scheduler and workflow live-run queries are default
+  server features. What they report about a folder rides the filtered heartbeat
+  and the workflow ingest rows above. Local reads and mod calls are not
+  subscribed for extra servers, so they fail closed.
+
+`cast cloud`, `hosts`, `devices`, `vault`, `datasync`, `remote` and `imsg` run
+against the default server in every folder and refuse `--server`.
+
+### Refused for another server's folder
+
+Cloud hosts belong to the default server's account, and a start, a wake or a
+mirror for a folder or a session of another server cannot be routed correctly
+yet, so each is refused with an error that names the server instead of being
+sent to the default:
+
+- `cast cloud start <conversation>` and the daemon's cloud wake fail with
+  "conversation ... syncs to server work, and cloud hosts belong to the default
+  server" or the same for a folder, and send nothing.
+- The cloud mirror skips a project under another server's folder, logs the
+  server once, and keeps the registration for the day the rule changes.
+
+Routing these to the server that owns the work is a later item.
+
+## The CLI
+
+`cast server add|ls|rm|login|which` and `cast server rule add|ls|rm` manage
+`servers.json` (`servers/command.ts`), beside `cast server headers` and
+`cast server cert`. `login` takes a setup token (the argument, or `-` for
+stdin) or opens the server's web sign-in in a browser. Nothing prints a token.
+`rm` refuses while rules or pinned sessions name the server, unless `--force`.
+
+Every other command takes `--server <name-or-url>` (or `CODECAST_SERVER`).
+Without it, the folder rule for the working directory picks the server, and a
+folder no rule covers uses the default. The choice (`servers/choose.ts`) is
+made before the command reads its config, and it works as an overlay on the
+config readers (`servers/select.ts`), the same pattern as the managed policy
+overlay: the command sees the chosen server's address, token and identity, and
+every writer strips the overlay again, so a command run against another server
+never writes its token or address into `config.json`.
+
+- Commands that act on the machine or own a sign-in (`config`, `auth`, `login`,
+  `daemon`, `restart`, `server`, `cloud`, `hosts`, `devices`, `vault`,
+  `datasync`, `remote`, `imsg`, ...) always use the default server and refuse
+  `--server`.
+- A folder under a rule whose server this machine is not signed in to, or whose
+  rules cannot be applied, is an error naming the fix. It never falls back.
+- `--help` of every command names the server and how it was chosen, and a
+  failing command names the server on its last line. A machine with one server
+  prints neither, so its help and errors are unchanged.
+- The overlay and the selection module load only when `servers.json`,
+  `--server` or `CODECAST_SERVER` is there, so the process entry and the daemon
+  stay off the extra files.
+
+## Tradeoffs
+
+- **A lane sends identity and health, not inventories.** An extra server sees
+  that the machine is online and can start, stop and message its sessions. It
+  does not see the machine's model, provider or capability inventories, which
+  would repeat the default account's data on every server. A later change can
+  add them per lane.
+- **A lane's team policy and sync settings are not applied.** The heartbeat's
+  account-level answers belong to the default account.
+- **Held-back beats guessing.** An invalid store holds back every folder a rule
+  covers, including folders a valid subset would have routed. The person fixes
+  the file, and nothing is sent to a server they did not choose.
+- **Removing a server does not move its sessions.** They keep a server that is
+  no longer stored, so they wait rather than sync somewhere else.
+- **A lane's command leases are handed back on a graceful stop, a hard kill
+  leaves them to lapse.** The daemon records each lease a lane's executor takes
+  and, on shutdown, posts the release to the server that granted it with that
+  server's token, within the same bound as the default's. After a hard kill the
+  server's own lease lapses after the grace window (two minutes) and the claim
+  endpoint fails open, so the next command waits at most that long. Only the
+  default has a stranded-claim release at the next boot.
+- **Lane sessions' herd titles fall back to the tmux title.** Their ids are not
+  sent to the default, and the lane has no title feed yet.
+- **The vault's redaction source is the default's values only.**
+- **Rules apply at the next daemon start.** The daemon reads `servers.json`
+  when it starts, and `cast server` commands say so.
+
+## Tests
+
+`packages/cli/src/servers/*.test.ts`. The router tests run real `SyncService`s
+with the HTTP layer replaced by a recorder, so every claim about "no request to
+server A carries server B's token" is a claim about bytes that would have gone
+out. `cli.e2e.test.ts` drives the real process entry on a scratch home.
+
+`servers/dataPaths.test.ts` asserts for each path in the table above that a
+ruled folder's work never appears in what the default receives, with a control
+that a folder of the default still does. `scope.test.ts` covers the helper and
+`daemonWiring.test.ts` pins the daemon call sites that feed it.
