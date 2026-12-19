@@ -353,6 +353,34 @@ describe("sessionsLiveness read budget with a large live fleet (ct-114590)", () 
       expect(calls).toBeLessThanOrEqual(READ_BUDGET);
     });
   }
+
+  // The budget reads the children that can move a parent first: a
+  // permission-blocked child, and a hibernated one with an open
+  // AskUserQuestion whose status moved last, still lift parents that have no
+  // decision of their own, and the cut is named.
+  test("a child's ask still lifts its parent when the live fleet is cut", async () => {
+    const fixture = withLiveFleet(full(), 1800);
+    const now = Date.now();
+    const child = (id: string, parent: string, status: string, message: any) => {
+      fixture.data.conversations.push({
+        _id: id, user_id: ME, status: "active", is_subagent: true, parent_conversation_id: parent, session_id: id,
+        started_at: now - 90 * 24 * 60 * MIN, updated_at: message.timestamp, message_count: 7, last_message_role: "assistant",
+      });
+      fixture.data.managed_sessions.push({
+        _id: `managed_sessions_z_${id}`, session_id: id, conversation_id: id, user_id: ME, pid: 9, started_at: now - 60 * MIN,
+        last_heartbeat: now - 5000, agent_status: status, agent_status_updated_at: now - 60 * MIN,
+      });
+      fixture.data.messages.push({ _id: `messages_z_${id}`, conversation_id: id, role: "assistant", usage: {}, ...message });
+    };
+    child("conversations_zblocked", "conversations_101", "permission_blocked", { content: "x", timestamp: now - 30 * 24 * 60 * MIN });
+    child("conversations_zpolling", "conversations_300", "hibernated", { content: "", timestamp: now - 120 * MIN, tool_calls: [{ id: "t", name: "AskUserQuestion", input: "{}" }] });
+    _resetChildAuqProbeCacheForTests();
+    const { liveness, projection } = await computeSessionsLiveness({ db: makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }) } as any, ME as any);
+    expect(projection.truncated).toContain("live_children");
+    for (const parent of ["conversations_101", "conversations_300"]) {
+      expect({ parent, child_asking: liveness[parent]?.child_asking, bucket: liveness[parent]?.bucket }).toEqual({ parent, child_asking: true, bucket: "questions" });
+    }
+  });
 });
 
 function snapshot(result: { sessions: any[]; hidden_count: number; truncated: string[] }) {
