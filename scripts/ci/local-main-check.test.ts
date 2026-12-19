@@ -39,12 +39,23 @@ describe("whose: main's CI first, then the file alone on main", () => {
     expect(w.why).toContain(`only on this machine (all ${1 + MAIN_RERUNS} runs failed); main's pool CI passes it at the same commit`);
     expect(whose(FILE, atHead, "fail", MAIN, undefined, { runs: 3, failed: 2, stopped: 1 }).why).toContain("(2 of 3 runs failed and 1 was stopped before a verdict)");
   });
-  test("a failure the pool passed only at an older commit may be a newer commit's, so it never claims machine-only", () => {
+  test("a failure the pool has not judged at main's head is told as unjudged, never machine-only", () => {
     const w = whose(FILE, ciFailing([]), "fail", MAIN);
-    expect(w.poolSha).toBe("bbbbbbbbb2222");
+    expect(w).toMatchObject({ whose: "main", tell: true, unjudged: true, poolSha: "bbbbbbbbb2222" });
     expect(w.why).not.toContain("only on this machine");
-    expect(w.why).toContain("main's pool CI passed it at an older commit (bbbbbbbbb), so a commit since then or this machine fails it");
-    expect(whose(FILE, null, "fail", MAIN).poolSha).toBeUndefined();
+    expect(w.why).toContain("main's pool CI has not judged that commit yet, and passed the file at bbbbbbbbb");
+    const none = whose(FILE, null, "fail", MAIN);
+    expect(none).toMatchObject({ tell: true, unjudged: true, poolSha: undefined });
+    expect(none.why).toEndWith("main's pool CI has not judged that commit yet");
+  });
+  test("the pool's verdict on the head, read after the runs, wins over the older one", () => {
+    const red = whose(FILE, ciFailing([]), "fail", MAIN, undefined, undefined, { sha: MAIN, failing: new Set([FILE]) });
+    expect(red).toMatchObject({ whose: "main" });
+    expect(red.tell).toBeFalsy();
+    expect(red.why).toContain("main's own CI fails it at that commit");
+    const green = whose(FILE, ciFailing([]), "fail", MAIN, undefined, undefined, { sha: MAIN, failing: new Set() });
+    expect(green).toMatchObject({ tell: true, poolSha: MAIN });
+    expect(green.unjudged).toBeFalsy();
   });
   test("flaky names the host", () => expect(whose(FILE, ciFailing([]), "flaky", MAIN).why).toMatch(/^flaky on \S+: it failed alone on main aaaaaaaaa, then passed a rerun/));
 });
@@ -68,17 +79,24 @@ describe("newestJudged", () => {
   test("none judged", () => expect(newestJudged([{ sha: "c1" }])).toBeNull());
 });
 
-function deps(o: { ci?: MainCi | null; onMain?: Record<string, OnMain>; problem?: string } = {}) {
-  const out = { lines: [] as string[], ran: [] as string[][], reruns: [] as number[], told: [] as string[] };
+/** `judgedAfterRuns`: pool CI's verdict on main's head, there only once the runs on main have gone. */
+function deps(o: { ci?: MainCi | null; judgedAfterRuns?: MainCi; onMain?: Record<string, OnMain>; problem?: string } = {}) {
+  const out = { lines: [] as string[], ran: [] as string[][], reruns: [] as number[], told: [] as string[], toldAs: [] as { file: string; unjudged: boolean; poolSha?: string }[] };
+  let pool = o.ci?.sha === MAIN ? o.ci : undefined;
+  const show = (c: MainCi) => ({ sha: c.sha, runs: [{ status: "completed", conclusion: c.failing.size ? "failure" : "success", jobs: [{ failing: [...c.failing].map((file) => ({ file })) }] }] });
   const d: Deps = {
-    revList: () => [MAIN, "older"],
-    ciShow: (sha) => (sha === MAIN && o.ci ? { sha, runs: [{ status: "completed", conclusion: o.ci.failing.size ? "failure" : "success", jobs: [{ failing: [...o.ci.failing].map((file) => ({ file })) }] }] } : null),
+    revList: () => [MAIN, o.ci && o.ci.sha !== MAIN ? o.ci.sha : "older"],
+    ciShow: (sha) => (sha === MAIN && pool ? show(pool) : sha === o.ci?.sha && o.ci ? show(o.ci) : null),
     runOnMain: async (files, _sha, reruns) => {
       out.ran.push(files);
       out.reruns.push(reruns);
+      if (o.judgedAfterRuns) pool = o.judgedAfterRuns;
       return { results: new Map(Object.entries(o.onMain ?? {}).filter(([f]) => files.includes(f))), problem: o.problem };
     },
-    tell: (j) => out.told.push(j.file),
+    tell: (j) => {
+      out.told.push(j.file);
+      out.toldAs.push({ file: j.file, unjudged: !!j.unjudged, poolSha: j.poolSha });
+    },
     log: (line) => out.lines.push(line),
   };
   return { d, out };
@@ -105,13 +123,37 @@ describe("check: the last run's failures to an exit code", () => {
     expect(out.told).toEqual([FILE]);
   });
 
-  test("the pool passed it: a failure here gets reruns; with no judged pool run it gets none", async () => {
+  test("a failure here always gets reruns, whether or not the pool has judged main", async () => {
     const pooled = deps({ ci: { sha: MAIN, failing: new Set() }, onMain: { [FILE]: "fail" } });
     await check({ failing: [fail(FILE)] }, "origin/main", pooled.d);
     expect(pooled.out.reruns).toEqual([MAIN_RERUNS]);
     const unjudged = deps({ onMain: { [FILE]: "fail" } });
     await check({ failing: [fail(FILE)] }, "origin/main", unjudged.d);
-    expect(unjudged.out.reruns).toEqual([0]);
+    expect(unjudged.out.reruns).toEqual([MAIN_RERUNS]);
+  });
+
+  test("pool CI judges main red while the runs go: nothing is filed, main's CI reports it", async () => {
+    const { d, out } = deps({ judgedAfterRuns: { sha: MAIN, failing: new Set([FILE]) }, onMain: { [FILE]: "fail" } });
+    await check({ failing: [fail(FILE)] }, "origin/main", d);
+    expect(out.ran).toEqual([[FILE]]);
+    expect(out.told).toEqual([]);
+    expect(out.lines.join("\n")).toContain("main's own CI fails it at that commit");
+  });
+  test("pool CI judges main green while the runs go: filed as this machine's alone", async () => {
+    const { d, out } = deps({ judgedAfterRuns: { sha: MAIN, failing: new Set() }, onMain: { [FILE]: "fail" } });
+    await check({ failing: [fail(FILE)] }, "origin/main", d);
+    expect(out.toldAs).toEqual([{ file: FILE, unjudged: false, poolSha: MAIN }]);
+  });
+  test("pool CI still has not judged main after the runs: filed at lower urgency", async () => {
+    const { d, out } = deps({ ci: ciFailing([]), onMain: { [FILE]: "fail" } });
+    await check({ failing: [fail(FILE)] }, "origin/main", d);
+    expect(out.toldAs).toEqual([{ file: FILE, unjudged: true, poolSha: "bbbbbbbbb2222" }]);
+  });
+  test("a flake is still told as a flake when the pool has judged nothing", async () => {
+    const { d, out } = deps({ onMain: { [FILE]: "flaky" } });
+    await check({ failing: [fail(FILE)] }, "origin/main", d);
+    expect(out.told).toEqual([FILE]);
+    expect(out.lines.join("\n")).toContain(`${FILE}: flaky on `);
   });
 
   test("flaky here: carried, logged with the host, and the Release Captain hears it as a flake", async () => {
@@ -165,11 +207,12 @@ describe("check: the last run's failures to an exit code", () => {
 
 describe("what the Release Captain is told", () => {
   const load = { avg: [49.15, 57.2, 66.62], cores: 16 };
-  test("pool judged an older commit: names a newer commit or this machine, never machine-only", () => {
+  test("pool judged an older commit: lower urgency, never machine-only", () => {
     const body = releaseBody(whose(FILE, ciFailing([]), "fail", MAIN), MAIN, "ct-1", "mac-1", load, "boom");
     const [title, ...rest] = body.split("\n");
-    expect(title).toBe(`Main aaaaaaaaa fails ${FILE} on mac-1; pool CI last passed it at an older commit, bbbbbbbbb`);
-    expect(rest.join("\n")).toContain("So a commit since bbbbbbbbb broke it (red main), or something about this machine fails it.");
+    expect(title).toBe(`Pool CI has not judged main aaaaaaaaa yet; ${FILE} fails on mac-1`);
+    expect(rest.join("\n")).toContain("Lower urgency.");
+    expect(rest.join("\n")).toContain("(it passed the file at bbbbbbbbb)");
     expect(body).not.toContain("fails only on");
   });
   test("fails only on this machine: title, pool commit, load, and the last run's output", () => {
@@ -193,10 +236,13 @@ describe("what the Release Captain is told", () => {
     expect(runsSaid({ runs: 3, failed: 2, stopped: 1 })).toBe("2 of 3 runs failed and 1 was stopped before a verdict");
     expect(runsSaid({ runs: 3, failed: 1, stopped: 1 })).toBe("1 of 3 runs failed, 1 was stopped before a verdict and 1 passed");
   });
-  test("with no judged pool run it is told as main failing it", () => {
-    const body = releaseBody(whose(FILE, null, "fail", MAIN), MAIN, undefined, "mac-1", load, "unused");
-    expect(body.split("\n")[0]).toBe(`Main fails ${FILE} on mac-1: run alone on main aaaaaaaaa it failed, and main's own CI has not failed it.`);
-    expect(body).not.toContain("unused");
+  test("with no judged pool run it is told at lower urgency, never as main failing it", () => {
+    const body = releaseBody(whose(FILE, null, "fail", MAIN), MAIN, undefined, "mac-1", load, "boom");
+    const [title, ...rest] = body.split("\n");
+    expect(title).toBe(`Pool CI has not judged main aaaaaaaaa yet; ${FILE} fails on mac-1`);
+    expect(rest.join("\n")).toStartWith("Lower urgency.");
+    expect(body).not.toContain("passed the file at");
+    expect(body).not.toContain("Main fails");
   });
   test("tailOf keeps the last lines, and says when there is nothing to read", () => {
     const f = join(mkdtempSync(join(tmpdir(), "tail-")), "log");

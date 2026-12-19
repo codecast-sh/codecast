@@ -6,13 +6,13 @@
 //   2. Else the file alone on main, on this machine, in a scratch workspace at main's head (`bun test ./<rel>` from
 //      its suite, as local-flaky.ts reruns it). Passing there, or missing from main, it is the change's. Failing
 //      there too, it is main's (or this machine's), and the Release Captain hears of it, once per file a day.
-//      When main's pool CI judged the file and passed it, a failure here is run again up to MAIN_RERUNS times
-//      first. Failing every time, the Release Captain hears the file fails only on this machine when the pool judged
-//      main's head, or that a newer commit or this machine fails it when the pool's run is older. A pass on any rerun
-//      makes it flaky on this machine, a defect to fix or quarantine (QUARANTINE.md) and no red main, so it goes to
-//      the file's owner (tellFlake): the session cast blame names for the failing line while it is still live, else
-//      the role whose area the org's router finds, else the Release Captain. Both carry a failing run's output and
-//      the load here, once per file a day.
+//      A failure here is run again up to MAIN_RERUNS times. A pass on any rerun makes it flaky on this machine, a
+//      defect to fix or quarantine (QUARANTINE.md) and no red main, so it goes to the file's owner (tellFlake): the
+//      session cast blame names for the failing line while it is still live, else the role whose area the org's
+//      router finds, else the Release Captain. Failing every run, main's pool CI verdict on that commit is read again
+//      just before anything is filed: red, main's own CI reports it and nothing is filed; green, the Release Captain
+//      hears the file fails only on this machine; not judged yet, it hears so at lower urgency. Each carries a
+//      failing run's output and the load here, once per file a day.
 // One file of the change's makes the run red (exit 1), naming each and the main it passed on; the session fixes it.
 // Otherwise the change goes on (exit 0) and the output says why: main fails it too, the failure is no test file's
 // (lint, typecheck, a station step), or main could not judge it (no scratch, a run stopped, past MAX_MAIN_RUNS).
@@ -40,8 +40,11 @@ export type MainCi = { sha: string; failing: Set<string> };
 export type OnMain = Alone | "flaky" | "missing";
 /** A file's runs alone on main: how many, how many failed, and how many were stopped before a verdict. */
 export type Tally = { runs: number; failed: number; stopped: number };
-/** `poolSha`: the commit at which main's pool CI passed the file; a failure here is this machine's alone only when it is main's head. `flaky` when a rerun passed. */
-export type Whose = { file: string; whose: "main" | "change" | "unknown"; why: string; tell?: boolean; poolSha?: string; flaky?: boolean; tally?: Tally };
+/**
+ * `poolSha`: the commit at which main's pool CI passed the file. `flaky` when a rerun passed. `unjudged` when the
+ * file failed every run and pool CI had not judged main's head when it was read just before filing.
+ */
+export type Whose = { file: string; whose: "main" | "change" | "unknown"; why: string; tell?: boolean; poolSha?: string; flaky?: boolean; unjudged?: boolean; tally?: Tally };
 
 const ALL_FAILED: Tally = { runs: 1 + MAIN_RERUNS, failed: 1 + MAIN_RERUNS, stopped: 0 };
 
@@ -69,17 +72,22 @@ export function newestJudged(shows: CiShow[]): MainCi | null {
   return null;
 }
 
-/** One failing test file, judged against main: its CI first, then its run alone there. `unrun` says why it was not run. */
-export function whose(file: string, ci: MainCi | null, onMain: OnMain | undefined, mainSha: string, unrun = "it was not run on main", tally?: Tally): Whose {
+/**
+ * One failing test file, judged against main. `ci` is main's newest judged pool run, read first (a file it failed is
+ * main's and never runs here); `head` is pool CI's verdict on main's head itself, read again after the runs here,
+ * just before a failing file is filed, or null while the pool has not judged that commit. `unrun` says why it was not run.
+ */
+export function whose(file: string, ci: MainCi | null, onMain: OnMain | undefined, mainSha: string, unrun = "it was not run on main", tally?: Tally, head: MainCi | null = ci?.sha === mainSha ? ci : null): Whose {
   if (ci?.failing.has(file)) return { file, whose: "main", why: `main's own CI fails it too (${short(ci.sha)})` };
   const on = `main ${short(mainSha)}`;
   switch (onMain) {
-    case "fail": return ci
-      ? { file, whose: "main", why: ci.sha === mainSha
-          ? `it fails on ${on} only on this machine (${runsSaid(tally ?? ALL_FAILED)}); main's pool CI passes it at the same commit`
-          : `it fails on ${on} on this machine (${runsSaid(tally ?? ALL_FAILED)}); main's pool CI passed it at an older commit (${short(ci.sha)}), so a commit since then or this machine fails it`, tell: true, poolSha: ci.sha, tally }
-      : { file, whose: "main", why: `it fails on ${on} on this machine too`, tell: true };
-    case "flaky": return { file, whose: "unknown", why: `flaky on ${hostname()}: it failed alone on ${on}, then passed a rerun; main's pool CI passed it${ci ? ` at ${short(ci.sha)}` : ""}`, tell: true, flaky: true, poolSha: ci?.sha, tally };
+    case "fail": {
+      const runs = runsSaid(tally ?? ALL_FAILED);
+      if (head?.failing.has(file)) return { file, whose: "main", why: `it fails on ${on} here too (${runs}), and main's own CI fails it at that commit, so main's CI reports it` };
+      if (head) return { file, whose: "main", why: `it fails on ${on} only on this machine (${runs}); main's pool CI passes it at the same commit`, tell: true, poolSha: head.sha, tally };
+      return { file, whose: "main", why: `it fails on ${on} on this machine (${runs}); main's pool CI has not judged that commit yet${ci ? `, and passed the file at ${short(ci.sha)}` : ""}`, tell: true, unjudged: true, poolSha: ci?.sha, tally };
+    }
+    case "flaky": return { file, whose: "unknown", why: `flaky on ${hostname()}: it failed alone on ${on}, then passed a rerun${ci ? `; main's pool CI passed it at ${short(ci.sha)}` : ""}`, tell: true, flaky: true, poolSha: ci?.sha, tally };
     case "pass": return { file, whose: "change", why: `it passes on ${on}` };
     case "missing": return { file, whose: "change", why: `${on} has no such file: this change added it` };
     case "stopped": return { file, whose: "unknown", why: `not judged against main: its run on ${on} was stopped before a verdict` };
@@ -126,8 +134,12 @@ export async function check(last: { green?: boolean; failing?: CiFailure[] } | n
   if (!mainSha) throw new Error(`no commit at ${onto}`);
   const ci = files.length ? newestJudged([mainSha, ...older].map((sha) => deps.ciShow(sha)).filter((s): s is CiShow => !!s)) : null;
   const toRun = files.filter((f) => !ci?.failing.has(f));
-  const { results, tallies, problem } = toRun.length ? await deps.runOnMain(toRun.slice(0, MAX_MAIN_RUNS), mainSha, ci ? MAIN_RERUNS : 0) : { results: new Map<string, OnMain>(), tallies: undefined };
-  const judged = files.map((f) => whose(f, ci, results.get(f), mainSha, problem ?? `only ${MAX_MAIN_RUNS} files are run on main`, tallies?.get(f)));
+  const { results, tallies, problem } = toRun.length ? await deps.runOnMain(toRun.slice(0, MAX_MAIN_RUNS), mainSha, MAIN_RERUNS) : { results: new Map<string, OnMain>(), tallies: undefined };
+  // The runs here take minutes, in which pool CI may have judged main's head: read its verdict again before filing.
+  const failedHere = [...results.values()].includes("fail");
+  const again = failedHere ? deps.ciShow(mainSha) : null;
+  const head = again ? newestJudged([again]) : ci?.sha === mainSha ? ci : null;
+  const judged = files.map((f) => whose(f, ci, results.get(f), mainSha, problem ?? `only ${MAX_MAIN_RUNS} files are run on main`, tallies?.get(f), head));
   const { red, lines } = report(last.failing, judged);
   for (const line of lines) deps.log(line);
   for (const j of judged) if (j.tell) deps.tell(j, mainSha);
@@ -212,27 +224,21 @@ export function tailOf(path: string | undefined, lines = TAIL_LINES): string {
 export function releaseBody(j: Whose, sha: string, task: string | undefined, host: string, load: { avg: number[]; cores: number }, tail: string): string {
   const run = `Run it: bun test ./${j.file} from its package, on main.`;
   const found = `Local CI found it while judging ${task || "a change"}, and let that change go on.`;
-  if (!j.poolSha) {
-    return [
-      `Main fails ${j.file} on ${host}: run alone on main ${short(sha)} it failed, and main's own CI has not failed it.`,
-      `It is red on main or on this machine. ${found}`,
-      run,
-    ].join("\n");
-  }
   const runs = runsSaid(j.tally ?? ALL_FAILED);
+  const passedAt = j.poolSha ? `main's pool CI passed it at ${short(j.poolSha)}` : "main's pool CI had not judged it";
   const head = j.flaky
     ? [
       `${j.file} is flaky on ${host}: it failed alone on main ${short(sha)}, then passed a rerun`,
-      `Run alone on main ${short(sha)} on ${host}, ${runs}, while main's pool CI passed it at ${short(j.poolSha)}. A flaky test is fixed or quarantined within 14 days (QUARANTINE.md). ${found}`,
+      `Run alone on main ${short(sha)} on ${host}, ${runs}, while ${passedAt}. A flaky test is fixed or quarantined within 14 days (QUARANTINE.md). ${found}`,
     ]
-    : j.poolSha === sha
+    : j.unjudged
       ? [
-        `${j.file} fails only on ${host}, pool CI passes it at ${short(j.poolSha)}`,
-        `Run alone on main ${short(sha)} on ${host}, ${runs}, while main's pool CI passed the same commit. Something about this machine fails it: its load, a tool or a limit only it has. ${found}`,
+        `Pool CI has not judged main ${short(sha)} yet; ${j.file} fails on ${host}`,
+        `Lower urgency. Run alone on main ${short(sha)} on ${host}, ${runs}, and main's pool CI had not judged that commit when this was filed${j.poolSha ? ` (it passed the file at ${short(j.poolSha)})` : ""}. If main is red, pool CI says so once it judges the commit; if it passes there, this machine fails it. ${found}`,
       ]
       : [
-        `Main ${short(sha)} fails ${j.file} on ${host}; pool CI last passed it at an older commit, ${short(j.poolSha)}`,
-        `Run alone on main ${short(sha)} on ${host}, ${runs}. Main's pool CI has not judged that commit; it passed the file at ${short(j.poolSha)}. So a commit since ${short(j.poolSha)} broke it (red main), or something about this machine fails it. ${found}`,
+        `${j.file} fails only on ${host}, pool CI passes it at ${short(j.poolSha ?? sha)}`,
+        `Run alone on main ${short(sha)} on ${host}, ${runs}, while main's pool CI passed the same commit. Something about this machine fails it: its load, a tool or a limit only it has. ${found}`,
       ];
   return [
     ...head,
@@ -314,7 +320,7 @@ function tell(j: Whose, sha: string, task: string | undefined, logDir: string): 
     const r = castIn(["route", "--to", "@release", "-"], body);
     writeFileSync(wsLog, `$ cast route --to @release\n${r.stdout}${r.stderr}`, { flag: "a" });
     if (r.exitCode !== 0) return void console.log(`Could not tell the Release Captain about ${j.file} (cast route exited ${r.exitCode}).`);
-    console.log(j.poolSha === sha ? `Told the Release Captain that ${j.file} fails only on this machine.` : `Told the Release Captain that main fails ${j.file} on this machine.`);
+    console.log(j.unjudged ? `Told the Release Captain, at lower urgency, that ${j.file} fails on this machine and pool CI has not judged main yet.` : `Told the Release Captain that ${j.file} fails only on this machine.`);
   }
   if (mark) mkdirSync(dirname(mark), { recursive: true }), writeFileSync(mark, `${sha}\n`);
 }
