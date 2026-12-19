@@ -259,6 +259,13 @@ describe("finding a flake's owner", () => {
     expect(failingLine(FILE, out)).toBe(252);
     expect(failingLine(FILE, "no frames here")).toBeNull();
   });
+  test("a timeout prints no frame: failingLine finds the failing test's name in the file", () => {
+    const out = "(pass) A > ok [0.2ms]\n(fail) CodexProfileServers > a probe that ignores SIGTERM is killed [5000.13ms]\n  ^ this test timed out after 5000ms.";
+    const source = 'describe("CodexProfileServers", () => {\n  test("ok", () => {});\n  test("a probe that ignores SIGTERM is killed", async () => {';
+    expect(failingLine(FILE, out, source)).toBe(3);
+    expect(failingLine(FILE, out, "nothing by that name")).toBeNull();
+    expect(failingLine(FILE, out)).toBeNull();
+  });
   test("blamedSession reads the porcelain's codecast-session", () => {
     expect(blamedSession("abc 1 1 1\nauthor J\ncodecast-session jx7bvme\ncodecast-title t\n")).toBe("jx7bvme");
     expect(blamedSession("abc 1 1 1\nauthor J\n")).toBeNull();

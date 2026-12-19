@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { CodexAppServer } from "./codexAppServer.js";
 import { CodexProfileServerError, CodexProfileServers, forwardCodexEvents, profileServerLog, reconcileProfileServers, selectCodexServer, wireProfileServer, type RetireReason } from "./codexProfileServers.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
+import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { fetchRateLimitsViaAppServer } from "./codexUsage.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -102,7 +103,10 @@ describe("CodexProfileServers", () => {
       let pid = 0;
       let aliveAtStart: boolean | undefined;
       const { servers } = pool(true, null, 300, () => { aliveAtStart = alive(pid); });
-      const probe = fetchRateLimitsViaAppServer({ codexBinary: binary, codexHome: "/homes/work", timeoutMs: 100 });
+      // The probe gives up with a SIGTERM; the stand-in must reach its trap first. A new script can take well over
+      // 100ms to start on a loaded machine or a Mac checking a fresh executable, and a SIGTERM before the trap ends it
+      // with no pid written (jb-m5-max, ct-114893).
+      const probe = fetchRateLimitsViaAppServer({ codexBinary: binary, codexHome: "/homes/work", timeoutMs: loadScaledMs(1500) });
       await pollUntil(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "", "the probe wrote its pid");
       pid = Number(fs.readFileSync(pidFile, "utf8").trim());
       await probe;
@@ -112,7 +116,7 @@ describe("CodexProfileServers", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("two profiles run two servers", async () => {
     const { servers, made } = pool();

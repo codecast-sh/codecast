@@ -17677,7 +17677,8 @@ export async function assertResumePaneReplaceable(target: string, deps = { exec:
   try {
     await deps.exec(["has-session", "-t", target], { timeout: 3000, killSignal: "SIGKILL" });
   } catch (error) {
-    if (/can't find session|no such session|session not found|no server running|No such file or directory/i.test(String(error))) return;
+    // "no current target" is tmux 3.6+ on a running server that holds no sessions: the pane is gone (tmux.ts).
+    if (/can't find session|no such session|session not found|no current target|no server running|No such file or directory/i.test(String(error))) return;
     throw new Error(`AGENT_STDIN_NOT_READY: cannot verify ${target}: ${String(error)}`);
   }
   if (await deps.presence(target) !== "exited") throw new Error(`AGENT_STDIN_NOT_READY: refusing to replace ${target} without proof the agent exited`);

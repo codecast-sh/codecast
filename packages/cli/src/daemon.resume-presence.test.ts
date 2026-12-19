@@ -39,6 +39,10 @@ test("missing panes can start but timed out tmux probes remain pending", async (
   await assertResumePaneReplaceable("pane", {
     exec: async () => { throw new Error("can't find session: pane"); }, presence,
   });
+  // tmux 3.6+ answers has-session on a server with no sessions this way (jb-m5-max, ct-114894).
+  await assertResumePaneReplaceable("pane", {
+    exec: async () => { throw new Error("Command failed: tmux has-session -t pane\nno current target"); }, presence,
+  });
   await expect(assertResumePaneReplaceable("pane", {
     exec: async () => { throw new Error("tmux timed out"); }, presence,
   })).rejects.toThrow("AGENT_STDIN_NOT_READY");

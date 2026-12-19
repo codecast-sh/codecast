@@ -252,10 +252,17 @@ export function releaseBody(j: Whose, sha: string, task: string | undefined, hos
   ].join("\n");
 }
 
-/** The line of `file` a failing run's output points at (its stack frame), or null when none does. */
-export function failingLine(file: string, output: string): number | null {
+/**
+ * The line of `file` a failing run's output points at: its stack frame, else (a timeout prints none) the line of
+ * `source`, the file's text, that names the first failing test. Null when neither is found.
+ */
+export function failingLine(file: string, output: string, source?: string | null): number | null {
   const m = new RegExp(`${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(\\d+):\\d+`).exec(output);
-  return m ? Number(m[1]) : null;
+  if (m) return Number(m[1]);
+  const name = /^\(fail\) (?:.* > )?(.+?) \[[0-9.]+m?s\]$/m.exec(output)?.[1];
+  if (!name || !source) return null;
+  const at = source.split("\n").findIndex((l) => [`"${name}"`, `'${name}'`, `\`${name}\``].some((q) => l.includes(q)));
+  return at < 0 ? null : at + 1;
 }
 
 /** The codecast session `cast blame --porcelain` names, or null. */
@@ -284,7 +291,7 @@ const castIn = (args: string[], body: string) => Bun.spawnSync(["cast", ...args]
  */
 function tellFlake(j: Whose, sha: string, body: string, wsLog: string): string | null {
   const log = (cmd: string, r: { stdout: Buffer; stderr: Buffer }) => writeFileSync(wsLog, `$ ${cmd}\n${r.stdout}${r.stderr}`, { flag: "a" });
-  const line = failingLine(j.file, tailOf(lastFailureLog.get(j.file), Infinity));
+  const line = failingLine(j.file, tailOf(lastFailureLog.get(j.file), Infinity), git(["show", `${sha}:${j.file}`]));
   const blame = line === null ? null : Bun.spawnSync(["cast", "blame", "--porcelain", "--rev", sha, "-L", `${line},${line}`, j.file], { stdout: "pipe", stderr: "pipe" });
   const session = blame?.exitCode === 0 ? blamedSession(blame.stdout.toString()) : null;
   if (session) {
