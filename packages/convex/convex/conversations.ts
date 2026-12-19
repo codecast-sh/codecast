@@ -10148,7 +10148,8 @@ export async function computeInboxSessions(
     // Decisions FIRST: a parent already asking through a pending `cast decide`
     // never spends child message probes (see buildAskingParents).
     const pendingDecisionIds = await loadPendingDecisionConvIds(ctx, userId);
-    const { asking: askingParents } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds);
+    const { asking: askingParents, probesCut } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds);
+    if (probesCut) truncated.add("live_children");
     for (const r of enrichedRows) {
       const cid = r.conv._id.toString();
       const asking = rowAsks(r.conv, ownAsk(r.row, r.conv), pendingDecisionIds.has(cid), askingParents.has(cid));
@@ -10524,21 +10525,36 @@ export function deriveProducingParents(
   return parents;
 }
 
-// The candidate pool plus every live conversation the windows missed (a live
-// child of a parent outside the window still keeps that parent working).
-// The candidate pool the child rollups read: the scan's rows, every LIVE
-// conversation (a producing child keeps its settled parent working), and every
-// row holding a pending `cast decide` (a spawned worker's decision lifts its
-// parent whether or not the worker is still live).
-async function hydrateLivePool(ctx: any, conversations: any[], maps: InboxSessionMaps, extraIds: Iterable<string> = []): Promise<any[]> {
+// How many live conversations outside the scan one execution gets by id. An
+// account keeps every session its daemons beat alive, hibernated ones included
+// (1,828 on one account on 2026-12-19, three in four hibernated), and a get
+// each put the overlay past Convex's 4,096 reads (ct-114590).
+const LIVE_POOL_GET_BUDGET = 500;
+
+// The candidate pool the child rollups read: the scan's rows, the LIVE
+// conversations the windows missed (a producing child keeps its settled parent
+// working), and every row holding a pending `cast decide` (a spawned worker's
+// decision lifts its parent whether or not the worker is still live). Past
+// LIVE_POOL_GET_BUDGET the live ones whose status can still move a parent come
+// first: an unsettled status (producing, asking, child_live), then a settled
+// one that may hold an open AskUserQuestion, then idle, which moves nothing;
+// newest status first within each. `cut` says the budget left some out.
+async function hydrateLivePool(ctx: any, conversations: any[], maps: InboxSessionMaps, extraIds: Iterable<string> = []): Promise<{ pool: any[]; cut: boolean }> {
   const seen = new Set<string>(conversations.map((c: any) => c._id.toString()));
   const pool = [...conversations];
-  const missingLiveIds = [...new Set([...maps.liveConvIds, ...extraIds])].filter((cid) => !seen.has(cid));
-  const hydratedLive = await Promise.all(
-    missingLiveIds.map((cid) => Promise.resolve(ctx.db.get(cid as Id<"conversations">)).catch(() => null))
+  const decisionIds = [...new Set(extraIds)].filter((cid) => !seen.has(cid));
+  const liveIds = [...maps.liveConvIds].filter((cid) => !seen.has(cid) && !decisionIds.includes(cid));
+  const rank = (cid: string) => {
+    const status = maps.agentStatusMap.get(cid);
+    return status === "idle" ? 2 : status !== undefined && SETTLED_CHILD_STATUSES.has(status) ? 1 : 0;
+  };
+  const statusAt = (cid: string) => maps.agentStatusUpdatedAtMap?.get(cid) ?? 0;
+  liveIds.sort((a, b) => rank(a) - rank(b) || statusAt(b) - statusAt(a));
+  const hydrated = await Promise.all(
+    [...liveIds.slice(0, LIVE_POOL_GET_BUDGET), ...decisionIds].map((cid) => Promise.resolve(ctx.db.get(cid as Id<"conversations">)).catch(() => null))
   );
-  for (const c of hydratedLive) if (c) pool.push(c);
-  return pool;
+  for (const c of hydrated) if (c) pool.push(c);
+  return { pool, cut: liveIds.length > LIVE_POOL_GET_BUDGET };
 }
 
 // Newest message of a conversation — the one authoritative read behind both the
@@ -10605,10 +10621,17 @@ export function _resetChildAuqProbeCacheForTests(): void {
   newestMessageCache.clear();
 }
 
+// How many child AskUserQuestion probes one execution reads. Cache hits cost
+// none, so executions over an unchanged fleet answer the rest in turn.
+const CHILD_PROBE_BUDGET = 200;
+
 // Parents with a child that is asking: a child whose trusted status is
 // permission_blocked (from the maps), or a child with an open AskUserQuestion —
 // the same probe as the parent's own, run only for children with a non-idle
-// trusted status and content, so it is bounded by live children.
+// trusted status and content, at most CHILD_PROBE_BUDGET of them, the most
+// recently updated first (an open poll is the child's newest message, so it
+// moved updated_at when it was asked). `probesCut` says the budget left some
+// unread; an unread probe lifts nothing in this execution.
 //
 // Read discipline (pinned by the overlay read-budget test): set membership is
 // checked BEFORE a probe is enqueued — a parent already asking through a
@@ -10635,10 +10658,11 @@ export async function buildAskingParents(
   asking: Set<string>;
   probedAuqOpen: Map<string, boolean>;
   liftUntil: (pid: string) => number | null;
+  probesCut: boolean;
 }> {
   const asking = new Set<string>();
   const probedAuqOpen = new Map<string, boolean>();
-  const probes: Array<{ pid: string; cid: string; convId: Id<"conversations">; key: string }> = [];
+  const probes: Array<{ pid: string; cid: string; convId: Id<"conversations">; key: string; updatedAt: number }> = [];
   const probeKey = (c: any) => `${c._id.toString()}:${c.message_count ?? 0}`;
   // What a child's status says about its ask at instant t: a permission
   // prompt, a status under which an AskUserQuestion poll may be open, or none.
@@ -10672,17 +10696,18 @@ export async function buildAskingParents(
           probedAuqOpen.set(cid, hit);
           if (hit) { asking.add(pid); break; }
         } else {
-          probes.push({ pid, cid, convId: c._id, key });
+          probes.push({ pid, cid, convId: c._id, key, updatedAt: c.updated_at ?? 0 });
         }
       }
     }
   }
-  // `undefined` marks a probe skipped because its parent resolved first — a
-  // skipped probe is never cached (its answer was never read).
-  const results = await Promise.all(probes.map((p) => asking.has(p.pid) ? undefined : newestMessage(ctx, p.convId)));
-  probes.forEach((p, i) => {
+  // A probe whose parent resolved first is skipped, and a skipped probe is
+  // never cached (its answer was never read).
+  const wanted = probes.filter((p) => !asking.has(p.pid)).sort((a, b) => b.updatedAt - a.updatedAt);
+  const read = wanted.slice(0, CHILD_PROBE_BUDGET);
+  const results = await Promise.all(read.map((p) => newestMessage(ctx, p.convId)));
+  read.forEach((p, i) => {
     const msg = results[i];
-    if (msg === undefined) return;
     const open = isOpenAskUserQuestion(msg);
     if (childAuqProbeCache.size >= CHILD_AUQ_PROBE_CACHE_MAX) childAuqProbeCache.clear();
     childAuqProbeCache.set(p.key, open);
@@ -10710,7 +10735,7 @@ export async function buildAskingParents(
     const ahead = [...new Set(deadlines.filter((d): d is number => d != null && d > now))].sort((a, b) => a - b);
     return ahead.find((d) => !askingAt(pid, d)) ?? null;
   };
-  return { asking, probedAuqOpen, liftUntil };
+  return { asking, probedAuqOpen, liftUntil, probesCut: wanted.length > CHILD_PROBE_BUDGET };
 }
 
 // A row's own ask: an open AskUserQuestion poll or a permission prompt. An
@@ -11100,9 +11125,10 @@ async function newestMessageFacts(ctx: any, conv: any): Promise<NewestMessageFac
 // and persists to IndexedDB). The client compensates with isLivenessStale
 // (@codecast/shared/contracts). syncOverlay ignores ids it doesn't have.
 //
-// Reads per execution: the scan, the live-pool hydration, the viewer's
+// Reads per execution: the scan, the live-pool hydration (at most
+// LIVE_POOL_GET_BUDGET gets), the viewer's
 // pending-decide set (decision_inbox + the legacy owner index), at most one newest-message read per row (fallback + AUQ probe share
-// it), the child AUQ probes (bounded by live children), and the priority-ordered
+// it), the child AUQ probes (at most CHILD_PROBE_BUDGET), and the priority-ordered
 // foreign children scans (bounded by FOREIGN_SCAN_BUDGET). Stamping the
 // projection adds none.
 export async function computeSessionsLiveness(
@@ -11119,11 +11145,12 @@ export async function computeSessionsLiveness(
   // never spends child message probes (see buildAskingParents), and a child
   // holding one joins the pool so its parent is lifted.
   const pendingDecisionIds = await loadPendingDecisionConvIds(ctx, userId);
-  const pool = await hydrateLivePool(ctx, conversations, maps, pendingDecisionIds);
+  const { pool, cut: poolCut } = await hydrateLivePool(ctx, conversations, maps, pendingDecisionIds);
   const childrenByParent = groupPoolChildren(pool);
   const scannedIds = new Set(conversations.map((c: any) => c._id.toString()));
   const pooledAt = (cid: string, t: number) => scannedIds.has(cid) || pendingDecisionIds.has(cid) || isLiveAt(maps, cid, t);
-  const { asking: askingParents, probedAuqOpen, liftUntil } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds, pooledAt);
+  const { asking: askingParents, probedAuqOpen, liftUntil, probesCut } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds, pooledAt);
+  if (poolCut || probesCut) truncated.add("live_children");
   const uid = userId.toString();
   const shownConvs = conversations.filter((conv) => shouldShowInInbox(conv));
 
