@@ -30,9 +30,9 @@ const asking = (at = NOW - 10 * MIN) => ({ message_count: 4, status: "completed"
 const put = (rows: Record<string, Record<string, unknown>>) =>
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, ...Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, { _id: id, title: id, ...r }])) } }));
 const ui = (patch: Record<string, unknown>) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, ...patch } } }));
-const initial = { sessions: useInboxStore.getState().sessions, sessionDecisions: (useInboxStore.getState() as any).sessionDecisions, ui: useInboxStore.getState().clientState.ui };
+const initial = { sessions: useInboxStore.getState().sessions, sessionDecisions: (useInboxStore.getState() as any).sessionDecisions, ui: useInboxStore.getState().clientState.ui, pendingMessages: useInboxStore.getState().pendingMessages };
 afterEach(() => useInboxStore.setState((s: any) => ({
-  sessions: initial.sessions, sessionDecisions: initial.sessionDecisions, currentSessionId: null,
+  sessions: initial.sessions, sessionDecisions: initial.sessionDecisions, pendingMessages: initial.pendingMessages, currentSessionId: null,
   teamInboxIds: new Set(), teamInboxIdSnapshot: null, clientState: { ...s.clientState, ui: initial.ui },
 } as any)));
 
@@ -62,6 +62,21 @@ test("asking but folded below the old-session fold: not drawn, so it reads idle;
   ui({ inbox_show_old: true });
   expect(mark()).toBe("needs_you");
   expect(item()).toBe("needs_you");
+});
+
+// The agent asked a question (an open AskUserQuestion on a live daemon); the
+// person answered it and then queued "?", and neither has reached the agent
+// half an hour later. The person has acted, so it reads Working for as long
+// as the server still holds the message, not only for the first ten minutes.
+test("a message of the person's still queued on the server: Working, however long it has waited", () => {
+  const questionOpen = { message_count: 40, status: "active", updated_at: NOW - 30 * MIN, last_turn_at: NOW - 35 * MIN, user_id: VIEWER_ID, agent_status: "permission_blocked", agent_status_updated_at: NOW - 30 * MIN, awaiting_input: true, auq_open: true, last_heartbeat: NOW - 1000, daemon_alive_until: NOW + 60_000, is_connected: true };
+  put({ [ID]: { ...questionOpen, has_pending: true } });
+  useInboxStore.setState({ pendingMessages: { [ID]: [{ _id: "q1", role: "user", content: "?", timestamp: NOW - 14 * MIN, _isQueued: true }] } } as any);
+  expect(mark()).toBe("working");
+  expect(item()).toBe("working");
+  // Delivered: the server holds nothing, and the stale local copy past the bound no longer moves it.
+  put({ [ID]: { ...questionOpen, has_pending: false } });
+  expect(mark()).toBe("needs_you");
 });
 
 test("pinned and waiting on you: the pinned card draws Needs you, and so does the item", () => {
