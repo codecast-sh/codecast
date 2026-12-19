@@ -9,8 +9,8 @@ import * as path from "node:path";
 import type { Config } from "../config/types.js";
 import { MANAGED_PREFS_ENV } from "../config/managedPolicy.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
-import { createDaemonSync, routedSync } from "./boot.js";
-import { isLaneConfig, laneRefusal, startServerLanes, type LaneCommand } from "./lanes.js";
+import { createDaemonSync, holdClaim, releaseHeldLaneClaims, routedSync } from "./boot.js";
+import { CLAIM_LEASE_MS, holdLaneClaim, isLaneConfig, laneRefusal, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
 import { writeServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
@@ -145,5 +145,51 @@ describe("a lane's heartbeat and commands", () => {
     const results = sent.filter((s) => s.path === "/cli/command-result");
     expect(results.map((r) => [r.origin, r.body.command_id, r.body.api_token]).sort()).toEqual([[WORK.url, "bad-1", WORK.token], [WORK.url, "bad-2", WORK.token]]);
     expect(results.every((r) => typeof r.body.error === "string" && r.body.error.length > 0)).toBe(true);
+  });
+});
+
+describe("command leases a lane took", () => {
+  const laneCfg = async (routed: ReturnType<typeof boot>, server: "work" | "lab") => {
+    (routed as any).service = () => ({ getSubscriptionClient: () => ({ onUpdate: () => () => {} }) });
+    commandsFor[server === "work" ? WORK.url : LAB.url] = [cmd(`c-${server}`, "send_keys", { conversation_id: server === "work" ? CONV_W : CONV_L })];
+    const executed: Array<{ config: Config }> = [];
+    const off = startServerLanes({
+      routed, machine: async () => ({ version: "9", device_id: "dev-1", boot_id: "boot-1", pending_syncs: 0 }),
+      defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token, user_id: ME.user } as Config),
+      execute: async (_c, config) => { executed.push({ config }); }, rules: () => routed.rules(), home: () => "/home/x", defaultUrl: () => ME.url, log: (l) => logs.push(l),
+    });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+    off();
+    return executed[0].config;
+  };
+
+  test("a graceful stop hands each lease back to the server that granted it, with that server's token, and never to the default", async () => {
+    const routed = boot();
+    const work = await laneCfg(routed, "work");
+    const lab = await laneCfg(routed, "lab");
+    const defaultReleased: string[] = [];
+    holdClaim(work, "lease-w", (id) => defaultReleased.push(id));
+    holdClaim(lab, "lease-l", (id) => defaultReleased.push(id));
+    holdClaim({ convex_url: ME.url }, "lease-m", (id) => defaultReleased.push(id));
+    expect(defaultReleased).toEqual(["lease-m"]);
+    sent.length = 0;
+    await releaseHeldLaneClaims();
+    const posts = sent.filter((s) => s.path === "/cli/command-claim").map((s) => [s.origin, s.body.command_id, s.body.api_token, s.body.release]);
+    expect(posts.sort()).toEqual([[LAB.url, "lease-l", LAB.token, true], [WORK.url, "lease-w", WORK.token, true]]);
+    expect(sent.some((s) => s.origin === ME.url)).toBe(false);
+    sent.length = 0;
+    await releaseHeldLaneClaims();
+    expect(sent).toEqual([]);
+  });
+
+  test("a lease older than the server's own grace window is not worth a request", async () => {
+    const routed = boot();
+    const work = await laneCfg(routed, "work");
+    const t0 = 1_000_000;
+    holdLaneClaim(work, "stale", t0);
+    holdLaneClaim(work, "fresh", t0 + CLAIM_LEASE_MS - 1);
+    sent.length = 0;
+    await releaseLaneClaims(routed, { deviceId: "dev-1", bootId: "boot-1" }, 500, t0 + CLAIM_LEASE_MS);
+    expect(sent.filter((s) => s.path === "/cli/command-claim").map((s) => s.body.command_id)).toEqual(["fresh"]);
   });
 });

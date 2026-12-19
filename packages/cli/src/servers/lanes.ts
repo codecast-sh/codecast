@@ -38,11 +38,64 @@ export const LANE_COMMANDS = new Set([
 /** The commands that begin a session, whose folder decides the server. */
 const STARTS = new Set(["start_session", "resume_session", "fork_session"]);
 
-const laneConfigs = new WeakSet<object>();
+const laneConfigs = new WeakMap<object, string>();
 
 /** Whether a config is one a lane built for an extra server's command (not the daemon's own). */
 export function isLaneConfig(config: object): boolean {
   return laneConfigs.has(config);
+}
+
+/** The server a lane's command config belongs to. */
+export function laneServerOf(config: object): string | undefined {
+  return laneConfigs.get(config);
+}
+
+// Command leases a lane's executor took. The default's are tracked by the
+// daemon itself and handed back on a graceful stop, so the next daemon is not
+// kept waiting out the server's grace window; a lane's are handed back the same
+// way, to the server that granted them, with that server's token. A lease the
+// server grants lapses by itself after CLAIM_LEASE_MS, so an entry older than
+// that is not worth a request.
+export const CLAIM_LEASE_MS = 120_000;
+const MAX_HELD_LANE_CLAIMS = 500;
+const heldLaneClaims = new Map<string, { server: string; at: number }>();
+
+/** Record that a lane's command config holds the lease on `commandId`. */
+export function holdLaneClaim(config: object, commandId: string, now: number = Date.now()): void {
+  const server = laneConfigs.get(config);
+  if (!server) return;
+  for (const [id, held] of heldLaneClaims) if (now - held.at >= CLAIM_LEASE_MS) heldLaneClaims.delete(id);
+  if (heldLaneClaims.size >= MAX_HELD_LANE_CLAIMS) heldLaneClaims.delete(heldLaneClaims.keys().next().value as string);
+  heldLaneClaims.set(commandId, { server, at: now });
+}
+
+/**
+ * Hand back every lane lease still live, each to its own server with its own
+ * token, bounded hard like the default's release. A command already reported
+ * carries an executed_at there, and the server refuses to release one of
+ * those, so a lease whose command finished is a harmless no-op. Returns how
+ * many were released.
+ */
+export async function releaseLaneClaims(routed: Pick<RoutedSync, "laneEntry">, who: { deviceId: string; bootId: string }, budgetMs = 1_500, now: number = Date.now()): Promise<number> {
+  const live = [...heldLaneClaims].filter(([, held]) => now - held.at < CLAIM_LEASE_MS);
+  heldLaneClaims.clear();
+  const released = await Promise.all(live.map(async ([commandId, held]) => {
+    const entry = routed.laneEntry(held.server);
+    const token = entry?.token();
+    if (!entry || !token) return false;
+    try {
+      const response = await fetch(`${siteOf(entry.url)}/cli/command-claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(budgetMs),
+        body: JSON.stringify({ api_token: token, command_id: commandId, boot_id: who.bootId, device_id: who.deviceId, release: true }),
+      });
+      return response.ok && ((await response.json()) as { released?: boolean } | null)?.released === true;
+    } catch {
+      return false;
+    }
+  }));
+  return released.filter(Boolean).length;
 }
 
 export type LaneCommand = { id: string; command: string; args?: string };
@@ -95,7 +148,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
   const laneConfig = (name: string, token: string): Config => {
     const entry = deps.routed.laneEntry(name)!;
     const config: Config = { ...(deps.defaultConfig() ?? {}), convex_url: entry.url, auth_token: token, user_id: entry.userId, team_id: entry.teamId };
-    laneConfigs.add(config);
+    laneConfigs.set(config, name);
     return config;
   };
 

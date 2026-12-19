@@ -7260,7 +7260,7 @@ async function executeRemoteCommand(
   }
   // Held from here until the result is reported, so a graceful stop in between
   // gives the command back instead of stranding it for the grace window.
-  if (claim?.claimed && !(await import("./servers/boot.js")).isLaneConfig(config)) holdClaim(commandId);
+  if (claim?.claimed) (await import("./servers/boot.js")).holdClaim(config, commandId, holdClaim);
 
   try {
     switch (command) {
@@ -35224,7 +35224,7 @@ async function main(): Promise<void> {
     try {
       const shutdownConfig = readConfig();
       if (shutdownConfig) {
-        const released = await releaseHeldCommandClaims(shutdownConfig);
+        const released = await releaseHeldCommandClaims(shutdownConfig) + await (await import("./servers/boot.js")).releaseHeldLaneClaims();
         if (released > 0) log(`Released ${released} command claim(s)`);
       }
     } catch (err) {

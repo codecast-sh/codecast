@@ -17,7 +17,7 @@ import { LEDGER_FILE, ServerLedger } from "./ledger.js";
 import { RoutedSync, type LaneEntry } from "./routedSync.js";
 import { readServerStore, type StoredServer } from "./store.js";
 import { DEFAULT_SERVER, ServerConfigError, folderIsRuled, resolveServerForFolder } from "./rules.js";
-import { isLaneConfig, startServerLanes, type LaneCommand } from "./lanes.js";
+import { holdLaneClaim, isLaneConfig, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
 
 export { isLaneConfig };
 import { hasTmux } from "../tmux.js";
@@ -146,6 +146,19 @@ export function uploadableLogs<T extends { message: string }>(logs: T[]): T[] {
   return current ? logs.filter((l) => logBelongsToDefault(l.message)) : logs;
 }
 
+let claimBootId = "";
+
+/** Remember a command lease just taken: the default's through the daemon's own hold (`holdDefault`), a lane's in the lane's own record, so each is handed back to its own server. */
+export function holdClaim(config: object, commandId: string, holdDefault: (id: string) => void): void {
+  if (isLaneConfig(config)) holdLaneClaim(config, commandId);
+  else holdDefault(commandId);
+}
+
+/** Hand every lane's live command lease back on a graceful stop. 0 on a single-server machine. */
+export async function releaseHeldLaneClaims(budgetMs?: number): Promise<number> {
+  return current ? releaseLaneClaims(current, { deviceId: deviceId(), bootId: claimBootId }, budgetMs) : 0;
+}
+
 /** Start each extra server's heartbeat and command loops. Nothing starts on a single-server machine. */
 export function startLanes(opts: {
   log: (line: string) => void;
@@ -158,6 +171,7 @@ export function startLanes(opts: {
 }): (() => void) | null {
   const routed = current;
   if (!routed || routed.laneNames().length === 0) return null;
+  claimBootId = opts.bootId;
   return startServerLanes({
     routed,
     log: opts.log,
