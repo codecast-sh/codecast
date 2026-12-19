@@ -28,7 +28,7 @@ export function readBuildInfo(dir: string): { fileNames: unknown[]; fileInfos: u
 
 /** Each file's stat and version when last read, so an unchanged file is not hashed on every ask. */
 type DiskVersions = Record<string, [mtimeMs: number, size: number, ino: number, version: string]>;
-const diskVersionsPath = (dir: string): string => path.join(dir, "disk-versions.json");
+export const diskVersionsPath = (dir: string): string => path.join(dir, "disk-versions.json");
 
 /**
  * The program's files whose content on disk is not what the last finished
