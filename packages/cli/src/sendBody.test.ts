@@ -143,7 +143,17 @@ describe("expandCommandStdinDashes", () => {
       cmd.argument("<prompt>", stdinText("Prompt")).option("--title <title>", stdinText("Title"));
       cmd.hook("preAction", (_: any, action: any) => expandCommandStdinDashes(action, () => { reads++; return "body"; }));
     }, ["Nanny call reminder", "-"]);
-    expect(() => t.run()).toThrow(/<prompt> already holds "Nanny call reminder"\. To read <prompt> from stdin, write '-' in its place.*--title -/);
+    expect(() => t.run()).toThrow(/<prompt> already holds "Nanny call reminder"\. If that is the title, pass it as --title "Nanny call reminder" and write '-' in place of <prompt>.*--title -/);
+    expect(reads).toBe(0);
+  });
+
+  test("a stray '-' after a title positional keeps pointing at the body option (task create \"Title\" -)", () => {
+    let reads = 0;
+    const t = parsed((cmd) => {
+      cmd.argument("<title>", stdinText("Title")).option("-d, --description <text>", stdinText("Description"));
+      cmd.hook("preAction", (_: any, action: any) => expandCommandStdinDashes(action, () => { reads++; return "body"; }));
+    }, ["Fix the login race", "-"]);
+    expect(() => t.run()).toThrow(/To read stdin, pass it to the option: --description -$/);
     expect(reads).toBe(0);
   });
 
