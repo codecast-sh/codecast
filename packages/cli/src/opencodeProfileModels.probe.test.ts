@@ -184,6 +184,22 @@ describe("a probe whose OpenCode starts a process of its own", () => {
     expect(opencodeProfileRunModels("go")).toBeNull();
   }, 30_000);
 
+  test("a launch noted during the recheck, before OpenCode starts, ends the probe at once", async () => {
+    profile("go");
+    fs.writeFileSync(path.join(stub, "hang"), "");
+    let calls = 0;
+    const liveness = async (): Promise<"not-live"> => {
+      if (++calls === 2) noteProfileLaunch("go"); // the launch lands in the recheck, after the note check and before the run
+      return "not-live";
+    };
+    const started = Date.now();
+    expect(await refreshOpencodeProfileModels(["go"], deps({ liveness, timeoutMs: 4_000 }))).toBe(false);
+    expect(calls).toBe(2);
+    expect(Date.now() - started).toBeLessThan(2_000); // not the probe's 4 s timeout
+    expect(cwds()).toHaveLength(1);
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+  }, 20_000);
+
   test("a note from before the probe began does not stop it", async () => {
     profile("go");
     // A recent note keeps the pass off the profile altogether, so this one is aged past the grace: older than the run.
