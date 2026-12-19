@@ -30,6 +30,11 @@ one server (the default one) and are separate changes.
   session goes. History is never copied across. A session that existed before
   any server was added is pinned to the default.
 - **A child session follows its parent's server**, whatever folder it runs in.
+- **A fork or an agent switch settles on what is already pinned.** A call that
+  pins several sessions at once (`pinAll`) gives each the server its session, or
+  else its conversation, already has, and only then the server asked for. A
+  restart between the cache write and the pin therefore cannot hand a fork to the
+  wrong server.
 - **A call that names sessions on two servers is refused** before anything is
   sent.
 
@@ -37,6 +42,24 @@ When rules cannot take effect (an invalid store, an organization policy that
 sets `convex_url`, a server this machine is not signed in to), the folders they
 cover are **held back**, not sent to the default. Folders no rule covers keep
 syncing as usual.
+
+**A `servers.json` nobody can read holds everything.** A file that is not valid
+JSON, not shaped like a servers file, or holds a rule whose folder cannot be
+compared (relative, or `/`) says nothing about which folders belong to which
+server, so no folder is known to be the default's. The daemon then refuses every
+new session, whatever folder it runs in, and the CLI refuses every command that
+talks to a server, with the file named in the error. A session already pinned
+keeps syncing to its own server. `--server default` still runs, because the
+person asked for the default by name, and the machine's own commands are not held.
+A file that parses but fails validation (two rules for one folder, a rule naming
+a server that is not stored) still holds only the folders it has rules for, since
+those rules are known.
+
+**A pin outlives its server.** The ledger is read at boot even when `servers.json`
+is missing or empty. A session pinned to a server that is no longer stored
+(removed with `--force`, file deleted by hand) is refused, never sent to the
+default, and the daemon builds the router for it. A machine whose ledger holds
+only default pins runs the plain `SyncService`.
 
 ## Where things live
 
@@ -53,8 +76,10 @@ written. Tokens stay out of `cast config` output.
 
 Each extra server's token is stored encrypted for this machine, the way
 `config.json`'s is, and is only ever sent to that server's origin. The tests
-record every request the daemon's HTTP layer makes and assert that none carries
-a token that belongs to another server.
+record every request the daemon's HTTP layer makes (the router, the lanes' raw
+requests, and the CLI's selection path) and assert that none carries a token that
+belongs to another server. The transcript redaction list holds each extra
+server's token in every stored and sent form, as it does the default's.
 
 ## The daemon
 
@@ -63,10 +88,16 @@ daemon holds it where it held one `SyncService`, and every existing call site
 works unchanged. Each server gets its own `SyncService` (own URL, own token),
 created lazily.
 
-- **Keyed calls** (a session id, a conversation id, a message id, a transcript
-  path) are scanned against the ledger and go to that session's server. A
-  create goes to the server the folder rule names, and is pinned *before* the
-  call so a failed first attempt still never moves.
+- **Keyed calls** go to the server the ledger names. The router reads only what
+  is typed as an id: a field called `...Id` or `...Ids`, and the argument
+  positions of each method that hold one (`routedSync.ts`, `namedBy`). Free text
+  (a title, a message, a log line) names nothing, so a title that mentions
+  another session's id never moves a call. A transcript path is matched by the
+  session id in its file name. A call that names a pinned conversation goes by
+  the pin, never by a path argument. A create goes to the server the folder rule
+  names, and is pinned *before* the call so a failed first attempt still never
+  moves. A call that binds a session to a conversation pins them to the server
+  the call was sent to.
 - **Machine calls** (resource snapshots, managed-session heartbeats, browser
   tabs, tree snapshots, message counts, local mirror activity, live sessions)
   are split by owner. Each server gets the machine's own facts (CPU, memory,
@@ -83,6 +114,30 @@ created lazily.
   claims go to the right place. A lane refuses machine-wide commands (restart,
   update, export a folder, config writes), commands for a conversation pinned to
   another server, and session starts in a folder another server's rule owns.
+- **The default server's commands are checked the same way** (`admitCommands` in
+  `servers/boot.ts`, called before the command executor runs a batch). A start,
+  resume or fork in a folder another server's rule owns, and a command for a
+  conversation pinned to another server, is answered with the reason and never
+  run, once per command. The owner is read from the ledger first and the folder
+  rule second. Every conversation a default command names is pinned to the
+  default, so a rule added later cannot move it.
+- **Images follow the conversation.** A storage id is good only on the server
+  that holds the file, so `getImageUrl(storageId, conversationId)` resolves the
+  server from the conversation's pin at every call site. A conversation on a
+  server this machine cannot reach is refused, not asked of the default.
+- **Rules reload while the daemon runs.** The router checks the stamp of
+  `servers.json` (mtime, size, inode) when it is used, at most once a second. A
+  changed file governs the next new session, lanes start, stop or restart to
+  match, a sign-in changed with `cast server login` is used from the next call,
+  and a pinned session never moves. A file that stops parsing holds new sessions
+  as above and a fixed file frees them. A daemon that booted with no
+  `servers.json` runs the plain `SyncService` and cannot reload, so it exits when
+  the file first appears and the watchdog or service manager starts it again with
+  the router, as after a self-update.
+- **`servers.json` is edited under a file lock** (`servers.json.lock`), by the
+  `cast server` commands and by the daemon when it saves a refreshed team id, and
+  a sign-in re-reads the file under the lock before it writes, so neither loses
+  the other's edit.
 
 ### What each server sees
 
@@ -99,7 +154,7 @@ goes:
 | Managed-session heartbeat batch, tree snapshots, message counts, local mirror activity, live sessions | its sessions | its sessions |
 | Browser tabs | its tabs, and an empty report so stale rows clear | the same |
 | Heartbeat | full beat, with project roots, git plane and line checkouts limited to folders it owns, sync backlog counted for its sessions | identity and health, backlog counted for its sessions |
-| Remote logs | lines that name nothing of another server's work | not uploaded |
+| Remote logs | lines that name nothing of another server's work, read from the message and its metadata (`session_id`, and any id or path in the serialized metadata) | not uploaded |
 | Checkout reports after a sweep, repo icons | folders it owns | not sent |
 | Transcript export and resume, screen recordings | by the conversation's server credentials | the same |
 | Workflow run ingest | runs whose session and folder it owns | not sent |
@@ -197,7 +252,14 @@ stdin) or opens the server's web sign-in in a browser. Nothing prints a token.
 
 Every other command takes `--server <name-or-url>` (or `CODECAST_SERVER`).
 Without it, the folder rule for the working directory picks the server, and a
-folder no rule covers uses the default. The choice (`servers/choose.ts`) is
+folder no rule covers uses the default. **Inside a session the ledger wins over
+the folder rule.** A command run by an agent (the session id is in its
+environment) uses the server its session is pinned to, even from a directory
+another rule owns, and a session pinned to the default keeps the default. This
+refines the working-directory rule: the folder decides only where a new session
+starts. A session whose server is not stored, not signed in to, or off by policy
+is an error naming it, never the default. `--server` still overrides, and
+`--server default` is always allowed. The choice (`servers/choose.ts`) is
 made before the command reads its config, and it works as an overlay on the
 config readers (`servers/select.ts`), the same pattern as the managed policy
 overlay: the command sees the chosen server's address, token and identity, and
@@ -214,8 +276,12 @@ never writes its token or address into `config.json`.
   failing command names the server on its last line. A machine with one server
   prints neither, so its help and errors are unchanged.
 - The overlay and the selection module load only when `servers.json`,
-  `--server` or `CODECAST_SERVER` is there, so the process entry and the daemon
-  stay off the extra files.
+  `--server`, `CODECAST_SERVER` or, inside a session, a session ledger is there,
+  so the process entry and the daemon stay off the extra files.
+- The daemon, its watchdog and its workers (`_daemon`, `_watchdog`, `_worker`)
+  never run the selection, and `CODECAST_SERVER` is stripped from the environment
+  the daemon hands to workers and agents, so a `cast --server` call cannot leak
+  its choice into them and an unknown value cannot end them silently.
 
 ## Tradeoffs
 
@@ -227,8 +293,9 @@ never writes its token or address into `config.json`.
 - **A lane's team policy and sync settings are not applied.** The heartbeat's
   account-level answers belong to the default account.
 - **Held-back beats guessing.** An invalid store holds back every folder a rule
-  covers, including folders a valid subset would have routed. The person fixes
-  the file, and nothing is sent to a server they did not choose.
+  covers, including folders a valid subset would have routed, and a file nobody
+  can parse holds every new session. The person fixes the file, and nothing is
+  sent to a server they did not choose.
 - **Removing a server does not move its sessions.** They keep a server that is
   no longer stored, so they wait rather than sync somewhere else.
 - **A lane's command leases are handed back on a graceful stop, a hard kill
@@ -241,15 +308,25 @@ never writes its token or address into `config.json`.
 - **Lane sessions' herd titles fall back to the tmux title.** Their ids are not
   sent to the default, and the lane has no title feed yet.
 - **The vault's redaction source is the default's values only.**
-- **Rules apply at the next daemon start.** The daemon reads `servers.json`
-  when it starts, and `cast server` commands say so.
+- **A daemon with no `servers.json` restarts to pick one up.** Rules and sign-ins
+  reload without a restart once the router exists, but the plain `SyncService`
+  cannot become one, so the first `servers.json` ends that daemon process and the
+  watchdog or service manager starts the next one, as after a self-update.
+- **A default command in a folder nobody pinned still uses the folder rule.** A
+  command that names a conversation the ledger has never seen, with a path, falls
+  to the rule for that path. The conversation is pinned to the default the first
+  time the default delivers a command for it.
 
 ## Tests
 
 `packages/cli/src/servers/*.test.ts`. The router tests run real `SyncService`s
-with the HTTP layer replaced by a recorder, so every claim about "no request to
-server A carries server B's token" is a claim about bytes that would have gone
-out. `cli.e2e.test.ts` drives the real process entry on a scratch home.
+with the HTTP layer replaced by a recorder (`test-helpers/serversHarness.ts`), so
+every claim about "no request to server A carries server B's token" is a claim
+about bytes that would have gone out. `cli.e2e.test.ts` drives the real process
+entry on a scratch home. `hold.test.ts` (unreadable file, ledger without a
+server), `admit.test.ts` (the default's commands), `routing.test.ts` (id-typed
+routing, `pinAfter`, images) and `reload.test.ts` (reload, lanes, the lock, the
+first-server restart) drive the real router, ledger, chooser and boot code.
 
 `servers/dataPaths.test.ts` asserts for each path in the table above that a
 ruled folder's work never appears in what the default receives, with a control
