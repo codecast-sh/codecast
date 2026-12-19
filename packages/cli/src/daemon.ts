@@ -31784,7 +31784,7 @@ async function main(): Promise<void> {
   }
 
   const syncService = (await import("./servers/boot.js")).createDaemonSync({
-    convexUrl, config, log, conversationCache: readConversationCache, restart: () => process.exit(0),
+    convexUrl, config, log, conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared"),
   });
   syncServiceRef = syncService;
   // Before any transcript is read: redactSecrets replaces this machine's real
