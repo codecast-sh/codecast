@@ -149,7 +149,7 @@ export function AnswerControls({
             <Press
               look={look}
               accessibilityRole={kind === 'multi' ? 'checkbox' : 'button'}
-              accessibilityState={kind === 'multi' ? { checked: picked } : undefined}
+              accessibilityState={kind === 'multi' ? { checked: picked } : held ? { disabled: true } : undefined}
               disabled={!onPress}
               onPress={onPress}
               style={[

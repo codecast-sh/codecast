@@ -171,6 +171,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
               accessibilityRole="button"
               accessibilityHint={heldForWords(!!dockText.trim(), o) ?? o.description}
               disabled={!!heldForWords(!!dockText.trim(), o)}
+              accessibilityState={{ disabled: !!heldForWords(!!dockText.trim(), o) }}
               // Revise sends the builder a note: it opens the decision with its note box open.
               onPress={() => { if (takesReviseNote(o)) { patchDraft({ revising: i }); open(); } else answer({ index: i }); }}
               style={[styles.compact, i === (row.blocking ? -1 : row.default_option) && { borderColor: Theme.text }, !!heldForWords(!!dockText.trim(), o) && styles.held]}
