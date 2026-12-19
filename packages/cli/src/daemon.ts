@@ -31900,7 +31900,7 @@ async function main(): Promise<void> {
   }, LOG_FLUSH_INTERVAL_MS);
   // Claude Code's bash-edit-diff fsmonitor daemons, on their own clock
   // (shadowFsmonitorReap.ts): the shared reap block runs too seldom under load.
-  startShadowFsmonitorReaper((line) => reaperLog(line));
+  startShadowFsmonitorReaper((line, mirror) => reaperLog(line, mirror));
 
   setInterval(() => {
     logHealthSummary().catch(() => {});

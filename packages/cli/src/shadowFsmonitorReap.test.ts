@@ -184,13 +184,24 @@ describe("shadowReapTick", () => {
     expect(reads).toBe(2);
   });
 
-  test("a failed pass is logged and the next one still runs", async () => {
-    const lines: string[] = [];
+  test("a stopped daemon is logged mirrored", async () => {
+    const lines: [string, boolean][] = [];
+    const tick = shadowReapTick((l, mirror) => lines.push([l, mirror]), {
+      ...io(async () => session(MAX_AGE_MS + 60_000)),
+      readGitDirs: async () => new Map([[102, SHADOW]]),
+    });
+    await tick();
+    expect(lines).toEqual([[expect.stringContaining("stopped fsmonitor 102 (old"), true]]);
+  });
+
+  test("a failed pass is logged unmirrored and the next one still runs", async () => {
+    const lines: [string, boolean][] = [];
     let calls = 0;
-    const tick = shadowReapTick((l) => lines.push(l), io(async () => { if (calls++ === 0) throw new Error("ps timed out"); return []; }));
+    const tick = shadowReapTick((l, mirror) => lines.push([l, mirror]), io(async () => { if (calls++ === 0) throw new Error("ps timed out"); return []; }));
     await tick();
     await tick();
-    expect(lines).toEqual(["shadow fsmonitor reap failed: ps timed out"]);
+    // A failure stays in reaper.log (mirror false), like the daemon's other reapers.
+    expect(lines).toEqual([["shadow fsmonitor reap failed: ps timed out", false]]);
     expect(calls).toBe(2);
   });
 });
