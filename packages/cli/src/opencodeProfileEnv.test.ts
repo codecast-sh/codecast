@@ -29,6 +29,7 @@ const KEPT = [
   "TMPDIR", "TMP", "TEMP", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
   "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "SSH_AUTH_SOCK",
+  "DISPLAY", "WAYLAND_DISPLAY", "BROWSER",
   "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ComSpec", "PATHEXT",
 ];
 
@@ -39,7 +40,7 @@ const DROPPED = [
   "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SOME_NEW_PROVIDER_API_KEY",
   "OPENCODE_API_KEY", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DB", "OPENCODE_FLAGS",
   "OPENCODE_PERMISSION", "OPENCODE_MODELS_URL", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_PORT", "OPENCODE_TEST_HOME",
-  "XDG_DATA_DIRS", "XDG_CONFIG_DIRS", "CLOUDSDK_CORE_PROJECT", "GOOGLE_CLOUD_PROJECT", "NPM_TOKEN",
+  "XDG_DATA_DIRS", "XDG_CONFIG_DIRS", "DBUS_SESSION_BUS_ADDRESS", "CLOUDSDK_CORE_PROJECT", "GOOGLE_CLOUD_PROJECT", "NPM_TOKEN",
 ];
 
 describe("where a profile lives", () => {
@@ -86,6 +87,12 @@ describe("the profile environment", () => {
     for (const name of DROPPED) expect(env).not.toHaveProperty(name);
     expect(JSON.stringify(env)).not.toContain("fake-");
     expect(env.PATH).toBe("/usr/bin");
+  });
+
+  test("keeps the display and browser names so a login can open the browser, and not the session bus", () => {
+    const env = opencodeProfileEnv("work", { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", BROWSER: "firefox", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" });
+    expect({ DISPLAY: env.DISPLAY, WAYLAND_DISPLAY: env.WAYLAND_DISPLAY, BROWSER: env.BROWSER }).toEqual({ DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", BROWSER: "firefox" });
+    expect(env).not.toHaveProperty("DBUS_SESSION_BUS_ADDRESS");
   });
 
   test("a near miss of a kept name is dropped", () => {

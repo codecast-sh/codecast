@@ -44,6 +44,8 @@ const KEPT_NAMES: ReadonlySet<string> = new Set([
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
   "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
   "SSH_AUTH_SOCK",
+  // A desktop to open the login page in. DBUS_SESSION_BUS_ADDRESS stays out, so the session bus is not handed over by name.
+  "DISPLAY", "WAYLAND_DISPLAY", "BROWSER",
   // What a Windows process needs to start.
   "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ComSpec", "PATHEXT",
 ]);
