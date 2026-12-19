@@ -229,3 +229,34 @@ describe("CachedJsonStore.reloadIfChanged", () => {
     expect(store.get("c")).toBe(3);
   });
 });
+
+describe("CachedJsonStore mode", () => {
+  const modeOf = (): number => fs.statSync(file).mode & 0o777;
+  // A permissive umask is what makes a missing mode show: the default file would come out 0666.
+  let umask: number;
+  beforeEach(() => { umask = process.umask(0); });
+  afterEach(() => { process.umask(umask); });
+  const posix = process.platform === "win32" ? it.skip : it;
+
+  posix("writes the file with the given mode on the async flush", async () => {
+    const store = new CachedJsonStore<number>({ filePath: file, flushDelayMs: 5, mode: 0o600 });
+    store.set("a", 1);
+    await readFlushed();
+    expect(modeOf()).toBe(0o600);
+  });
+  // atomicWriteFile keeps the mode of a file that is already there, so a file an older version wrote 0644 must be tightened.
+  posix("writes the file with the given mode on the exit flush, even over a looser file already there", () => {
+    fs.writeFileSync(file, "{}", { mode: 0o644 });
+    const store = new CachedJsonStore<number>({ filePath: file, flushDelayMs: 10_000, mode: 0o600 });
+    store.set("a", 1);
+    store.flushSync();
+    expect(modeOf()).toBe(0o600);
+  });
+  posix("a stale temp file with looser bits does not leak its mode", async () => {
+    fs.writeFileSync(`${file}.tmp`, "{}", { mode: 0o666 });
+    const store = new CachedJsonStore<number>({ filePath: file, flushDelayMs: 5, mode: 0o600 });
+    store.set("a", 1);
+    await readFlushed();
+    expect(modeOf()).toBe(0o600);
+  });
+});

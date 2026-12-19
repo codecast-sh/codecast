@@ -396,6 +396,7 @@ import { writeAsServerShape } from "./serverShape";
 import { replaceContents } from "./simSlot";
 import { attachProjectStubDraft, createInitiativeSlice, detachProjectStubDraft, moveProjectInGoals, moveProjectInLocks, rekeyInitiativeProjectDraft, type InitiativeSliceActions } from "./initiativeSlice";
 import { createProjectUpdatesSlice, type ProjectUpdatesSliceActions } from "./projectUpdatesSlice";
+import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
@@ -6576,7 +6577,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -16842,6 +16843,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createInitiativeSlice(),
   // Project update writes (store/projectUpdatesSlice.ts), same rule.
   ...createProjectUpdatesSlice(),
+  ...createRepoIconsSlice(),
   ...createLineWorkflowSlice(),
 
   // Line profile edits (store/lineSlice.ts): paint projects.line_profile, ride to the daemon.

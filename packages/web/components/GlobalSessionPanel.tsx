@@ -65,6 +65,8 @@ import { RoleHoverCard } from "./identity";
 import { RoleFace } from "./org/RoleFace";
 import { OwnerAvatar } from "./OwnersBadge";
 import { CharacterPicker } from "./identity/CharacterPicker";
+import { RepoIconMenuItem } from "./identity/RepoIconMenuItem";
+import { RepoIconPicker } from "./identity/RepoIconPicker";
 import { standingRoleIdOf } from "../lib/sessionIdentity";
 import { isUnderRole } from "@codecast/shared/contracts";
 import { AuthErrorBadge } from "./AuthErrorBadge";
@@ -2732,6 +2734,8 @@ function SessionListPanelImpl({
   const characterPicker = useContextMenu<InboxSession[]>();
   const openCharacterPicker = characterPicker.open;
   const closeCharacterPicker = characterPicker.close;
+  // The repo icon picker opens from the same menu, one instance for the list.
+  const repoIconPicker = useContextMenu<InboxSession>();
   const handlePickCharacter = useCallback(
     (session: InboxSession, e: React.MouseEvent) => {
       // force: the face is a button, and the guard that stands down for links
@@ -3779,6 +3783,9 @@ function SessionListPanelImpl({
       <CursorPopover state={characterPicker}>
         {(rows) => <CharacterPicker rows={rows} onDone={closeCharacterPicker} />}
       </CursorPopover>
+      <CursorPopover state={repoIconPicker}>
+        {(row) => <RepoIconPicker session={row} onDone={repoIconPicker.close} />}
+      </CursorPopover>
       {closedKill.dialog}
       {liveKill.dialog}
       <ContextMenu state={sessionCtxMenu}>
@@ -3806,7 +3813,12 @@ function SessionListPanelImpl({
               if (at) characterPicker.openAt(at.x, at.y, sessions);
             }}
             onRename={() => useInboxStore.getState().openSessionRename(session)}
-            extra={!isForeign ? <MoveToDeviceSubmenu sessions={[session]} /> : null}
+            extra={!isForeign ? (
+              <>
+                <RepoIconMenuItem session={session} onOpen={() => { const at = sessionCtxMenu.menu; sessionCtxMenu.close(); if (at) repoIconPicker.openAt(at.x, at.y, session); }} />
+                <MoveToDeviceSubmenu sessions={[session]} />
+              </>
+            ) : null}
           />
         )}
       </ContextMenu>

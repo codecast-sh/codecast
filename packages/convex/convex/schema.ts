@@ -6714,6 +6714,25 @@ export default defineSchema({
     // Trial projects (lineTrial.priceRunsTick prices their runs).
     .index("by_trial_since", ["line_trial.since"]),
 
+  // A repo's icon as one person sees it, per user and repo (repo_key is normalizeGitRemote of the
+  // origin): the PNG the user's daemon guessed from the checkout, and what the
+  // person chose instead (shared/contracts/repoIcon.ts). A guess only ever
+  // writes guess_*, so a pick or the letter tile in `choice` always wins.
+  // Read by its owner alone (lib/userRepoIcons.ts), never through team_id. Not
+  // the generated face the Deploys page draws per workspace (repo_icons,
+  // repoIcons.ts).
+  user_repo_icons: defineTable({
+    user_id: v.id("users"),
+    repo_key: v.string(),
+    // "guess" (absent), "letter" or an icon string encoded like projects.icon.
+    choice: v.optional(v.string()),
+    guess_hash: v.optional(v.string()),
+    // The 64 px guess as a Convex storage object (image/png, at most 16 KB).
+    // Ours alone: replacing the guess deletes the old object.
+    guess_storage_id: v.optional(v.id("_storage")),
+    updated_at: v.number(),
+  }).index("by_user_repo", ["user_id", "repo_key"]),
+
   // How many of a project's board tasks sit in one (workspace, status) bucket,
   // kept by the write interceptor (lib/projectTaskCounts.ts) so a project list
   // never reads the tasks themselves.

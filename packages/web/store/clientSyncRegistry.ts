@@ -1,9 +1,10 @@
 import { DISPATCHABLE_CONVERSATION_FIELDS } from "@codecast/shared/contracts";
-import { CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.chat";
+import { CHAT_REPLICATION, CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.chat";
 import { FLOW_SYNC_COLLECTIONS } from "./clientSyncRegistry.flows";
 import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
+import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
@@ -1572,6 +1573,7 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, project_id",
     feeds: ["projectUpdates.webList"],
   },
+  ...REPO_ICON_SYNC_COLLECTIONS,
   // Git activity as first class events (git_events): one row per commit,
   // push, PR change, review, check result or code comment. Every feed is a
   // window (a team page, one conversation, one PR), so the overlay is a
@@ -2555,13 +2557,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   buckets: "shared",
   bucketAssignments: "shared",
   comments: "shared",
-  chatChannels: "shared",
-  chatMessages: "shared",
-  chatReactions: "shared",
-  chatReads: "shared",
-  chatSlackLinks: "shared",
-  chatSlackPeople: "shared",
-  chatAuthors: "shared",
+  ...CHAT_REPLICATION,
   // The viewer's read marks are the same in every window of theirs, and the
   // ack that clears a card must clear it everywhere at once.
   sessionReads: "shared",
@@ -2659,6 +2655,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   codeComments: "shared",
   quoteDrafts: "shared",
   projectUpdates: "shared",
+  ...REPO_ICON_REPLICATION,
   externalEvents: "shared",
   changeStories: "shared",
   changeEditions: "shared",

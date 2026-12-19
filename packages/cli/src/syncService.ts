@@ -519,6 +519,11 @@ export class SyncService {
     }
   }
 
+  /** The icon the daemon guessed for a repo: a small PNG, keyed by the normalized remote, which is all of it that is sent (repoIcon/guess.ts). The server stores it as an object, so this is an action; it never joins the mutation queue or the write backoff. */
+  async reportRepoIcon(args: { repo_key: string; hash: string; png: string }): Promise<{ stored: boolean }> {
+    return await this.client.action("projects:reportRepoIcon" as any, { api_token: this.apiToken, ...args });
+  }
+
   /** A session's calls concentrated in another repo (folderDrift.ts); the server nudges its agent when that repo is another workspace's. */
   async reportFolderDrift(args: { session_id: string; dir: string; git_root?: string; git_remote_url?: string }): Promise<{ nudged: boolean; reason?: string }> {
     return await this.mutate("folderMove:reportFolderDrift", { api_token: this.apiToken, ...args });

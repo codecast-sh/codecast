@@ -90,6 +90,7 @@ import type { SessionShip } from '@codecast/web/lib/ship/sessionShip';
 import { formatRelativeTime, sessionTitle, projectColor, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
 import type { PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 import { PriorityRankTag } from '@/components/PriorityRankTag';
+import { RepoIconOrDot } from '@/components/RepoIconMark';
 import { serverImageSource } from '@/lib/serverSources';
 
 /** Where a session's work is on its way to production, as a small tag in its tone. */
@@ -104,12 +105,11 @@ function ShipTag({ ship }: { ship: SessionShip }) {
   );
 }
 
-/** A project's name on a row: its colour as a small dot, the name in quiet
- *  ink. The inbox row and a search hit draw it the same. */
-export function ProjectTag({ name, maxFontSizeMultiplier }: { name: string; maxFontSizeMultiplier?: number }) {
+/** A project's name in quiet ink, led by its repo's icon or its colour as a dot. Inbox rows and search hits draw it. */
+export function ProjectTag({ name, maxFontSizeMultiplier, repo }: { name: string; maxFontSizeMultiplier?: number; /** The session whose repo may have an icon, which takes the dot's place. */ repo?: object }) {
   return (
     <RNView style={styles.projectTag}>
-      <RNView style={[styles.projectDot, { backgroundColor: projectColor(name) }]} />
+      <RepoIconOrDot repo={repo} fallback={<RNView style={[styles.projectDot, { backgroundColor: projectColor(name) }]} />} />
       <RNText style={styles.projectText} numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier}>{name}</RNText>
     </RNView>
   );
@@ -379,7 +379,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
       {(!compact && (project || showAuthor || blockedBadge || ship)) || priorityRank ? (
       <RNView style={styles.conversationMeta}>
         {!compact && ship && <ShipTag ship={ship} />}
-        {!compact && project && <ProjectTag name={project} />}
+        {!compact && project && <ProjectTag name={project} repo={session} />}
         {!compact && showAuthor && (
           <RNText style={styles.authorText}>{session.author_name}</RNText>
         )}
