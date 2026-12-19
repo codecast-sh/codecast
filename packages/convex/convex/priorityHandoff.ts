@@ -68,7 +68,7 @@ export async function takersOf(ctx: Ctx, viewer: Id<"users">, shortId: string): 
 }
 
 /** Every row of a table one priority holds, each given what `patch` says (nothing when it says null), a page at a time. */
-async function moveAll(ctx: Ctx, table: "priority_corrections" | "priority_notes", p: Priority, patch: (row: any) => Promise<Record<string, unknown> | null>): Promise<void> {
+async function moveAll(ctx: Ctx, table: "priority_corrections" | "priority_notes" | "priority_progress", p: Priority, patch: (row: any) => Promise<Record<string, unknown> | null>): Promise<void> {
   let after = 0;
   for (;;) {
     const page: any[] = await ctx.db.query(table).withIndex("by_priority_created", (q: any) => q.eq("priority_id", p._id).gt("created_at", after)).take(NOTES_PAGE);
@@ -115,6 +115,7 @@ export async function doPass(ctx: Ctx & { scheduler: any }, viewer: Id<"users">,
   // What was said to the pass and to its session is about the priority, and goes with it.
   await moveAll(ctx, "priority_corrections", p, async (c) => (String(c.user_id) === String(viewer) ? { user_id: taker._id } : null));
   await moveAll(ctx, "priority_notes", p, async (n) => ({ owner: taker._id, ...((await quotable(ctx, n, taker._id)) ? {} : { source_line: undefined }) }));
+  await moveAll(ctx, "priority_progress", p, async () => ({ owner: taker._id }));
   await passedSession(ctx, p._id, from);
 
   await ctx.scheduler.runAfter(0, self.passTasks, {
