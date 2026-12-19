@@ -44,6 +44,11 @@ afterEach(() => {
 
 const posix = process.platform === "win32" ? describe.skip : describe;
 
+/** The machine's process table as these tests see it: no opencode process anywhere. A test that is not about
+ *  liveness passes this instead of reading the real one, whose `ps eww` on a loaded Mac is slow or fails: a failed
+ *  read adds the "could not check" line, and a slow one reorders two concurrent adds. */
+const noProcesses: ProcessReader = async () => [];
+
 /** The probe's `live` answer as a boolean, for the tests that only ask that. */
 const liveSessionInProfile = async (id: string, read?: ProcessReader): Promise<boolean> => (await profileLiveness(id, read)) === "live";
 
@@ -107,7 +112,7 @@ posix("cast opencode profile add", () => {
   test("makes an owner-only XDG tree, signs in with --standalone under the profile environment, and says where the folder is", async () => {
     installStub();
     const c = capture();
-    expect(await addOpencodeProfile("work", c.io)).toBe(0);
+    expect(await addOpencodeProfile("work", c.io, noProcesses)).toBe(0);
     const { dir, data, config, state } = opencodeProfileDirs("work");
     for (const d of [opencodeProfilesRoot(), dir, data, config, state, path.join(data, "opencode"), path.join(config, "opencode"), path.join(state, "opencode")]) {
       expect(fs.statSync(d).isDirectory()).toBe(true);
@@ -130,7 +135,7 @@ posix("cast opencode profile add", () => {
     ];
     for (const name of names) process.env[name] = fake(name);
     process.env.XDG_DATA_HOME = "/machine/data";
-    expect(await addOpencodeProfile("work", capture().io)).toBe(0);
+    expect(await addOpencodeProfile("work", capture().io, noProcesses)).toBe(0);
     const env = stubEnv();
     for (const name of names) expect(env).not.toHaveProperty(name);
     expect(JSON.stringify(env)).not.toContain("fake-");
@@ -144,7 +149,7 @@ posix("cast opencode profile add", () => {
   test("OpenCode v1 is refused before any login, and no tree is left", async () => {
     installStub({ version: "1.18.31" });
     const c = capture();
-    expect(await addOpencodeProfile("work", c.io)).toBe(1);
+    expect(await addOpencodeProfile("work", c.io, noProcesses)).toBe(1);
     expect(c.err.join("\n")).toContain("update OpenCode to use profiles");
     expect(c.err.join("\n")).toContain("cast opencode profile add work");
     expect(stubRan()).toBe(false);
@@ -154,7 +159,7 @@ posix("cast opencode profile add", () => {
   test("an unreadable version is refused the same way", async () => {
     installStub({ version: "no version here" });
     const c = capture();
-    expect(await addOpencodeProfile("work", c.io)).toBe(1);
+    expect(await addOpencodeProfile("work", c.io, noProcesses)).toBe(1);
     expect(c.err.join("\n")).toContain("Update OpenCode to use profiles");
     expect(stubRan()).toBe(false);
     expect(fs.existsSync(profileDir("work"))).toBe(false);
@@ -164,7 +169,7 @@ posix("cast opencode profile add", () => {
     process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-empty-"));
     const c = capture();
     try {
-      expect(await addOpencodeProfile("work", c.io)).toBe(1);
+      expect(await addOpencodeProfile("work", c.io, noProcesses)).toBe(1);
     } finally {
       fs.rmSync(process.env.PATH, { recursive: true, force: true });
     }
@@ -176,7 +181,7 @@ posix("cast opencode profile add", () => {
   test("a login that does not finish removes the tree it made and says how to run it again", async () => {
     installStub({ exit: 3 });
     const c = capture();
-    expect(await addOpencodeProfile("work", c.io)).toBe(1);
+    expect(await addOpencodeProfile("work", c.io, noProcesses)).toBe(1);
     expect(stubRan()).toBe(true);
     expect(fs.existsSync(profileDir("work"))).toBe(false);
     expect(c.err.join("\n")).toContain("did not finish (exit 3)");
@@ -188,17 +193,17 @@ posix("cast opencode profile add", () => {
     installStub({ exit: 1 });
     profile("work");
     const c = capture();
-    expect(await addOpencodeProfile("work", c.io)).toBe(1);
+    expect(await addOpencodeProfile("work", c.io, noProcesses)).toBe(1);
     expect(fs.readFileSync(path.join(profileDir("work"), "data/opencode/auth.bin"), "utf8")).toBe("x");
     expect(c.err.join("\n")).not.toContain("Nothing was kept");
     fs.writeFileSync(path.join(stub, "exit"), "0");
-    expect(await addOpencodeProfile("work", capture().io)).toBe(0);
+    expect(await addOpencodeProfile("work", capture().io, noProcesses)).toBe(0);
     expect(fs.readFileSync(path.join(profileDir("work"), "data/opencode/auth.bin"), "utf8")).toBe("x");
   });
 
   test("a version line after a warning that holds a version number is still read", async () => {
     installStub({ version: "warning: node 18.2.0 is deprecated\nopencode v2.5.1" });
-    expect(await addOpencodeProfile("work", capture().io)).toBe(0);
+    expect(await addOpencodeProfile("work", capture().io, noProcesses)).toBe(0);
     expect(stubRan()).toBe(true);
   });
 
@@ -208,7 +213,7 @@ posix("cast opencode profile add", () => {
     const { dir, data } = opencodeProfileDirs("work");
     fs.chmodSync(dir, 0o755);
     fs.chmodSync(path.join(data, "opencode"), 0o750);
-    expect(await addOpencodeProfile("work", capture().io)).toBe(0);
+    expect(await addOpencodeProfile("work", capture().io, noProcesses)).toBe(0);
     expect(modeOf(dir)).toBe(0o700);
     expect(modeOf(path.join(data, "opencode"))).toBe(0o750);
     expect(modeOf(opencodeProfileDirs("work").config)).toBe(0o700);
@@ -228,8 +233,8 @@ posix("cast opencode profile add", () => {
     ].join("\n"), { mode: 0o755 });
     const slow = capture();
     const fast = capture();
-    const first = addOpencodeProfile("work", slow.io);
-    const second = addOpencodeProfile("work", fast.io);
+    const first = addOpencodeProfile("work", slow.io, noProcesses);
+    const second = addOpencodeProfile("work", fast.io, noProcesses);
     expect([await first, await second]).toEqual([0, 1]);
     expect(fs.readFileSync(path.join(profileDir("work"), "data/opencode/auth.bin"), "utf8")).toBe("x");
     expect(fast.err.join("\n")).not.toContain("Nothing was kept");
@@ -239,7 +244,7 @@ posix("cast opencode profile add", () => {
     installStub();
     for (const id of ["../x", "a/b", ".hidden", "has space", "", "Work"]) {
       const c = capture();
-      expect(await addOpencodeProfile(id, c.io)).toBe(2);
+      expect(await addOpencodeProfile(id, c.io, noProcesses)).toBe(2);
       expect(c.err.join("\n")).toContain("not a valid profile id");
     }
     expect(fs.existsSync(opencodeProfilesRoot())).toBe(false);
@@ -253,7 +258,7 @@ posix("cast opencode profile add", () => {
       fs.mkdirSync(opencodeProfilesRoot(), { recursive: true });
       fs.symlinkSync(elsewhere, profileDir("work"));
       const c = capture();
-      expect(await addOpencodeProfile("work", c.io)).toBe(1);
+      expect(await addOpencodeProfile("work", c.io, noProcesses)).toBe(1);
       expect(c.err.join("\n")).toContain("not a real directory");
       expect(fs.lstatSync(profileDir("work")).isSymbolicLink()).toBe(true);
       expect(fs.readdirSync(elsewhere)).toEqual([]);
@@ -268,7 +273,7 @@ posix("cast opencode profile add", () => {
     for (const setup of [() => installStub({ version: "1.0.0" }), () => installStub({ exit: 2 }), () => { process.env.PATH = "/nonexistent"; }]) {
       setup();
       const c = capture();
-      await addOpencodeProfile("work", c.io);
+      await addOpencodeProfile("work", c.io, noProcesses);
       lines.push(...c.err);
     }
     expect(lines.length).toBe(3);
@@ -304,7 +309,7 @@ posix("cast opencode profile remove", () => {
   test("asks first, and a no leaves the profile", async () => {
     profile("work");
     const c = capture(false);
-    expect(await removeOpencodeProfile("work", {}, c.io)).toBe(1);
+    expect(await removeOpencodeProfile("work", {}, c.io, noProcesses)).toBe(1);
     expect(c.asked).toHaveLength(1);
     expect(c.asked[0]).toContain('"work"');
     expect(fs.existsSync(profileDir("work"))).toBe(true);
@@ -313,11 +318,11 @@ posix("cast opencode profile remove", () => {
   test("without a terminal and without --yes it refuses at once and says to pass --yes", async () => {
     profile("work");
     const c = capture(true, false);
-    expect(await removeOpencodeProfile("work", {}, c.io)).toBe(1);
+    expect(await removeOpencodeProfile("work", {}, c.io, noProcesses)).toBe(1);
     expect(c.asked).toEqual([]);
     expect(c.err.join("\n")).toContain("Pass --yes");
     expect(fs.existsSync(profileDir("work"))).toBe(true);
-    expect(await removeOpencodeProfile("work", { yes: true }, capture(false, false).io)).toBe(0);
+    expect(await removeOpencodeProfile("work", { yes: true }, capture(false, false).io, noProcesses)).toBe(0);
     expect(fs.existsSync(profileDir("work"))).toBe(false);
   });
 
@@ -337,7 +342,7 @@ posix("cast opencode profile remove", () => {
   test("a yes removes it", async () => {
     profile("work");
     const c = capture(true);
-    expect(await removeOpencodeProfile("work", {}, c.io)).toBe(0);
+    expect(await removeOpencodeProfile("work", {}, c.io, noProcesses)).toBe(0);
     expect(fs.existsSync(profileDir("work"))).toBe(false);
     expect(c.out.join("\n")).toContain('Removed profile "work"');
   });
@@ -348,7 +353,7 @@ posix("cast opencode profile remove", () => {
     db.run("CREATE TABLE session(id TEXT, time_updated INTEGER)");
     for (const [id, t] of [["ses_old", 1], ["ses_new", 2]] as const) db.run("INSERT INTO session VALUES(?,?)", [id, t]);
     db.close();
-    expect(await removeOpencodeProfile("work", { yes: true }, capture().io)).toBe(0);
+    expect(await removeOpencodeProfile("work", { yes: true }, capture().io, noProcesses)).toBe(0);
     expect(fs.existsSync(profileDir("work"))).toBe(false);
     expect(removedOpencodeProfileOfSession("ses_old")).toBe("work");
     expect(removedOpencodeProfileOfSession("ses_new")).toBe("work");
@@ -359,12 +364,12 @@ posix("cast opencode profile remove", () => {
     profile("work");
     fs.writeFileSync(path.join(profileDir("work"), "data", "opencode", "opencode.db"), "not a database");
     const c = capture();
-    expect(await removeOpencodeProfile("work", { yes: true }, c.io)).toBe(0);
+    expect(await removeOpencodeProfile("work", { yes: true }, c.io, noProcesses)).toBe(0);
     expect(fs.existsSync(profileDir("work"))).toBe(false);
     expect(c.err.join("\n")).toContain("Could not read");
     profile("empty");
     const e = capture();
-    expect(await removeOpencodeProfile("empty", { yes: true }, e.io)).toBe(0);
+    expect(await removeOpencodeProfile("empty", { yes: true }, e.io, noProcesses)).toBe(0);
     expect(e.err).toEqual([]);
   });
 
@@ -372,7 +377,7 @@ posix("cast opencode profile remove", () => {
     profile("work");
     profile("other");
     const c = capture(false);
-    expect(await removeOpencodeProfile("work", { yes: true }, c.io)).toBe(0);
+    expect(await removeOpencodeProfile("work", { yes: true }, c.io, noProcesses)).toBe(0);
     expect(c.asked).toEqual([]);
     expect(fs.existsSync(profileDir("work"))).toBe(false);
     expect(fs.existsSync(profileDir("other"))).toBe(true);
@@ -385,7 +390,7 @@ posix("cast opencode profile remove", () => {
       fs.writeFileSync(path.join(agents, "reviewer.md"), "agent");
       fs.mkdirSync(path.join(profileDir("work"), "config", "opencode"), { recursive: true });
       fs.symlinkSync(agents, path.join(profileDir("work"), "config", "opencode", "agents"));
-      expect(await removeOpencodeProfile("work", { yes: true }, capture().io)).toBe(0);
+      expect(await removeOpencodeProfile("work", { yes: true }, capture().io, noProcesses)).toBe(0);
       expect(fs.existsSync(profileDir("work"))).toBe(false);
       expect(fs.readFileSync(path.join(agents, "reviewer.md"), "utf8")).toBe("agent");
     } finally {
@@ -400,7 +405,7 @@ posix("cast opencode profile remove", () => {
       fs.mkdirSync(opencodeProfilesRoot(), { recursive: true });
       fs.symlinkSync(elsewhere, profileDir("work"));
       const c = capture(true);
-      expect(await removeOpencodeProfile("work", { yes: true }, c.io)).toBe(1);
+      expect(await removeOpencodeProfile("work", { yes: true }, c.io, noProcesses)).toBe(1);
       expect(c.err.join("\n")).toContain("not a real directory");
       expect(fs.lstatSync(profileDir("work")).isSymbolicLink()).toBe(true);
       expect(fs.readFileSync(path.join(elsewhere, "keep.txt"), "utf8")).toBe("keep");
@@ -414,12 +419,12 @@ posix("cast opencode profile remove", () => {
     fs.mkdirSync(outside);
     for (const id of ["../outside", "..", ".", "a/b", ""]) {
       const c = capture(true);
-      expect(await removeOpencodeProfile(id, { yes: true }, c.io)).toBe(2);
+      expect(await removeOpencodeProfile(id, { yes: true }, c.io, noProcesses)).toBe(2);
       expect(c.err.join("\n")).toContain("not a valid profile id");
     }
     expect(fs.existsSync(outside)).toBe(true);
     const c = capture(true);
-    expect(await removeOpencodeProfile("nope", { yes: true }, c.io)).toBe(1);
+    expect(await removeOpencodeProfile("nope", { yes: true }, c.io, noProcesses)).toBe(1);
     expect(c.err.join("\n")).toContain('No OpenCode profile "nope"');
   });
 });
