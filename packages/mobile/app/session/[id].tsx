@@ -123,6 +123,8 @@ import { stoppedListIndex } from '@/lib/stoppedHereRow';
 import { SessionActionsSheet, type SessionRow, type SessionTile } from '@/components/session/SessionActionsSheet';
 import { ModelSwitcherChip } from '@/components/ModelSwitcherChip';
 import { projectName } from '@/components/sessionFormat';
+import { RepoIconSheet } from '@/components/RepoIconSheet';
+import { repoKeyOfSession } from '@codecast/web/lib/repoIconRows';
 import { ApprovalCard, ApprovalPending, ApprovalSettled } from '@/components/hosted/ApprovalCard';
 import { DecisionCard } from '@/components/decisions/DecisionCard';
 import { PermissionRecordLine } from '@/components/decisions/PermissionRecord';
@@ -3859,6 +3861,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   ].filter(Boolean).length;
   const huddle = useSessionHuddle(conversation?._id ? String(conversation._id) : '', conversation?.team_id ? String(conversation.team_id) : null);
   const [renameVisible, setRenameVisible] = useState(false);
+  const [repoIconVisible, setRepoIconVisible] = useState(false);
 
   // Ordered by how often a phone user reaches for each: a live huddle first
   // (time-sensitive), then the everyday reads and shares, then recovery, then
@@ -3923,6 +3926,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const actionGroups: SessionRow[][] = [
     [
       { key: 'rename', label: 'Rename', icon: 'edit-3', onPress: () => setRenameVisible(true) },
+      ...(conversation && repoKeyOfSession(conversation as { git_remote_url?: unknown }) ? [{ key: 'repoicon', label: 'Repo icon', icon: 'image' as const, onPress: () => setRepoIconVisible(true) }] : []),
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
       ...(isRealConversation ? [{ key: 'tabpin', label: 'Pin to bottom bar', icon: 'map-pin' as const, on: tabPin === conversation!._id, onPress: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); updateClientUI({ mobile_tab_session: togglePinnedTab(tabPin, conversation!._id) }); } }] : []),
       ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
@@ -5101,6 +5105,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         visible={renameVisible}
         onClose={() => setRenameVisible(false)}
       />
+      <RepoIconSheet session={conversation as { git_remote_url?: unknown }} visible={repoIconVisible} onClose={() => setRepoIconVisible(false)} />
       <Modal visible={treeModalVisible} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setTreeModalVisible(false)}>
         <RNView style={styles.treeModal}>
           <RNView style={styles.treeModalHeader}>
