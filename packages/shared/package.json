@@ -121,6 +121,7 @@
     "./contracts/decisionAreas": "./contracts/decisionAreas.ts",
     "./contracts/problemReach": "./contracts/problemReach.ts",
     "./contracts/superseded": "./contracts/superseded.ts",
+    "./contracts/decisionOrigin": "./contracts/decisionOrigin.ts",
     "./contracts/staleCards": "./contracts/staleCards.ts",
     "./contracts/proposalCard": "./contracts/proposalCard.ts",
     "./contracts/causeHistory": "./contracts/causeHistory.ts",

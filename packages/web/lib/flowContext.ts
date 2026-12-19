@@ -250,3 +250,39 @@ export function runStanding(run: { status?: string }, ctx: FlowContext): { words
     state: where?.state ?? (status === "failed" ? "failed" : status === "completed" ? "done" : "next"),
   };
 }
+
+/** Where a station sits in its run, for a person: the step number it is among the stations reached so far, its name,
+ *  and where the flow can go from it (one entry per branch, so a gate's answers read as alternatives, not a sequence). */
+export type FlowPlace = { step: number; reached: number; label: string; state: StationState; next: string[] };
+
+type Edge = { from: string; to: string; label?: string };
+
+/** The stations a node leads to, passing through structural nodes (a conditional, a fan-out): each branch once. */
+export function nextStations(graph: { nodes?: Array<{ id: string; label?: string; type?: string }>; edges?: Edge[] } | null | undefined, nodeId: string): string[] {
+  if (!graph?.edges?.length) return [];
+  const nodes = new Map((graph.nodes ?? []).map((n) => [n.id, n]));
+  const out: string[] = [];
+  const seen = new Set<string>([nodeId]);
+  const walk = (from: string, depth: number) => {
+    for (const e of graph.edges!) {
+      if (e.from !== from || seen.has(e.to)) continue;
+      seen.add(e.to);
+      const n = nodes.get(e.to);
+      if (n && STRUCTURAL.has(n.type ?? "") && n.type !== "exit" && depth < 6) { walk(e.to, depth + 1); continue; }
+      const name = n?.type === "exit" ? `ends: ${stationName(e.to, n?.label)}` : stationName(e.to, n?.label);
+      if (!out.includes(name)) out.push(name);
+    }
+  };
+  walk(nodeId, 0);
+  return out;
+}
+
+/** The viewer's station (ctx.focus) as a numbered step of the run, with the branches it leads to in the graph. */
+export function flowPlace(ctx: FlowContext, graph?: Parameters<typeof nextStations>[0]): FlowPlace | null {
+  const s = ctx.stations[ctx.focus];
+  if (!s) return null;
+  const branches = graph ? nextStations(graph, s.id) : [];
+  // Without a graph, the stations the run went on to (or that lie ahead) are the best word for what follows.
+  const after = branches.length ? branches : [...ctx.stations.slice(ctx.focus + 1, ctx.focus + 2).map((x) => x.label), ...(ctx.focus === ctx.stations.length - 1 ? ctx.ahead.slice(0, 1).map((x) => x.label) : [])];
+  return { step: ctx.focus + 1, reached: ctx.stations.length, label: s.label, state: s.state, next: after };
+}

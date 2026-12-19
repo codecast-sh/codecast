@@ -1761,6 +1761,8 @@ export type DecisionDetailItem = {
   grant: HandledDecisionItem["grant"];
   /** Why a pending decision no longer stands and what replaced it (line-versions.md LV1); null while current. */
   superseded?: import("@codecast/shared/contracts/superseded").Superseded;
+  /** What set the work going, in its author's words, and each hop to the session that asked (convex lib/decisionOrigin); absent on rows cached before it existed. */
+  origin?: import("@codecast/shared/contracts/decisionOrigin").DecisionOrigin;
 };
 
 // conversation_id → bucket_id lookup, derived at read time from the assignment

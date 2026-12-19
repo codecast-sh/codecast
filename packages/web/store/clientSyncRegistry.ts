@@ -518,7 +518,7 @@ export const CLIENT_SYNC_REGISTRY = {
     persistence: { kind: "collection", key: "decisionDetails" },
     hydration: { phase: "deferred" },
     // `reask_at`, `reexplain_req` and `reexplain_off`: the same window-only marks as on sessionDecisions, for a decision the viewer holds no queue row of.
-    sync: { isDelta: true, deepFields: ["decision", "doc", "task", "stack", "ladder", "asked_users", "holder_role", "grant_offer", "grant", "superseded"], preserveFields: ["reask_at", "reexplain_req", "reexplain_off"] },
+    sync: { isDelta: true, deepFields: ["decision", "doc", "task", "stack", "ladder", "asked_users", "holder_role", "grant_offer", "grant", "superseded", "origin"], preserveFields: ["reask_at", "reexplain_req", "reexplain_off"] },
     // getWithDocMany: the sync host keeps every open decision's context cached (useSyncOpenDecisionDetails).
     feeds: ["sessionDecisions.getWithDoc", "sessionDecisions.getWithDocMany"],
   },
