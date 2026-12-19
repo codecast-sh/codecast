@@ -60,6 +60,13 @@ describe("the folder rule picks the server", () => {
     }
   });
 
+  test("commands that belong to the default server's account use it in every folder and refuse --server", () => {
+    for (const cmd of ["cloud", "hosts", "devices", "vault", "datasync", "remote", "imsg"]) {
+      expect(chooseServer(input([cmd, "ls"], { cwd: "/srv/work/app" })).kind).toBe("none");
+      expect(chooseServer(input([cmd, "ls", "--server", "work"])).kind).toBe("error");
+    }
+  });
+
   test("help names the folder's server even when this machine is not signed in to it, and never fails", () => {
     const c = chooseServer(input(["feed", "--help"], { cwd: "/srv/work/app", tokenOf: () => undefined }));
     expect(c.kind === "select" && [c.server.name, c.server.token]).toEqual(["work", ""]);

@@ -12,15 +12,19 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultConfigDir } from "../config/configDir.js";
 import { bearerFromStored } from "../bearerToken.js";
+import { activeServer, conversationTargets } from "../servers/active.js";
 
-export async function convexClient(opts: { timeoutMs?: number } = {}): Promise<{ client: any; token: string; api: any }> {
+export async function convexClient(opts: { timeoutMs?: number; server?: { convexUrl: string; token: string }; conversationId?: string } = {}): Promise<{ client: any; token: string; api: any }> {
   const cfgPath = path.join(defaultConfigDir(), "config.json");
   const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
-  const token = cfg.auth_token ? bearerFromStored(cfg.auth_token) : cfg.auth_token;
+  // The server this call is for: the caller's own (a daemon call about a session of an extra server), else the
+  // one this `cast` process selected by folder rule or --server, else the default's from config.json.
+  const chosen = opts.server ?? (opts.conversationId ? conversationTargets.of?.(opts.conversationId) : undefined) ?? (activeServer.current ? { convexUrl: activeServer.current.url, token: activeServer.current.token } : undefined);
+  const token = chosen ? chosen.token : cfg.auth_token ? bearerFromStored(cfg.auth_token) : cfg.auth_token;
   const { ConvexHttpClient } = await import("convex/browser");
   const apiMod: any = await import("../../../convex/convex/_generated/api.js" as any);
   const { timeoutMs } = opts;
-  const client = new ConvexHttpClient(cfg.convex_url, timeoutMs
+  const client = new ConvexHttpClient(chosen?.convexUrl ?? cfg.convex_url, timeoutMs
     ? { fetch: ((url: any, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })) as typeof fetch }
     : undefined);
   return { client, token, api: apiMod.api };

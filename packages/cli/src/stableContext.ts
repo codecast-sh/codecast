@@ -45,6 +45,17 @@ export interface StableContextConfig {
   stable_global?: boolean;
 }
 
+/**
+ * Whether the server `config` speaks to is the one the folder rules give `cwd`
+ * to. A stable context read names the working directory, so it goes only to that
+ * folder's server: the daemon's warmer holds the default's config and revisits
+ * every cached folder, a launch may hold the default's config for a folder a
+ * rule gave away, and neither may send that folder to the default.
+ */
+async function configServesFolder(config: StableContextConfig, cwd: string | undefined): Promise<boolean> {
+  return !cwd || (await import("./servers/resolve.js")).addressServesFolder(config.convex_url, cwd);
+}
+
 export interface BuildStableContextOptions {
   mode: StableFeedMode;
   global: boolean;
@@ -206,7 +217,7 @@ async function liveStableReads(
  * is about to start, and by the daemon's warmer.
  */
 export async function refreshStableCache(config: StableContextConfig | null, opts: BuildStableContextOptions): Promise<StableReads | null> {
-  if (!config?.auth_token || !config?.convex_url) return null;
+  if (!config?.auth_token || !config?.convex_url || !(await configServesFolder(config, opts.cwd))) return null;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
   const scope = stableScope(auth, opts);
   const live = await liveStableReads(auth, opts);
@@ -356,7 +367,7 @@ const LAUNCH_ORG_BUDGET_MS = 3_000;
  * when it is not, the hook builds the block itself.
  */
 export async function prepareLaunchStableContext(config: StableContextConfig | null, opts: BuildStableContextOptions & { session: string }): Promise<void> {
-  if (!config?.auth_token || !config?.convex_url) return;
+  if (!config?.auth_token || !config?.convex_url || !(await configServesFolder(config, opts.cwd))) return;
   const file = renderedStableFile(opts.session, opts.cacheDir);
   if (!file) return;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
@@ -400,7 +411,7 @@ export async function buildStableContext(
   config: StableContextConfig | null,
   opts: BuildStableContextOptions,
 ): Promise<BuiltStableContext | undefined> {
-  if (!config?.auth_token || !config?.convex_url) return undefined;
+  if (!config?.auth_token || !config?.convex_url || !(await configServesFolder(config, opts.cwd))) return undefined;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
   const scope = stableScope(auth, opts);
   const { projectPath } = scope;

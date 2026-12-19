@@ -5296,7 +5296,9 @@ program
     const siteUrl = config.convex_url.replace(".cloud", ".site");
     let repaired = 0;
 
-    for (const fix of fixes) {
+    // Only what this server may be told about: a session or folder another server's rule owns is left out (servers/scope.ts).
+    const scope = (await import("./servers/scope.js")).diskScope();
+    for (const fix of fixes.filter((f) => scope.session(f.sessionId) && scope.folder(f.actualPath))) {
       try {
         const response = await cliFetch(`${siteUrl}/api/mutation`, {
           method: "POST",
@@ -5496,6 +5498,7 @@ program
           conversationCache,
           100,
           config,
+          await (async () => { const scope = (await import("./servers/scope.js")).diskScope(); return (id: string, cwd?: string | null) => scope.session(id) && scope.folder(cwd ?? undefined); })(),
         );
 
         console.log("");

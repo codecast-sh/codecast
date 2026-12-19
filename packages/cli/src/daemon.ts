@@ -131,7 +131,7 @@ import { hashPath } from "./hash.js";
 import { GIT_PLANE_REPORT_CAP, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
-import { answerLocalRead, buildRepoMirror, refsFingerprint, repositoryKeyFor, shouldSendDecline, type LocalReadRequest } from "./repoMirror.js";
+import { answerLocalRead, buildRepoMirror, mayAnswerLocalRead, refsFingerprint, repositoryKeyFor, shouldSendDecline, type LocalReadRequest } from "./repoMirror.js";
 import { GitActivityPass, GitActivityTailer } from "./gitActivity.js";
 import { deviceGitPubkey, ensureDeviceGitKey, gitEnvFor } from "./gitIdentity.js";
 import {
@@ -7730,11 +7730,11 @@ async function executeRemoteCommand(
           // The session's SessionStart hook renders its stable context from the
           // cache with no network wait; read it now so this session's own org
           // read and a fresh feed are there by the time the hook runs.
-          const stableOpts = stableLaunchOptions(activeConfig ?? config, cwd, stablePrefs, conversationId);
+          const stableOpts = stableLaunchOptions(config, cwd, stablePrefs, conversationId);
           if (stableOpts) {
             void (agentType === "claude"
-              ? prepareLaunchStableContext(activeConfig ?? config, { ...stableOpts, session: conversationId })
-              : refreshStableCache(activeConfig ?? config, stableOpts)).catch(() => {});
+              ? prepareLaunchStableContext(config, { ...stableOpts, session: conversationId })
+              : refreshStableCache(config, stableOpts)).catch(() => {});
           }
           const claim = await syncServiceRef.claimConversationForStart(conversationId);
           startSteps.mark("claim");
@@ -31515,7 +31515,7 @@ async function tickHerd(titleCache: TitleCache): Promise<void> {
     }
     const panes = await listCodecastPanesAsync();
     herdTitles ??= serverTitles(readConfig());
-    await herdTitles.refresh(panes.flatMap((p) => p.sessionId ?? []));
+    await herdTitles.refresh((await import("./servers/boot.js")).defaultIds(panes.flatMap((p) => p.sessionId ?? [])));
     const members = herdMembers(panes, {
       status: currentAgentStatus,
       title: (sessionId) => herdTitles?.get(sessionId) ?? titleCache[sessionId],
@@ -35041,7 +35041,7 @@ async function main(): Promise<void> {
     if (requests.length === 0) return;
     for (const request of requests as LocalReadRequest[]) {
       if (!request?._id || localReadsInFlight.has(request._id)) continue;
-      if (!fs.existsSync(request.root)) continue;
+      if (!(await mayAnswerLocalRead(request))) continue;
       localReadsInFlight.add(request._id);
       (async () => {
         const answer = await answerLocalRead(request);

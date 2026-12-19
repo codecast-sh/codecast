@@ -21,6 +21,8 @@ import type { SelectedServer } from "./select.js";
 export const DEFAULT_SERVER_ONLY = new Set([
   "server", "config", "auth", "login", "logout", "mdm", "setup", "uninstall", "update", "daemon", "start", "stop", "restart",
   "doctor", "repair", "repair-stuck-syncs", "heal-historical", "gc", "herd", "welcome", "git-credential", "check", "check-watch", "queue", "check-status",
+  // Cloud hosts and their devices, the Vault, the folders every machine shares and Messages on this Mac belong to the default server's account.
+  "cloud", "hosts", "devices", "vault", "datasync", "remote", "imsg",
 ]);
 
 export type ChooseInput = {

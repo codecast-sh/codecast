@@ -21,6 +21,7 @@
 import { execFile } from "./proc.js";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { extractRepoFromRemoteUrl, repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import { extractSessionTrailer } from "@codecast/shared/blame";
@@ -482,6 +483,16 @@ export interface LocalReadRequest {
   ref: string;
   path: string;
   params: Record<string, any>;
+}
+
+/**
+ * Whether this machine may answer a read request: the checkout is here, and the
+ * server asking (the default's: the daemon subscribes to no other) may be told
+ * about its folder. A folder another server's rule owns goes unanswered rather
+ * than answered to the wrong server (servers/scope.ts).
+ */
+export async function mayAnswerLocalRead(request: Pick<LocalReadRequest, "root">, exists: (folder: string) => boolean = fs.existsSync): Promise<boolean> {
+  return exists(request.root) && (await import("./servers/resolve.js")).folderIsServedHere(request.root);
 }
 
 export interface DiffFileRow {

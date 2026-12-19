@@ -130,6 +130,8 @@ export async function performReconciliation(
   conversationCache: Record<string, string> = {},
   maxFiles: number = 50,
   config?: Config,
+  /** Narrows the walk to the sessions and folders the caller's server may be asked about (servers/scope.ts); the daemon's router splits by server itself and passes none. */
+  inServerScope?: (sessionId: string, cwd: string | null | undefined) => boolean,
 ): Promise<ReconciliationResult> {
   const result: ReconciliationResult = {
     timestamp: Date.now(),
@@ -161,6 +163,7 @@ export async function performReconciliation(
       (f) => {
         if (now - f.stat.mtimeMs >= maxAgeMs) return;
         if (!isTranscriptFileInSyncScope(f.path, config, f.cwd)) return;
+        if (inServerScope && !inServerScope(extractSessionIdFromPath(f.path), f.cwd)) return;
         recentFiles.push({ path: f.path, mtime: f.stat.mtimeMs });
       },
     );
