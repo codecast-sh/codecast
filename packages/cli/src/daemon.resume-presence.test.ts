@@ -36,16 +36,15 @@ test("resume refuses to replace live or unverifiable panes", async () => {
 
 test("missing panes can start but timed out tmux probes remain pending", async () => {
   const presence = async (): Promise<LivenessVerdict> => { throw new Error("must not inspect absent pane"); };
-  await assertResumePaneReplaceable("pane", {
-    exec: async () => { throw new Error("can't find session: pane"); }, presence,
-  });
-  // tmux 3.6+ answers has-session on a server with no sessions this way (jb-m5-max, ct-114894).
-  await assertResumePaneReplaceable("pane", {
-    exec: async () => { throw new Error("Command failed: tmux has-session -t pane\nno current target"); }, presence,
-  });
-  await expect(assertResumePaneReplaceable("pane", {
-    exec: async () => { throw new Error("tmux timed out"); }, presence,
-  })).rejects.toThrow("AGENT_STDIN_NOT_READY");
+  // tmuxExec's failure: tmux's exit status and stderr. tmux 3.6+ answers has-session on a server holding no sessions
+  // with "no current target" (jb-m5-max, ct-114894).
+  const failed = (fields: Record<string, unknown>) => async () => { throw Object.assign(new Error("Command failed: tmux has-session -t pane"), fields); };
+  for (const stderr of ["can't find session: pane\n", "no current target\n", "no server running on /tmp/tmux-501/default\n"]) {
+    await assertResumePaneReplaceable("pane", { exec: failed({ code: 1, status: 1, stderr }), presence });
+  }
+  for (const fields of [{ code: 1, killed: true, stderr: "" }, { code: null, signal: "SIGKILL", stderr: "" }, { code: "ENOENT", stderr: "" }]) {
+    await expect(assertResumePaneReplaceable("pane", { exec: failed(fields), presence })).rejects.toThrow("AGENT_STDIN_NOT_READY");
+  }
 });
 
 // jx74025, 2026-11-12: a spawned trigger run is `bash task.sh` -> `claude -p`.
