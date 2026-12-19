@@ -15,6 +15,8 @@ export interface ClaudeProfileScope {
   onPick: (pick: ClaudeProfilePick) => void;
   /** The profile can't be changed here (its daemon can't follow a change): show it and its models only. */
   locked?: boolean;
+  /** Nothing about the profile can be picked, its model included (a Codex session the server already has): the rows show what runs and take no pick. */
+  readOnly?: boolean;
 }
 
 const Dot = ({ on }: { on: boolean }) => <span className={`w-3 text-center text-xs ${on ? "text-sol-cyan" : "text-transparent"}`}>●</span>;
@@ -56,6 +58,20 @@ export function ClaudeProfileModelRows({ scope, keepOpen }: { scope: ClaudeProfi
     if (keepOpen) e.preventDefault();
     if (model !== scope.model) scope.onPick({ profile: profile.id, model });
   };
+  if (scope.readOnly) {
+    const running = profile.models.find((m) => m.id === scope.model);
+    const { id, name } = running ? claudeProfileModelLabel(running) : { id: scope.model, name: null };
+    return (
+      <>
+        <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Model</DropdownMenuLabel>
+        <DropdownMenuItem disabled data-profile-locked className="flex items-center gap-2">
+          <Dot on />
+          <span className="min-w-0 truncate font-mono text-xs text-sol-text font-medium">{id ?? "Default"}</span>
+          {name && <span className="ml-auto truncate text-meta text-sol-text-dim">{name}</span>}
+        </DropdownMenuItem>
+      </>
+    );
+  }
   return (
     <>
       <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Model</DropdownMenuLabel>

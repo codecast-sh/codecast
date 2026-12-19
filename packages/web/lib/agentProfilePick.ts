@@ -1,4 +1,4 @@
-import { agentProfileRowsOffered, type AgentProfileAgent } from "@codecast/shared/contracts/agentProfile";
+import { agentProfileInventory, agentProfileRowsOffered, type AgentProfileAgent } from "@codecast/shared/contracts/agentProfile";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import type { ClaudeProfilePick } from "./claudeProfilePick";
 
@@ -34,4 +34,19 @@ export function agentProfileRowSig(
 /** Whether the picker offers Codex profile rows for this session on this machine: new sessions only. */
 export function codexProfileRowsOffered(conversationId: string, device: Parameters<typeof agentProfileRowsOffered>[0]): boolean {
   return agentProfileRowsOffered(device, "codex", isConvexId(conversationId));
+}
+
+/**
+ * What the picker shows for a Codex session's profile: the rows to switch
+ * (`"rows"`, a stub not yet created), only the profile an existing session
+ * already runs under (`"locked"`: the server takes no profile change for it, so
+ * the pill still says what runs and nothing else can be picked), or nothing.
+ */
+export function codexProfileScopeMode(
+  conversationId: string,
+  device: Parameters<typeof agentProfileRowsOffered>[0],
+  currentProfile: string | null,
+): "rows" | "locked" | null {
+  if (codexProfileRowsOffered(conversationId, device)) return "rows";
+  return currentProfile && agentProfileInventory(device, "codex")?.can_launch ? "locked" : null;
 }

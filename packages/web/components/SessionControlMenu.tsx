@@ -17,7 +17,7 @@ import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
 import { agentAccent } from "../lib/agentColors";
 import { AgentTypeIcon, formatAgentType } from "./AgentTypeIcon";
 import { SessionAgentIcon } from "./SessionAgentIcon";
-import { profileModelTitle, profileRowOfLive, useSessionClaudeProfile } from "../hooks/useSessionClaudeProfile";
+import { profileModelTitle, profileRowOfLive, useSessionProfile } from "../hooks/useSessionProfile";
 import { EffortMeter, ModelEffortRows, useDefaultModelPin } from "./ModelEffortPicker";
 import { effortLevelsFor, stepEffort } from "../lib/effortStep";
 import {
@@ -285,9 +285,9 @@ export function SessionControlPanel({
   const [view, setView] = useState<{ step: "main" } | { step: "pick"; verb: MoveVerb } | { step: "handoff"; agent: ConvexAgentType }>({ step: "main" });
   const blank = (messageCount ?? 0) === 0;
   const { sessionId, controllable, cloud, glyph, cloudNote } = useModelControl(conversationId, agentType, model, effort);
-  // The harness stays "Claude Code"; a session under a provider profile says which one beside it.
+  // The harness stays "Claude Code" or "Codex"; a session under a provider profile says which one beside it.
   const profileRow = profileRowOfLive(useLiveSessionMeta(conversationId), agentType, model);
-  const profile = useSessionClaudeProfile(profileRow);
+  const profile = useSessionProfile(profileRow);
   // A cloud session is named by its provider, and its launch by what it asked for ("2 attempts").
   const agentLabel = cloud?.label ?? formatAgentType(agentType);
   const modelText = model ? modelLabel(agentType, model) : "";
@@ -476,7 +476,7 @@ export function HeaderModelControl({
   const storeEffort = (live ? live.effort : effortProp) ?? undefined;
   const ownerDeviceId = live?.ownerDeviceId;
   const profileRow = profileRowOfLive(live, agentType, storeModel);
-  const profile = useSessionClaudeProfile(profileRow);
+  const profile = useSessionProfile(profileRow);
   const [picked, setPicked] = useState<{ model?: string; effort?: string } | null>(null);
 
   useWatchEffect(() => {

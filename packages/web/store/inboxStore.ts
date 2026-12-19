@@ -3780,7 +3780,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     s.git_remote_url || "",
     s.git_branch || "",
     s.worktree_branch || "",
-    s.owner_device_id || "", s.claude_profile ? `${s.claude_profile}:${s.claude_profile_model ?? ""}` : "", // the card's profile icon and model name
+    s.owner_device_id || "", s.claude_profile ? `${s.claude_profile}:${s.claude_profile_model ?? ""}` : "", s.codex_profile ? `${s.codex_profile}:${s.codex_profile_model ?? ""}` : "", // the card's profile icon and model name
     // The workspace chip filters on it; it moves only on "Move to workspace" or a share.
     workspaceChipKeyOf(s) || "",
     s.cloud_placement || "",

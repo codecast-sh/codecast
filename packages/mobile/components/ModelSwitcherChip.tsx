@@ -10,7 +10,7 @@ import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, launchRail
 import { canControlModel, commitModelChange, modelOptionKey, modelFitsAgent, effortGlyph } from '@codecast/web/lib/modelSwitch';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { ProfileBadge } from '@/components/SessionAgentBadge';
-import type { SessionClaudeProfile } from '@codecast/shared/contracts/claudeProfileSession';
+import type { SessionProfile } from '@codecast/shared/contracts/agentProfileSession';
 import { Theme, chipShell, chipText, chipQuiet, CHROME_FONT_CAP } from '../constants/Theme';
 import { themedStyles, useTheme } from '@/constants/Theme';
 
@@ -36,8 +36,8 @@ export function ModelSwitcherChip({
   sessionId: string | undefined;
   agentType: string | undefined;
   model: string | undefined;
-  /** The Claude provider profile the session runs under: its icon leads the chip and its model's display name follows the id. */
-  profile?: SessionClaudeProfile | null;
+  /** The provider profile the session runs under: its icon leads the chip and its model's display name follows the id. */
+  profile?: SessionProfile | null;
   effort: string | undefined | null;
   messageCount: number | undefined;
   canEdit: boolean;

@@ -12,7 +12,7 @@ import { activitySig } from "../../lib/sessionActivity";
 import { LivePulseDot } from "../SessionActivityLine";
 import { formatAgentType } from "../AgentTypeIcon";
 import { SessionAgentIcon } from "../SessionAgentIcon";
-import { profileRowOfLive } from "../../hooks/useSessionClaudeProfile";
+import { profileRowOfLive } from "../../hooks/useSessionProfile";
 import { HeaderModelControl } from "../SessionControlMenu";
 import { useLiveSessionMeta } from "../../hooks/useLiveSessionMeta";
 import { SessionAccountFact } from "./SessionAccountLabel";

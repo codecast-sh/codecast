@@ -4,7 +4,7 @@ import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import type { AvatarKey } from "@codecast/shared/contracts/orgAvatars";
 import type { InboxSession, SessionRoleSnapshot } from "../../store/inboxStore";
 import type { Device } from "../DeviceBadge";
-import type { SessionClaudeProfile } from "@codecast/shared/contracts/claudeProfileSession";
+import type { SessionProfile } from "@codecast/shared/contracts/agentProfileSession";
 import type { IdentityPrefs, IdentityRow } from "../../lib/sessionIdentity";
 import type { AnchorIdentity } from "../../hooks/useSyncAnchors";
 import type { SessionShip } from "../../lib/ship/sessionShip";
@@ -141,8 +141,8 @@ export type SessionCardViewProps = {
   runHost?: Device | null;
   /** The machine to mark beside the title: a cloud one, or one this window is not on. */
   placeDevice?: Device | null;
-  /** The Claude profile look the card's container resolved from its one store read (null: no profile). Left out, a profiled row reads its own. */
-  claudeProfile?: SessionClaudeProfile | null;
+  /** The profile look the card's container resolved from its one store read (null: no profile). Left out, a profiled row reads its own. */
+  profile?: SessionProfile | null;
   /** The resolved image thumbnail, when the row shows one. */
   thumbSrc?: string | null;
   /** Where the session's work is on its way to production (lib/ship/sessionShip). */
