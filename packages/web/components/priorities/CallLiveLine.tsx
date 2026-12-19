@@ -15,9 +15,12 @@
 // on the list's own columns: its marks on the rank column, its titles where
 // the list's titles start. When the page's filters narrow the list, it lists
 // only the changed priorities they keep, and is gone when they keep none.
+// Discuss, beside the close, opens the new-session composer in the call's
+// team folder on a draft that talks the call through against the viewer's
+// priorities; nothing starts until they send it.
 
 import Link from "next/link";
-import { ChevronRight, Loader2, Phone, Target, X } from "lucide-react";
+import { ChevronRight, Loader2, MessagesSquare, Phone, Target, X } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { callPathRef } from "@codecast/shared/contracts";
 import { CALL_LINE_WINDOW_MS, type PriorityCallLine } from "@codecast/shared/contracts/priorities";
@@ -27,9 +30,12 @@ import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorit
 import { useT } from "../../hooks/useI18n";
 import { callTitle } from "../../lib/calls/roomLabels";
 import { priorityHref, RANK_FILL } from "../../lib/priorities";
+import { discussPrompt } from "../../lib/priorityDiscuss";
 import { ago } from "../../lib/priorityList";
+import { workspaceStartFolderInStore } from "../../lib/priorityStartFolder";
 import { cn } from "../../lib/utils";
 import { useInboxStore } from "../../store/inboxStore";
+import { Button } from "../ui/button";
 
 const api = _api as any;
 
@@ -38,6 +44,13 @@ function callLineState(line: PriorityCallLine | null | undefined, now: number): 
   if (!line || now - line.ended_at > CALL_LINE_WINDOW_MS) return null;
   if (line.until !== null && line.until > now) return "listening";
   return line.heard ? "heard" : null;
+}
+
+/** Open the new-session composer on Discuss's draft, in the call's team folder when the viewer maps one (else where a new session usually opens). */
+function openDiscuss(call: string, teamId: string | undefined): void {
+  const st = useInboxStore.getState();
+  const folder = teamId ? workspaceStartFolderInStore(st, `team:${teamId}`)?.path : undefined;
+  st.openCompose(discussPrompt(call, teamId), folder ? { projectPath: folder, gitRoot: folder } : undefined);
 }
 
 /** A priority's page at a call's entry in its History. */
@@ -74,6 +87,17 @@ export function CallLiveLine({ keeps }: { keeps?: (shortId: string) => boolean }
             {changed.length > 0 && <> · {t("{count, plural, one {changed # priority} other {changed # priorities}}", { count: changed.length })}</>}
           </span>
         </span>
+        <Button
+          variant="outline"
+          size="xs"
+          data-call-discuss
+          title={t("Talk this call through against your priorities")}
+          onClick={() => openDiscuss(call, line.call.team_id)}
+          className="shrink-0 [@media(pointer:coarse)]:h-11"
+        >
+          <MessagesSquare aria-hidden />
+          {t("Discuss")}
+        </Button>
         <button
           type="button"
           data-call-live-close
