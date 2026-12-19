@@ -21,7 +21,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
-import { isTestFailure, suiteOf, type Alone } from "./local-flaky";
+import { aloneVerdict, isTestFailure, suiteOf, type Alone } from "./local-flaky";
 import { runnerEnv, stopTree } from "./local";
 
 /** Main's newest commits read for a finished CI run. */
@@ -83,6 +83,7 @@ export function whose(file: string, ci: MainCi | null, onMain: OnMain | undefine
     case "pass": return { file, whose: "change", why: `it passes on ${on}` };
     case "missing": return { file, whose: "change", why: `${on} has no such file: this change added it` };
     case "stopped": return { file, whose: "unknown", why: `not judged against main: its run on ${on} was stopped before a verdict` };
+    case "unrun": return { file, whose: "unknown", why: `not judged against main: run alone on ${on}, it found no test at its path` };
     default: return { file, whose: "unknown", why: `not judged against main: ${unrun}` };
   }
 }
@@ -171,8 +172,9 @@ async function runOnMain(files: string[], sha: string, reruns: number, scratch: 
         const code = await proc.exited;
         clearTimeout(timer);
         closeSync(log);
-        if (!stopped && code !== 0) lastFailureLog.set(file, logPath);
-        return stopped ? "stopped" : code === 0 ? "pass" : "fail";
+        const verdict: Alone = stopped ? "stopped" : aloneVerdict(code, readFileSync(logPath, "utf8"));
+        if (verdict === "fail") lastFailureLog.set(file, logPath);
+        return verdict;
       };
       const tally: Tally = { runs: 0, failed: 0, stopped: 0 };
       const counted = async (attempt: number) => {

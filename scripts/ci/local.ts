@@ -53,7 +53,7 @@ import { dirname, join, relative } from "node:path";
 import { LOCAL_AGENT_CLIENTS } from "../../packages/shared/contracts/agentClients";
 import { jobFailures, type CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { alwaysRunFiles, SUITES } from "./always-run-tests";
-import { settledJobs, sortFlaky, suiteOf } from "./local-flaky";
+import { aloneVerdict, settledJobs, sortFlaky, suiteOf } from "./local-flaky";
 import { ADVISORY_JOBS, classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
 import { importClosure, jobTestFiles } from "./test-reach";
 import { shard as byTime } from "./test-shards";
@@ -449,12 +449,14 @@ const STAMP = "2000-01-01T00:00:00.0000000Z ";
 /**
  * A step's output as the CI station reads a job log: the `##[group]Run` header, each line stamped (the
  * parser drops unstamped lines after an annotation), each test file header bun prints as a group, repo-relative,
- * and the runner's exit line. always-run-tests.ts prints `::group::<package dir>: N files` before each package.
+ * and the runner's exit line. always-run-tests.ts prints `::group::<package dir>: N files` before each package, and
+ * the platform mirror's runner (platform/vendor-platform.sh --test) `== platform/packages/<p>`, or
+ * `::group::platform/packages/<p>` on Actions.
  */
 export function asJobLog(step: Pick<Step, "name" | "cwd">, output: string, code: number): string {
   let dir = step.cwd;
   const lines = output.split(/\r?\n/).map((line) => {
-    const suite = /^::group::(packages\/\S+): \d+ files$/.exec(line);
+    const suite = /^::group::(packages\/\S+): \d+ files$/.exec(line) ?? /^(?:== |::group::)(platform\/packages\/\S+)$/.exec(line);
     if (suite) dir = join(ROOT, suite[1]);
     const header = /^(\S+\.(?:test|spec)\.[cm]?[jt]sx?):$/.exec(line);
     return STAMP + (header ? `##[group]${relative(ROOT, join(dir, header[1]))}:` : line);
@@ -824,8 +826,9 @@ async function main(): Promise<never> {
   const { failing, flaky, unjudged: cutOff } = await sortFlaky(red, async (file) => {
     const { dir, rel } = suiteOf(ROOT, file);
     console.log(`again alone: ${file}`);
-    const r = await runStep({ name: `${file} alone`, cwd: dir, argv: ["bun", "test", `./${rel}`], timeoutMs: 120_000, graceMs: RERUN_GRACE_MS }, join(logDir, `alone.${rel.replaceAll("/", "_")}.log`));
-    return r.stopped ? "stopped" : r.code === 0 ? "pass" : "fail";
+    // Named by the repo path: two suites' src/x.test.ts must not share a log.
+    const r = await runStep({ name: `${file} alone`, cwd: dir, argv: ["bun", "test", `./${rel}`], timeoutMs: 120_000, graceMs: RERUN_GRACE_MS }, join(logDir, `alone.${file.replaceAll("/", "_")}.log`));
+    return r.stopped ? "stopped" : aloneVerdict(r.code, r.output);
   }, () => !pastBudget(RERUN_GRACE_MS));
   station.push(...cutOff);
   results.splice(0, results.length, ...settledJobs(results, { failing, flaky, unjudged: station }));
