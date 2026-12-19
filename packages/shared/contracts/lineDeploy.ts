@@ -146,3 +146,10 @@ export function pauseMayCancel(d: { status?: string | null; entered?: string | n
  * deployRan): the runner reports no `sent` for it.
  */
 export const SEND_NOTHING_SENT = 75;
+
+/**
+ * The exit a deploy's send command uses for "its commit's CI ended red, so nothing was released": the CLI release cut
+ * the commit while CI ran (start = "merge") and CI then failed it. The deploy fails and holds that commit like any
+ * tried send, but CI's red is its own report, so the Returned station files no deploy regression for it.
+ */
+export const SEND_CI_RED = 78;

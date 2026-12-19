@@ -320,6 +320,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       });
       const { LINE_DEPLOY_STEP_LABELS } = await import("@codecast/shared/contracts/lineDeploy");
       if (r.movedTo) return void console.log(`${ref} could not be sent from this machine; ${r.movedTo} sends it`);
+      if (!r.signal) return void console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}: its commit's CI is red, which CI reports`);
       console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}; ${r.signal?.task_short_id ? `the line has it as ${r.signal.task_short_id}` : `filed as ${r.signal?.short_id ?? "a finding"}`}`);
     });
   deploy

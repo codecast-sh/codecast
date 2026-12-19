@@ -5,6 +5,7 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
+import { SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
 import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
 import { cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS } from "./lineDeployWait";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
@@ -272,6 +273,16 @@ describe("watch and return", () => {
     expect(signal).toMatchObject({ source: "deploy", kind: "regression", issue: true, fingerprint: "deploy:proj_1:production:gate", title: "Deploy to production stopped at Gate", project: "proj_1", team_id: "team_1", evidence_url: "https://github.com/acme/app/actions/runs/42" });
     expect(signal.detail_md).toContain("ct-1 Totals");
     expect(signal.detail_md).toContain("3 cases moved");
+  });
+
+  test("a Send stopped by its commit's red CI fails the deploy and files no regression: CI reports its own red", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running", target: "cli" });
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const note = `exited ${SEND_CI_RED}: release stopped: CI ended failure on abc1234def: nothing published\n...`;
+    const r = await returnDeploy({ deploy: "dp-3", runId: "r", note, read: s.read, readRun: async () => run, post: s.post });
+    expect(r).toEqual({ step: "send", signal: null });
+    expect(s.posts.find(([p]) => p === "/cli/line/deploy/report")![1]).toMatchObject({ status: "failed" });
+    expect(s.posts.some(([p]) => p === "/cli/signal/add")).toBe(false);
   });
 
   test("a Send the server moved to a standby machine files nothing: it did not fail", async () => {

@@ -12,7 +12,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
-import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, SEND_NOTHING_SENT, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, SEND_CI_RED, SEND_NOTHING_SENT, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
@@ -396,6 +396,8 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   const reported = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
   // The server gave a Send this machine could not take to another machine: nothing failed, so nothing is filed.
   if (reported?.moved_to) return { step, signal: null, movedTo: reported.moved_to };
+  // A send stopped by its commit's red CI: CI already reports that red, and a deploy regression would repeat it.
+  if (step === "send" && note?.split("\n").some((l) => l.trim().startsWith(`exited ${SEND_CI_RED}:`))) return { step, signal: null };
   const filed = deployFailureSignal(d, step, note);
   // A deploy that names its own workspace is filed there alone: the runner's default team never rides along.
   const { workspace: _w, team_id: _t, ...scope } = opts.scope ?? {};
