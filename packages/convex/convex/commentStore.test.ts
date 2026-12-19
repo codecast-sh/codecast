@@ -37,7 +37,7 @@ import {
 import { get as getNote, list as listNotes, overduePromises } from "./reviewNotes";
 import { markAnsweredReviewNotes } from "./lib/reviewAnswered";
 import { listForConversation as listQuotes } from "./quoteDrafts";
-import { listMine, unreadCount } from "./threads";
+import { listMine } from "./threads";
 import { processReviewCommentEvent } from "./githubWebhooks";
 
 const OWNER = "user_owner" as any;
@@ -353,7 +353,7 @@ describe("existing review_comments readers never see a conversation comment", ()
   test("Threads files comment threads only; the conversation signal counts comments", async () => {
     const { ctx } = await seeded();
     expect(ctx.db._tables.thread_reads.every((r: any) => r.kind === "comment")).toBe(true);
-    const page = await (listMine as any)._handler(ctx, { team_id: TEAM });
+    const page = await (listMine as any)._handler(ctx, {});
     expect(page.payload.codeComments).toEqual([]);
     expect(page.payload.comments.map((c: any) => c._id).sort()).toEqual(stored(ctx).map((c) => c._id).sort());
     const conversation = ctx.db._tables.conversations.find((c: any) => c._id === CONV);
@@ -381,10 +381,9 @@ describe("both comment reads answer alike", () => {
     // The reply lands after the owner's own comment, so it is news to them.
     await new Promise((resolve) => setTimeout(resolve, 2));
     await add(as(ctx, MEMBER), { message_id: MSG, parent_comment_id: root, content: "reply" });
-    const plain = await (listMine as any)._handler(ctx, { team_id: TEAM });
-    const flagged = await (listMine as any)._handler(ctx, { team_id: TEAM, comments_from_review: true });
+    const plain = await (listMine as any)._handler(ctx, {});
+    const flagged = await (listMine as any)._handler(ctx, { comments_from_review: true });
     expect(flagged).toEqual(plain);
-    expect(await (unreadCount as any)._handler(ctx, { team_id: TEAM })).toBe(await (unreadCount as any)._handler(ctx, { team_id: TEAM, comments_from_review: false }));
-    expect(await (unreadCount as any)._handler(ctx, { team_id: TEAM })).toBeGreaterThan(0);
+    expect(plain.entries.some((e: any) => e.unread > 0)).toBe(true);
   });
 });

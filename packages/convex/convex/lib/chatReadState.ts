@@ -66,7 +66,7 @@ export async function upsertRead(
 // landed answer — so a thread appears in someone's inbox precisely when a
 // chat_reply notification could have reached them, and a silent listening row
 // or an in-flight placeholder never raises a badge. The inbox itself
-// (threads.listMine, unreadCount, markRead, markAllRead) lives in threads.ts.
+// (threads.listMine, markRead, markAllRead) lives in threads.ts.
 
 /** Replies to scan when counting one thread's unread. Shares the channel
  *  badge's cap so "50+" means the same thing on both surfaces. */
