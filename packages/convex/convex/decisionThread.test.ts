@@ -132,6 +132,8 @@ describe("who hears about it", () => {
       await commentCore(ctx, MATE, { decision: "sd-9", text: "Does this touch checkout?", client_id: "n1" });
       expect(notesTo(tables, MATE)).toHaveLength(0);
       expect(notesTo(tables, HOST).map((n) => n.type)).toEqual(["decision_comment"]);
+      // The notice opens the session that answers for the decision: no screen draws the thread.
+      expect(notesTo(tables, HOST)[0].link).toMatch(/^\/conversation\//);
 
       await commentCore(ctx, HOST, { decision: "sd-9", text: "@jason can you check, and @out too?", client_id: "n2" });
       expect(notesTo(tables, HOST)).toHaveLength(1);

@@ -136,6 +136,10 @@ async function fanOut(ctx: Ctx, row: DecisionRow, comment: CommentRow, actorId: 
   });
   const question = row.question.length > 100 ? `${row.question.slice(0, 97)}...` : row.question;
   const words = comment.content.length > 140 ? `${comment.content.slice(0, 137)}...` : comment.content;
+  // The notice carries the words and opens the session that answers for the decision, where the person talks it over;
+  // no screen draws a decision's thread.
+  const owner = await decisionOwner(ctx, row);
+  const talkTo = owner?.conversation._id ?? row.conversation_id;
   for (const id of readers) {
     const mention = mentionSet.has(String(id));
     if (!mention && alreadyUnread.has(String(id))) continue;
@@ -143,10 +147,10 @@ async function fanOut(ctx: Ctx, row: DecisionRow, comment: CommentRow, actorId: 
       event_type: mention ? "mention" : "decision_comment",
       ...(actorId ? { actor_user_id: actorId } : { actor_name: actorName }),
       entity_type: "conversation",
-      entity_id: String(row.conversation_id),
-      conversation_id: row.conversation_id,
+      entity_id: String(talkTo),
+      conversation_id: talkTo,
       message: `on "${question}": ${words}`,
-      ...(row.short_id ? { link: `/decisions/${row.short_id}` } : {}),
+      link: `/conversation/${talkTo}`,
       recipient_ids: [id],
     });
   }
@@ -567,6 +571,28 @@ export const thread = query({
         : null,
       comments: await decisionCommentViews(ctx, rows),
       read: read ? decisionInboxEntry(read, unreadIn(rows, userId, read.last_read_at), row, rows) : null,
+    };
+  },
+});
+
+/**
+ * Who a decision's talk goes to (decisionOwner), without its thread: what a
+ * decision's "Open <session>" link reads. Null when the viewer may not read it.
+ */
+export const owner = query({
+  args: { decision_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const row: DecisionRow | null = await findDecision(ctx, args.decision_id);
+    if (!row || !(await userMayRead(ctx, userId, row))) return null;
+    const found = await decisionOwner(ctx, row);
+    return {
+      _id: row._id,
+      decision_short_id: row.short_id,
+      owner: found
+        ? { conversation_id: found.conversation._id, short_id: found.conversation.short_id, name: await ownerName(ctx, found.conversation), via: found.via }
+        : null,
     };
   },
 });
