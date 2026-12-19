@@ -24,7 +24,7 @@ import { priorityHref } from "../../../lib/priorities";
 import { PageHeader } from "../../../components/ui/page-header";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { copyToClipboard } from "../../../lib/utils";
-import { projectDotClass } from "../../../lib/projectColors";
+import { ProjectMark } from "../../../components/projects/ProjectMark";
 import type { TaskDetail } from "../../../store/inboxStore";
 
 // Header ⋯ menu for secondary actions that don't earn a slot in the narrow
@@ -69,7 +69,7 @@ type TaskStatusLook = { icon: ComponentType<{ className?: string }>; color: stri
 type HeadFacts = {
   data: TaskDetail;
   teamInfo: { name: string } | null;
-  taskProject: { _id: string; title: string; color?: string } | null;
+  taskProject: { _id: string; title: string; color?: string; icon?: string } | null;
   taskTeamId: string | undefined;
   isInline: boolean;
   onOpen?: () => void;
@@ -114,7 +114,7 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
                   className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-sol-bg-alt border border-sol-border/30 text-meta text-sol-text-dim hover:text-sol-text hover:border-sol-border transition-colors truncate min-w-0"
                   title={`Open project: ${taskProject.title}`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${projectDotClass(taskProject)}`} />
+                  <ProjectMark icon={taskProject.icon} color={taskProject.color} title={taskProject.title} shape="dot" />
                   <span className="truncate">{taskProject.title}</span>
                 </Link>
               )}
@@ -280,7 +280,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
           {teamInfo && <span className={`${FACT} bg-sol-cyan/10 text-sol-cyan`}>{teamInfo.name}</span>}
           {taskProject && (
             <Link href={`/projects/${taskProject._id}`} className={`${FACT} bg-sol-bg-alt text-sol-text-muted no-underline hover:text-sol-text`} title={`Open project: ${taskProject.title}`}>
-              <span className={`size-1.5 rounded-full ${projectDotClass(taskProject)}`} />
+              <ProjectMark icon={taskProject.icon} color={taskProject.color} title={taskProject.title} shape="dot" />
               <span className="truncate">{taskProject.title}</span>
             </Link>
           )}

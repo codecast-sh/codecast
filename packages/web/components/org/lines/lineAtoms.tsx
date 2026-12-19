@@ -12,7 +12,9 @@ import { useInboxStore } from "../../../store/inboxStore";
 import { useRolesAndPeopleOptions } from "../../../hooks/useRolesAndPeopleOptions";
 import { useTeamRosterIdentity } from "../../../hooks/useTeamRoster";
 import { ownerId } from "../../../lib/initiatives";
+import { parseProjectIcon } from "@codecast/shared/contracts/projectIcon";
 import { projectDotClass } from "../../../lib/projectColors";
+import { ProjectMark } from "../../projects/ProjectMark";
 import { projectStatusOf } from "../../../lib/projectStatus";
 import { cn } from "../../../lib/utils";
 import { ProjectLeadChip } from "../../charter/ProjectLeadChip";
@@ -119,8 +121,11 @@ export function ProjectLead({ project, editable }: { project: Pick<LineProject, 
   return <span className="inline-flex min-w-0 items-center gap-1.5 text-meta" style={{ color: "var(--sol-text-secondary)" }} data-project-lead={project.lead.handle}><RoleFace role={project.lead} size={14} /><span className="truncate">{project.lead.name}</span></span>;
 }
 
-export const ProjectGlyph = ({ project, ghost }: { project: Pick<LineProject, "color" | "title">; ghost?: boolean }) => (
+// With no icon set, the glyph is the project's own diamond, the element itself (as before); an icon is drawn inside it.
+export const ProjectGlyph = ({ project, ghost }: { project: Pick<LineProject, "color" | "title"> & { icon?: string }; ghost?: boolean }) => ghost || !parseProjectIcon(project.icon) ? (
   <span className={cn("h-2 w-2 rotate-45 rounded-[2px]", ghost ? "" : projectDotClass(project))} style={ghost ? { background: "var(--sol-violet)" } : undefined} data-project-glyph />
+) : (
+  <span className="inline-flex" data-project-glyph><ProjectMark icon={project.icon} color={project.color} title={project.title} size="head" /></span>
 );
 
 // ---------------------------------------------------------------- roles

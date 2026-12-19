@@ -63,6 +63,7 @@ export type RoadRow = {
   ended: boolean;
   health: InitiativeHealth | null;
   color?: string;
+  icon?: string;
   start: number;
   target?: number;
   /** A project's deadline is the end of the viewer's own day; a goal's is a stored UTC day. */
@@ -210,7 +211,7 @@ export function roadmap({ doc, projects, tasks, tree, now, showEnded, group = "g
     const sessions = sessionsOf(roles, [p.id]);
     push({
       key: `p:${parent ?? ""}:${p.id}`, kind: "project", id: p.id, ref: p.short_id ?? p.id, title: p.title, depth, parent, children: [],
-      status: p.status ?? "active", ended, health: null, color: p.color, start,
+      status: p.status ?? "active", ended, health: null, color: p.color, icon: p.icon, start,
       target: p.target_date, targetLocal: true, ...h,
       milestones: [], lead: p.lead, roles, sessions, counts: countsOf(sessions), projectIds: [p.id],
     });

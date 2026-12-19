@@ -1,13 +1,9 @@
 import { useState } from "react";
 import { Input } from "../ui/input";
-import { cn } from "../../lib/utils";
 import { useInboxStore } from "../../store/inboxStore";
-import { colorBgClassMap } from "../TeamIcon";
+import { ProfileColorRadios, ProfileIconRadios } from "./ProfileLookPickers";
 import { ClaudeProfileGlyph } from "../ClaudeProfileGlyph";
 import {
-  CLAUDE_PROFILE_COLORS,
-  CLAUDE_PROFILE_ICON_LABELS,
-  CLAUDE_PROFILE_ICONS,
   CLAUDE_PROFILE_NAME_MAX,
   claudeProfilesWithLooks,
   type ClaudeProfileLookChange,
@@ -53,39 +49,8 @@ function ProfileLookRow({ save, p, stored }: { save: (profileId: string, change:
         autoCorrect="off"
         className="h-7 w-40 px-2 text-meta bg-transparent border-sol-border"
       />
-      <div role="radiogroup" aria-label={`Icon of ${p.id}`} className="flex flex-wrap gap-0.5">
-        {CLAUDE_PROFILE_ICONS.map((icon) => {
-          const selected = stored.icon === icon;
-          return (
-            <button
-              key={icon}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              aria-label={CLAUDE_PROFILE_ICON_LABELS[icon]}
-              onClick={() => save(p.id, { icon: selected ? "" : icon })}
-              className={cn("rounded-md p-1.5", selected ? "bg-sol-bg-alt ring-1 ring-sol-border" : "hover:bg-sol-bg-alt")}
-            >
-              <ClaudeProfileGlyph icon={icon} color={selected ? p.color : null} className={cn("h-3.5 w-3.5", !selected && "text-sol-text-muted")} />
-            </button>
-          );
-        })}
-      </div>
-      <div role="radiogroup" aria-label={`Color of ${p.id}`} className="flex gap-1">
-        {CLAUDE_PROFILE_COLORS.map((color) => (
-          <button
-            key={color}
-            type="button"
-            role="radio"
-            aria-checked={p.color === color}
-            aria-label={color}
-            onClick={() => save(p.id, { color: p.color === color ? "" : color })}
-            className="rounded-full p-1"
-          >
-            <span className={cn("block h-3.5 w-3.5 rounded-full", colorBgClassMap[color], p.color === color && "ring-2 ring-sol-text ring-offset-1 ring-offset-sol-card")} />
-          </button>
-        ))}
-      </div>
+      <ProfileIconRadios label={`Icon of ${p.id}`} picked={stored.icon} color={p.color} onPick={(icon) => save(p.id, { icon })} />
+      <ProfileColorRadios label={`Color of ${p.id}`} color={p.color} onPick={(color) => save(p.id, { color })} />
     </div>
   );
 }

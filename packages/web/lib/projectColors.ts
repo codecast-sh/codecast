@@ -6,14 +6,14 @@ import { getLabelColor, getWorkspaceColor } from "./labelColors";
  * than being restated per surface.
  */
 export const PROJECT_COLORS = [
-  { value: "cyan", label: "Cyan", tw: "bg-sol-cyan" },
-  { value: "blue", label: "Blue", tw: "bg-sol-blue" },
-  { value: "violet", label: "Violet", tw: "bg-sol-violet" },
-  { value: "green", label: "Green", tw: "bg-sol-green" },
-  { value: "yellow", label: "Yellow", tw: "bg-sol-yellow" },
-  { value: "orange", label: "Orange", tw: "bg-sol-orange" },
-  { value: "red", label: "Red", tw: "bg-sol-red" },
-  { value: "magenta", label: "Magenta", tw: "bg-sol-magenta" },
+  { value: "cyan", label: "Cyan", tw: "bg-sol-cyan", text: "text-sol-cyan" },
+  { value: "blue", label: "Blue", tw: "bg-sol-blue", text: "text-sol-blue" },
+  { value: "violet", label: "Violet", tw: "bg-sol-violet", text: "text-sol-violet" },
+  { value: "green", label: "Green", tw: "bg-sol-green", text: "text-sol-green" },
+  { value: "yellow", label: "Yellow", tw: "bg-sol-yellow", text: "text-sol-yellow" },
+  { value: "orange", label: "Orange", tw: "bg-sol-orange", text: "text-sol-orange" },
+  { value: "red", label: "Red", tw: "bg-sol-red", text: "text-sol-red" },
+  { value: "magenta", label: "Magenta", tw: "bg-sol-magenta", text: "text-sol-magenta" },
 ] as const;
 
 /** Background class for a project's colour; cyan when unset or unknown. */
@@ -31,6 +31,12 @@ export function projectColorClass(color?: string): string {
 export function projectDotClass(project: { color?: string; title?: string }, colorOf: typeof getLabelColor = getLabelColor): string {
   if (project.color) return projectColorClass(project.color);
   return colorOf(project.title || "").dot;
+}
+
+/** The ink for a project's glyph: the colour as text, by the rule projectDotClass follows. */
+export function projectTextClass(project: { color?: string; title?: string }, colorOf: typeof getLabelColor = getLabelColor): string {
+  if (project.color) return PROJECT_COLORS.find((c) => c.value === project.color)?.text ?? "text-sol-cyan";
+  return colorOf(project.title || "").text;
 }
 
 /**

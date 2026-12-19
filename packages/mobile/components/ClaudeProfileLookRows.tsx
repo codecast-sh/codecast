@@ -1,14 +1,12 @@
 import { useState } from 'react';
 import { resyncProfileName } from '@/lib/claudeProfileIcons';
-import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { StyleSheet, View as RNView } from 'react-native';
 import { Text, TextInput } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { ClaudeProfileMark } from '@/components/ClaudeProfileMark';
+import { ProfileColorStrip, ProfileIconStrip } from '@/components/ClaudeProfileStrips';
 import {
-  CLAUDE_PROFILE_COLORS,
-  CLAUDE_PROFILE_ICONS,
-  CLAUDE_PROFILE_ICON_LABELS,
   CLAUDE_PROFILE_NAME_MAX,
   claudeProfilesWithLooks,
   type ClaudeProfileLooks,
@@ -48,35 +46,8 @@ function ProfileLookRow({ save, p, stored }: { save: (profileId: string, change:
           style={styles.input}
         />
       </RNView>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
-        {CLAUDE_PROFILE_ICONS.map((icon) => {
-          const selected = stored.icon === icon;
-          return (
-            <TouchableOpacity
-              key={icon}
-              accessibilityRole="radio"
-              accessibilityState={{ selected }}
-              accessibilityLabel={CLAUDE_PROFILE_ICON_LABELS[icon]}
-              onPress={() => save(p.id, { icon: selected ? '' : icon })}
-              style={[styles.iconBtn, selected && styles.iconBtnOn]}
-            >
-              <ClaudeProfileMark icon={icon} color={selected ? p.color : null} size={16} />
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
-      <RNView style={styles.strip}>
-        {CLAUDE_PROFILE_COLORS.map((color) => (
-          <TouchableOpacity
-            key={color}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: p.color === color }}
-            accessibilityLabel={color}
-            onPress={() => save(p.id, { color: p.color === color ? '' : color })}
-            style={[styles.dot, { backgroundColor: Theme[color] }, p.color === color && { borderColor: Theme.text }]}
-          />
-        ))}
-      </RNView>
+      <ProfileIconStrip picked={stored.icon} color={p.color} onPick={(icon) => save(p.id, { icon })} />
+      <ProfileColorStrip color={p.color} onPick={(color) => save(p.id, { color })} />
     </RNView>
   );
 }
@@ -113,8 +84,4 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   row: { paddingLeft: 52, paddingRight: 16, paddingBottom: 12, gap: 8 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   input: { flex: 1, fontSize: 15, color: Theme.text, paddingVertical: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.borderLight },
-  strip: { flexDirection: 'row', gap: 6, alignItems: 'center' },
-  iconBtn: { padding: 7, borderRadius: 8, borderWidth: 1, borderColor: 'transparent' },
-  iconBtnOn: { borderColor: Theme.border, backgroundColor: Theme.bg },
-  dot: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: 'transparent' },
 }));

@@ -22,7 +22,7 @@ import { dmOtherIds } from "@codecast/shared/chat";
 import { Breadcrumbs, type Crumb } from "./Breadcrumbs";
 import { buildBreadcrumbs, type BreadcrumbLookups } from "../lib/breadcrumbs";
 import { tabStageLayout } from "../lib/stage";
-import { projectDotClass } from "../lib/projectColors";
+import { ProjectMark } from "./projects/ProjectMark";
 import { useTitlebarHead } from "../hooks/useTitlebarHead";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { teamMembersOf } from "../lib/activeTeam";
@@ -76,6 +76,7 @@ function ClassicBreadcrumbBar() {
   const projectId = head === "projects" ? first : undefined;
   const projectTitle = useInboxStore((s) => (projectId ? findRow(s.projects, projectId)?.title : undefined));
   const projectColor = useInboxStore((s) => (projectId ? findRow(s.projects, projectId)?.color : undefined));
+  const projectIcon = useInboxStore((s) => (projectId ? findRow(s.projects, projectId)?.icon : undefined));
 
   const taskId = head === "projects" ? second : head === "tasks" ? first : undefined;
   const taskTitle = useInboxStore((s) => (taskId ? findRow(s.tasks, taskId)?.title : undefined));
@@ -133,7 +134,7 @@ function ClassicBreadcrumbBar() {
     shortId: spec.shortId,
     icon:
       spec.kind === "project" ? (
-        <span className={`w-2 h-2 rotate-45 rounded-[2px] flex-shrink-0 ${projectDotClass({ color: projectColor, title: projectTitle })}`} />
+        <ProjectMark icon={projectIcon} color={projectColor} title={projectTitle} size="head" />
       ) : undefined,
   }));
 

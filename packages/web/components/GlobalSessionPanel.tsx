@@ -94,6 +94,7 @@ import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow }
 import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
 import { SessionCard } from "./inbox/SessionCard";
 import { SectionHeader } from "./inbox/SectionHeader";
+import { ProjectGroupMark } from "./projects/ProjectMark";
 import { HiddenBucketHead } from "./inbox/HiddenBucketHead";
 import { hostedStopOf, hostedStopsSig, lastAskOf, lastNoticeKind } from "../lib/hostedNotice";
 import { actionFor } from "./conversation/HostedNotice";
@@ -3547,7 +3548,7 @@ function SessionListPanelImpl({
               {renderSection(label, items, role || userId ? "text-sol-text" : orgLensView.mode === "goal" && key.startsWith("goal:") ? "text-sol-violet" : "text-teal-400", undefined, undefined, {
                 key: `${orgLensView.mode}_${key}`,
                 monoLabel: true,
-                icon: role ? <RoleFace role={role} size={14} className="shrink-0" /> : userId ? <OwnerAvatar name={label} image={image} size="w-3.5 h-3.5" /> : undefined,
+                icon: role ? <RoleFace role={role} size={14} className="shrink-0" /> : userId ? <OwnerAvatar name={label} image={image} size="w-3.5 h-3.5" /> : key.startsWith("project:") ? <ProjectGroupMark id={key.slice(8)} /> : undefined,
                 ...groupTally(items),
               })}
             </div>

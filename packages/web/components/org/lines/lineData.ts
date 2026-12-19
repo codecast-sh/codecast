@@ -8,7 +8,7 @@ import { sessionsUnder, type GoalProject } from "../goalsLayout";
 import { countStates, type OrgRole, type OrgTree, type StateCounts } from "../orgTypes";
 
 /** What a project line reads off a project row. */
-export type LineProjectRow = GoalProject & { color?: string; target_date?: number; risks?: string[] };
+export type LineProjectRow = GoalProject & { color?: string; icon?: string; target_date?: number; risks?: string[] };
 
 export type LineProject = {
   id: string;
@@ -16,6 +16,7 @@ export type LineProject = {
   short_id?: string;
   status?: string;
   color?: string;
+  icon?: string;
   target_date?: number;
   risks?: string[];
   /** Tasks open and done by the board's rule; "counting" while the task store fills; null when it has none. */
@@ -58,6 +59,7 @@ export function lineProjectOf(row: LineProjectRow, ctx: LineContext): LineProjec
     ...(row.short_id ? { short_id: row.short_id } : {}),
     ...(row.status ? { status: row.status } : {}),
     ...(row.color ? { color: row.color } : {}),
+    ...(row.icon ? { icon: row.icon } : {}),
     ...(row.target_date ? { target_date: row.target_date } : {}),
     ...(row.risks?.length ? { risks: row.risks } : {}),
     counts: ctx.tasksCounted === false ? "counting" : n.total > 0 ? { open: n.total - n.done, done: n.done } : null,

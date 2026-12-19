@@ -48,6 +48,7 @@ import * as Haptics from 'expo-haptics';
 import { InboxControls, FilterTitle, useFilterFace } from '@/components/inbox/InboxControls';
 import { useInboxLenses } from '@/hooks/useInboxLenses';
 import type { LensGroup } from '@/lib/inboxLensGroups';
+import { SectionDot } from '@/components/projects/ProjectMark';
 import { filterSig } from '@/lib/inboxFilterMenu';
 import { cardBarLines, cardTriggerRows } from '@/lib/cardBars';
 import { CardBars } from '@/components/inbox/CardBars';
@@ -485,7 +486,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     const status = yours ? 'needs_you' : SECTION_HEADER_STATUS[section];
     const mark = status ? (
       <RNView style={styles.sectionMark}><SessionStatusMark status={status} /></RNView>
-    ) : color || fixed ? <RNView style={styles.sectionMark}><RNView style={[styles.sectionDot, { backgroundColor: color ?? Theme.textMuted0 }]} /></RNView> : null;
+    ) : color || fixed ? <RNView style={styles.sectionMark}><SectionDot section={section} color={color ?? Theme.textMuted0} /></RNView> : null;
     if (fixed) {
       return (
         <RNView style={styles.sectionHeader} accessibilityRole="header">
@@ -923,11 +924,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     paddingTop: 18,
     paddingBottom: 6,
     backgroundColor: Theme.bg,
-  },
-  sectionDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
   },
   sectionMark: { width: 10, alignItems: 'center' },
   sectionTitle: {
