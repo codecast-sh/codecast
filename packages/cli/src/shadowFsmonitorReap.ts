@@ -15,7 +15,8 @@
  * another (2 to 9 GB each, up to 35 hours old), which starved sessions,
  * typechecks and a CLI deploy.
  *
- * The daemon runs a pass on its reap cadence and stops a daemon whose git
+ * The daemon runs a pass every five minutes on its own timer
+ * (SHADOW_REAP_INTERVAL_MS) and stops a daemon whose git
  * directory is a bash-edit-diff shadow when:
  *   gone:     the shadow directory no longer exists;
  *   orphaned: no Claude Code process is among its ancestors;
@@ -176,4 +177,35 @@ export async function reapShadowFsmonitorDaemons(io: ShadowReapIo = productionIo
   if (doomed.length === 0) return [];
   await io.kill(doomed.map((d) => d.row));
   return doomed.map((d) => `stopped fsmonitor ${d.row.pid} (${d.reason}, started ${d.row.startedAt ?? "?"}) on ${d.gitDir}`);
+}
+
+/** How often the daemon looks, on its own clock. The daemon's shared reap
+ *  block runs every tenth maintenance pass, and a busy Mac stretched that to
+ *  38 minutes (2026-12-19), letting daemons live 40 minutes past the limit. */
+export const SHADOW_REAP_INTERVAL_MS = 5 * 60_000;
+
+/** One guarded pass for a timer: a pass still running when the next is due is
+ *  not doubled; the later tick is skipped. */
+export function shadowReapTick(log: (line: string) => void, io: ShadowReapIo = productionIo): () => Promise<void> {
+  let running = false;
+  return async () => {
+    if (running) return;
+    running = true;
+    try {
+      for (const line of await reapShadowFsmonitorDaemons(io)) log(line);
+    } catch (e) {
+      log(`shadow fsmonitor reap failed: ${(e as Error)?.message ?? e}`);
+    } finally {
+      running = false;
+    }
+  };
+}
+
+/** Start the daemon's shadow reaper: a first pass soon after boot, then every SHADOW_REAP_INTERVAL_MS. */
+export function startShadowFsmonitorReaper(log: (line: string) => void): ReturnType<typeof setInterval> {
+  const tick = shadowReapTick(log);
+  setTimeout(() => { void tick(); }, 60_000).unref?.();
+  const timer = setInterval(() => { void tick(); }, SHADOW_REAP_INTERVAL_MS);
+  timer.unref?.();
+  return timer;
 }

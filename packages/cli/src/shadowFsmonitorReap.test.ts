@@ -13,6 +13,7 @@ import {
   planShadowReap,
   readGitDirs,
   reapShadowFsmonitorDaemons,
+  shadowReapTick,
 } from "./shadowFsmonitorReap.js";
 
 const SHADOW = "/private/tmp/claude-501/bash-edit-diff/3f9c2a";
@@ -156,5 +157,40 @@ describe("one pass against real processes", () => {
     await pollUntil(() => doomed.exitCode !== null || doomed.signalCode !== null, "shadow daemon exits");
     expect(kept.exitCode).toBeNull();
     expect(kept.signalCode).toBeNull();
+  });
+});
+
+describe("shadowReapTick", () => {
+  const io = (readTable: () => Promise<ProcRow[]>) => ({
+    readTable,
+    readGitDirs: async () => new Map<number, string>(),
+    dirExists: () => true,
+    kill: async () => {},
+    now: () => NOW,
+    uid: 501,
+  });
+
+  test("a tick due while the last pass still runs is skipped, not doubled", async () => {
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const tick = shadowReapTick(() => {}, io(async () => { reads++; await gate; return []; }));
+    const first = tick();
+    await tick();
+    expect(reads).toBe(1);
+    release();
+    await first;
+    await tick();
+    expect(reads).toBe(2);
+  });
+
+  test("a failed pass is logged and the next one still runs", async () => {
+    const lines: string[] = [];
+    let calls = 0;
+    const tick = shadowReapTick((l) => lines.push(l), io(async () => { if (calls++ === 0) throw new Error("ps timed out"); return []; }));
+    await tick();
+    await tick();
+    expect(lines).toEqual(["shadow fsmonitor reap failed: ps timed out"]);
+    expect(calls).toBe(2);
   });
 });

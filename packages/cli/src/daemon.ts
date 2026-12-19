@@ -311,7 +311,7 @@ import { getMachineKey } from "./machineKey.js";
 import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { harnessRefreshDue, markHarnessRefreshed } from "./harnessRefreshStamp.js";
 import { decideSourceRestart, type SourceRestartState } from "./sourceRestart.js";
-import { reapShadowFsmonitorDaemons } from "./shadowFsmonitorReap.js";
+import { startShadowFsmonitorReaper } from "./shadowFsmonitorReap.js";
 import { diskFullHold, freeDiskShare } from "./diskFull.js";
 import { blankStartRefusal, isolatedWorktree, resumableIn } from "./isolatedStart.js";
 import { createWorktreeLegacy, type WorktreeResult } from "./worktreeLegacy.js";
@@ -22297,11 +22297,6 @@ async function runHeartbeatMaintenance(): Promise<void> {
     await reapIdleSimulators().catch((e) => reaperLog(`simulator reap failed: ${(e as Error)?.message ?? e}`, false));
     // And the `cast dev` servers nobody can use (workspace/devReap.ts).
     await reapDevServers().catch((e) => reaperLog(`dev server reap failed: ${(e as Error)?.message ?? e}`, false));
-    // And the git fsmonitor daemons Claude Code leaves on its bash-edit-diff
-    // shadow repositories (shadowFsmonitorReap.ts).
-    await reapShadowFsmonitorDaemons()
-      .then((lines) => { for (const line of lines) reaperLog(line); })
-      .catch((e) => reaperLog(`shadow fsmonitor reap failed: ${(e as Error)?.message ?? e}`, false));
   }
 
   // Keep each session's working tree recoverable from another machine. See
@@ -31903,6 +31898,9 @@ async function main(): Promise<void> {
   setInterval(() => {
     flushRemoteLogs().catch(() => {});
   }, LOG_FLUSH_INTERVAL_MS);
+  // Claude Code's bash-edit-diff fsmonitor daemons, on their own clock
+  // (shadowFsmonitorReap.ts): the shared reap block runs too seldom under load.
+  startShadowFsmonitorReaper((line) => reaperLog(line));
 
   setInterval(() => {
     logHealthSummary().catch(() => {});
