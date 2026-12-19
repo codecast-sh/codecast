@@ -114,4 +114,7 @@ export const as = (ctx: any, userId: string) => ({
 export const rows = (ctx: any) => ctx.db._tables.thread_reads as any[];
 export const rowOf = (ctx: any, userId: string, kind: string) =>
   rows(ctx).find((r) => r.user_id === userId && r.kind === kind);
-export const inbox = (ctx: any, args: any = { team_id: TEAM }) => call(listMine, ctx, args);
+export const inbox = (ctx: any, args: any = {}) => call(listMine, ctx, args);
+// How many of the viewer's threads wait on them (unread and for_you), the rule the deleted threads.unreadCount used (not the web badge's, which counts every unread non-channel card).
+export const forYouCount = async (ctx: any): Promise<number> =>
+  (await inbox(ctx)).entries.filter((e: any) => e.unread > 0 && e.for_you).length;

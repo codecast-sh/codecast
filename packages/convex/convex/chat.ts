@@ -1774,7 +1774,6 @@ export const listMyThreads = query({
       next_cursor: string | null;
     } = await ctx.runQuery(api.threads.listMine as any, {
       api_token: args.api_token,
-      team_id: teamId,
       cursor: args.cursor,
       limit: args.limit,
     });
