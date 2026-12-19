@@ -64,6 +64,8 @@ import { MessageTickRail, MessageListButton } from '@/components/session/Message
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
 import { useConversationMessages } from '@codecast/web/hooks/useConversationMessages';
 import { useMessageJump } from '@/hooks/useMessageJump';
+import { useRecapSessionRow } from '@/hooks/useRecapSessionRow';
+import { useJumpLanding } from '@/hooks/useJumpLanding';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import { usePendingMessageStatus, usePendingPermissions } from '@codecast/web/hooks/useSyncPendingPermissions';
 import { pendingMessageHoldReason } from '@codecast/web/lib/pendingBanner';
@@ -111,6 +113,8 @@ import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CO
 import { sessionLanded } from '@/lib/compose';
 import { mobileEntityRoute } from '@/lib/linkRoutes';
 import { StoppedHereRow } from '@/components/session/StoppedHereRow';
+import { RecapTile } from '@/components/session/RecapTile';
+import { promptMessageId } from '@/lib/recapTile';
 import { useStoppedHere } from '@codecast/web/hooks/useStoppedHere';
 import { useVisitKey } from '@codecast/web/hooks/useVisitKey';
 import { useScreenOnShow } from '@/hooks/useScreenOnShow';
@@ -125,7 +129,7 @@ import { PermissionRecordLine } from '@/components/decisions/PermissionRecord';
 import { permissionRecord } from '@codecast/shared/contracts/commandRun';
 import { useRunningPermission } from '@codecast/web/hooks/useRunningPermission';
 import { ProposalBatchContext } from '@/components/org/ProposalCard';
-import { usePendingDecisionItems } from '@codecast/web/hooks/useDecisionQueue';
+import { openQuestionFromMessages, usePendingDecisionItems } from '@codecast/web/hooks/useDecisionQueue';
 import { attachReviewToMessage } from '@codecast/web/lib/reviewActions';
 import { hostedApprovalAnswer, hostedApprovalState, type HostedApprovalState } from '@codecast/web/lib/hostedApproval';
 import { HostedSources, HostedStep } from '@/components/hosted/Steps';
@@ -2832,6 +2836,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     jumpToStart: hookJumpToStart,
     jumpToEnd: hookJumpToEnd,
     jumpToTimestamp: hookJumpToTimestamp,
+    abandonJump: hookAbandonJump,
   } = useConversationMessages(id as string, highlightMessageParam || undefined);
 
   // A session the store does not hold (a deep link, a teammate's, one outside
@@ -3462,14 +3467,12 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
   // A far jump waits over a second for its window while the list keeps
   // painting the old frame; dim it so the wait reads as in flight rather
-  // than a stall. Restored by the pending-scroll effect below when the window
-  // lands, or by useMessageJump's safety timeout when it never does (a failed
-  // window fetch only logs), so the list is never left dimmed.
+  // than a stall. Restored by useJumpLanding when the window lands, or by
+  // useMessageJump's safety timeout when it never does (a failed window fetch
+  // only logs), so the list is never left dimmed.
   const listOpacity = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (!pendingScrollId) return;
-    Animated.timing(listOpacity, { toValue: 0.55, duration: 120, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-  }, [pendingScrollId, listOpacity]);
+  const dimList = useCallback(() => Animated.timing(listOpacity, { toValue: 0.55, duration: 120, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(), [listOpacity]);
+  const undimList = useCallback(() => Animated.timing(listOpacity, { toValue: 1, duration: 150, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(), [listOpacity]);
 
   // Jump to any message. In the loaded window: scroll (viewPosition 0.3) and
   // highlight for 3s. Outside it: load a window around the target's timestamp
@@ -3498,35 +3501,25 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     flash: flashHighlight,
     jumpToTimestamp: hookJumpToTimestamp,
     setParams: (mid) => router.setParams({ message: mid }),
+    clearParam: () => router.setParams({ message: undefined } as never),
+    abandonWindow: hookAbandonJump,
     setPendingScrollId,
-    onUnreachable: () => Animated.timing(listOpacity, { toValue: 1, duration: 150, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(),
+    onUnreachable: undimList,
   });
 
   // Deep links and jumps outside the window settle here: once the target is
-  // in the loaded window, scroll to it (the 250ms delay lets the inverted list
-  // lay out the fresh window first; onScrollToIndexFailed retries a window
-  // that lays out later) and light the highlight.
-  useEffect(() => {
-    if (!pendingScrollId || allMessages.length === 0) return;
-    if (!allMessages.some(m => m._id === pendingScrollId)) return;
-    const target = pendingScrollId;
-    setPendingScrollId(null);
-    // Mark the target now (no timer) so the sticky pill's landing hold takes
-    // over from its pending form in the same frame the pending id clears;
-    // otherwise it crossfades to a stale prompt for the 250ms below.
-    highlightTargetRef.current = target;
-    setHighlightedMessageId(target);
-    // Flash INSIDE the timeout, with the scroll: fired at effect time the 3s
-    // highlight is partly spent before the fresh window has even laid out.
-    setTimeout(() => {
-      scrollToLoadedMessage(target);
-      flashHighlight(target);
-      Animated.timing(listOpacity, { toValue: 1, duration: 150, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-    }, 250);
-    // Depend on the ARRAY, not its length: a jump between two 50+50 target
-    // windows can land a new window of identical length, and the body is a
-    // cheap .some().
-  }, [pendingScrollId, allMessages, scrollToLoadedMessage, flashHighlight, listOpacity]);
+  // in the loaded window, scroll to it and light the highlight
+  // (hooks/useJumpLanding has the order and the lay-out delay).
+  useJumpLanding({
+    pendingScrollId,
+    messages: allMessages,
+    setPendingScrollId,
+    markTarget: (target) => { highlightTargetRef.current = target; setHighlightedMessageId(target); },
+    scrollToLoaded: scrollToLoadedMessage,
+    flash: flashHighlight,
+    dim: dimList,
+    undim: undimList,
+  });
 
   const goToNextMatch = useCallback(() => {
     if (searchMatchList.length === 0) return;
@@ -3917,6 +3910,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   }, [hasDiff]);
   const isRealConversation = !!conversation && isConvexId(conversation._id);
   const openGalleryAtNewest = () => { setGalleryIndex(Math.max(0, allSessionImages.length - 1)); setGalleryVisible(true); };
+  const recapRow = useRecapSessionRow(isRealConversation ? String(conversation!._id) : undefined);
   const actionTiles: SessionTile[] = [
     { key: 'search', label: 'Search', icon: 'search', onPress: () => setSearchVisible(v => !v) },
     ...(isRealConversation ? [{ key: 'ask', label: 'Ask', icon: 'help-circle' as const, onPress: () => setAskVisible(true) }] : []),
@@ -3934,6 +3928,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
       ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? `${agentDisplayName(conversation.agent_type)}${sessionProfile ? `, via ${sessionProfile.name}` : ''}` : undefined, onPress: () => pickAgentFor('switch') }] : []),
       ...(moveVerbs.includes('fork') && isRealConversation ? [{ key: 'fork', label: 'Fork as…', icon: 'git-branch' as const, onPress: () => pickAgentFor('fork') }] : []),
+      ...(recapRow ? [recapRow] : []),
     ],
     [
       ...(hasDiff ? [{ key: 'diff', label: diffExpanded ? 'Hide diff' : 'View diff', icon: 'git-commit' as const, onPress: () => setDiffExpanded(d => !d) }] : []),
@@ -4127,6 +4122,13 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       setTimeout(() => setJumpingToStart(false), 400);
     }
   }, [id, jumpingToStart, hasMoreAbove, hookJumpToStart, cancelJump, showToast]);
+
+  // The recap tile's Open on a prompt the session is parked on: the message that asks it, or the end of the transcript.
+  const openPrompt = useCallback(() => {
+    const asked = promptMessageId(allMessagesRef.current, openQuestionFromMessages(allMessagesRef.current as never)?.toolUseId);
+    if (asked) jumpToMessage(asked);
+    else handleJumpToEnd();
+  }, [jumpToMessage, handleJumpToEnd]);
 
   useEffect(() => {
     if (!pendingStartScrollRef.current || loadingOlder) return;
@@ -4846,7 +4848,12 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           }
           renderItem={({ item, index }) => {
             const row = renderRow(item, index);
-            const stopped = stoppedHere && index === stoppedRowAt ? <StoppedHereRow visit={stoppedHere} /> : null;
+            const stopped = stoppedHere && index === stoppedRowAt ? (
+              <>
+                <StoppedHereRow visit={stoppedHere} />
+                <RecapTile conversationId={String(conversation._id)} visit={stoppedHere} onJump={jumpToMessage} onOpenPrompt={openPrompt} />
+              </>
+            ) : null;
             if (row == null && !stopped) return null;
             return <Reanimated.View entering={rowEntering(item, rowKeys[index])}>{stopped}{row}</Reanimated.View>;
           }}

@@ -36,6 +36,11 @@ export type MessageJumpDeps = {
   jumpToTimestamp: (timestamp: number) => void;
   /** Put the target in the route, as the navigator always has. */
   setParams: (messageId: string) => void;
+  /** Take the target out of the route again. */
+  clearParam: () => void;
+  /** The conversation hook's abandonJump: a window still loading for a jump
+   *  the reader moved on from is ignored when it arrives. */
+  abandonWindow: () => void;
   setPendingScrollId: (messageId: string | null) => void;
   /** The jump has nowhere to land: the screen takes its dim off the list. */
   onUnreachable: () => void;
@@ -51,7 +56,8 @@ export const JUMP_SAFETY_TIMEOUT_MS = 8000;
 export function useMessageJump(deps: MessageJumpDeps): {
   jumpToMessage: (messageId: string) => void;
   /** Drop the jump in flight (jump-to-end, jump-to-start): its answer is
-   *  ignored and the dim comes off. */
+   *  ignored, a window it already started loading is dropped with its
+   *  ?message= param, and the dim comes off. */
   cancel: () => void;
 } {
   const latest = useRef(deps);
@@ -78,10 +84,23 @@ export function useMessageJump(deps: MessageJumpDeps): {
     latest.current.onUnreachable();
   }, [clearTimer]);
 
+  // The message whose window the hook has started to load and that has not
+  // landed: only such a jump leaves a window to drop and a param to clear.
+  const started = useRef<string | null>(null);
+
+  // Drop what a jump left behind in the conversation hook and the route.
+  const abandon = useCallback(() => {
+    if (started.current === null) return;
+    started.current = null;
+    latest.current.abandonWindow();
+    latest.current.clearParam();
+  }, []);
+
   const cancel = useCallback(() => {
     seq.current++;
+    abandon();
     unreachable();
-  }, [unreachable]);
+  }, [abandon, unreachable]);
 
   const arm = useCallback(() => {
     clearTimer();
@@ -91,13 +110,21 @@ export function useMessageJump(deps: MessageJumpDeps): {
   // The screen clears its pending id when the jump lands.
   const pending = deps.pendingScrollId;
   useEffect(() => {
-    if (pending === null) clearTimer();
+    if (pending === null) {
+      clearTimer();
+      started.current = null;
+    }
   }, [pending, clearTimer]);
 
   // A session change (the org route reuses the screen) or an unmount drops
   // whatever is in flight: its answer belongs to a conversation that is gone.
   const conversationId = deps.conversationId;
-  useEffect(() => cancel, [conversationId, cancel]);
+  // It touches nothing of the hook or route: they now belong to the next one.
+  useEffect(() => () => {
+    seq.current++;
+    started.current = null;
+    unreachable();
+  }, [conversationId, unreachable]);
 
   const jumpToMessage = useCallback((messageId: string) => {
     const d = latest.current;
@@ -105,7 +132,10 @@ export function useMessageJump(deps: MessageJumpDeps): {
     const plan = planMessageJump(d.messagesRef.current, messageId, d.knownTimestamp);
     if (plan.kind === 'scroll') {
       // An earlier jump still waiting for its window will never land now.
-      if (timer.current !== null) unreachable();
+      if (timer.current !== null) {
+        abandon();
+        unreachable();
+      }
       d.scrollToLoaded(messageId);
       d.flash(messageId);
       return;
@@ -114,6 +144,7 @@ export function useMessageJump(deps: MessageJumpDeps): {
     arm();
     const land = (timestamp: number) => {
       lookedUp.current = messageId;
+      started.current = messageId;
       latest.current.jumpToTimestamp(timestamp);
       latest.current.setParams(messageId);
     };
@@ -129,7 +160,7 @@ export function useMessageJump(deps: MessageJumpDeps): {
       },
       () => { if (mine === seq.current) unreachable(); },
     );
-  }, [unreachable, arm]);
+  }, [abandon, unreachable, arm]);
 
   // A ?message= param that arrives from outside (a deep link, a notification)
   // owes the same scroll as the one the screen opened with, and the same

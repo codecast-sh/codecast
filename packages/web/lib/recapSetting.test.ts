@@ -2,7 +2,7 @@
 // own choice that wins over it in both directions.
 // Run: bun test lib/recapSetting.test.ts
 import { describe, expect, test } from "bun:test";
-import { RECAP_DEFAULT_MIN, recapDue, recapPrefsOf, withEntry, type RecapClientUI } from "./recapSetting";
+import { RECAP_DEFAULT_MIN, foldPatch, recapDue, recapPrefsOf, sessionChoicePatch, withEntry, type RecapClientUI } from "./recapSetting";
 
 const visit = (new_count: number, more = false) => ({ new_count, more });
 const due = (ui: RecapClientUI | undefined, v: ReturnType<typeof visit>, id = "c1") => recapDue(recapPrefsOf(ui, id), v);
@@ -61,5 +61,19 @@ describe("the maps stay bounded", () => {
     expect(Object.keys(map)).toHaveLength(200);
     expect(map.c0).toBeUndefined();
     expect(map.c229).toBe(true);
+  });
+});
+
+describe("the writes the settings make", () => {
+  test("a session's choice is stored, and the default removes it", () => {
+    const always = sessionChoicePatch(undefined, "c1", "always");
+    expect(always).toEqual({ recap_sessions: { c1: "always" } });
+    expect(sessionChoicePatch({ recap_sessions: { c1: "always", c2: "off" } }, "c1", "default")).toEqual({ recap_sessions: { c2: "off" } });
+    expect(due({ recap_mode: "off", ...always }, visit(1))).toBe(true);
+  });
+
+  test("a folded tile is stored, and opening it removes the entry", () => {
+    expect(foldPatch(undefined, "c1", false)).toEqual({ recap_folded: { c1: true } });
+    expect(foldPatch({ recap_folded: { c1: true, c2: true } }, "c1", true)).toEqual({ recap_folded: { c2: true } });
   });
 });
