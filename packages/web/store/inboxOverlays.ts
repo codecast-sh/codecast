@@ -69,15 +69,19 @@ export const TRIAGE_PENDING_FIELDS: readonly string[] = TRIAGE_CONVERSATION_FIEL
 // locks org_role_id there, as on main), so they darken nothing.
 export const OWNERS_PENDING_FIELDS: readonly string[] = ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at"];
 
-// How long an unconfirmed send keeps its session placed as WORKING. A send's
-// receipt lands within seconds, but only in the window that dispatched it:
-// every window boots from the host's persisted pendingMessages, so a window
-// can hold a send it never dispatched and whose transcript it never opens,
-// and that copy never settles. Unbounded, it kept a finished session in
-// Working for days (2026-11-04: 42 rows in a desktop window, one 5 days old).
-// The bound applies to placement only; the bubble, its redrive and the
-// composer still read the entry as unsent. This is the `pending_send`
-// overlay's bound.
+// How long an unconfirmed send keeps its session placed as WORKING once the
+// server no longer holds anything undelivered for it. A send's receipt lands
+// within seconds, but only in the window that dispatched it: every window
+// boots from the host's persisted pendingMessages, so a window can hold a
+// send it never dispatched and whose transcript it never opens, and that copy
+// never settles. Unbounded, it kept a finished session in Working for days
+// (2026-11-04: 42 rows in a desktop window, one 5 days old). While the server
+// still reports a queued message (the row's has_pending), the send is really
+// waiting for the agent, however long, so no bound applies: a message queued
+// behind a long turn or an undelivered answer is the person having acted, and
+// the session reads Working, never Needs you (Jason, 2026-12-18). The bound
+// applies to placement only; the bubble, its redrive and the composer still
+// read the entry as unsent. This is the `pending_send` overlay's bound.
 export const PENDING_SEND_WORKING_TTL_MS = 10 * 60 * 1000;
 
 type PendingSendRow = { _isFailed?: boolean; _isSettled?: boolean; _isLocalQueue?: boolean; content?: string; timestamp?: number };
@@ -86,13 +90,17 @@ type PendingSendRow = { _isFailed?: boolean; _isSettled?: boolean; _isLocalQueue
 // echoes it back (which prunes it) or it fails. This is the durable,
 // persisted, local-first signal that we've sent something and are waiting to
 // confirm delivery — independent of whether ConversationView is mounted.
-// With `now`, only sends inside PENDING_SEND_WORKING_TTL_MS count: the
-// question placement asks ("is my send still landing?").
-export function convHasPendingSend(pending?: PendingSendRow[], now?: number): boolean {
+// With `now`, only sends inside PENDING_SEND_WORKING_TTL_MS count, unless the
+// server still holds an undelivered message for the conversation
+// (`serverPending`, the row's has_pending): the question placement asks ("is
+// my send still landing?").
+export function convHasPendingSend(pending?: PendingSendRow[], now?: number, serverPending = false): boolean {
   return !!pending?.some((m) =>
     !m._isFailed && !m._isSettled && !m._isLocalQueue && !isInterruptControlMessage(m.content) &&
-    (now == null || m.timestamp == null || now - m.timestamp < PENDING_SEND_WORKING_TTL_MS));
+    (now == null || serverPending || m.timestamp == null || now - m.timestamp < PENDING_SEND_WORKING_TTL_MS));
 }
+
+type ServerPendingRows = Record<string, { has_pending?: boolean | null } | undefined>;
 
 // Whether a conversation still holds a row this window alone knows about: an
 // unsent, in-flight or failed send. A settled row is on the server already,
@@ -107,19 +115,21 @@ export function pendingRowsUnsettled(pending?: Array<{ _isSettled?: boolean }>):
 export function pendingSendIdsOf(state: {
   sessionsWithQueuedMessages: ReadonlySet<string>;
   pendingMessages?: Record<string, PendingSendRow[]>;
+  sessions?: ServerPendingRows;
 }, now: number): Set<string> {
-  return new Set([...state.sessionsWithQueuedMessages, ...sessionsWithPendingSend(state.pendingMessages ?? {}, now)]);
+  return new Set([...state.sessionsWithQueuedMessages, ...sessionsWithPendingSend(state.pendingMessages ?? {}, now, state.sessions)]);
 }
 
-// Conversation ids with an outbound message sent inside the placement bound
-// and not yet confirmed.
+// Conversation ids with an outbound message not yet confirmed: sent inside
+// the placement bound, or still queued on the server (`sessions`' has_pending).
 export function sessionsWithPendingSend(
   pendingMessages: Record<string, PendingSendRow[]>,
   now: number,
+  sessions?: ServerPendingRows,
 ): Set<string> {
   const ids = new Set<string>();
   for (const id in pendingMessages) {
-    if (convHasPendingSend(pendingMessages[id], now)) ids.add(id);
+    if (convHasPendingSend(pendingMessages[id], now, !!sessions?.[id]?.has_pending)) ids.add(id);
   }
   return ids;
 }

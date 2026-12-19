@@ -3,6 +3,7 @@
 // words to mark, and the bubble under a unit that holds comments.
 import React, { useContext, useMemo } from 'react';
 import type { Root } from 'mdast';
+import { View as RNView } from 'react-native';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PendingComment } from '@codecast/web/lib/quoteFormat';
 import { Text as RNText } from '@/components/Themed';
@@ -53,6 +54,16 @@ export function unitCtx<T extends CommentCtx>(ctx: T, unit: CommentUnit): T {
 export function unitBubble(ctx: CommentCtx, unit: CommentUnit | undefined): React.ReactNode {
   const list = unit && ctx.comments?.placed.get(unit.index);
   return list?.length ? <CommentBubble conversationId={ctx.comments!.conversationId} comments={list} unitText={unit!.text} /> : null;
+}
+
+/** Table rows' comments drawn together under the table, in row order. Away
+ *  from its row, each bubble shows its quote, so it says which row it is on. */
+export function rowBubblesBelow(ctx: CommentCtx, rows: CommentUnit[] | undefined): React.ReactNode {
+  const bubbles = (rows ?? []).flatMap((u) => {
+    const bubble = unitBubble(ctx, { ...u, text: '' });
+    return bubble ? [<RNView key={u.index}>{bubble}</RNView>] : [];
+  });
+  return bubbles.length ? <RNView style={{ marginTop: 6, gap: 6 }}>{bubbles}</RNView> : null;
 }
 
 /** `text` as runs with the quoted words marked. */

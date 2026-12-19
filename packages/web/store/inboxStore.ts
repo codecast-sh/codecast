@@ -4586,6 +4586,9 @@ export function placeInboxRows(
     showOld, meId, teamInboxIds, epoch,
     state.sessionsWithQueuedMessages,
     pendingSendWakeSig(state.pendingMessages),
+    // Which of those sends still move placement: the bound passing, or the
+    // server's has_pending clearing, changes the set with no other key moving.
+    [...sessionsWithPendingSend(state.pendingMessages, now, state.sessions)].sort().join(","),
     Object.keys(pendingCreates).sort().join(","),
     placementDecisionsSig(decisions),
     state.questionResolutions,
@@ -10150,7 +10153,7 @@ function closeInDraft(draft: any, ids: string[]): { aside: string[] } {
   const rows = Object.values(draft.sessions) as InboxSession[];
   const aside = ids.filter((id) => {
     const row = draft.sessions[id] ?? draft.conversations[id];
-    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now), nestedInFlightOf(rows, id, now)));
+    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now, !!row.has_pending), nestedInFlightOf(rows, id, now)));
   });
   const merge = (mode: "stash" | "kill", list: string[]) => {
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };
