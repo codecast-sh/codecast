@@ -171,6 +171,7 @@ import {
   HIDDEN_OVERRIDE_SETTLE_MS,
   collectInboxOverlayDeps,
   overlaysAffecting,
+  answerHeldSince,
   convHasPendingSend,
   pendingRowsUnsettled,
   isInterruptControlMessage,
@@ -412,7 +413,8 @@ import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type 
 import { createSessionTagSlice, type SessionTagSliceActions } from "./sessionTagSlice";
 import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
-import { launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
+import { launchSnapshotFromRow, pendingLaunchReconfigure, type SessionLaunchSnapshot } from "./launchSnapshot";
+import { launchClaudeProfilePick } from "@codecast/shared/contracts/claudeProfileLook";
 import { createClaudeProfileSlice, type ClaudeProfileSliceActions } from "./claudeProfileSlice";
 import { createAgentProfileSlice, type AgentProfileSliceActions } from "./agentProfileSlice";
 import { launchAgentProfilePick } from "@codecast/shared/contracts/agentProfile";
@@ -3780,7 +3782,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     s.git_remote_url || "",
     s.git_branch || "",
     s.worktree_branch || "",
-    s.owner_device_id || "", s.claude_profile ? `${s.claude_profile}:${s.claude_profile_model ?? ""}` : "", // the card's profile icon and model name
+    s.owner_device_id || "", s.claude_profile ? `${s.claude_profile}:${s.claude_profile_model ?? ""}` : "", s.codex_profile ? `${s.codex_profile}:${s.codex_profile_model ?? ""}` : "", // the card's profile icon and model name
     // The workspace chip filters on it; it moves only on "Move to workspace" or a share.
     workspaceChipKeyOf(s) || "",
     s.cloud_placement || "",
@@ -4586,6 +4588,7 @@ export function placeInboxRows(
     showOld, meId, teamInboxIds, epoch,
     state.sessionsWithQueuedMessages,
     pendingSendWakeSig(state.pendingMessages),
+    [...sessionsWithPendingSend(state.pendingMessages, now, state.sessions)].sort().join(","), // which still move placement (pending_send overlay)
     Object.keys(pendingCreates).sort().join(","),
     placementDecisionsSig(decisions),
     state.questionResolutions,
@@ -8914,66 +8917,6 @@ function rekeyPending(pending: Record<string, any>, oldId: string, newId: string
   if (oldId !== newId) moveProjectInLocks(pending, oldId, newId);
 }
 
-type SessionLaunchSnapshot = {
-  agent_type?: string;
-  project_path?: string;
-  git_root?: string;
-  model?: string | null;
-  effort?: string | null;
-  claude_profile?: string;
-  stable_mode?: string;
-  stable_exclude?: string[];
-};
-
-function launchSnapshotFromRow(row: any): SessionLaunchSnapshot {
-  return {
-    agent_type: row?.agent_type,
-    project_path: row?.project_path,
-    git_root: row?.git_root,
-    model: row?.model,
-    effort: row?.effort,
-    claude_profile: row?.agent_type === "claude_code" ? row.claude_profile : undefined,
-    stable_mode: row?.stable_mode,
-    stable_exclude: Array.isArray(row?.stable_exclude) ? [...row.stable_exclude] : undefined,
-  };
-}
-
-function launchSnapshotsEqual(a: SessionLaunchSnapshot, b: SessionLaunchSnapshot): boolean {
-  return a.agent_type === b.agent_type
-    && a.project_path === b.project_path
-    && a.git_root === b.git_root
-    && a.model === b.model
-    && a.effort === b.effort
-    && a.claude_profile === b.claude_profile
-    && a.stable_mode === b.stable_mode
-    && JSON.stringify(a.stable_exclude ?? []) === JSON.stringify(b.stable_exclude ?? []);
-}
-
-function pendingLaunchReconfigure(row: any): Record<string, any> | null {
-  const requested = row?._launchSnapshot as SessionLaunchSnapshot | undefined;
-  if (!requested) return null;
-  const latest = launchSnapshotFromRow(row);
-  // The profile counts only on a machine that can start it (what the picker shows); the server refuses the whole reconcile otherwise.
-  const leftProfile = !!latest.claude_profile && !launchClaudeProfilePick(useInboxStore.getState().machineRoster.find((d: any) => d.device_id === launchDeviceId(row)) as any, latest.claude_profile, row.claude_profile_model).profile;
-  if (leftProfile) { latest.claude_profile = undefined; latest.model = undefined; }
-  if (launchSnapshotsEqual(requested, latest)) return null;
-  const agentType = latest.agent_type || requested.agent_type || "claude_code";
-  // A profile's model is the provider's id; leaving a profile sends null so the server drops it.
-  const model = latest.claude_profile ? (latest.model ?? "default") : modelOptionKey(latest.model ?? undefined, agentType);
-  return {
-    agent_type: agentType,
-    ...(latest.claude_profile || requested.claude_profile || leftProfile ? { claude_profile: latest.claude_profile ?? null } : {}),
-    ...(latest.project_path !== undefined ? { project_path: latest.project_path } : {}),
-    ...(latest.git_root !== undefined ? { git_root: latest.git_root } : {}),
-    // Explicit defaults clear a launch pin that was selected when the parked
-    // create was first enqueued and then removed on the still-local stub.
-    model,
-    effort: latest.effort || "default",
-    ...(latest.stable_mode ? { stable_mode: latest.stable_mode } : {}),
-    ...(latest.stable_exclude?.length ? { stable_exclude: latest.stable_exclude } : {}),
-  };
-}
-
 // Coalesce the normal caller continuation with the rekey safety net. The
 // caller sends in a promise microtask after resolveSessionId; the fallback runs
 // on the next task. A short in-memory window prevents a second outbox entry in
@@ -9676,8 +9619,6 @@ function hideSessionInDraft(
 ): HideResult {
   const field = mode === "kill" ? "inbox_dismissed_at" : "inbox_stashed_at";
   const stashHiddenValue = mode === "stash" ? true : null;
-  // A kill (or a fresh close) stamps the lead anew, ending any earlier close.
-  if (mode === "kill") releaseCloseAdoptionsInDraft(draft, id);
   // The removed set must match what the card visually contains, so the sweep
   // uses the SAME nesting definition the renderer does (nestParentIdOf): Task
   // subagents (parent_conversation_id) AND agent-team teammates (spawned_by +
@@ -9686,6 +9627,8 @@ function hideSessionInDraft(
   // lead deliberately floats first-class, so the categorizer can't hide it;
   // the cascade is the only place the group can be taken down together.
   const groupIds = (children ?? nestedChildIndex(draft)).get(id)?.filter((cid) => cid !== id && draft.sessions[cid]) ?? [];
+  // A kill (or a fresh close) stamps the lead anew, ending any earlier close (its adoptions are all in the group).
+  if (mode === "kill") releaseCloseAdoptionsInDraft(draft, id, groupIds.map((cid) => draft.sessions[cid]));
   // A stash stamps no child (store/stashRide). A kill takes every child down.
   if (mode === "stash") rideLeadStashInDraft(draft, groupIds, now, bridgeUserId(draft));
   const childIds = mode === "stash"
@@ -9706,7 +9649,7 @@ function hideSessionInDraft(
   const me = draft.currentUser?._id?.toString?.();
   // Only within the window the server reads (shared closeAdoptionWindow), so
   // the release, which reads that window, always covers what was adopted.
-  const adoptWindow = close ? closeAdoptionWindow(Object.values(draft.sessions) as InboxSession[], id) : null;
+  const adoptWindow = close ? closeAdoptionWindow(groupIds.map((cid) => draft.sessions[cid]), id) : null;
   const standing = adoptWindow
     ? groupIds.filter((cid) => !childIds.includes(cid) && isConvexId(cid) && adoptWindow.has(cid)
       && !isForeignSession(draft.sessions[cid], draft.conversations[cid], me)
@@ -9818,10 +9761,10 @@ function adoptInDraft(draft: any, id: string, at: number | null) {
 // adoptions that close stamped on its children (shared adoptedByClose, keyed
 // on the lead's inbox_closed_at), so they nest under it again. The server's
 // db wrapper (convex lib/adoptionRelease) does the same on every rail.
-function releaseCloseAdoptionsInDraft(draft: any, leadId: string) {
+function releaseCloseAdoptionsInDraft(draft: any, leadId: string, rows?: InboxSession[]) {
   const lead = draft.sessions[leadId] ?? draft.conversations[leadId];
   if (lead?.inbox_closed_at == null) return;
-  for (const row of Object.values(draft.sessions) as InboxSession[]) {
+  for (const row of rows ?? (Object.values(draft.sessions) as InboxSession[])) {
     if (row.parent_conversation_id === leadId && adoptedByClose(row, lead.inbox_closed_at)) adoptInDraft(draft, row._id, null);
   }
 }
@@ -10147,14 +10090,13 @@ function closeInDraft(draft: any, ids: string[]): { aside: string[] } {
   // whole: a close of it would take those down with it (hideSessionInDraft
   // and the server's cascade), killing that member's turn or wake. A spawned
   // child with its own process stays up, so it never holds the lead's close.
-  const rows = Object.values(draft.sessions) as InboxSession[];
+  const children = nestedChildIndex(draft);
   const aside = ids.filter((id) => {
     const row = draft.sessions[id] ?? draft.conversations[id];
-    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now), nestedInFlightOf(rows, id, now)));
+    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now, answerHeldSince(row, now)), nestedInFlightOf((children.get(id) ?? []).map((cid) => draft.sessions[cid]).filter(Boolean), id, now)));
   });
   const merge = (mode: "stash" | "kill", list: string[]) => {
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };
-    const children = nestedChildIndex(draft);
     for (const id of list) {
       const r = hideSessionInDraft(draft, id, mode, now, mode === "kill", children);
       merged.hidden.push(...r.hidden);
@@ -13556,7 +13498,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         const match = incomingByAlt.get((old as any)[config.altKey!] || oldId);
         if (match) {
           const launchReconfigure =
-            field === "sessions" ? pendingLaunchReconfigure(old) : null;
+            field === "sessions" ? pendingLaunchReconfigure(old, useInboxStore.getState().machineRoster) : null;
           rekeyId(this, oldId, match._id);
           rekeyPending(mutPending(), oldId, match._id);
           if (oldId !== match._id && table[oldId]) {
@@ -14520,7 +14462,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   resolveSessionId: (sessionId: string, convexId: string) => {
-    const stub = get().sessions[sessionId] || get().conversations[sessionId], launchReconfigure = pendingLaunchReconfigure(stub);
+    const stub = get().sessions[sessionId] || get().conversations[sessionId], launchReconfigure = pendingLaunchReconfigure(stub, useInboxStore.getState().machineRoster);
     (get() as any)._rekeySession(sessionId, convexId);
     scheduleResolvedSessionContinuations(convexId, launchReconfigure, stub);
   },
