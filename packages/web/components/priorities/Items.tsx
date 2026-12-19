@@ -13,8 +13,9 @@
 // and dimmed titles.
 // A priority's page (`page`) folds nothing: every open item, then its
 // low-priority tasks as quiet lines, then its History, drawn as the
-// Completed timeline: its completed items and the calls that changed it
-// (CallHistoryEntry), by day. On a mouse, an open item's line shows its actions on
+// Completed timeline: its completed items, the calls that changed it
+// (CallHistoryEntry) and its progress estimates and goal changes
+// (PriorityProgress ProgressHistoryEntry), by day. On a mouse, an open item's line shows its actions on
 // hover (ItemActions), mounted the first time a pointer or the focus comes to
 // it: a list draws hundreds of lines and most are never hovered.
 import { memo, useMemo, useRef, useState, type ReactNode } from "react";
@@ -31,8 +32,10 @@ import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
 import { RANK_COLUMN, ageLabel, closedFinished, itemActionable, itemAgeAt, itemTitle, localDayKey, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { pageTimeline } from "../../lib/priorityTimeline";
-import type { PriorityCallEntry } from "@codecast/shared/contracts/priorities";
+import type { PriorityCallEntry, PriorityProgressEvent } from "@codecast/shared/contracts/priorities";
 import { CallHistoryEntry } from "./CallHistoryEntry";
+import { ProgressHistoryEntry } from "./PriorityProgress";
+import { progressEntries, type ProgressEntry } from "../../lib/priorityProgress";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
 import { ShippingStatus } from "../inbox/ActivityLine";
@@ -50,6 +53,7 @@ import { useHandoffs } from "./useHandoffs";
 import "./priorities-handoff.css";
 
 const NO_CALLS: readonly PriorityCallEntry[] = [];
+const NO_PROGRESS: readonly PriorityProgressEvent[] = [];
 
 const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
   let sig = "";
@@ -68,7 +72,7 @@ const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-me
  * Memoized: its model is the same object while the row has nothing new to
  * draw (hooks/usePriorityModels useRowModels).
  */
-export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, page = false, quiet = false, calls = NO_CALLS, focusCall = null }: {
+export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, page = false, quiet = false, calls = NO_CALLS, progress = NO_PROGRESS, focusCall = null }: {
   model: PriorityModel;
   /** The keyboard focus's key when it is on one of these items. */
   kbFocus?: string;
@@ -76,6 +80,8 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   focusSession?: string | null;
   /** A page's calls that changed the priority (its view's calls): its History draws them among the done items. */
   calls?: readonly PriorityCallEntry[];
+  /** A page's progress events, oldest first (its view's progress_history): its History draws each estimate and goal change. */
+  progress?: readonly PriorityProgressEvent[];
   /** The call a link opened the page at (`?call=`): its History entry is lit. */
   focusCall?: string | null;
   /** A priority's own page: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
@@ -99,7 +105,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
-  if (!open.length && !low.length && !done.length && !calls.length) {
+  if (!open.length && !low.length && !done.length && !calls.length && !progress.length) {
     // A row cached by a build from before items (the store's copy until the feed's first answer) says nothing rather than "Nothing linked yet".
     if (!row.items) return null;
     // The list read none of a cut row's items: its page has them. On that page they are still loading, so it draws nothing yet.
@@ -113,7 +119,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
       <div data-items>
         <ul ref={openList} data-items-open>{handoff.lines.map((i) => line(i))}</ul>
         {low.length > 0 && <ul data-items-low className={open.length ? "mt-1" : undefined}>{low.map(quietLine)}</ul>}
-        {(done.length > 0 || calls.length > 0) && <DoneTimeline done={done} calls={calls} litCall={focusCall} line={(i) => line(i, false, true)} />}
+        {(done.length > 0 || calls.length > 0 || progress.length > 0) && <DoneTimeline done={done} calls={calls} progress={progress} litCall={focusCall} line={(i) => line(i, false, true)} />}
       </div>
     );
   }
@@ -143,10 +149,11 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
 const closedUnfinished = (item: ItemLine) => (item.kind === "task" ? item.status === "dropped" : item.kind === "session" && sessionRowStatus(item).mark === "killed");
 
 /** A page's completed items as the Completed timeline draws them (components/priorities/timelineParts): its header, then each local day's items on the spine, newest first. */
-function DoneTimeline({ done, calls, litCall, line }: { done: readonly ItemLine[]; calls: readonly PriorityCallEntry[]; litCall: string | null; line: (item: ItemLine) => ReactNode }) {
+function DoneTimeline({ done, calls, progress, litCall, line }: { done: readonly ItemLine[]; calls: readonly PriorityCallEntry[]; progress: readonly PriorityProgressEvent[]; litCall: string | null; line: (item: ItemLine) => ReactNode }) {
   // Its own clock, waking only when the local day turns, so Today and Yesterday move at midnight.
   const now = useNowWhen(localDayKey, 60_000);
-  const t = useMemo(() => pageTimeline(done, calls, now), [done, calls, now]);
+  const entries = useMemo(() => progressEntries(progress).map((p) => ({ ...p, at: p.event.at })), [progress]);
+  const t = useMemo(() => pageTimeline<ItemLine, PriorityCallEntry, ProgressEntry & { at: number }>(done, calls, now, undefined, entries), [done, calls, entries, now]);
   const newest = t.days.flatMap((d) => d.entries).find((e) => e.item)?.item;
   return (
     <section data-items-done-list data-items-timeline aria-label="History" className="mt-5">
@@ -157,8 +164,10 @@ function DoneTimeline({ done, calls, litCall, line }: { done: readonly ItemLine[
           <div key={day.key} data-timeline-day={day.key}>
             <TimelineDayLabel label={day.label} layout="wide" />
             <ol className="pb-2">
-              {day.entries.map(({ item, call }) => call ? (
+              {day.entries.map(({ item, call, progress: p }) => call ? (
                 <CallHistoryEntry key={`call:${call.call}:${call.at}`} entry={call} lit={call.call === litCall} />
+              ) : p ? (
+                <ProgressHistoryEntry key={`progress:${p.kind}:${p.at}`} entry={p} />
               ) : item && (
                 <li key={`${item.kind}:${item.id}`} className={cn(RANK_COLUMN.wide, "items-start")}>
                   <span className="flex h-7 items-center justify-center [@media(pointer:coarse)]:h-11">

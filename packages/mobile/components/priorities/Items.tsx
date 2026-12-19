@@ -24,10 +24,12 @@ import { useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
-import type { PriorityRow } from '@codecast/shared/contracts/priorities';
+import type { PriorityProgressEvent, PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivity';
 import { closedFinished, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
-import { itemsTimeline } from '@codecast/web/lib/priorityTimeline';
+import { pageTimeline } from '@codecast/web/lib/priorityTimeline';
+import { progressEntries, type ProgressEntry } from '@codecast/web/lib/priorityProgress';
+import { ProgressHistoryEntry } from './ProgressHistoryEntry';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
 import { ActivityLine } from '@/components/inbox/ActivityLine';
@@ -37,8 +39,12 @@ import { foldCounts, itemActions, itemFold, itemLabel, itemMeta, itemRoute, item
 import { More, itemStore, writes, type OwnOf } from './PriorityParts';
 import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
-export const ItemList = memo(function ItemList({ model, now, own, page = false, quiet = false }: {
+const NO_PROGRESS: readonly PriorityProgressEvent[] = [];
+
+export const ItemList = memo(function ItemList({ model, now, own, page = false, quiet = false, progress = NO_PROGRESS }: {
   model: PriorityModel;
+  /** A screen's progress events, oldest first (its view's progress_history): its History draws each estimate and goal change. */
+  progress?: readonly PriorityProgressEvent[];
   now: number;
   own: OwnOf;
   /** A priority's own screen: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
@@ -55,7 +61,8 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false, 
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const line = (item: ItemLine, dim?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet || dim || (item.kind === 'session' && !onCriticalPath(item))} dated={dated} />;
   const quietLine = (item: ItemLine) => line(item, true);
-  if (fold.empty) {
+  // A screen with only progress to show still draws its History.
+  if (fold.empty && !(page && progress.length)) {
     // The list read none of a cut row's items: its screen has them. On that screen they are still loading, so it draws nothing yet.
     if ((fold.empty === 'on_page' && page) || fold.empty === 'quiet') return null;
     return fold.empty === 'on_page'
@@ -67,7 +74,7 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false, 
       <RNView testID={`priorities-items-${row.short_id}`}>
         {fold.open.map((i) => line(i))}
         {fold.low.length > 0 && <RNView testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
-        {fold.done.length > 0 && <DoneTimeline row={row} done={fold.done} now={now} line={(i) => line(i, false, true)} />}
+        {(fold.done.length > 0 || progress.length > 0) && <DoneTimeline row={row} done={fold.done} progress={progress} now={now} line={(i) => line(i, false, true)} />}
       </RNView>
     );
   }
@@ -109,10 +116,11 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false, 
 const closedUnfinished = (item: ItemLine) => (item.kind === 'task' ? item.status === 'dropped' : item.kind === 'session' && sessionRowStatus(item).mark === 'killed');
 
 /** A screen's completed items as the Completed timeline draws them (timelineParts): its header, then each local day's items on the spine, newest first. */
-function DoneTimeline({ row, done, now, line }: { row: PriorityRow; done: readonly ItemLine[]; now: number; line: (item: ItemLine) => ReactNode }) {
+function DoneTimeline({ row, done, progress, now, line }: { row: PriorityRow; done: readonly ItemLine[]; progress: readonly PriorityProgressEvent[]; now: number; line: (item: ItemLine) => ReactNode }) {
   const green = useTimelineGreen();
-  const t = useMemo(() => itemsTimeline(done, now), [done, now]);
-  const newest = t.days[0]?.entries[0]?.item;
+  const entries = useMemo(() => progressEntries(progress).map((p) => ({ ...p, at: p.event.at })), [progress]);
+  const t = useMemo(() => pageTimeline<ItemLine, never, ProgressEntry & { at: number }>(done, [], now, undefined, entries), [done, entries, now]);
+  const newest = t.days.flatMap((d) => d.entries).find((e) => e.item)?.item;
   return (
     <RNView style={styles.timeline} testID={`priorities-items-done-list-${row.short_id}`}>
       <TimelineHeader timeline={t} green={green} bars testID={`priorities-items-timeline-${row.short_id}`} />
@@ -120,7 +128,9 @@ function DoneTimeline({ row, done, now, line }: { row: PriorityRow; done: readon
         <RNView key={day.key} testID={`priorities-items-day-${day.key}`}>
           <TimelineSpine index={i} days={t.days.length} green={green} />
           <TimelineDayLabel label={day.label} />
-          {day.entries.map(({ item }) => (
+          {day.entries.map(({ item, progress: p }) => p ? (
+            <ProgressHistoryEntry key={`progress:${p.kind}:${p.at}`} entry={p} />
+          ) : item && (
             <RNView key={`${item.kind}:${item.id}`} style={styles.entry}>
               <RNView style={styles.entryNode}><TimelineNode closed={closedUnfinished(item)} newest={item === newest} green={green} nodeID={`priorities-items-node-${item.short_id}`} /></RNView>
               <RNView style={styles.entryLine}>{line(item)}</RNView>
