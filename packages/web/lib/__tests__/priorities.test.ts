@@ -442,4 +442,13 @@ describe("prioritySig", () => {
     expect(changed(base.items, { items_cut: true })).toBe(true);
     expect(changed(base.items, { counts: { critical_done: 1, critical_total: 1 } })).toBe(true);
   });
+
+  test("wakes when its session's progress estimate is set, moves, or is reset", () => {
+    const progress = { pct: 40, confidence: "medium", basis: "x", at: 1 } as const;
+    const set = { ...base, progress };
+    expect(changed(base.items, { progress })).toBe(true);
+    expect(prioritySig({ ...set, progress: { ...progress, pct: 45 } })).not.toBe(prioritySig(set));
+    expect(prioritySig({ ...set, progress: { ...progress, at: 2 } })).not.toBe(prioritySig(set));
+    expect(prioritySig({ ...set, progress: undefined })).not.toBe(prioritySig(set));
+  });
 });
