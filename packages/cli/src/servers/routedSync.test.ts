@@ -70,7 +70,7 @@ function boot(s: ServerStore | null = store(), cache: Record<string, string> = {
 }
 
 const create = (svc: SyncService, sessionId: string, projectPath: string) =>
-  svc.createConversation({ userId: ME.user, teamId: ME.team, sessionId, agentType: "claude", projectPath });
+  svc.createConversation({ userId: ME.user, teamId: ME.team, sessionId, agentType: "claude_code", projectPath });
 
 describe("which server a new session goes to", () => {
   test("a folder a rule covers syncs to that rule's server, with that server's token and user, and to no other", async () => {
@@ -156,7 +156,7 @@ describe("one session, one server", () => {
     const svc = boot();
     await create(svc, SESSION_W, "/w/a");
     seen.length = 0;
-    await svc.createConversation({ userId: ME.user, sessionId: SESSION_M, agentType: "claude", projectPath: "/home/me/play", parentConversationId: `conv-of-${SESSION_W}` });
+    await svc.createConversation({ userId: ME.user, sessionId: SESSION_M, agentType: "claude_code", projectPath: "/home/me/play", parentConversationId: `conv-of-${SESSION_W}` });
     expect(seen.map((s) => s.origin)).toEqual([WORK.url]);
   });
 });
@@ -202,6 +202,22 @@ describe("tokens stay with their own server", () => {
     seen.length = 0;
     await svc.updateMessageStatus({ messageId: `msg-${LAB.url}`, status: "injected" } as any);
     expect(seen.map((s) => [s.origin, s.args.api_token])).toEqual([[LAB.url, LAB.token]]);
+  });
+
+  test("an image a lane's message carries is fetched from that lane, and an upload for its conversation goes there too", async () => {
+    answers = (o, p) => (p === "pendingMessages:getPendingMessagesForDaemon" && o === LAB.url ? [{ _id: "m-lab", conversation_id: "conv-lab", content: "x", image_storage_ids: ["st-lab"] }] : null);
+    const svc = boot();
+    await svc.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, { api_token: ME.token, device_id: "d1" });
+    seen.length = 0;
+    await svc.getImageUrl("st-lab");
+    expect(seen.map((s) => [s.origin, s.args.api_token])).toEqual([[LAB.url, LAB.token]]);
+    seen.length = 0;
+    await svc.getImageUrl("st-unseen");
+    expect(seen.map((s) => s.origin)).toEqual([ME.url]);
+    seen.length = 0;
+    await svc.offloadImages([{ images: [{ mediaType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==" }] }], "conv-lab");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((s) => s.origin === LAB.url && !s.text.includes(ME.token) && !s.text.includes(WORK.token))).toBe(true);
   });
 });
 
@@ -254,7 +270,7 @@ describe("what a server sees of the machine", () => {
 describe("a machine with no extra server", () => {
   test("gets the plain SyncService, writes nothing, and sends the very request it always did", async () => {
     answers = () => "conv-1";
-    const params = { userId: ME.user, teamId: ME.team, sessionId: SESSION_M, agentType: "claude" as const, projectPath: "/home/me/play", startedAt: 5 };
+    const params = { userId: ME.user, teamId: ME.team, sessionId: SESSION_M, agentType: "claude_code" as const, projectPath: "/home/me/play", startedAt: 5 };
     const plain = new SyncService({ convexUrl: ME.url, authToken: ME.token, userId: ME.user });
     await plain.createConversation(params);
     const direct = seen.splice(0);

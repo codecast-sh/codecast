@@ -1958,7 +1958,7 @@ async function flushRemoteLogsViaHttp(): Promise<void> {
   const token = remoteLogToken();
   if (!siteUrl || !token) return;
 
-  const logsToSend = remoteLogQueue.splice(0, 100);
+  const logsToSend = (await import("./servers/boot.js")).uploadableLogs(remoteLogQueue.splice(0, 100));
   const logsWithMeta = logsToSend.map(l => ({
     ...l,
     daemon_version: daemonVersion,
@@ -4281,7 +4281,7 @@ export function freezeBeatFields(freeze: LoopFreezeSummary): {
   };
 }
 
-async function syncHealthFields(): Promise<{
+async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
   pending_sync_count: number;
   oldest_pending_ms: number;
   pending_sync_messages: number;
@@ -4299,7 +4299,7 @@ async function syncHealthFields(): Promise<{
   boot_pacing_reason: string;
 }> {
   const { readStuckSyncs } = await import("./syncHealth.js");
-  const health = retryQueueRef?.getHealth(readStuckSyncs());
+  const health = retryQueueRef?.getHealth(readStuckSyncs(), owns ?? (await import("./servers/boot.js")).defaultOwns());
   return {
     pending_sync_count: health?.pending ?? 0,
     oldest_pending_ms: health?.oldestPendingMs ?? 0,
@@ -5980,7 +5980,7 @@ async function sendHeartbeat(): Promise<void> {
     // the fetch aborted before the first byte left, the outage clock read
     // "backend down", and self-heal restarted a healthy daemon every half
     // hour (2026-09-15). The timer bounds the network round trip only.
-    const body = JSON.stringify({
+    const body = JSON.stringify((await import("./servers/boot.js")).defaultBeat({
         api_token: config.auth_token,
         version: daemonVersion || "unknown",
         platform,
@@ -6068,7 +6068,7 @@ async function sendHeartbeat(): Promise<void> {
         // This machine's place on its tailnet (peer-transport.md); null when it is on none.
         tailnet,
         ...await syncHealthFields(),
-    });
+    }));
     // Bound the request: an untimed fetch here can hang indefinitely (observed
     // on a long-running daemon), starving device presence. Fail fast + retry.
     const response = await fetch(`${siteUrl}/cli/heartbeat`, {
@@ -11112,7 +11112,7 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
       (m) => Array.isArray(m.images) && m.images.some((i: any) => i?.data && !i?.storageId),
     );
     if (hasInlineImage) {
-      await deps.syncService.offloadImages(params.messages as any);
+      await deps.syncService.offloadImages(params.messages as any, params.conversationId);
       deps.retryQueue.persistNow();
     }
     await deps.syncService.addMessages({ ...params, reconcileRemoteExisting: true });
@@ -11591,7 +11591,7 @@ async function syncMessagesBatch(
     catch (err) { dispatchRefused = true; throw err; }
   } : undefined;
   const prepared = messages.map(prepMessageForSync);
-  await syncService.offloadImages(prepared);
+  await syncService.offloadImages(prepared, conversationId);
   guard?.();
   if (retryQueue.hasPendingConversation(conversationId)) {
     log(`Conversation ${conversationId.slice(0, 12)} already has retry backlog; buffering ${messages.length} new msgs into retry queue`);
@@ -22419,7 +22419,7 @@ async function sweepLevelCheckouts(sessionIds: string[]): Promise<void> {
   // Off the sweep's path: a checkout's first attribution reads up to two weeks of transcripts, and levels keep their minute.
   if (!checkoutReportInProgress) {
     checkoutReportInProgress = true;
-    void reportCheckoutsAfterSweep(outcomes, send ?? (async () => "failed" as const)).finally(() => { checkoutReportInProgress = false; });
+    void reportCheckoutsAfterSweep((await import("./servers/boot.js")).defaultFolders(outcomes), send ?? (async () => "failed" as const)).finally(() => { checkoutReportInProgress = false; });
   }
 }
 
@@ -31782,10 +31782,8 @@ async function main(): Promise<void> {
     log(`Excluded paths: ${config.excluded_paths}`);
   }
 
-  const syncService = new SyncService({
-    convexUrl,
-    authToken: config.auth_token,
-    userId: config.user_id,
+  const syncService = (await import("./servers/boot.js")).createDaemonSync({
+    convexUrl, config, log, conversationCache: readConversationCache,
   });
   syncServiceRef = syncService;
   // Before any transcript is read: redactSecrets replaces this machine's real
@@ -31826,6 +31824,7 @@ async function main(): Promise<void> {
   syncService.setDeliveryEchoes(deliveryEchoLedger());
   // Every refusal counts, from any loop; once rejected, no call leaves this client until a heartbeat lands or `cast auth`.
   syncService.setTokenRejectionHooks({ rejected: handleAuthFailure, blocked: tokenRejected });
+  void import("./servers/boot.js").then(({ startLanes }) => startLanes({ log, execute: executeCommandBatch, defaultConfig: readConfig, version: daemonVersion || "unknown", bootId: BOOT_ID, health: syncHealthFields }));
   // The last beat's answer, until this boot's first beat: a session resumed
   // at boot launches before it. Known and accepted: if the feature was turned
   // off while the daemon was down, the sessions launched before that first
@@ -34551,7 +34550,7 @@ async function main(): Promise<void> {
           // Never awaited: the frames are cut in the background and the row
           // waits as a hold (retry count untouched), so every other session's
           // delivery goes on meanwhile.
-          const out = screenRecordingForDelivery(msg._id, messageContent, msg.created_at ?? Date.now(), { conversationId: String(msg.conversation_id), senderUserId: String(msg.from_user_id ?? "") }, { siteUrl: getSiteUrl(), apiToken: getAuthToken() }, (line) => logDelivery(`${tag} ${line}`));
+          const out = screenRecordingForDelivery(msg._id, messageContent, msg.created_at ?? Date.now(), { conversationId: String(msg.conversation_id), senderUserId: String(msg.from_user_id ?? "") }, await (await import("./servers/boot.js")).credsFor(String(msg.conversation_id), { siteUrl: getSiteUrl(), apiToken: getAuthToken() }), (line) => logDelivery(`${tag} ${line}`));
           if (out.wait) {
             logDelivery(`HELD: ${tag} cutting frames or waiting on its words`);
             releaseInFlight();

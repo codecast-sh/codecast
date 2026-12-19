@@ -43,7 +43,7 @@ export type LaneCommand = { id: string; command: string; args?: string };
 export type LaneDeps = {
   routed: RoutedSync;
   /** The machine's identity and health as every beat carries it: version, platform, pid, device id and label, boot id. */
-  machine: () => Promise<Record<string, unknown>>;
+  machine: (server: string) => Promise<Record<string, unknown>>;
   /** config.json as the daemon reads it, for the settings a command handler reads. */
   defaultConfig: () => Config | null;
   /** The daemon's own batch executor, handed a config that names this lane's server. */
@@ -120,7 +120,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
       return;
     }
     try {
-      const body = JSON.stringify({ api_token: token, ...(await deps.machine()) });
+      const body = JSON.stringify({ api_token: token, ...(await deps.machine(name)) });
       const response = await fetch(`${siteOf(entry.url)}/cli/heartbeat`, { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15_000), body });
       if (response.status === 401) { deps.routed.noteRejected(name); return; }
       if (!response.ok) { deps.log(`[SERVERS] ${name}: heartbeat failed: ${response.status}`); return; }
@@ -149,7 +149,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
     };
     try {
       const client = deps.routed.service(name).getSubscriptionClient();
-      deps.machine().then((m) => {
+      deps.machine(name).then((m) => {
         if (stopped) return;
         unsubs.set(name, client.onUpdate("users:getMyPendingCommands" as any, { api_token: token, device_id: m.device_id, boot_id: m.boot_id }, (cmds: LaneCommand[]) => { void run(name, cmds ?? [], "SUBSCRIPTION"); }, again));
       }).catch(again);

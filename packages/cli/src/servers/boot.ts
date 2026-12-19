@@ -16,7 +16,10 @@ import * as path from "node:path";
 import { LEDGER_FILE, ServerLedger } from "./ledger.js";
 import { RoutedSync, type LaneEntry } from "./routedSync.js";
 import { readServerStore, type StoredServer } from "./store.js";
-import { DEFAULT_SERVER } from "./rules.js";
+import { DEFAULT_SERVER, ServerConfigError, folderIsRuled, resolveServerForFolder } from "./rules.js";
+import { startServerLanes, type LaneCommand } from "./lanes.js";
+import { hasTmux } from "../tmux.js";
+import { deviceId, deviceLabel, stableHostnameAsync } from "../remote/device.js";
 
 let current: RoutedSync | null = null;
 
@@ -73,4 +76,88 @@ export function createDaemonSync(opts: {
   current = routed;
   opts.log(`[SERVERS] default plus ${lanes.size} extra server(s): ${[...lanes.keys()].join(", ") || "none"}; ${store.rules.length} folder rule(s)`);
   return routed.asSyncService();
+}
+
+/** The site URL and token to reach a conversation's own server: `fallback` (the default's) unless the conversation was synced to an extra server. */
+export async function credsFor<T extends { siteUrl: string | null; apiToken: string | null }>(conversationId: string, fallback: T): Promise<T> {
+  const name = current?.ledger.serverOf(conversationId);
+  if (!current || !name || name === DEFAULT_SERVER) return fallback;
+  const lane = current.laneEntry(name);
+  const token = lane?.token();
+  if (!lane || !token) throw new ServerConfigError(`this machine is not signed in to server ${name}, which holds this session: run cast server login ${name}`);
+  return { ...fallback, siteUrl: lane.url.replace(".cloud", ".site"), apiToken: token };
+}
+
+/** Whether an id (a conversation, a session) syncs to `server`: what a per-server report counts or lists. */
+export function owns(server: string): ((id: string) => boolean) | undefined {
+  return current ? (id) => (current!.ledger.serverOf(id) ?? DEFAULT_SERVER) === server : undefined;
+}
+
+/** What the default server's own reports may count: undefined (everything) on a single-server machine. */
+export function defaultOwns(): ((id: string) => boolean) | undefined {
+  return owns(DEFAULT_SERVER);
+}
+
+/**
+ * The default server's heartbeat body as it may go out: the folders and
+ * repositories it lists are the ones its own sessions work in. Untouched on a
+ * single-server machine.
+ */
+export function defaultBeat<T extends Record<string, unknown>>(body: T): T {
+  if (!current) return body;
+  const mine = (folder: string) => resolveServerForFolder(current!.rules(), folder) === DEFAULT_SERVER;
+  const out: Record<string, unknown> = { ...body };
+  if (Array.isArray(out.local_project_roots)) out.local_project_roots = out.local_project_roots.filter((f) => typeof f === "string" && mine(f));
+  if (Array.isArray(out.git_plane)) out.git_plane = out.git_plane.filter((r) => typeof r?.root === "string" && mine(r.root));
+  return out as T;
+}
+
+/** The items whose `root` folder the default server owns: what the default server may be told about. All of them on a single-server machine. */
+export function defaultFolders<T extends { root: string }>(items: T[]): T[] {
+  return current ? items.filter((i) => resolveServerForFolder(current!.rules(), i.root) === DEFAULT_SERVER) : items;
+}
+
+/** Whether a line of the daemon's own log may go to the default server: not when it names a session or a folder that belongs to another. */
+export function logBelongsToDefault(message: string): boolean {
+  if (!current) return true;
+  for (const m of message.matchAll(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi)) {
+    const owner = current.ledger.serverOf(m[0]);
+    if (owner && owner !== DEFAULT_SERVER) return false;
+  }
+  for (const m of message.matchAll(/(?:^|[\s"'=(:,])((?:\/|~\/)[^\s"'),;]+)/g)) {
+    if (folderIsRuled(current.rules(), m[1]) && resolveServerForFolder(current.rules(), m[1]) !== DEFAULT_SERVER) return false;
+  }
+  return true;
+}
+
+/** The logs the default server may receive: those that name nothing of another server's work. All of them on a single-server machine. */
+export function uploadableLogs<T extends { message: string }>(logs: T[]): T[] {
+  return current ? logs.filter((l) => logBelongsToDefault(l.message)) : logs;
+}
+
+/** Start each extra server's heartbeat and command loops. Nothing starts on a single-server machine. */
+export function startLanes(opts: {
+  log: (line: string) => void;
+  execute: Parameters<typeof startServerLanes>[0]["execute"];
+  defaultConfig: () => Config | null;
+  version: string;
+  bootId: string;
+  /** The daemon's sync backlog numbers, counted for the ids `owns` accepts. */
+  health: (owns?: (id: string) => boolean) => Promise<Record<string, unknown>>;
+}): (() => void) | null {
+  const routed = current;
+  if (!routed || routed.laneNames().length === 0) return null;
+  return startServerLanes({
+    routed,
+    log: opts.log,
+    execute: opts.execute as (cmds: LaneCommand[], config: Config, source: string) => Promise<void>,
+    defaultConfig: opts.defaultConfig,
+    rules: () => routed.rules(),
+    home: () => process.env.HOME || "",
+    defaultUrl: () => opts.defaultConfig()?.convex_url,
+    machine: async (server) => ({
+      version: opts.version, platform: process.platform, pid: process.pid, has_tmux: hasTmux(), device_id: deviceId(), device_label: deviceLabel(),
+      boot_id: opts.bootId, device_hostname: await stableHostnameAsync(), ...(await opts.health(owns(server))),
+    }),
+  });
 }

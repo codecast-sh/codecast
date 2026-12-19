@@ -56,6 +56,8 @@ function note(access: LaneAccess, server: string, rows: unknown): unknown {
     const r = row as Record<string, unknown>;
     if (typeof r._id === "string") access.remember(r._id, server);
     if (typeof r.conversation_id === "string") access.remember(r.conversation_id, server);
+    // A storage id is only good on the server that holds the file.
+    for (const id of [r.image_storage_id, ...(Array.isArray(r.image_storage_ids) ? r.image_storage_ids : [])]) if (typeof id === "string") access.remember(id, server);
     if (server === DEFAULT_SERVER) return row;
     const { spread_next: _next, ...rest } = r;
     return rest;
@@ -89,19 +91,20 @@ export class MuxHttpClient {
 
   private async feed(name: string, args: any, rest: any[]): Promise<any> {
     const joined: unknown[] = [];
+    let other: unknown;
     for (const server of this.access.names()) {
       if (server !== DEFAULT_SERVER && this.access.isRejected(server)) continue;
       try {
         const rows = await this.access.client(server).query(name, argsFor(this.access, server, args), ...rest);
         const noted = note(this.access, server, rows);
-        if (!Array.isArray(noted)) return noted;
-        joined.push(...noted);
+        if (Array.isArray(noted)) joined.push(...noted);
+        else if (server === DEFAULT_SERVER) other = noted;
       } catch (err) {
         if (server === DEFAULT_SERVER) throw err;
         this.laneFailed(server, err);
       }
     }
-    return joined;
+    return joined.length === 0 && other !== undefined ? other : joined;
   }
 
   private laneFailed(server: string, err: unknown): void {

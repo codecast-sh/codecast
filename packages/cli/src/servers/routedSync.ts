@@ -82,6 +82,11 @@ export class RoutedSync {
     return this.deps.ledger;
   }
 
+  /** The folder rules in force. */
+  rules(): readonly ServerRule[] {
+    return this.deps.rules;
+  }
+
   /** Names of the extra servers this machine is configured for. */
   laneNames(): string[] {
     return [...this.deps.lanes.keys()];

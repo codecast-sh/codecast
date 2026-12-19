@@ -563,7 +563,8 @@ export class RetryQueue {
   //                    the queue is doing.
   // One pass over the queued ops (not the messages on disk), so it stays cheap
   // enough to call on every heartbeat across 100+ sessions.
-  getHealth(stalled: readonly { conversationId?: string; sessionId: string; pendingSince: number; lastSyncedAt?: number }[] = []): {
+  /** `owns` limits the count to the sessions one server holds (servers/boot.ts); left out, everything counts. */
+  getHealth(stalled: readonly { conversationId?: string; sessionId: string; pendingSince: number; lastSyncedAt?: number }[] = [], owns?: (id: string) => boolean): {
     ops: number;
     pending: number;
     messages: number;
@@ -579,7 +580,7 @@ export class RetryQueue {
     const conversations = new Set<string>();
     const addMessagesConversations = new Set<string>();
     let nonAddMessagesOps = 0;
-    const ops = this.getPendingOperations();
+    const ops = this.getPendingOperations().filter((op) => !owns || owns(conversationIdOf(op) ?? String(op.params.sessionId ?? "")));
     for (const op of ops) {
       const age = now - op.createdAt;
       if (age > oldestPendingMs) oldestPendingMs = age;
@@ -594,6 +595,7 @@ export class RetryQueue {
       }
     }
     for (const file of stalled) {
+      if (owns && !owns(file.conversationId ?? file.sessionId)) continue;
       const key = file.conversationId ?? `session:${file.sessionId}`;
       if (!conversations.has(key)) nonAddMessagesOps++;
       conversations.add(key);

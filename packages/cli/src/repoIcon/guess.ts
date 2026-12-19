@@ -21,6 +21,7 @@ import { defaultConfigDir, readAuthConfig } from "../config/readAuthConfig.js";
 import { isProjectAllowedToSync } from "../syncScope.js";
 import { SyncService, isMissingFunctionError } from "../syncService.js";
 import { findRepoIcon, type RepoIconFound } from "./find.js";
+import { folderIsDefaults } from "../servers/resolve.js";
 
 /** A checkout that held no icon is looked at again after this long. */
 const RESCAN_MS = 24 * 60 * 60 * 1000;
@@ -124,7 +125,7 @@ let service: SyncService | null = null;
 const reporter = createRepoIconReporter({
   allowed(root) {
     const config = readAuthConfig(defaultConfigDir());
-    return !!config?.auth_token && !isManagedExcludedPath(root, config) && isProjectAllowedToSync(root, config);
+    return !!config?.auth_token && !isManagedExcludedPath(root, config) && isProjectAllowedToSync(root, config) && folderIsDefaults(root);
   },
   find: findRepoIcon,
   async send(payload) {
