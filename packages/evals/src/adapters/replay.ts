@@ -7,7 +7,7 @@ import type { CheckResult, ConvoMessage, Freeze, GateResult, Replayer, ReplayOpt
 import { summarizeRunFolder } from '@platform/evals/fs';
 import { passMarkRule, statusPassRule } from '@platform/evals/analysis';
 
-import { runFolderName, writeRunFolder, type RunJson } from '../layout';
+import { claimRunFolder, writeRunFolder, type RunJson } from '../layout';
 import { GUARD_CAST, GUARD_STAMP, homePaths } from '../paths';
 import { diskSources, freezeSha, pinHead, type DiskSources } from '../provenance';
 import { loggedArgv } from '../served';
@@ -346,8 +346,7 @@ export async function replayRep(p: PreparedFreeze, rep: number, reps: number, o:
   const { f, meta, impl, root, model, scenario, run, loaded, mismatch } = p;
   const spent = o.spent ?? { usd: 0 };
   if (spent.stoppedBy) return { summary: null, crashed: false, stopped: true };
-  const startedAt = Date.now();
-  const dir = join(root, runFolderName(meta.id, f.id, rep, startedAt));
+  const { dir, at: startedAt } = claimRunFolder(root, meta.id, f.id, rep, Date.now());
   const base = { dir, freeze: f, scenario, rep, startedAt };
   const lane = ((spent.lanes ??= {})[`${meta.id} ${model}`] ??= { est: o.estPerRep ?? 0, peak: o.peakPerRep ?? 0, running: 0, done: 0, doneUsd: 0 });
   const [reserved, next] = [reservedUsd(spent), laneRepUsd(lane)];
