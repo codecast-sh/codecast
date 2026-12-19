@@ -25,6 +25,7 @@ import { MARK_BY_ID } from "../../lib/marks";
 import { changeMarkId } from "../../lib/marks/changes";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
+import { useT } from "../../hooks/useI18n";
 import "./changeCard.css";
 import "./priorityCard.css";
 
@@ -229,6 +230,7 @@ function Answers({ total, ticked, suggested, onAnswer, keys }: { total: number; 
       : { label: `${acceptLabel(ticked.length, total)}${sameIds(ticked, suggested) ? " (Suggested)" : ""}`, description: "They show on your priorities page now. Undo from there." },
     { label: "Accept none", description: "These merges won't be proposed again." },
   ];
+  const t = useT();
   const send = () => {
     const text = box.current?.value.trim();
     if (text) onAnswer({ kind: "text", text });
@@ -236,9 +238,9 @@ function Answers({ total, ticked, suggested, onAnswer, keys }: { total: number; 
   return (
     <div className="pcc-answers" data-pcc-answers>
       <div className="pcc-write" data-pcc-write>
-        <Textarea ref={box} rows={2} placeholder="Say what the pass got wrong, in your own words" aria-label="What the pass got wrong" onChange={(e) => setWordsTyped(!!e.target.value.trim())} />
+        <Textarea ref={box} rows={2} placeholder={t("Say what the pass got wrong, in your own words")} aria-label={t("What the pass got wrong")} onChange={(e) => setWordsTyped(!!e.target.value.trim())} />
         <div className="pcc-write-actions">
-          <Button type="button" size="sm" variant="outline" onClick={send} disabled={!wordsTyped} data-pcc-send>Send</Button>
+          <Button type="button" size="sm" variant="outline" onClick={send} disabled={!wordsTyped} data-pcc-send>{t("Send")}</Button>
         </div>
       </div>
       <DecisionOptionList
