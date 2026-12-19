@@ -26,11 +26,12 @@ export async function disputedSince(call: Call, taskId: string, conversationId: 
  */
 export async function holdUnchanged(o: {
   hold: boolean; nodeId: string; context: Record<string, string>; subject: { shortId: string; conversationId: string }; sentAt: number; taskId?: string; call: Call;
-  say: (note: string) => Promise<unknown>; tell: (body: string) => Promise<unknown>; count: () => Promise<number>; first: NodeOutcome; again: (count: number) => Promise<NodeOutcome>;
+  say: (note: string) => Promise<unknown>; told?: boolean; tell: (body: string) => Promise<unknown>; count: () => Promise<number>; first: NodeOutcome; again: (count: number) => Promise<NodeOutcome>;
 }): Promise<NodeOutcome> {
   const { taskId, subject, context } = o;
   let outcome = o.first;
-  let told = false;
+  // Told already before a resume: the session has the message, and a second costs it a turn.
+  let told = !!o.told;
   const heldAt = Date.now();
   while (outcome === "success" && o.hold && taskId && context[`${o.nodeId}.moved`] === "false" && !context["change_landed"] && !(await disputedSince(o.call, taskId, subject.conversationId, o.sentAt))) {
     const blocker = await taskWaiting(o.call, taskId).catch(() => null);

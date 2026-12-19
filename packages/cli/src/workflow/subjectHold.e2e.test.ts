@@ -6,7 +6,7 @@ import { parseWorkflowSource } from "./parser";
 import { HAND_KILLED, HELD_UNCHANGED } from "@codecast/shared/contracts/lineWords";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { CONV, git, server, start, useSandbox, world as made } from "./subjectStation.testkit";
+import { CONV, git, graphIn, server, start, useSandbox, world as made } from "./subjectStation.testkit";
 
 useSandbox();
 
@@ -98,5 +98,77 @@ describe("a subject station that holds an unchanged change", () => {
     expect(outcome).toBe("failed");
     expect(s.holds()).toHaveLength(0);
     expect(s.briefs().length).toBeGreaterThan(1);
+  }, 60_000);
+});
+
+// A runner that stops mid-wait (a restart, a sleep) is resumed by its daemon at the station it stood in. ct-113672's
+// Fix findings sent its subject the same findings three times in one visit, once per restart, each a turn spent on a
+// change that had not moved (ct-114674).
+describe("a runner resumed while its subject station waits", () => {
+  /** The server, playing a session that takes a turn and pins blocked once `enough` (what it was sent) says the runner
+   *  has gone as far as wanted, and then ends the run, as a runner parked on that pin reads before it stops. */
+  function stopping(enough: (sent: any[]) => boolean, count?: number) {
+    let stop = false;
+    // The turn shows a read after the stop, so a wait started at the stop (the hold's, after its message) sees it.
+    let reads = 0;
+    const play = server(() => {}, { row: () => (stop ? { message_count: (count ?? 40) + (++reads > 1 ? 15 : 10) } : count ? { message_count: count } : {}) });
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      const route = String(url).replace(/^https?:\/\/[^/]+/, "");
+      stop ||= enough(play.sent());
+      const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+      if (stop && route === "/cli/sessions/state/get") return reply({ state: "Waiting on ct-8", status: "blocked", at: Date.now() });
+      if (stop && route === "/cli/workflow-runs/poll-gate") return reply({ status: "failed" });
+      return inner(url, init);
+    }) as typeof fetch;
+    return play;
+  }
+  const resume = { status: "running", current_node_id: "fix_check", node_statuses: [{ node_id: "start", status: "completed", completed_at: 1 }] };
+  // The session fixes the change in the run's worktree, which the refreeze reads, while the runner is down.
+  const fixInRunTree = (root: string) => fs.writeFileSync(path.join(root, ".codecast", "worktrees", "change-ct-9", "a.txt"), "good\n");
+  const briefs = (sent: any[]) => sent.filter((m) => /^Check failed/.test(m.body));
+  const told = (sent: any[]) => sent.filter((m) => /did not send your change back/.test(m.body));
+
+  test("waits on the brief it already sent rather than sending it again", async () => {
+    const { root } = world("bad\n");
+    const graph = graphIn(root);
+    const first = stopping((sent) => briefs(sent).length > 0);
+    expect((await start(root, graph)).outcome).toBe("failed");
+    expect(briefs(first.sent())).toHaveLength(1);
+    fixInRunTree(root);
+    const second = server(() => {}, { row: () => ({ message_count: 90 }) });
+    const { outcome } = await start(root, graph, { run: { resume } as any });
+    expect(outcome).toBe("completed");
+    expect(briefs(second.sent())).toHaveLength(0);
+  }, 60_000);
+
+  test("a held station resumed does not brief or tell the session again, and goes on once the change moves", async () => {
+    const { root } = world("bad\n");
+    const graph = holding(root);
+    const first = stopping((sent) => told(sent).length > 0);
+    expect((await start(root, graph)).outcome).toBe("failed");
+    expect(briefs(first.sent())).toHaveLength(1);
+    expect(told(first.sent())).toHaveLength(1);
+    fixInRunTree(root);
+    const second = server(() => {}, { row: () => ({ message_count: 90 }) });
+    const { outcome } = await start(root, graph, { run: { resume } as any });
+    expect(outcome).toBe("completed");
+    expect(briefs(second.sent())).toHaveLength(0);
+    expect(told(second.sent())).toHaveLength(0);
+  }, 60_000);
+
+  test("a held station resumed whose session's next turn still leaves the change as it was does not tell it again", async () => {
+    const { root } = world("bad\n");
+    const graph = holding(root);
+    const first = stopping((sent) => told(sent).length > 0);
+    expect((await start(root, graph)).outcome).toBe("failed");
+    expect(told(first.sent())).toHaveLength(1);
+    // The session takes a turn and changes nothing; the run then ends while it waits.
+    const until = Date.now() + 1500;
+    const second = stopping(() => Date.now() > until, 90);
+    expect((await start(root, graph, { run: { resume } as any })).outcome).toBe("failed");
+    expect(second.calls.some((c) => c.route === "/cli/workflow-runs/progress" && /not checked again/.test(c.body.waiting_on_session?.note ?? ""))).toBe(true);
+    expect(briefs(second.sent())).toHaveLength(0);
+    expect(told(second.sent())).toHaveLength(0);
   }, 60_000);
 });

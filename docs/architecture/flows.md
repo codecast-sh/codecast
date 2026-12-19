@@ -465,7 +465,13 @@ pin. A dry run and a run with no subject park nothing.
 Everything the run sends its subject carries a `client_id` of its own (the
 run, what it sends, and a nonce), never one built from visit counts, which
 start over after a person's answer and on a resume: a second Revise brief
-keyed on them was taken for the first and dropped. Briefs
+keyed on them was taken for the first and dropped. A runner that stops while
+a subject station waits (a restart, a machine asleep) does not send the brief
+again when its daemon resumes it: the station keeps the brief in its checkpoint
+(`<node>.brief`: the visit, when it went, the wait under way and whether a hold
+told the session it holds) and waits on that same turn. Sent again, the session
+spent a turn on findings it already had, quoting the stamps of the first
+review (ct-114674). A new attempt (`cast workflow resume`) sends anew. Briefs
 and a gate's answer go out as quiet sends (`sendSessionMessage` `quiet`): like
 a trigger's wake, a quiet send from a session leaves a hidden stash and a
 snooze in place, and a closed session's close becomes a hidden stash
