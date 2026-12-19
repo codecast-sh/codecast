@@ -35,8 +35,16 @@ export const PROSE_NEAR_THRESHOLD = 0.6;
 const NEIGHBOUR_NEAR = 0.8;
 /** Scores closer than this are a tie. */
 const TIE = 0.01;
-/** Most blocks a split paragraph or a cross-block quote is looked for across. */
+/** Most blocks a split paragraph or a cross-block quote is looked for across,
+ *  unless the text has more lines than this (a table quoted whole, then split
+ *  into its rows): then as many blocks as it has lines, up to MAX_LINE_RUN. */
 const MAX_RUN = 4;
+const MAX_LINE_RUN = 50;
+
+/** A whole table's text as a web message stored it before tables were split
+ *  into rows (cells joined by tabs), written the way a row reads now: cells
+ *  joined by " | " (web lib/quoteUnits unitText). */
+const tabsAsCells = (text: string) => text.split("\n").map((line) => line.split("\t").map((cell) => cell.trim()).join(" | ")).join("\n");
 
 const norm = (text: string) => text.replace(/[​-‍﻿]/g, "").replace(/\s+/g, " ").trim();
 const clipText = (text: string) => text.slice(0, PROSE_ANCHOR_MAX_CHARS);
@@ -116,8 +124,9 @@ export function resolveProseAnchor(anchor: ProseAnchor, blocks: readonly string[
   const text = clipText(anchor.text);
   const want = norm(text);
   const normBlocks = blocks.map((b) => norm(clipText(b)));
-  // Blocks i..i+k as one text.
+  // Blocks i..i+k as one text, for k below maxRun.
   const run = (i: number, k: number) => blocks.slice(i, i + k + 1).join("\n");
+  const maxRun = Math.max(MAX_RUN, Math.min(MAX_LINE_RUN, text.split("\n").length));
 
   const tiers: Array<[ProseMatch, () => Candidate[]]> = [
     ["exact", () => blocks.flatMap((b, i) => (clipText(b) === text ? [{ index: i, end: i, base: 1 }] : []))],
@@ -125,7 +134,7 @@ export function resolveProseAnchor(anchor: ProseAnchor, blocks: readonly string[
     ["split", () => {
       const found: Candidate[] = [];
       for (let i = 0; i < blocks.length; i++) {
-        for (let k = 1; k < MAX_RUN && i + k < blocks.length; k++) {
+        for (let k = 1; k < maxRun && i + k < blocks.length; k++) {
           if (norm(clipText(run(i, k))) === want) found.push({ index: i, end: i + k, base: 1 });
         }
       }
@@ -143,7 +152,7 @@ export function resolveProseAnchor(anchor: ProseAnchor, blocks: readonly string[
           continue;
         }
         // A selection can run past the end of the block it started in.
-        for (let k = 1; k < MAX_RUN && i + k < blocks.length; k++) {
+        for (let k = 1; k < maxRun && i + k < blocks.length; k++) {
           const at = norm(run(i, k)).indexOf(want);
           if (at >= 0) {
             if (at < own.length) found.push({ index: i, end: i + k, base: 1 });
@@ -181,6 +190,9 @@ export function resolveProseAnchor(anchor: ProseAnchor, blocks: readonly string[
     return { state: "ambiguous", index: clampIndex(from, blocks.length)!, from, candidates: top.map((c) => c.index) };
   }
 
+  // Tabbed text that no block holds is a whole table quoted on the web before
+  // its rows became blocks of their own: read it the way those rows read now.
+  if (text.includes("\t")) return resolveProseAnchor({ ...anchor, text: tabsAsCells(anchor.text) }, blocks);
   return outdated(anchor, normBlocks);
 }
 
