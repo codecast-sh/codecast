@@ -2,6 +2,7 @@
 // shown by the recent-projects picker. Pure (shared contracts only) so it can be unit
 // tested with `bun test` (see projectPaths.test.ts).
 
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { checkoutRootOfPath, deepestRootHolding, isHomeDirectoryPath } from "@codecast/shared/contracts";
 
 /** Temp dirs and bare home directories or shallower: never a real project. */
@@ -233,7 +234,7 @@ export function pickInheritedGitMeta(
     if (t > bestT) { bestT = t; best = s; }
   }
   return {
-    git_remote_url: best?.git_remote_url ?? null,
+    git_remote_url: normalizeRemoteAddress(best?.git_remote_url ?? null),
     git_root: best?.git_root ?? null,
   };
 }

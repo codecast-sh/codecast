@@ -1,3 +1,4 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { v } from "convex/values";
 import { internalQuery, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -66,7 +67,7 @@ export const conversationPage = internalQuery({
         model: c.model ?? null,
         project_path: c.project_path ?? null,
         git_root: c.git_root ?? null,
-        git_remote_url: c.git_remote_url ?? null,
+        git_remote_url: normalizeRemoteAddress(c.git_remote_url ?? null),
         started_at: c.started_at,
         updated_at: c.updated_at,
         message_count: c.message_count,

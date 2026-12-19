@@ -64,6 +64,8 @@ describe("a team id the caller does not belong to scopes to nothing", () => {
     expect(stranger.conversations).toEqual([]);
     const mate = await run(listConversations, ctx(db, MATE), { filter: "team", activeTeamId: VTEAM });
     expect(mate.conversations.map((c: any) => c.title)).toContain("prod database rotation");
+    // ct-114576: the team feed shows the remote without userinfo.
+    expect(mate.conversations.find((c: any) => c.title === "prod database rotation").git_remote_url).toBe("https://github.com/corp/app.git");
   });
 
   test("searchConversationTitles", async () => {
@@ -112,6 +114,8 @@ describe("a share-link viewer gets the transcript, not the owner's setup", () =>
       const mconv = mate.conversation ?? mate;
       expect(mconv.user.email).toBe("victim.person@corp.test");
       expect(mconv.owner_device_id).toBe("dev-victim");
+      // ct-114576: a teammate sees the remote without userinfo.
+      expect(mconv.git_remote_url).toBe("https://github.com/corp/app.git");
     });
   }
 });

@@ -1,5 +1,7 @@
-// How the daemon's sync answers the server refusing it: the write budget
-// (WriteBudgetBackoff) and a rejected api token (tokenGatedFetch).
+// How the daemon's sync client is wrapped: how it answers the server refusing
+// it (the write budget, WriteBudgetBackoff, and a rejected api token,
+// tokenGatedFetch), and what it normalizes on the way out (remote addresses).
+import { withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
 
 // ---- The write budget --------------------------------------------------------
 // The Convex deployment caps bytes written per second across every caller.
@@ -140,6 +142,22 @@ export function gateOnTokenRejection<C extends { query: any; mutation: any; acti
         throw err;
       }
     };
+  }
+  return client;
+}
+
+// ---- Remote addresses ---------------------------------------------------------
+
+/**
+ * The client with every call's remote-address fields (git_remote_url,
+ * remote_url) normalized before they leave the machine: `git remote get-url
+ * origin` reports a URL's userinfo as the clone was made, and what the server
+ * stores about a session is read by everyone it is shared with.
+ */
+export function withNormalizedOutgoingRemotes<C extends { query: any; mutation: any; action: any }>(client: C): C {
+  for (const method of ["query", "mutation", "action"] as const) {
+    const call = client[method].bind(client);
+    (client as any)[method] = (name: unknown, args?: unknown, ...rest: unknown[]) => call(name, withNormalizedRemotes(args), ...rest);
   }
   return client;
 }

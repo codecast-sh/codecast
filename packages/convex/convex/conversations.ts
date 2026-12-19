@@ -5,6 +5,7 @@ import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
+import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
 import { wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
@@ -1139,14 +1140,12 @@ export function conversationForAccess<T extends Record<string, any>>(
   if (access === "team") {
     // Owner-only: the transfer row, and the provider profile named on the owner's machine.
     const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, ...teamConversation } = conversation;
-    return teamConversation as T;
+    // Rows written before the write boundary normalized remotes can still hold userinfo.
+    return withNormalizedRemotes(teamConversation) as T;
   }
   const publicConversation: Record<string, any> = { ...conversation };
   for (const key of SHARE_HIDDEN_CONVERSATION_FIELDS) delete publicConversation[key];
-  if (typeof publicConversation.git_remote_url === "string") {
-    publicConversation.git_remote_url = stripUrlCredentials(publicConversation.git_remote_url);
-  }
-  return publicConversation as T;
+  return withNormalizedRemotes(publicConversation) as T;
 }
 
 /**
@@ -1174,11 +1173,6 @@ const SUMMARY_HIDDEN_CONVERSATION_FIELDS = [
   "image_preview_url",
   "last_comment_excerpt",
 ] as const;
-
-/** A remote URL without its user:password@ part (an https remote can carry a token). */
-function stripUrlCredentials(url: string): string {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
-}
 
 /** The session author as the viewer may see them. A share-link viewer gets the
  *  name the UI would draw (name, else the email's local part) and the avatar,
@@ -2201,6 +2195,7 @@ export const findUserLocalCheckouts = query({
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    args = withNormalizedRemotes(args);
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return [];
     if (!args.git_remote_url) return [];
@@ -2245,7 +2240,7 @@ export async function recordedRepoForFolder(
     .order("desc")
     .take(8);
   const direct = inFolder.find((c) => c.git_remote_url && c.git_root);
-  if (direct) return { git_root: direct.git_root!, git_remote_url: direct.git_remote_url! };
+  if (direct) return { git_root: direct.git_root!, git_remote_url: normalizeRemoteAddress(direct.git_remote_url!) };
   let dir = folder.replace(/\/+$/, "");
   for (let depth = 0; dir && dir !== "/" && depth < 8; depth++) {
     const rows = await ctx.db
@@ -2254,7 +2249,7 @@ export async function recordedRepoForFolder(
       .order("desc")
       .take(4);
     const hit = rows.find((c) => c.git_remote_url);
-    if (hit) return { git_root: dir, git_remote_url: hit.git_remote_url! };
+    if (hit) return { git_root: dir, git_remote_url: normalizeRemoteAddress(hit.git_remote_url!) };
     dir = dir.slice(0, dir.lastIndexOf("/"));
   }
   return null;
@@ -2280,7 +2275,7 @@ export const getProjectInfo = query({
     return {
       project_path: conv.project_path ?? null,
       git_root: conv.git_root ?? repo?.git_root ?? null,
-      git_remote_url: conv.git_remote_url ?? repo?.git_remote_url ?? null,
+      git_remote_url: normalizeRemoteAddress(conv.git_remote_url ?? repo?.git_remote_url ?? null),
       // Resume effort fallback: a session launched with --effort but never
       // switched in-session has no transcript echo to re-pin from; the
       // conversation row is the only durable record.
@@ -3262,7 +3257,7 @@ export const listConversations = query({
             project_path: c.project_path || null,
             git_root: c.git_root || null,
             git_branch: c.git_branch || null,
-            git_remote_url: c.git_remote_url || null,
+            git_remote_url: normalizeRemoteAddress(c.git_remote_url || null),
             // The header's prompt line: HEAD, distance from upstream, dirtiness
             // (conversations.updateGitState).
             git_commit_hash: c.git_commit_hash || null,
@@ -3429,7 +3424,7 @@ export const listConversations = query({
           project_path: c.project_path || null,
           git_root: c.git_root || null,
           git_branch: c.git_branch || null,
-          git_remote_url: c.git_remote_url || null,
+          git_remote_url: normalizeRemoteAddress(c.git_remote_url || null),
           // The header's prompt line: HEAD, distance from upstream, dirtiness
           // (conversations.updateGitState).
           git_commit_hash: c.git_commit_hash || null,
@@ -5483,7 +5478,7 @@ export const exportConversationMessagesPage = query({
         agent_type: conv.agent_type,
         project_path: conv.project_path || null,
         git_root: conv.git_root || null,
-        git_remote_url: conv.git_remote_url || null,
+        git_remote_url: normalizeRemoteAddress(conv.git_remote_url || null),
         model: conv.model || null,
         message_count: conv.message_count || 0,
         started_at: new Date(conv.started_at).toISOString(),
@@ -5628,6 +5623,7 @@ export const updateProjectPath = mutation({
     api_token: v.string(),
   },
   handler: async (ctx, args) => {
+    args = withNormalizedRemotes(args);
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed");
@@ -8920,7 +8916,7 @@ async function enrichInboxSessionRow(
     priority_step_key: null,
     git_root: conv.git_root,
     git_branch: conv.git_branch,
-    git_remote_url: conv.git_remote_url,
+    git_remote_url: normalizeRemoteAddress(conv.git_remote_url),
     agent_type: conv.agent_type,
     model: conv.model ?? null,
     effort: conv.effort ?? null,
@@ -9214,7 +9210,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     priority_step_key: null, // pl-1199 deploy window, as on the row above
     git_root: child.git_root,
     git_branch: child.git_branch,
-    git_remote_url: child.git_remote_url,
+    git_remote_url: normalizeRemoteAddress(child.git_remote_url),
     agent_type: child.agent_type,
     model: child.model ?? null,
     message_count: child.message_count,
@@ -11839,6 +11835,7 @@ export const updateGitState = mutation({
     ))),
   },
   handler: async (ctx, args): Promise<{ updated: boolean }> => {
+    args = withNormalizedRemotes(args);
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Not authenticated");
     const convId = ctx.db.normalizeId("conversations", args.conversation_id);
@@ -13624,6 +13621,7 @@ export const updateSessionId = mutation({
     api_token: v.string(),
   },
   handler: async (ctx, args) => {
+    args = withNormalizedRemotes(args);
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Unauthorized");
 

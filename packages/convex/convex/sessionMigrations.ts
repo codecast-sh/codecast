@@ -1,3 +1,4 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import type { ResourceOffloadIntent } from "@codecast/shared/contracts/resourceOffloadIntent";
 /**
  * Bulk session migration: move MANY sessions between a local machine and a
@@ -603,7 +604,7 @@ export async function performBeginSession(
     to_label: target.label ?? null,
     project_path: conv.project_path ?? null,
     git_root: conv.git_root ?? null,
-    git_remote_url: conv.git_remote_url ?? null,
+    git_remote_url: normalizeRemoteAddress(conv.git_remote_url ?? null),
     worktree_name: conv.worktree_name ?? null,
     worktree_branch: conv.worktree_branch ?? null,
     agent_status: managed?.agent_status ?? null,

@@ -1,3 +1,4 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, internalAction, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -295,7 +296,7 @@ export const webGetTaskDetail = query({
         agent_type: conv.agent_type,
         outcome_type: (conv as any).outcome_type,
         git_branch: (conv as any).git_branch,
-        git_remote_url: conv.git_remote_url,
+        git_remote_url: normalizeRemoteAddress(conv.git_remote_url),
         // Triage/visibility stamps: the client seeds these snapshots into its
         // sessions cache (useOpenLinkedSession), so a stashed/dismissed session
         // must not seed as an active row (ct-42666).

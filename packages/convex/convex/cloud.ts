@@ -10,6 +10,7 @@
  * message delivery, resume on wake — treats it like any other device.
  */
 
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { action, internalQuery, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -328,7 +329,7 @@ export const placementTarget = query({
       cloud_workspace: (conv as any).cloud_workspace ?? null,
       cloud_checkout_path: (conv as any).cloud_checkout_path ?? null,
       cloud_start_from: (conv as any).cloud_start_from ?? null,
-      git_remote_url: conv.git_remote_url ?? null,
+      git_remote_url: normalizeRemoteAddress(conv.git_remote_url ?? null),
       worktree_name: conv.worktree_name ?? null,
       model: conv.model ?? null,
       effort: (conv as any).effort ?? null,

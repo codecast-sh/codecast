@@ -1,3 +1,4 @@
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { labelsOf, noteOrgChange, recordSubject, roleSubject, whereOfBoundary, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
 import { performSetProfile } from "./orgPeople";
 import { readPeopleEvidence } from "./lib/orgPeopleEvidence";
@@ -228,9 +229,10 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
     const p = session.project_path ?? "(no path)";
     bump(m.by_path, p);
     perMember.set(owner, m);
-    const rootKey = raw.git_root ?? raw.git_remote_url;
+    const remote = normalizeRemoteAddress(raw.git_remote_url);
+    const rootKey = raw.git_root ?? remote;
     if (rootKey) {
-      const g = gitRoots.get(rootKey) ?? { git_root: raw.git_root ?? rootKey, remote_url: raw.git_remote_url ?? undefined, repo: extractRepoFromRemoteUrl(raw.git_remote_url) ?? undefined, sessions: 0 };
+      const g = gitRoots.get(rootKey) ?? { git_root: raw.git_root ?? rootKey, remote_url: remote ?? undefined, repo: extractRepoFromRemoteUrl(remote) ?? undefined, sessions: 0 };
       g.sessions++;
       gitRoots.set(rootKey, g);
     }
