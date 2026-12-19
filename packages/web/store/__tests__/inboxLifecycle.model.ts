@@ -235,11 +235,17 @@ export function serverSection(m: Model): Section {
 // livenessHeldAt, hooks/livenessHold.ts).
 export const clientNow = (m: Model) => Math.min(m.t, m.hold.heldAt ?? Infinity);
 
-// A send of the person's this window still waits to confirm, inside the
-// placement bound (inboxOverlays.ts convHasPendingSend with now).
+// A send of the person's this window still waits to confirm: inside the
+// placement bound, or, with no bound, an answer to the open prompt (made since
+// it opened) that the server still holds for a live agent (inboxOverlays.ts
+// convHasPendingSend with now, answerHeldSince). A dead agent's row is not
+// lifted: it reads as the failure it is.
 export function sendInFlight(m: Model): boolean {
   const now = clientNow(m);
-  return m.sends.some((s) => !s.echoed && now - s.at < PENDING_SEND_WORKING_TTL_MS);
+  const f = m.client;
+  const alive = trustedStatus(f, now) !== "stopped" && now - f.lastBeat < HEARTBEAT_ALIVE_MS;
+  const answerSince = f.queued && alive && f.status === "permission_blocked" ? f.statusAt : null;
+  return m.sends.some((s) => !s.echoed && (now - s.at < PENDING_SEND_WORKING_TTL_MS || (answerSince != null && s.at >= answerSince)));
 }
 
 // What this window renders: the shared placement over its own copy of the

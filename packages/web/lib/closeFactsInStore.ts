@@ -8,7 +8,7 @@ import type { CloseFacts } from "@codecast/shared/contracts/closeKind";
 import { closeFactsOf, closeTakesDownOf, nestedInFlightOf, type CloseRow } from "./sessionClose";
 import { isArmedInjectTrigger } from "@codecast/shared/contracts/armedTrigger";
 import type { TaskRow } from "../components/triggerTasks";
-import { convHasPendingSend } from "../store/inboxOverlays";
+import { answerHeldSince, convHasPendingSend } from "../store/inboxOverlays";
 
 export type CloseStore = {
   agentTasks?: Record<string, unknown>;
@@ -22,7 +22,7 @@ export function closeFactsInStore(st: CloseStore, row: CloseRow & { _id: string 
     row,
     (Object.values(st.agentTasks ?? {}) as TaskRow[]).filter((t) => t.originating_conversation_id === row._id && isArmedInjectTrigger(t)).length,
     now,
-    convHasPendingSend(st.pendingMessages?.[row._id], now),
+    convHasPendingSend(st.pendingMessages?.[row._id], now, answerHeldSince(st.sessions?.[row._id], now)),
     nestedInFlightOf(rows, row._id, now),
     closeTakesDownOf(rows, row._id).length,
   );

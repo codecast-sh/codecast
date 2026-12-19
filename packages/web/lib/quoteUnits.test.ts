@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { getQuoteUnits, quoteUnitAt } from "./quoteUnits";
+import { getQuoteUnits, quoteUnitAt, unitText } from "./quoteUnits";
 
 // getQuoteUnits / quoteUnitAt only read tagName, children, parentElement and
 // hasAttribute, so we can exercise the real list-expansion + walk-up logic with
@@ -57,6 +57,36 @@ describe("getQuoteUnits", () => {
     const ol = el("OL", []);
     const content = el("DIV", [ol]);
     expect(units(content)).toEqual([ol] as any);
+  });
+});
+
+describe("tables", () => {
+  test("a table is expanded into one unit per row, header row first", () => {
+    const head = el("TR");
+    const r1 = el("TR");
+    const r2 = el("TR");
+    const intro = el("P");
+    const content = el("DIV", [intro, el("TABLE", [el("THEAD", [head]), el("TBODY", [r1, r2])])]);
+    expect(units(content)).toEqual([intro, head, r1, r2] as any);
+  });
+
+  test("a node inside a cell resolves to its row", () => {
+    const strong = el("STRONG");
+    const r1 = el("TR", [el("TD"), el("TD", [strong])]);
+    const content = el("DIV", [el("TABLE", [el("THEAD", [el("TR")]), el("TBODY", [r1])])]);
+    expect(quoteUnitAt(content as any, strong as any)?.index).toBe(1);
+  });
+
+  test("a table with no rows stays one unit", () => {
+    const table = el("TABLE", []);
+    expect(units(el("DIV", [table]))).toEqual([table] as any);
+  });
+
+  test("a row reads as its cells joined by ' | '", () => {
+    const cell = (text: string) => Object.assign(el("TD"), { innerText: ` ${text}\n` });
+    const row = el("TR", [cell("3"), cell("Each one becomes a priority"), cell("Its goal line")]);
+    expect(unitText(row as any)).toBe("3 | Each one becomes a priority | Its goal line");
+    expect(unitText(Object.assign(el("P"), { innerText: "plain" }) as any)).toBe("plain");
   });
 });
 
