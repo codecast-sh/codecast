@@ -377,6 +377,38 @@ export async function levelCheckout(cwd: string, target: string, opts: { rewritt
 }
 
 /** A blob's object id, as git names the bytes (what `worktreeBlobs` reads back from disk). */
+/** Pathspec bytes per git call: far under ARG_MAX (1 MB on macOS, 2 MB on Linux) with room for the environment. */
+const PATHSPEC_BATCH_BYTES = 128 * 1024;
+
+/** `paths` cut into runs whose pathspec bytes each fit one git command line. */
+export function pathBatches(paths: string[]): string[][] {
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const p of paths) {
+    const size = Buffer.byteLength(p) + 1;
+    if (batch.length && bytes + size > PATHSPEC_BATCH_BYTES) { batches.push(batch); batch = []; bytes = 0; }
+    batch.push(p);
+    bytes += size;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+/**
+ * `git -C root <args> -- <paths>` over batches of paths that each fit a command line, outputs joined in order. A big
+ * jump moves tens of thousands of paths, and one command line holding them all fails E2BIG. Only for commands whose
+ * output is one record per path (ls-files, ls-tree), where running batches apart and joining them answers the same.
+ * Throws when any batch fails.
+ */
+export async function gitOverPaths(root: string, args: string[], paths: string[]): Promise<string> {
+  let out = "";
+  for (const batch of pathBatches(paths)) {
+    out += (await execFileAsync("git", ["-C", root, ...args, "--", ...batch], { encoding: "utf-8", maxBuffer: BLOB_MAX_BUFFER })).stdout;
+  }
+  return out;
+}
+
 const blobSha = (bytes: Buffer) => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 
 /** What a level changed, so a lost swap puts it back: each written file's bytes as its write found them, and the index entries. */
@@ -391,7 +423,7 @@ function fileState(file: string): { link: string } | { bytes: Buffer; mode: numb
 async function priorState(root: string, entries: DiffEntry[]): Promise<Prior> {
   const files: Prior["files"] = new Map();
   const paths = entries.map((e) => e.path);
-  const index = paths.length ? (await execFileAsync("git", ["-C", root, "ls-files", "-s", "-z", "--", ...paths.map((p) => `:(literal)${p}`)], { encoding: "utf-8", maxBuffer: BLOB_MAX_BUFFER })).stdout : "";
+  const index = await gitOverPaths(root, ["ls-files", "-s", "-z"], paths.map((p) => `:(literal)${p}`));
   return { files, index, paths, wrote: new Map() };
 }
 
@@ -422,7 +454,7 @@ async function putBack(root: string, prior: Prior, from: string, now: string): P
   }));
   const before = entriesOf(prior.index);
   const mine = prior.paths.filter((p) => touched.has(p));
-  const committed = mine.length ? entriesOf((await gitTry(root, ["ls-tree", "-z", now, "--", ...mine])) ?? "") : new Map<string, string>();
+  const committed = mine.length ? entriesOf(await gitOverPaths(root, ["ls-tree", "-z", now], mine).catch(() => "")) : new Map<string, string>();
   const lines = prior.paths.map((p) => `${(touched.has(p) ? committed : before).get(p) ?? `0 ${NULL_SHA}`}\t${p}`);
   await withIndexLockRetry(() => git(root, ["update-index", "--index-info"], undefined, lines.join("\n") + "\n"));
 }
@@ -433,7 +465,7 @@ async function putBack(root: string, prior: Prior, from: string, now: string): P
  */
 export async function indexOffTarget(root: string, entries: DiffEntry[]): Promise<string[]> {
   if (!entries.length) return [];
-  const out = (await execFileAsync("git", ["-C", root, "ls-files", "-s", "-z", "--", ...entries.map((e) => `:(literal)${e.path}`)], { encoding: "utf-8", maxBuffer: BLOB_MAX_BUFFER })).stdout;
+  const out = await gitOverPaths(root, ["ls-files", "-s", "-z"], entries.map((e) => `:(literal)${e.path}`));
   const held = new Map<string, string[]>();
   for (const l of out.split("\0").filter(Boolean)) {
     const tab = l.indexOf("\t");

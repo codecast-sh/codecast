@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { indexOffTarget, levelCheckout, treeDiff } from "./level.js";
+import { gitOverPaths, indexOffTarget, levelCheckout, treeDiff } from "./level.js";
 import { isAncestor, replayOnto } from "./replay.js";
 
 const dirs: string[] = [];
@@ -528,5 +528,18 @@ describe("isAncestor", () => {
     const err = await isAncestor(shared, missing, tip).then(() => null, (e: Error) => e.message);
     expect(err).toContain("git could not tell whether e04b9a619c");
     expect(err).toMatch(/not a valid (commit|object) name|bad object/i);
+  });
+});
+
+describe("gitOverPaths", () => {
+  test("a jump's worth of paths, past what one command line holds, answers in batches instead of failing E2BIG", async () => {
+    const { shared } = setup({ "a.txt": "a\n", "dir/b.txt": "b\n", "c d.txt": "c\n" });
+    const absent = Array.from({ length: 20_000 }, (_, i) => `:(literal)deep/${"x".repeat(180)}/missing-${i}.ts`);
+    const real = ["a.txt", "dir/b.txt", "c d.txt"].map((p) => `:(literal)${p}`);
+    const paths = [...absent.slice(0, 7_000), real[0], ...absent.slice(7_000, 14_000), real[1], ...absent.slice(14_000), real[2]];
+    // Over 4 MB of pathspec: one git call holding them all is refused by the kernel (ARG_MAX is 1 MB on macOS, 2 MB on Linux).
+    expect(() => execFileSync("git", ["-C", shared, "ls-files", "-s", "-z", "--", ...paths], { env: ENV })).toThrow(/E2BIG/);
+    const out = await gitOverPaths(shared, ["ls-files", "-s", "-z"], paths);
+    expect(out.split("\0").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1))).toEqual(["a.txt", "dir/b.txt", "c d.txt"]);
   });
 });
