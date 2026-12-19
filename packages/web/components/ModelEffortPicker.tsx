@@ -32,6 +32,7 @@ import { ClaudeProfileModelRows, ClaudeProfileRows, type ClaudeProfileScope } fr
 import { ClaudeProfileGlyph } from "./ClaudeProfileGlyph";
 import { claudeProfilesWithLooks, launchClaudeProfilePick, launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { claudeProfileRowSig, commitClaudeProfilePick, claudeProfileScopeMode, viewerRunsSession } from "../lib/claudeProfilePick";
+import { useLaunchCodexProfile } from "../hooks/useLaunchCodexProfile";
 
 // First-class model/effort control for the web. The commit rails live in
 // lib/modelSwitch.ts (shared with the mobile switcher); this module owns the
@@ -77,10 +78,10 @@ export interface ModelEffortRowsProps {
    *  step goes through the session's own stepping (lib/effortStep: one switch
    *  per run of presses); omitted, it is an ordinary effort pick. */
   onStepEffort?: (dir: 1 | -1) => void;
-  /** New-session picker for Claude Code on a machine that can start provider
-   *  profiles: a profile list above the model list, which then lists the
-   *  chosen profile's own models. */
-  claudeProfile?: ClaudeProfileScope;
+  /** New-session picker for an agent with profiles (Claude Code, Codex) on a
+   *  machine that can start them: a profile list above the model list, which
+   *  then lists the chosen profile's own models. */
+  profileScope?: ClaudeProfileScope;
 }
 
 /**
@@ -99,7 +100,7 @@ export function ModelEffortRows({
   keepOpen = false,
   part,
   onStepEffort,
-  claudeProfile,
+  profileScope,
 }: ModelEffortRowsProps) {
   const { dynamic, featured, all } = useDynamicModels(agentType, ownerDeviceId);
   const [search, setSearch] = useState("");
@@ -232,8 +233,8 @@ export function ModelEffortRows({
   }
   return (
     <div ref={rowsRef}>
-      {claudeProfile && !claudeProfile.locked && <ClaudeProfileRows scope={claudeProfile} keepOpen={keepOpen} />}
-      {claudeProfile?.profile ? <ClaudeProfileModelRows scope={claudeProfile} keepOpen={keepOpen} /> : (
+      {profileScope && !profileScope.locked && <ClaudeProfileRows scope={profileScope} keepOpen={keepOpen} />}
+      {profileScope?.profile ? <ClaudeProfileModelRows scope={profileScope} keepOpen={keepOpen} /> : (
         <>
           <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Model</DropdownMenuLabel>
           {models.map(modelRow)}
@@ -361,19 +362,22 @@ export function useLaunchModel(conversationId: string) {
   const agentType = live?.agentType ?? "claude_code";
   const { defaultKey } = useDefaultModelPin(agentType);
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
-  const modelKey = modelFitsAgent(live?.model, agentType)
+  // A Codex stub on a profile holds that profile's own model id, which is no catalog model.
+  const modelKey = modelFitsAgent(live?.model, agentType) && !(agentType === "codex" && live?.codexProfile)
     ? modelOptionKey(live?.model, agentType)
     : "default";
   const opt = findModelOption(agentType, modelKey);
   const claudeProfile = useLaunchClaudeProfile(conversationId, agentType, live);
+  const codexProfile = useLaunchCodexProfile(conversationId, agentType, live);
+  const profileScope = claudeProfile ?? codexProfile;
   // A cloud agent launch runs at its provider's effort, whatever one was picked before.
   const cloudLaunch = !!cloudAgentProviderForLaunch(agentType, modelKey);
   const pinLabel = defaultKey ? findModelOption(agentType, defaultKey)?.label ?? defaultKey : undefined;
   // What the trigger says: the model that launches; with no pin and no pick,
   // that no default is set.
   const noDefault = modelKey === "default" && !pinLabel && opt?.label === "Default";
-  const profile = claudeProfile?.profiles.find((p) => p.id === claudeProfile.profile);
-  const label = profile ? claudeProfile!.model ?? profile.name
+  const profile = profileScope?.profiles.find((p) => p.id === profileScope.profile);
+  const label = profile ? profileScope!.model ?? profile.name
     : modelKey === "default" && pinLabel ? pinLabel : noDefault ? "no default" : opt?.label ?? "Model";
   const rowProps: ModelEffortRowsProps = {
     agentType,
@@ -381,7 +385,7 @@ export function useLaunchModel(conversationId: string) {
     effort: live?.effort,
     midSession: false,
     ownerDeviceId: live?.ownerDeviceId,
-    claudeProfile,
+    profileScope,
     onSelect: (sel) => {
       void commitModelChange({
         conversationId,

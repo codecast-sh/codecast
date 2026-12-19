@@ -19,7 +19,10 @@ import {
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
-import { claudeProfilesWithLooks, claudeProfileRowsOffered, launchClaudeProfilePick, type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
+import { type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
+import type { AgentProfileLooks } from '@codecast/shared/contracts/agentProfile';
+import type { DeviceCodexProfileInventory } from '@codecast/shared/contracts/codexProfile';
+import { NO_PROFILE, newSessionProfile, type ProfileChoice } from '@/lib/newSessionProfile';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
 import { SettingsSwitch } from '@/components/settings/SettingsUI';
@@ -121,7 +124,7 @@ type StableModePick = (typeof STABLE_MODES)[number]["key"];
 
 // listDevices reports each machine's model inventory; the shared mobile Device
 // shape (DevicesSection) predates the field.
-type MachineDevice = Device & { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks };
+type MachineDevice = Device & { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks; codex_profiles?: DeviceCodexProfileInventory; agent_profile_looks?: AgentProfileLooks };
 
 // One launch choice in the sheet's settings card: label left, the current
 // value right, tapping opens its picker.
@@ -175,8 +178,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // mean "say nothing and let the agent's or machine's own default win".
   const [model, setModel] = useState("default");
   const [effort, setEffort] = useState("default");
-  // Claude Code on a machine that can start provider profiles: the profile and its own model id.
-  const [claudePick, setClaudePick] = useState<{ profile: string | null; model: string | null }>({ profile: null, model: null });
+  // Claude Code or Codex on a machine that can start profiles: the profile and its own model id.
+  const [profileChoice, setProfileChoice] = useState<ProfileChoice>(NO_PROFILE);
   const [stableMode, setStableMode] = useState<StableModePick>("auto");
   const [isolated, setIsolated] = useState(false);
   // Tri-state label pick: undefined = untouched (inherit the focused chip's
@@ -300,7 +303,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     setDeviceId(null);
     setModel("default");
     setEffort("default");
-    setClaudePick({ profile: null, model: null });
+    setProfileChoice(NO_PROFILE);
     setStableMode("auto");
     setIsolated(false);
     setBucketPick(undefined);
@@ -404,13 +407,11 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     };
   }, [modelCfg, inventoryIds]);
   // What the machine can start decides what shows: a profile it lacks reads as the default account.
-  const profileMachine = agentId === "claude" && claudeProfileRowsOffered(selectedDevice, false) ? selectedDevice : null;
-  const profilePick = launchClaudeProfilePick(profileMachine, claudePick.profile, claudePick.model);
-  // A profile runs on the machine whose profiles were offered, so that one is the pick; its model is the profile's own id.
-  const profileStamps = profilePick.profile ? { claude_profile: profilePick.profile, model: profilePick.model ?? undefined, target_device_id: selectedDeviceId ?? undefined } : {};
-  const claudeScope = profileMachine ? { profiles: claudeProfilesWithLooks(profileMachine), ...profilePick, onPick: setClaudePick } : undefined;
-  const pickedProfile = claudeScope?.profiles.find((p) => p.id === profilePick.profile);
-  const modelLabel = pickedProfile ? profilePick.model ?? pickedProfile.name : rail?.models.find((m) => m.key === model)?.label ?? "Default";
+  const profile = newSessionProfile(agentId, selectedDevice, profileChoice, selectedDeviceId ?? null);
+  const profileStamps = profile?.stamps ?? {};
+  const profileScope = profile ? { profiles: profile.profiles, ...profile.pick, onPick: setProfileChoice } : undefined;
+  const pickedProfile = profileScope?.profiles.find((p) => p.id === profile?.pick.profile);
+  const modelLabel = pickedProfile ? profile?.pick.model ?? pickedProfile.name : rail?.models.find((m) => m.key === model)?.label ?? "Default";
 
   // Pre-create filing. The pill shows where the session will actually land —
   // the explicit pick when there is one, else the focused chip's bucket the
@@ -481,7 +482,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               useInboxStore.getState().updateClientUI({ last_picked_agent: toConvexAgentType(a.id) });
               setModel("default");
               setEffort("default");
-              setClaudePick({ profile: null, model: null });
+              setProfileChoice(NO_PROFILE);
             }}
             activeOpacity={0.7}
           >
@@ -681,7 +682,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             efforts={rail.efforts}
             modelKey={model}
             effortKey={effort === "default" ? null : effort}
-            claudeProfile={claudeScope}
+            profileScope={profileScope}
             onSelect={(sel) => {
               if (sel.model !== undefined) setModel(sel.model);
               if (sel.effort !== undefined) setEffort(sel.effort);

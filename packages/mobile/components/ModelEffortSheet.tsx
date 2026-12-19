@@ -21,7 +21,7 @@ export function ModelEffortSheet({
   // null = the "default" stop (no effort pinned).
   effortKey,
   onSelect,
-  claudeProfile,
+  profileScope,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -30,10 +30,10 @@ export function ModelEffortSheet({
   modelKey: string;
   effortKey: string | null;
   onSelect: (sel: { model?: string; effort?: string }) => void;
-  /** New-session sheet, Claude Code on a machine that can start provider
-   *  profiles: a profile list above the models, which then become the chosen
-   *  profile's own. */
-  claudeProfile?: ClaudeProfileScope;
+  /** New-session sheet, an agent with profiles (Claude Code, Codex) on a
+   *  machine that can start them: a profile list above the models, which then
+   *  become the chosen profile's own. */
+  profileScope?: ClaudeProfileScope;
 }) {
   const Theme = useTheme();
 
@@ -45,9 +45,9 @@ export function ModelEffortSheet({
 
   return (
     <BottomSheet visible={visible} onClose={onClose}>
-      {claudeProfile && <ClaudeProfileSheetRows scope={claudeProfile} />}
-      {claudeProfile?.profile ? <ClaudeProfileModelSheetRows scope={claudeProfile} onDone={onClose} /> : <Text style={styles.sectionLabel}>Model</Text>}
-      {!claudeProfile?.profile && models.map((m) => {
+      {profileScope && <ClaudeProfileSheetRows scope={profileScope} />}
+      {profileScope?.profile ? <ClaudeProfileModelSheetRows scope={profileScope} onDone={onClose} /> : <Text style={styles.sectionLabel}>Model</Text>}
+      {!profileScope?.profile && models.map((m) => {
         const active = m.key === modelKey;
         return (
           <TouchableOpacity

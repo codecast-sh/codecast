@@ -30,7 +30,7 @@ import { ConvexError, v } from "convex/values";
 import { createFireAndForget, resolveSpawnDefinition } from "./spawn";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { performSetDeviceDirectLinks } from "./peerLinks";
-import { performSetClaudeProfileLook } from "./claudeProfileLooks";
+import { performSetAgentProfileLook, performSetClaudeProfileLook } from "./claudeProfileLooks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
@@ -1697,6 +1697,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // Settings > Devices' per-profile name, icon and color: same shape, same owner rule.
   setClaudeProfileLook: async (ctx, userId, [deviceId, profileId, change]: [string, string, { name?: string; icon?: string; color?: string }]) =>
     performSetClaudeProfileLook(ctx as any, userId, deviceId, profileId, change),
+  // The same for an agent after Claude (Codex): its looks are keyed by agent, then profile id.
+  setAgentProfileLook: async (ctx, userId, [deviceId, agent, profileId, change]: [string, string, string, { name?: string; icon?: string; color?: string }]) =>
+    performSetAgentProfileLook(ctx as any, userId, deviceId, agent, profileId, change),
 
   linkConversation: async (ctx, userId, [objectType, objectId, conversationId]: [string, string, string]) => {
     await linkConversationToObject(

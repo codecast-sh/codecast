@@ -108,6 +108,13 @@ export const claudeProfileLooksValidator = v.record(v.string(), v.object({
   color: v.optional(v.union(...CLAUDE_PROFILE_COLORS.map((color) => v.literal(color)))),
 }));
 
+/** The same look for each agent after Claude, by agent and then profile id: the
+ *  one stored field for Codex now and OpenCode next. Web-set, never reported. */
+export const agentProfileLooksValidator = v.object({
+  codex: v.optional(claudeProfileLooksValidator),
+  opencode: v.optional(claudeProfileLooksValidator),
+});
+
 /** A daemon's report rebuilt from the keys known here, so nothing else is
  *  stored: a daemon newer than this server may send more. An invalid profile,
  *  model, name or alias is dropped alone. Null when there is no profile list to

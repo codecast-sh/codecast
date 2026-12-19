@@ -28,7 +28,7 @@ import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator
 import { cardReadFields } from "./lib/cardReaders";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
-import { claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator, profileInventoryValidator } from "./deviceSettingsShared";
+import { agentProfileLooksValidator, claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator, profileInventoryValidator } from "./deviceSettingsShared";
 import { metricValidator } from "./lib/metricSeries";
 import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
@@ -3844,6 +3844,9 @@ export default defineSchema({
     // What a person named, drew and colored each of those profiles (web-set,
     // by profile id; convex/claudeProfileLooks.ts). Never reported by a daemon.
     claude_profile_looks: v.optional(claudeProfileLooksValidator),
+    // The same for the agents after Claude, by agent then profile id (Codex now,
+    // OpenCode next); validated against that agent's own report on write.
+    agent_profile_looks: v.optional(agentProfileLooksValidator),
     // The cast version this device's daemon runs, and a newer release it could
     // update to (absent when none), for the device page. Heartbeat-written.
     cli_version: v.optional(v.string()),
