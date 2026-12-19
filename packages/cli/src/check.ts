@@ -53,7 +53,7 @@ import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativ
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
 import { repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
-import { missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
+import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
 import { readCheckConfig, type CheckProject } from "./checkConfig.js";
 
@@ -219,6 +219,8 @@ export interface WatchState {
   runId?: string;
   /** The tree the run checks (treeSignature), so an ask on the same tree shares it. */
   tree?: string;
+  /** Which tree and program folder the watcher was built on (treeIdentity). Absent from watchers older than ct-113399. */
+  treeId?: string;
 }
 
 export const IDLE_EXIT_MS = 45 * 60_000;
@@ -229,7 +231,8 @@ export const STUCK_PASS_MS = 30 * 60_000;
  * Why a watcher should exit now, or null.
  *
  * gone: its tree or tsconfig no longer exists (a scratch dir, a removed
- * worktree), so nobody can ask about it again.
+ * worktree), so nobody can ask about it again, or the tree at its path is a
+ * new one (treeStillHere), whose changes its tsc never hears.
  *
  * idle: nobody has asked in IDLE_EXIT_MS, measured from the later of the
  * last ask and the first finished pass. Later passes do not count: an agent
@@ -252,6 +255,30 @@ export function watcherExit(state: Pick<WatchState, "inProgress" | "askedAt" | "
   if (!state.inProgress) return "idle";
   return now - (state.passStartedAt ?? state.startedAt) > STUCK_PASS_MS ? "stuck" : null;
 }
+/**
+ * Which tree and program folder are at these paths now: the device and inode
+ * of the tree root and of the tsconfig's folder. A tree replaced at the same
+ * path (moved aside and copied back, a worktree destroyed and made again)
+ * keeps every path and gets new inodes, while a watcher built on the old one
+ * keeps watching deleted directories: its tsc never hears another change, and
+ * every ask after one answered stale, forever (ct-113399). Null when either is gone.
+ */
+export function treeIdentity(root: string, tsconfig: string): string | null {
+  try {
+    const tree = fs.statSync(root);
+    const program = fs.statSync(path.dirname(path.join(root, tsconfig)));
+    return `${tree.dev}:${tree.ino}/${program.dev}:${program.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+/** The tree a watcher was built on is still the one at its path. A watcher that recorded no identity is judged by its tsconfig alone. */
+export function treeStillHere(root: string, tsconfig: string, treeId?: string): boolean {
+  if (!fs.existsSync(path.join(root, tsconfig))) return false;
+  return !treeId || treeIdentity(root, tsconfig) === treeId;
+}
+
 /**
  * How long a pass that did not check the tree on disk may wait for tsc to
  * start one that does, before the watcher counts as having lost track of it.
@@ -282,6 +309,23 @@ export const outputPath = (dir: string): string => path.join(dir, "diagnostics.t
 export const logPath = (dir: string): string => path.join(dir, "watch.log");
 /** tsc's incremental state for the program, rewritten by tsc after every pass. */
 export const buildInfoPath = (dir: string): string => path.join(dir, "tsbuildinfo");
+/** Left by --fresh: the next watcher builds cold rather than seed from the main checkout's pass. */
+const noSeedPath = (dir: string): string => path.join(dir, "no-seed");
+
+/**
+ * Throw away what a project's watchers keep between them: tsc's build info,
+ * the disk stat cache freshness compares it through, and the last pass's
+ * diagnostics, so the next watcher builds from the files alone. A watcher
+ * stopped to make room leaves all of it behind and its successor starts from
+ * it; when that state no longer matched the disk, every ask answered stale
+ * and --fresh, which only restarted the watcher, answered stale too
+ * (ct-113399). Only deleting the folder by hand got a verdict.
+ */
+export function discardBuildState(dir: string): void {
+  for (const file of [buildInfoPath(dir), diskVersionsPath(dir), outputPath(dir)]) fs.rmSync(file, { force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(noSeedPath(dir), "");
+}
 
 /**
  * The checkout a worktree was made from: the directory holding the shared
@@ -345,6 +389,10 @@ export function rebaseBuildInfo(text: string, from: { root: string; dir: string 
  */
 export function seedBuildInfo(root: string, project: string): boolean {
   const dir = watchDir(root, project);
+  if (fs.existsSync(noSeedPath(dir))) {
+    fs.rmSync(noSeedPath(dir), { force: true });
+    return false;
+  }
   if (fs.existsSync(buildInfoPath(dir))) return false;
   const main = mainCheckoutOf(root);
   if (!main) return false;
@@ -568,7 +616,8 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   fs.mkdirSync(dir, { recursive: true });
   const own = tscInTree(root, tsconfig);
   const repo = repoOf(root);
-  const state: WatchState = { pid: process.pid, project, tsconfig, root, repo, startedAt: Date.now(), inProgress: true, askedAt: Date.now(), ...(own ? { tsc: own } : {}) };
+  const treeId = treeIdentity(root, tsconfig) ?? undefined;
+  const state: WatchState = { pid: process.pid, project, tsconfig, root, repo, treeId, startedAt: Date.now(), inProgress: true, askedAt: Date.now(), ...(own ? { tsc: own } : {}) };
   // Marks where this watcher's log begins, so an ask never reads an earlier watcher's last words as this one's.
   console.log(`watcher ${process.pid} started (${new Date(state.startedAt).toISOString()})`);
   writeWatchState(dir, state);
@@ -631,9 +680,9 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   child.stdout?.on("data", onData);
   child.stderr?.on("data", onData);
   const idle = setInterval(() => {
-    const why = watcherExit(readWatchState(dir) ?? state, fs.existsSync(path.join(root, tsconfig)));
+    const why = watcherExit(readWatchState(dir) ?? state, treeStillHere(root, tsconfig, treeId));
     if (!why) return;
-    const detail = why === "gone" ? `its tree is gone (no ${tsconfig})` : why === "stuck" ? "a pass nobody asked about ran too long" : "";
+    const detail = why === "gone" ? (fs.existsSync(path.join(root, tsconfig)) ? "its tree was replaced at the same path" : `its tree is gone (no ${tsconfig})`) : why === "stuck" ? "a pass nobody asked about ran too long" : "";
     console.log(`exiting: ${detail || "nobody asked"}`);
     logWatcherEvent(why === "gone" ? "stop" : "idle-exit", { project, root }, detail);
     child.kill("SIGTERM");
@@ -772,9 +821,20 @@ export async function checkProject(
       await stopWatcher(dir, state.pid, kill);
       state = null;
     }
-    if (state && opts.fresh) {
+    // A watcher built on a tree since replaced at this path watches deleted directories and would answer stale forever.
+    if (state?.treeId && treeIdentity(root, target.tsconfig) !== state.treeId) {
+      note(`the ${project} watcher was built on a tree since replaced at ${root}; restarting it`);
+      logWatcherEvent("stop", { project, root }, "its tree was replaced");
       await stopWatcher(dir, state.pid, kill);
+      fs.rmSync(diskVersionsPath(dir), { force: true });
       state = null;
+    }
+    // --fresh starts from the files alone, with or without a watcher running: one stopped to make room left its build
+    // info behind, and the next watcher would start from it again.
+    if (opts.fresh) {
+      if (state) await stopWatcher(dir, state.pid, kill);
+      state = null;
+      discardBuildState(dir);
     }
   } finally {
     release();
