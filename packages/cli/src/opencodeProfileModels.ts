@@ -84,7 +84,7 @@ function killGroup(child: { pid?: number; kill(signal: NodeJS.Signals): boolean 
   } catch {}
 }
 
-async function runModels(id: string, timeoutMs: number, marker?: ProbeMarker): Promise<string> {
+async function runModels(id: string, timeoutMs: number, marker?: ProbeMarker, since: number = Date.now()): Promise<string> {
   const { agentSpawnPath } = await import("./agentSpawnPath.js");
   const { launchBinary } = await import("./launchCommand.js");
   const { childDone, spawn, whichBin } = await import("./proc.js");
@@ -96,7 +96,6 @@ async function runModels(id: string, timeoutMs: number, marker?: ProbeMarker): P
   // and every kill goes to the group: a kill of the wrapper alone would leave the binary running on the login.
   // stdin stays an open pipe nobody writes to (OpenCode's server child exits when it closes), shut in the end.
   marker?.refresh();
-  const startedAt = Date.now();
   const child = spawn(bin, ["models", "--standalone"], { env, cwd, detached: true, stdio: ["pipe", "pipe", "ignore"] });
   const chunks: Buffer[] = [];
   let size = 0;
@@ -111,10 +110,11 @@ async function runModels(id: string, timeoutMs: number, marker?: ProbeMarker): P
     else chunks.push(chunk);
   });
   const timer = setTimeout(() => fail("timed out"), timeoutMs);
-  // A launch that arrived since the run began waits for the marker, so the run gives way to it.
+  // A launch noted at or after `since` (taken before the recheck of the launch note, so the recheck, the cwd setup and
+  // the imports are all covered) waits for the marker, so the run gives way to it.
   const watch = setInterval(() => {
     const at = launchNoteAt(id);
-    if (at !== null && at >= startedAt) fail("a launch arrived");
+    if (at !== null && at >= since) fail("a launch arrived");
   }, MODELS_NOTE_POLL_MS);
   try {
     const code = await childDone(child);
@@ -158,9 +158,11 @@ export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDe
       const marker = holdProbeMarker(id);
       if (!marker) continue;
       try {
+        // Real time, as the launch notes are: a note at or after it is seen by the check below or by the run's watcher.
+        const since = Date.now();
         if (launchedRecently(id, now())) continue;
         if ((await (deps.liveness ?? defaultLiveness)(id)) !== "not-live") continue;
-        const models = parseProfileModels(await (deps.run ?? ((pid) => runModels(pid, deps.timeoutMs ?? MODELS_TIMEOUT_MS, marker)))(id));
+        const models = parseProfileModels(await (deps.run ?? ((pid) => runModels(pid, deps.timeoutMs ?? MODELS_TIMEOUT_MS, marker, since)))(id));
         // An empty list is not a good one: a profile that lists models keeps them until a run lists others.
         if (models.length > 0) {
           if (models.join("\n") !== state.models.join("\n")) changed = true;

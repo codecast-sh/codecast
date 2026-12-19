@@ -107,7 +107,7 @@ import {
 import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { startHostWorkTicks } from "./hostWorkTicks.js";
-import { execGitIn, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
+import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
 import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, shq, type RemoteHost } from "./remote/session-move.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
 import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
@@ -10824,7 +10824,7 @@ export async function getGitInfo(projectPath: string): Promise<GitInfo | undefin
   }
 
   const branch = await execGit("rev-parse --abbrev-ref HEAD");
-  const location = await getGitLocation(projectPath);
+  const location = await getCheckoutLocation(projectPath);
   const remoteUrl = location?.remoteUrl;
   const status = await execGit("status --porcelain");
   const diff = await execGit("diff");
