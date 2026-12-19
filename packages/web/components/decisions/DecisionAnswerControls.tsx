@@ -31,7 +31,7 @@ import { approvalOptionsAsShown } from "@codecast/shared/contracts/assistant";
 //
 // A decision about a change card (LE11) answers Ship, Revise or Drop through
 // the card's own controls (ChangeCardAnswer), whatever surface renders it. On
-// any other single, a Revise option opens a note box and answers with the note.
+// any other single, a Revise option answers with the words in the card's open box.
 /** `record` is a card's answer on record in words (cardOutcome's pill); other kinds show theirs on the rows. */
 /** `caption: false` leaves out the card's "X recommended: why" line where the surface already leads with the recommendation. */
 type AnswerControlsProps = Parameters<typeof GenericAnswerControls>[0] & { record?: string; describe?: boolean; caption?: boolean };
@@ -86,9 +86,8 @@ function GenericAnswerControls({
 
   const held = useHeldOption(decision);
   const gate = useApproveGate(decision);
-  // A Revise option sends the builder a note, so picking it opens a box rather than answering.
-  // A gate takes no free words, but its Revise does: there that note box is the
-  // free answer, open ahead of the options before anyone presses Revise (CC-design-5).
+  // A Revise option sends the builder a note, and the card's one open box is that note: the own-words
+  // box on a card that takes words, else a gate's note box, open ahead of the options (CC-design-5).
   const gateNote = kind === "single" && !takesWords ? decision.options.findIndex((o) => takesReviseNote(o)) : -1;
   const pickedRevise = kind === "single" && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
   const revising = pickedRevise >= 0 ? pickedRevise : gateNote;
@@ -110,11 +109,15 @@ function GenericAnswerControls({
     if (input) onAnswer(input);
   }, [revising, reviseNote, onAnswer]);
   const pickSingle = useCallback((index: number) => {
-    // The gate's Revise sends what is in its open box, or moves into the box when it is empty.
-    if (index === gateNote) { if (reviseNote.trim()) sendRevise(); else reviseRef.current?.focus(); }
+    // A Revise sends what is in the card's one open box (the own words, or a gate's note), or moves into it when it is empty.
+    if (takesWords && takesReviseNote(decision.options[index])) {
+      const input = reviseAnswer(index, otherText);
+      if (input) onAnswer(input); else otherRef.current?.focus();
+    }
+    else if (index === gateNote) { if (reviseNote.trim()) sendRevise(); else reviseRef.current?.focus(); }
     else if (takesReviseNote(decision.options[index])) setRevising(revising === index ? -1 : index);
     else answerSingle(index);
-  }, [decision.options, gateNote, reviseNote, sendRevise, setRevising, revising, answerSingle]);
+  }, [decision.options, takesWords, otherText, onAnswer, gateNote, reviseNote, sendRevise, setRevising, revising, answerSingle]);
   const answerText = useCallback(() => {
     const t = otherText.trim();
     if (!t) return;
@@ -215,7 +218,7 @@ function GenericAnswerControls({
             keys={keys}
             compact={compact}
             onPick={pickSingle}
-            tone={(n) => (onRecord.includes(n) || (n === revising && n !== gateNote) ? "picked" : onRecord.length === 0 && n === primary && !holdOf(n) ? "primary" : "plain")}
+            tone={(n) => (onRecord.includes(n) || (n === revising && n !== gateNote) || (wordsTyped && takesReviseNote(decision.options[n])) ? "picked" : onRecord.length === 0 && n === primary && !holdOf(n) ? "primary" : "plain")}
             tags={tags}
             held={holdOf}
             gated={gate.gated}
@@ -291,7 +294,7 @@ function GenericAnswerControls({
       </div>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, pickSingle, revising, gateNote, holdOf, gate, move, submit, togglePick, setValue]);
+  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, pickSingle, revising, gateNote, wordsTyped, holdOf, gate, move, submit, togglePick, setValue]);
 
   const noteBox = (
     <div className={revising === gateNote ? "mb-3" : "mt-3"} data-revise-note>
