@@ -4505,13 +4505,17 @@ export async function collectLinesSince(
       const key = row.user_id.toString();
       if (!authors.has(key)) authors.set(key, await ctx.db.get(row.user_id));
       const author = authors.get(key) ?? null;
+      // A Slack line's user_id is the workspace bridge (a bot); the snapshot
+      // names the person who wrote it.
+      const slack = row.external_author;
       lines.push({
         message_id: row._id,
         channel_id: channel._id,
         channel_name: channel.name,
-        author_name: row.origin_session_title ?? oneLine(displayName(author), 60),
-        is_bot: !!author?.is_bot,
-        is_agent: !!author?.is_bot || row.origin === "agent",
+        author_name: slack ? oneLine(slack.name || "Someone", 60) : row.origin_session_title ?? oneLine(displayName(author), 60),
+        is_bot: slack ? !!slack.is_bot : !!author?.is_bot,
+        is_agent: slack ? !!slack.is_bot : !!author?.is_bot || row.origin === "agent",
+        ...(row.external?.provider === "slack" ? { via: "slack" as const } : {}),
         origin_session_id: row.origin_session_id,
         thread_root_id: row.thread_root_id,
         is_root: !row.thread_root_id,
@@ -4533,6 +4537,8 @@ export type ChatLineSince = {
   author_name: string;
   is_bot: boolean;
   is_agent: boolean;
+  /** Mirrored in from Slack. */
+  via?: "slack";
   origin_session_id?: string;
   thread_root_id?: Id<"chat_messages">;
   is_root: boolean;

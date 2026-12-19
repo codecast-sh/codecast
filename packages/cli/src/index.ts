@@ -15196,11 +15196,15 @@ function printChatMessage(row: any, authors?: Map<string, any>) {
   const humanName = author?.name || String(row.user_id).slice(0, 7);
   // A session-typed line wears the session's name (snapshotted server-side at
   // send), with the human it ran as in a dim credit.
-  const who = row.author_kind === "agent"
-    ? `${c.magenta}${author?.name || "anchor"}${c.reset}`
-    : row.origin_session_title
-      ? `${c.magenta}${row.origin_session_title}${c.reset} ${c.dim}(session · via ${humanName})${c.reset}`
-      : `${c.cyan}${humanName}${c.reset}`;
+  // A Slack line the workspace bridge carried in names its writer in external_author.
+  const slack = row.external?.provider === "slack" && row.external.direction === "inbound" ? ` ${c.dim}(Slack)${c.reset}` : "";
+  const who = row.external_author
+    ? `${row.external_author.is_bot ? c.magenta : c.cyan}${row.external_author.name || "Someone"}${c.reset}${slack}`
+    : row.author_kind === "agent"
+      ? `${c.magenta}${author?.name || "anchor"}${c.reset}`
+      : row.origin_session_title
+        ? `${c.magenta}${row.origin_session_title}${c.reset} ${c.dim}(session · via ${humanName})${c.reset}`
+        : `${c.cyan}${humanName}${c.reset}${slack}`;
   const when = new Date(row.created_at).toLocaleTimeString();
   const status = row.agent_status && row.agent_status !== "done"
     ? ` ${c.dim}[${row.agent_status}]${c.reset}`
