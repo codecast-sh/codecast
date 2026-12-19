@@ -1,5 +1,6 @@
 import { AGENT_MODEL_CONFIG, findModelOption, fromConvexAgentType, isHostedAgentType, localAgentTypeOf, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
+import { opencodeProfileMoveRefusal, opencodeProfileResumeArgs, opencodeProfileRestartRefusal, opencodeProfileRestartRefusalOn, refuseOpencodeProfileHandoff, refuseHostedOpencodeProfile, type OpencodeProfileDevice, type OpencodeProfiledRow } from "./opencodeProfileLaunch";
 import { codexProfileMoveRefusal, codexProfileResumeArgs, codexProfileRestartRefusal, codexProfileRestartRefusalOn, refuseCodexProfileHandoff, refuseHostedCodexProfile, type CodexProfileDevice, type CodexProfiledRow } from "./codexProfileLaunch";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -131,8 +132,8 @@ export async function findAgentBoxSessionCreatedBy(
 }
 
 const CLAUDE_PROFILE_NOT_CLAUDE = "claude_profile only applies to Claude Code sessions";
-type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & Partial<CodexProfiledRow>;
-type ProfileDevice = (Pick<Doc<"devices">, "claude_profiles"> & Partial<Exclude<CodexProfileDevice, null | undefined>>) | null | undefined;
+type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & Partial<CodexProfiledRow> & Partial<OpencodeProfiledRow>;
+type ProfileDevice = (Pick<Doc<"devices">, "claude_profiles"> & Partial<Exclude<CodexProfileDevice, null | undefined>> & Partial<Exclude<OpencodeProfileDevice, null | undefined>>) | null | undefined;
 
 async function deviceRow(ctx: { db: any }, userId: Id<"users">, deviceId: string | null | undefined) {
   if (!deviceId) return null;
@@ -228,8 +229,9 @@ const CLAUDE_PROFILE_UPDATE_TO_CHANGE = "Update codecast on this machine to chan
 const CLAUDE_PROFILE_UPDATE_TO_MOVE = "Update codecast on that machine to move a session under a Claude provider profile";
 
 /** A hosted conversation runs in this backend, where no profile exists. */
-export function refuseHostedClaudeProfile(opts: { agent_type?: string; claude_profile?: string; codex_profile?: string }): void {
+export function refuseHostedClaudeProfile(opts: { agent_type?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string }): void {
   refuseHostedCodexProfile(opts);
+  refuseHostedOpencodeProfile(opts);
   if (opts.claude_profile !== undefined && isHostedAgentType(opts.agent_type)) throw new Error(CLAUDE_PROFILE_NOT_CLAUDE);
 }
 
@@ -248,6 +250,9 @@ export function claudeProfileMoveRefusal(conv: ProfiledRow, device: ProfileDevic
   // A Codex profile is held to the same rule (codexProfileLaunch.ts).
   const codexRefusal = codexProfileMoveRefusal(conv as CodexProfiledRow, device as CodexProfileDevice, live);
   if (codexRefusal) return codexRefusal;
+  // So is an OpenCode profile (opencodeProfileLaunch.ts).
+  const opencodeRefusal = opencodeProfileMoveRefusal(conv as OpencodeProfiledRow, device as OpencodeProfileDevice, live);
+  if (opencodeRefusal) return opencodeRefusal;
   if (!conv.claude_profile || !runsOnClaudeProfile(conv)) return null;
   const refusal = claudeProfileRefusal(device, "claude", conv.claude_profile, conv.claude_profile_model);
   if (refusal) return refusal;
@@ -271,6 +276,8 @@ export async function requireClaudeProfileRestart(
 ): Promise<void> {
   const codexRefusal = conv.codex_profile ? await codexProfileRestartRefusalOn(ctx, conv as any, deviceId) : null;
   if (codexRefusal) throw new Error(codexRefusal);
+  const opencodeRefusal = conv.opencode_profile ? await opencodeProfileRestartRefusalOn(ctx, conv as any, deviceId) : null;
+  if (opencodeRefusal) throw new Error(opencodeRefusal);
   const device = conv.claude_profile || changesProfile ? await deviceRow(ctx, conv.user_id, deviceId) : null;
   // A profile kept on another machine than the one that launched the session asks that machine to launch with it: a move.
   // A row no machine owns (never launched) moves from nowhere, and its first start carries the profile anyway.
@@ -293,6 +300,7 @@ export async function claudeProfileRestartRefusal(
   conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
 ): Promise<string | null> {
   if (conv.codex_profile) return codexProfileRestartRefusal(ctx, conv as any);
+  if (conv.opencode_profile) return opencodeProfileRestartRefusal(ctx, conv as any);
   return runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id), false) : null;
 }
 
@@ -384,6 +392,7 @@ export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users"
       project_path: projectPath,
       ...claudeProfileResumeArgs(conv, userId),
       ...codexProfileResumeArgs(conv, userId),
+      ...opencodeProfileResumeArgs(conv, userId),
     }),
     created_at: Date.now(),
     target_device_id: deviceId,
@@ -392,8 +401,9 @@ export async function enqueueTargetedResume(ctx: { db: any }, userId: Id<"users"
 
 /** A handoff does not carry a provider profile, so a Claude successor of a
  *  profile session would run on the default account. */
-export function refuseClaudeProfileHandoff(source: { claude_profile?: string; codex_profile?: string } | undefined, agentType: string | undefined): void {
+export function refuseClaudeProfileHandoff(source: { claude_profile?: string; codex_profile?: string; opencode_profile?: string } | undefined, agentType: string | undefined): void {
   refuseCodexProfileHandoff(source, agentType);
+  refuseOpencodeProfileHandoff(source, agentType);
   if (source?.claude_profile && fromConvexAgentType(agentType) === "claude") {
     throw new Error("This session runs under a Claude provider profile, which a handoff can't carry yet. Start a new session under the profile.");
   }
