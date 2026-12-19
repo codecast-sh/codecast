@@ -7,7 +7,7 @@ import { optionVerdict } from "@codecast/shared/contracts/changeCard";
 // DecisionAnswerControls and the mobile decision screen both answer through
 // these, so a multi, rank or form validates and sends the same everywhere.
 // `revising` is the Revise option whose note box is open, `reviseNote` the note typed into it.
-export type AnswerDraft = { picked: number[]; order: number[]; values: Record<string, any>; otherText: string; otherOpen: boolean; revising: number; reviseNote: string };
+export type AnswerDraft = { picked: number[]; order: number[]; values: Record<string, any>; otherText: string; revising: number; reviseNote: string };
 
 export type AnswerView = { picked: number[]; order: number[]; values: Record<string, any> };
 
