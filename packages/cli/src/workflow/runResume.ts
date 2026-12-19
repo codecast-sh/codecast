@@ -459,7 +459,8 @@ export function withOptionWords(response: string, words?: string | null): string
  */
 export function clearVisits(visitCounts: Record<string, number>, context: Record<string, string>): void {
   for (const id of Object.keys(visitCounts)) delete visitCounts[id];
-  for (const key of Object.keys(context)) if (key.endsWith(".visits")) delete context[key];
+  // A subject station's kept brief (runner.ts BriefLeft) belongs to the visit it went in, so it goes with the visits.
+  for (const key of Object.keys(context)) if (key.endsWith(".visits") || key.endsWith(".brief")) delete context[key];
 }
 
 /**
