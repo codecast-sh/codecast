@@ -11,8 +11,9 @@
 //
 // This module is a LEAF: it must not import from inboxStore (the store
 // imports it), only types and pure helpers.
-import { TRIAGE_CONVERSATION_FIELDS, underOwnersModel } from "@codecast/shared/contracts";
+import { TRIAGE_CONVERSATION_FIELDS, deriveLiveAt, underOwnersModel } from "@codecast/shared/contracts";
 import { isConvexId } from "../lib/entityLinks";
+import { liveFactsOf } from "../lib/liveness";
 
 // The exact overlay alphabet, per the pinned contract:
 //
@@ -75,8 +76,12 @@ export const OWNERS_PENDING_FIELDS: readonly string[] = ["owned_by_me", "implici
 // can hold a send it never dispatched and whose transcript it never opens,
 // and that copy never settles. Unbounded, it kept a finished session in
 // Working for days (2026-11-04: 42 rows in a desktop window, one 5 days old).
-// The bound applies to placement only; the bubble, its redrive and the
-// composer still read the entry as unsent. This is the `pending_send`
+// One send outlives the bound: an answer to the session's open prompt that
+// the server still holds for a live agent (answerHeldSince). The agent cannot
+// go on until it lands and the person has done their part, so the session
+// reads Working however long delivery takes, never Needs you (Jason,
+// 2026-12-18). The bound applies to placement only; the bubble, its redrive
+// and the composer still read the entry as unsent. This is the `pending_send`
 // overlay's bound.
 export const PENDING_SEND_WORKING_TTL_MS = 10 * 60 * 1000;
 
@@ -86,12 +91,28 @@ type PendingSendRow = { _isFailed?: boolean; _isSettled?: boolean; _isLocalQueue
 // echoes it back (which prunes it) or it fails. This is the durable,
 // persisted, local-first signal that we've sent something and are waiting to
 // confirm delivery — independent of whether ConversationView is mounted.
-// With `now`, only sends inside PENDING_SEND_WORKING_TTL_MS count: the
+// With `now`, only sends inside PENDING_SEND_WORKING_TTL_MS count, and a send
+// made since `answerSince` (answerHeldSince: the open prompt it answers): the
 // question placement asks ("is my send still landing?").
-export function convHasPendingSend(pending?: PendingSendRow[], now?: number): boolean {
+export function convHasPendingSend(pending?: PendingSendRow[], now?: number, answerSince: number | null = null): boolean {
   return !!pending?.some((m) =>
     !m._isFailed && !m._isSettled && !m._isLocalQueue && !isInterruptControlMessage(m.content) &&
-    (now == null || m.timestamp == null || now - m.timestamp < PENDING_SEND_WORKING_TTL_MS));
+    (now == null || m.timestamp == null || now - m.timestamp < PENDING_SEND_WORKING_TTL_MS ||
+      (answerSince != null && m.timestamp >= answerSince)));
+}
+
+// When the session's open prompt (an AskUserQuestion, a permission dialog)
+// opened, while the server still holds a queued message for it and an agent
+// is alive to take it; else null. A send the person made since then is their
+// answer on its way. A send older than the prompt answers nothing (a stale
+// copy beside someone else's queued message), and a dead agent's row reads as
+// the failure it is, so neither is lifted.
+export function answerHeldSince(row: Parameters<typeof liveFactsOf>[0] | undefined, now: number): number | null {
+  if (!row?.has_pending || row.agent_status_updated_at == null) return null;
+  const live = deriveLiveAt(liveFactsOf(row), now);
+  if (live.is_unresponsive || !live.daemon_alive) return null;
+  if (!live.awaiting_input && live.agent_status !== "permission_blocked") return null;
+  return row.agent_status_updated_at;
 }
 
 // Whether a conversation still holds a row this window alone knows about: an
@@ -107,19 +128,22 @@ export function pendingRowsUnsettled(pending?: Array<{ _isSettled?: boolean }>):
 export function pendingSendIdsOf(state: {
   sessionsWithQueuedMessages: ReadonlySet<string>;
   pendingMessages?: Record<string, PendingSendRow[]>;
+  sessions?: Record<string, any>;
 }, now: number): Set<string> {
-  return new Set([...state.sessionsWithQueuedMessages, ...sessionsWithPendingSend(state.pendingMessages ?? {}, now)]);
+  return new Set([...state.sessionsWithQueuedMessages, ...sessionsWithPendingSend(state.pendingMessages ?? {}, now, state.sessions)]);
 }
 
-// Conversation ids with an outbound message sent inside the placement bound
-// and not yet confirmed.
+// Conversation ids with an outbound message not yet confirmed: sent inside
+// the placement bound, or an answer to an open prompt still on its way
+// (answerHeldSince over `sessions`).
 export function sessionsWithPendingSend(
   pendingMessages: Record<string, PendingSendRow[]>,
   now: number,
+  sessions?: Record<string, any>,
 ): Set<string> {
   const ids = new Set<string>();
   for (const id in pendingMessages) {
-    if (convHasPendingSend(pendingMessages[id], now)) ids.add(id);
+    if (convHasPendingSend(pendingMessages[id], now, answerHeldSince(sessions?.[id], now))) ids.add(id);
   }
   return ids;
 }

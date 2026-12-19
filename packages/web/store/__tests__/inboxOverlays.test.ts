@@ -169,6 +169,18 @@ describe("collectInboxOverlayDeps + anyOverlayActive — the digest short-circui
     expect(anyOverlayActive(collectInboxOverlayDeps(sent(5 * 24 * 3600_000), NOW))).toBe(false);
   });
 
+  // A message queued behind a long turn, or an answer the daemon has not
+  // delivered yet, can wait far past the bound. While the server still holds
+  // it (has_pending), the person has acted and the session reads Working.
+  it("an unconfirmed send the server still holds moves placement past the bound", () => {
+    const sent = (age: number, has_pending: boolean) => state({
+      pendingMessages: { [CID]: [{ _isQueued: true, content: "?", timestamp: NOW - age } as any] },
+      sessions: { [CID]: { _id: CID, has_pending } },
+    });
+    expect(overlaysAffecting(CID, collectInboxOverlayDeps(sent(30 * 60_000, true), NOW))).toEqual(["pending_send"]);
+    expect(overlaysAffecting(CID, collectInboxOverlayDeps(sent(30 * 60_000, false), NOW))).toEqual([]);
+  });
+
   it("an expired revive stamp does not hold the gate open", () => {
     const deps = collectInboxOverlayDeps(
       state({ blockedReviveRequestedAt: { [CID]: NOW - BLOCKED_REVIVE_TTL_MS - 1 } }),
