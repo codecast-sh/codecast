@@ -3,8 +3,9 @@ import { act } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
 
-// A decision card links to the session that owns it, and the click opens that
-// session at the ask (useJumpToDecisionAsk), where the person talks to it.
+// A decision card links to the session that owns it (the server's decisionOwner,
+// which is not always the asker), and the click opens that session at the ask
+// (useJumpToDecisionAsk), where the person talks to it.
 // Inside the session's own pane the link is left out: its composer is right there.
 mock.module("next/link", () => ({ default: ({ children, href, ...rest }: any) => <a href={typeof href === "string" ? href : "#"} {...rest}>{children}</a> }));
 mock.module("../../../lib/convexUrl", () => ({ CONVEX_URL: "https://convex.test", getConvexUrl: () => "https://convex.test" }));
@@ -48,6 +49,7 @@ beforeEach(() => {
     currentUser: { _id: "u1", name: "Ashot" },
     sessionDecisions: { d1: decision },
     sessions: { c1: { _id: "c1", title: "Fix the cart" } },
+    decisionThreads: {},
   } as any);
 });
 
@@ -80,5 +82,19 @@ test("the card links to the session that asked, and the click opens it at the as
 test("inside the session's own pane the card draws no link to it", async () => {
   const { container, unmount } = await mount(<DecisionHomeSessionContext.Provider value="c1"><DecisionCompactCard decision={decision} /></DecisionHomeSessionContext.Provider>);
   expect(container.querySelector("[data-decision-open-session]")).toBeNull();
+  await unmount();
+});
+
+test("when the server names another owner (a run's starter, a lead), the link opens that session, not the asker", async () => {
+  useInboxStore.setState({
+    decisionThreads: { d1: { _id: "d1", owner: { conversation_id: "c9", name: "Head of Funnel", via: "lead" } } },
+  } as any);
+  const { container, unmount } = await mount(<DecisionCompactCard decision={decision} />);
+  const link = container.querySelector<HTMLAnchorElement>("[data-decision-open-session]")!;
+  expect(link.getAttribute("href")).toBe("/conversation/c9");
+  expect(link.textContent).toBe("Open Head of Funnel");
+  // The ask is in the asker's transcript, so the owner's session opens without a scroll target.
+  await act(async () => { link.click(); });
+  expect(jumps).toEqual([["c9", undefined, ""]]);
   await unmount();
 });

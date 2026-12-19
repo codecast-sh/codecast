@@ -7,7 +7,6 @@ import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 import { useFeederError } from "./useSyncCollection";
-import { decisionThreadRowId } from "../lib/decisionThread";
 
 const api = _api as any;
 
@@ -51,16 +50,6 @@ const byTime = (a: DecisionCommentRow, b: DecisionCommentRow) => a.created_at - 
 /** The thread's rows, oldest first, from the store. */
 export function useDecisionComments(decisionId: string): DecisionCommentRow[] {
   return useCollectionRows<DecisionCommentRow>("decisionComments", { where: whereFor(decisionId), sig: commentSig, sort: byTime });
-}
-
-/** The viewer's unread count on a decision's thread (0 when none). */
-export function useDecisionThreadUnread(decisionId: string): number {
-  return useInboxStore((s) => (s.threadInbox[decisionThreadRowId(decisionId)] as { unread?: number } | undefined)?.unread ?? 0);
-}
-
-/** The viewer's read mark on the thread, for the "new" line. */
-export function useDecisionThreadReadAt(decisionId: string): number {
-  return useInboxStore((s) => (s.threadInbox[decisionThreadRowId(decisionId)] as { last_read_at?: number } | undefined)?.last_read_at ?? 0);
 }
 
 export function useDecisionThread(decisionId: string, enabled = true) {
