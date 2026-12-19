@@ -8,6 +8,7 @@
 import { taggedVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import { isPriorityCard } from "./priorityCardAccess";
 import type { Doc } from "../_generated/dataModel";
+import { OWN_WORDS_LEAD, namesGateKey } from "@codecast/shared/contracts/gateReply";
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
 
@@ -89,9 +90,16 @@ export async function standingCard(
 // What an answer hands the runner as gate_response (the-line.md L4): the
 // chosen option's key; a note typed beside it after the key, so the runner
 // routes on the key and hands the note to the next node; the note or the
-// option's words alone when the option names no edge.
-export function gateResponseOf(key: string | undefined, note: string | undefined, label: string | undefined): string {
+// option's words alone when the option names no edge. Words with no option
+// picked route as written when they name a key outright ("R: note", the
+// dispatcher's gather; namesGateKey). Any other words (the card's open
+// answer) go behind OWN_WORDS_LEAD: the runner also reads "K words" as option K,
+// and "A few concerns" must never approve. Led this way they name no key, so the
+// runner hands them to the presenting station as a question back
+// (runner.ts executeRemoteHumanGate, which takes the lead off), on every CLI version.
+export function gateResponseOf(key: string | undefined, note: string | undefined, label: string | undefined, picked: boolean): string {
   const text = note?.trim();
+  if (!picked) return !text ? "" : namesGateKey(text) ? text : `${OWN_WORDS_LEAD}${text}`;
   if (!key) return text || label || "";
   if (!text) return key;
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

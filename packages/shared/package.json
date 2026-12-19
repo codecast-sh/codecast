@@ -122,6 +122,7 @@
     "./contracts/staleCards": "./contracts/staleCards.ts",
     "./contracts/proposalCard": "./contracts/proposalCard.ts",
     "./contracts/causeHistory": "./contracts/causeHistory.ts",
+    "./contracts/gateReply": "./contracts/gateReply.ts",
     "./contracts/lineTimeline": "./contracts/lineTimeline.ts",
     "./contracts/deploys": "./contracts/deploys.ts",
     "./contracts/deployTargets": "./contracts/deployTargets.ts",

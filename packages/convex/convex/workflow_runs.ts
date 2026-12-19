@@ -28,6 +28,7 @@ import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
 import { gateKeptOn, gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
+import { matchGateChoice } from "@codecast/shared/contracts/gateReply";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { stationStay } from "./lib/stationStay";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
@@ -160,11 +161,8 @@ function stripGateKey(label: string): string {
 // The run panel's free text picks an option when it starts with a gate key
 // (exact, "A:", "A ", "[A]"), the same rule the runner applies to the text.
 export function gateChoiceIndex(choices: Array<{ key: string }> | undefined, response: string): number {
-  const r = response.trim().toUpperCase();
-  return (choices ?? []).findIndex((ch) => {
-    const k = ch.key.toUpperCase();
-    return r === k || r.startsWith(k + ":") || r.startsWith(k + " ") || r.startsWith(`[${k}]`);
-  });
+  const hit = matchGateChoice(response, choices ?? []);
+  return hit ? (choices ?? []).indexOf(hit) : -1;
 }
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
@@ -312,7 +310,7 @@ export async function pauseAtGateCore(
     }
     // The session's options in its own order, each keyed to the edge it names (an answer routes by option index).
     const choices = gateMirror(own.options, args.choices);
-    const answered = own.status === "answered" ? { gate_response: gateResponseOf(choices[own.answer_index ?? -1]?.key, own.answer_text, own.options[own.answer_index ?? -1]?.label), status: "running" as const } : {};
+    const answered = own.status === "answered" ? { gate_response: gateResponseOf(choices[own.answer_index ?? -1]?.key, own.answer_text, own.options[own.answer_index ?? -1]?.label, own.answer_index !== undefined), status: "running" as const } : {};
     await ctx.db.patch(args.run_id, { gate_decision_id: own._id, gate_choices: choices, ...answered });
     decision = { id: own._id, short_id: own.short_id };
   }
