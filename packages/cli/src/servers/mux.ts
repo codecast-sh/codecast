@@ -1,0 +1,165 @@
+// The Convex clients the daemon reaches through `syncService.getClient()` and
+// `getSubscriptionClient()`, when it holds more than one server.
+//
+// Most of what the daemon asks through them is about one session and goes to
+// its server, with that server's token in place of the default's. Two feeds are
+// about the machine, the messages waiting to be typed into local sessions and
+// the permission answers, and every server has its own: those are asked of
+// every server, each with its own token, and joined into the one list the
+// daemon's handlers already take. The ids in a feed are remembered against the
+// server that sent them, so the handler's answer (a status, a retry) goes back
+// to the same one.
+//
+// A server that is not signed in, or refuses the machine's sign-in, is left
+// out of the join with one log line. It never stops the others, and its error
+// never reaches the daemon's own auth-failure path, which belongs to the
+// default server.
+
+import { isAuthError } from "../syncRefusals.js";
+import { DEFAULT_SERVER } from "./rules.js";
+
+/** The queries every server is asked, each with its own token. */
+export const FEED_QUERIES = new Set(["pendingMessages:getPendingMessagesForDaemon", "permissions:getAllRespondedPermissions"]);
+
+export type LaneAccess = {
+  names: () => string[];
+  client: (name: string) => { query: (...a: any[]) => Promise<any>; mutation: (...a: any[]) => Promise<any>; action?: (...a: any[]) => Promise<any> };
+  subscription: (name: string) => {
+    onUpdate: (name: any, args: any, cb: (v: any) => void, onError?: (e: unknown) => void) => () => void;
+    connectionState: () => { isWebSocketConnected: boolean };
+    subscribeToConnectionState: (cb: (cs: { isWebSocketConnected: boolean }) => void) => unknown;
+  };
+  token: (name: string) => string | undefined;
+  userId: (name: string) => string | undefined;
+  /** The server a call's arguments belong to (ledger, then default). Throws when they span two. */
+  serverFor: (values: unknown[], what: string) => string;
+  remember: (id: string, server: string) => void;
+  isRejected: (name: string) => boolean;
+  noteRejected: (name: string) => void;
+  log: (line: string) => void;
+};
+
+/** `args` as `server` takes them: its token for the default's, its user for the default's. The default server's args pass untouched. */
+export function argsFor(access: LaneAccess, server: string, args: any): any {
+  if (server === DEFAULT_SERVER || !args || typeof args !== "object") return args;
+  const out = { ...args };
+  if ("api_token" in out) out.api_token = access.token(server);
+  if ("user_id" in out && out.user_id === access.userId(DEFAULT_SERVER)) out.user_id = access.userId(server);
+  if ("spread_after" in out) delete out.spread_after;
+  return out;
+}
+
+function note(access: LaneAccess, server: string, rows: unknown): unknown {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map((row) => {
+    if (!row || typeof row !== "object") return row;
+    const r = row as Record<string, unknown>;
+    if (typeof r._id === "string") access.remember(r._id, server);
+    if (typeof r.conversation_id === "string") access.remember(r.conversation_id, server);
+    if (server === DEFAULT_SERVER) return row;
+    const { spread_next: _next, ...rest } = r;
+    return rest;
+  });
+}
+
+export class MuxHttpClient {
+  constructor(private readonly access: LaneAccess) {}
+
+  private route(name: string, args: any): string {
+    return this.access.serverFor([args], name);
+  }
+
+  async query(name: string, args: any, ...rest: any[]): Promise<any> {
+    if (FEED_QUERIES.has(name)) return this.feed(name, args, rest);
+    const server = this.route(name, args);
+    return this.access.client(server).query(name, argsFor(this.access, server, args), ...rest);
+  }
+
+  async mutation(name: string, args: any, ...rest: any[]): Promise<any> {
+    const server = this.route(name, args);
+    return this.access.client(server).mutation(name, argsFor(this.access, server, args), ...rest);
+  }
+
+  async action(name: string, args: any, ...rest: any[]): Promise<any> {
+    const server = this.route(name, args);
+    const client = this.access.client(server);
+    if (!client.action) throw new Error("this client has no actions");
+    return client.action(name, argsFor(this.access, server, args), ...rest);
+  }
+
+  private async feed(name: string, args: any, rest: any[]): Promise<any> {
+    const joined: unknown[] = [];
+    for (const server of this.access.names()) {
+      if (server !== DEFAULT_SERVER && this.access.isRejected(server)) continue;
+      try {
+        const rows = await this.access.client(server).query(name, argsFor(this.access, server, args), ...rest);
+        const noted = note(this.access, server, rows);
+        if (!Array.isArray(noted)) return noted;
+        joined.push(...noted);
+      } catch (err) {
+        if (server === DEFAULT_SERVER) throw err;
+        this.laneFailed(server, err);
+      }
+    }
+    return joined;
+  }
+
+  private laneFailed(server: string, err: unknown): void {
+    if (isAuthError(err)) this.access.noteRejected(server);
+    else this.access.log(`[SERVERS] ${server}: feed read failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+const LANE_RETRY_MS = 30_000;
+
+export class MuxSubscriptionClient {
+  constructor(private readonly access: LaneAccess) {}
+
+  connectionState() {
+    return this.access.subscription(DEFAULT_SERVER).connectionState();
+  }
+
+  subscribeToConnectionState(cb: (cs: { isWebSocketConnected: boolean }) => void): unknown {
+    return this.access.subscription(DEFAULT_SERVER).subscribeToConnectionState(cb);
+  }
+
+  onUpdate(name: any, args: any, cb: (v: any) => void, onError?: (e: unknown) => void): () => void {
+    if (!FEED_QUERIES.has(name)) return this.access.subscription(DEFAULT_SERVER).onUpdate(name, args, cb, onError);
+    const latest = new Map<string, unknown[]>();
+    const unsubs = new Map<string, () => void>();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    let closed = false;
+    const publish = () => cb([...latest.values()].flat());
+    const open = (server: string): void => {
+      if (closed) return;
+      try {
+        const own = server === DEFAULT_SERVER;
+        unsubs.set(server, this.access.subscription(server).onUpdate(name, argsFor(this.access, server, args), (rows: unknown) => {
+          const noted = note(this.access, server, rows);
+          latest.set(server, Array.isArray(noted) ? noted : []);
+          publish();
+        }, own ? onError : (err: unknown) => retryLane(server, err)));
+      } catch (err) {
+        if (server === DEFAULT_SERVER) throw err;
+        retryLane(server, err);
+      }
+    };
+    const retryLane = (server: string, err: unknown): void => {
+      try { unsubs.get(server)?.(); } catch { /* already gone */ }
+      unsubs.delete(server);
+      latest.delete(server);
+      if (isAuthError(err)) this.access.noteRejected(server);
+      else this.access.log(`[SERVERS] ${server}: subscription to ${String(name)} failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (closed) return;
+      const timer = setTimeout(() => { timers.delete(timer); if (!this.access.isRejected(server)) open(server); }, LANE_RETRY_MS);
+      timer.unref?.();
+      timers.add(timer);
+    };
+    for (const server of this.access.names()) open(server);
+    return () => {
+      closed = true;
+      for (const t of timers) clearTimeout(t);
+      for (const u of unsubs.values()) { try { u(); } catch { /* already gone */ } }
+    };
+  }
+}
