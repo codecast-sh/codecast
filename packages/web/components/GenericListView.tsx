@@ -727,6 +727,18 @@ export function GenericListView<T>({
     }
   }, [visibleItems.length, focusIndex]);
 
+  // Keyboard focus follows the open item, so the row that reads as current is the one on screen, not row 0.
+  // Once per opened item (its row may arrive after the address), so j/k moves freely afterwards.
+  const focusedActiveRef = useRef<string | null>(null);
+  useWatchEffect(() => {
+    if (!activeItemId) { focusedActiveRef.current = null; return; }
+    if (focusedActiveRef.current === activeItemId) return;
+    const idx = visibleItems.findIndex((it) => getItemId(it) === activeItemId);
+    if (idx < 0) return;
+    focusedActiveRef.current = activeItemId;
+    setFocusIndex(idx);
+  }, [activeItemId, visibleItems]);
+
   useWatchEffect(() => {
     if (previewId && focusedItem && getItemId(focusedItem) !== previewId) {
       setPreviewId(getItemId(focusedItem));

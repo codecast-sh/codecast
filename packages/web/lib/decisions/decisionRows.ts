@@ -241,3 +241,11 @@ export function flowDecisionCount(rows: { mine: ReadonlyArray<Row>; workspace: R
   const view = decisionView({ tab, source: FLOW_SOURCE });
   return (tab === "mine" ? rows.mine : rows.workspace).filter((d) => inTab(d, tab, me) && passesFilters(d, view, now)).length;
 }
+
+/** The row id of the decision the address names, from whichever tab's rows hold it: one open from the team view is
+ *  not in Mine, and a lookup in Mine alone left the list's first row reading as the open one. */
+export function openDecisionId(rows: { mine: ReadonlyArray<SessionDecisionItem>; workspace: ReadonlyArray<SessionDecisionItem> }, activeId: string | undefined): string | undefined {
+  if (!activeId) return undefined;
+  const match = (d: SessionDecisionItem) => d.short_id === activeId || d._id === activeId;
+  return (rows.mine.find(match) ?? rows.workspace.find(match))?._id;
+}
