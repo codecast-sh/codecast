@@ -55,7 +55,7 @@ import {
   workspaceMerges,
 } from "./deployCarries";
 import { stageTextAlert } from "./lib/textRail";
-import { closeSuperseded, deployByRef, deploysOfRun, DISPATCH_SKEW_MS, fallbackCuts, finishable, liveOf, MARKER_SCAN, OPEN, urlFields } from "./lib/deployRows";
+import { carriedAt, closeSuperseded, deployByRef, deploysOfRun, DISPATCH_SKEW_MS, fallbackCuts, finishable, liveOf, MARKER_SCAN, OPEN, reportSettles, urlFields } from "./lib/deployRows";
 import type { DeployMarker } from "./lib/deployMarker";
 import { capNames, deployDropper, NAME_MAX, newNames, noticeDroppedWork, scheduleDroppedWork } from "./lib/droppedWork";
 import {
@@ -222,6 +222,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   }
 
   if (open) {
+    if (await carriedAt(ctx, open, m.sha, sameSha)) return open.superseded_by!;
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
     if (m.event_id && !open.event_ids.some((e) => String(e) === String(m.event_id))) patch.event_ids = [...open.event_ids, m.event_id];
     if (finishable(open)) {
@@ -632,7 +633,7 @@ export const report = mutation({
       return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
     }
     // A Send its machine stopped before the command ran goes to the target's next machine instead of failing.
-    const stopped = args.status === "failed" && finishable(d) ? machineStoppedSend(args.note) : null;
+    const stopped = args.status === "failed" && OPEN.has(d.status) ? machineStoppedSend(args.note) : null;
     const movedTo = stopped ? await moveSend(ctx, d, stopped) : null;
     if (movedTo) return { short_id: d.short_id, status: "requested" as const, moved_to: movedTo };
     const now = Date.now();
@@ -649,16 +650,8 @@ export const report = mutation({
     if (args.sent && !d.sent_at) patch.sent_at = now;
     const runId = args.run_id ? ctx.db.normalizeId("workflow_runs", args.run_id) : null;
     if (runId && !d.run_id) patch.run_id = runId;
-    // A marker may have finished it already; a report never moves a deploy backwards.
-    if (finishable(d)) {
-      if (args.status === "running") patch.status = "running";
-      else {
-        patch.status = args.status;
-        patch.finished_at = now;
-        if (args.status === "live") patch.live_at = now;
-      }
-      if (d.superseded_by) patch.superseded_by = undefined;
-    }
+    // A marker may have finished it already; a report never moves a deploy backwards (reportSettles).
+    Object.assign(patch, reportSettles(d, args.status, now));
     if (args.entering) {
       patch.entered = args.entering;
       const pause = (patch.status ?? d.status) === "running" && d.action !== "rollback" ? await pauseOfMachineTarget(ctx, d) : null;

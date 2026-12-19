@@ -348,7 +348,7 @@ import {
   PERMISSION_HOOK_MAX_BODY,
   type PermissionHookInput,
 } from "./permissionHookWait.js";
-import { getVersion, performUpdate, ensureCastAlias, checkForUpdates, isDevMode, installChannel, updater } from "./update.js";
+import { getVersion, RUNS_FROM_SOURCE, performUpdate, ensureCastAlias, checkForUpdates, isDevMode, installChannel, updater } from "./update.js";
 import { forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./daemonSelfUpdate.js";
 import { restartWaitsForSends } from "./lineDeploySend.js";
 import { compareVersions } from "@platform/cli-kit/update";
@@ -30313,7 +30313,7 @@ let vetoedDiskVersion: string | null = null;
 async function checkDiskVersionMismatch(): Promise<void> {
   try {
     const pkg = JSON.parse(await fs.promises.readFile(path.join(__dirname, "../package.json"), "utf-8"));
-    if (pkg.name !== "@codecast/cli" || typeof pkg.version !== "string" || !/^\d+\.\d+\.\d+$/.test(pkg.version)) return;
+    if (RUNS_FROM_SOURCE || pkg.name !== "@codecast/cli" || typeof pkg.version !== "string" || !/^\d+\.\d+\.\d+$/.test(pkg.version)) return;
     const diskVersion = pkg.version;
     if (diskVersion !== daemonVersion) {
       // A version bump that did not touch daemon code is not worth a restart:

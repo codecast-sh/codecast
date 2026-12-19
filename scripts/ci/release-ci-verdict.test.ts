@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { decidingRow, pickSource, runnerRow, verdictProblem, type VerdictRow } from "./release-ci-verdict.ts";
+import { chainVerdict, decidingRow, runnerRow, verdictProblem, verdictState, type VerdictRow } from "./release-ci-verdict.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
-const C = "c".repeat(40);
 const green = (sha: string): VerdictRow => ({ sha, kind: "runner", name: "codecast-ci", run_kind: "main", status: "completed", conclusion: "success", run_id: "castci-x", host: "ci-1" });
 const never = () => false;
 
@@ -42,17 +41,52 @@ describe("runnerRow: the row a commit's `cast ci show` offers", () => {
   });
 });
 
-describe("pickSource: which commit a release cuts", () => {
-  const verdicts: Record<string, VerdictRow | null> = { [A]: null, [B]: green(B), [C]: green(C) };
-  test("the newest green commit after the last bump", () => {
-    const picked = pickSource([{ sha: A, version: "1.0.1" }, { sha: B, version: "1.0.1" }, { sha: C, version: "1.0.1" }], "1.0.1", (s) => verdicts[s]!, () => true);
-    expect(picked?.source).toBe(B);
+describe("verdictState: what the driver waits on before finalize (start at merge)", () => {
+  test("a green verdict on the commit publishes", () => {
+    expect(verdictState(green(A), A)).toBe("green");
   });
-  test("never past the last version bump", () => {
-    expect(pickSource([{ sha: A, version: "1.0.1" }, { sha: B, version: "1.0.0" }], "1.0.1", (s) => verdicts[s]!, () => true)).toBeNull();
+  test("a red one stops the release", () => {
+    expect(verdictState({ ...green(A), conclusion: "failure" }, A)).toBe("red");
   });
-  test("never a commit that lacks the deploy's commit", () => {
-    expect(pickSource([{ sha: A, version: "1.0.1" }, { sha: B, version: "1.0.1" }], "1.0.1", (s) => verdicts[s]!, (s) => s === A)).toBeNull();
+  test("pending, no verdict yet, or a run that said nothing (cancelled, infra) is waited on", () => {
+    expect(verdictState({ ...green(A), status: "in_progress", conclusion: null }, A)).toBe("waiting");
+    expect(verdictState(null, A)).toBe("waiting");
+    expect(verdictState({ ...green(A), conclusion: "cancelled" }, A)).toBe("waiting");
+    expect(verdictState({ ...green(A), conclusion: "infra" }, A)).toBe("waiting");
+  });
+  test("GitHub's fallback run decides the same way once the runner is 10 minutes late", () => {
+    const fallback: VerdictRow = { sha: A, kind: "workflow", name: "CI", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", fallback: true };
+    expect(verdictState(fallback, A)).toBe("red");
+    expect(verdictState({ ...fallback, conclusion: "success" }, A)).toBe("green");
+  });
+});
+
+describe("chainVerdict: a source the pool superseded is judged by the later main commits holding it", () => {
+  const C = "c".repeat(40);
+  const running = (sha: string): VerdictRow => ({ ...green(sha), status: "in_progress", conclusion: null });
+  const red = (sha: string): VerdictRow => ({ ...green(sha), conclusion: "failure" });
+  test("the source's own verdict decides when it has one", () => {
+    expect(chainVerdict(A, green(A), [red(B)])).toEqual({ state: "green", row: green(A) });
+    expect(chainVerdict(A, red(A), [green(B)])).toEqual({ state: "red", row: red(A) });
+  });
+  test("no verdict of its own (superseded): a green later commit holding it passes it, and the finalize gate agrees", () => {
+    const out = chainVerdict(A, null, [running(C), green(B)]);
+    expect(out).toEqual({ state: "green", row: green(B) });
+    expect(verdictProblem(out.row, A, (a, d) => a === A && d === B)).toBeNull();
+    // Green anywhere among them passes it, even under a newer red (the red came in later).
+    expect(chainVerdict(A, null, [red(C), green(B)]).state).toBe("green");
+  });
+  test("red when the newest later run that said something is red; waiting while it runs or said nothing", () => {
+    expect(chainVerdict(A, null, [red(C), running(B)])).toEqual({ state: "red", row: red(C) });
+    expect(chainVerdict(A, null, [{ ...green(C), conclusion: "cancelled" }, red(B)])).toEqual({ state: "red", row: red(B) });
+    expect(chainVerdict(A, null, [running(C), red(B)]).state).toBe("waiting");
+    expect(chainVerdict(A, running(A), [null]).state).toBe("waiting");
+    expect(chainVerdict(A, null, []).state).toBe("waiting");
+  });
+  test("while the source's own run is going, a green later commit does not pass it: that commit may fix what it broke", () => {
+    expect(chainVerdict(A, running(A), [green(B)])).toEqual({ state: "waiting", row: running(A) });
+    // Its run ended saying nothing (cancelled, superseded): the later commits decide.
+    expect(chainVerdict(A, { ...green(A), conclusion: "cancelled" }, [green(B)])).toEqual({ state: "green", row: green(B) });
   });
 });
 

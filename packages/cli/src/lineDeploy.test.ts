@@ -189,6 +189,13 @@ describe("a deploy step", () => {
     expect(busy.posts.filter(([, b]) => b.sent)).toEqual([]);
   });
 
+  test("a send that exits SEND_NOTHING_SENT (the CLI release's CI never answered) says it tried nothing", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+    const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "exit 75" }, read: s.read, post: s.post, report: s.post, log: () => {} });
+    expect(r.code).toBe(75);
+    expect(s.posts.filter(([, b]) => b.sent)).toEqual([]);
+  });
+
   test("a sent report the server refuses is offered again, so a deploy that tried its commit is not read as never-ran", async () => {
     const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
     let refusals = 2;

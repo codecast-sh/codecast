@@ -10,8 +10,8 @@ workflow = ".github/workflows/finalize-cli-release.yml"
 [vars]
 CLI_RELEASE_RUNNER = "codecast"
 
-# The codecast GitHub App (2712850) on codecast-sh (installation 105761679): contents write, for the version commit,
-# the tag and the GitHub release. Minted per run, an hour long; the key never reaches the job.
+# The codecast GitHub App (2712850) on codecast-sh (installation 105761679): contents write, for the release tag
+# and the GitHub release. Minted per run, an hour long; the key never reaches the job.
 [secrets.GITHUB_APP_PRIVATE_KEY]
 vault = "github-app-private-key"
 jobs = []

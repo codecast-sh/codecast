@@ -2,12 +2,6 @@
 // The CI gate of a CLI release run on codecast's own machines: codecast's own verdict (commit_ci, kind "runner", the
 // one `cast ci run` records for a push to main) in place of GitHub's verify job.
 //
-//   release-ci-verdict.ts pick [--deploy-sha <sha>] [--name codecast-ci]
-//       The commit to release: the newest first-parent main commit with a green verdict that comes after the last
-//       version bump and holds the deploy's commit. The verdict is the runner's, or GitHub's run of ci.yml when the
-//       runner has not judged the commit 10 minutes after its push: the rule the server sends deploys by
-//       (shared/contracts/deployTargets.ts runnerOrFallback), so a send the fallback decided is never refused here. Prints {"source_commit", "verdict"} as JSON, or exits 3 when
-//       no commit qualifies yet (the driver waits and asks again).
 //   release-ci-verdict.ts check --source <sha> [--dry-run] < verdict.json
 //       Finalize's gate: the verdict the driver read must be a finished, green runner verdict (or the fallback's
 //       GitHub ci.yml run) on the source commit or on a later main commit that holds it. A dry run lets a missing verdict through with a warning (codecast's CI is
@@ -16,7 +10,7 @@
 // Verdicts are read with `cast ci show <sha> --json` as the machine's own codecast login.
 
 import { spawnSync } from "node:child_process";
-import { RUNNER_MIRROR_WORKFLOW, runnerOrFallback, runnerRowOnMain } from "../../packages/shared/contracts/deployTargets";
+import { RUNNER_MIRROR_WORKFLOW, ciConclusionRed, runnerOrFallback, runnerRowOnMain } from "../../packages/shared/contracts/deployTargets";
 
 export const RUNNER_NAME = "codecast-ci";
 
@@ -74,19 +68,32 @@ export function decidingRow(show: { sha?: string | null; runs?: VerdictRow[] } |
   return { ...deciding.reduce((a, b) => ((b.started_at ?? 0) >= (a.started_at ?? 0) ? b : a)), fallback: true };
 }
 
-export type Commit = { sha: string; version: string };
+/**
+ * Where a deciding verdict leaves the release (the driver polls it before finalize): green publishes, red stops it, and anything else (none yet, running, or a
+ * run that said nothing: cancelled, infra) is waited on.
+ */
+export function verdictState(v: VerdictRow | null, source: string, name = RUNNER_NAME): "green" | "red" | "waiting" {
+  if (!verdictProblem(v, source, () => false, name)) return "green";
+  return v?.status === "completed" && ciConclusionRed(v.conclusion) ? "red" : "waiting";
+}
 
 /**
- * The commit `pick` releases: walking main's first parents newest first, the first green one, as long as the walk is
- * still after the last bump (the version main is on) and, given a deploy's commit, still holds it.
+ * Where CI leaves a release of `source`, by the rule finalize's GitHub gate reads runs by: the source's own verdict,
+ * else a green verdict on a later main commit that holds it, since the pool runs only the newest commit of a queued
+ * chain and marks the ones under it superseded (convex ciLeases.ts), so the source may never get one of its own. While
+ * the source's own run is still going it alone decides: a later commit can fix what the source broke and go green
+ * first. Later commits count only when the source has no run, or its run ended saying nothing (cancelled,
+ * superseded, infra). Red when the source's own run ended red, or, with no green, the newest later run that said
+ * something did. `later`: the verdicts of the first-parent main commits after the source that hold it, newest first.
  */
-export function pickSource(commits: Commit[], mainVersion: string, verdictOf: (sha: string) => VerdictRow | null, holdsDeploy: (sha: string) => boolean, name = RUNNER_NAME): { source: string; verdict: VerdictRow } | null {
-  for (const c of commits) {
-    if (c.version !== mainVersion || !holdsDeploy(c.sha)) return null;
-    const v = verdictOf(c.sha);
-    if (!verdictProblem(v, c.sha, () => false, name)) return { source: c.sha, verdict: v! };
-  }
-  return null;
+export function chainVerdict(source: string, own: VerdictRow | null, later: Array<VerdictRow | null>, name = RUNNER_NAME): { state: "green" | "red" | "waiting"; row: VerdictRow | null } {
+  const ownState = verdictState(own, source, name);
+  if (ownState !== "waiting" || (own?.sha && own.status !== "completed")) return { state: ownState, row: own };
+  const green = later.find((v) => v?.sha && verdictState(v, v.sha, name) === "green");
+  if (green) return { state: "green", row: green };
+  const newest = later.find((v) => v?.sha && !(v.status === "completed" && !ciConclusionRed(v.conclusion)));
+  if (newest && verdictState(newest, newest.sha!, name) === "red") return { state: "red", row: newest };
+  return { state: "waiting", row: own };
 }
 
 function sh(cmd: string, args: string[], input?: string): { code: number; out: string } {
@@ -99,36 +106,10 @@ const flag = (args: string[], name: string) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 
-function showOf(sha: string): { sha?: string | null; runs?: VerdictRow[] } | null {
-  const [bin, ...pre] = (process.env.CAST_BIN ?? "cast").split(" ").filter(Boolean);
-  const r = sh(bin!, [...pre, "ci", "show", sha, "--json", "--repo", "codecast-sh/codecast"]);
-  if (r.code !== 0) return null;
-  try { return JSON.parse(r.out); } catch { return null; }
-}
-
 if (import.meta.main) {
   const [cmd, ...args] = process.argv.slice(2);
   const name = flag(args, "--name") ?? RUNNER_NAME;
-  if (cmd === "pick") {
-    const deploy = flag(args, "--deploy-sha");
-    const versionAt = (sha: string) => {
-      try { return JSON.parse(sh("git", ["show", `${sha}:packages/cli/package.json`]).out).version as string; } catch { return ""; }
-    };
-    const shas = sh("git", ["rev-list", "--first-parent", "-n", "300", "origin/main"]).out.split("\n").filter(Boolean);
-    const mainVersion = versionAt("origin/main");
-    const picked = pickSource(
-      shas.map((sha) => ({ sha, get version() { return versionAt(sha); } })),
-      mainVersion,
-      (sha) => decidingRow(showOf(sha), name),
-      (sha) => !deploy || holds(deploy, sha),
-      name,
-    );
-    if (!picked) {
-      console.error(`no main commit after the last bump${deploy ? ` that holds ${deploy.slice(0, 10)}` : ""} has a green ${name} verdict (or GitHub's ci.yml, 10 minutes on) yet`);
-      process.exit(3);
-    }
-    console.log(JSON.stringify({ source_commit: picked.source, verdict: picked.verdict }));
-  } else if (cmd === "check") {
+  if (cmd === "check") {
     const source = flag(args, "--source");
     if (!source || !/^[0-9a-f]{40}$/.test(source)) { console.error("check needs --source <40-hex sha>"); process.exit(2); }
     const text = (await Bun.stdin.text()).trim();
@@ -149,7 +130,7 @@ if (import.meta.main) {
     console.error(`::error::${problem}`);
     process.exit(1);
   } else {
-    console.error("usage: release-ci-verdict.ts pick [--deploy-sha <sha>] | check --source <sha> [--dry-run]");
+    console.error("usage: release-ci-verdict.ts check --source <sha> [--dry-run]");
     process.exit(2);
   }
 }

@@ -30,6 +30,27 @@ export const OPEN: ReadonlySet<DeployStatus> = new Set(["requested", "running"])
 /** A deploy a report or marker may still finish: an open one, or one closed only because a newer deploy went live. */
 export const finishable = (d: Pick<Doc<"deploys">, "status" | "superseded_by">) => OPEN.has(d.status) || (d.status === "cancelled" && !!d.superseded_by);
 
+/**
+ * What a report of `status` writes on `d`: nothing once it is closed, and, on one a newer deploy superseded, only its
+ * own live outcome. Its runner goes on reporting steps and failures (a CLI send a hand-cut release carried waits on a
+ * Live that never names it), which must not reopen it to fail it.
+ */
+export function reportSettles(d: Doc<"deploys">, status: DeployStatus, now: number): Partial<Doc<"deploys">> {
+  if (!OPEN.has(d.status) && !(finishable(d) && status === "live")) return {};
+  const settled: Partial<Doc<"deploys">> = status === "running" ? { status } : { status, finished_at: now, ...(status === "live" ? { live_at: now } : {}) };
+  return d.superseded_by ? { ...settled, superseded_by: undefined } : settled;
+}
+
+/**
+ * Whether `d` was closed by a newer deploy that sent the commit a marker at `sha` names: an older CLI release that
+ * finishes second is carried by the newer one, and reopening it would make two live rows (deploy_live twice).
+ */
+export async function carriedAt(ctx: any, d: Doc<"deploys">, sha: string | undefined, sameSha: (a?: string | null, b?: string | null) => boolean): Promise<boolean> {
+  if (d.status !== "cancelled" || !d.superseded_by || !sha) return false;
+  const carrier = await deployByRef(ctx, d.superseded_by);
+  return !!carrier?.sha && sameSha(carrier.sha, sha);
+}
+
 /** The words a superseded deploy is closed with. */
 export const supersededNote = (by: string) => `superseded by ${by}, never reported live`;
 

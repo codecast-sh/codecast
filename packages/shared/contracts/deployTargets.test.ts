@@ -181,6 +181,20 @@ describe("a target pinned to one machine (machine)", () => {
   });
 });
 
+describe("a target that starts at merge (start)", () => {
+  const parse = (t: Record<string, unknown>) => parseDeployTargets({ target: [{ name: "cli", run: "./release.sh --deploy-sha $sha", policy: "auto", ...t }] }, []);
+  test("merge rides to the server; verdict, the default, is left off", () => {
+    expect(publishableTarget(parse({ start: "merge" })[0]!).start).toBe("merge");
+    expect(parse({ start: "verdict" })[0]!.start).toBeUndefined();
+    expect(parse({})[0]!.start).toBeUndefined();
+  });
+  test("only an auto target whose run sends $sha starts at merge", () => {
+    expect(() => parse({ start: "push" })).toThrow(/merge or verdict/);
+    expect(() => parse({ start: "merge", policy: "release" })).toThrow(/auto target whose run sends \$sha/);
+    expect(() => parse({ start: "merge", run: "./release.sh" })).toThrow(/auto target whose run sends \$sha/);
+  });
+});
+
 describe("machines that take a send the target's machine cannot (standby)", () => {
   const parse = (t: Record<string, unknown>) => parseDeployTargets({ target: [{ name: "production", run: "./deploy.sh", machine: "4423107d", ...t }] }, []);
   test("a list of device ids rides to the server, in order", () => {

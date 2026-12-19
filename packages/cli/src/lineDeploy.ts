@@ -12,7 +12,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
-import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, SEND_NOTHING_SENT, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
@@ -316,8 +316,9 @@ export async function runDeployStep(opts: {
   await sayUrl(runUrl(tail));
   // The command ran to its exit, so the deploy tried its commit: a failure from here holds that commit back from the
   // automatic deploys, where one that never got this far (a busy machine, a runner that died) holds nothing.
-  // Lost, it would make a deploy that tried its commit read as one that never ran, so it is offered a few times.
-  if (opts.step === "send") {
+  // Lost, it would make a deploy that tried its commit read as one that never ran, so it is offered a few times. A send
+  // that exits SEND_NOTHING_SENT said it gave up before it sent anything, so it holds nothing either.
+  if (opts.step === "send" && code !== SEND_NOTHING_SENT) {
     for (const wait of [...SENT_REPORT_WAITS_MS, null]) {
       const ok = await (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sent: true }).then(() => true, () => false);
       if (ok || wait === null) break;
@@ -696,6 +697,8 @@ export async function awaitLive(opts: {
   for (;;) {
     const d = await opts.read(opts.deploy);
     if (d?.status === "live") { log(`${opts.deploy} is live${d.sha ? ` at ${String(d.sha).slice(0, 10)}` : ""}${d.version ? ` (${d.version})` : ""}`); return 0; }
+    // A newer deploy that went live carries this one's commit: what this one would have shipped is live.
+    if (d?.status === "cancelled" && d.superseded_by) { log(`${opts.deploy} is carried by ${d.superseded_by}, which went live`); return 0; }
     if (d?.status === "failed" || d?.status === "cancelled") { log(`${opts.deploy} ${d.status}${d.note ? `: ${d.note}` : ""}`); return 1; }
     const run = opts.workflow ? actionsRunOf(d?.url) : null;
     const state = run ? await (opts.runState ?? ghRunState)(run) : null;
