@@ -17,6 +17,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultConfigDir } from "../config/configDir.js";
+import { DEFAULT_SERVER } from "./rules.js";
 
 export const LEDGER_FILE = "session-servers.jsonl";
 const FEED_ID_CAP = 20_000;
@@ -54,16 +55,26 @@ export class ServerLedger {
     return this.conversations.get(conversationId);
   }
 
-  /** The server an id belongs to: a session, a conversation, or a feed id, or a session id inside a longer string (a transcript path). */
+  /** The server an id belongs to: a session, a conversation or a feed id, exactly as given. Never a lookup inside free text. */
   serverOf(value: string): string | undefined {
-    const direct = this.conversations.get(value) ?? this.sessions.get(value) ?? this.feed.get(value);
-    if (direct) return direct;
+    return this.conversations.get(value) ?? this.sessions.get(value) ?? this.feed.get(value);
+  }
+
+  /** The server of the session whose id a file path holds (a transcript is named by its session). For a value known to be a path, never for text. */
+  serverOfPath(value: string): string | undefined {
     if (value.length < 36) return undefined;
     for (const m of value.matchAll(UUID)) {
       const hit = this.sessions.get(m[0].toLowerCase()) ?? this.sessions.get(m[0]);
       if (hit) return hit;
     }
     return undefined;
+  }
+
+  /** Whether any session or conversation is pinned to a server other than the default: the router is needed even with no server stored. */
+  hasExtraPins(): boolean {
+    for (const s of this.sessions.values()) if (s !== DEFAULT_SERVER) return true;
+    for (const s of this.conversations.values()) if (s !== DEFAULT_SERVER) return true;
+    return false;
   }
 
   /**
@@ -87,12 +98,19 @@ export class ServerLedger {
     return settled;
   }
 
-  /** Pin many sessions at once (their conversations are the values), in one append. Already-pinned ones keep their server. */
+  /**
+   * Pin many sessions at once (their conversations are the values), in one
+   * append. Already-pinned ones keep their server, and a session whose
+   * conversation is pinned elsewhere follows the conversation, the way `pin`
+   * settles: a fork or an agent switch writes the new session's cache entry
+   * before it pins it, and a restart in between must not hand it to `server`.
+   */
   pinAll(pairs: ReadonlyArray<readonly [string, string]>, server: string): void {
     const rows: object[] = [];
     for (const [sessionId, conversationId] of pairs) {
-      if (!this.sessions.has(sessionId)) { this.sessions.set(sessionId, server); rows.push({ session: sessionId, server }); }
-      if (conversationId && !this.conversations.has(conversationId)) { this.conversations.set(conversationId, server); rows.push({ conversation: conversationId, server }); }
+      const settled = this.sessions.get(sessionId) ?? (conversationId ? this.conversations.get(conversationId) : undefined) ?? server;
+      if (!this.sessions.has(sessionId)) { this.sessions.set(sessionId, settled); rows.push({ session: sessionId, server: settled }); }
+      if (conversationId && !this.conversations.has(conversationId)) { this.conversations.set(conversationId, settled); rows.push({ conversation: conversationId, server: settled }); }
     }
     if (rows.length > 0) this.append(rows);
   }
@@ -121,4 +139,18 @@ export class ServerLedger {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.appendFileSync(this.file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n", { mode: 0o600 });
   }
+}
+
+/**
+ * The server the session a process runs in is pinned to, from the variables the
+ * hooks export (CODECAST_CONVERSATION_ID, CODECAST_SESSION_ID,
+ * CODECAST_MANAGED_SESSION), or undefined outside a session or when it is not
+ * pinned. The ledger is only opened when one of them is set.
+ */
+export function serverOfEnvironment(env: Record<string, string | undefined>, file: string): string | undefined {
+  const conversation = env.CODECAST_CONVERSATION_ID || undefined;
+  const session = env.CODECAST_SESSION_ID || env.CODECAST_MANAGED_SESSION || undefined;
+  if ((!conversation && !session) || !fs.existsSync(file)) return undefined;
+  const ledger = new ServerLedger(file);
+  return (conversation ? ledger.serverOfConversation(conversation) : undefined) ?? (session ? ledger.serverOfSession(session) : undefined);
 }

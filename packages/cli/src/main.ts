@@ -47,7 +47,13 @@ function start(): void {
   }
 }
 
-const needsServerSelection = process.env.CODECAST_SERVER || process.argv.some((t) => t === "--server" || t.startsWith("--server=")) || fs.existsSync(path.join(defaultConfigDir(), "servers.json"));
+// The daemon, its watchdog and its workers are the machine, not a command for one server: a CODECAST_SERVER in their environment is dropped and never chooses (or refuses) anything.
+const verb = process.argv[process.argv[2] === "--" ? 3 : 2];
+const isMachineProcess = verb === "_daemon" || verb === "_watchdog" || verb === "_worker";
+if (isMachineProcess) delete process.env.CODECAST_SERVER;
+// A `cast` inside a session follows the server the session is pinned to, which only the ledger (session-servers.jsonl, LEDGER_FILE in servers/ledger.ts) knows.
+const inSession = process.env.CODECAST_CONVERSATION_ID || process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION;
+const needsServerSelection = !isMachineProcess && (process.env.CODECAST_SERVER || process.argv.some((t) => t === "--server" || t.startsWith("--server=")) || fs.existsSync(path.join(defaultConfigDir(), "servers.json")) || (inSession && fs.existsSync(path.join(defaultConfigDir(), "session-servers.jsonl"))));
 if (needsServerSelection) {
   import("./serverSelectBoot.js").then(start, (err) => {
     console.error(err instanceof Error ? err.message : String(err));

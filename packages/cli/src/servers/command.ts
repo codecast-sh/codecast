@@ -17,7 +17,7 @@ import { readConfigFile, sharedConfigFile } from "../config/sharedConfig.js";
 import { ServerLedger, LEDGER_FILE } from "./ledger.js";
 import { LoginError, loginWithBrowser, loginWithSetupToken, type LoginIo } from "./login.js";
 import { canonicalFolder, DEFAULT_SERVER, matchServerRule, ServerConfigError, serverNameError } from "./rules.js";
-import { readServerStore, writeServerStore, type ServerStore } from "./store.js";
+import { readServerStore, withServersLock, writeServerStore, type ServerStore } from "./store.js";
 
 export interface ServersCliDeps {
   configDir: () => string;
@@ -29,7 +29,7 @@ export interface ServersCliDeps {
   readStdin: () => string;
 }
 
-const APPLY = "A running daemon picks this up when it restarts: cast restart";
+const APPLY = "A running daemon picks this up within a few seconds: new sessions follow it, and sessions already synced keep their server.";
 
 function defaultLogin(): LoginIo {
   return {
@@ -61,17 +61,23 @@ function load(deps: ServersCliDeps): { store: ServerStore; dir: string; defaultU
   return { store: { servers: read.servers, rules: read.rules }, dir, defaultUrl };
 }
 
+/** Read, change and write servers.json under its lock, so a change made by the daemon or another `cast server` meanwhile is read, not overwritten. */
+function edit<T>(deps: ServersCliDeps, change: (loaded: { store: ServerStore; dir: string; defaultUrl?: string }) => T): T {
+  return withServersLock(deps.configDir(), () => change(load(deps)));
+}
+
 const pinned = (dir: string, name: string): number => new ServerLedger(path.join(dir, LEDGER_FILE)).countOn(name);
 
 export function runAdd(name: string, url: string, opts: { webUrl?: string }, deps: ServersCliDeps): void {
   const bad = serverNameError(name);
   if (bad) throw new ServerConfigError(bad);
-  const { store, dir, defaultUrl } = load(deps);
-  if (store.servers[name]) throw new ServerConfigError(`server ${name} is already stored (${store.servers[name].url}). Remove it first: cast server rm ${name}`);
-  store.servers[name] = { url: url.replace(/\/+$/, ""), ...(opts.webUrl ? { web_url: opts.webUrl.replace(/\/+$/, "") } : {}) };
-  writeServerStore(store, dir, defaultUrl);
-  deps.log(`Added server ${name} (${store.servers[name].url}). It has no sign-in yet: cast server login ${name}`);
-  deps.log(`Then send a folder to it: cast server rule add <folder> ${name}`);
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    if (store.servers[name]) throw new ServerConfigError(`server ${name} is already stored (${store.servers[name].url}). Remove it first: cast server rm ${name}`);
+    store.servers[name] = { url: url.replace(/\/+$/, ""), ...(opts.webUrl ? { web_url: opts.webUrl.replace(/\/+$/, "") } : {}) };
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(`Added server ${name} (${store.servers[name].url}). It has no sign-in yet: cast server login ${name}`);
+    deps.log(`Then send a folder to it: cast server rule add <folder> ${name}`);
+  });
 }
 
 export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
@@ -92,51 +98,59 @@ export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
 }
 
 export function runRm(name: string, opts: { force?: boolean }, deps: ServersCliDeps): void {
-  const { store, dir, defaultUrl } = load(deps);
-  if (!store.servers[name]) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
-  const rules = store.rules.filter((r) => r.server === name);
-  const count = pinned(dir, name);
-  if ((rules.length > 0 || count > 0) && !opts.force) {
-    throw new ServerConfigError(`server ${name} still has ${rules.length} folder rule(s) and ${count} session(s) synced to it. Sessions never move between servers, so removing it leaves them without a server to sync to. Remove it anyway with --force (its rules go too)`);
-  }
-  delete store.servers[name];
-  store.rules = store.rules.filter((r) => r.server !== name);
-  writeServerStore(store, dir, defaultUrl);
-  deps.log(`Removed server ${name} and its sign-in from this machine.${rules.length > 0 ? ` Dropped ${rules.length} rule(s).` : ""}`);
-  deps.log(APPLY);
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    if (!store.servers[name]) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
+    const rules = store.rules.filter((r) => r.server === name);
+    const count = pinned(dir, name);
+    if ((rules.length > 0 || count > 0) && !opts.force) {
+      throw new ServerConfigError(`server ${name} still has ${rules.length} folder rule(s) and ${count} session(s) synced to it. Sessions never move between servers, so removing it leaves them without a server to sync to. Remove it anyway with --force (its rules go too)`);
+    }
+    delete store.servers[name];
+    store.rules = store.rules.filter((r) => r.server !== name);
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(`Removed server ${name} and its sign-in from this machine.${rules.length > 0 ? ` Dropped ${rules.length} rule(s).` : ""}${count > 0 ? ` ${count} session(s) stay pinned to it and are not sent to any other server.` : ""}`);
+    deps.log(APPLY);
+  });
 }
 
 export async function runLogin(name: string, token: string | undefined, deps: ServersCliDeps): Promise<void> {
-  const { store, dir, defaultUrl } = load(deps);
+  const { store } = load(deps);
   const server = store.servers[name];
   if (!server) throw new ServerConfigError(`no server named ${name}. Add it first: cast server add ${name} <url>`);
   const io = deps.login();
   const setup = token === "-" ? deps.readStdin().trim() : token;
   const creds = setup ? await loginWithSetupToken({ name, ...server }, setup, io) : await loginWithBrowser({ name, ...server }, io);
-  store.servers[name] = { ...server, auth_token: storedFromBearer(creds.auth_token), ...(creds.user_id ? { user_id: creds.user_id } : {}), ...(creds.team_id ? { team_id: creds.team_id } : {}) };
-  writeServerStore(store, dir, defaultUrl);
-  deps.log(`Signed in to server ${name} (${server.url}).${creds.user_id ? ` User ${creds.user_id}.` : ""}`);
-  deps.log(APPLY);
+  // The sign-in took a while: merge into the file as it is now, under the lock, not into what was read before it.
+  edit(deps, ({ store: now, dir: where, defaultUrl: url }) => {
+    const current = now.servers[name];
+    if (!current) throw new ServerConfigError(`server ${name} was removed while signing in to it`);
+    now.servers[name] = { ...current, auth_token: storedFromBearer(creds.auth_token), ...(creds.user_id ? { user_id: creds.user_id } : {}), ...(creds.team_id ? { team_id: creds.team_id } : {}) };
+    writeServerStore(now, where, url);
+    deps.log(`Signed in to server ${name} (${server.url}).${creds.user_id ? ` User ${creds.user_id}.` : ""}`);
+    deps.log(APPLY);
+  });
 }
 
 export function runRuleAdd(folder: string, server: string, deps: ServersCliDeps): void {
-  const { store, dir, defaultUrl } = load(deps);
-  if (server !== DEFAULT_SERVER && !store.servers[server]) throw new ServerConfigError(`no server named ${server}. Add it first: cast server add ${server} <url>`);
-  store.rules.push({ path_prefix: folder, server });
-  writeServerStore(store, dir, defaultUrl);
-  deps.log(`${canonicalFolder(folder)} -> ${server}. New sessions in that folder sync to ${server === DEFAULT_SERVER ? "the default server" : `server ${server}`}; sessions already synced keep the server they started on.`);
-  deps.log(APPLY);
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    if (server !== DEFAULT_SERVER && !store.servers[server]) throw new ServerConfigError(`no server named ${server}. Add it first: cast server add ${server} <url>`);
+    store.rules.push({ path_prefix: folder, server });
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(`${canonicalFolder(folder)} -> ${server}. New sessions in that folder sync to ${server === DEFAULT_SERVER ? "the default server" : `server ${server}`}; sessions already synced keep the server they started on.`);
+    deps.log(APPLY);
+  });
 }
 
 export function runRuleRm(folder: string, deps: ServersCliDeps): void {
-  const { store, dir, defaultUrl } = load(deps);
-  const key = canonicalFolder(folder);
-  const left = store.rules.filter((r) => canonicalFolder(r.path_prefix) !== key);
-  if (left.length === store.rules.length) throw new ServerConfigError(`no rule for ${key}. See them with: cast server ls`);
-  store.rules = left;
-  writeServerStore(store, dir, defaultUrl);
-  deps.log(`Removed the rule for ${key}. New sessions there go by the next rule up, or to the default server; sessions already synced keep their server.`);
-  deps.log(APPLY);
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    const key = canonicalFolder(folder);
+    const left = store.rules.filter((r) => canonicalFolder(r.path_prefix) !== key);
+    if (left.length === store.rules.length) throw new ServerConfigError(`no rule for ${key}. See them with: cast server ls`);
+    store.rules = left;
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(`Removed the rule for ${key}. New sessions there go by the next rule up, or to the default server; sessions already synced keep their server.`);
+    deps.log(APPLY);
+  });
 }
 
 export function runWhich(folder: string | undefined, deps: ServersCliDeps): void {

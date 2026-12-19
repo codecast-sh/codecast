@@ -28,6 +28,7 @@ export function addressServesFolder(convexUrl: string | undefined, folder: strin
   if (!folder) return true;
   const store = readServerStore(configDir);
   if (Object.keys(store.servers).length === 0 && store.problems.length === 0) return true;
+  if (store.unreadable) return false;
   if (store.problems.length > 0) return !folderIsRuled(store.rules, folder);
   const origin = convexUrl ? originOf(convexUrl) : undefined;
   const addressed = Object.entries(store.servers).find(([, s]) => originOf(s.url) === origin)?.[0] ?? DEFAULT_SERVER;
@@ -50,7 +51,7 @@ export function refusalForOtherServer(what: { conversationId?: string; folder?: 
     return `conversation ${what.conversationId.slice(0, 12)} syncs to server ${server}, and ${feature} belong to the default server, so it is not sent there. One session, one server: cast server ls`;
   }
   if (what.folder && !scope.folder(what.folder)) {
-    const owner = store.problems.length > 0 ? "a server whose rules cannot be applied" : `server ${resolveServerForFolder(store.rules, what.folder)}`;
+    const owner = store.unreadable ? "a server file that cannot be read" : store.problems.length > 0 ? "a server whose rules cannot be applied" : `server ${resolveServerForFolder(store.rules, what.folder)}`;
     return `${what.folder} is set to ${owner}, and ${feature} belong to the default server, so it is not sent there. Rules: cast server rule ls`;
   }
   return null;

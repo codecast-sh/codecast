@@ -21,7 +21,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { atomicWriteFile } from "../atomicWrite.js";
 import { defaultConfigDir } from "../config/configDir.js";
-import { ServerConfigError, type ServerRule, validateServerRules } from "./rules.js";
+import { withFileLockSync } from "../lockFile.js";
+import { ServerConfigError, type ServerRule, prefixError, validateServerRules } from "./rules.js";
 
 export const SERVERS_FILE = "servers.json";
 
@@ -42,6 +43,13 @@ export type ServerStore = {
 export type ReadStore = ServerStore & {
   /** What stops the store taking effect, empty when it can. */
   problems: string[];
+  /**
+   * The rules cannot be known: the file exists but could not be read, parsed or
+   * understood, or a rule's folder cannot be compared. Nothing can be said to
+   * be outside every rule, so everything not already pinned is held back, not
+   * just the folders a rule would have covered.
+   */
+  unreadable?: boolean;
 };
 
 export function serversPath(configDir: string = defaultConfigDir()): string {
@@ -50,20 +58,25 @@ export function serversPath(configDir: string = defaultConfigDir()): string {
 
 const EMPTY = (): ServerStore => ({ servers: {}, rules: [] });
 
+/** Parse the file's text. An entry or a rule that is not what it should be throws: dropping it would silently shrink the rule set. */
 function parse(text: string): ServerStore {
   const out = EMPTY();
-  const raw = JSON.parse(text) as { servers?: unknown; rules?: unknown };
-  if (raw.servers && typeof raw.servers === "object" && !Array.isArray(raw.servers)) {
+  const raw = JSON.parse(text) as { servers?: unknown; rules?: unknown } | null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("the top level is not an object");
+  if (raw.servers !== undefined) {
+    if (!raw.servers || typeof raw.servers !== "object" || Array.isArray(raw.servers)) throw new Error('"servers" is not an object');
     for (const [name, entry] of Object.entries(raw.servers as Record<string, Record<string, unknown>>)) {
-      if (!entry || typeof entry.url !== "string") continue;
+      if (!entry || typeof entry !== "object" || typeof entry.url !== "string") throw new Error(`server ${name} has no url`);
       const s: StoredServer = { url: entry.url };
       for (const key of ["auth_token", "user_id", "team_id", "web_url"] as const) if (typeof entry[key] === "string") s[key] = entry[key] as string;
       out.servers[name] = s;
     }
   }
-  if (Array.isArray(raw.rules)) {
-    for (const r of raw.rules as Array<Record<string, unknown>>) {
-      if (r && typeof r.path_prefix === "string" && typeof r.server === "string") out.rules.push({ path_prefix: r.path_prefix, server: r.server });
+  if (raw.rules !== undefined) {
+    if (!Array.isArray(raw.rules)) throw new Error('"rules" is not a list');
+    for (const [i, r] of (raw.rules as Array<Record<string, unknown>>).entries()) {
+      if (!r || typeof r.path_prefix !== "string" || typeof r.server !== "string") throw new Error(`rule ${i + 1} needs a path_prefix and a server`);
+      out.rules.push({ path_prefix: r.path_prefix, server: r.server });
     }
   }
   return out;
@@ -75,10 +88,12 @@ export function storeProblems(store: ServerStore, defaultUrl?: string): string[]
 }
 
 /**
- * The stored servers and rules. A missing file is an empty store; an
- * unreadable one is an empty store with a problem, so a torn or hand-broken
- * file is never mistaken for "no rules" (which would send every folder to the
- * default server).
+ * The stored servers and rules. A missing file is an empty store. A file that
+ * exists and cannot be read, parsed or understood is an empty store marked
+ * `unreadable` with a problem naming it, so a torn or hand-broken file is never
+ * mistaken for "no rules" (which would send every folder to the default
+ * server): the rules it held are unknown, so everything not already pinned is
+ * held back until it is fixed.
  */
 export function readServerStore(configDir: string = defaultConfigDir(), defaultUrl?: string): ReadStore {
   let text: string;
@@ -86,15 +101,18 @@ export function readServerStore(configDir: string = defaultConfigDir(), defaultU
     text = fs.readFileSync(serversPath(configDir), "utf-8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { ...EMPTY(), problems: [] };
-    return { ...EMPTY(), problems: [`${SERVERS_FILE} cannot be read: ${(err as Error).message}`] };
+    return { ...EMPTY(), problems: [`${serversPath(configDir)} cannot be read: ${(err as Error).message}`], unreadable: true };
   }
   let store: ServerStore;
   try {
     store = parse(text);
-  } catch {
-    return { ...EMPTY(), problems: [`${SERVERS_FILE} is not valid JSON`] };
+  } catch (err) {
+    const why = err instanceof SyntaxError ? "is not valid JSON" : `is not a servers file: ${(err as Error).message}`;
+    return { ...EMPTY(), problems: [`${serversPath(configDir)} ${why}`], unreadable: true };
   }
-  return { ...store, problems: storeProblems(store, defaultUrl) };
+  // A rule whose folder cannot be compared (relative, or "/") leaves its reach unknown.
+  const unreadable = store.rules.some((r) => prefixError(r.path_prefix) !== null);
+  return { ...store, problems: storeProblems(store, defaultUrl), ...(unreadable ? { unreadable } : {}) };
 }
 
 /** Write the store after validating it: a store that could send one session to two servers is never written. */
@@ -107,12 +125,24 @@ export function writeServerStore(store: ServerStore, configDir: string = default
   atomicWriteFile(serversPath(configDir), JSON.stringify({ version: 1, servers, rules: store.rules }, null, 2) + "\n", { mode: 0o600 });
 }
 
-/** Change one stored server's fields, rewriting the file whole. Returns false when the server is not stored. */
+/**
+ * Run a change to servers.json holding its lock. Every writer (the daemon's
+ * lanes saving a team id, `cast server add|rm|login|rule`) reads the file, edits
+ * it and writes it whole, so two of them at once would lose one's edit: under
+ * the lock the second reads what the first wrote.
+ */
+export function withServersLock<T>(configDir: string, fn: () => T): T {
+  return withFileLockSync(path.join(configDir, `${SERVERS_FILE}.lock`), fn);
+}
+
+/** Change one stored server's fields, rewriting the file whole, under the lock. Returns false when the server is not stored. */
 export function updateStoredServer(name: string, fields: Partial<StoredServer>, configDir: string = defaultConfigDir(), defaultUrl?: string): boolean {
-  const store = readServerStore(configDir, defaultUrl);
-  const entry = store.servers[name];
-  if (!entry || store.problems.length > 0) return false;
-  store.servers[name] = { ...entry, ...fields };
-  writeServerStore(store, configDir, defaultUrl);
-  return true;
+  return withServersLock(configDir, () => {
+    const store = readServerStore(configDir, defaultUrl);
+    const entry = store.servers[name];
+    if (!entry || store.problems.length > 0) return false;
+    store.servers[name] = { ...entry, ...fields };
+    writeServerStore(store, configDir, defaultUrl);
+    return true;
+  });
 }

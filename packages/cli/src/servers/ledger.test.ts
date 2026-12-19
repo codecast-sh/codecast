@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ServerLedger } from "./ledger.js";
+import { ServerLedger, serverOfEnvironment } from "./ledger.js";
 
 let dir: string;
 let file: string;
@@ -47,7 +47,8 @@ describe("ServerLedger", () => {
   test("a session id inside a transcript path names its server", () => {
     const l = new ServerLedger(file);
     l.pin(SESSION, undefined, "work");
-    expect(l.serverOf(`/home/me/.claude/projects/-work-app/${SESSION}.jsonl`)).toBe("work");
+    expect(l.serverOfPath(`/home/me/.claude/projects/-work-app/${SESSION}.jsonl`)).toBe("work");
+    expect(l.serverOf(`/home/me/.claude/projects/-work-app/${SESSION}.jsonl`)).toBeUndefined();
     expect(l.serverOf("/home/me/.claude/projects/-work-app/other.jsonl")).toBeUndefined();
   });
 
@@ -66,6 +67,37 @@ describe("ServerLedger", () => {
     expect(l.serverOfSession("s2")).toBe("default");
     expect(l.serverOfConversation("c2")).toBe("default");
     expect(fs.readFileSync(file, "utf-8").trim().split("\n")).toHaveLength(4);
+  });
+
+  test("pinAll gives a session to its conversation's server, not the one asked for: a fork cached before it was pinned, then a restart", () => {
+    const l = new ServerLedger(file);
+    l.pin("s1", "c-work", "work");
+    l.pinAll([["s1", "c-work"], ["s2-fork", "c-work"]], "default");
+    expect(l.serverOfSession("s2-fork")).toBe("work");
+    expect(new ServerLedger(file).serverOfSession("s2-fork")).toBe("work");
+    // A conversation seen only through its session follows the session.
+    l.pin("s3", undefined, "lab");
+    l.pinAll([["s3", "c3"]], "default");
+    expect(l.serverOfConversation("c3")).toBe("lab");
+  });
+
+  test("hasExtraPins is true only when something is pinned to a server other than the default", () => {
+    const l = new ServerLedger(file);
+    expect(l.hasExtraPins()).toBe(false);
+    l.pin("s1", "c1", "default");
+    expect(l.hasExtraPins()).toBe(false);
+    l.pin("s2", undefined, "work");
+    expect(l.hasExtraPins()).toBe(true);
+  });
+
+  test("a process inside a session finds the session's server from the variables the hooks export", () => {
+    new ServerLedger(file).pin("sess-1", "conv-1", "work");
+    expect(serverOfEnvironment({ CODECAST_CONVERSATION_ID: "conv-1" }, file)).toBe("work");
+    expect(serverOfEnvironment({ CODECAST_SESSION_ID: "sess-1" }, file)).toBe("work");
+    expect(serverOfEnvironment({ CODECAST_MANAGED_SESSION: "sess-1" }, file)).toBe("work");
+    expect(serverOfEnvironment({ CODECAST_CONVERSATION_ID: "conv-other" }, file)).toBeUndefined();
+    expect(serverOfEnvironment({}, file)).toBeUndefined();
+    expect(serverOfEnvironment({ CODECAST_CONVERSATION_ID: "conv-1" }, path.join(dir, "missing.jsonl"))).toBeUndefined();
   });
 
   test("the file is private to the person", () => {

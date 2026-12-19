@@ -14,10 +14,10 @@ const entry = path.join(import.meta.dir, "..", "main.ts");
 let home: string;
 let work: string;
 
-function cast(args: string[], cwd: string = home): { code: number | null; out: string; err: string } {
+function cast(args: string[], cwd: string = home, env: Record<string, string> = {}): { code: number | null; out: string; err: string } {
   const r = spawnSync(process.execPath, [entry, ...args], {
     cwd,
-    env: { ...personEnv(process.env), HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_CWD: cwd, NO_COLOR: "1" },
+    env: { ...personEnv(process.env), HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_CWD: cwd, NO_COLOR: "1", ...env },
     encoding: "utf8",
     timeout: 60_000,
   });
@@ -75,5 +75,74 @@ describe("one machine, one server, then two", () => {
     const r = cast(["config", "--server", "work"]);
     expect(r.code).toBe(1);
     expect(r.err).toContain("always uses the default server");
+  });
+});
+
+describe("a servers.json that cannot be read", () => {
+  const file = () => path.join(home, ".codecast", "servers.json");
+  let saved: string;
+  beforeAll(() => { saved = fs.readFileSync(file(), "utf8"); });
+  afterAll(() => fs.writeFileSync(file(), saved));
+
+  test("every command that talks to a server is refused, naming the file, whatever folder it runs in", () => {
+    fs.writeFileSync(file(), saved.slice(0, saved.length - 20));
+    for (const cwd of [work, home]) {
+      const r = cast(["feed"], cwd);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain(file());
+      expect(r.err).toContain("--server default");
+    }
+  });
+
+  test("--server default still runs, and the machine's own commands are not held", () => {
+    expect(cast(["feed", "--server", "default", "--help"], work).out).toContain("Server: default (https://me.example), chosen by --server default");
+    expect(cast(["config", "--help"], work).code).toBe(0);
+    expect(cast(["server", "which"], work).out).toContain("unknown");
+  });
+});
+
+describe("a command run inside a session", () => {
+  const dir = () => path.join(home, ".codecast");
+  const ledger = () => path.join(dir(), "session-servers.jsonl");
+  const pin = (conversation: string, server: string) => fs.appendFileSync(ledger(), `${JSON.stringify({ session: `s-${conversation}`, conversation, server })}\n`);
+  let saved: string;
+  beforeAll(() => { saved = fs.readFileSync(path.join(dir(), "servers.json"), "utf8"); });
+  afterAll(() => { fs.writeFileSync(path.join(dir(), "servers.json"), saved); fs.rmSync(ledger(), { force: true }); });
+
+  test("follows the server its session is pinned to, not the folder it runs in", () => {
+    pin("conv-default", "default");
+    pin("conv-work", "work");
+    const inWork = cast(["feed", "--help"], work, { CODECAST_CONVERSATION_ID: "conv-default" });
+    expect(inWork.out).toContain("Server: default (https://me.example), chosen by the session's server (default)");
+    const elsewhere = cast(["feed", "--help"], home, { CODECAST_CONVERSATION_ID: "conv-work" });
+    expect(elsewhere.out).toContain("Server: work (https://work.example), chosen by the session's server (work)");
+    const bySession = cast(["feed", "--help"], home, { CODECAST_SESSION_ID: "s-conv-work" });
+    expect(bySession.out).toContain("chosen by the session's server (work)");
+    expect(cast(["feed", "--help"], home).out).toContain("Server: default");
+  });
+
+  test("a session whose server is no longer stored is refused, naming it, not sent to the default", () => {
+    pin("conv-gone", "gone");
+    const r = cast(["feed"], home, { CODECAST_CONVERSATION_ID: "conv-gone" });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("server gone");
+    expect(r.err).toContain("never sent to another server");
+  });
+
+  test("with servers.json deleted altogether the pinned session is still refused", () => {
+    pin("conv-orphan", "work");
+    fs.rmSync(path.join(dir(), "servers.json"));
+    const r = cast(["feed"], home, { CODECAST_CONVERSATION_ID: "conv-orphan" });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("server work");
+  });
+});
+
+describe("the daemon's own processes", () => {
+  test("an unknown CODECAST_SERVER in their environment neither picks a server nor ends them silently", () => {
+    const r = cast(["_worker", "bogus"], home, { CODECAST_SERVER: "no-such-server" });
+    expect(r.err).toContain("invalid worker context");
+    expect(r.err).not.toContain("unknown server");
+    expect(r.code).toBe(64);
   });
 });

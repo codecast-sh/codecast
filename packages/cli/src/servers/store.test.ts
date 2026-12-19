@@ -43,7 +43,9 @@ describe("servers.json", () => {
 
   test("a torn file is a problem, never an empty rule set", () => {
     fs.writeFileSync(serversPath(dir), '{"version":1,"servers":{');
-    expect(readServerStore(dir).problems).toEqual(["servers.json is not valid JSON"]);
+    const read = readServerStore(dir);
+    expect(read.problems).toEqual([`${serversPath(dir)} is not valid JSON`]);
+    expect(read.unreadable).toBe(true);
   });
 
   test("updateStoredServer changes one entry and leaves the others", () => {

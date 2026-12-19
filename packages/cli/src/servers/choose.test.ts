@@ -125,3 +125,45 @@ describe("--server overrides the folder rule", () => {
     expect(chooseServer(input(["feed", "--server", "work"], { store: store({ problems: ["x"] }) })).kind).toBe("error");
   });
 });
+
+describe("a command run inside a session follows the session's server", () => {
+  test("the ledger's server wins over the folder rule, and a default session keeps the default inside a ruled folder", () => {
+    const c = chooseServer(input(["feed"], { cwd: "/home/me/other", pinned: "work" }));
+    expect(c.kind).toBe("select");
+    if (c.kind === "select") expect(c.server).toMatchObject({ name: "work", via: "the session's server (work)" });
+    expect(chooseServer(input(["feed"], { cwd: "/srv/work/app", pinned: "default" })).kind).toBe("none");
+    const lab = chooseServer(input(["feed"], { cwd: "/srv/work/app", pinned: "lab" }));
+    expect(lab.kind === "select" && lab.server.name).toBe("lab");
+  });
+
+  test("--server still overrides it, and a machine command ignores it", () => {
+    const c = chooseServer(input(["feed", "--server", "default"], { cwd: "/srv/work/app", pinned: "work" }));
+    expect(c.kind).toBe("none");
+    expect(chooseServer(input(["config"], { pinned: "work" })).kind).toBe("none");
+  });
+
+  test("a session pinned to a server that is not stored, not signed in to, or off by policy is an error naming it, never the default", () => {
+    const gone = chooseServer(input(["feed"], { pinned: "gone" }));
+    expect(gone.kind === "error" && gone.message).toContain("server gone");
+    const out = chooseServer(input(["feed"], { pinned: "work", tokenOf: () => undefined }));
+    expect(out.kind === "error" && out.message).toContain("not signed in to server work");
+    const policy = chooseServer(input(["feed"], { pinned: "work", policyLocked: true }));
+    expect(policy.kind === "error" && policy.message).toContain("this session syncs to server work");
+    const broken = chooseServer(input(["feed"], { pinned: "work", store: store({ problems: ["two rules for /x"] }) }));
+    expect(broken.kind === "error" && broken.message).toContain("this session syncs to server work");
+  });
+
+  test("with no server stored at all, a session pinned to an extra one is still refused", () => {
+    const c = chooseServer(input(["feed"], { pinned: "work", store: { servers: {}, rules: [], problems: [] } }));
+    expect(c.kind).toBe("error");
+  });
+
+  test("the daemon, its watchdog and its workers never take a server from the environment, even an unknown one", () => {
+    for (const verb of ["_daemon", "_watchdog", "_worker"]) {
+      expect(chooseServer(input([verb], { env: { CODECAST_SERVER: "no-such-server" } })).kind).toBe("none");
+      expect(chooseServer(input([verb, "probe"], { env: { CODECAST_SERVER: "work" } })).kind).toBe("none");
+      const flag = chooseServer(input([verb, "--server", "work"]));
+      expect(flag.kind).toBe("error");
+    }
+  });
+});
