@@ -41,7 +41,7 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { chainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
 import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
-import { SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
+import { SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -174,6 +174,7 @@ async function latestJson(): Promise<string | null> {
 
 /** CI never gave the source a verdict (infra, or the wait ran out): nothing was sent, and a CI rerun may still pass it. */
 class NothingSent extends Error {}
+class CiRed extends Error {}
 
 const shipMark = (sha: string, version: string, deploy: string) => {
   const mark = spawnSync(cast, [...castPre, "ship", "mark", "--surface", "cli", "--sha", sha, "--version", version, "--deploy", deploy], { encoding: "utf-8" });
@@ -227,7 +228,7 @@ try {
           .filter((sha) => git(["merge-base", "--is-ancestor", source, sha]).code === 0);
         ({ state, row: v } = chainVerdict(source, own, later.map(verdictOn)));
       }
-      if (state === "red") throw new Error(`CI ended ${v?.conclusion} on ${v?.sha?.slice(0, 10)}${v?.sha === source ? "" : `, which holds ${source.slice(0, 10)}`}: nothing published`);
+      if (state === "red") throw new CiRed(`CI ended ${v?.conclusion} on ${v?.sha?.slice(0, 10)}${v?.sha === source ? "" : `, which holds ${source.slice(0, 10)}`}: nothing published`);
       if (state === "green" || dryRun) return v;
       if (Date.now() > deadline) throw new NothingSent(`no green CI verdict on ${source.slice(0, 10)} in ${ciWaitSeconds}s: nothing published`);
       await Bun.sleep(pollSeconds * 1000);
@@ -260,5 +261,5 @@ try {
   console.log(`${dryRun ? "dry run passed" : ours ? `CLI ${manifest.version} released` : `CLI ${manifest.version} tagged`} from ${manifest.source_commit.slice(0, 12)} in ${Math.round((Date.now() - t0) / 1000)}s; timings in ${path.join(out, "timings.json")}`);
 } catch (err) {
   console.error(`release stopped: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(err instanceof NothingSent ? SEND_NOTHING_SENT : 1);
+  process.exit(err instanceof NothingSent ? SEND_NOTHING_SENT : err instanceof CiRed ? SEND_CI_RED : 1);
 }
