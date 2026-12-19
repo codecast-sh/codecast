@@ -772,9 +772,15 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       // pushing), here or from elsewhere. The worktree is on it (above), so the reset moves the branch here.
       change = { ...before, ...(await branchCarry(root, runDir, before, head, top)) };
     }
-    // A write while the refreeze ran would be lost to the reset: read the worktree once more first.
-    if (worktreePath && (await freezeWorktree(worktreePath)).tree !== seen) {
-      if (rebuilt) await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
+    // A write while the refreeze ran would be lost to the reset: read the worktree once more first. A commit made there
+    // is a write too: it moves HEAD and leaves the files as they were, and the reset dropped it all the same.
+    const again = worktreePath ? await freezeWorktree(worktreePath) : null;
+    // The worktree is on the branch: a rebuilt change has moved it to the new tip, a named branch's change has not.
+    if (again && (again.tree !== seen || again.base !== (rebuilt ? change.tip : head))) {
+      // Put the branch back only from where this refreeze left it: a commit on top of that is the session's own.
+      if (rebuilt && (await gitTry(root, ["update-ref", `refs/heads/${before.branch}`, head, change.tip])) === null) {
+        throw new Error(`Something committed in the run's worktree ${worktreePath} while the run froze the change again (HEAD is now ${again.base.slice(0, 10)}), so it is left as it is`);
+      }
       if (reads < 2) continue;
       throw new Error(`The run's worktree ${worktreePath} kept changing while the run froze the change again, so it is left as it is`);
     }
