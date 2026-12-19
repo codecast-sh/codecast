@@ -56,7 +56,9 @@ export async function requestTargetDeployCore(
   // A rollback queues behind what is going out instead of being refused: on GitHub's queue, or, for codecast's own
   // rollback (paused first), on the machine: the row names the open deploy (waits_for) and its Send waits until that one
   // ends, while the pause cancels it if it has not begun sending (cancelForPause).
-  if (open && !(action === "rollback" && (viaGithub || args.paused))) throw new Error(`${open.short_id} is already going out to ${name} (${open.status}); wait for it to finish`);
+  // An automatic send of a target that starts at merge goes beside the one going out: autoDeployTargetsCore holds it to
+  // MERGE_SENDS, each at a newer commit.
+  if (open && !(action === "rollback" && (viaGithub || args.paused)) && !(args.auto && t.start === "merge")) throw new Error(`${open.short_id} is already going out to ${name} (${open.status}); wait for it to finish`);
   // What a deploy goes on from, a rollback goes back from, and "already live" means: the deploy that went live last.
   const lives = liveDeploys(deploys, { repository: t.repository });
   const live = lives[0];

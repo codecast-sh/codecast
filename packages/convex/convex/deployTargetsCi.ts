@@ -77,8 +77,9 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
   } else {
     await ctx.db.insert("commit_ci", { workspace: teamKey(team), team_id: team, repository, sha, name: row.name, kind: row.kind, ...fields });
   }
-  // A finished run a target decides on sends it now (a backfill's hundreds of old runs leave that to the cron).
-  if (row.status === "completed" && !opts.backfill) await kickAutoDeploy(ctx, repository, { ...row, workspace: teamKey(team) });
+  // A finished run a target decides on sends it now, and so does a run's first report for a target that starts at merge,
+  // whose commit goes out while its CI runs (a backfill's hundreds of old runs leave that to the cron).
+  if ((row.status === "completed" || !same) && !opts.backfill) await kickAutoDeploy(ctx, repository, { ...row, workspace: teamKey(team) });
   return "written";
 }
 
@@ -172,7 +173,8 @@ function decidesOn(workspace: string, ciWorkflow: string | null | undefined, r: 
  */
 export async function kickAutoDeploy(ctx: any, repository: string, ci?: CiRowKey & { started_at?: number }): Promise<void> {
   const targets: Doc<"deploy_targets">[] = await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50);
-  const auto = targets.filter((t) => t.policy === "auto" && !t.retired_at);
+  // A run still going decides nothing yet, except for a target that starts at merge.
+  const auto = targets.filter((t) => t.policy === "auto" && !t.retired_at && (!ci || ci.status === "completed" || t.start === "merge"));
   if (auto.some((t) => !ci || decidesOn(t.workspace, t.ci_workflow, ci))) {
     await ctx.scheduler.runAfter(0, internal.deployTargets.autoDeployTargets, { repository });
     return;

@@ -46,7 +46,7 @@ import { liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { checkSuiteCi, ciOf, deliveredCi, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
-import { lastTriedDeploy, targetSending } from "./deploySendHold";
+import { lastTriedDeploy, targetSending, targetSends } from "./deploySendHold";
 export { requestTargetDeployCore };
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
@@ -76,6 +76,7 @@ const targetValidator = v.object({
   machine: v.optional(v.string()),
   standby: v.optional(v.array(v.string())),
   deadline: v.optional(v.number()),
+  start: v.optional(v.literal("merge")),
 });
 
 // Where a published target runs, and which machines take a send it cannot.
@@ -143,6 +144,7 @@ export const publish = mutation({
         root: placed.root,
         standby: t.runs === "here" ? placeStandby(t.standby, row?.standby, from, placed) : undefined,
         deadline: t.deadline,
+        start: t.start,
       };
       if (row) {
         const changed = JSON.stringify(Object.entries(fields).map(([k, val]) => [k, (row as any)[k]])) !== JSON.stringify(Object.entries(fields).map(([k, val]) => [k, val])) || !!row.retired_at;
@@ -323,6 +325,11 @@ export const forDeploy = query({
  * every older one, never a newer commit that passes after it; one that failed before it dispatched anything holds
  * nothing (lastTriedDeploy). Nothing is asked while the target's own last send on its machine
  * has not ended (targetSending), so a target's sends never pile up.
+ *
+ * A target that starts at merge (`start = "merge"`) goes before its verdict: the newest waiting commit whose CI is
+ * running or passed (not failed, not infra) is sent at once, and its send waits for the verdict itself. Up to
+ * MERGE_SENDS of it run at once, each at a commit newer than the newest one still open, so the newer carries the
+ * older's commits and supersedes it once live.
  */
 export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
@@ -331,11 +338,13 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
   for (const t of rows) {
     if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
-    if (s.open || !s.queue.known || !s.queue.commits) continue;
-    const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
     const bySha = canRedeploySha(t);
-    const pick = bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
-    if (!pick) { out.push({ target: t.name, why: bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
+    const merge = t.start === "merge" && bySha;
+    if ((s.open && !merge) || !s.queue.known || !s.queue.commits) continue;
+    const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
+    const pick = merge ? waiting.find((c) => c.ci === "running" || c.ci === "passed") ?? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha))
+      : bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
+    if (!pick) { out.push({ target: t.name, why: merge ? `no waiting commit's CI is running or passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
     const { last, cooling } = await lastTriedDeploy(ctx, s.history);
     // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer. A commit that is not
     // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that
@@ -346,7 +355,9 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
     if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     if (cooling) { out.push({ target: t.name, why: cooling }); continue; }
-    const sending = await targetSending(ctx, t);
+    const held = merge ? await mergeSendsHold(ctx, t, pick) : null;
+    if (held) { out.push({ target: t.name, why: held }); continue; }
+    const sending = merge ? null : await targetSending(ctx, t);
     if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }
     try {
       const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, auto: true, ...(bySha ? { sha: (pick as { send?: string }).send ?? pick.sha } : {}) });
@@ -356,6 +367,25 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     }
   }
   return out;
+}
+
+/** How many sends of a target that starts at merge run at once: one finalizing while the next cuts. */
+export const MERGE_SENDS = 2;
+
+/**
+ * Why a start-at-merge target may not send `pick` now, or null: MERGE_SENDS of its deploys are already open (asked
+ * for, running, or still sending after another path closed them), or the newest open one is at `pick` or a newer
+ * commit, which already carries it.
+ */
+async function mergeSendsHold(ctx: any, t: Doc<"deploy_targets">, pick: { sha: string; at: number }): Promise<string | null> {
+  const open = (await targetDeploys(ctx, t.workspace, t.name, 10)).filter((d) => (d.status === "requested" || d.status === "running") && (!d.repository || d.repository === t.repository));
+  const sends = new Map<string, Doc<"deploys">>([...open, ...(await targetSends(ctx, t))].map((d) => [String(d._id), d]));
+  const all = [...sends.values()].sort((a, b) => b.created_at - a.created_at);
+  if (all.length >= MERGE_SENDS) return `${all.map((d) => d.short_id).join(" and ")} are still going out`;
+  const newest = all[0];
+  if (!newest) return null;
+  const at = newest.sha ? (await commitBySha(ctx, t.repository, newest.sha))?.main_at : undefined;
+  return at === undefined || at >= pick.at ? `${newest.short_id} is going out${newest.sha ? ` at ${newest.sha.slice(0, 7)}` : ""}, which carries ${pick.sha.slice(0, 7)}` : null;
 }
 
 /** How many of main's newest commits greenCommitHolding reads, newest first. */

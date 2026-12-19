@@ -27,13 +27,19 @@ const DEPLOYS_SCAN = 10;
  * auto-deploy that long after its CI verdict (dp-6327, dp-6328, Dec 16).
  */
 export async function targetSending(ctx: any, t: Doc<"deploy_targets">, now = Date.now()): Promise<Doc<"deploys"> | null> {
-  if (!t.device_id) return null;
+  return (await targetSends(ctx, t, now))[0] ?? null;
+}
+
+/** Every deploy of `t` whose send still runs on `t`'s machine (targetSending), newest first. */
+export async function targetSends(ctx: any, t: Doc<"deploy_targets">, now = Date.now()): Promise<Doc<"deploys">[]> {
+  if (!t.device_id) return [];
+  const out: Doc<"deploys">[] = [];
   for (const d of await targetDeploys(ctx, t.workspace, t.name, DEPLOYS_SCAN)) {
     if (d.created_at < now - SEND_HOLD_MAX_MS) break;
     if (d.source !== "codecast" || d.dispatch || (d.repository && d.repository !== t.repository)) continue;
-    if (await sending(ctx, d, t.device_id, now)) return d;
+    if (await sending(ctx, d, t.device_id, now)) out.push(d);
   }
-  return null;
+  return out;
 }
 
 async function sending(ctx: any, d: Doc<"deploys">, device: string, now: number): Promise<boolean> {

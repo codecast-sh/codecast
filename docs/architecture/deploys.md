@@ -410,7 +410,7 @@ target published before this still sends. A cast that does not read a key the fi
 publish without it, so the publish runs with `--strict`: the cast that
 publishes checks the files, publishes nothing and exits 3 naming the keys, and
 the line names the cast that reads them (in codecast's own repository, the
-release after the version the commit's `packages/cli/package.json` holds). A target the checkout stops
+release after the newest release tag the commit holds). A target the checkout stops
 declaring is retired, not deleted. Every reader (the CLI, the server, the
 Deploys page) parses through `contracts/deployTargets`.
 
@@ -676,12 +676,13 @@ script. They are read only by the CLI; the server's copy leaves them out
 | `ci = "<command>"` | the line-deploy graph's CI station: the deploy sha's verdict before the send (`cast line deploy ci --workflow ci.yml`) |
 | `finish = "<command>"` | the Finish station once live; `$version` is what went out |
 | `deadline = "45m"` | how long a change flow's Deploy stage waits for the target to go live, from when it can first go out, before it calls the deploy stuck; default a day for a target a person or a role sends, 60m for one it sends, 30m for one that deploys itself; at most 24h |
+| `start = "merge"` | an auto target whose `run` sends `$sha` is sent when its commit lands on main, while that commit's CI still runs (the newest waiting commit whose CI is running or passed), and its send waits for the verdict before it publishes; up to two of its sends run at once, each at a commit newer than the one before (`autoDeployTargetsCore`, `MERGE_SENDS`). Absent, it is sent once CI passed, one send at a time |
 
 Targets run side by side except where `after` orders them; a target whose
 `after` failed is not sent. The command exits 1 when any target failed.
 
-A release pushes commits of its own (the CLI release's Finalize step commits
-the version bump to main before it publishes `latest.json`), so once its
+A release can push commits of its own (the desktop release commits its version
+bump to main), so once its
 targets are done `cast deploy` levels the checkout it ran in onto origin
 (`land/levelSweep.ts levelOne`, under the repository's `[ship] level` opt-in)
 and prints what it moved. The checkout ends a release level with what it
