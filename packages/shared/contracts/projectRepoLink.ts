@@ -84,8 +84,25 @@ export interface ProjectRepoLinkRow {
   /** The one-time move's marker while it can still be undone. */
   move_mark?: string;
   moved_count?: number;
+  /** A run over the person's sessions in the target while it goes: pages moving them in, or taking them back out (`moved_count` follows). */
+  move_run?: "moving" | "undoing";
+  /** The count behind the move's review, filled in page by page: `nonce` is the client's own, `capped` says it stopped at its cap. */
+  preview?: RepoLinkPreview;
   updated_at: number;
 }
+
+export interface RepoLinkPreview {
+  nonce: string;
+  count: number;
+  done: boolean;
+  capped: boolean;
+}
+
+/** A count as a person reads it: "37", or "1000+" when the count stopped at its cap. */
+export const repoLinkCountText = (p: Pick<RepoLinkPreview, "count" | "capped">): string => `${p.count}${p.capped ? "+" : ""}`;
+
+/** Whether a link still holds a move that can be undone, or is running one: it can be neither unlinked nor handed to another project. */
+export const repoLinkHoldsMove = (l: Pick<ProjectRepoLinkRow, "move_mark" | "move_run">): boolean => !!(l.move_mark || l.move_run);
 
 /** The row key a link is painted under before the server row arrives. */
 export const repoLinkClientKey = (projectId: string, t: RepoLinkTarget): string => `${projectId}|${repoLinkTargetKey(t)}`;
@@ -105,4 +122,35 @@ export function projectForSession(s: RepoLinkSession, links: readonly Pick<Proje
     if (t && repoLinkTargetKey(t) === key) return link.project_id;
   }
   return null;
+}
+
+/** One place a person could link a project to: a repo, or a remote-less folder on one machine, with how much work is there. */
+export interface RepoLinkCandidate {
+  target: RepoLinkTarget;
+  key: string;
+  sessions: number;
+  updated_at: number;
+}
+
+/** The repos and remote-less folders the person's own sessions sit in, most recently used first: what the link control offers.
+ *  A session whose owner is another person is left out, since a link only places its owner's sessions. */
+export function repoLinkCandidates(
+  sessions: Iterable<RepoLinkSession & { updated_at?: number; user_id?: string | null }>,
+  viewerId: string | null | undefined,
+  max = 50,
+): RepoLinkCandidate[] {
+  const byKey = new Map<string, RepoLinkCandidate>();
+  for (const s of sessions) {
+    if (s.user_id && viewerId && s.user_id !== viewerId) continue;
+    const target = repoLinkTargetOf(s);
+    if (!target) continue;
+    const key = repoLinkTargetKey(target);
+    const seen = byKey.get(key);
+    const at = s.updated_at ?? 0;
+    if (seen) {
+      seen.sessions++;
+      seen.updated_at = Math.max(seen.updated_at, at);
+    } else byKey.set(key, { target, key, sessions: 1, updated_at: at });
+  }
+  return [...byKey.values()].sort((a, b) => b.updated_at - a.updated_at || b.sessions - a.sessions).slice(0, max);
 }

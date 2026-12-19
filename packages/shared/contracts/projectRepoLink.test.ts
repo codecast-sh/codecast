@@ -7,6 +7,9 @@ import {
   moveMarkOf,
   normalizeFolderPath,
   projectForSession,
+  repoLinkCandidates,
+  repoLinkCountText,
+  repoLinkHoldsMove,
   repoLinkTargetKey,
   repoLinkTargetOf,
 } from "./projectRepoLink";
@@ -79,5 +82,37 @@ describe("marks", () => {
     expect(isLinkMark(LINK_MARK_NEW)).toBe(true);
     expect(isLinkMark("move:1")).toBe(true);
     expect(isLinkMark("pick")).toBe(false);
+  });
+});
+
+describe("what a link says about its move", () => {
+  test("a count reads as the server counted it, with a plus when it stopped at its cap", () => {
+    expect(repoLinkCountText({ count: 37, capped: false })).toBe("37");
+    expect(repoLinkCountText({ count: 1000, capped: true })).toBe("1000+");
+  });
+  test("a link in a run, or with a move that can be undone, is held", () => {
+    expect(repoLinkHoldsMove({})).toBe(false);
+    expect(repoLinkHoldsMove({ move_mark: "move:1" })).toBe(true);
+    expect(repoLinkHoldsMove({ move_run: "undoing" })).toBe(true);
+  });
+});
+
+describe("repoLinkCandidates", () => {
+  const at = (updated_at: number, over: Record<string, unknown>) => ({ updated_at, user_id: "me", ...over });
+  test("groups the person's own sessions by repo across spellings and machines, newest first", () => {
+    const got = repoLinkCandidates([
+      at(10, { git_remote_url: "git@github.com:o/old.git" }),
+      at(30, { git_remote_url: "https://github.com/o/new" }),
+      at(20, { git_remote_url: "https://github.com/o/new.git", owner_device_id: "mac" }),
+      at(25, { git_root: "/scratch", owner_device_id: "box" }),
+      at(99, { git_remote_url: "https://github.com/o/theirs", user_id: "mate" }),
+      at(98, {}),
+    ], "me");
+    expect(got.map((c) => [c.key, c.sessions])).toEqual([["repo:github.com/o/new", 2], ["folder:box\n/scratch", 1], ["repo:github.com/o/old", 1]]);
+  });
+  test("caps the list", () => {
+    const many = Array.from({ length: 80 }, (_, i) => at(i, { git_remote_url: `https://github.com/o/r${i}` }));
+    expect(repoLinkCandidates(many, "me")).toHaveLength(50);
+    expect(repoLinkCandidates(many, "me", 3)).toHaveLength(3);
   });
 });
