@@ -177,18 +177,25 @@ const doneAt = (i: { kind?: string; last_active_at: number; closed_at?: number |
 
 /**
  * A priority page's History on the web: its completed items (as itemsTimeline
- * places them) and the calls that changed it, each on the day it reached the
- * priority, newest first under their local days. The header's bars count the
- * completed items alone.
+ * places them), the calls that changed it and its progress events (estimates
+ * and goal changes), each on the day it reached the priority, newest first
+ * under their local days; at one moment, a progress event after what it
+ * follows. The header's bars count the completed items alone.
  */
-export function pageTimeline<I extends { kind?: string; last_active_at: number; closed_at?: number | null }, C extends { at: number }>(
+export function pageTimeline<I extends { kind?: string; last_active_at: number; closed_at?: number | null }, C extends { at: number }, P extends { at: number } = never>(
   done: readonly I[],
   calls: readonly C[],
   now: number = Date.now(),
   tz?: string,
-): TimelineCounts & { count: number; days: Array<{ key: string; label: string; entries: Array<{ item?: I; call?: C }> }> } {
-  const dated: Array<{ item?: I; call?: C; at: number }> = [...done.map((item) => ({ item, at: doneAt(item) })), ...calls.map((call) => ({ call, at: call.at }))];
-  const entries = dated.sort((a, b) => b.at - a.at).map(({ at, ...entry }) => ({ ...entry, key: dayKeyIn(at, tz) }));
+  progress: readonly P[] = [],
+): TimelineCounts & { count: number; days: Array<{ key: string; label: string; entries: Array<{ item?: I; call?: C; progress?: P }> }> } {
+  const dated: Array<{ item?: I; call?: C; progress?: P; at: number; seq: number }> = [
+    ...done.map((item) => ({ item, at: doneAt(item), seq: 0 })),
+    ...calls.map((call) => ({ call, at: call.at, seq: 0 })),
+    // Oldest first as they come: a goal change and the estimate written with it keep that order, newest on top.
+    ...progress.map((p, i) => ({ progress: p, at: p.at, seq: i })),
+  ];
+  const entries = dated.sort((a, b) => b.at - a.at || b.seq - a.seq).map(({ at, seq: _seq, ...entry }) => ({ ...entry, key: dayKeyIn(at, tz) }));
   return { ...byDay(entries, now, tz), last7: itemsTimeline(done, now, tz).last7 };
 }
 
