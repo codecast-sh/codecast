@@ -112,7 +112,7 @@ import { useMountEffect } from "../hooks/useMountEffect";
 import { Button } from "./ui/button";
 import { ListHeadNewSession } from "./inbox/NewSessionButton";
 import { CompactPlanRow, PlanAskButton, PlanGroupFacts, PlanGroupMark, PlanTierHeader, RestingPlans } from "./inbox/PlanGroupParts";
-import { PLAN_TIERS, planTierFolded, planTierKey, planTierOf } from "../store/inboxStore";
+import { PLAN_TIERS, planTierFolded, planTierKey, planTierOf, pendingSendIdsOf } from "../store/inboxStore";
 import { prioritiesAnywhere, priorityOrderSig, priorityPlaceReader, rankLabelOf } from "../store/priorityOrder";
 import { useAnyWorkspaceFeature, useWorkspaceFeature } from "../lib/teamFeatures";
 import { INBOX_SECTION_DECLARED_STATUS } from "../lib/sessionStatus";
@@ -2575,7 +2575,7 @@ function SessionListPanelImpl({
     if (viewMode === "machine") { const v = machineViewOf(rows); return groupedCardCount(v.machineGroups, v.projectGroups); }
     if (isOrgLensMode(viewMode)) { const v = orgLensViewOf(viewMode, rows); return groupedCardCount(v.groups, v.projectGroups); }
     const st = useInboxStore.getState();
-    const queue = buildDecisionQueue(st.sessionDecisions, st.sessions, st.questionResolutions, meId ?? undefined);
+    const queue = buildDecisionQueue(st.sessionDecisions, st.sessions, st.questionResolutions, meId ?? undefined, pendingSendIdsOf(st, Date.now()));
     return decisionCardCount(queue, (id) => isPriorityCard(st.sessionDecisions?.[id]), matchesIdOf(chip), f.questions) + statusCardCount(f);
   };
   // Machines are a filter only once sessions run on more than one.
