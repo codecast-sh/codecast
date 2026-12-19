@@ -43,6 +43,10 @@ function clone(originPath: string) {
 }
 
 const WARNING = "this push goes straight to main";
+// Each test runs a dozen or more real git processes in sequence: a quarter
+// second on Linux, past bun's 5s default on a loaded Mac, where a timeout
+// also kills the git still running and leaves the next step without its clone.
+const GIT_TEST_MS = 30_000;
 
 describe("the pre-push hook", () => {
   test("warns on a push to codecast's main and lets it through; a branch, another remote and the landing machinery hear nothing", () => {
@@ -72,7 +76,7 @@ describe("the pre-push hook", () => {
     const elsewhere = git(other.work, "push", "-q", "origin", "HEAD:main");
     expect(elsewhere.code).toBe(0);
     expect(elsewhere.stderr).not.toContain(WARNING);
-  });
+  }, GIT_TEST_MS);
 });
 
 describe("install-githooks.sh", () => {
@@ -88,7 +92,7 @@ describe("install-githooks.sh", () => {
     chmodSync(hook, 0o755);
     expect(own.install().code).toBe(0);
     expect(git(own.work, "config", "core.hooksPath").code).not.toBe(0);
-  });
+  }, GIT_TEST_MS);
 
   test("does nothing in CI, outside a git checkout, or in a copy inside another repository", () => {
     const ci = clone("o.git");
@@ -108,5 +112,5 @@ describe("install-githooks.sh", () => {
     cpSync(join(REPO, "scripts/install-githooks.sh"), join(nested, "scripts/install-githooks.sh"));
     expect(run(["bash", "scripts/install-githooks.sh"], nested).code).toBe(0);
     expect(git(outer.work, "config", "core.hooksPath").code).not.toBe(0);
-  });
+  }, GIT_TEST_MS);
 });
