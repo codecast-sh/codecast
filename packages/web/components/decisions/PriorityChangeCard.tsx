@@ -238,7 +238,7 @@ function Answers({ total, ticked, suggested, onAnswer, keys }: { total: number; 
   return (
     <div className="pcc-answers" data-pcc-answers>
       <div className="pcc-write" data-pcc-write>
-        <Textarea ref={box} rows={2} placeholder={t("Say what the pass got wrong, in your own words")} aria-label={t("What the pass got wrong")} onChange={(e) => setWordsTyped(!!e.target.value.trim())} />
+        <Textarea ref={box} rows={2} placeholder={t("Say what the pass got wrong, in your own words")} aria-label={t("What the pass got wrong")} onChange={(e) => setWordsTyped(!!e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
         <div className="pcc-write-actions">
           <Button type="button" size="sm" variant="outline" onClick={send} disabled={!wordsTyped} data-pcc-send>{t("Send")}</Button>
         </div>

@@ -263,7 +263,8 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // DecisionAnswerControls where it takes over (richControls); the dock draws
   // its own for every single, a Ship / No / Revise one included (CC-design-5).
   const threaded = !!decideId && !hosted;
-  const gateOnly = threaded && !!decisionRow?.workflow_run_id;
+  // A run's gate keeps off free words wherever it is drawn, a hosted conversation's included: they would reach the run as its reply.
+  const gateOnly = !!decideId && !!(decisionRow?.workflow_run_id ?? item.runId);
   const wordsOffered = takesWords && !richControls && !gateOnly;
   const dockWords = takesWords && kind === "single" && !gateOnly && !card;
   // A run's gate and a change card take no free words, but their Revise sends a

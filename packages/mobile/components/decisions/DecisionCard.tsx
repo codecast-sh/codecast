@@ -139,11 +139,12 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
     const single = (row.kind ?? 'single') === 'single';
     const inline = single && options.length > 0 && options.length <= 4;
     // The person's own words lead here too (CC-design-5); while they hold words, the options wait (heldForWords).
-    // On a run's gate the box is its Revise note, and a gate without Revise has none (leadingBox).
+    // On a run's gate or a change card the box is its Revise note, and one without Revise has none (leadingBox).
     const box = leadingBox(row);
+    const ownWordsBox = box.field === 'otherText';
     const dockText = (box.field ? draft[box.field] : '') ?? '';
-    const dockPlaceholder = box.field === 'reviseNote' ? 'What should change? This goes back as Revise.' : 'Answer in your own words';
-    const sendDock = () => { const input = box.field === 'reviseNote' ? reviseAnswer(box.revise, dockText) : dockText.trim() ? { text: dockText.trim() } : null; if (input) answer(input); };
+    const dockPlaceholder = ownWordsBox ? 'Answer in your own words' : 'What should change? This goes back as Revise.';
+    const sendDock = () => { const input = ownWordsBox ? (dockText.trim() ? { text: dockText.trim() } : null) : reviseAnswer(box.revise, dockText); if (input) answer(input); };
     return (
       <View style={[styles.card, styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
         <Pressable onPress={open} accessibilityRole="button" accessibilityHint="Opens the decision">
@@ -226,7 +227,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls
             decisionId={decisionId}
-            decision={{ options, form: row.form, kind, workflow_run_id: row.workflow_run_id }}
+            decision={{ options, form: row.form, kind, workflow_run_id: row.workflow_run_id, card: row.card }}
             onAnswer={answer}
             look={look}
             proceedingWith={row.blocking ? undefined : row.default_option}

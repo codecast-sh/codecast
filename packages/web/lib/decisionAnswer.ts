@@ -7,8 +7,9 @@ import { tActive } from "@codecast/shared/i18n";
 // the DecisionAnswerInput answerDecision takes. Platform free: web's
 // DecisionAnswerControls and the mobile decision screen both answer through
 // these, so a multi, rank or form validates and sends the same everywhere.
-// `revising` is the Revise option whose note box is open, `reviseNote` the note typed into it.
-export type AnswerDraft = { picked: number[]; order: number[]; values: Record<string, any>; otherText: string; revising: number; reviseNote: string };
+// `revising` is the Revise option whose note box is open, `reviseNote` the note typed into it,
+// `note` a change card's Revise note (ChangeCardAnswer's draft).
+export type AnswerDraft = { picked: number[]; order: number[]; values: Record<string, any>; otherText: string; revising: number; reviseNote: string; note: string };
 
 export type AnswerView = { picked: number[]; order: number[]; values: Record<string, any> };
 
@@ -95,13 +96,15 @@ export function reviseAnswer(index: number, note: string): DecisionAnswerInput |
 
 /** The open box a single leads with (CC-design-5). An ordinary single takes the person's own words. A gate on a
  *  workflow run takes only its options, since free words would reach the run as its gate reply and a leading option
- *  letter would read as that option: its box is its Revise note, sent back as Revise, and a gate without a Revise has
- *  none. `revise` is the option the note answers (-1 for an own-words box). */
-export function leadingBox(decision: { kind?: SessionDecisionItem["kind"]; options: { label?: string; route?: string }[]; workflow_run_id?: string | null }): { field: "otherText" | "reviseNote" | null; revise: number } {
+ *  letter would read as that option, and a change card answers only Ship, Revise or Drop: for either, the box is
+ *  its Revise note, sent back as Revise (a change card's in its own `note` draft), and one without a Revise has none.
+ *  `revise` is the option the note answers (-1 for an own-words box). */
+export function leadingBox(decision: { kind?: SessionDecisionItem["kind"]; options: { label?: string; route?: string }[]; workflow_run_id?: string | null; card?: unknown }): { field: "otherText" | "reviseNote" | "note" | null; revise: number } {
   if ((decision.kind ?? "single") !== "single") return { field: null, revise: -1 };
-  if (!decision.workflow_run_id) return { field: "otherText", revise: -1 };
+  if (!decision.workflow_run_id && !decision.card) return { field: "otherText", revise: -1 };
   const revise = decision.options.findIndex((o) => takesReviseNote(o));
-  return revise >= 0 ? { field: "reviseNote", revise } : { field: null, revise: -1 };
+  if (revise < 0) return { field: null, revise: -1 };
+  return { field: decision.card ? "note" : "reviseNote", revise };
 }
 
 /** Words typed in a card's open box hold its other options until they are sent or cleared, so a pick never answers

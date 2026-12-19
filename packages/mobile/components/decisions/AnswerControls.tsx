@@ -110,7 +110,7 @@ export function AnswerControls({
   ownWords,
 }: {
   decisionId: string;
-  decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind'> & { workflow_run_id?: string | null };
+  decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind'> & { workflow_run_id?: string | null; card?: unknown };
   onAnswer: (input: DecisionAnswerInput) => void;
   look: AnswerLook;
   /** The option a non-blocking ask goes ahead with if nobody answers. */
@@ -128,12 +128,12 @@ export function AnswerControls({
   const setValue = (key: string, v: unknown) => patchDraft((cur) => ({ values: { ...cur.values, [key]: v } }));
   const reviseNote = draft.reviseNote ?? '';
   const sendRevise = (i: number) => { const input = reviseAnswer(i, reviseNote); if (input) onAnswer(input); };
-  // The one open box this card leads with: own words, or on a run's gate only its Revise note (leadingBox).
+  // The one open box this card leads with: own words, or on a run's gate or a change card only its Revise note (leadingBox).
   const box = ownWords ? leadingBox(decision) : { field: null, revise: -1 };
   const wordsBox = box.field === 'otherText';
-  const gateNote = box.field === 'reviseNote' ? box.revise : -1;
+  const gateNote = box.field && !wordsBox ? box.revise : -1;
   const otherText = draft.otherText ?? '';
-  const boxText = wordsBox ? otherText : gateNote >= 0 ? reviseNote : '';
+  const boxText = (box.field ? draft[box.field] : '') ?? '';
   // A Revise other than the open box's opens its own note under it; an own-words card has none.
   const pickedRevise = kind === 'single' && !wordsBox ? draft.revising ?? -1 : -1;
   const revising = pickedRevise === gateNote ? -1 : pickedRevise;
@@ -162,7 +162,7 @@ export function AnswerControls({
             ref={wordsRef}
             style={[styles.input, styles.words, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
             value={boxText}
-            onChangeText={(t) => patchDraft(wordsBox ? { otherText: t } : { reviseNote: t })}
+            onChangeText={(t) => patchDraft({ [box.field!]: t })}
             placeholder={boxPlaceholder}
             placeholderTextColor={look.placeholder}
             accessibilityLabel={boxPlaceholder}
