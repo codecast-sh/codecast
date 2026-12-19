@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { filterInboxScope, useTrackedStore } from "../store/inboxStore";
+import { filterInboxScope, pendingSendIdsOf, useTrackedStore } from "../store/inboxStore";
 import { askedOfViewer, decisionQueueItems, queuesDecision, type QueueItem } from "../lib/decisionQueue";
 import { waitingOnYou } from "../lib/recapWaiting";
 import { ownAskItem, sessionAsk } from "./useDecisionQueue";
@@ -10,7 +10,7 @@ import { ownAskItem, sessionAsk } from "./useDecisionQueue";
  *  question or permission prompt (an AskUserQuestion, a tool permission) when no
  *  queued authored row covers it. Pure, so the same state gives the queue's answer. */
 export function sessionWaitingItems(
-  state: { sessionDecisions: Record<string, any>; sessions: Record<string, any>; questionResolutions?: any; currentUser?: { _id?: unknown } | null },
+  state: { sessionDecisions: Record<string, any>; sessions: Record<string, any>; questionResolutions?: any; currentUser?: { _id?: unknown } | null; pendingMessages?: Record<string, any[]>; sessionsWithQueuedMessages?: ReadonlySet<string> },
   conversationId: string,
 ): QueueItem[] {
   const meId = state.currentUser?._id?.toString?.();
@@ -23,7 +23,7 @@ export function sessionWaitingItems(
   );
   const queued = Object.values(mine).some((d) => queuesDecision(d, meId));
   const ownRow = row && !queued ? filterInboxScope(sessions, "mine", meId)[conversationId] : undefined;
-  const ask = ownRow ? ownAskItem(ownRow, state.questionResolutions) : null;
+  const ask = ownRow ? ownAskItem(ownRow, state.questionResolutions, pendingSendIdsOf(state, Date.now())) : null;
   return waitingOnYou(ask ? [...items, ask] : items);
 }
 

@@ -10,6 +10,7 @@ import { queuesDecision, queuesOwnAsk } from "../lib/decisionQueue";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { INBOX_SECTION_DECLARED_STATUS, cardSectionOf, sessionStatusOf, type SessionStatus } from "../lib/sessionStatus";
 import { dormantActivityOf } from "../lib/railActivity";
+import { pendingSendIdsOf } from "./inboxOverlays";
 import {
   drawnSectionOf, filterInboxScope, placeInboxRows, railRowPlacement, subagentLiveOf, subagentStatusOf,
   type InboxSectionKey, type PlaceInboxState, type PlacedInbox, type SubagentLiveState,
@@ -70,12 +71,12 @@ export type DrawnMark = { mark: SessionStatus; asks: boolean; target: string };
  * authored ask queued for them, or, in their own scope, the session's own
  * open question or permission prompt.
  */
-function inDecisionQueue(state: PlaceInboxState, id: string): boolean {
+function inDecisionQueue(state: PlaceInboxState, id: string, now: number): boolean {
   const meId = state.currentUser?._id ? String(state.currentUser._id) : undefined;
   // A priority card sits in a session without being its question (shared isPriorityCard): it never makes the session ask.
   for (const d of Object.values(state.sessionDecisions ?? {})) if (d.conversation_id === id && !isPriorityCard(d) && queuesDecision(d, meId)) return true;
   const row = filterInboxScope(state.sessions, "mine", meId)[id];
-  return !!row && queuesOwnAsk(row, state.questionResolutions);
+  return !!row && queuesOwnAsk(row, state.questionResolutions, pendingSendIdsOf(state, now));
 }
 
 /** The sections the inbox counts as needing the viewer (its Needs You count and Questions). */
@@ -126,7 +127,7 @@ export function inboxMarkOf(
   const row = state.sessions[id];
   // Decisions (the sidebar's section, the phone's badge and screen) lists every ask queued for the viewer wherever
   // its session sits (stashed, snoozed, dismissed, not even in the store): such a session needs the viewer, drawn there as an ask.
-  const queued = inDecisionQueue(state, id);
+  const queued = inDecisionQueue(state, id, now);
   const asked: DrawnMark = { mark: "needs_you", asks: true, target: id };
   if (!row) return queued ? asked : null;
   const placed = placeInboxRows(state, { focusedId, now });

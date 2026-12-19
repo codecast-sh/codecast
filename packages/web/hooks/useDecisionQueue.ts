@@ -1,5 +1,5 @@
 import { createContext, useMemo } from "react";
-import { useTrackedStore, sessionsWakeSig, filterInboxScope, resolveInboxArrange } from "../store/inboxStore";
+import { useTrackedStore, sessionsWakeSig, filterInboxScope, resolveInboxArrange, pendingSendIdsOf } from "../store/inboxStore";
 import { arrangeRows, type InboxArrange } from "../store/inboxArrange";
 import { priorityOrderSig, priorityPlaceReader, sortQueueByPriority } from "../store/priorityOrder";
 import { agentStatusAt } from "../lib/liveness";
@@ -120,6 +120,7 @@ export function buildDecisionQueue(
   sessions: Record<string, any>,
   resolutions: Record<string, { at: number; message_count: number }> | undefined,
   meId: string | undefined,
+  inFlight?: ReadonlySet<string>,
 ): QueueItem[] {
   const mine = filterInboxScope(sessions, "mine", meId);
   const items = decisionQueueItems(decisions, sessions, (d) => queuesDecision(d, meId));
@@ -130,7 +131,7 @@ export function buildDecisionQueue(
 
   for (const row of Object.values(mine) as any[]) {
     if (authored.has(row._id)) continue;
-    const ask = ownAskItem(row, resolutions);
+    const ask = ownAskItem(row, resolutions, inFlight);
     if (ask) items.push(ask);
   }
   return sortQueue(items);
@@ -141,8 +142,8 @@ export function buildDecisionQueue(
  *  section renders with, so the queue and the rail agree in every render.
  *  A prompt its agent owner answers is the agent's, never the person's
  *  queue, until the agent passes it up (shared agentAnswersRow). */
-export function ownAskItem(row: any, resolutions: Record<string, { at: number; message_count: number }> | undefined): QueueItem | null {
-  if (!queuesOwnAsk(row, resolutions)) {
+export function ownAskItem(row: any, resolutions: Record<string, { at: number; message_count: number }> | undefined, inFlight?: ReadonlySet<string>): QueueItem | null {
+  if (!queuesOwnAsk(row, resolutions, inFlight)) {
     // No longer asking — forget the stamp so a future question is timed
     // from when it actually appeared, not from this tab's first boot.
     forgetBlocked(row._id);
@@ -168,11 +169,13 @@ export function useDecisionQueue(): QueueItem[] {
     (st: any) => st.questionResolutions,
     (st: any) => st.currentUser?._id,
     (st: any) => arrangeSig(st),
+    (st: any) => inFlightSig(st),
   ]);
   const arranged = arrangeSig(s);
+  const inFlight = inFlightSig(s);
 
   return useMemo(() => {
-    const queue = buildDecisionQueue(s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id);
+    const queue = buildDecisionQueue(s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, new Set(inFlight ? inFlight.split(",") : []));
     if (!arranged) return queue;
     // Grouped by Status, Decisions is a status section: the panel numbers and the
     // stepper walks one order, the chosen sort (as the keyboard walk sorts it).
@@ -183,8 +186,11 @@ export function useDecisionQueue(): QueueItem[] {
     }
     return arrangeQueue(queue, arrange, (id) => s.sessions[id]);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- arranged is the signature of what the sort reads
-  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, arranged]);
+  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, arranged, inFlight]);
 }
+
+/** The sessions with a send of the person's on its way (pendingSendIdsOf), as a short signature. */
+const inFlightSig = (st: any): string => [...pendingSendIdsOf(st, Date.now())].sort().join(",");
 
 /** While the inbox is grouped by Status with a sort other than its queue's own
  *  (Recent, newest first), a signature of what orders it; "" otherwise. */

@@ -171,6 +171,7 @@ import {
   HIDDEN_OVERRIDE_SETTLE_MS,
   collectInboxOverlayDeps,
   overlaysAffecting,
+  answerHeldSince,
   convHasPendingSend,
   pendingRowsUnsettled,
   isInterruptControlMessage,
@@ -4587,6 +4588,7 @@ export function placeInboxRows(
     showOld, meId, teamInboxIds, epoch,
     state.sessionsWithQueuedMessages,
     pendingSendWakeSig(state.pendingMessages),
+    [...sessionsWithPendingSend(state.pendingMessages, now, state.sessions)].sort().join(","), // which still move placement (pending_send overlay)
     Object.keys(pendingCreates).sort().join(","),
     placementDecisionsSig(decisions),
     state.questionResolutions,
@@ -10091,7 +10093,7 @@ function closeInDraft(draft: any, ids: string[]): { aside: string[] } {
   const children = nestedChildIndex(draft);
   const aside = ids.filter((id) => {
     const row = draft.sessions[id] ?? draft.conversations[id];
-    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now), nestedInFlightOf((children.get(id) ?? []).map((cid) => draft.sessions[cid]).filter(Boolean), id, now)));
+    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now, answerHeldSince(row, now)), nestedInFlightOf((children.get(id) ?? []).map((cid) => draft.sessions[cid]).filter(Boolean), id, now)));
   });
   const merge = (mode: "stash" | "kill", list: string[]) => {
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };

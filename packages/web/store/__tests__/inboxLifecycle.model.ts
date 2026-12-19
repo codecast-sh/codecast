@@ -236,7 +236,9 @@ export function serverSection(m: Model): Section {
 export const clientNow = (m: Model) => Math.min(m.t, m.hold.heldAt ?? Infinity);
 
 // A send of the person's this window still waits to confirm, inside the
-// placement bound (inboxOverlays.ts convHasPendingSend with now).
+// placement bound (inboxOverlays.ts convHasPendingSend with now). The model's
+// sends are typed text, which the bound always holds; a card answer's longer
+// lift (answerHeldSince) is tested in inboxOverlays and priorityLiveStates.
 export function sendInFlight(m: Model): boolean {
   const now = clientNow(m);
   return m.sends.some((s) => !s.echoed && now - s.at < PENDING_SEND_WORKING_TTL_MS);

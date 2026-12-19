@@ -287,9 +287,12 @@ export function queuesDecision(d: Parameters<typeof isStackedAsk>[0] & Parameter
   return isStackedAsk(d) && askedOfViewer(d, meId);
 }
 
-/** Whether a session in the viewer's own scope stands in their Decisions queue by its own open question or permission prompt (no authored row covering it): one its agent owner answers is the agent's until passed up. */
-export function queuesOwnAsk(row: InboxSession, resolutions: Parameters<typeof sessionHasOpenQuestion>[1]): boolean {
-  return !agentAnswersRow(row as any) && sessionHasOpenQuestion(row, resolutions);
+/** Whether a session in the viewer's own scope stands in their Decisions queue by its own open question or permission prompt (no authored row covering it): one its agent owner answers is the agent's until passed up.
+ *  `inFlight` (store pendingSendIdsOf): sessions holding a send of the person's still on its way, which answers the
+ *  prompt as placement reads it (placeInboxRows' pending_send overlay files the row Working), so the queue, the rail
+ *  and the mark agree even in a window that lost its local answered mark (a reload, another window). */
+export function queuesOwnAsk(row: InboxSession, resolutions: Parameters<typeof sessionHasOpenQuestion>[1], inFlight?: ReadonlySet<string>): boolean {
+  return !agentAnswersRow(row as any) && !inFlight?.has(String(row._id)) && sessionHasOpenQuestion(row, resolutions);
 }
 
 /** Whether a decision is the viewer's own, in or out of the queue: one their Close of its session took out of the queue

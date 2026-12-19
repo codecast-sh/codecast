@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { buildSingleAnswerPayload } from "../../lib/pollPayload";
 import {
   BLOCKED_REVIVE_TTL_MS,
   DECLARED_INBOX_OVERLAYS,
@@ -167,6 +168,35 @@ describe("collectInboxOverlayDeps + anyOverlayActive — the digest short-circui
     expect(overlaysAffecting(CID, collectInboxOverlayDeps(sent(60_000), NOW))).toEqual(["pending_send"]);
     expect(overlaysAffecting(CID, collectInboxOverlayDeps(sent(PENDING_SEND_WORKING_TTL_MS), NOW))).toEqual([]);
     expect(anyOverlayActive(collectInboxOverlayDeps(sent(5 * 24 * 3600_000), NOW))).toBe(false);
+  });
+
+  // A card answer to the session's open prompt can wait far past the bound
+  // for its delivery. While the server holds it for a live agent, the person
+  // has done their part and the session reads Working. Nothing else is
+  // lifted: typed text waits behind the dialog for the person, a send older
+  // than the prompt answers nothing (a stale copy beside someone else's
+  // queued message), and a dead agent's row must read as the failure.
+  it("a card answer to the open prompt the server holds for a live agent moves placement past the bound", () => {
+    const MIN = 60_000;
+    const promptAt = NOW - 40 * MIN;
+    const live = { message_count: 9, status: "active", updated_at: promptAt, agent_status: "permission_blocked", agent_status_updated_at: promptAt, awaiting_input: true, last_heartbeat: NOW - 1000, daemon_alive_until: NOW + MIN };
+    const card = buildSingleAnswerPayload({ question: "Which one?", options: [{ label: "A" }, { label: "B" }] }, 1);
+    const sent = (sentAgo: number, row: Record<string, unknown>, content = card) => state({
+      pendingMessages: { [CID]: [{ _isQueued: true, content, timestamp: NOW - sentAgo } as any] },
+      sessions: { [CID]: { _id: CID, ...row } },
+    });
+    const lifted = (sentAgo: number, row: Record<string, unknown>, content?: string) => overlaysAffecting(CID, collectInboxOverlayDeps(sent(sentAgo, row, content), NOW)).includes("pending_send");
+    expect(lifted(30 * MIN, { ...live, has_pending: true })).toBe(true);
+    // Typed text: the daemon holds it behind the dialog until the person answers it.
+    expect(lifted(30 * MIN, { ...live, has_pending: true }, "?")).toBe(false);
+    // Delivered: the server holds nothing.
+    expect(lifted(30 * MIN, { ...live, has_pending: false })).toBe(false);
+    // Sent before the prompt opened: not its answer.
+    expect(lifted(50 * MIN, { ...live, has_pending: true })).toBe(false);
+    // No open prompt: queued work on a live agent already reads Working on the server's own verdict.
+    expect(lifted(30 * MIN, { ...live, agent_status: "idle", awaiting_input: false, has_pending: true })).toBe(false);
+    // The agent is gone: its heartbeat and daemon lapsed half an hour ago.
+    expect(lifted(30 * MIN, { ...live, has_pending: true, last_heartbeat: NOW - 30 * MIN, daemon_alive_until: NOW - 29 * MIN })).toBe(false);
   });
 
   it("an expired revive stamp does not hold the gate open", () => {
