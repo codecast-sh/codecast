@@ -57,6 +57,12 @@ export interface RemoteHost {
 }
 
 /** Where ~ is on the remote — the macOS default unless the host says otherwise. */
+/** `p` is the home folder `home` itself (a session run there holds no project of its own). */
+export function isHomeFolder(p: string, home: string): boolean {
+  const trim = (x: string) => x.replace(/\/+$/, "");
+  return trim(p) === trim(home);
+}
+
 export function remoteHome(host: RemoteHost): string {
   return host.homeDir ?? `/Users/${host.user}`;
 }
@@ -1198,6 +1204,12 @@ export async function pullSession(
   }
   // working tree back, unless the move asked to leave it there
   if (opts.leaveFiles) return { ff: true, hostKept: "the files stayed on the host, as the move asked" };
+  // A home folder is the whole machine's files, not the session's: copying the
+  // host's home over this one (with --delete) would wipe it. Only the
+  // transcript moves.
+  if (isHomeFolder(move.remoteCwd, remoteHome(host)) || isHomeFolder(move.localCwd, laptopHome())) {
+    return { ff: true, hostKept: "a home folder's files stay on their machine" };
+  }
   // A host folder in no repository holds no git work to replay, and copying it
   // over a checkout here would replace that checkout's files with the host's
   // loose copies: its files stay on the host.

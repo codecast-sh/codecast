@@ -82,6 +82,17 @@ describe("resolveLocalDestination", () => {
     expect(r).toEqual({ localCwd: "/Users/me/src/repo/server" });
   });
 
+  test("a session that ran in the host's home folder itself lands in this machine's home", () => {
+    for (const remoteCwd of ["/home/ubuntu", "/home/ubuntu/"]) {
+      const r = resolveLocalDestination({
+        sessionId: "s", remoteCwd, remoteOrigin: null, worktreeName: null,
+        recordedLocalCwd: null, localRoots: roots, exists: exists([]),
+        homes: { remote: "/home/ubuntu", local: "/Users/me" },
+      });
+      expect(r).toEqual({ localCwd: "/Users/me" });
+    }
+  });
+
   test("a host folder in no repository with no twin here still falls back to the name match", () => {
     expect(() => resolveLocalDestination({
       sessionId: "s", remoteCwd: "/home/ubuntu/src/repo/server", remoteOrigin: null, worktreeName: null,

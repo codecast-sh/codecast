@@ -81,7 +81,7 @@ export function sameOrigin(a: string | null | undefined, b: string | null | unde
  * A host folder that is in no git repository (`remoteRoot` unset: a few
  * loose files the config mirror left, say) names no repository to match, so it
  * lands in the folder at the same place under this machine's home when one
- * exists.
+ * exists. The host's home folder itself lands in this machine's home.
  *
  * Returns the path and, when it must be created, the local repo root to
  * create it in. Pure over its inputs so the rule is testable.
@@ -98,6 +98,9 @@ export function resolveLocalDestination(opts: {
   homes?: { remote: string; local: string };
 }): { localCwd: string; worktree?: string; createIn?: string } {
   if (opts.recordedLocalCwd && opts.exists(opts.recordedLocalCwd)) return { localCwd: opts.recordedLocalCwd };
+  // A session that ran in the host's home folder itself (a role session with no
+  // repository) runs in this machine's home: the folder names no repository.
+  if (!opts.remoteRoot && opts.homes && opts.remoteCwd.replace(/\/+$/, "") === opts.homes.remote) return { localCwd: opts.homes.local };
   if (!opts.remoteRoot && opts.homes && opts.remoteCwd.startsWith(`${opts.homes.remote}/`)) {
     const same = path.join(opts.homes.local, opts.remoteCwd.slice(opts.homes.remote.length + 1));
     if (opts.exists(same)) return { localCwd: same };
@@ -303,7 +306,8 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       // stale copy of the transcript on this machine once rewrote it to this
       // folder); this machine's own record of where it put the session wins then.
       const recorded = readMoves()[facts.session_id]?.remoteCwd;
-      const remoteCwd = facts.project_path?.startsWith(`${remoteHome(host)}/`) || !recorded ? facts.project_path : recorded;
+      const hostHome = remoteHome(host);
+      const remoteCwd = facts.project_path === hostHome || facts.project_path?.startsWith(`${hostHome}/`) || !recorded ? facts.project_path : recorded;
       if (!remoteCwd || !remoteCwd.startsWith("/")) throw new Error(`the session's path on the host is unknown (${remoteCwd ?? "none"})`);
       const remoteProjectDir = path.posix.join(remoteHome(host), ".claude", "projects", claudeProjectDirName(remoteCwd));
       let remoteOrigin: string | null = null;
