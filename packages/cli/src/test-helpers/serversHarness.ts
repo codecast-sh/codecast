@@ -4,14 +4,12 @@
 // a real server or holds a real token.
 
 import { afterEach, beforeEach } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { MANAGED_PREFS_ENV, resetManagedPolicyCache } from "../config/managedPolicy.js";
 import { createDaemonSync } from "../servers/boot.js";
 import { writeServerStore, type ServerStore } from "../servers/store.js";
 import type { SyncService } from "../syncService.js";
-import { pointCodecastDir } from "./codecastDir.js";
+import { isolateCodecastDir, type IsolatedCodecastDir } from "./codecastDir.js";
 
 export const ME = { url: "https://me.example", token: "tok-me", user: "u-me", team: "t-me" };
 export const WORK = { url: "https://work.example", token: "tok-work", user: "u-work" };
@@ -38,6 +36,7 @@ export type ServersHarness = {
 /** Register the scratch dir and the recorder for each test of the calling file. */
 export function serversHarness(prefix = "servers-"): ServersHarness {
   let prevEnv: Record<string, string | undefined> = {};
+  let isolated: IsolatedCodecastDir | undefined;
   let realFetch: typeof fetch;
   const h: { -readonly [K in keyof ServersHarness]: ServersHarness[K] } = {
     dir: "",
@@ -57,9 +56,9 @@ export function serversHarness(prefix = "servers-"): ServersHarness {
     drain: () => h.seen.splice(0).map((s) => [s.origin, s.path]),
   };
   beforeEach(() => {
-    prevEnv = { CODECAST_DIR: process.env.CODECAST_DIR, [MANAGED_PREFS_ENV]: process.env[MANAGED_PREFS_ENV] };
-    h.dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-    pointCodecastDir(h.dir);
+    prevEnv = { [MANAGED_PREFS_ENV]: process.env[MANAGED_PREFS_ENV] };
+    isolated = isolateCodecastDir(prefix);
+    h.dir = isolated.dir;
     process.env[MANAGED_PREFS_ENV] = path.join(h.dir, "no-profile.json");
     resetManagedPolicyCache();
     h.seen = [];
@@ -79,7 +78,7 @@ export function serversHarness(prefix = "servers-"): ServersHarness {
     globalThis.fetch = realFetch;
     for (const [k, v] of Object.entries(prevEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     resetManagedPolicyCache();
-    fs.rmSync(h.dir, { recursive: true, force: true });
+    isolated?.restore();
   });
   return h;
 }
