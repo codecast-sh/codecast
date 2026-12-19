@@ -15,7 +15,7 @@ import { join } from "node:path";
 const root = `${import.meta.dir}/..`;
 const HELPER = "lib/tabNavigation.ts";
 /** Tables of addresses with no router of their own. */
-const ADDRESS_TABLES = new Set(["lib/linkRoutes.ts"]);
+const ADDRESS_TABLES = new Set(["lib/linkRoutes.ts", "lib/notificationResponse.ts"]);
 
 function sources(dir: string): string[] {
   const out: string[] = [];
