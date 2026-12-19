@@ -31,10 +31,11 @@ export const PS_ROWS_ARGS = ["-axww", "-o", "pid=,ppid=,tty=,args="];
 /**
  * The live process table as rows. The whole table with full command lines
  * runs past 1 MiB on a busy Mac (1.35 MB over 2,543 processes on one), and
- * Node's default maxBuffer would fail the read there.
+ * Node's default maxBuffer would fail the read there. A caller off the
+ * delivery path may give a loaded machine longer than the default.
  */
-export async function readPsRows(): Promise<PsRow[]> {
-  const { stdout } = await execFileAsync("ps", PS_ROWS_ARGS, { encoding: "utf8", timeout: 5_000, maxBuffer: 64 * 1024 * 1024 });
+export async function readPsRows(timeoutMs = 5_000): Promise<PsRow[]> {
+  const { stdout } = await execFileAsync("ps", PS_ROWS_ARGS, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
   return parsePsRows(String(stdout));
 }
 
