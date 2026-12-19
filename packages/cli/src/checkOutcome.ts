@@ -159,7 +159,7 @@ function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[
     case "infra":
       return `run \`cast check ${names}\` again; this was a tool failure, not a type error`;
     case "stale":
-      return `run \`cast check --fresh ${names}\`: the watcher's answer does not match the files on disk`;
+      return `the watcher was restarted from the files alone and its tsc still did not hear them change, so it cannot watch this tree (on Linux, compare the inotify watches in use with fs.inotify.max_user_watches); run \`cast check --fresh ${names}\` to try again`;
     case "phantom":
       return `run \`cast check --fresh ${names}\`: errors name what exists on disk (${examples.join(", ")}), left from a pass over a half-written tree`;
     case "wait-elapsed":
