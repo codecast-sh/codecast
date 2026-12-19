@@ -115,7 +115,10 @@ test("the answers say accept, none, or the person's words", async () => {
   // The box for the person's words is open from the start, not behind a third option.
   expect(container.querySelector('[data-option="2"]')).toBeNull();
   const box = container.querySelector("[data-pcc-write] textarea") as HTMLTextAreaElement;
-  box.value = "Keep checkout at #9 until the holiday freeze.";
+  await act(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Keep checkout at #9 until the holiday freeze.");
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
   await act(() => { (container.querySelector("[data-pcc-send]") as HTMLElement).click(); });
   expect(answers[2]).toEqual({ kind: "text", text: "Keep checkout at #9 until the holiday freeze." });
   unmount();

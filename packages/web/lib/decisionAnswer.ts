@@ -91,3 +91,9 @@ export function reviseAnswer(index: number, note: string): DecisionAnswerInput |
   const t = note.trim();
   return t ? { index, text: `Revise: ${t}` } : null;
 }
+
+/** Words typed in a card's open box hold its other options until they are sent or cleared, so a pick never answers
+ *  and drops them without a word (CC-design-5, CC-store-2). A Revise is never held: pressing it sends the words. */
+export function heldForWords(wordsTyped: boolean, option: { label?: string; route?: string } | undefined): string | undefined {
+  return wordsTyped && !takesReviseNote(option) ? "Send or clear your words" : undefined;
+}

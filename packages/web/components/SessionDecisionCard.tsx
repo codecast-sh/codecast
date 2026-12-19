@@ -14,7 +14,7 @@ import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage
 import { isOnThreadRoute } from "../lib/openSessionAtMessage";
 import { decisionHref, ladderRecommendation, ladderRecommenders } from "../lib/decisionLinks";
 import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
-import { reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
+import { heldForWords, reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
 import { RunFallbackLine } from "./decisions/RunFallbackLine";
 import { DecisionPlace } from "./decisions/DecisionPlace";
 import { DecisionOptionList, RecommendedMark } from "./decisions/DecisionOptionList";
@@ -255,19 +255,31 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     stepperDone?.();
   }, [size, item.conversationId, stepperDone]);
   const held = useHeldOption(decisionRow);
+  // Typed words answer the question. A gate on a run takes only its options
+  // (its Revise and Drop carry a note), so it has no box for words, and
+  // neither has a terminal dialog (takesWords). The sheet's box is drawn by
+  // DecisionAnswerControls where it takes over (richControls); the dock draws
+  // its own for every single, a Ship / No / Revise one included (CC-design-5).
+  const threaded = !!decideId && !hosted;
+  const gateOnly = threaded && !!decisionRow?.workflow_run_id;
+  const wordsOffered = takesWords && !richControls && !gateOnly;
+  const dockWords = takesWords && kind === "single" && !gateOnly && !card;
+  // A run's gate and a change card take no free words, but their Revise sends a
+  // note, so the dock offers that box where it would offer one for words
+  // (CC-design-5). It writes the same draft the sheet's box does (the card's,
+  // or the controls').
+  const noteRevise = (gateOnly || !!card) && kind === "single" ? (decisionRow?.options.findIndex((o) => takesReviseNote(o)) ?? -1) : -1;
+  const [noteText, setNoteText] = useDecisionDraftText(noteRevise >= 0 ? decideId! : "", card ? "note" : "reviseNote");
+  // Words in the box hold the other options until they are sent or cleared (heldForWords).
+  const wordsTyped = !!(noteRevise >= 0 ? noteText : otherText).trim();
+  const holdOf = useCallback((index: number) => held(index) ?? heldForWords(wordsTyped, options.find((o) => o.index === index)), [held, wordsTyped, options]);
   const answer = useCallback((index: number) => {
-    if (held(index)) return;
+    if (holdOf(index)) return;
     const sent = answerItem(index);
     // One that asks for a passkey moves on once confirmed; cancelled, it stays to be answered.
     if (gated(index)) void Promise.resolve(sent).then((r) => r !== NOT_CONFIRMED && onDone(), () => {});
     else onDone();
-  }, [answerItem, onDone, held, gated]);
-  // Typed words answer the question. A gate on a run takes only its options
-  // (its Revise and Drop carry a note), so it has no box for words, and
-  // neither has a terminal dialog (takesWords).
-  const threaded = !!decideId && !hosted;
-  const gateOnly = threaded && !!decisionRow?.workflow_run_id;
-  const wordsOffered = takesWords && !richControls && !gateOnly;
+  }, [answerItem, onDone, holdOf, gated]);
   const answerFreeText = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed || !answerItemFreeText(trimmed)) return;
@@ -372,12 +384,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     answerDecision(item.decisionId, input);
     onDone();
   }, [item.decisionId, answerDecision, onDone]);
-  // A run's gate takes no free words, but its Revise sends a note, so the dock
-  // offers that box where it would offer one for words (CC-design-5). It writes
-  // the same draft the sheet's box does (the card's, or the controls').
-  const gateRevise = gateOnly && kind === "single" ? (decisionRow?.options.findIndex((o) => takesReviseNote(o)) ?? -1) : -1;
-  const [gateNote, setGateNote] = useDecisionDraftText(gateRevise >= 0 ? decideId! : "", card ? "note" : "reviseNote");
-  const sendGateNote = useCallback((text: string) => { const input = reviseAnswer(gateRevise, text); if (input) answerRich(input); }, [gateRevise, answerRich]);
+  const sendNote = useCallback((text: string) => { const input = reviseAnswer(noteRevise, text); if (input) answerRich(input); }, [noteRevise, answerRich]);
 
   // Where this ask sits among its own session's open asks, when there are
   // several. The queue's position belongs to the queue's own stepper header,
@@ -636,8 +643,8 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             onPick={(n) => { const opt = options[n]; if (opt) answer(opt.index); }}
             // A hosted conversation marks no option before the person picks one.
             // The ladder's pick, else the first, reads as the primary row.
-            tone={(n) => (options[n]?.index === (recommended ?? options[0]?.index) && !hosted && !held(options[n]?.index ?? -1) ? "primary" : "plain")}
-            held={(n) => held(options[n]?.index ?? -1)}
+            tone={(n) => (options[n]?.index === (recommended ?? options[0]?.index) && !hosted && !holdOf(options[n]?.index ?? -1) ? "primary" : "plain")}
+            held={(n) => holdOf(options[n]?.index ?? -1)}
             gated={(n) => gated(options[n]?.index ?? -1)}
             tags={(n) => (
               <>
@@ -749,7 +756,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const excerptSource = item.contextMd || poll?.question.detail;
   if (modern) return (
     <div ref={rootRef} tabIndex={-1} data-session-decision={item.conversationId} className="decision-card decision-fold relative z-20 shrink-0 conv-col mx-auto w-full px-2 sm:px-3 md:px-4 outline-none" onWheel={(e) => { if (e.deltaY > 0 && stepper) grow(); }}>
-      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={gateRevise >= 0 ? gateNote : otherText} onText={gateRevise >= 0 ? setGateNote : setOtherText} wordsPlaceholder={gateRevise >= 0 ? "What should change? This goes back as Revise." : undefined} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={(i) => !!held(i)} onAnswer={answer} thread={threaded ? <DecisionThreadPeek decisionId={decideId!} onOpen={openThread} /> : undefined} onAnswerText={wordsOffered ? answerFreeText : gateRevise >= 0 ? sendGateNote : undefined} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
+      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={noteRevise >= 0 ? noteText : otherText} onText={noteRevise >= 0 ? setNoteText : setOtherText} wordsPlaceholder={noteRevise >= 0 ? "What should change? This goes back as Revise." : undefined} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={holdOf} onAnswer={answer} thread={threaded ? <DecisionThreadPeek decisionId={decideId!} onOpen={openThread} /> : undefined} onAnswerText={dockWords ? answerFreeText : noteRevise >= 0 ? sendNote : undefined} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
     </div>
   );
   return (
