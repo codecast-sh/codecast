@@ -55,6 +55,7 @@ import { metasOnce, readSecrets } from "../secrets/command.js";
 import { targetFlags } from "./bridge/commands.js";
 import type { TargetChoice } from "./cliEngine.js";
 import { openSessionTab, type SessionTab } from "./sessionTab.js";
+import { ATOMIC_INSERT } from "./humanInput.js";
 
 /** What `type-secret --field` takes. The default is the one value a kind is about. */
 export const SECRET_TYPE_FIELDS = ["value", "password", "username", "otp"] as const;
@@ -404,7 +405,7 @@ async function crossFrames(conn: CdpClient, sessionId: string): Promise<SecretTy
       },
       probe: async () => (await run(FRAME_FOCUS)) as FocusProbe,
       selectAll: async () => void (await run(SELECT_FOCUSED)),
-      insertText: async (text) => void (await conn.send("Input.insertText", { text }, sid)),
+      insertText: async (text) => void (await conn.send("Input.insertText", { text, [ATOMIC_INSERT]: true }, sid)),
     });
   };
   const top = await treeOf(conn, sessionId);
@@ -435,7 +436,7 @@ export function cdpSecretPage(conn: CdpClient, sessionId: string, target: string
     }),
     probe: async () => (await run(FOCUS_PROBE)) as FocusProbe,
     selectAll: async () => void (await run(SELECT_FOCUSED)),
-    insertText: async (text) => void (await conn.send("Input.insertText", { text }, sessionId)),
+    insertText: async (text) => void (await conn.send("Input.insertText", { text, [ATOMIC_INSERT]: true }, sessionId)),
     focusedFrame: async () => {
       const held: SecretTypeDoc[] = [];
       for (const doc of await crossFrames(conn, sessionId)) {

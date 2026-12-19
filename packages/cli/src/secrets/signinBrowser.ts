@@ -93,7 +93,7 @@ async function openScratchTab(conn: BrowserConn, origin?: string): Promise<Scrat
           }, sessionId, 5_000)
           .catch(() => {});
       });
-      await conn.send("Page.navigate", { url }, sessionId, 10_000);
+      await conn.send("Page.navigate", { url }, sessionId);
       for (let i = 0; i < 50; i++) {
         if ((await evaluate("location.origin + ' ' + document.readyState").catch(() => "")) === `${origin} complete`) break;
         await new Promise((r) => setTimeout(r, 100));

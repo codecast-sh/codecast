@@ -72,7 +72,7 @@ import { eventMessage, RawJson, readEventFrame, readReplyFrame, replyId, replyMe
 import { FrameSessions, type FrameOut, type FrameRoute } from "./frameSessions.js";
 import { COOKIE_READS, filterCookieReply, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
 import { checkUrl, isInternalUrl, loadMachinePolicy, loadSitePolicy, type SitePolicy } from "../policy.js";
-import { humanInput } from "../humanInput.js";
+import { ATOMIC_INSERT, humanInput, humanInputEnabled, keyPresses } from "../humanInput.js";
 import { hashHostToken, matchHostClient, newHostClient, scopedSession, visibleSessions, type HostClients } from "./hostClients.js";
 import { extensionProfiles, profileRef } from "./chromeProfiles.js";
 import { LEGACY_LINK_KEY, Links, TabIds, type ExtLink } from "./links.js";
@@ -1654,6 +1654,13 @@ export async function startBridgeHost(opts: {
         if (method === "Page.navigate") {
           const off = offPolicy(sessionsOf(tabId), String(params?.url ?? ""));
           if (off) throw new Error(`the cast bridge refuses to navigate to ${params?.url}: ${off}`);
+          if (!frame && humanInputEnabled()) {
+            await humanInput.beforeNavigate(String(params?.url ?? ""));
+            // Loaded on first use: only the bridge host needs it, and the daemon's static graph has a ceiling.
+            const { followAsLink } = await import("./linkFollow.js");
+            const followed = await followAsLink((m, p) => extCall("cdp", { tabId, method: m, params: p }, 10_000).then((x) => x.result), params);
+            if (followed) return followed;
+          }
         }
         let hosts: string[] | undefined;
         const scope = async () => (hosts ??= await clientHosts(client));
@@ -1665,7 +1672,20 @@ export async function startBridgeHost(opts: {
         // and timing (humanInput.ts); it adjusts params.x/y in place, so it
         // runs before params are forwarded. Its own calls decode the reply.
         // A frame's coordinates are its own, not the tab's: its input goes as sent.
-        if (!frame) await humanInput.beforeInput(tabId, method, params, (m, p) => extCall("cdp", { tabId, method: m, params: p }).then((x) => x.result));
+        const send = (m: string, p: Record<string, unknown>) => extCall("cdp", { tabId, method: m, params: p }).then((x) => x.result);
+        // Text typed into the human's Chrome arrives as key presses, paced like the rest.
+        // A secret's insert (ATOMIC_INSERT) stays whole: its origin and focus were checked just before it.
+        const atomic = method === "Input.insertText" && params?.[ATOMIC_INSERT] === true;
+        if (atomic) params = { text: params.text };
+        const keys = !frame && !atomic && method === "Input.insertText" && humanInputEnabled() ? keyPresses(String(params?.text ?? "")) : null;
+        if (keys) {
+          for (const k of keys) {
+            await humanInput.beforeInput(tabId, "Input.dispatchKeyEvent", k, send);
+            await send("Input.dispatchKeyEvent", k);
+          }
+          return {};
+        }
+        if (!frame) await humanInput.beforeInput(tabId, method, params, send);
         const r = await extCall("cdp", { tabId, ...(frame ? { sessionId: frame.chrome } : {}), method, params: params ?? {} }, undefined, true);
         if (COOKIE_READS.has(method)) {
           const result = r.raw instanceof RawJson ? JSON.parse(r.raw.bytes.toString("utf-8")) : (r.result ?? {});

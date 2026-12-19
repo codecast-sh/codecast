@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clampPoint, createHumanInput, humanInputEnabled, KEY_GAP_MS, KEY_PACED_BURST, MAX_MOVE_MS, PRESS_MS, trajectory } from "./humanInput.js";
+import { clampPoint, createHumanInput, humanInputEnabled, KEY_GAP_MS, KEYED_TEXT_MAX, keyPresses, KEY_PACED_BURST, MAX_MOVE_MS, NAV_GAP_MS, NAV_WINDOW_MS, navSite, PRESS_MS, trajectory } from "./humanInput.js";
 
 /** Deterministic rand. */
 function seeded(seed = 7) {
@@ -99,18 +99,69 @@ describe("createHumanInput", () => {
 });
 
 describe("humanInputEnabled", () => {
-  const never = () => false;
-  test("off by default, on by itself for a tab that met a bot check", () => {
-    expect(humanInputEnabled(7, {}, () => undefined, never)).toBe(false);
-    expect(humanInputEnabled(7, {}, () => undefined, (t) => t === 7)).toBe(true);
-    expect(humanInputEnabled(8, {}, () => undefined, (t) => t === 7)).toBe(false);
+  test("on by default; the machine setting can turn it off, and the env decides over both", () => {
+    expect(humanInputEnabled({}, () => undefined)).toBe(true);
+    expect(humanInputEnabled({}, () => false)).toBe(false);
+    expect(humanInputEnabled({ CAST_BROWSER_HUMAN_INPUT: "0" }, () => true)).toBe(false);
+    expect(humanInputEnabled({ CAST_BROWSER_HUMAN_INPUT: "on" }, () => false)).toBe(true);
+  });
+});
+
+describe("page loads", () => {
+  function navRig(enabled = true) {
+    let t = 0;
+    const h = createHumanInput({ now: () => t, sleep: async (ms) => void (t += Math.max(0, ms)), rand: seeded(), enabled: () => enabled });
+    const at: number[] = [];
+    const load = async (url: string) => {
+      await h.beforeNavigate(url);
+      at.push(t);
+    };
+    return { load, at, advance: (ms: number) => void (t += ms) };
+  }
+
+  test("two loads on a site go at once, the rest are spaced 4-8 s apart, whatever the subdomain", async () => {
+    const r = navRig();
+    for (const q of ["milk", "chicken", "carrots", "celery"]) await r.load(`https://www.amazon.com/s?k=${q}`);
+    await r.load("https://smile.amazon.com/s?k=dill");
+    expect(r.at[1] - r.at[0]).toBe(0);
+    for (let i = 2; i < r.at.length; i++) {
+      expect(r.at[i] - r.at[i - 1]).toBeGreaterThanOrEqual(NAV_GAP_MS[0]);
+      expect(r.at[i] - r.at[i - 1]).toBeLessThanOrEqual(NAV_GAP_MS[1]);
+    }
   });
 
-  test("an explicit choice wins over the tab: env first, then the machine setting", () => {
-    expect(humanInputEnabled(7, {}, () => true, never)).toBe(true);
-    expect(humanInputEnabled(7, {}, () => false, () => true)).toBe(false);
-    expect(humanInputEnabled(7, { CAST_BROWSER_HUMAN_INPUT: "0" }, () => true, () => true)).toBe(false);
-    expect(humanInputEnabled(7, { CAST_BROWSER_HUMAN_INPUT: "on" }, () => false, never)).toBe(true);
+  test("loads that are already spaced, on other sites, or on local addresses never wait", async () => {
+    const r = navRig();
+    await r.load("https://www.amazon.com/");
+    await r.load("https://www.amazon.com/cart");
+    await r.load("https://example.com/");
+    for (let i = 0; i < 5; i++) await r.load(`http://localhost:3000/p${i}`);
+    for (let i = 0; i < 5; i++) await r.load(`http://192.168.1.4/p${i}`);
+    r.advance(NAV_WINDOW_MS);
+    await r.load("https://www.amazon.com/s?k=x");
+    expect(new Set(r.at).size).toBe(2);
+  });
+
+  test("however many tabs load a site at once, none waits more than one full gap", async () => {
+    const waits: number[] = [];
+    const h = createHumanInput({ now: () => 0, sleep: async (ms) => void waits.push(Math.max(0, ms)), rand: seeded(), enabled: () => true });
+    await Promise.all(Array.from({ length: 8 }, (_, i) => h.beforeNavigate(`https://www.amazon.com/s?k=${i}`)));
+    expect(waits).toHaveLength(8);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(NAV_GAP_MS[1]);
+    expect(Math.max(...waits)).toBeGreaterThan(0);
+  });
+
+  test("off, nothing waits", async () => {
+    const r = navRig(false);
+    for (let i = 0; i < 5; i++) await r.load(`https://www.amazon.com/s?k=${i}`);
+    expect(new Set(r.at).size).toBe(1);
+  });
+
+  test("navSite groups a site's names and leaves local addresses out", () => {
+    expect(navSite("https://www.amazon.co.uk/s?k=a")).toBe("amazon.co.uk");
+    expect(navSite("http://localhost:8765/")).toBeNull();
+    expect(navSite("http://10.0.0.2/")).toBeNull();
+    expect(navSite("about:blank")).toBeNull();
   });
 });
 
@@ -126,5 +177,49 @@ describe("a long type", () => {
     const r = rig(false);
     for (let i = 0; i < 500; i++) await r.dispatch("Input.dispatchKeyEvent", { type: "keyDown", text: "a" });
     expect(r.now()).toBe(0);
+  });
+});
+
+describe("keyPresses", () => {
+  const downs = (ev: Array<Record<string, unknown>>) => ev.filter((e) => e.type === "keyDown");
+  test("plain text becomes each key's own press, with the code and keyCode of a US keyboard", () => {
+    const ev = keyPresses("hi 2,")!;
+    expect(downs(ev).map((e) => e.text).join("")).toBe("hi 2,");
+    expect(ev).toHaveLength(10);
+    expect(ev[0]).toMatchObject({ type: "keyDown", key: "h", code: "KeyH", windowsVirtualKeyCode: 72 });
+    expect(ev[0].modifiers).toBeUndefined();
+    expect(downs(ev)[2]).toMatchObject({ key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    expect(downs(ev)[4]).toMatchObject({ key: ",", code: "Comma", windowsVirtualKeyCode: 188 });
+  });
+
+  test("a shifted character is wrapped in a real Shift press", () => {
+    expect(keyPresses("H%")!.map((e) => [e.type, e.key, e.code, e.windowsVirtualKeyCode])).toEqual([
+      ["rawKeyDown", "Shift", "ShiftLeft", 16],
+      ["keyDown", "H", "KeyH", 72],
+      ["keyUp", "H", "KeyH", 72],
+      ["keyUp", "Shift", "ShiftLeft", 16],
+      ["rawKeyDown", "Shift", "ShiftLeft", 16],
+      ["keyDown", "%", "Digit5", 53],
+      ["keyUp", "%", "Digit5", 53],
+      ["keyUp", "Shift", "ShiftLeft", 16],
+    ]);
+  });
+
+  test("every printable ASCII character has a physical key", () => {
+    let all = "";
+    for (let c = 0x20; c <= 0x7e; c++) all += String.fromCharCode(c);
+    for (let i = 0; i < all.length; i += KEYED_TEXT_MAX) {
+      for (const e of keyPresses(all.slice(i, i + KEYED_TEXT_MAX))!) {
+        expect(typeof e.code).toBe("string");
+        expect(e.windowsVirtualKeyCode).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test("text a plain keyboard does not type, or a long paste, stays one insert", () => {
+    expect(keyPresses("café")).toBeNull();
+    expect(keyPresses("line\nbreak")).toBeNull();
+    expect(keyPresses("x".repeat(KEYED_TEXT_MAX + 1))).toBeNull();
+    expect(keyPresses("")).toBeNull();
   });
 });
