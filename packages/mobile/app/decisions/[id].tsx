@@ -15,10 +15,8 @@ import { rosterEscalationTargets, useInboxStore, type DecisionAnswerInput, type 
 import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
-import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { snoozeChoices } from '@codecast/shared/contracts/snooze';
@@ -67,7 +65,6 @@ export default function DecisionScreen() {
   const item = queued ?? (row?.status === 'pending' ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {})[0] : undefined);
   const decisionId = item?.decisionId ?? row?._id ?? id ?? '';
 
-  const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
   const [handoff, setHandoff] = useState<'pass' | 'escalate' | 'park' | null>(null);
   const snoozeDecision = useInboxStore((s) => s.snoozeDecision);
   const look = appAnswerLook(Theme);
@@ -106,9 +103,6 @@ export default function DecisionScreen() {
   const contextMd = item ? item.contextMd : row?.context_md;
   const reportSlug = item ? item.reportSlug : row?.report_slug;
   const words = decisionWords(reexplain.text ?? contextMd, detail?.doc?.content);
-  const otherText = draft.otherText ?? '';
-  // A typed answer is the rare path: its box opens on request, or holds a saved draft.
-  const writing = !!draft.otherOpen || !!otherText;
 
   const title = queued ? `${position + 1} of ${decideQueue.length}` : 'Decision';
   // A gate on a flow: the whole flow around the station that asks, every station one tap away.
@@ -165,26 +159,6 @@ export default function DecisionScreen() {
           {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} kicker="Report" height={360} /> : null}
 
           <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} />
-
-          {kind === 'single' && !writing ? (
-            <TouchableOpacity onPress={() => patchDraft({ otherOpen: true })} hitSlop={8}>
-              <Text style={styles.footerText}>Answer in your own words</Text>
-            </TouchableOpacity>
-          ) : null}
-          {kind === 'single' && writing ? (
-            <View style={styles.other}>
-              <TextInput
-                style={[styles.input, styles.otherInput]}
-                value={otherText}
-                onChangeText={(t) => patchDraft({ otherText: t })}
-                placeholder="Your answer"
-                autoFocus
-                placeholderTextColor={Theme.inputPlaceholder}
-                multiline
-              />
-              {otherText.trim() ? <AnswerButton look={look} label="Send" onPress={() => answer({ text: otherText.trim() })} /> : null}
-            </View>
-          ) : null}
 
           {/* Talking to the session is a primary answer: its box sits right under the answers. */}
           <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />

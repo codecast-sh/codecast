@@ -5,7 +5,7 @@ import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject 
 import { ArrowDown, ArrowUp, Check, Square, CheckSquare } from "lucide-react";
 import type { SessionDecisionItem, DecisionAnswerInput } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
-import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./DecisionOptionList";
+import { DecisionOptionList, OpenAnswerBox, OpenAnswerRow, RecommendedMark } from "./DecisionOptionList";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
@@ -68,9 +68,9 @@ function GenericAnswerControls({
   // not here: this component unmounts whenever its card folds or its page
   // changes, and a choice must never fold away with it.
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decision._id);
-  // A gate on a run takes only its options (its Revise and Drop carry a note), so it has no box for words.
-  const takesWords = kind === "single" && !decision.workflow_run_id;
-  const otherOpen = !!draft.otherOpen && takesWords;
+  // Every decision takes the person's own words beside its options. On a gate a run reads them as a question back
+  // to the station that presents it, which answers and asks again (runner.ts executeRemoteHumanGate).
+  const otherOpen = !!draft.otherOpen;
   const [otherText, setOtherText] = useDecisionDraftText(decision._id, "otherText");
   const setOtherOpen = useCallback((open: boolean) => patchDraft({ otherOpen: open }), [patchDraft]);
   const otherRef = useRef<HTMLTextAreaElement>(null);
@@ -156,7 +156,7 @@ function GenericAnswerControls({
         return;
       }
       if (e.key === "Enter" && kind !== "single") { e.preventDefault(); e.stopImmediatePropagation(); submit(); return; }
-      if ((e.key === "t" || e.key === "T") && takesWords) {
+      if (e.key === "t" || e.key === "T") {
         e.preventDefault(); e.stopImmediatePropagation();
         setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0);
         return;
@@ -166,7 +166,7 @@ function GenericAnswerControls({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, kind, takesWords, decision.options.length, pickSingle, sendRevise, setRevising, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
+  }, [keys, keyScope, kind, decision.options.length, pickSingle, sendRevise, setRevising, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
 
   const compact = size !== "full";
   const submitBtn = (
@@ -212,7 +212,6 @@ function GenericAnswerControls({
             gated={gate.gated}
             confirming={gate.confirming}
           />
-          {takesWords && <TypeAnswerButton onOpen={openOther} keys={keys} />}
         </div>
       );
     }
@@ -288,6 +287,7 @@ function GenericAnswerControls({
   return (
     <div>
       {body}
+      {!otherOpen && revising < 0 && <div className="mt-2"><OpenAnswerRow onOpen={openOther} keys={keys} compact={compact} /></div>}
       {error && <div className="mt-2 text-[12px] text-sol-red">{error}</div>}
       {gate.unanswered !== null && decision.status === "pending" && (
         <div className="mt-2 text-[12px] text-sol-orange" role="status" data-not-answered>Not answered: the passkey was not confirmed. Press it again to answer.</div>
@@ -316,27 +316,7 @@ function GenericAnswerControls({
           </div>
         </div>
       )}
-      {otherOpen && (
-        <div className="mt-3">
-          <textarea
-            ref={otherRef}
-            value={otherText}
-            onChange={(e) => setOtherText(e.target.value)}
-            rows={3}
-            placeholder="Answer in your own words; this goes to the agent as a message."
-            className="w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50"
-            onKeyDown={(e) => {
-              if (keys) return; // the window listener handles it
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); answerText(); }
-              if (e.key === "Escape") setOtherOpen(false);
-            }}
-          />
-          <div className="flex items-center gap-2 mt-1 text-meta text-sol-text-dim">
-            <button onClick={answerText} className="flex items-center gap-1 hover:text-sol-text"><KeyCap size="xs">return</KeyCap><span>send</span></button>
-            <button onClick={() => setOtherOpen(false)} className="flex items-center gap-1 hover:text-sol-text"><KeyCap size="xs">esc</KeyCap><span>cancel</span></button>
-          </div>
-        </div>
-      )}
+      {otherOpen && <OpenAnswerBox boxRef={otherRef} value={otherText} onChange={setOtherText} onSend={answerText} onCancel={() => setOtherOpen(false)} keys={keys} />}
       {(dismissBtn || snooze) && (
         <div className="mt-3 flex items-center gap-4 text-meta text-sol-text-dim">
           {canPass && <PassDecision decisionId={decision._id} open={passOpen} onOpenChange={setPassOpen} keys={keys} />}

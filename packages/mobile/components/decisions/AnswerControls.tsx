@@ -3,7 +3,8 @@
 // multi = tick options and send; rank = move the options into an order and
 // send; form = one input per field and send. A Revise option (a change sent
 // back to its builder) opens a note box under it, and answers with the note
-// once one is typed. The draft lives in the store
+// once one is typed. Every kind ends with Something else, an option-sized
+// row that opens a box for the person's own words and answers with them. The draft lives in the store
 // (useDecisionDraft), so a choice survives the screen closing and every
 // surface answering the same decision sees the same ticks; the rules that
 // turn it into an answer are lib/decisionAnswer's, shared with the web.
@@ -53,6 +54,7 @@ const ICON_NAMES = {
   down: { fontawesome: 'chevron-down', feather: 'chevron-down' },
   page: { fontawesome: 'external-link', feather: 'external-link' },
   lock: { fontawesome: 'lock', feather: 'lock' },
+  pen: { fontawesome: 'pencil', feather: 'edit-3' },
 } as const;
 
 function LookIcon({ look, name, size, color }: { look: AnswerLook; name: keyof typeof ICON_NAMES; size: number; color: string }) {
@@ -236,12 +238,52 @@ export function AnswerControls({
       ) : null}
 
       {kind !== 'single' ? <AnswerButton look={look} label={ANSWER_WORDS.send} onPress={submit} /> : null}
+      {revising < 0 ? <OpenAnswer look={look} draft={draft} patchDraft={patchDraft} onAnswer={onAnswer} /> : null}
       {error ? <Text style={{ fontSize: 13, color: look.danger }}>{error}</Text> : null}
     </View>
   );
 }
 
 const REVISE_PLACEHOLDER = 'What should the builder change?';
+const OPEN_LABEL = 'Something else';
+const OPEN_DESC = 'Write your own answer; it goes to the agent as a message';
+
+/** The open-ended answer: a row the size of an option, then a box for the person's own words once tapped. */
+function OpenAnswer({ look, draft, patchDraft, onAnswer }: { look: AnswerLook; draft: Partial<AnswerDraft>; patchDraft: (p: Partial<AnswerDraft>) => void; onAnswer: (input: DecisionAnswerInput) => void }) {
+  const text = draft.otherText ?? '';
+  if (!draft.otherOpen && !text) {
+    return (
+      <Press
+        look={look}
+        accessibilityRole="button"
+        accessibilityHint={OPEN_DESC}
+        onPress={() => patchDraft({ otherOpen: true })}
+        style={[styles.option, { borderRadius: look.radius, borderColor: look.faint, borderStyle: 'dashed', backgroundColor: look.surface }]}
+      >
+        <View style={[styles.badge, { borderColor: look.border }]}><LookIcon look={look} name="pen" size={12} color={look.muted} /></View>
+        <View style={styles.optionBody}>
+          <Text style={[styles.optionLabel, { color: look.text }]}>{OPEN_LABEL}</Text>
+          <Text style={[styles.optionDesc, { color: look.muted }]}>{OPEN_DESC}</Text>
+        </View>
+      </Press>
+    );
+  }
+  return (
+    <View style={styles.field}>
+      <TextInput
+        style={[styles.input, styles.note, { color: look.text, backgroundColor: look.surface, borderColor: look.accent }]}
+        value={text}
+        onChangeText={(t) => patchDraft({ otherText: t })}
+        placeholder="Your answer"
+        placeholderTextColor={look.placeholder}
+        accessibilityLabel="Your answer"
+        autoFocus
+        multiline
+      />
+      <AnswerButton look={look} label={ANSWER_WORDS.send} disabled={!text.trim()} onPress={() => onAnswer({ text: text.trim() })} />
+    </View>
+  );
+}
 const REVISE_SEND = 'Send back with this note';
 
 /** The filled send button, in the caller's accent. */

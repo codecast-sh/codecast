@@ -29,6 +29,7 @@ import {
 } from "@codecast/shared/contracts/changeCard";
 import { useInboxStore, type DecisionAnswerInput, type DecisionDetailItem, type SessionDecisionItem } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
+import { OpenAnswerBox, OpenAnswerRow } from "./DecisionOptionList";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { hasOpenModal } from "../../shortcuts";
@@ -954,8 +955,20 @@ export function ChangeCardAnswer({
 }) {
   // The note and whether it is open live in the decision's draft, so a fold
   // or a page change never loses a half-written Revise.
-  const [draft, patchDraft] = useDecisionDraft<{ note: string; noteOpen: boolean }>(decision._id);
+  const [draft, patchDraft] = useDecisionDraft<{ note: string; noteOpen: boolean; otherOpen: boolean }>(decision._id);
   const noteOpen = !!draft.noteOpen;
+  // The person's own words beside Ship, Revise and Drop; a run hands them to its presenter (runner.ts executeRemoteHumanGate).
+  const otherOpen = !!draft.otherOpen;
+  const [otherText, setOtherText] = useDecisionDraftText(decision._id, "otherText");
+  const otherRef = useRef<HTMLTextAreaElement>(null);
+  const setOtherOpen = useCallback((open: boolean) => {
+    patchDraft({ otherOpen: open });
+    if (open) setTimeout(() => otherRef.current?.focus(), 0);
+  }, [patchDraft]);
+  const sendOther = useCallback(() => {
+    const t = otherText.trim();
+    if (t) onAnswer({ text: t });
+  }, [otherText, onAnswer]);
   const [note, setNote] = useDecisionDraftText(decision._id, "note");
   const setNoteOpen = useCallback((open: boolean) => patchDraft({ noteOpen: open }), [patchDraft]);
   const [error, setError] = useState(false);
@@ -1033,6 +1046,11 @@ export function ChangeCardAnswer({
     const onKey = (e: KeyboardEvent) => {
       if (!answerKeyAllowed(e, keyScope)) return;
       const target = e.target as HTMLElement | null;
+      if (target === otherRef.current) {
+        if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); setOtherOpen(false); }
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.stopImmediatePropagation(); sendOther(); }
+        return;
+      }
       if (target === noteRef.current) {
         if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); setNoteOpen(false); setError(false); }
         if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.stopImmediatePropagation(); sendRevise(); }
@@ -1055,10 +1073,11 @@ export function ChangeCardAnswer({
         e.preventDefault(); e.stopImmediatePropagation();
         if (line) setArmed("dismiss"); else onDismiss();
       }
+      if ((e.key === "t" || e.key === "T") && !line) { e.preventDefault(); e.stopImmediatePropagation(); setOtherOpen(true); }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, indexes, current, pick, sendRevise, onDismiss, setNoteOpen, line, armed, commit]);
+  }, [keys, keyScope, indexes, current, pick, sendRevise, onDismiss, setNoteOpen, line, armed, commit, setOtherOpen, sendOther]);
 
   const compact = size !== "full";
   const order: ChangeVerdict[] = (["ship", "revise", "drop"] as ChangeVerdict[]).sort((a, b) => indexes[a] - indexes[b]);
@@ -1161,6 +1180,9 @@ export function ChangeCardAnswer({
           </div>
         </div>
       )}
+      {!line && !noteOpen && (otherOpen
+        ? <OpenAnswerBox boxRef={otherRef} value={otherText} onChange={setOtherText} onSend={sendOther} onCancel={() => setOtherOpen(false)} keys={keys} rows={compact ? 2 : 3} />
+        : <div className="mt-2"><OpenAnswerRow onOpen={() => setOtherOpen(true)} keys={showKeys} compact={compact} /></div>)}
       {size === "full" && offscreen && (
         <div className="cc-dock" data-cc-dock>
           {order.map((v) => (

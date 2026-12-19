@@ -35,6 +35,10 @@ export function normalizeVerdict(row: DecisionRow, raw: Verdict): Verdict | { er
   const kind: DecisionKind = (row.kind ?? "single") as DecisionKind;
   const n = row.options.length;
   const inRange = (i: any) => Number.isInteger(i) && i >= 0 && i < n;
+  // Every kind takes the person's own words alone, in place of its options or fields: the options an agent wrote
+  // never cover everything a person may want to say, so every card offers an open answer.
+  const words = raw.answer_text?.trim();
+  if (words && raw.answer_json === undefined && raw.answer_index === undefined) return { status: "answered", answer_text: words };
   if (kind === "single") {
     if (raw.answer_index === undefined && !raw.answer_text) return { error: "answer_index or answer_text required" };
     if (raw.answer_index !== undefined && !inRange(raw.answer_index)) return { error: "answer_index out of range" };

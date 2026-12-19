@@ -1,7 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { ExternalLink, Fingerprint, Lock } from "lucide-react";
+import type { ReactNode, RefObject } from "react";
+import { ExternalLink, Fingerprint, Lock, PenLine } from "lucide-react";
 import type { DecisionOption } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
@@ -192,12 +192,61 @@ export function DecisionOptionList({
   );
 }
 
-// The typed answer affordance under a list: a low key line, not a fourth
-// option. `keys` shows the t key that opens it.
-export function TypeAnswerButton({ onOpen, keys = false }: { onOpen: () => void; keys?: boolean }) {
+// The open-ended answer, drawn as a row the size of an option so it reads as
+// one of the choices: every decision a person can answer offers it, whatever
+// the options are, because the options an agent wrote never cover everything
+// the person may want to say. `keys` shows the t key that opens it.
+export function OpenAnswerRow({ onOpen, keys = false, compact = false }: { onOpen: () => void; keys?: boolean; compact?: boolean }) {
   return (
-    <button type="button" onClick={onOpen} className="flex items-center gap-1.5 text-[12px] text-sol-text-dim hover:text-sol-text transition-colors">
-      {keys && <KeyCap size="xs">t</KeyCap>}<span>Or answer in your own words</span>
+    <button
+      type="button"
+      onClick={onOpen}
+      data-open-answer
+      className={`decision-option w-full flex items-start gap-3 rounded-lg border border-dashed border-sol-text-dim/60 transition-colors hover:bg-sol-card hover:border-sol-text-dim ${compact ? "px-3 py-2" : "px-4 py-3"}`}
+    >
+      <span className={`shrink-0 ${compact ? "mt-[3px]" : "mt-[2px]"}`}>
+        {keys ? <KeyCap size={compact ? "xs" : "sm"}>t</KeyCap> : (
+          <span className={`flex items-center justify-center rounded-full border border-sol-border text-sol-text-dim ${compact ? "w-5 h-5" : "w-6 h-6"}`}><PenLine className="w-3 h-3" /></span>
+        )}
+      </span>
+      <span className="min-w-0 flex-1 text-left">
+        <span className={`block ${compact ? "text-[13px]" : "text-[15px]"} leading-snug text-sol-text`}>Something else</span>
+        <span className={`block mt-0.5 leading-snug text-sol-text-muted ${compact ? "text-[12px]" : "text-sm"}`}>Write your own answer; it goes to the agent as a message</span>
+      </span>
     </button>
+  );
+}
+
+/** The open answer's box: the person's words, return sends, esc closes. With `keys`, the surface's window listener owns those keys. */
+export function OpenAnswerBox({ boxRef, value, onChange, onSend, onCancel, keys = false, rows = 3, className = "mt-3" }: {
+  boxRef: RefObject<HTMLTextAreaElement | null>;
+  value: string;
+  onChange: (text: string) => void;
+  onSend: () => void;
+  onCancel: () => void;
+  keys?: boolean;
+  rows?: number;
+  className?: string;
+}) {
+  return (
+    <div className={className} data-open-answer-box>
+      <textarea
+        ref={boxRef}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        rows={rows}
+        placeholder="Answer in your own words; this goes to the agent as a message."
+        className="w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50"
+        onKeyDown={(e) => {
+          if (keys) return;
+          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSend(); }
+          if (e.key === "Escape") onCancel();
+        }}
+      />
+      <div className="flex items-center gap-2 mt-1 text-meta text-sol-text-dim">
+        <button onClick={onSend} disabled={!value.trim()} className="flex items-center gap-1 hover:text-sol-text disabled:opacity-40"><KeyCap size="xs">return</KeyCap><span>send</span></button>
+        <button onClick={onCancel} className="flex items-center gap-1 hover:text-sol-text"><KeyCap size="xs">esc</KeyCap><span>cancel</span></button>
+      </div>
+    </div>
   );
 }

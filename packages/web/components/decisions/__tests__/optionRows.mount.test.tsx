@@ -84,19 +84,19 @@ test("the single answer controls render the rows and a typed answer line, not a 
   expect(rows.length).toBe(3);
   expect(rows[0].textContent).toContain("recommended");
   expect(rows[1].textContent).toContain("Proceeding with this");
-  expect(container.textContent).toContain("answer in your own words");
+  expect(container.querySelector("[data-open-answer]")?.textContent).toContain("Something else");
   await act(() => { (rows[2] as HTMLElement).click(); });
   expect(answers).toEqual([{ index: 2 }]);
   unmount();
 });
 
-test("a run's gate takes only its options: no typed answer line, and t opens no box", async () => {
+test("a run's gate offers the open answer too: the row shows and t opens the box", async () => {
   const decision: any = { _id: "d-gate", options, kind: "single", status: "pending", blocking: true, workflow_run_id: "run1" };
   const { container, unmount } = await mount(<DecisionAnswerControls decision={decision} onAnswer={() => {}} keys />);
   expect(container.querySelectorAll("[data-option]").length).toBe(3);
-  expect(container.textContent).not.toContain("answer in your own words");
+  expect(container.querySelector("[data-open-answer]")).not.toBeNull();
   await act(() => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "t", bubbles: true })); });
-  expect(container.querySelector("textarea")).toBeNull();
+  expect(container.querySelector("textarea")).not.toBeNull();
   unmount();
 });
 

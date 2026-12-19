@@ -103,7 +103,7 @@ async function mount(ui: React.ReactNode) {
 }
 
 const wordsOffered = (pane: HTMLElement) =>
-  !!pane.querySelector("[data-decision-words], textarea") || (pane.textContent ?? "").includes("answer in your own words");
+  !!pane.querySelector("[data-decision-words], [data-open-answer], textarea");
 
 for (const [style, size] of [["sheet", "full"], ["Modern dock", "line"]] as const) {
   test(`${style}: a terminal confirmation card offers no box for typed words; its options still show`, async () => {

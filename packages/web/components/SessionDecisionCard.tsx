@@ -16,7 +16,7 @@ import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
 import { takesReviseNote } from "../lib/decisionAnswer";
 import { RunFallbackLine } from "./decisions/RunFallbackLine";
 import { DecisionPlace } from "./decisions/DecisionPlace";
-import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./decisions/DecisionOptionList";
+import { DecisionOptionList, OpenAnswerRow, RecommendedMark } from "./decisions/DecisionOptionList";
 import { OptionPages } from "./decisions/OptionPages";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./decisions/ChangeCardView";
 import { DecisionDiscussion } from "./decisions/DecisionDiscussion";
@@ -265,12 +265,12 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     if (gated(index)) void Promise.resolve(sent).then((r) => r !== NOT_CONFIRMED && onDone(), () => {});
     else onDone();
   }, [answerItem, onDone, held, gated]);
-  // Typed words answer the question. A gate on a run takes only its options
-  // (its Revise and Drop carry a note), so it has no box for words, and
-  // neither has a terminal dialog (takesWords).
+  // Typed words answer the question, on a gate too (a run hands them to the
+  // station that presents it). Only a permission prompt and a terminal dialog,
+  // whose harness takes nothing but its own options, have no box (takesWords).
   const threaded = !!decideId && !hosted;
   const gateOnly = threaded && !!decisionRow?.workflow_run_id;
-  const wordsOffered = takesWords && !richControls && !gateOnly;
+  const wordsOffered = takesWords && !richControls;
   const answerFreeText = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed || !answerItemFreeText(trimmed)) return;
@@ -630,13 +630,13 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
           />}
           {/* A permission prompt is answered by Approve/Deny only, and a
               terminal dialog by its own options: neither takes typed answers. */}
-          {wordsOffered && (
-            <TypeAnswerButton keys onOpen={openOwnWords} />
+          {wordsOffered && !otherOpen && (
+            <OpenAnswerRow keys onOpen={openOwnWords} />
           )}
         </div>
       )}
       <RunFallbackLine run={decisionRow?.status === "pending" ? decisionRow.run : undefined} className="mt-3" />
-      {otherOpen && takesWords && !gateOnly && (
+      {otherOpen && wordsOffered && (
         <OwnWordsBox
           boxRef={otherRef}
           value={otherText}

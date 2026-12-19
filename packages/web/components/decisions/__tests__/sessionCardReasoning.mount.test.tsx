@@ -373,10 +373,9 @@ test("the rows opened past the first few stay open from one ask to the next", as
   await act(() => root.unmount());
 });
 
-// A run's gate takes only its options (Revise and Drop carry a note): typed
-// words reach the run as a reply it cannot route, so a gate has no box for
-// them, and nothing on it asks the session.
-test("on a run gate, there is no own-words box and nothing asks the session", async () => {
+// A run's gate takes the person's own words too (the run hands them to the
+// station that presents it as a question back), and nothing on it asks the session.
+test("on a run gate, the open answer is offered and nothing asks the session", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   useInboxStore.getState().syncTable("sessionDecisions", [{
     _id: "d5", short_id: "sd-5", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
@@ -386,9 +385,9 @@ test("on a run gate, there is no own-words box and nothing asks the session", as
   const stepper: any = { position: 1, total: 1, onDone: () => {}, onSkip: () => {}, onPrev: () => {} };
   const { pane, unmount } = await mount(<SessionDecisionCard item={gate} stepper={stepper} />);
   expect(pane.querySelector("[data-decision-ask]")).toBeNull();
-  expect([...pane.querySelectorAll("button")].some((b) => b.textContent?.includes("Or answer in your own words"))).toBe(false);
-  await act(() => { document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "t", bubbles: true })); });
-  expect(pane.querySelector("textarea")).toBeNull();
+  expect(pane.querySelector("[data-open-answer]")).not.toBeNull();
+  await act(() => { pane.querySelector<HTMLElement>("[data-session-decision]")!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "t", bubbles: true })); });
+  expect(pane.querySelector("textarea")).not.toBeNull();
   expect(pane.querySelector("[data-session-decision]")).not.toBeNull();
   unmount();
 });

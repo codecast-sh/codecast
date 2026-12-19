@@ -161,6 +161,10 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
               <Text style={styles.compactText}>Answer ›</Text>
             </Pressable>
           )}
+          {/* The open answer: the decision's screen, its box for the person's own words open. */}
+          <Pressable accessibilityRole="button" accessibilityHint="Opens the decision to write your own answer" onPress={() => { patchDraft({ otherOpen: true }); open(); }} style={[styles.compact, { borderStyle: 'dashed' }]}>
+            <Text style={styles.compactText} numberOfLines={1}>Something else</Text>
+          </Pressable>
         </View>
         <View style={styles.footer}>
           <Pressable onPress={() => answer({ dismiss: true })} hitSlop={8}>
@@ -174,8 +178,6 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
     );
   }
   const kind = row.kind ?? 'single';
-  const otherText = draft.otherText ?? '';
-  const writing = !!draft.otherOpen || !!otherText;
   const settled = settledOf(row);
 
   return (
@@ -206,26 +208,8 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
             proceedingWith={row.blocking ? undefined : row.default_option}
             guarded={(i) => approveNeedsPresence(row, i)}
           />
-          {kind === 'single' && writing ? (
-            <View style={{ gap: 8 }}>
-              <TextInput
-                style={styles.input}
-                value={otherText}
-                onChangeText={(t) => patchDraft({ otherText: t })}
-                placeholder="Your answer"
-                placeholderTextColor={Theme.inputPlaceholder}
-                autoFocus
-                multiline
-              />
-              {otherText.trim() ? <AnswerButton look={look} label="Send" onPress={() => answer({ text: otherText.trim() })} /> : null}
-            </View>
-          ) : null}
           <View style={styles.footer}>
-            {kind === 'single' && !writing ? (
-              <Pressable onPress={() => patchDraft({ otherOpen: true })} hitSlop={8}>
-                <Text style={styles.footerText}>Own words</Text>
-              </Pressable>
-            ) : <View />}
+            <View />
             <View style={styles.footerRight}>
               <Pressable onPress={() => answer({ dismiss: true })} hitSlop={8}>
                 <Text style={styles.footerText}>Dismiss</Text>

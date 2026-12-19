@@ -634,6 +634,14 @@ describe("answer kinds", () => {
     expect(normalizeVerdict(form, { status: "answered", answer_json: { env: "staging" } })).toEqual({ error: "form field env must be one of: dev, prod" });
     expect(normalizeVerdict(form, { status: "answered", answer_json: { env: "prod" } })).toEqual({ status: "answered", answer_json: { env: "prod" }, answer_text: undefined });
   });
+  test("every kind takes the person's own words in place of its options", () => {
+    const form = { ...base, kind: "form", form: { fields: [{ key: "env", label: "Env", type: "text" }] } };
+    for (const row of [{ ...base, kind: "single" }, { ...base, kind: "multi" }, { ...base, kind: "rank" }, form]) {
+      expect(normalizeVerdict(row, { status: "answered", answer_text: "  neither, wait for Monday " })).toEqual({ status: "answered", answer_text: "neither, wait for Monday" });
+    }
+    expect(normalizeVerdict({ ...base, kind: "multi" }, { status: "answered", answer_text: "  " })).toEqual({ error: "multi answer needs a list of option indexes" });
+    expect(answerLabel({ kind: "rank", options: base.options }, { status: "answered", answer_text: "neither" })).toBe("neither");
+  });
   test("the delivered line renders per kind", () => {
     expect(answerLabel({ kind: "multi", options: base.options }, { status: "answered", answer_json: [0, 2] })).toBe("A, C");
     expect(answerLabel({ kind: "rank", options: base.options }, { status: "answered", answer_json: [2, 0] })).toBe("C > A");
