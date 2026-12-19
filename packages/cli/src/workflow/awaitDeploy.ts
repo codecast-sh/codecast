@@ -381,6 +381,7 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
     return `${s.words}${paren ? ` (${paren})` : ""}`;
   };
   let line = "";
+  let unread: number | null = null;
   for (;;) {
     // Taken before the targets are read: a release that had ended by now has its deploys in that read.
     const ended = new Map(sent);
@@ -492,13 +493,16 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
         io.send(batch).then(done, (err) => done({ code: 1, last: err instanceof Error ? err.message : String(err) }));
       }
     }
+    // Reads failing since: a stop names the last state it saw and how long it has seen nothing since (ct-114604).
+    unread = rows ? null : unread ?? now;
     const waiting = watched().filter((d) => !live.has(d.target));
     const overCap = now - clock.start > DEPLOY_WAIT_CAP_MS;
     const missed = waiting.filter((d) => overCap || (clock.since[d.target] !== undefined && now - clock.since[d.target] > d.deadlineMs));
     if (missed.length) {
       const liveNow = duties.filter((d) => live.has(d.target)).map((d) => `${d.target} ${live.get(d.target)}`);
       const after = (d: Duty) => (clock.since[d.target] !== undefined && now - clock.since[d.target] > d.deadlineMs ? `after ${minutes(d.deadlineMs)}` : `after ${minutes(DEPLOY_WAIT_CAP_MS)}, the longest a run waits`);
-      const stuck = `Deploy stuck: ${missed.map((d) => `${d.target} is not live with ${short} ${after(d)} (last: ${words(d.target)})`).join("; ")}.${liveNow.length ? ` Live: ${liveNow.join(", ")}.` : ""}`;
+      const blind = unread !== null ? `; no read of the deploy targets for ${minutes(now - unread)}` : "";
+      const stuck = `Deploy stuck: ${missed.map((d) => `${d.target} is not live with ${short} ${after(d)} (last: ${words(d.target)}${blind})`).join("; ")}.${liveNow.length ? ` Live: ${liveNow.join(", ")}.` : ""}`;
       clock.stuck = true;
       io.clock.save(clock);
       const resend = missed.filter((d) => d.how !== "merge").map((d) => d.target);
@@ -540,7 +544,8 @@ const CALL_MS = 60_000;
 
 /** `cast flow await-deploy`: the deploy segment's parked station. Prints the verdict last and returns the exit code. */
 export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployEnv): Promise<number> {
-  const { cwd } = env;
+  // Every read below goes where the repository still is: the run's checkout can be destroyed mid-wait (checkoutOrMain.ts).
+  const here = (await import("./checkoutOrMain.js")).checkoutOrMain(env.cwd);
   // Taken first, so the binary it watches is the one this run started on, and a run resumed on a newer CLI
   // (stationReexec.ts) skips the reads below: it carries on from the merged commit and duties it was handed.
   const { stationCli } = await import("./stationReexec.js");
@@ -553,12 +558,12 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
     const merge = opts.merge ? readMerge(opts.merge) : null;
     const sha = await mergedSha(opts, merge, (run) => env.post("/cli/workflow-runs/get", { run_id: run }));
     const fromRun = (opts.files ?? "").split(/\s+/).filter(Boolean);
-    const read = await mergedCommit(cwd, sha, opts.base, fromRun.length ? fromRun : merge?.files);
+    const read = await mergedCommit(here(), sha, opts.base, fromRun.length ? fromRun : merge?.files);
     // Exit 4 is Not merged; a station that could not read origin failed, and says why.
     if ("error" in read) { console.log(read.error); return read.unread ? 1 : 4; }
     merged = { sha: read.sha, files: [...read.files] };
     await recordMergedSha(opts, merged.sha, env.post, (l) => console.error(l));
-    try { plan = await landedDuties(cwd, merged, opts); } catch (err) { console.log(`Cannot read the deploy targets ${merged.sha.slice(0, 10)} declares: ${err instanceof Error ? err.message : String(err)}`); return 1; }
+    try { plan = await landedDuties(here(), merged, opts); } catch (err) { console.log(`Cannot read the deploy targets ${merged.sha.slice(0, 10)} declares: ${err instanceof Error ? err.message : String(err)}`); return 1; }
   }
   // A finished verdict on a commit never changes, so looking back for where main went red asks GitHub once per commit.
   const verdicts = new Map<string, MainCi>();
@@ -566,13 +571,13 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
     const key = `${at} ${gate.runner ? `runner:${gate.runner}` : gate.workflow ?? "*"}`;
     const known = verdicts.get(key);
     if (known) return known;
-    const verdict = await mainCiAt(cwd, at, gate, undefined, (sha) => within(castCmd.cmd, [...castCmd.prefixArgs, "ci", "show", sha, "--json"], cwd, CALL_MS));
+    const verdict = await mainCiAt(here(), at, gate, undefined, (sha) => within(castCmd.cmd, [...castCmd.prefixArgs, "ci", "show", sha, "--json"], here(), CALL_MS));
     if (verdict.state === "passed" || verdict.state === "failed") verdicts.set(key, verdict);
     return verdict;
   };
   const clockFile = opts.merge ? path.join(path.dirname(opts.merge), "deploy-clock.json") : null;
   const { checkoutRepository } = await import("../checkoutWords.js");
-  const repository = checkoutRepository(cwd);
+  const repository = checkoutRepository(here());
   const { resolveCastInvocation } = await import("../castInvocation.js");
   const castCmd = resolveCastInvocation();
 
@@ -580,15 +585,15 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     mainHead: async () => {
-      await within("git", ["-C", cwd, "fetch", "-q", "origin", opts.base], cwd, CALL_MS);
-      const r = await within("git", ["-C", cwd, "rev-parse", `origin/${opts.base}`], cwd, CALL_MS);
+      await within("git", ["-C", here(), "fetch", "-q", "origin", opts.base], here(), CALL_MS);
+      const r = await within("git", ["-C", here(), "rev-parse", `origin/${opts.base}`], here(), CALL_MS);
       return r.code === 0 ? r.out.trim() || null : null;
     },
     targets: async () => {
-      const r = await within(castCmd.cmd, [...castCmd.prefixArgs, "line", "deploy", "targets", "--json"], cwd, CALL_MS);
+      const r = await within(castCmd.cmd, [...castCmd.prefixArgs, "line", "deploy", "targets", "--json"], here(), CALL_MS);
       try { return JSON.parse(r.out).targets ?? []; } catch { return null; }
     },
-    carries: (deployed) => holds(cwd, merged.sha, deployed),
+    carries: (deployed) => holds(here(), merged.sha, deployed),
     mainCi: ciOf,
     redSince: (at, gate) => redSinceWords({
       base: opts.base,
@@ -600,10 +605,10 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
         ]) as { open?: MainRedPayload[] } | null;
         return Array.isArray(answer?.open) ? answer.open : null;
       },
-      holds: async (culprit) => (await within("git", ["-C", cwd, "merge-base", "--is-ancestor", culprit, at], cwd, CALL_MS)).code === 0,
-      walk: () => firstRed(cwd, at, (c) => ciOf(c, gate)),
+      holds: async (culprit) => (await within("git", ["-C", here(), "merge-base", "--is-ancestor", culprit, at], here(), CALL_MS)).code === 0,
+      walk: () => firstRed(here(), at, (c) => ciOf(c, gate)),
     }),
-    send: (targets) => sendDetached(cwd, targets, merged.sha, opts.merge ? path.dirname(opts.merge) : os.tmpdir()),
+    send: (targets) => sendDetached(here(), targets, merged.sha, opts.merge ? path.dirname(opts.merge) : os.tmpdir()),
     here: (await import("../remote/device.js")).deviceId(),
     // Inside a run the waiting lines go to the station on the card, and only the verdict is the station's output,
     // which is what a stop and the session's end message quote. At a terminal every line prints.
@@ -621,7 +626,7 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
   };
   // A change that lands the repository's line profile or deploy targets republishes them beside the wait, from a clean
   // worktree of the merged commit, naming this checkout as where its targets' deploys run (republishLanded.ts).
-  const publishIn = (dir: string, args: string[]) => within(castCmd.cmd, [...castCmd.prefixArgs, ...args, "--strict"], dir, PUBLISH_MS, { ...process.env, CODECAST_CWD: dir, CODECAST_PUBLISH_ROOT: cwd });
+  const publishIn = (dir: string, args: string[]) => within(castCmd.cmd, [...castCmd.prefixArgs, ...args, "--strict"], dir, PUBLISH_MS, { ...process.env, CODECAST_CWD: dir, CODECAST_PUBLISH_ROOT: here() });
   // `--strict` exits 3 with what the publishing cast would drop (lineProfileCommand.ts refuseUnknownKeys).
   const refusal = (r: { code: number; out: string }, dir: string): Published | null => {
     if (r.code !== 3) return null;
@@ -633,7 +638,7 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
   };
   const republished = !opts.once && landsConfig(merged.files)
     ? republishLanded(merged.sha, {
-      tree: (fn) => withMergedTree(cwd, merged.sha, fn),
+      tree: (fn) => withMergedTree(here(), merged.sha, fn),
       publish: async (dir) => {
         const profile = await publishIn(dir, ["line", "profile", "--publish", "--json"]);
         if (profile.code === 0) return { republished: "all" };

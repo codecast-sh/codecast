@@ -9,6 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { DEPLOY_WAIT_CAP_MS, parseDeployTargets } from "@codecast/shared/contracts/deployTargets";
 import type { MainRedPayload } from "@codecast/shared/contracts/mainRed";
+import { checkoutOrMain } from "./checkoutOrMain";
 import { parseWorkflowSource } from "./parser";
 import { RESUME_ENV } from "./stationReexec";
 import { awaitDeploy, ciGateOf, deployDuties, failedWords, sentNothing, holds, landedDuties, lineHeld, mainCiAt, mergedCommit, mergedSha, recordMergedSha, redSinceWords, runAwaitDeploy, targetState, targetTouches, type DeployClock, type DeployTargetRow, type DeployWaitIO, type DeployWaitPlace, type MainCi } from "./awaitDeploy";
@@ -338,6 +339,13 @@ describe("awaitDeploy", () => {
     expect(r).toEqual({ code: 0, line: "Live: 1a2b3c4 on worker dp-9." });
   });
 
+  test("a stop after the targets stopped reading names the last state it saw and how long it has read nothing", async () => {
+    // ct-114604: dp-7313 read as sending, then every read failed (the run's checkout was gone) while it went live.
+    const f = fake((tick) => (tick < 2 ? [{ name: "cli", history: [dp("dp-3", "running")] }] : null));
+    const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, f.io);
+    expect(r).toEqual({ code: 5, line: "Deploy stuck: cli is not live with 1a2b3c4 after 45m (last: dp-3 sending 1a2b3c4; no read of the deploy targets for 44m)." });
+  });
+
   test("a missed deadline posts one blocker naming the target, the sha and its last state, and ends stuck", async () => {
     const f = fake(() => [{ name: "cli", history: [dp("dp-3", "running")] }, { name: "web", history: [dp("dp-4", "live")] }]);
     const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts", "web/d.tsx"]), intervalMs: MIN }, f.io);
@@ -351,7 +359,7 @@ describe("awaitDeploy", () => {
     const f = fake((tick) => (tick === 0 ? [{ name: "web", history: [] }] : null));
     const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["web/d.tsx"]), intervalMs: 10 * MIN }, f.io);
     expect(r.code).toBe(5);
-    expect(r.line).toBe("Deploy stuck: web is not live with 1a2b3c4 after 30m (last: waiting for its push deploy to carry 1a2b3c4).");
+    expect(r.line).toBe("Deploy stuck: web is not live with 1a2b3c4 after 30m (last: waiting for its push deploy to carry 1a2b3c4; no read of the deploy targets for 30m).");
     expect(f.lines[1]).toBe("Cannot read the deploy targets (cast line deploy targets --json, from the server) for web; trying again (10m in).");
   });
 
@@ -760,6 +768,30 @@ describe("runAwaitDeploy resumed on a newer CLI", () => {
     } finally {
       console.log = log;
       delete process.env[RESUME_ENV];
+    }
+  });
+});
+
+describe("checkoutOrMain", () => {
+  test("works in the run's checkout while it exists, and in the repository's main checkout once it is gone", () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cast-checkout-or-main-")));
+    try {
+      const main = path.join(root, "main");
+      fs.mkdirSync(main);
+      git(main, "init", "-q", "-b", "main");
+      write(main, "a.txt", "a\n");
+      git(main, "add", "-A");
+      git(main, "commit", "-qm", "a");
+      const tree = path.join(root, "tree");
+      git(main, "worktree", "add", "-q", "-b", "w", tree);
+      const here = checkoutOrMain(tree);
+      expect(here()).toBe(tree);
+      // A session destroys its worktree while the run's station still waits in it.
+      fs.rmSync(tree, { recursive: true, force: true });
+      expect(here()).toBe(main);
+      expect(git(here(), "rev-parse", "--show-toplevel")).toBe(main);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });
