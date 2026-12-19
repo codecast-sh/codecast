@@ -32,3 +32,19 @@ describe("priorities sync", () => {
     expect(opts.deepFields).toEqual(expect.arrayContaining(objects));
   });
 });
+
+// A priority's page detail (priorities.show): its History grows by calls and
+// progress events, and a push whose only change is one more must land.
+describe("priorityDetails sync", () => {
+  const opts = (CLIENT_SYNC_REGISTRY.priorityDetails as any).sync;
+  const est = (pct: number, at: number) => ({ kind: "estimate", pct, confidence: "medium", basis: "b", at });
+  const detail = (extra: Record<string, unknown>) => ({ _id: "p1", short_id: "pri-1", corrections: [], shipped_sessions: [], _cachedAt: 1, ...extra });
+
+  test("an appended progress event, call or shipped session reaches the cached row", () => {
+    const first = applySyncTable("priorityDetails", [detail({ progress_history: [est(40, 1)] }) as any], {}, {}, opts).table;
+    const second = applySyncTable("priorityDetails", [detail({ progress_history: [est(40, 1), est(50, 2)] }) as any], {}, first, opts).table;
+    expect((second as any).p1.progress_history.map((e: any) => e.pct)).toEqual([40, 50]);
+    const third = applySyncTable("priorityDetails", [detail({ progress_history: [est(40, 1), est(50, 2)], shipped_sessions: ["c1"], calls: [{ call: "t1", at: 3 }] }) as any], {}, second, opts).table;
+    expect([(third as any).p1.shipped_sessions, (third as any).p1.calls.length]).toEqual([["c1"], 1]);
+  });
+});

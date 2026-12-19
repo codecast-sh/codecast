@@ -23,7 +23,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
-import { effectivePriorityOrder, type PriorityHistory, type PriorityRow } from '@codecast/shared/contracts/priorities';
+import { effectivePriorityOrder, progressReset, type PriorityHistory, type PriorityRow } from '@codecast/shared/contracts/priorities';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollection';
@@ -110,7 +110,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
           </RNView>
         )}
 
-        {row.session_run ? <GoalSection goal={row.done_when} evaluating={row.status === 'evaluating'} /> : null}
+        {row.session_run ? <GoalSection goal={row.done_when} evaluating={row.status === 'evaluating'} progress={row.progress} reset={progressReset(row.progress_history ?? [])} /> : null}
 
         {model.session ? (
           <RNView style={styles.openSession}>
@@ -123,7 +123,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} page />
 
         <RNView style={styles.items}>
-          <ItemList model={model} now={now} own={own} page />
+          <ItemList model={model} now={now} own={own} page progress={row.progress_history} />
         </RNView>
 
         {row.corrections.length > 0 && (
