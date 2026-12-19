@@ -621,6 +621,22 @@ rollout = "cast line deploy follow --jobs deploy"
 ``` From a terminal: `cast line
 deploy --target <name> [--redeploy dp-N | --rollback [dp-N]] --go`.
 
+A `here` target may name a `fallback_workflow` (the CLI names
+`cut-cli-release.yml`): when its machine is offline (no report in ten
+minutes) as the send is asked for, or has not picked the send up in four
+minutes, the standby sweep (`deploySenders.ts fallBackToGithub`, every two
+minutes) closes the machine's command, so it never runs it on coming back, and
+puts the same dp-N in codecast's GitHub queue (DP18) with that workflow and
+`source_commit: ""`, noted `<machine> is offline: cutting on GitHub`. The run
+builds main's head, which holds the deploy's commit; naming an older commit
+would reuse the tag of main's newest version bump (dp-7302). The run's
+run-name names no commit, so it lands on its deploy by its send, as a
+dispatched run does (DP18), and a run nobody dispatched from codecast records
+nothing. Its passing does not make the deploy live, its target's reader does,
+once it names a commit at or after the deploy's own on main; its failing
+fails it. A rollback never falls back. The CLI waited two hours twice on Dec
+18–19 (dp-7233, dp-7302) for a Mac that was off.
+
 A deploy that goes live fires `deploy_live`, one that fails `deploy_failed`
 (trigger events, `source` the target), whoever sent it.
 

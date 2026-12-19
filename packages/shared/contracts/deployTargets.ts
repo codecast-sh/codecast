@@ -115,6 +115,12 @@ export type DeployTarget = {
    * older cast reads past it; a publish without the key keeps the list, and `standby = []` clears it.
    */
   standby?: string[];
+  /**
+   * The GitHub Actions workflow that sends a `here` target's deploy when its machine cannot: offline when the send is
+   * asked for, or no pickup in four minutes (convex/deploySenders.ts). Dispatched through codecast's GitHub app with
+   * no inputs of its own, so it builds main's head, which holds the deploy's commit. Never a target's `workflow`.
+   */
+  fallback_workflow?: string;
 };
 
 /** The keys a target holds that only the CLI reads: the server stores the rest. */
@@ -200,7 +206,7 @@ export function readJsonLive(r: Extract<DeployLiveReader, { kind: "json" }>, doc
 /** A `[[ship.deploy]]` step of .codecast/workspace.toml, as far as a target needs it. */
 export type ShipStepRef = { name: string; when: string[]; run: string; stage: "before_push" | "after_push" };
 
-const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "workflow", "rollback_inputs", "ci_workflow", "machine", "standby"] as const;
+const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "workflow", "rollback_inputs", "ci_workflow", "machine", "standby", "fallback_workflow"] as const;
 /** The step commands a target may give its deploy (DP13), each run like `run`. */
 const STEP_KEYS = ["ci", "gate", "rollout", "finish"] as const;
 
@@ -247,6 +253,8 @@ export function parseDeployTargetEntries(raw: unknown, ship: readonly ShipStepRe
       if (out.some((o) => o.target.name === t.name)) throw new DeployTargetError(`target ${t.name} is declared twice`);
       const shared = t.workflow ? out.find((o) => o.target.workflow === t.workflow) : undefined;
       if (shared) throw new DeployTargetError(`target ${t.name}: workflow ${t.workflow} is already target ${shared.target.name}'s; a run of it is one deploy of one target`);
+      const fallbackOf = out.find((o) => (t.workflow && o.target.fallback_workflow === t.workflow) || (t.fallback_workflow && (o.target.workflow === t.fallback_workflow || o.target.fallback_workflow === t.fallback_workflow)));
+      if (fallbackOf) throw new DeployTargetError(`target ${t.name}: ${t.workflow ?? t.fallback_workflow} is already target ${fallbackOf.target.name}'s; a run of it is one deploy of one target`);
       const step = (entry as Record<string, unknown>)["ship"];
       out.push({ target: t, ...(typeof step === "string" ? { ship_step: step } : {}), ...(unknown.length ? { unknown } : {}) });
     } catch (err) {
@@ -284,7 +292,7 @@ export function releaseOrder<T extends Pick<DeployTarget, "name" | "after">>(tar
 function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget {
   if (!e || typeof e !== "object" || Array.isArray(e)) throw new DeployTargetError("must be a table");
   const r = e as Record<string, unknown>;
-  for (const key of ["name", "ship", "run", "runs", "live", "rollback", "policy", ...STEP_KEYS, "deadline", "workflow", "ci_workflow", "machine"]) {
+  for (const key of ["name", "ship", "run", "runs", "live", "rollback", "policy", ...STEP_KEYS, "deadline", "workflow", "ci_workflow", "machine", "fallback_workflow"]) {
     if (r[key] !== undefined && typeof r[key] !== "string") throw new DeployTargetError(`'${key}' must be a string`);
   }
   const name = String(r["name"] ?? "").trim().toLowerCase();
@@ -329,6 +337,9 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
   const standby = Array.isArray(standbyRaw) ? standbyRaw.map((m) => (typeof m === "string" ? m.trim().toLowerCase() : "")) : null;
   if (!standby || standby.some((m) => !DEVICE_ID_RE.test(m))) throw new DeployTargetError(`target ${name}: standby must be a list of device ids (at least eight hex characters, as \`cast machines\` prints them)`);
   if (standby.length && runs !== "here") throw new DeployTargetError(`target ${name}: runs = "push" runs on no machine of ours, so it has no standby`);
+  const fallbackWorkflow = typeof r["fallback_workflow"] === "string" ? r["fallback_workflow"].trim().replace(/^\.github\/workflows\//, "") : "";
+  if (r["fallback_workflow"] !== undefined && !DEPLOY_WORKFLOW_RE.test(fallbackWorkflow)) throw new DeployTargetError(`target ${name}: fallback_workflow "${r["fallback_workflow"]}" is not a workflow file (cut-cli-release.yml)`);
+  if (fallbackWorkflow && (runs !== "here" || workflow)) throw new DeployTargetError(`target ${name}: fallback_workflow sends what its machine cannot, so it needs runs = "here" and no workflow of its own`);
   const rollbackInputs = r["rollback_inputs"];
   if (rollbackInputs !== undefined && (!rollbackInputs || typeof rollbackInputs !== "object" || Array.isArray(rollbackInputs) || Object.values(rollbackInputs).some((x) => typeof x !== "string"))) {
     throw new DeployTargetError(`target ${name}: rollback_inputs must be a table of strings ({ components = "backend-web" })`);
@@ -353,6 +364,7 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
     ...(machine ? { machine } : {}),
     // Sent even empty: `standby = []` clears the list, where a file without the key keeps it.
     ...(r["standby"] !== undefined ? { standby } : {}),
+    ...(fallbackWorkflow ? { fallback_workflow: fallbackWorkflow } : {}),
   };
 }
 

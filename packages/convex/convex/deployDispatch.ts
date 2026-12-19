@@ -33,6 +33,11 @@ export function sendsThroughGithub(t: Pick<Doc<"deploy_targets">, "workflow">): 
   return !!t.workflow;
 }
 
+/** The workflow a deploy dispatches: its own, when its machine's send fell back to GitHub (DP13), else its target's. */
+export function dispatchWorkflowOf(d: Pick<Doc<"deploys">, "dispatch">, t: Pick<Doc<"deploy_targets">, "workflow"> | undefined): string | undefined {
+  return d.dispatch?.workflow ?? t?.workflow;
+}
+
 /** Run the queue of one target soon (after a request, a run finishing, a pause lifting). */
 export async function kickDispatch(ctx: any, workspace: string, target: string): Promise<void> {
   await ctx.scheduler.runAfter(0, internal.deployDispatch.next, { workspace, target });
@@ -78,12 +83,13 @@ export const next = internalMutation({
  * completion webhook never holds the queue.
  */
 export async function sweepCore(ctx: any, now = Date.now()): Promise<{ targets: number; read: string[] }> {
-  const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").take(500)).filter((t: Doc<"deploy_targets">) => !t.retired_at && sendsThroughGithub(t));
+  const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").take(500)).filter((t: Doc<"deploy_targets">) => !t.retired_at && (sendsThroughGithub(t) || !!t.fallback_workflow));
   const read: string[] = [];
   for (const t of rows) {
     for (const d of await targetDeploys(ctx, t.workspace, t.name, 30)) {
       const quiet = now - d.updated_at > QUIET_MS;
-      const runGoing = d.status === "running" && !!d.workflow_run;
+      // A fallback cut that passed waits for its live reader, not its run (recordFallbackCut): nothing left to read.
+      const runGoing = d.status === "running" && !!d.workflow_run && !d.dispatch?.passed_at;
       const sentUnnamed = d.status === "requested" && d.dispatch?.state === "sent" && !d.workflow_run;
       if (quiet && (runGoing || sentUnnamed) && d.repository && d.team_id) {
         await ctx.scheduler.runAfter(0, internal.deployDispatch.readRun, { deploy: d._id });
@@ -152,8 +158,9 @@ export const sendJob = internalQuery({
     const d = await ctx.db.get(args.deploy);
     if (!d || d.status !== "requested" || d.dispatch?.state !== "sending" || !d.repository || !d.team_id) return null;
     const t = (await targetRows(ctx, d.workspace, d.repository)).find((r: Doc<"deploy_targets">) => r.name === d.target);
-    if (!t?.workflow) return null;
-    return { repository: d.repository, team_id: d.team_id, workflow: t.workflow, inputs: d.dispatch.inputs ?? {} };
+    const workflow = dispatchWorkflowOf(d, t);
+    if (!workflow) return null;
+    return { repository: d.repository, team_id: d.team_id, workflow, inputs: d.dispatch.inputs ?? {} };
   },
 });
 
@@ -299,14 +306,18 @@ export const cancelRun = internalAction({
 
 // ── reading a run from GitHub when its webhook is lost (DP18) ────────────────
 
+/** A fallback cut's run-name carries no commit (it builds main's head), so its run is found by when it was dispatched. */
+type ReadJob = { repository: string; team_id: Id<"teams">; workflow: string; run: string | null; sha: string | null; by_time: boolean; since: number };
+
 export const readJob = internalQuery({
   args: { deploy: v.id("deploys") },
-  handler: async (ctx, args): Promise<{ repository: string; team_id: Id<"teams">; workflow: string; run: string | null; sha: string | null; since: number } | null> => {
+  handler: async (ctx, args): Promise<ReadJob | null> => {
     const d = await ctx.db.get(args.deploy);
     if (!d || !d.repository || !d.team_id || (d.status !== "running" && d.status !== "requested")) return null;
     const t = (await targetRows(ctx, d.workspace, d.repository)).find((r: Doc<"deploy_targets">) => r.name === d.target);
-    if (!t?.workflow) return null;
-    return { repository: d.repository, team_id: d.team_id, workflow: t.workflow, run: d.workflow_run ?? null, sha: d.sha ?? null, since: d.dispatch?.at ?? d.created_at };
+    const workflow = dispatchWorkflowOf(d, t);
+    if (!workflow) return null;
+    return { repository: d.repository, team_id: d.team_id, workflow, run: d.workflow_run ?? null, sha: d.sha ?? null, by_time: !!d.dispatch?.workflow, since: d.dispatch?.at ?? d.created_at };
   },
 });
 
@@ -323,7 +334,7 @@ export const recordRun = internalMutation({
 export const readRun = internalAction({
   args: { deploy: v.id("deploys") },
   handler: async (ctx, args): Promise<string> => {
-    const job: { repository: string; team_id: Id<"teams">; workflow: string; run: string | null; sha: string | null; since: number } | null = await ctx.runQuery(internal.deployDispatch.readJob, { deploy: args.deploy });
+    const job: ReadJob | null = await ctx.runQuery(internal.deployDispatch.readJob, { deploy: args.deploy });
     if (!job) return "nothing to read";
     const auth = await installationToken(ctx, job.repository, job.team_id);
     if (!auth) return "no installation";
@@ -333,11 +344,13 @@ export const readRun = internalAction({
       const res = await gh(auth.token, `/repos/${job.repository}/actions/runs/${id}${attempt ? `/attempts/${attempt}` : ""}`);
       if (!res.ok) return `GitHub answered ${res.status} reading run ${job.run}`;
       run = await res.json();
-    } else if (job.sha) {
+    } else if (job.sha || job.by_time) {
       const res = await gh(auth.token, `/repos/${job.repository}/actions/workflows/${encodeURIComponent(job.workflow)}/runs?event=workflow_dispatch&per_page=20`);
       if (!res.ok) return `GitHub answered ${res.status} listing ${job.workflow}'s runs`;
       const runs: any[] = ((await res.json()) as any)?.workflow_runs ?? [];
-      run = runs.find((r) => String(r.display_title ?? r.name ?? "").includes(job.sha!) && Date.parse(r.created_at) >= job.since - MINUTE) ?? null;
+      const after = (r: any) => Date.parse(r.created_at) >= job.since - MINUTE;
+      // Newest first: the oldest run dispatched since the send is the one it started.
+      run = (job.by_time ? runs.filter(after).at(-1) : runs.find((r) => String(r.display_title ?? r.name ?? "").includes(job.sha!) && after(r))) ?? null;
       if (!run) return "no run names it yet";
     }
     if (!run) return "nothing to read";

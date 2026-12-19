@@ -39,7 +39,7 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
-import { devPushedOver, targetRows } from "./deployTargetsState";
+import { devPushedOver, mainAtOf, targetRows } from "./deployTargetsState";
 import { activePauseOf } from "./deployPause";
 import { sendsThroughGithub } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
@@ -71,7 +71,7 @@ import {
 /** A line deploy older than this, still waiting for its marker, no longer takes one. */
 const OPEN_DEPLOY_MAX_AGE_MS = DAY;
 /** How much earlier than its send's stamp a dispatched run may start: GitHub stamps the run before it answers the dispatch. */
-const DISPATCH_SKEW_MS = 60_000;
+export const DISPATCH_SKEW_MS = 60_000;
 export const NOTE_MAX = 2000;
 /** The source a json live reader's marker carries (deployTargets.recordLiveRead): a report of what the target runs. */
 export const LIVE_READER_SOURCE = "live reader";
@@ -190,6 +190,16 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   // A flow run's own deploy (ship_run) is one per run: two runs ending Live at one sha are two deploys, each carrying
   // its task. It never lands on another deploy (the run's end updates its own, lib/runDeploy.ts).
   const own = !!m.ship_run;
+  // A deploy whose send fell back to its target's GitHub cut (DP13) is cut from main's head, not from its own commit: a
+  // report of a commit at or after its own on main (the release's latest.json) finishes it.
+  const cutHolds = new Set<string>();
+  if (m.sha && repository) {
+    for (const d of recent) {
+      if (d.target !== target || !d.dispatch?.workflow || !OPEN.has(d.status) || !d.sha) continue;
+      const [at, own] = [await mainAtOf(ctx, repository, m.sha), await mainAtOf(ctx, repository, d.sha)];
+      if (at != null && own != null && at >= own) cutHolds.add(d.short_id);
+    }
+  }
   const same = ownNamed || ownRun || sentRun || (own ? undefined : recent.find((d) =>
     d.target === target && (liveMatch(d) || (OPEN.has(d.status) && !uncommitted)) && runFree(d)
     && (!d.repository || !repository || d.repository === repository)
@@ -206,7 +216,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     // another sha (an older push finishing after a newer one started) is a deploy of its own.
     && (d.source !== m.source || !d.sha || !m.sha || sameSha(d.sha, m.sha))
     // A deploy codecast sends through GitHub (DP18) is finished only by its own sha: a queued one has sent nothing yet.
-    && (!d.dispatch || !!(m.sha && sameSha(d.sha, m.sha))),
+    && (!d.dispatch || cutHolds.has(d.short_id) || !!(m.sha && sameSha(d.sha, m.sha))),
   ));
 
   // The same failure reported again (a redelivery, a backfill) enriches the failed deploy it already recorded.

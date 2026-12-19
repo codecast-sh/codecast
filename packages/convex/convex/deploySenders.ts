@@ -10,6 +10,7 @@ import { enqueueConfigCommand } from "./users";
 import { ownDevice } from "./lib/ownDevice";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { splitPresentedToken } from "@platform/auth/convex";
+import { kickDispatch } from "./deployDispatch";
 
 export type Standby = { machine: string; device_id?: string; root?: string };
 type Placed = { machine?: string; device_id?: string; root?: string; kept?: true };
@@ -61,6 +62,8 @@ export function machineStoppedSend(note: string | undefined): string | null {
 export const ONLINE_MS = 10 * 60_000;
 /** A send no daemon has picked up this long moves to the next machine. */
 export const UNCLAIMED_MS = 10 * 60_000;
+/** A send no daemon has picked up this long goes to its target's fallback workflow. */
+export const FALLBACK_MS = 4 * 60_000;
 
 const nameOf = (device: any, id: string) => (typeof device?.label === "string" ? deviceDisplayName(device) : (device?.display_name ?? id.slice(0, 8)));
 
@@ -108,6 +111,23 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
 }
 
 /**
+ * Send deploy `d` through its target's `fallback_workflow` on GitHub instead of its machine (DP13): the machine's
+ * command is closed, so the machine never runs it when it comes back, and the deploy joins codecast's GitHub queue
+ * (DP18) with that workflow, whose one-at-a-time check and concurrency group keep it to one cut. It goes with no
+ * inputs of its own, so the run builds main's head, which holds the deploy's commit: a cut of an older commit than
+ * main's newest version bump would reuse that version's tag (dp-7302).
+ */
+export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"deploy_targets">, command: Doc<"daemon_commands">, why: string, now = Date.now()): Promise<void> {
+  if (!command.executed_at && !command.claimed_at) await ctx.db.patch(command._id, { executed_at: now, error: `${d.short_id} sent through GitHub` });
+  await ctx.db.patch(d._id, {
+    dispatch: { state: "queued", at: now, workflow: t.fallback_workflow!, inputs: { source_commit: "" } },
+    note: `${why}: cutting on GitHub`.slice(0, 2000),
+    updated_at: now,
+  });
+  await kickDispatch(ctx, d.workspace, d.target);
+}
+
+/**
  * Whether a daemon took a command: it claimed it, or ran it after a claim that failed open (requestCommandClaim gives
  * up on a slow backend and runs the command anyway), which leaves executed_at set and claimed_at not. A command the
  * heartbeat expired was never taken.
@@ -133,15 +153,16 @@ export async function exitFromMachineLeft(ctx: any, d: Doc<"deploys">, reporter:
 }
 
 /**
- * The sweep: a requested deploy of a target with standby machines whose command no daemon has picked up in
- * UNCLAIMED_MS moves on. A target with none waits for its machine as before.
+ * The sweep: a requested deploy whose command no daemon has picked up goes elsewhere. A target with a
+ * `fallback_workflow` sends it on GitHub once its machine is offline or FALLBACK_MS have passed; a target with standby
+ * machines moves it to the next one after UNCLAIMED_MS. A target with neither waits for its machine as before.
  */
 export const sweepUnclaimedSends = internalMutation({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
     const moved: string[] = [];
-    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => t.standby?.some((s) => s.device_id) && !t.retired_at);
+    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => (t.fallback_workflow || t.standby?.some((s) => s.device_id)) && !t.retired_at);
     for (const t of targets) {
       const recent = await ctx.db
         .query("deploys")
@@ -149,10 +170,23 @@ export const sweepUnclaimedSends = internalMutation({
         .order("desc")
         .take(5);
       for (const d of recent) {
-        if (d.status !== "requested" || d.repository !== t.repository || !d.send_command) continue;
+        if (d.status !== "requested" || d.repository !== t.repository || !d.send_command || d.dispatch) continue;
         const command = await ctx.db.get(d.send_command);
         const asked = d.moves?.at(-1)?.at ?? d.created_at;
-        if (!command || pickedUp(command) || now - asked < UNCLAIMED_MS) continue;
+        if (!command || pickedUp(command)) continue;
+        // Only a deploy goes this way: the fallback cuts main's head, which is no rollback.
+        if (t.fallback_workflow && (d.action ?? "deploy") === "deploy") {
+          const device = d.device_id ? await ownDevice(ctx, command.user_id, d.device_id) : null;
+          const name = d.device_id ? nameOf(device, d.device_id) : "its machine";
+          const why = !device || now - (device.last_seen ?? 0) > ONLINE_MS ? `${name} is offline`
+            : now - asked >= FALLBACK_MS ? `${name} did not pick the send up in ${FALLBACK_MS / 60_000} minutes` : null;
+          if (why) {
+            await fallBackToGithub(ctx, d, t, command, why, now);
+            moved.push(`${d.short_id} to GitHub`);
+            continue;
+          }
+        }
+        if (!t.standby?.some((s) => s.device_id) || now - asked < UNCLAIMED_MS) continue;
         const to = await moveSend(ctx, d, `its machine did not pick the send up in ${UNCLAIMED_MS / 60_000} minutes`, now);
         if (to) moved.push(`${d.short_id} to ${to}`);
       }

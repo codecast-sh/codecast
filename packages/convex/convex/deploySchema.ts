@@ -87,6 +87,8 @@ export const deployTables = {
     // The checkout that published it and the machine it is on: where a deploy of it runs.
     // The machine a pinned target runs on (DeployTarget.machine): only a publish from it moves the target.
     machine: v.optional(v.string()),
+    // The Actions workflow that sends a deploy its machine cannot (DeployTarget.fallback_workflow, deploySenders.ts).
+    fallback_workflow: v.optional(v.string()),
     device_id: v.optional(v.string()),
     root: v.optional(v.string()),
     // The machines that take a send `device_id` cannot (DeployTarget.standby, deploySenders.ts), in order: each with
