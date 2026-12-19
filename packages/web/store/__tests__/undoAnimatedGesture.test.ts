@@ -122,5 +122,5 @@ describe("a kill of thousands goes out in slices the server accepts", () => {
     expect(sizes).toEqual([500, 500, 201]);
     expect(ids.every((id) => !!row(id)?.inbox_dismissed_at)).toBe(true);
     expect(getUndoHistory().items).toHaveLength(1);
-  });
+  }, 20_000); // 1201 rows through the store: about 3 s on a quiet runner, past the 5 s default on a busy one
 });
