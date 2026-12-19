@@ -635,6 +635,17 @@ export function startKnownValueRedaction(src: KnownValueSources): KnownValueStor
   return store;
 }
 
+/** Stop the daemon's store and forget it, so a later start builds a new one (tests). */
+export function stopKnownValueRedaction(): void {
+  store?.stop();
+  store = null;
+}
+
+/** Collect the known values again now (a sign-in changed). No-op outside the daemon. */
+export function rebuildKnownValues(): void {
+  store?.rebuild();
+}
+
 /** Tell the running store about a session's working directory. No-op outside the daemon. */
 export function trackKnownValueCwd(cwd: string | undefined | null): void {
   store?.trackCwd(cwd);

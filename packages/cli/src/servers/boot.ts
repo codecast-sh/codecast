@@ -20,11 +20,11 @@ import * as path from "node:path";
 import { postCommandResult } from "../commandResult.js";
 import { LEDGER_FILE, ServerLedger } from "./ledger.js";
 import { RoutedSync, type LaneEntry, type RuleState } from "./routedSync.js";
-import { readServerStore, serversPath, type StoredServer } from "./store.js";
+import { readServerStore, serversPath, storedAuthTokens, type StoredServer } from "./store.js";
 import { DEFAULT_SERVER, ServerConfigError, folderIsRuled, resolveServerForFolder } from "./rules.js";
 import { commandRefusal, holdLaneClaim, isLaneConfig, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
 import { makeScope, type Scope } from "./scope.js";
-import { extraSecrets } from "../knownValueRedaction.js";
+import { extraSecrets, rebuildKnownValues } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
 
 export { isLaneConfig };
@@ -48,14 +48,17 @@ export function laneToken(entry: StoredServer): string | undefined {
   }
 }
 
-/** Every form of an extra server's token a transcript could hold: the bearer, the stored form and the secret inside it. */
-function laneSecrets(entry: StoredServer): string[] {
-  if (!entry.auth_token) return [];
-  const out = [entry.auth_token];
-  for (const read of [() => bearerFromStored(entry.auth_token!), () => secretFromStored(entry.auth_token!)]) {
+/** Every form of a stored token a transcript could hold: the bearer, the stored form and the secret inside it. */
+function tokenForms(stored: string): string[] {
+  const out = [stored];
+  for (const read of [() => bearerFromStored(stored), () => secretFromStored(stored)]) {
     try { out.push(read()); } catch { /* not readable on this machine: the stored form still counts */ }
   }
   return out;
+}
+
+function laneSecrets(entry: StoredServer): string[] {
+  return entry.auth_token ? tokenForms(entry.auth_token) : [];
 }
 
 export function laneEntries(servers: Record<string, StoredServer>): Map<string, LaneEntry> {
@@ -118,7 +121,9 @@ export function createDaemonSync(opts: {
   const load = (): RuleState => {
     const store = readServerStore(dir, opts.convexUrl);
     const problems = [...store.problems, ...(locked && Object.keys(store.servers).length > 0 ? [POLICY_LOCK_PROBLEM] : [])];
-    return { rules: store.rules, lanes: problems.length > 0 ? new Map<string, LaneEntry>() : laneEntries(store.servers), problems, heldAll: store.unreadable === true };
+    // A file that cannot take effect starts no lane, but its tokens are still on disk: they stay redacted.
+    const tokens = storedAuthTokens(dir);
+    return { rules: store.rules, lanes: problems.length > 0 ? new Map<string, LaneEntry>() : laneEntries(store.servers), problems, heldAll: store.unreadable === true, secrets: () => tokens.flatMap(tokenForms) };
   };
   const stamp = fileStamp(serversPath(dir));
   const first = load();
@@ -137,6 +142,7 @@ export function createDaemonSync(opts: {
     ledger,
     problems: first.problems,
     heldAll: first.heldAll,
+    secrets: first.secrets,
     source: { stamp: () => fileStamp(serversPath(dir)), load },
     stamp,
     reloadCheckMs: opts.reloadCheckMs,
@@ -146,6 +152,8 @@ export function createDaemonSync(opts: {
   current = routed;
   conversationTargets.of = targetFor;
   extraSecrets.of = () => routed.secrets();
+  // A sign-in added while the daemon runs is hidden from the next line it reads, not the next minute's rebuild.
+  routed.onReload(rebuildKnownValues);
   opts.log(`[SERVERS] default plus ${first.lanes.size} extra server(s): ${[...first.lanes.keys()].join(", ") || "none"}; ${first.rules.length} folder rule(s)`);
   return routed.asSyncService();
 }

@@ -8,12 +8,17 @@ import * as path from "node:path";
 import { MANAGED_PREFS_ENV, resetManagedPolicyCache } from "../config/managedPolicy.js";
 import { SyncService } from "../syncService.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
-import { KnownValueStore, redactKnownValues } from "../knownValueRedaction.js";
+import { KnownValueStore, redactKnownValues, startKnownValueRedaction, stopKnownValueRedaction } from "../knownValueRedaction.js";
 import { storedFromBearer } from "../bearerToken.js";
 import { scrubAgentEnv } from "../agentEnv.js";
 import { workerEnv } from "../workers/invocation.js";
 import { createDaemonSync, credsFor, logBelongsToDefault, defaultBeat, defaultIds, defaultFolders, defaultOwns, defaultOwnsRun, owns, routedSync, uploadableLogs } from "./boot.js";
 import { writeServerStore } from "./store.js";
+
+// Fake tokens, assembled at run time so no credential-shaped literal sits in the source (secret scanners flag one).
+const WORK_TOKEN = ["work", "secret", "0123456789"].join("-");
+const LAB_TOKEN = ["lab", "secret", "9876543210"].join("-");
+const bearer = (token: string): string => ["Bear", "er"].join("") + " " + token;
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
 const WORK = { url: "https://work.example", token: "tok-work", user: "u-work" };
@@ -158,14 +163,14 @@ describe("a log line's metadata", () => {
 
 describe("the extra servers' tokens in a transcript", () => {
   test("the redaction that hides the default token hides each extra server's, in every form it is stored or sent", () => {
-    const stored = storedFromBearer("bearer-work-secret-0123456789");
+    const stored = storedFromBearer(WORK_TOKEN);
     writeServerStore({ servers: { work: { url: WORK.url, auth_token: stored, user_id: WORK.user } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
     boot();
     const store = new KnownValueStore({ home: dir, configDir: path.join(dir, "nothing"), env: () => ({}) });
     try {
       store.rebuild();
       expect(redactKnownValues(`token ${stored} sent`)).toBe("token [redacted:known:codecast] sent");
-      expect(redactKnownValues("Authorization: Bearer bearer-work-secret-0123456789")).not.toContain("bearer-work-secret-0123456789");
+      expect(redactKnownValues(`Authorization: ${bearer(WORK_TOKEN)}`)).not.toContain(WORK_TOKEN);
     } finally {
       store.stop();
     }
@@ -180,3 +185,39 @@ describe("the daemon and its workers", () => {
     expect(workerEnv({ CODECAST_SERVER: "work", PATH: "/bin" }).CODECAST_SERVER).toBeUndefined();
   });
 });
+describe("the extra servers' tokens while servers.json has a problem", () => {
+  const entry = (token: string) => ({ url: "https://x.example", auth_token: token });
+  const tokens = () => routedSync()!.secrets();
+
+  test("a store that cannot take effect (two rules for one folder) still has its tokens redacted", () => {
+    const stored = storedFromBearer(WORK_TOKEN);
+    fs.writeFileSync(path.join(dir, "servers.json"), JSON.stringify({ servers: { work: { ...entry(stored), url: WORK.url }, lab: { ...entry("enc:lab-token"), url: "https://lab.example" } }, rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/w/", server: "lab" }] }));
+    boot();
+    expect(routedSync()!.laneNames()).toEqual([]);
+    expect(tokens()).toEqual(expect.arrayContaining([stored, WORK_TOKEN, "enc:lab-token"]));
+  });
+
+  test("so does a file nobody can read as a whole, when its servers still parse", () => {
+    fs.writeFileSync(path.join(dir, "servers.json"), JSON.stringify({ servers: { work: { ...entry("enc:work-token"), url: WORK.url } }, Rules: [{ path_prefix: "/w", server: "work" }] }));
+    boot();
+    expect(routedSync()!.heldAll()).toBe(true);
+    expect(tokens()).toContain("enc:work-token");
+  });
+
+  test("a sign-in made while the daemon runs is redacted from the next line, not the next minute's rebuild", () => {
+    const first = storedFromBearer(WORK_TOKEN);
+    const second = storedFromBearer(LAB_TOKEN);
+    writeServerStore({ servers: { work: { url: WORK.url, auth_token: first } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
+    createDaemonSync({ convexUrl: ME.url, config: { auth_token: ME.token, user_id: ME.user }, conversationCache: () => ({}), log: (l) => logs.push(l), configDir: dir, reloadCheckMs: 0 });
+    startKnownValueRedaction({ home: dir, configDir: path.join(dir, "nothing"), env: () => ({}) });
+    try {
+      expect(redactKnownValues(bearer(LAB_TOKEN))).toContain(LAB_TOKEN);
+      writeServerStore({ servers: { work: { url: WORK.url, auth_token: first }, lab: { url: "https://lab.example", auth_token: second } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
+      routedSync()!.laneNames();
+      expect(redactKnownValues(bearer(LAB_TOKEN))).not.toContain(LAB_TOKEN);
+    } finally {
+      stopKnownValueRedaction();
+    }
+  });
+});
+

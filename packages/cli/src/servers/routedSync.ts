@@ -48,6 +48,8 @@ export type RuleState = {
   problems: readonly string[];
   /** The rules cannot be known (servers.json cannot be read): nothing is sent for a session no ledger line names. */
   heldAll: boolean;
+  /** Every form of every stored sign-in, for redaction, whether or not the store can take effect: a token still on disk is still a secret. Absent, the lanes' own. */
+  secrets?: () => string[];
 };
 
 /** Where the rules come from, so a change to the file is seen while the daemon runs. */
@@ -72,6 +74,8 @@ export type RoutedSyncDeps = {
   problems?: readonly string[];
   /** The rules cannot be known: see RuleState. */
   heldAll?: boolean;
+  /** What redaction hides: see RuleState. */
+  secrets?: () => string[];
   /** Read again when the file changes; absent, the rules above stay as they are. */
   source?: RuleSource;
   /** The file's fingerprint taken before the rules above were read, so a change in between is still seen. */
@@ -156,7 +160,7 @@ export class RoutedSync {
 
   constructor(private readonly deps: RoutedSyncDeps) {
     this.services.set(DEFAULT_SERVER, deps.def);
-    this.state = { rules: deps.rules, lanes: deps.lanes, problems: deps.problems ?? [], heldAll: deps.heldAll === true };
+    this.state = { rules: deps.rules, lanes: deps.lanes, problems: deps.problems ?? [], heldAll: deps.heldAll === true, secrets: deps.secrets };
     this.stamp = deps.stamp ?? "";
     this.proxy = new Proxy(deps.def, { get: (_t, prop) => this.member(prop) }) as SyncService;
   }
@@ -251,10 +255,10 @@ export class RoutedSync {
     return this.state.lanes.get(name);
   }
 
-  /** Every form of every extra server's token, for redaction of transcripts. */
+  /** Every form of every stored extra server's token, for redaction of transcripts: those of a file that cannot take effect too. */
   secrets(): string[] {
     this.refresh();
-    return [...this.state.lanes.values()].flatMap((lane) => lane.secrets?.() ?? []);
+    return this.state.secrets?.() ?? [...this.state.lanes.values()].flatMap((lane) => lane.secrets?.() ?? []);
   }
 
   /** A server's own service: its URL and its token and no other. Throws when the machine is not signed in to it. */
