@@ -37,6 +37,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A grandchild that outlived its test (a group that was not killed) must not outlive the run.
+  try {
+    process.kill(Number(fs.readFileSync(path.join(stub, "gpid"), "utf8")), "SIGKILL");
+  } catch {}
   for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
   Object.assign(process.env, saved);
   fs.rmSync(root, { recursive: true, force: true });
@@ -54,7 +58,7 @@ function installStub(): void {
     'if [ "$1" = "models" ]; then',
     '  pwd -P >> "$dir/cwds"',
     '  if [ -e "$dir/markerpath" ]; then cp "$(cat "$dir/markerpath")" "$dir/marker-at-exec"; fi',
-    '  if [ -e "$dir/fork" ]; then sleep 8 & echo $! > "$dir/gpid"; wait; fi',
+    '  if [ -e "$dir/fork" ]; then sleep 30 & echo $! > "$dir/gpid"; wait; fi',
     '  if [ -e "$dir/hang" ]; then trap \'\' TERM; exec sleep 30; fi',
     '  cat "$dir/models.txt"; exit 0',
     "fi",
@@ -143,9 +147,9 @@ describe("a probe whose OpenCode starts a process of its own", () => {
     fs.writeFileSync(path.join(stub, "fork"), "");
     const started = Date.now();
     expect(await refreshOpencodeProfileModels(["go"], deps({ timeoutMs: 300 }))).toBe(false);
-    expect(Date.now() - started).toBeLessThan(5_000); // not the grandchild's 8 s sleep
+    expect(Date.now() - started).toBeLessThan(5_000); // not the grandchild's 30 s sleep
     const pid = grandchild();
-    await pollUntil(() => gone(pid), "the grandchild to die");
+    await pollUntil(() => gone(pid), "the grandchild to die", { ms: 1000 });
     expect(fs.existsSync(markerFile("go"))).toBe(false);
   }, 20_000);
 
@@ -156,7 +160,7 @@ describe("a probe whose OpenCode starts a process of its own", () => {
       "#!/bin/sh",
       'dir="$(dirname "$0")"',
       'if [ "$1" = "models" ]; then',
-      '  sleep 8 & echo $! > "$dir/gpid"',
+      '  sleep 30 & echo $! > "$dir/gpid"',
       '  yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | head -c 2000000; wait',
       "fi",
       "",
@@ -164,7 +168,7 @@ describe("a probe whose OpenCode starts a process of its own", () => {
     expect(await refreshOpencodeProfileModels(["go"], deps({ timeoutMs: 20_000 }))).toBe(false);
     expect(opencodeProfileRunModels("go")).toBeNull();
     const pid = grandchild();
-    await pollUntil(() => gone(pid), "the grandchild to die");
+    await pollUntil(() => gone(pid), "the grandchild to die", { ms: 1000 });
   }, 30_000);
 
   test("a launch that arrives mid-probe kills the group, and the launch's wait ends quickly", async () => {
@@ -180,9 +184,25 @@ describe("a probe whose OpenCode starts a process of its own", () => {
     expect(Date.now() - arrived).toBeLessThan(3_000); // not the probe's 20 s timeout
     expect(fs.existsSync(markerFile("go"))).toBe(false);
     expect(await pass).toBe(false);
-    await pollUntil(() => gone(pid), "the grandchild to die");
+    await pollUntil(() => gone(pid), "the grandchild to die", { ms: 1000 });
     expect(opencodeProfileRunModels("go")).toBeNull();
   }, 30_000);
+
+  test("a launch noted during the recheck, before OpenCode starts, ends the probe at once", async () => {
+    profile("go");
+    fs.writeFileSync(path.join(stub, "hang"), "");
+    let calls = 0;
+    const liveness = async (): Promise<"not-live"> => {
+      if (++calls === 2) noteProfileLaunch("go"); // the launch lands in the recheck, after the note check and before the run
+      return "not-live";
+    };
+    const started = Date.now();
+    expect(await refreshOpencodeProfileModels(["go"], deps({ liveness, timeoutMs: 4_000 }))).toBe(false);
+    expect(calls).toBe(2);
+    expect(Date.now() - started).toBeLessThan(2_000); // not the probe's 4 s timeout
+    expect(cwds()).toHaveLength(1);
+    expect(fs.existsSync(markerFile("go"))).toBe(false);
+  }, 20_000);
 
   test("a note from before the probe began does not stop it", async () => {
     profile("go");
