@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -184,4 +184,48 @@ it("a delayed prune cannot delete a newer write, even after its journal flushed"
   await store.prune();
   store.flushSync();
   expect(read()).toEqual({ same: 1, changed: 20, added: 5 });
+});
+
+describe("CachedJsonStore.reloadIfChanged", () => {
+  it("adds what another writer put in the file, and keeps what this store has not flushed yet", () => {
+    const store = new CachedJsonStore<number>({ filePath: file, flushDelayMs: 10_000 });
+    store.set("mine", 1);
+    store.flushSync();
+    expect(store.get("theirs")).toBeUndefined();
+    fs.writeFileSync(file, JSON.stringify({ mine: 9, theirs: 2, other: 3 })); // another process; a different size, so a new stamp
+    store.set("mine", 5); // not flushed: stays ours
+    store.reloadIfChanged();
+    expect(store.get("theirs")).toBe(2);
+    expect(store.get("other")).toBe(3);
+    expect(store.get("mine")).toBe(5);
+  });
+
+  it("does not bring back a key this store deleted and has not flushed yet", () => {
+    const store = new CachedJsonStore<number>({ filePath: file, flushDelayMs: 10_000 });
+    store.set("a", 1);
+    store.flushSync();
+    store.delete("a");
+    fs.writeFileSync(file, JSON.stringify({ a: 1, b: 22 }));
+    store.reloadIfChanged();
+    expect(store.has("a")).toBe(false);
+    expect(store.get("b")).toBe(22);
+  });
+
+  it("leaves the cache alone when the file is gone or corrupt, and reads the file once per change", () => {
+    const store = new CachedJsonStore<number>({ filePath: file, flushDelayMs: 10_000 });
+    store.set("a", 1);
+    store.flushSync();
+    fs.writeFileSync(file, "{not json");
+    store.reloadIfChanged();
+    fs.rmSync(file);
+    store.reloadIfChanged();
+    expect(store.get("a")).toBe(1);
+    const reads = spyOn(fs, "readFileSync");
+    fs.writeFileSync(file, JSON.stringify({ a: 1, c: 3 }));
+    store.reloadIfChanged();
+    store.reloadIfChanged();
+    expect(reads.mock.calls.length).toBe(1);
+    reads.mockRestore();
+    expect(store.get("c")).toBe(3);
+  });
 });

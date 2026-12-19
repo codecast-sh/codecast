@@ -1304,6 +1304,14 @@ export class SyncService {
     });
   }
 
+  /** Record the OpenCode profile whose own store holds this session (conversations:recordOpencodeStoreProfile). A server without it throws a missing-function error. */
+  async recordOpencodeStoreProfile(conversationId: string, profile: string, model?: string): Promise<void> {
+    await this.throttle();
+    return this.guarded(async () => {
+      await this.mutate("conversations:recordOpencodeStoreProfile" as any, { conversation_id: conversationId, opencode_profile: profile, ...(model ? { opencode_profile_model: model } : {}), api_token: this.apiToken });
+    });
+  }
+
   async linkSessions(parentConversationId: string, childConversationId: string, subagentDescription?: string): Promise<void> {
     await this.throttle();
     return this.guarded(async () => {

@@ -14465,7 +14465,7 @@ async function rebuildOpencodeSession(exportData: ExportResult, cwd: string | un
 }
 
 export async function processOpencodeSession(...args: Parameters<typeof processOpencodeSessionPass>): Promise<void> {
-  return runTranscriptPass(args[0], args[9] ?? opencodeDbPath(args[0]), () => processOpencodeSessionPass(...args));
+  return runTranscriptPass(args[0], args[9] ?? opencodeDbPath(args[0]), () => processOpencodeSessionPass(...args)).then(() => void (opencodeStoreProfileId(args[0], args[9]) && import("./opencodeStoreProfile.js").then((m) => m.recordOpencodeStoreProfile(args[0], args[9], args[4][args[0]], args[1])).catch(() => {})));
 }
 
 async function processOpencodeSessionPass(

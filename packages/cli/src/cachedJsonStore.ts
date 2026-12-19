@@ -38,6 +38,7 @@ export class CachedJsonStore<V> {
   private exitHandlerRegistered = false;
   private prunePromise: Promise<void> | null = null;
   private pruneTouched = new Set<string>();
+  private diskStamp: string | null = null;
 
   private readonly filePath: string;
   private readonly flushDelayMs: number;
@@ -58,6 +59,16 @@ export class CachedJsonStore<V> {
     this.keepOnLoadAsync = opts.keepOnLoadAsync;
   }
 
+  /** The file's mtime and size, or null when there is none. */
+  private stampOfDisk(): string | null {
+    try {
+      const st = fs.statSync(this.filePath);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return null;
+    }
+  }
+
   private readFromDisk(): Record<string, V> {
     try {
       if (fs.existsSync(this.filePath)) {
@@ -72,6 +83,7 @@ export class CachedJsonStore<V> {
 
   private ensureLoaded(): Record<string, V> {
     if (this.cache) return this.cache;
+    this.diskStamp = this.stampOfDisk();
     const data = this.readFromDisk();
 
     if (this.keepOnLoad) {
@@ -111,6 +123,24 @@ export class CachedJsonStore<V> {
   async prune(): Promise<void> {
     this.ensureLoaded();
     await this.prunePromise;
+  }
+
+  /**
+   * Opt-in: pick up keys another process wrote to the file since this store last looked, for a store a second process
+   * also writes (a terminal's `cast` command beside the daemon). One stat when the file did not change. Keys the disk
+   * has are added to the cache, and a key this store changed itself and has not flushed yet keeps its own value.
+   * Nothing is removed: a file that is missing or unreadable leaves the cache as it was.
+   */
+  reloadIfChanged(): void {
+    if (!this.cache) return; // not loaded yet: the first read loads the file
+    const stamp = this.stampOfDisk();
+    if (stamp === null || stamp === this.diskStamp) return;
+    this.diskStamp = stamp;
+    const disk = this.readFromDisk();
+    for (const key of Object.keys(disk)) {
+      if (this.pendingWrites.has(key) || this.pendingDeletes.has(key)) continue;
+      this.cache[key] = disk[key];
+    }
   }
 
   get(key: string): V | undefined {

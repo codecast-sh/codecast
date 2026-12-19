@@ -18,6 +18,7 @@ import {
   resetOpencodeVersionProbeForTests,
   type OpencodeProfileRow,
 } from "./opencodeProfileLaunch.js";
+import { childDone, spawn } from "./proc.js";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 
 let root: string;
@@ -182,9 +183,23 @@ describe("a profile removed from this machine", () => {
     seed(work, "ses_machine");
     seed(work, SES);
     registerOpencodeStore(work, "work");
+    rememberOpencodeStore("ses_machine", work); // the daemon heard it in `work`'s store, which the machine's store holds too
     const fork = (parent: string) => ({ session_id: "ses_child", opencode_profile: null, fork_api: true, parent_session_id: parent });
     expect(await opencodeResumeProblem(server(), fork("ses_machine"), "c2")).toBeUndefined();
     expect(await opencodeResumeProblem(server(), fork(SES), "c2")).toContain("can't be forked");
+  });
+
+  test("a removal made by another process, after the daemon read the list, is seen without a restart", async () => {
+    expect(removedOpencodeProfileOfSession(SES)).toBeNull(); // the daemon's read: the list is cached from here on
+    // `cast opencode profile remove work` in a terminal: a process of its own writes the list and exits.
+    const script = path.join(root, "remove-from-terminal.ts");
+    fs.writeFileSync(script, `import { rememberRemovedProfileSessions } from ${JSON.stringify(path.join(import.meta.dir, "opencodeStorage.ts"))};\nrememberRemovedProfileSessions([${JSON.stringify(SES)}], "work");\n`);
+    const child = spawn(process.execPath, [script], { stdio: "ignore", env: { ...process.env, CODECAST_DIR: configDir() } });
+    expect(await childDone(child)).toBe(0);
+    expect(fs.readFileSync(path.join(configDir(), "opencode-removed-profile-sessions.json"), "utf-8")).toContain(SES);
+    expect(removedOpencodeProfileOfSession(SES)).toBe("work");
+    const s = server({ c1: { opencode_profile: null } });
+    expect(await opencodeResumeProblem(s, { session_id: SES, opencode_profile: null }, "c1")).toContain("removed");
   });
 
   test("the list is capped: the oldest sessions are forgotten first", () => {

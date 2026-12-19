@@ -170,3 +170,27 @@ export function opencodeProfileResumeArgs(conv: Doc<"conversations">, runnerId: 
     ...(conv.opencode_profile && conv.opencode_profile_model ? { opencode_profile_model: conv.opencode_profile_model } : {}),
   };
 }
+
+/** What a daemon that found a session in an OpenCode profile's own store may write onto the row: the profile, and the
+ *  model when it knows one. The row's owner is checked by the caller. Never a different profile than the row has (a
+ *  launch or a person set that one) and never a clear, so a repeat is a no-op; the model is filled only when the row
+ *  has none. A stamp is never undone: even if the machine's own store later gets a copy of the session, the row keeps
+ *  the profile. Returns what the row holds afterwards. */
+export async function stampOpencodeStoreProfile(
+  ctx: { db: any },
+  conv: Pick<Doc<"conversations">, "_id" | "agent_type" | "opencode_profile" | "opencode_profile_model">,
+  profileId: string,
+  model?: string,
+): Promise<{ recorded: boolean; opencode_profile: string }> {
+  if (!isOpencodeProfileId(profileId)) throw new Error("Unknown OpenCode profile");
+  if (model !== undefined && !isOpencodeModelId(model)) throw new Error("Unknown OpenCode model");
+  if (fromConvexAgentType(conv.agent_type) !== "opencode") throw new Error(OPENCODE_PROFILE_NOT_OPENCODE);
+  if (conv.opencode_profile && conv.opencode_profile !== profileId) return { recorded: false, opencode_profile: conv.opencode_profile };
+  const patch = {
+    ...(conv.opencode_profile ? {} : { opencode_profile: profileId }),
+    ...(model && !conv.opencode_profile_model ? { opencode_profile_model: model } : {}),
+  };
+  if (Object.keys(patch).length === 0) return { recorded: false, opencode_profile: profileId };
+  await ctx.db.patch(conv._id, patch);
+  return { recorded: true, opencode_profile: profileId };
+}
