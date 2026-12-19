@@ -133,8 +133,9 @@ async function tellProfileStores(ids: string[]): Promise<void> {
 export async function collectOpencodeProfileInventory(): Promise<DeviceOpencodeProfileInventory> {
   const profiles = await collectOpencodeProfiles();
   await tellProfileStores(profiles.map((p) => p.id));
-  // can_launch stays false until a daemon here starts sessions under these profiles; live_profile is left out.
-  return { hash: hashOpencodeProfiles(profiles), collected_at: Date.now(), profiles, can_launch: false };
+  // can_launch: this daemon starts sessions under these profiles (opencodeProfileLaunch.ts).
+  // live_profile: it reads the session's profile from the server at a launch and honors the one a resume carries.
+  return { hash: hashOpencodeProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true, live_profile: true };
 }
 
 const reporter = createInventoryReporter(collectOpencodeProfileInventory);

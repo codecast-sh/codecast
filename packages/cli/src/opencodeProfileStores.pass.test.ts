@@ -20,6 +20,7 @@ import { opencodeProfileDbPath } from "./opencodeProfileStores.js";
 import type { RetryQueue } from "./retryQueue.js";
 import type { SyncService } from "./syncService.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 
 const AT = Date.parse("2026-09-05T12:00:00.000Z");
@@ -164,4 +165,37 @@ test("a profile watcher that is registered and unregistered over and over never 
     unregister();
     expect(listed).toHaveLength(0);
   }
+});
+
+test("a released watcher's late event reaches no pass, and a live one's does", async () => {
+  const listed: DirEventWatcher[] = [];
+  const store = opencodeDbPath();
+  const passes: string[] = [];
+  const watcher = Object.assign(new EventEmitter(), { start() {}, stop() {} });
+  const unregister = registerTranscriptDirWatcher(watcher as unknown as DirEventWatcher, "OpenCode", async (event) => { passes.push(event.sessionId); }, listed);
+  watcher.emit("session", { sessionId: "ses_live", filePath: "ses_live", store });
+  await pollUntil(() => passes.includes("ses_live"), "the live watcher's event reaches its pass");
+  unregister();
+  // The watcher's own query was still running when its profile went: its event arrives after the release.
+  watcher.emit("session", { sessionId: "ses_late", filePath: "ses_late", store });
+  await new Promise((r) => setTimeout(r, 100));
+  expect(passes).toEqual(["ses_live"]);
+  expect(listed).toHaveLength(0);
+});
+
+test("a released watcher's late events never take a retry registry slot back", async () => {
+  const listed: DirEventWatcher[] = [];
+  const store = opencodeDbPath();
+  const passes: string[] = [];
+  // The owner holds 16 registries: a late event that took its map back would fill them within 16 released watchers.
+  for (let n = 0; n < 20; n++) {
+    const watcher = Object.assign(new EventEmitter(), { start() {}, stop() {} });
+    const unregister = registerTranscriptDirWatcher(watcher as unknown as DirEventWatcher, "OpenCode", async (event) => { passes.push(event.sessionId); }, listed);
+    unregister();
+    // A queued worker reply: the event arrives after the profile's watcher was released.
+    expect(() => watcher.emit("session", { sessionId: `ses_late${n}`, filePath: `${store}#${n}`, store })).not.toThrow();
+  }
+  await new Promise((r) => setTimeout(r, 100));
+  expect(passes).toEqual([]);
+  expect(listed).toHaveLength(0);
 });

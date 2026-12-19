@@ -2,18 +2,24 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { Database } from "bun:sqlite";
 import { Command } from "commander";
 import { groupForToken } from "./commandGroupLookup.js";
+import { childDone, spawn } from "./proc.js";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 import { opencodeProfileDirs, opencodeProfilesRoot } from "./opencodeProfileEnv.js";
+import { removedOpencodeProfileOfSession } from "./opencodeStorage.js";
 import {
   addOpencodeProfile,
   consoleIo,
   listOpencodeProfiles,
-  liveSessionInProfile,
+  profileLiveness,
   opencodeMajorVersion,
+  opencodeProcessesFromPs,
   registerOpencodeCommand,
   removeOpencodeProfile,
+  type ProcessInfo,
+  type ProcessReader,
   type ProfileIo,
 } from "./opencodeProfileCli.js";
 
@@ -37,6 +43,9 @@ afterEach(() => {
 });
 
 const posix = process.platform === "win32" ? describe.skip : describe;
+
+/** The probe's `live` answer as a boolean, for the tests that only ask that. */
+const liveSessionInProfile = async (id: string, read?: ProcessReader): Promise<boolean> => (await profileLiveness(id, read)) === "live";
 
 /** A stand-in `opencode` on PATH: answers --version from a file, and for any other call records its argv and
  *  environment next to itself and exits as the exit file says. It never reads a key. */
@@ -333,6 +342,32 @@ posix("cast opencode profile remove", () => {
     expect(c.out.join("\n")).toContain('Removed profile "work"');
   });
 
+  test("the sessions its store holds go on the removed list, so they are not resumed on the machine's login", async () => {
+    profile("work");
+    const db = new Database(path.join(profileDir("work"), "data", "opencode", "opencode.db"));
+    db.run("CREATE TABLE session(id TEXT, time_updated INTEGER)");
+    for (const [id, t] of [["ses_old", 1], ["ses_new", 2]] as const) db.run("INSERT INTO session VALUES(?,?)", [id, t]);
+    db.close();
+    expect(await removeOpencodeProfile("work", { yes: true }, capture().io)).toBe(0);
+    expect(fs.existsSync(profileDir("work"))).toBe(false);
+    expect(removedOpencodeProfileOfSession("ses_old")).toBe("work");
+    expect(removedOpencodeProfileOfSession("ses_new")).toBe("work");
+    expect(removedOpencodeProfileOfSession("ses_other")).toBeNull();
+  });
+
+  test("a store that cannot be read, or none, still lets it be removed, and the list stays as it was", async () => {
+    profile("work");
+    fs.writeFileSync(path.join(profileDir("work"), "data", "opencode", "opencode.db"), "not a database");
+    const c = capture();
+    expect(await removeOpencodeProfile("work", { yes: true }, c.io)).toBe(0);
+    expect(fs.existsSync(profileDir("work"))).toBe(false);
+    expect(c.err.join("\n")).toContain("Could not read");
+    profile("empty");
+    const e = capture();
+    expect(await removeOpencodeProfile("empty", { yes: true }, e.io)).toBe(0);
+    expect(e.err).toEqual([]);
+  });
+
   test("--yes removes it without asking, and only that profile", async () => {
     profile("work");
     profile("other");
@@ -389,9 +424,148 @@ posix("cast opencode profile remove", () => {
   });
 });
 
-describe("the seam for the launch PR", () => {
-  test("no session can be live in a profile until launches exist", async () => {
+describe("a session live in a profile", () => {
+  const dataOf = (id: string): string => opencodeProfileDirs(id).data;
+  const proc = (pid: number, env: string[] | null, command = "opencode"): ProcessInfo => ({ pid, command, env });
+
+  test("is an opencode process whose environment holds the profile's XDG_DATA_HOME", async () => {
+    const read: ProcessReader = async () => [proc(11, ["PATH=/bin", `XDG_DATA_HOME=${dataOf("work")}`, "HOME=/h"])];
+    expect(await liveSessionInProfile("work", read)).toBe(true);
+    expect(await liveSessionInProfile("other", read)).toBe(false);
+  });
+
+  test("is not one with another profile's tree, the machine's own, a name that only begins the same, or an environment that cannot be read", async () => {
+    const others: ProcessInfo[] = [
+      proc(1, [`XDG_DATA_HOME=${dataOf("work2")}`]),
+      proc(2, [`XDG_DATA_HOME=${dataOf("work")}/opencode`]),
+      proc(3, ["XDG_DATA_HOME=/home/x/.local/share"]),
+      proc(4, ["PATH=/bin", `NOT_XDG_DATA_HOME=${dataOf("work")}`]),
+      proc(5, null),
+    ];
+    expect(await liveSessionInProfile("work", async () => others)).toBe(false);
+  });
+
+  test("a macOS ps line carries its environment after the command, matched on whole entries", async () => {
+    const line = (tail: string): ProcessInfo => proc(7, [`/usr/local/bin/opencode -s ses_x PATH=/bin ${tail}`]);
+    expect(await liveSessionInProfile("work", async () => [line(`XDG_DATA_HOME=${dataOf("work")} HOME=/h`)])).toBe(true);
+    expect(await liveSessionInProfile("work", async () => [line(`HOME=/h XDG_DATA_HOME=${dataOf("work")}`)])).toBe(true);
+    expect(await liveSessionInProfile("work", async () => [line(`XDG_DATA_HOME=${dataOf("work")}x HOME=/h`)])).toBe(false);
+  });
+
+  test("ps eww output is cut into opencode processes only, the interpreter form included, and `cast opencode ...` is not one", async () => {
+    const work = dataOf("work");
+    const ps = [
+      `  101 /usr/local/bin/opencode --standalone PATH=/bin XDG_DATA_HOME=${work} HOME=/h`,
+      `  102 node /usr/lib/opencode --standalone XDG_DATA_HOME=${work}`,
+      `  103 cast opencode profile remove work XDG_DATA_HOME=${work}`,
+      `  104 /bin/zsh -l XDG_DATA_HOME=${work}`,
+      "",
+    ].join("\n");
+    const found = opencodeProcessesFromPs(ps);
+    expect(found.map((p) => p.pid)).toEqual([101, 102]);
+    expect(await liveSessionInProfile("work", async () => found)).toBe(true);
+    expect(await liveSessionInProfile("other", async () => found)).toBe(false);
+  });
+
+  test("a probe that fails is unknown, not live and not clear, and does not throw", async () => {
+    expect(await profileLiveness("work", async () => { throw new Error("ps is gone"); })).toBe("unknown");
+    expect(await profileLiveness("work", async () => [])).toBe("not-live");
+  });
+
+  test("Windows has no probe: unknown, whatever else is on the machine", async () => {
+    expect(await profileLiveness("work", undefined, "win32")).toBe("unknown");
+    expect(await profileLiveness("work", undefined, "freebsd")).toBe("unknown");
+  });
+
+  test("the process asking is never the live one", async () => {
+    expect(await liveSessionInProfile("work", async () => [proc(process.pid, [`XDG_DATA_HOME=${dataOf("work")}`])])).toBe(false);
+  });
+
+  const posixTest = process.platform === "win32" ? test.skip : test;
+  const linux = process.platform === "linux" ? test : test.skip;
+  linux("the default reader finds a real opencode process by its environment, and loses it when it ends", async () => {
+    fs.mkdirSync(dataOf("work"), { recursive: true });
+    // `sleep` started as `opencode`: a harmless process that holds the profile's environment, and runs no OpenCode.
+    const child = spawn("bash", ["-c", "exec -a opencode sleep 30"], { env: { PATH: process.env.PATH, XDG_DATA_HOME: dataOf("work") }, stdio: "ignore" });
+    try {
+      for (let i = 0; i < 50 && !(await liveSessionInProfile("work")); i++) await new Promise((r) => setTimeout(r, 20));
+      expect(await liveSessionInProfile("work")).toBe(true);
+      expect(await liveSessionInProfile("other")).toBe(false);
+    } finally {
+      child.kill();
+      await childDone(child);
+    }
     expect(await liveSessionInProfile("work")).toBe(false);
+  });
+
+  posixTest("stops add and remove, before anything is changed", async () => {
+    profile("work");
+    installStub();
+    const live: ProcessReader = async () => [proc(11, [`XDG_DATA_HOME=${dataOf("work")}`])];
+    const removed = capture(true);
+    expect(await removeOpencodeProfile("work", { yes: true }, removed.io, live)).toBe(1);
+    expect(removed.err.join("\n")).toContain('A session is running in profile "work"');
+    expect(fs.existsSync(profileDir("work"))).toBe(true);
+    const added = capture(true);
+    expect(await addOpencodeProfile("work", added.io, live)).toBe(1);
+    expect(added.err.join("\n")).toContain('A session is running in profile "work"');
+    expect(stubRan()).toBe(false);
+  });
+
+  const broken: ProcessReader = async () => { throw new Error("ps timed out"); };
+
+  posixTest("remove refuses when the probe itself fails, says to retry or pass --force, and deletes nothing", async () => {
+    profile("work");
+    const c = capture(true);
+    expect(await removeOpencodeProfile("work", { yes: true }, c.io, broken)).toBe(1);
+    expect(c.err.join("\n")).toContain("Retry");
+    expect(c.err.join("\n")).toContain("--force");
+    expect(fs.existsSync(profileDir("work"))).toBe(true);
+  });
+
+  posixTest("remove --force goes ahead when the probe fails, but never over a live session", async () => {
+    profile("work");
+    expect(await removeOpencodeProfile("work", { yes: true, force: true }, capture(true).io, broken)).toBe(0);
+    expect(fs.existsSync(profileDir("work"))).toBe(false);
+    profile("work");
+    const live: ProcessReader = async () => [proc(11, [`XDG_DATA_HOME=${dataOf("work")}`])];
+    const c = capture(true);
+    expect(await removeOpencodeProfile("work", { yes: true, force: true }, c.io, live)).toBe(1);
+    expect(c.err.join("\n")).toContain("A session is running");
+    expect(fs.existsSync(profileDir("work"))).toBe(true);
+  });
+
+  posixTest("on Windows remove cannot know, so it refuses without --force and says so", async () => {
+    profile("work");
+    const c = capture(true);
+    expect(await removeOpencodeProfile("work", { yes: true }, c.io, undefined, "win32")).toBe(1);
+    expect(c.err.join("\n")).toContain("cannot check");
+    expect(c.err.join("\n")).toContain("--force");
+    expect(fs.existsSync(profileDir("work"))).toBe(true);
+    expect(await removeOpencodeProfile("work", { yes: true, force: true }, capture(true).io, undefined, "win32")).toBe(0);
+    expect(fs.existsSync(profileDir("work"))).toBe(false);
+  });
+
+  posixTest("add on an unknown probe warns and goes on", async () => {
+    installStub();
+    const c = capture(true);
+    expect(await addOpencodeProfile("work", c.io, broken)).toBe(0);
+    expect(c.err.join("\n")).toContain("Could not check whether a session is running");
+    expect(stubRan()).toBe(true);
+  });
+
+  posixTest("remove also deletes the env file the launch sources, and only that profile's", async () => {
+    profile("work");
+    profile("other");
+    const dir = path.join(root);
+    fs.writeFileSync(path.join(dir, "opencode-profile-work.sh"), "export X=1\n");
+    fs.writeFileSync(path.join(dir, "opencode-profile-other.sh"), "export X=1\n");
+    expect(await removeOpencodeProfile("work", { yes: true }, capture(false).io, async () => [])).toBe(0);
+    expect(fs.existsSync(path.join(dir, "opencode-profile-work.sh"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, "opencode-profile-other.sh"))).toBe(true);
+    // A profile that never launched has no file: removing it is no error.
+    expect(await removeOpencodeProfile("other", { yes: true }, capture(false).io, async () => [])).toBe(0);
+    expect(fs.existsSync(path.join(dir, "opencode-profile-other.sh"))).toBe(false);
   });
 });
 
@@ -413,7 +587,9 @@ describe("the command is loaded on demand", () => {
     const opencode = program.commands.find((c) => c.name() === "opencode")!;
     const profile = opencode.commands.find((c) => c.name() === "profile")!;
     expect(profile.commands.map((c) => c.name())).toEqual(["add", "list", "remove"]);
-    expect(profile.commands[2].options.map((o) => o.long)).toEqual(["--yes"]);
+    expect(profile.commands[2].options.map((o) => o.long)).toEqual(["--yes", "--force"]);
+    expect(profile.commands[2].description()).toContain("Windows");
+    expect(groupForToken("opencode")?.description).toContain("remove <id> [--yes] [--force]");
   });
 
   test("the module starts a process only through proc.ts", () => {

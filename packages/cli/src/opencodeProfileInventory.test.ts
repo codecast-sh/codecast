@@ -170,7 +170,7 @@ describe("privacy", () => {
       expect(wire).not.toContain(leak);
       expect(hashInput).not.toContain(leak);
     }
-    expect(Object.keys(inventory).sort()).toEqual(["can_launch", "collected_at", "hash", "profiles"]);
+    expect(Object.keys(inventory).sort()).toEqual(["can_launch", "collected_at", "hash", "live_profile", "profiles"]);
   });
 
   test("an unreadable config puts no error text or path anywhere", async () => {
@@ -193,11 +193,11 @@ describe("privacy", () => {
 });
 
 describe("the report", () => {
-  test("can_launch is false and live_profile is left out", async () => {
+  test("this daemon starts sessions under the profiles and reads a session's profile at a launch", async () => {
     profile("go");
     const inventory = await collectOpencodeProfileInventory();
-    expect(inventory.can_launch).toBe(false);
-    expect(inventory).not.toHaveProperty("live_profile");
+    expect(inventory.can_launch).toBe(true);
+    expect(inventory.live_profile).toBe(true);
   });
 
   test("the hash is the same across runs and follows the profiles and their models", async () => {

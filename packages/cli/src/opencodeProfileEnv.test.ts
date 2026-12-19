@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
-import { opencodeProfileDirs, opencodeProfileEnv, opencodeProfilesRoot } from "./opencodeProfileEnv.js";
+import { opencodeProfileDirs, opencodeProfileEnv, opencodeProfileKeptNames, opencodeProfilesRoot } from "./opencodeProfileEnv.js";
 
 let root: string;
 let saved: NodeJS.ProcessEnv;
@@ -31,6 +31,10 @@ const KEPT = [
   "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "SSH_AUTH_SOCK",
   "DISPLAY", "WAYLAND_DISPLAY", "BROWSER",
   "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ComSpec", "PATHEXT",
+  "EDITOR", "VISUAL", "ZDOTDIR",
+  "WINDIR", "SystemDrive", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME", "ALLUSERSPROFILE", "PUBLIC",
+  "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)",
+  "CommonProgramW6432", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS", "PSModulePath",
 ];
 
 /** Names the code never mentions, and ones OpenCode reads: none may reach a profile. */
@@ -141,5 +145,12 @@ describe("the profile environment", () => {
     expect(env.XDG_DATA_HOME).toBe(opencodeProfileDirs("work").data);
     expect(process.env.OPENROUTER_API_KEY).toBe(fake("openrouter"));
     expect(process.env.XDG_DATA_HOME).toBe("/machine/data");
+  });
+
+  test("the kept names the pane shell scrub is built from are the same names", () => {
+    const { names, prefix } = opencodeProfileKeptNames();
+    expect(prefix).toBe("LC_");
+    for (const name of KEPT.filter((n) => !n.startsWith("LC_"))) expect(names).toContain(name);
+    expect(names.some((n) => /KEY|TOKEN|SECRET/i.test(n))).toBe(false);
   });
 });

@@ -217,7 +217,7 @@ import {
 import { TranscriptDirWatcher, transcriptDirWatcherConfig, agentSessionFromTranscriptPath, decodeGrokCwdSlug, type TranscriptDirEvent, type DirEventWatcher } from "./transcriptDirWatcher.js";
 import {
   OpencodeStorageWatcher,
-  opencodeDbPath, opencodeCountKey, opencodeStoreProfileId, opencodeProfileResumeRefusal, launchedInOpencodeStore, setOpencodeStoreHost,
+  opencodeDbPath, opencodeCountKey, opencodeStoreProfileId, launchedInOpencodeStore, setOpencodeStoreHost,
   assembleOpencodeSession,
   sessionExistsInOpencodeDb,
   resolveOpencodeSessionCwd,
@@ -7778,6 +7778,7 @@ async function executeRemoteCommand(
         const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
         const codexLaunch = agentType === "codex" ? await import("./codexProfileLaunch.js") : null;
         const codexProfile = codexLaunch ? await codexLaunch.codexProfileLaunchFor(syncServiceRef, conversationId, codexLaunch.requestedCodexProfile(parsed)) : null; // the same for Codex
+        const opencodeProfile = agentType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).startOpencodeProfileLaunch(syncServiceRef, conversationId, parsed) : null; // and for OpenCode, which also needs v2
         // One backend per conversation. A cross-agent reconfigure (Codex<->Claude)
         // or a same-agent restart enqueues a fresh start_session; tear down whatever
         // backend is currently bound BEFORE spawning so the prior agent's app-server
@@ -7858,7 +7859,7 @@ async function executeRemoteCommand(
             }
           }
         }
-        let binaryArgs = sanitizeBinaryArgs(rawLaunchArgs);
+        let binaryArgs = opencodeProfile ? opencodeProfile.args(sanitizeBinaryArgs(rawLaunchArgs)) : sanitizeBinaryArgs(rawLaunchArgs);
         // Export the per-session stable-context choice (and the conversation id,
         // so the SessionStart hook records against it directly with no lookup
         // race). Values are validated above / Convex ids — shell-safe tokens.
@@ -7891,14 +7892,14 @@ async function executeRemoteCommand(
           : `${launchScrub}${launchTokenEnvPart}${wtEnv}${stableEnv}`;
         // Managed provider keys (opencode/pi) are sourced from a 0600 file so the
         // key never lands in `ps`/the pane; "" when nothing is managed (pl-207).
-        const keyPrefix = providerKeySourcePrefix(agentType, CONFIG_DIR);
+        const keyPrefix = opencodeProfile ? "" : providerKeySourcePrefix(agentType, CONFIG_DIR); // a profile never meets the machine's keys
         // Same file-not-argv rule for the per-session Claude account store.
         // An empty prefix means the account did not resolve to a launch file and
         // the launch falls back to the keychain login — which the OAuth refresh
         // gate must then treat as held. Attribute what runs, not what was asked.
         const { prefix: accountPrefix, account: launchedAccount } = agentType === "claude"
           ? claudeProfile ?? launchAccountPrefix(requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
-          : { prefix: "", account: undefined };
+          : { prefix: opencodeProfile?.prefix ?? "", account: undefined };
         // Launch through the disclaim wrapper so the agent is TCC
         // self-responsible: privacy prompts name the agent (its own signed
         // identity), not codecast/bun (see disclaim.ts). The wrapper execs
@@ -8135,6 +8136,7 @@ async function executeRemoteCommand(
               startedAt: Date.now(),
               agentType,
               sessionId: initialManagedSessionId,
+              ...(opencodeProfile ? { opencodeProfile: opencodeProfile.id } : {}),
               worktreeName: worktreeResult?.worktreeName,
               worktreeBranch: worktreeResult?.worktreeBranch,
               worktreePath: worktreeResult?.worktreePath,
@@ -8995,6 +8997,7 @@ async function executeRemoteCommand(
         // Before the first write or teardown below, so a refused resume leaves the session as it was.
         if (fromConvexAgentType(parsed.agent_type) === "claude" && (error = await claudeProfileProblem(syncServiceRef, conversationId, carriedClaudeProfile(parsed)))) break;
         if (fromConvexAgentType(parsed.agent_type) === "codex" && (error = await (await import("./codexProfileLaunch.js")).codexResumeProblem(syncServiceRef, parsed, conversationId, recordedCodexProfile(conversationId)))) break;
+        if (fromConvexAgentType(parsed.agent_type) === "opencode" && (error = await (await import("./opencodeProfileLaunch.js")).opencodeResumeProblem(syncServiceRef, parsed, conversationId))) break; // also refuses a fork, rebuild or switch of a profile session
         if (conversationId) {
           folderFetchFailures.forgetConversation(conversationId);
           (await import("./sessionTransfer.js")).forgetSessionFetchFailures(conversationId);
@@ -26644,10 +26647,10 @@ export async function buildClaudeResumeCommand(a: {
  * what keeps the disclaimer's plain-argv exec contract.
  */
 function resumeLaunchLine(a: {
-  agentType: AgentClientId; cwd: string; pane: string; sessionId: string; resumeAccountPrefix: string; resumeCmd: string;
+  agentType: AgentClientId; cwd: string; pane: string; sessionId: string; resumeAccountPrefix: string; resumeCmd: string; profiled?: boolean;
 }): string {
   const env = buildResumeEnvPrefix(a.agentType, a.cwd, launchTokenLedger().issue(a.pane, a.sessionId), { effortSet: /(^|\s)--effort\s/.test(a.resumeCmd) });
-  return `${a.resumeAccountPrefix}${providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${a.resumeCmd}`;
+  return `${a.resumeAccountPrefix}${a.profiled ? "" : providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${a.resumeCmd}`;
 }
 
 /** The id a finished resume runs under: a forked session's runs a UUID copy of its transcript. */
@@ -26770,12 +26773,8 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // needed only when the store lacks the session (cross-device, or a synthetic
   // fork key) — an existing session resumes as-is.
   const storeLacksSession = storeOwnedResumeType === "opencode" && !sessionExistsInOpencodeDb(sessionId);
-  const profileRefusal = storeOwnedResumeType === "opencode" ? opencodeProfileResumeRefusal(sessionId) : null;
-  if (profileRefusal) {
-    logDelivery(`Not resuming ${sessionId.slice(0, 8)}: ${profileRefusal}`);
-    if (conversationId) syncServiceRef?.setSessionError(conversationId, `Can't resume: ${profileRefusal}`).catch(() => {});
-    return false;
-  }
+  // Under a profile the launch is made here, before any rebuild, kill or relocation: a profile that cannot launch, or whose store lacks the session, throws with nothing changed.
+  const opencodeProfile = storeOwnedResumeType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).opencodeResumeLaunch(syncServiceRef, conversationId, sessionId, true) : null;
   // The real transcript from the machine that ran it beats a regenerated one,
   // which has no tool results and no session folder (sessionTransfer.ts).
   if (!sessionFile && !forkFromSessionId && conversationId && (agentTypeHint ?? "claude") === "claude" && syncServiceRef) {
@@ -27008,6 +27007,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   const live = await resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession);
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
+  [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing
 
   try {
     await relocateForeignOccupant(tmuxSession, sessionId, agentType);
@@ -27044,7 +27044,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     // account just like a fresh launch does.
     await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
 
-    const launchLine = resumeLaunchLine({ agentType, cwd, pane: tmuxSession, sessionId, resumeAccountPrefix, resumeCmd });
+    const launchLine = resumeLaunchLine({ agentType, cwd, pane: tmuxSession, sessionId, resumeAccountPrefix, resumeCmd, profiled: !!opencodeProfile });
     const releaseSpawn = await accountLifecycleGate.acquireResume(agentType);
     try {
       await typeIntoPane(tmuxSession, launchLine);
@@ -27772,10 +27772,11 @@ async function launchBlankAgentPane(opts: {
   // launch falls into the project's dontAsk default with every tool denied.
   const args = sanitizeBinaryArgs(buildBlankLaunchArgs(agentType, config, sessionId));
   // Same account rule as every other Claude launch (blankLaunchAccount).
-  const account = agentType === "claude"
+  const account: { prefix: string; account?: string; model?: string; launchArgs?: (args: string[]) => string[]; opencodeProfile?: string } = agentType === "claude"
     ? await blankLaunchAccount(conversationId)
-    : { prefix: "", account: undefined as string | undefined, model: undefined as string | undefined };
-  const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))} ${[binary, ...args, ...claudeProfileModelArgs(undefined, account.model)].join(" ")}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
+    : agentType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).opencodeBlankLaunch(syncServiceRef, conversationId) // a profile's conversation starts blank under its profile
+    : { prefix: "" };
+  const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))} ${[binary, ...(account.launchArgs?.(args) ?? args), ...claudeProfileModelArgs(undefined, account.model)].join(" ")}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
   const raced = opts.beforeSpawn?.();
   if (raced) return { entry: raced, started: false };
 
@@ -27791,7 +27792,7 @@ async function launchBlankAgentPane(opts: {
   }
   await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
   await typeIntoPane(tmuxSession, cmdText);
-  const entry: StartedSessionInfo = { tmuxSession, projectPath: cwd, startedAt: Date.now(), agentType, sessionId };
+  const entry: StartedSessionInfo = { tmuxSession, projectPath: cwd, startedAt: Date.now(), agentType, sessionId, ...(account.opencodeProfile ? { opencodeProfile: account.opencodeProfile } : {}) };
   startedSessionTmux.set(conversationId, entry);
   discoverAndLinkSession(conversationId, tmuxSession, cwd).catch(err => {
     log(`Session discovery failed for ${conversationId.slice(0, 12)}: ${err}`);
@@ -30042,21 +30043,19 @@ export function registerTranscriptDirWatcher(
   watchers: DirEventWatcher[],
 ): () => void {
   const syncs = new Map<string, InvalidateSync>();
-  watcher.on("ready", () => {
-    log(`${label} watcher ready`);
-  });
+  let released = false;
+  watcher.on("ready", () => log(`${label} watcher ready`));
   watcher.on("session", (event) => {
-    if (transcriptEventHeld(`${label} session`, event.sessionId)) return;
+    if (released || transcriptEventHeld(`${label} session`, event.sessionId)) return; // a released watcher's late event reaches no pass
     const file = label === "OpenCode" ? event.store ?? opencodeDbPath(event.sessionId) : path.resolve(event.filePath);
     transcriptRetrySync(syncs, event.filePath, { client: label.toLowerCase(), file, sessionId: event.sessionId }, () => pass(event)).invalidate();
   });
-  watcher.on("error", (error: Error) => {
-    logError(`${label} watcher error`, error);
-  });
+  watcher.on("error", (error: Error) => logError(`${label} watcher error`, error));
   watchers.push(watcher);
   watcher.start();
   // A stopped watcher leaves the list and frees its retry registry, so a profile that comes and goes piles up neither.
   return () => {
+    released = true;
     const at = watchers.indexOf(watcher);
     if (at >= 0) watchers.splice(at, 1);
     transcriptRetryOwners.release(syncs);
@@ -34603,6 +34602,7 @@ async function main(): Promise<void> {
           const rawAgent = typeof msg.conversation_agent_type === "string" ? msg.conversation_agent_type : undefined;
           const agentType = rawAgent ? fromConvexAgentType(rawAgent) : undefined;
           if (msg.conversation_codex_profile !== undefined && (agentType ?? "codex") === "codex") (await import("./codexProfileLaunch.js")).noteCodexProfileOfMessage(msg.conversation_id, msg); // the profile rides the message: no server read to learn it
+          if (msg.conversation_opencode_profile !== undefined && agentType === "opencode") (await import("./opencodeProfileLaunch.js")).noteOpencodeProfileOfMessage(msg.conversation_id, msg); // and a restart or switch that follows takes it from here
           const timeoutMs = deliveryTimeoutMsFor(messageContent, agentType, DELIVERY_TIMEOUT_MS);
           messagesInFlight.set(msg._id, { ts: Date.now(), conversationId: msg.conversation_id, ttlMs: timeoutMs + IN_FLIGHT_GRACE_MS, owner });
           // Read by the SDK delivery for this attempt only: whoever owns the message when the attempt ends clears it.
