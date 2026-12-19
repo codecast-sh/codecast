@@ -8,6 +8,7 @@ import {
   prepareLaunchStableContext,
   runStableContextServed,
   refreshStableCache,
+  warmStableCaches,
   whereForNewSession,
   prioritiesContextOf,
   STABLE_CONTEXT_BUDGET,
@@ -200,6 +201,29 @@ describe("stable-context at session start", () => {
     expect(built!.text).toContain("<org-context");
     expect(built!.text).not.toContain("<stable-context");
     expect(built!.stale).toBe(true);
+  });
+
+  test("the warmer refreshes only folders that exist and were used lately, and drops removed ones", async () => {
+    const cacheDir = scratch();
+    const live = fs.mkdtempSync(path.join(cacheDir, "live-"));
+    const idle = fs.mkdtempSync(path.join(cacheDir, "idle-"));
+    const removed = path.join(cacheDir, "removed");
+    fs.mkdirSync(removed);
+    globalThis.fetch = serve();
+    for (const cwd of [live, idle, removed]) await refreshStableCache(config, { mode: "team", global: false, cwd, cacheDir });
+    fs.rmSync(removed, { recursive: true });
+    const files = () => fs.readdirSync(cacheDir).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
+    const cwdOf = (n: string) => JSON.parse(fs.readFileSync(path.join(cacheDir, n), "utf8")).opts.cwd as string;
+    const now = Date.now() + 11 * 60_000;
+    const idleFile = path.join(cacheDir, files().find((n) => cwdOf(n) === idle)!);
+    const sevenHoursAgo = new Date(now - 7 * 60 * 60_000);
+    fs.utimesSync(idleFile, sevenHoursAgo, sevenHoursAgo);
+    const asked: string[] = [];
+    const inner = serve();
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => { asked.push(String(input)); return inner(input as string, init); }) as typeof fetch;
+    expect(await warmStableCaches(config, cacheDir, now)).toBe(1);
+    expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
+    expect(asked.some((u) => u.endsWith("/cli/org/where"))).toBe(true);
   });
 
   test("a workspace with priorities on says how to act on the person's own, with or without roles", async () => {
