@@ -613,10 +613,11 @@ export function orgIntentSatisfied(tree: OrgTree | null, intent: OrgIntent, chan
     case "moveBack": return moveBackEchoed(tree, intent);
     case "moveSession": {
       const parent = orgSessionParent(tree, intent.conversation_id);
-      // A session beyond the target's top N cannot be seen in the snapshot at
-      // all; the echo is then indistinguishable from the old shape, so the
-      // intent stays until its TTL. Visible under the target = confirmed.
-      return !!parent && sameParent(parent, intent.target);
+      // Visible under the target = confirmed. A session beyond every top N
+      // cannot be seen at all, and a replay without its row cannot place it
+      // either, so holding the intent would only end in an expiry notice for
+      // a move that may well have landed: the tree is the server's word.
+      return !parent || sameParent(parent, intent.target);
     }
     case "moveRole": {
       const role = tree.roles.find((r) => r._id === intent.role_id);
@@ -978,7 +979,9 @@ export function pruneOrgIntents(draft: Pick<OrgDraft, "orgTree" | "orgIntents" |
     if (i.kind === "undoChange" && orgIntentSatisfied(draft.orgTree as OrgTree, i, undefined, undefined, draft.orgLog)) continue;
     const aged = now - i.at >= ORG_INTENT_TTL_MS;
     if (aged) {
-      revertOrgIntent(draft, i);
+      // An aged line intent is no sign the write failed (the tree never
+      // carries the slug): it stops replaying, and the tab reads the server.
+      if (i.kind !== "line") revertOrgIntent(draft, i);
       const text = orgIntentNoticeText(i, "expired");
       if (text) draft.orgIntentNotice = { text, at: now };
       continue;
