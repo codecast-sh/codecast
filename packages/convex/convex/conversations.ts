@@ -25,6 +25,7 @@ import { cloudPlacementFor,
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
+import { refuseOpencodeProfileFork } from "./opencodeProfileLaunch";
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, claudeProfileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
@@ -6038,6 +6039,7 @@ export const forkConversation = mutation({
     if (isHostedAgentType(original.agent_type)) {
       throw new Error("A hosted assistant conversation cannot be forked");
     }
+    refuseOpencodeProfileFork(original, authUserId, original.agent_type);
 
     // The fork is owned by authUserId, a DIFFERENT user than the original's
     // owner. team_id must be resolved under the FORKER's own directory mappings,
@@ -6368,6 +6370,7 @@ export const forkFromMessage = mutation({
     // to the parent's owner device (it has the JSONL and the checkout). Falls
     // back to project-root routing when the parent has no live owner.
     // A fork under the source's provider profile stays on the source's machine, or is refused here.
+    refuseOpencodeProfileFork(original, userId, daemonAgentType);
     const profileTarget = await claudeProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id) ?? await codexProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id);
     const ownerTarget = profileTarget ?? args.cloud_device_id ?? await resolveOwnerDevice(ctx, userId, {
       projectPath: original.project_path,
