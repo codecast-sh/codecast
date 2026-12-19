@@ -76,7 +76,7 @@ test("without a pick handler the rows are plain and the number is a badge", asyn
   unmount();
 });
 
-test("the single answer controls render the rows and a typed answer line, not a pill per option", async () => {
+test("the single answer controls render an open box for the person's words, then the rows, not a pill per option", async () => {
   const answers: any[] = [];
   const decision: any = { _id: "d1", options, kind: "single", status: "pending", blocking: false, default_option: 1 };
   const { container, unmount } = await mount(<DecisionAnswerControls decision={decision} onAnswer={(a) => answers.push(a)} keys recommendation={0} size="compact" />);
@@ -84,7 +84,9 @@ test("the single answer controls render the rows and a typed answer line, not a 
   expect(rows.length).toBe(3);
   expect(rows[0].textContent).toContain("recommended");
   expect(rows[1].textContent).toContain("Proceeding with this");
-  expect(container.textContent).toContain("answer in your own words");
+  const box = container.querySelector("textarea");
+  expect(box?.getAttribute("placeholder")).toContain("Answer in your own words");
+  expect(!!(box!.compareDocumentPosition(rows[0]) & 4)).toBe(true); // DOCUMENT_POSITION_FOLLOWING
   await act(() => { (rows[2] as HTMLElement).click(); });
   expect(answers).toEqual([{ index: 2 }]);
   unmount();

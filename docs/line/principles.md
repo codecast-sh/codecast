@@ -136,6 +136,14 @@ Why: an action that makes its item vanish, leaves the old selection in place or 
 
 Evidence [CC-design-1, CC-store-1]: 11 corrections across 11 sessions: codecast/55c400b3, codecast/7d29c234, codecast/76fe128d, codecast/39df5298, codecast/8e5223fc, codecast/8561dae2, codecast/c96a9c00, codecast/1f3d41ae, codecast/88643666, codecast/3908e2bc, codecast/dfcace80.
 
+### CC-design-5 Every question takes a free answer, shown first
+
+Wherever the product asks a person something, the most visible way to respond is to answer in their own words or to open the session behind the question. The offered options are shortcuts beside that, on every surface that draws the question: a box to type in is open before anyone clicks and comes ahead of the options, and a question that cannot take words (a permission prompt, a terminal dialog, a run's gate) leads with a button that opens the session.
+
+Why: options an agent wrote rarely hold the answer a person has in mind, and a free answer hidden behind a link or a Revise press makes them pick a near miss or give up on the card.
+
+Evidence: 3 corrections across 3 sessions: codecast/b2a3d34d, codecast/7f1330b9, codecast/3904ca65.
+
 ## Product
 
 ### CC-product-1 Defaults just work
