@@ -2090,6 +2090,11 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     await (ctx as any).runMutation(api.projects.webUpdate, { id, ...charterWire(fields) });
   },
 
+  // Your icon for a repo (projects.setRepoIcon): the store paints the row, this is the authoritative write.
+  setRepoIcon: async (ctx, userId, [repoKey, choice]: [string, string]) => {
+    await (ctx as any).runMutation(api.projects.setRepoIcon, { repo_key: repoKey, choice });
+  },
+
   // An edit of a project's .codecast/line.toml from /line/settings (pl-838).
   // The file is the truth, so the store's paint is only a preview: this asks
   // the daemon on the machine that published the profile to apply the edits

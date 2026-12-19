@@ -2,7 +2,8 @@ import { cleanMetrics, metricArgValidator, requireSeries, type MetricArg } from 
 import { v } from "convex/values";
 import { charterPatch, projectCharterArgs } from "./lib/orgCharter";
 import type { Id } from "./_generated/dataModel";
-import { internalMutation, mutation, query } from "./functions";
+import { action, internalMutation, internalQuery, mutation, query } from "./functions";
+import { internal } from "./_generated/api";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -12,6 +13,7 @@ import { projectCountsFor } from "./lib/projectTaskCounts";
 import { PROJECT_INSTRUCTIONS_MAX, utf8Bytes } from "@codecast/shared/contracts/projectContext";
 import { syncProjectTriggers } from "./lib/agentTaskRows";
 import { checkedProjectIcon } from "./lib/projectIcon";
+import { checkedGuessReport, guessIsCurrent, ownRepoIcons, recordGuess, setChoice } from "./lib/userRepoIcons";
 import {
   canAccessProject,
   canAccessTask,
@@ -419,5 +421,60 @@ export const backfillShortIds = internalMutation({
       minted++;
     }
     return { minted, cursor: page.continueCursor, done: page.isDone };
+  },
+});
+
+// ── Repo icons (lib/userRepoIcons.ts) ──
+
+/** The daemon's guess for a repo: a small PNG from the checkout, kept as a storage object so no list ever carries its bytes. Stores the guess only, so a pick or the letter tile stays. An unchanged hash stores nothing. */
+export const reportRepoIcon = action({
+  args: { api_token: v.string(), repo_key: v.string(), hash: v.string(), png: v.string() },
+  handler: async (ctx, args): Promise<{ stored: boolean }> => {
+    const { repoKey, bytes } = checkedGuessReport(args);
+    const gate: { userId: Id<"users">; current: boolean } | null = await ctx.runQuery(internal.projects.repoIconGate, { api_token: args.api_token, repo_key: repoKey, hash: args.hash });
+    if (!gate) throw new Error("Unauthorized");
+    if (gate.current) return { stored: false };
+    const storageId = await ctx.storage.store(new Blob([bytes as unknown as ArrayBuffer], { type: "image/png" }));
+    try {
+      return await ctx.runMutation(internal.projects.recordRepoIconGuess, { user_id: gate.userId, repo_key: repoKey, hash: args.hash, storage_id: storageId });
+    } catch (err) {
+      await ctx.storage.delete(storageId).catch(() => {});
+      throw err;
+    }
+  },
+});
+
+/** Who a report's token is, and whether their row already holds the hash. */
+export const repoIconGate = internalQuery({
+  args: { api_token: v.string(), repo_key: v.string(), hash: v.string() },
+  handler: async (ctx, args): Promise<{ userId: Id<"users">; current: boolean } | null> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) return null;
+    return { userId: auth.userId, current: await guessIsCurrent(ctx, auth.userId, args.repo_key, args.hash) };
+  },
+});
+
+export const recordRepoIconGuess = internalMutation({
+  args: { user_id: v.id("users"), repo_key: v.string(), hash: v.string(), storage_id: v.id("_storage") },
+  handler: async (ctx, args): Promise<{ stored: boolean }> =>
+    await recordGuess(ctx, args.user_id, { repo_key: args.repo_key, hash: args.hash, storage_id: args.storage_id }),
+});
+
+/** Your own repo icons. */
+export const listRepoIcons = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    return userId ? await ownRepoIcons(ctx, userId) : [];
+  },
+});
+
+/** Your choice for a repo: "guess", "letter", or an icon (glyph, emoji, uploaded image). */
+export const setRepoIcon = mutation({
+  args: { repo_key: v.string(), choice: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return await setChoice(ctx, userId, args.repo_key, args.choice);
   },
 });
