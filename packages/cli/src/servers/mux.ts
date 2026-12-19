@@ -37,6 +37,10 @@ export type LaneAccess = {
   isRejected: (name: string) => boolean;
   noteRejected: (name: string) => void;
   log: (line: string) => void;
+  /** Call `cb` after the stored servers were read again and differ. Returns the way to stop. */
+  onReload: (cb: () => void) => () => void;
+  /** What a server's connection is made with (address, user, sign-in): a change means its subscriptions must be opened again. Undefined when it is no longer stored. */
+  identity: (name: string) => string | undefined;
 };
 
 /** `args` as `server` takes them: its token for the default's, its user for the default's. The default server's args pass untouched. */
@@ -130,11 +134,22 @@ export class MuxSubscriptionClient {
     if (!FEED_QUERIES.has(name)) return this.access.subscription(DEFAULT_SERVER).onUpdate(name, args, cb, onError);
     const latest = new Map<string, unknown[]>();
     const unsubs = new Map<string, () => void>();
-    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    // What each server's subscription was opened with: a server stored under the same name with another address or sign-in is another subscription.
+    const opened = new Map<string, string | undefined>();
     let closed = false;
     const publish = () => cb([...latest.values()].flat());
+    const stop = (server: string): void => {
+      clearTimeout(timers.get(server));
+      timers.delete(server);
+      try { unsubs.get(server)?.(); } catch { /* already gone */ }
+      unsubs.delete(server);
+      opened.delete(server);
+      latest.delete(server);
+    };
     const open = (server: string): void => {
       if (closed) return;
+      opened.set(server, this.access.identity(server));
       try {
         const own = server === DEFAULT_SERVER;
         unsubs.set(server, this.access.subscription(server).onUpdate(name, argsFor(this.access, server, args), (rows: unknown) => {
@@ -154,14 +169,33 @@ export class MuxSubscriptionClient {
       if (isAuthError(err)) this.access.noteRejected(server);
       else this.access.log(`[SERVERS] ${server}: subscription to ${String(name)} failed: ${err instanceof Error ? err.message : String(err)}`);
       if (closed) return;
-      const timer = setTimeout(() => { timers.delete(timer); if (!this.access.isRejected(server)) open(server); }, LANE_RETRY_MS);
+      const timer = setTimeout(() => {
+        timers.delete(server);
+        opened.delete(server);
+        if (!this.access.isRejected(server) && this.access.names().includes(server)) open(server);
+      }, LANE_RETRY_MS);
       timer.unref?.();
-      timers.add(timer);
+      timers.set(server, timer);
+    };
+    // The stored servers changed: close what was removed or signed in again, open what was added or is new.
+    const follow = (): void => {
+      if (closed) return;
+      const want = this.access.names();
+      let dropped = false;
+      for (const server of [...opened.keys()]) {
+        if (server === DEFAULT_SERVER || (want.includes(server) && opened.get(server) === this.access.identity(server))) continue;
+        stop(server);
+        dropped = true;
+      }
+      if (dropped) publish();
+      for (const server of want) if (!opened.has(server) && (server === DEFAULT_SERVER || !this.access.isRejected(server))) open(server);
     };
     for (const server of this.access.names()) open(server);
+    const off = this.access.onReload(follow);
     return () => {
       closed = true;
-      for (const t of timers) clearTimeout(t);
+      off();
+      for (const t of timers.values()) clearTimeout(t);
       for (const u of unsubs.values()) { try { u(); } catch { /* already gone */ } }
     };
   }

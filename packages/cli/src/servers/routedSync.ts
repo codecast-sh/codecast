@@ -153,6 +153,8 @@ export class RoutedSync {
   private readonly proxy: SyncService;
   private echoes: Parameters<SyncService["setDeliveryEchoes"]>[0] = null;
   private readonly rejected = new Set<string>();
+  /** Closes a service's subscription socket if one was opened, by server name. */
+  private readonly sockets = new Map<string, () => void>();
   private state: RuleState;
   private stamp: string;
   private checkedAt = 0;
@@ -185,6 +187,7 @@ export class RoutedSync {
     this.stamp = stamp;
     const next = source.load();
     const was = this.state.lanes;
+    const retired: Array<() => void> = [];
     for (const name of [...this.services.keys()]) {
       if (name === DEFAULT_SERVER) continue;
       const before = was.get(name);
@@ -192,12 +195,17 @@ export class RoutedSync {
       if (after && before && before.url === after.url && before.token() === after.token() && before.userId === after.userId) continue;
       this.services.delete(name);
       this.rejected.delete(name);
+      const close = this.sockets.get(name);
+      if (close) retired.push(close);
+      this.sockets.delete(name);
     }
     this.state = next;
     this.deps.log(`[SERVERS] servers.json changed: ${next.lanes.size} extra server(s), ${next.rules.length} folder rule(s)${next.heldAll ? ", unreadable: folders are held" : next.problems.length ? `, ${next.problems[0]}` : ""}`);
     for (const listener of [...this.listeners]) {
       try { listener(); } catch (err) { this.deps.log(`[SERVERS] reload listener failed: ${err instanceof Error ? err.message : String(err)}`); }
     }
+    // After the listeners have let go of their subscriptions: a server that was removed or signed in again keeps no open connection on the old sign-in.
+    for (const close of retired) close();
   }
 
   /** Call `listener` after servers.json is read again and differs. Returns the way to stop. */
@@ -272,6 +280,13 @@ export class RoutedSync {
     const svc = this.deps.make(lane);
     if (this.echoes) svc.setDeliveryEchoes(this.echoes);
     svc.setTokenRejectionHooks({ rejected: () => this.noteRejected(name), blocked: () => this.rejected.has(name) });
+    // Whoever opens the service's subscription socket (the feeds, the lane's commands), it is closed with the service.
+    if (typeof svc.getSubscriptionClient === "function") {
+      const openSocket = svc.getSubscriptionClient.bind(svc);
+      let socket: ReturnType<typeof openSocket> | undefined;
+      svc.getSubscriptionClient = () => (socket ??= openSocket());
+      this.sockets.set(name, () => { void Promise.resolve(socket?.close()).catch(() => {}); });
+    }
     this.services.set(name, svc);
     return svc;
   }
@@ -390,6 +405,12 @@ export class RoutedSync {
       isRejected: (name) => this.isRejected(name),
       noteRejected: (name) => this.noteRejected(name),
       log: this.deps.log,
+      onReload: (cb) => this.onReload(cb),
+      identity: (name) => {
+        if (name === DEFAULT_SERVER) return DEFAULT_SERVER;
+        const lane = this.laneEntry(name);
+        return lane ? [lane.url, lane.userId, lane.token()].join("\0") : undefined;
+      },
     };
   }
 
