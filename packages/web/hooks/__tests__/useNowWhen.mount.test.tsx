@@ -43,7 +43,14 @@ test("N rows share one timer and re-render only on a threshold crossing", async 
   try {
     await act(async () => { root.render(<>{renders.map((_, i) => <Row key={i} i={i} />)}</>); });
     expect(intervals).toBe(1);
-    await act(async () => { await new Promise((r) => setTimeout(r, 160)); });
+    // Wait for row 0's crossing rather than a fixed span: on a busy CI host a
+    // 25ms interval can fire late enough that a fixed 160ms window ends first.
+    const deadline = Date.now() + 3_000;
+    while (renders[0] < 2 && Date.now() < deadline) {
+      await act(async () => { await new Promise((r) => setTimeout(r, INTERVAL)); });
+    }
+    // A few more ticks past the crossing: no row renders again.
+    await act(async () => { await new Promise((r) => setTimeout(r, INTERVAL * 4)); });
     expect(renders[0]).toBe(2);
     expect(renders.slice(1)).toEqual([1, 1, 1, 1]);
   } finally {
