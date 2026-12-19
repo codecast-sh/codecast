@@ -24,7 +24,7 @@ import { LineDecision } from "../line/widgets/LineDecision";
 import { useDecisionView } from "../../hooks/useDecisionView";
 import { useDecisionRows } from "../../hooks/useDecisionRows";
 import { useSyncTeamDecisions, useSyncTeamLineDecisions } from "../../hooks/useSyncSessionDecisions";
-import { isFlowDecision, isTerminalAsk, terminalAskRow } from "../../lib/decisions/decisionRows";
+import { isFlowDecision, isTerminalAsk, openDecisionId, terminalAskRow } from "../../lib/decisions/decisionRows";
 import { useInboxStore } from "../../store/inboxStore";
 import { DECISION_SET_PARAM, decisionSetHref, parseDecisionSet, setPosition } from "../../lib/decisions/decisionSet";
 import type { SessionDecisionItem } from "../../store/inboxStore";
@@ -103,7 +103,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
       rows={rows}
       routeOf={routeOf}
       renderPreview={(d, onClose) => (isTerminalAsk(d) ? null : <DecisionPeek d={d} onClose={onClose} />)}
-      activeItemId={activeId ? rows.mine.find((d) => d.short_id === activeId || d._id === activeId)?._id : undefined}
+      activeItemId={openDecisionId(rows, activeId)}
       savedViews
       publishOrder={!cards}
       headerExtra={<>
