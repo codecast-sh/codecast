@@ -58,9 +58,9 @@ cast opencode profile list
 cast opencode profile remove work
 ```
 
-`add` creates the profile and runs OpenCode's own `auth login` in your terminal. You type the key into OpenCode's prompt, so it never passes through Codecast. Profiles need OpenCode v2, and on v1 the command stops and asks you to update OpenCode. `list` shows each profile with the number of models its config names. `remove` asks before it deletes the profile's folder and its login, and `--yes` skips the question. Run from a script with no terminal, it needs `--yes`. A profile name is lowercase letters, digits, dots, dashes and underscores.
+`add` creates the profile and runs OpenCode's own `auth login` in your terminal. You type the key into OpenCode's prompt, so it never passes through Codecast. Profiles need OpenCode v2, and on v1 the command stops and asks you to update OpenCode. `list` shows each profile with the number of models its config names. `remove` asks before it deletes the profile's folder and its login, and `--yes` skips the question. Run from a script with no terminal, it needs `--yes`. It refuses while a session is running in the profile. Where Codecast cannot check for one (on Windows, or when the check itself fails), it also needs `--force`. A profile name is lowercase letters, digits, dots, dashes and underscores.
 
-This is command line only so far. These commands create and manage profiles, and starting a Codecast session under one is not available yet.
+Choosing a profile in the new session box is not available yet. These commands create and manage profiles. A session that carries a profile starts, resumes and takes your replies under it, on the machine that has the profile, and never falls back to your normal OpenCode login if the profile is missing. Codecast stops with a message instead, and tells you to update OpenCode if it is older than v2. The same goes for a session that lived in a profile you have since removed: it is not resumed on your normal login, so restore the profile or start a new session. Forking, rebuilding, handing off or switching the agent of a profile session is refused for now.
 
 ### What a profile sees
 
@@ -83,6 +83,8 @@ The variables a profile keeps also carry what they point to:
 - `XDG_RUNTIME_DIR` is the folder of per-user sockets on Linux, such as the gpg-agent and the desktop session bus.
 - `DISPLAY`, `WAYLAND_DISPLAY` and `BROWSER` let `auth login` open your browser. Without them it would ask you to paste the address by hand.
 - On a cloud VM, OpenCode's Amazon Bedrock sign-in can use the VM's instance role. It asks the AWS default credential chain, which includes the instance metadata service, and that service answers any process on the VM.
+
+`HOME` is your home folder, so a session started under a profile also reads the dotfiles there that tools look for on their own. A `git` it runs uses the credential helpers in `~/.gitconfig`, and a `curl` or `git` over HTTP can read `~/.netrc`. Package managers read `~/.npmrc`, and `docker`, `kubectl` and `az` read the logins in `~/.docker`, `~/.kube` and `~/.azure`. The profile keeps these apart from OpenCode's own logins, but not from the commands OpenCode runs, so keep a work profile's folder on a machine where those files are the ones you want it to use. The same goes for your shell's startup files: OpenCode itself starts with a clean environment, but the shell its tool runs commands in reads `~/.zshenv` (your `ZDOTDIR` is kept) and your other rc files, and a provider key exported there reaches those commands.
 
 To give a profile your agents, MCP servers or plugins, link them into its config folder. When `add` finishes it prints the profile's folder, which is `~/.codecast/opencode-profiles/work` for the profile above. Its OpenCode config lives in `config/opencode` inside it.
 
