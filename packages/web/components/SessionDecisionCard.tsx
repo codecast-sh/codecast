@@ -6,17 +6,18 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDecisionAnswer } from "../hooks/useDecisionAnswer";
 import { useDecisionDraftText } from "../hooks/useDecisionDraft";
 import { PermissionStack } from "./PermissionCard";
+import { Button } from "./ui/button";
 import { useInboxStore, getProjectName } from "../store/inboxStore";
 import { type DecisionStepper } from "../hooks/useDecisionQueue";
 import { useDecisionCardKeys } from "./decisionCardKeys";
-import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage, decisionDraftKey, type QueueItem } from "../lib/decisionQueue";
+import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage, type QueueItem } from "../lib/decisionQueue";
 import { isOnThreadRoute } from "../lib/openSessionAtMessage";
 import { decisionHref, ladderRecommendation, ladderRecommenders } from "../lib/decisionLinks";
 import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
 import { takesReviseNote } from "../lib/decisionAnswer";
 import { RunFallbackLine } from "./decisions/RunFallbackLine";
 import { DecisionPlace } from "./decisions/DecisionPlace";
-import { DecisionOptionList, RecommendedMark, TypeAnswerButton } from "./decisions/DecisionOptionList";
+import { DecisionOptionList, RecommendedMark } from "./decisions/DecisionOptionList";
 import { OptionPages } from "./decisions/OptionPages";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./decisions/ChangeCardView";
 import { DecisionDiscussion } from "./decisions/DecisionDiscussion";
@@ -150,10 +151,6 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   }, [targetNonce]);
   useFoldOnThreadRequest(item.conversationId, stepper ? null : () => setSize("line"));
   const full = size === "full";
-  // A typed answer left on this ask (before stepping to another, or on its
-  // page) comes back open in the sheet rather than behind the button.
-  const [otherOpen, setOtherOpen] = useState(() => item.source === "decide" && !!item.decisionId && (item.kind ?? "single") === "single"
-    && !!useInboxStore.getState().drafts[decisionDraftKey(item.decisionId)]?.otherText);
   const [passOpen, setPassOpen] = useState(false);
   // What is typed as an answer. A `cast decide` ask keeps it in the store's
   // draft, as its page does, so stepping to another of the thread's asks,
@@ -307,8 +304,9 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // The pinned state's `You` line names this ask ("answer the card…"); it opens
   // the sheet through here, so the line is a way in, not a dead end.
   useWatchEffect(() => registerDecisionOpener(item.conversationId, grow), [item.conversationId, grow]);
-  // The person's own words (answerFreeText says what they do on each kind of card).
-  const openOwnWords = useCallback(() => { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); }, []);
+  // The person's own words (answerFreeText says what they do on each kind of
+  // card): t moves into their box, Escape hands the keys back to the card.
+  const focusOwnWords = useCallback((on: boolean) => { if (on) otherRef.current?.focus(); else rootRef.current?.focus({ preventScroll: true }); }, []);
 
   // Folding swaps the sheet for the pill in one frame, and the eye loses it.
   // A faint veil the size of the sheet collapses into the pill, which answers
@@ -367,7 +365,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   }, [threadAsks, threadIndex, onPick, size]);
   const onSkip = stepper?.onSkip ?? (threadAsks ? () => stepThread(1) : undefined);
   const onPrev = stepper ? stepper.onPrev : threadAsks ? () => stepThread(-1) : undefined;
-  useDecisionCardKeys({ options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, wordsOffered, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef, blocking: item.blocking });
+  useDecisionCardKeys({ options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, isPermissionCard, isInfraDialog, richControls, wordsOffered, shrink, grow, hosted, passOpen, canPass, threadAsks, focusOwnWords, setPassOpen, otherRef, rootRef, blocking: item.blocking });
 
   const answerRich = useCallback((input: Parameters<typeof answerDecision>[1]) => {
     if (!item.decisionId) return;
@@ -588,6 +586,22 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // prompt renders the real Approve/Deny stack with its own y/n keys.
   const answerBlock = (
     <div ref={optionsRef} className="decision-sheet-options min-w-0" data-decision-options data-reveal-span>
+      {/* The person's own words lead, the options are shortcuts under them
+          (CC-design-5). An ask that takes no words (a permission prompt, a
+          terminal dialog, a run's gate) leads with the session instead. */}
+      {wordsOffered ? (
+        <OwnWordsBox
+          boxRef={otherRef}
+          value={otherText}
+          onChange={setOtherText}
+          onSend={() => answerFreeText(otherText)}
+          placeholder={hosted ? LANE_COPY.approval.typeAnswer : "Answer in your own words; this goes to the agent as a message."}
+        />
+      ) : !richControls && (
+        <Button type="button" size="sm" variant="outline" onClick={stepper ? openSession : shrink} className="mb-3" data-decision-open-session>
+          <MessagesSquare aria-hidden />Open the session
+        </Button>
+      )}
       {pageSlugs.length > 0 && (
         <div className="mb-3">
           <div className="text-mark uppercase tracking-wide text-sol-text-dim mb-1">the options, as pages</div>
@@ -628,22 +642,9 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
               </>
             )}
           />}
-          {/* A permission prompt is answered by Approve/Deny only, and a
-              terminal dialog by its own options: neither takes typed answers. */}
-          {wordsOffered && (
-            <TypeAnswerButton keys onOpen={openOwnWords} />
-          )}
         </div>
       )}
       <RunFallbackLine run={decisionRow?.status === "pending" ? decisionRow.run : undefined} className="mt-3" />
-      {otherOpen && takesWords && !gateOnly && (
-        <OwnWordsBox
-          boxRef={otherRef}
-          value={otherText}
-          onChange={setOtherText}
-          placeholder={hosted ? LANE_COPY.approval.typeAnswer : "Answer in your own words; this goes to the agent as a message."}
-        />
-      )}
       {!cardBar && escapeHatch}
       {!cardBar && ladderBlock && <div className="mt-6">{ladderBlock}</div>}
     </div>

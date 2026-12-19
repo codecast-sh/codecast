@@ -102,7 +102,7 @@
 
 /* The answers. */
 .pcc-answers { margin-top: 22px; }
-.pcc-write { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.pcc-write { margin-bottom: 8px; display: flex; flex-direction: column; gap: 8px; }
 .pcc-write-actions { display: flex; justify-content: flex-end; gap: 6px; }
 
 /* Right column: where the words went, and the run's facts. */

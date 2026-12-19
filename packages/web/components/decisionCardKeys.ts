@@ -31,14 +31,15 @@ export type DecisionCardKeys = {
   passOpen: boolean;
   canPass: boolean;
   threadAsks?: readonly unknown[] | null;
-  setOtherOpen: (open: boolean) => void;
+  /** Into the box for the person's own words, or out of it, back to the card's keys. */
+  focusOwnWords: (on: boolean) => void;
   setPassOpen: (open: boolean) => void;
   otherRef: RefObject<HTMLTextAreaElement | null>;
   rootRef: RefObject<HTMLDivElement | null>;
 };
 
 export function useDecisionCardKeys(k: DecisionCardKeys): void {
-  const { options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, blocking, isPermissionCard, isInfraDialog, richControls, wordsOffered, shrink, grow, hosted, passOpen, canPass, threadAsks, setOtherOpen, setPassOpen, otherRef, rootRef } = k;
+  const { options, answer, answerFreeText, otherText, openSession, onSkip, onPrev, dismiss, onExit, full, stepper, blocking, isPermissionCard, isInfraDialog, richControls, wordsOffered, shrink, grow, hosted, passOpen, canPass, threadAsks, focusOwnWords, setPassOpen, otherRef, rootRef } = k;
   useWatchEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // The pass menu owns the keys while it is open: its search and Escape.
@@ -76,14 +77,14 @@ export function useDecisionCardKeys(k: DecisionCardKeys): void {
       e.stopPropagation();
       switch (action.kind) {
         case "commit-free-text": answerFreeText(otherText); break;
-        case "close-free-text": setOtherOpen(false); break;
+        case "close-free-text": focusOwnWords(false); break;
         case "answer": { const opt = options[action.option]; if (opt) answer(opt.index); break; }
         case "open-session": if (stepper) openSession(); break;
         case "skip": onSkip?.(); break;
         case "prev": onPrev?.(); break;
         case "dismiss": if (!hosted) dismiss(); break;
         case "pass": if (canPass) setPassOpen(true); break;
-        case "open-free-text": if (wordsOffered) { setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0); } break;
+        case "open-free-text": if (wordsOffered) focusOwnWords(true); break;
         case "peek": shrink(); break;
         case "full": grow(); break;
         case "restore-question": grow(); break;
