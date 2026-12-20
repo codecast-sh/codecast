@@ -273,6 +273,16 @@ export function fleetAccount(
   return { email: accounts.active_email, viaToken: false };
 }
 
+/** The machine reports its Claude accounts and none of them is one its sessions can launch on (fleetAccount): no
+ *  keychain login, no fleet store, no live launch token. Every Claude session started there stops on an auth error
+ *  (the MacStadium Mac "6962", signed out since Dec 19, killed each run at its first station). A machine that reports
+ *  no accounts at all is not known to be signed out. */
+export function claudeSignedOut(accounts: FleetAccounts | undefined | null, now: number): boolean {
+  if (!accounts) return false;
+  const account = fleetAccount(accounts, now);
+  return !account.email && !account.profile;
+}
+
 /** True when this saved profile is the account the machine's sessions run on
  *  (fleetAccount). Every surface that marks a machine's "current" account (the
  *  header chip, the settings list, the phone, the blocked banner) asks this,

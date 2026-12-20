@@ -11,7 +11,7 @@
 // on a teammate's machine does, and the seat's person stays its owner, so its
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
 import { fromConvexAgentType, normalizeGitOrigin, pathUnderRoot, signedOutAgents } from "@codecast/shared/contracts";
-import { isDeviceOnline } from "../ccAccountsShared";
+import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 
 type Ctx = { db: any };
 
@@ -129,11 +129,14 @@ export function flowAgents(nodes: readonly { type?: string; agent?: string }[] |
 }
 
 /**
- * The first of `needs` a machine reports it cannot start (its CLI has no sign-in there: devices.cloud_agent_blocks),
- * and what it needs to: a run placed there would fail at that agent's station.
+ * The first of `needs` a machine reports it cannot start, and what it needs to: a run placed there would fail at that
+ * agent's station. Claude counts as signed out when the machine's accounts hold none its sessions can launch on
+ * (claudeSignedOut); another agent when its CLI has no sign-in there (devices.cloud_agent_blocks). Both come from the
+ * heartbeat, so the machine takes runs again once it reports a sign-in.
  */
-export function missingAgentOn(device: { cloud_agent_blocks?: any[] | null }, needs: readonly string[] | undefined): { agent: string; login: string } | null {
+export function missingAgentOn(device: { cloud_agent_blocks?: any[] | null; cc_accounts?: any }, needs: readonly string[] | undefined, now = Date.now()): { agent: string; login: string } | null {
   if (!needs?.length) return null;
+  if (needs.includes("claude") && claudeSignedOut(device.cc_accounts, now)) return { agent: "claude", login: "claude auth login" };
   return signedOutAgents(device.cloud_agent_blocks).find((b) => needs.includes(b.agent)) ?? null;
 }
 
@@ -189,7 +192,7 @@ export async function linePoolFor(ctx: Ctx, runner: string, projectPath: string 
   if (!checkout || !origin) return null;
   const subpath = projectPath.slice(checkout.root.length).replace(/^\/+/, "");
   const own = await slotsFor(ctx, devices, origin, now, needs, known);
-  const offline = (ds: any[]) => ds.filter((d) => (d.line_slots ?? []).some((s: any) => s.origin === origin) && (!isDeviceOnline(d, now) || missingAgentOn(d, needs))).length;
+  const offline = (ds: any[]) => ds.filter((d) => (d.line_slots ?? []).some((s: any) => s.origin === origin) && (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now))).length;
   if (own.length) return { origin, subpath, slots: own, offline: offline(devices) };
   if (!teamId) return null;
   const team: any[] = [];
@@ -206,7 +209,7 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
   const waiting = new Map<string, Set<string>>();
   const slots: LineSlot[] = [];
   for (const d of devices) {
-    if (!isDeviceOnline(d, now) || missingAgentOn(d, needs)) continue;
+    if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now)) continue;
     const seen = known?.get(`${d.device_id}|${origin}`);
     if (seen) { slots.push(seen); continue; }
     // A slot with no runs (a spent account, a full disk, an operator's hold) keeps its machine in the pool with no room,
