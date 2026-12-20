@@ -66,6 +66,20 @@ describe("the ids a server is sent, and who may change what it is shared", () =>
     expect(out.filter((l) => l.includes("Profile ids"))).toEqual([]);
   });
 
+  test("a withheld profile comes with the two steps that rename it, on the paths this machine keeps it at", async () => {
+    await add();
+    runShare("work", ["profiles"], withIds());
+    await showSentProfiles("work", withIds());
+    const text = out.join("\n");
+    expect(text).toContain(`1. Move the profile directory: mv ${path.join(dir, "codex-accounts", "bob")} ${path.join(dir, "codex-accounts", "<new-name>")}`);
+    expect(text).toContain(`2. In ${path.join(dir, "codex-accounts.json")}, under "profiles", change the key "bob" to "<new-name>".`);
+    expect(text).toContain("A new name is up to 41 letters, digits, dots, underscores or dashes, starting with a letter or digit, and is not the email's local part, its domain's first label or that label with a -N suffix.");
+    // Nothing withheld, nothing to rename.
+    out = [];
+    await showSentProfiles("work", withIds({ profiles: async () => ({ ...seeded, codex: { collected_at: 1, profiles: [{ id: "alice", models: [] }] } }) }));
+    expect(out.join("\n")).not.toContain("Move the profile directory");
+  });
+
   test("ls lists the ids a server that shares profiles is sent, as text and in --json, and says nothing for one that does not", async () => {
     await add();
     runShare("work", ["profiles"], deps());
