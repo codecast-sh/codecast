@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import os from "node:os";
 import path from "node:path";
 import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { runCi } from "./command.js";
 import { LocalExecutor, sh, sweepStaleHomes } from "./executor.js";
 import { Masker, maskForms, mask } from "./mask.js";
@@ -62,6 +63,8 @@ jobs:
       - run: test "$(git rev-parse HEAD~1)" = "$BASE"
         env:
           BASE: \${{ github.event.pull_request.base.sha }}
+      # bun's package cache outlives the run's HOME, so a cut does not install into an empty one.
+      - run: 'test -n "$BUN_INSTALL_CACHE_DIR" && case "$BUN_INSTALL_CACHE_DIR" in "$HOME"/*) exit 1;; esac'
   mac:
     runs-on: macos-15
     steps:
@@ -165,14 +168,17 @@ describe("a commit's CI, run from its own ci.yml", () => {
 });
 
 describe("the pieces", () => {
-  test("a run's start removes HOMEs older than any live run, and leaves fresh ones and other folders", () => {
+  test("a run's start removes HOMEs older than any live run, and leaves fresh ones and other folders", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "castci-sweep-"));
     const old = path.join(dir, "castci-home-old"), fresh = path.join(dir, "castci-home-fresh"), other = path.join(dir, "other-old");
-    for (const d of [old, fresh, other]) mkdirSync(path.join(d, "cache"), { recursive: true });
+    // A tree whose background rm died: removed where it is, not set aside again.
+    const deadRm = path.join(dir, "castci-home-gone-trash-0a1b2c3d");
+    for (const d of [old, fresh, other, deadRm]) mkdirSync(path.join(d, "cache"), { recursive: true });
     const hoursAgo = new Date(Date.now() - 7 * 60 * 60 * 1000);
-    for (const d of [old, other]) utimesSync(d, hoursAgo, hoursAgo);
-    expect(sweepStaleHomes(dir)).toEqual([old]);
+    for (const d of [old, other, deadRm]) utimesSync(d, hoursAgo, hoursAgo);
+    expect(sweepStaleHomes(dir).sort()).toEqual([deadRm, old].sort());
     expect([old, fresh, other].map((d) => existsSync(d))).toEqual([false, true, true]);
+    await pollUntil(() => readdirSync(dir).sort().join() === ["castci-home-fresh", "other-old"].join(), "the stale trees to be deleted");
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -184,6 +190,26 @@ describe("the pieces", () => {
     const handed = mkdtempSync(path.join(os.tmpdir(), "castci-handed-"));
     new LocalExecutor(config(), handed).dispose();
     expect(existsSync(handed)).toBe(true);
+    rmSync(handed, { recursive: true, force: true });
+  });
+
+  test("a runner's trees leave its path at once and are deleted after, so the run never waits on them", async () => {
+    const made = new LocalExecutor(config());
+    const madeWork = path.join(made.home, "work", "r");
+    mkdirSync(madeWork, { recursive: true });
+    made.cleanup(path.join(made.home, "work"));
+    expect(existsSync(madeWork)).toBe(true);
+    made.dispose();
+    expect(existsSync(made.home)).toBe(false);
+    const parent = path.dirname(made.home), base = path.basename(made.home);
+    await pollUntil(() => !readdirSync(parent).some((n) => n.startsWith(`${base}-trash-`)), "the moved-aside HOME to be deleted");
+
+    const handed = mkdtempSync(path.join(os.tmpdir(), "castci-handed-"));
+    const work = path.join(handed, "work");
+    for (let i = 0; i < 50; i++) { mkdirSync(path.join(work, `d${i}`), { recursive: true }); writeFileSync(path.join(work, `d${i}`, "f"), "x"); }
+    new LocalExecutor(config(), handed).cleanup(work);
+    expect(existsSync(work)).toBe(false);
+    await pollUntil(() => readdirSync(handed).length === 0, "the moved-aside work tree to be deleted");
     rmSync(handed, { recursive: true, force: true });
   });
 
