@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DEFAULT_SERVER, canonicalFolder, prefixError, resolveServerForFolder, validateServerRules } from "./rules.js";
+import { DEFAULT_SERVER, canonicalFolder, isLoopbackOrigin, matchServerRule, prefixError, resolveServerForFolder, validateServerRules } from "./rules.js";
 
 const rules = (...rows: Array<[string, string]>) => rows.map(([path_prefix, server]) => ({ path_prefix, server }));
 const urls = (o: Record<string, string>) => new Map(Object.entries(o));
@@ -85,9 +85,53 @@ describe("validateServerRules", () => {
     expect(validateServerRules(urls({ "bad name": "https://x.example" }), [])[0]).toMatch(/server names are/);
   });
 
+  test("plain http is for this machine only: any other host must use https", () => {
+    for (const ok of ["http://localhost:3210", "http://127.0.0.1:3210", "http://127.4.5.6", "http://[::1]:3210", "http://dev.localhost", "https://convex.work.example"]) {
+      expect(validateServerRules(urls({ a: ok }), []), ok).toEqual([]);
+    }
+    for (const bad of ["http://convex.work.example", "http://10.0.0.5:3210", "http://localhost.evil.example", "http://127.0.0.1.evil.example"]) {
+      expect(validateServerRules(urls({ a: bad }), [])[0], bad).toMatch(/plain http/);
+    }
+    expect(isLoopbackOrigin("http://localhost")).toBe(true);
+    expect(isLoopbackOrigin("http://example.com")).toBe(false);
+  });
+
   test("a rule on / or on a relative folder is refused", () => {
     expect(prefixError("/")).toMatch(/would cover every folder/);
     expect(prefixError("work")).toMatch(/not an absolute folder/);
     expect(prefixError("")).toMatch(/needs a folder/);
+  });
+});
+
+describe("rule folders are made canonical once", () => {
+  test("many questions against the same rules resolve each rule's folder once, not once per question", () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rules-once-")));
+    try {
+      const folders = ["a", "b", "c"].map((n) => path.join(dir, n));
+      for (const f of folders) fs.mkdirSync(f);
+      const set = rules(...folders.map((f, i): [string, string] => [f, `s${i}`]));
+      const real = spyOn(fs.realpathSync, "native");
+      matchServerRule(set, path.join(folders[0], "x"));
+      const first = real.mock.calls.length;
+      for (let i = 0; i < 20; i++) matchServerRule(set, path.join(folders[1], "x"));
+      // Each question resolves its own folder; the three rules are not resolved again.
+      expect(real.mock.calls.length - first).toBe(20);
+      real.mockRestore();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a rule whose folder does not exist yet is compared as written until it does, then as it resolves", () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rules-later-")));
+    try {
+      fs.mkdirSync(path.join(dir, "real"));
+      const set = rules([path.join(dir, "link"), "work"]);
+      expect(resolveServerForFolder(set, path.join(dir, "real", "app"))).toBe(DEFAULT_SERVER);
+      fs.symlinkSync(path.join(dir, "real"), path.join(dir, "link"));
+      expect(resolveServerForFolder(set, path.join(dir, "real", "app"))).toBe("work");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

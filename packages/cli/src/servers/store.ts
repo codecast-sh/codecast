@@ -19,7 +19,9 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { originOf } from "@codecast/shared/contracts/accessHeaders";
 import { atomicWriteFile } from "../atomicWrite.js";
+import { bearerFromStored } from "../bearerToken.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { withFileLockSync } from "../lockFile.js";
 import { ServerConfigError, type ServerRule, prefixError, validateServerRules } from "./rules.js";
@@ -30,6 +32,8 @@ export type StoredServer = {
   url: string;
   /** Encrypted for this machine (storedFromBearer). Absent until `cast server login`. */
   auth_token?: string;
+  /** The origin the token was issued by (`cast server login` records it): a url edited since is another origin, and the token is not sent there. */
+  token_origin?: string;
   user_id?: string;
   team_id?: string;
   web_url?: string;
@@ -52,6 +56,18 @@ export type ReadStore = ServerStore & {
   unreadable?: boolean;
 };
 
+/**
+ * A stored server's token as the wire carries it, or undefined when it is not
+ * signed in, the token cannot be read on this machine, or it was issued by
+ * another origin than the server's url names now: a url edited by hand never
+ * receives the sign-in it was stored for.
+ */
+export function storedToken(entry: StoredServer): string | undefined {
+  if (!entry.auth_token) return undefined;
+  if (entry.token_origin !== undefined && entry.token_origin !== originOf(entry.url)) return undefined;
+  try { return bearerFromStored(entry.auth_token); } catch { return undefined; }
+}
+
 export function serversPath(configDir: string = defaultConfigDir()): string {
   return path.join(configDir, SERVERS_FILE);
 }
@@ -59,7 +75,7 @@ export function serversPath(configDir: string = defaultConfigDir()): string {
 const EMPTY = (): ServerStore => ({ servers: {}, rules: [] });
 
 const TOP_KEYS = new Set(["version", "servers", "rules"]);
-const SERVER_KEYS = new Set(["url", "auth_token", "user_id", "team_id", "web_url"]);
+const SERVER_KEYS = new Set(["url", "auth_token", "token_origin", "user_id", "team_id", "web_url"]);
 const RULE_KEYS = new Set(["path_prefix", "server"]);
 
 /** A key the format does not have is a typo ("Rules") that would otherwise read as no rules at all and send every folder to the default. */
@@ -79,7 +95,7 @@ function parse(text: string): ServerStore {
       if (!entry || typeof entry !== "object" || typeof entry.url !== "string") throw new Error(`server ${name} has no url`);
       onlyKeys(entry, SERVER_KEYS, `server ${name}`);
       const s: StoredServer = { url: entry.url };
-      for (const key of ["auth_token", "user_id", "team_id", "web_url"] as const) {
+      for (const key of ["auth_token", "token_origin", "user_id", "team_id", "web_url"] as const) {
         if (entry[key] === undefined) continue;
         if (typeof entry[key] !== "string") throw new Error(`server ${name}: ${key} is not text`);
         s[key] = entry[key] as string;

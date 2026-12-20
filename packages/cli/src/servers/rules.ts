@@ -40,11 +40,16 @@ function home(): string {
 
 /** A folder as the rules compare it: absolute, `~` expanded, no trailing slash, symlinks resolved when the folder exists. */
 export function canonicalFolder(folder: string): string {
+  return canonicalOf(folder).path;
+}
+
+function canonicalOf(folder: string): { path: string; real: boolean } {
   const expanded = folder === "~" ? home() : folder.startsWith("~/") ? path.join(home(), folder.slice(2)) : folder;
   const resolved = path.resolve(expanded);
   let real = resolved;
-  try { real = fs.realpathSync.native(resolved); } catch { /* a folder not made yet is compared as written */ }
-  return real.length > 1 ? real.replace(/\/+$/, "") : real;
+  let found = true;
+  try { real = fs.realpathSync.native(resolved); } catch { found = false; /* a folder not made yet is compared as written */ }
+  return { path: real.length > 1 ? real.replace(/\/+$/, "") : real, real: found };
 }
 
 /** The refusal for a rule's folder, or null when it can be stored. */
@@ -53,6 +58,12 @@ export function prefixError(folder: string): string | null {
   if (!path.isAbsolute(folder) && folder !== "~" && !folder.startsWith("~/")) return `${folder} is not an absolute folder (or ~/...)`;
   if (canonicalFolder(folder) === path.parse(canonicalFolder(folder)).root) return 'a rule on "/" would cover every folder: leave those on the default server instead';
   return null;
+}
+
+/** Whether an origin is this machine itself: the only place a server may be reached without TLS. */
+export function isLoopbackOrigin(origin: string): boolean {
+  const host = /^https?:\/\/(\[[0-9a-f:.]+\]|[^:/]+)/i.exec(origin)?.[1]?.toLowerCase().replace(/^\[|\]$/g, "") ?? "";
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
 }
 
 /** What the stored servers need to be checked: their names and URLs. */
@@ -73,6 +84,7 @@ export function validateServerRules(servers: ServerUrls, rules: readonly ServerR
     if (bad) problems.push(bad);
     const origin = originOf(url);
     if (!origin) { problems.push(`server ${name}: ${url} is not an http(s) address`); continue; }
+    if (origin.startsWith("http:") && !isLoopbackOrigin(origin)) { problems.push(`server ${name}: ${url} is plain http, which carries the sign-in in the clear: use https (http is for this machine only)`); continue; }
     const same = origins.get(origin);
     if (same) problems.push(`servers ${same} and ${name} are both ${origin}: one origin is one server, with one token`);
     else origins.set(origin, name);
@@ -90,6 +102,27 @@ export function validateServerRules(servers: ServerUrls, rules: readonly ServerR
   return problems;
 }
 
+const CANON_CAP = 8;
+const canonical = new Map<string, ServerRule[]>();
+
+/**
+ * The rules with their folders canonical, worked out once per rule set and kept while the rules stay the same
+ * (the router holds one list until servers.json changes), not once per rule per question, since each is a
+ * realpath. A rule whose folder is not made yet is not kept: it is compared as written until it exists.
+ */
+export function canonicalRules(rules: readonly ServerRule[]): ServerRule[] {
+  const key = [home(), ...rules.map((r) => `${r.path_prefix}\0${r.server}`)].join("\n");
+  const hit = canonical.get(key);
+  if (hit) return hit;
+  const each = rules.map((r) => ({ rule: r, c: canonicalOf(r.path_prefix) }));
+  const out = each.map(({ rule, c }) => ({ ...rule, path_prefix: c.path }));
+  if (each.every(({ c }) => c.real)) {
+    if (canonical.size >= CANON_CAP) canonical.delete(canonical.keys().next().value as string);
+    canonical.set(key, out);
+  }
+  return out;
+}
+
 /**
  * The server a folder's sessions sync to: the longest rule covering it, else
  * the default. Shares matchDirectoryMapping with the server's own folder
@@ -102,8 +135,7 @@ export function resolveServerForFolder(rules: readonly ServerRule[], folder: str
 /** The rule covering a folder, or null when none does (the default server's folders). */
 export function matchServerRule(rules: readonly ServerRule[], folder: string | undefined): ServerRule | null {
   if (!folder || rules.length === 0) return null;
-  const canon = rules.map((r) => ({ ...r, path_prefix: canonicalFolder(r.path_prefix) }));
-  const match = matchDirectoryMapping(canon, canonicalFolder(folder));
+  const match = matchDirectoryMapping(canonicalRules(rules), canonicalFolder(folder));
   return match ? { path_prefix: match.path_prefix, server: match.server } : null;
 }
 

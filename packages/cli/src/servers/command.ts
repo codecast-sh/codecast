@@ -16,8 +16,9 @@ import { applyManagedPolicy, effectivePolicy } from "../config/managedPolicy.js"
 import { readConfigFile, sharedConfigFile } from "../config/sharedConfig.js";
 import { ServerLedger, LEDGER_FILE } from "./ledger.js";
 import { LoginError, loginWithBrowser, loginWithSetupToken, type LoginIo } from "./login.js";
+import { originOf } from "@codecast/shared/contracts/accessHeaders";
 import { canonicalFolder, DEFAULT_SERVER, matchServerRule, ServerConfigError, serverNameError } from "./rules.js";
-import { readServerStore, withServersLock, writeServerStore, type ServerStore } from "./store.js";
+import { readServerStore, storedToken, withServersLock, writeServerStore, type ServerStore } from "./store.js";
 
 export interface ServersCliDeps {
   configDir: () => string;
@@ -87,7 +88,7 @@ export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
   const ledger = new ServerLedger(path.join(dir, LEDGER_FILE));
   const rows = [
     { name: DEFAULT_SERVER, url: defaultUrl ?? null, signed_in: !!readConfigFile(sharedConfigFile(dir))?.auth_token, sessions: ledger.countOn(DEFAULT_SERVER) },
-    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: !!s.auth_token, sessions: ledger.countOn(name) })),
+    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: storedToken(s) !== undefined, sessions: ledger.countOn(name) })),
   ];
   if (opts.json) return deps.log(JSON.stringify({ servers: rows, rules: read.rules, problems: read.problems }, null, 2));
   for (const r of rows) deps.log(`${r.name}  ${r.url ?? "(no address set)"}  ${r.signed_in ? "signed in" : "not signed in"}${r.sessions ? `  ${r.sessions} pinned` : ""}`);
@@ -124,7 +125,7 @@ export async function runLogin(name: string, token: string | undefined, deps: Se
   edit(deps, ({ store: now, dir: where, defaultUrl: url }) => {
     const current = now.servers[name];
     if (!current) throw new ServerConfigError(`server ${name} was removed while signing in to it`);
-    now.servers[name] = { ...current, auth_token: storedFromBearer(creds.auth_token), ...(creds.user_id ? { user_id: creds.user_id } : {}), ...(creds.team_id ? { team_id: creds.team_id } : {}) };
+    now.servers[name] = { ...current, auth_token: storedFromBearer(creds.auth_token), ...(originOf(server.url) ? { token_origin: originOf(server.url)! } : {}), ...(creds.user_id ? { user_id: creds.user_id } : {}), ...(creds.team_id ? { team_id: creds.team_id } : {}) };
     writeServerStore(now, where, url);
     deps.log(`Signed in to server ${name} (${server.url}).${creds.user_id ? ` User ${creds.user_id}.` : ""}`);
     deps.log(APPLY);

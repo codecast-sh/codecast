@@ -10,7 +10,6 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { bearerFromStored } from "./bearerToken.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { applyManagedPolicy, effectivePolicy } from "./config/managedPolicy.js";
 import { readConfigFile, sharedConfigFile } from "./config/sharedConfig.js";
@@ -18,7 +17,7 @@ import { chooseServer } from "./servers/choose.js";
 import { LEDGER_FILE, serverOfEnvironment } from "./servers/ledger.js";
 import { selectServer, serverErrorNote, setServerLabel } from "./servers/select.js";
 import { DEFAULT_SERVER } from "./servers/rules.js";
-import { readServerStore, serversPath, updateStoredServer } from "./servers/store.js";
+import { readServerStore, serversPath, storedToken, updateStoredServer } from "./servers/store.js";
 
 /** An argv that is a hook an agent runs (an underscore verb): it must stay quiet, so a refusal ends it without output. */
 const isHook = (argv: readonly string[]): boolean => (argv[2] ?? "").startsWith("_");
@@ -38,11 +37,7 @@ function install(): void {
     store,
     defaultUrl: config.convex_url,
     policyLocked: !!effectivePolicy(config).values.convex_url,
-    tokenOf: (name) => {
-      const stored = store.servers[name]?.auth_token;
-      if (!stored) return undefined;
-      try { return bearerFromStored(stored); } catch { return undefined; }
-    },
+    tokenOf: (name) => (store.servers[name] ? storedToken(store.servers[name]) : undefined),
   });
   process.argv.splice(0, process.argv.length, ...choice.argv);
   if (choice.kind === "error") {

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readServerStore, serversPath, updateStoredServer, writeServerStore } from "./store.js";
+import { storedFromBearer } from "../bearerToken.js";
+import { readServerStore, serversPath, storedToken, updateStoredServer, writeServerStore } from "./store.js";
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "servers-store-")); });
@@ -150,5 +151,38 @@ describe("what reading the file costs", () => {
     put("https://me.example");
     expect(readServerStore(dir, "https://other.example").problems).toEqual([]);
     expect(readServerStore(dir, "https://me.example").problems).not.toEqual([]);
+  });
+});
+
+describe("a token is for the origin it was issued by", () => {
+  const stored = () => storedFromBearer("work-bearer-1");
+
+  test("a stored token is read for the address it was issued to", () => {
+    expect(storedToken({ url: "https://convex.work.example", auth_token: stored(), token_origin: "https://convex.work.example" })).toBe("work-bearer-1");
+    // No recorded origin (a file written by hand) is not an origin to compare.
+    expect(storedToken({ url: "https://convex.work.example", auth_token: stored() })).toBe("work-bearer-1");
+    expect(storedToken({ url: "https://convex.work.example" })).toBeUndefined();
+  });
+
+  test("a url edited since the sign-in is another origin, and the old token is not read for it", () => {
+    const entry = { url: "https://convex.other.example", auth_token: stored(), token_origin: "https://convex.work.example" };
+    expect(storedToken(entry)).toBeUndefined();
+    // A port or a scheme is another origin too; a trailing slash or a default port is not.
+    expect(storedToken({ ...entry, url: "https://convex.work.example:8443" })).toBeUndefined();
+    expect(storedToken({ ...entry, url: "https://convex.work.example:443/" })).toBe("work-bearer-1");
+  });
+
+  test("the origin survives a round trip, and a rewrite of the file does not stamp one onto a token that has none", () => {
+    const dirs = fs.mkdtempSync(path.join(os.tmpdir(), "servers-origin-"));
+    try {
+      writeServerStore({ servers: { work: { url: "https://convex.work.example", auth_token: stored(), token_origin: "https://convex.work.example" }, hand: { url: "https://convex.hand.example", auth_token: stored() } }, rules: [] }, dirs);
+      const read = readServerStore(dirs);
+      expect(read.servers.work.token_origin).toBe("https://convex.work.example");
+      expect(read.servers.hand.token_origin).toBeUndefined();
+      expect(updateStoredServer("hand", { team_id: "t1" }, dirs)).toBe(true);
+      expect(readServerStore(dirs).servers.hand.token_origin).toBeUndefined();
+    } finally {
+      fs.rmSync(dirs, { recursive: true, force: true });
+    }
   });
 });

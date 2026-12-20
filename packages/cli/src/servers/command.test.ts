@@ -60,7 +60,7 @@ describe("add, login and rules", () => {
     await runLogin("work", "setup-1", deps());
     expect(calls).toEqual([{ url: "https://work.example/cli/exchange-token", body: { token: "setup-1", device_id: "dev-1" } }]);
     const entry = read().servers.work;
-    expect(entry).toMatchObject({ user_id: "u-work", team_id: "t-work" });
+    expect(entry).toMatchObject({ user_id: "u-work", team_id: "t-work", token_origin: "https://work.example" });
     expect(entry.auth_token).not.toContain("bearer-work");
     expect(bearerFromStored(entry.auth_token!)).toBe("bearer-work");
     expect((fs.statSync(serversPath(dir)).mode & 0o777).toString(8)).toBe("600");

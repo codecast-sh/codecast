@@ -44,6 +44,24 @@ describe("ServerLedger", () => {
     expect(new ServerLedger(file).serverOfSession(SESSION)).toBe("work");
   });
 
+  test("a line that is not an entry in the middle of the file, or a file that cannot be read, leaves the pins unknown", () => {
+    new ServerLedger(file).pin(SESSION, "conv1", "work");
+    expect(new ServerLedger(file).unreadable).toBeUndefined();
+    fs.appendFileSync(file, "garbage in the middle\n");
+    fs.appendFileSync(file, JSON.stringify({ session: "later", server: "default" }) + "\n");
+    const torn = new ServerLedger(file);
+    expect(torn.unreadable).toContain("line 3");
+    expect(torn.unreadable).toContain("not an entry");
+    // What did parse still reads.
+    expect(torn.serverOfSession(SESSION)).toBe("work");
+    // A directory where the file should be cannot be read at all.
+    const asDir = path.join(dir, "as-dir.jsonl");
+    fs.mkdirSync(asDir);
+    expect(new ServerLedger(asDir).unreadable).toContain("cannot be read");
+    // No file is an empty ledger, and a torn last line is a write cut short.
+    expect(new ServerLedger(path.join(dir, "absent.jsonl")).unreadable).toBeUndefined();
+  });
+
   test("a session id inside a transcript path names its server", () => {
     const l = new ServerLedger(file);
     l.pin(SESSION, undefined, "work");

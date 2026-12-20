@@ -75,6 +75,6 @@ export function diskScope(configDir: string = defaultConfigDir()): Scope {
   const store = readServerStore(configDir);
   const ledger = new ServerLedger(path.join(configDir, LEDGER_FILE));
   // A session pinned to a server that is no longer stored is still that server's: the machine is open only when nothing is pinned elsewhere either.
-  if (Object.keys(store.servers).length === 0 && store.problems.length === 0 && !ledger.hasExtraPins()) return makeScope({ server, rules: [], held: false, serverOfId: () => undefined, open: true });
-  return makeScope({ server, rules: store.rules, held: store.problems.length > 0, heldAll: store.unreadable === true, serverOfId: (id) => ledger.serverOf(id) });
+  if (Object.keys(store.servers).length === 0 && store.problems.length === 0 && !ledger.hasExtraPins() && !ledger.unreadable) return makeScope({ server, rules: [], held: false, serverOfId: () => undefined, open: true });
+  return makeScope({ server, rules: store.rules, held: store.problems.length > 0, heldAll: store.unreadable === true || ledger.unreadable !== undefined, serverOfId: (id) => ledger.serverOf(id) });
 }

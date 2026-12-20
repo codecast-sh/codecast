@@ -41,18 +41,36 @@ export class ServerLedger {
     this.load();
   }
 
+  /**
+   * Why the file could not be read, or undefined. A missing file is an empty ledger. One that exists and cannot
+   * be read, or has a line in the middle that is not an entry, leaves the pins unknown: every session no
+   * line names would read as the default's, so the router holds them all, as for an unreadable servers.json.
+   */
+  unreadable: string | undefined;
+
   private load(): void {
     let text = "";
-    try { text = fs.readFileSync(this.file, "utf-8"); } catch { return; }
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
+    try {
+      text = fs.readFileSync(this.file, "utf-8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") this.unreadable = `${this.file} cannot be read: ${(err as Error).message}`;
+      return;
+    }
+    const lines = text.split("\n");
+    let last = lines.length - 1;
+    while (last >= 0 && !lines[last].trim()) last--;
+    lines.forEach((line, i) => {
+      if (!line.trim()) return;
       try {
         const row = JSON.parse(line) as { session?: string; conversation?: string; server?: string };
-        if (typeof row.server !== "string") continue;
+        if (typeof row.server !== "string") return;
         if (typeof row.session === "string" && !this.sessions.has(row.session)) this.sessions.set(row.session, row.server);
         if (typeof row.conversation === "string" && !this.conversations.has(row.conversation)) this.conversations.set(row.conversation, row.server);
-      } catch { /* a torn last line: the entry it would have made is made again by the next call */ }
-    }
+      } catch {
+        // A torn last line is a write cut short: the entry it would have made is made again by the next call. Any other line that does not parse has lost a pin.
+        if (i !== last) this.unreadable ??= `${this.file} has a line that is not an entry (line ${i + 1}), so which server holds each session is unknown`;
+      }
+    });
   }
 
   serverOfSession(sessionId: string): string | undefined {
