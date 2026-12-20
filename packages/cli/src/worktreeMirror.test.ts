@@ -103,6 +103,19 @@ describe("buildWorktreeMirror", () => {
     expect(order).toEqual([ROOT, LAND, WT]);
   });
 
+  test("a read cut short stops at the worktree it was on and answers null", async () => {
+    const calls: string[] = [];
+    const git = fakeGit(calls);
+    const stop = new AbortController();
+    // The budget runs out while the first worktree is being read.
+    const cut: GitRunner = (cwd, args) => {
+      if (args[0] === "status") stop.abort();
+      return git(cwd, args);
+    };
+    expect(await buildWorktreeMirror(ROOT, { signal: stop.signal }, cut)).toBeNull();
+    expect(calls.filter((c) => c.includes("status --porcelain")).map((c) => c.split(" :: ")[0])).toEqual([ROOT]);
+  });
+
   test("an occupied worktree takes the daemon's status read instead of making its own", async () => {
     const calls: string[] = [];
     const mirror = (await buildWorktreeMirror(ROOT, { sessions: [{ conversationId: "c", cwd: `${WT}/packages`, dirty: false }] }, fakeGit(calls)))!;
