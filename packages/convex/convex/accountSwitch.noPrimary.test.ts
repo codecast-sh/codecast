@@ -77,7 +77,16 @@ describe("a switch while no primary daemon is online", () => {
 
   test("never moves a line host onto a personal account it does not hold", async () => {
     const f = fixture();
-    await expect(f.request({ email: "ashot@example.com" })).rejects.toThrow(/No online device has the account/);
+    await expect(f.request({ email: "ashot@example.com" })).rejects.toThrow(/No online device has the account.*missing on union-line-1.*Ashot Main Mac stay parked/);
+    expect(f.tables.daemon_commands).toHaveLength(0);
+  });
+
+  test("when only the offline laptop owns parked sessions, the error names it rather than an unsaved account", async () => {
+    const f = fixture();
+    f.tables.conversations.splice(0, 1);
+    await expect(f.request({ email: "ashot@example.com" })).rejects.toThrow(
+      /No online machine can run this switch: parked sessions on Ashot Main Mac stay parked while it is offline.*run the switch again once it is back/,
+    );
     expect(f.tables.daemon_commands).toHaveLength(0);
   });
 

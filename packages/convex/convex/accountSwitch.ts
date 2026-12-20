@@ -457,8 +457,9 @@ export const requestAccountSwitch = mutation({
     // reason to refuse: every online owner of a parked session switches its
     // own sessions on its own saved copy of the account, and the switch fails
     // below only when none of them holds it. What needs the primary (reclaiming
-    // an offline owner's sessions, swapping for remotes on a pushed login)
-    // waits for it.
+    // an offline owner's sessions, swapping for remotes on a pushed login) is
+    // left out: nothing queues it, so those sessions stay parked until a switch
+    // runs again with their owner or a primary online (or recovery moves them).
     if (!primary && args.device_id && (args.profile || args.email)) {
       throw new Error("That device's daemon is offline");
     }
@@ -488,12 +489,20 @@ export const requestAccountSwitch = mutation({
       if (bound) await ctx.db.patch(bound._id, { request_id: args.request_id });
     }
     if ((args.profile || args.email) && res.devices === 0) {
+      const offline = primary ? [] : await offlineOwnerLabels(ctx, userId, blocked, onlineById);
+      const offlineNote =
+        `parked sessions on ${offline.join(", ")} stay parked while it is offline, ` +
+        "since no primary machine is online to take them over; run the switch again once it is back";
+      if (offline.length > 0 && res.unswitchableDevices.length === 0) {
+        throw new Error(`No online machine can run this switch: ${offlineNote}.`);
+      }
       throw new Error(
         `No online device has the account ${args.email ?? `"${args.profile}"`} saved` +
           (res.unswitchableDevices.length > 0
             ? ` (missing on ${res.unswitchableDevices.join(", ")})`
             : "") +
-          " — log into it there once and save it: cast accounts save <name>",
+          " — log into it there once and save it: cast accounts save <name>" +
+          (offline.length > 0 ? `. Also, ${offlineNote}.` : ""),
       );
     }
 
@@ -536,6 +545,26 @@ export const requestAccountSwitch = mutation({
     };
   },
 });
+
+// The machines that own parked sessions but are offline, by label. With no
+// primary online nothing takes those sessions over, so a switch that sent no
+// command names them instead of blaming an account that may well be saved.
+async function offlineOwnerLabels(
+  ctx: { db: any },
+  userId: Id<"users">,
+  blocked: Doc<"conversations">[],
+  onlineById: Map<string, unknown>,
+): Promise<string[]> {
+  const owners = new Set(
+    blocked.map((c) => c.owner_device_id).filter((id): id is string => !!id && !onlineById.has(id)),
+  );
+  if (owners.size === 0) return [];
+  const devices: Doc<"devices">[] = await ctx.db
+    .query("devices")
+    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+    .collect();
+  return [...owners].map((id) => devices.find((d) => d.device_id === id)?.label ?? id.slice(0, 8));
+}
 
 // A manual switch moves the whole fleet, the cloud hosts that draw the pool
 // included, so a switch onto an account with no room parks every session
