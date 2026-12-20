@@ -570,6 +570,7 @@ export const DELETE_ACTIONS: ReadonlySet<string> = new Set<string>([
   "deleteCall", // the call and its recordings, frames and threads
   "deleteCallRecording", // the recording run
   "deleteCallFrameShare", // the frame share
+  "removeProjectRepoLink", // the viewer's repo link (named by its project and target, which a stub link row carries)
 ]);
 
 /**

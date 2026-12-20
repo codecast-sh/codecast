@@ -16,7 +16,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // it). Raise a budget only for growth the entry itself needs.
 const BUDGETS: Record<string, number> = {
   "users.ts": 160,
-  "conversations.ts": 200,
+  "conversations.ts": 201, // 2026-12-20: main sat at 200, and placing a new session by its owner's repo link (lib/repoLinkPlacement, a leaf over lib/access) is the one more
   "agentTasks.ts": 180,
   "messages.ts": 150,
   "idleSummary.ts": 150,
