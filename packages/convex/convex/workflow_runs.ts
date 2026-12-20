@@ -1875,12 +1875,17 @@ export async function reaskRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wor
   if (task && isTerminalTaskStatus(task.status)) throw new ConvexError(`${task.short_id} is ${task.status}: a closed problem is not asked again`);
   if (task && (await trialProjectOf(ctx, task))) throw new ConvexError(`${task.short_id} is a trial problem: cast flow trial rerun ${task.short_id} --reask asks it again under the trial's budget`);
   const wf = await runWorkflowOf(ctx, run);
-  const isGate = (id?: string) => !!id && ((wf as any)?.nodes ?? []).some((n: { id?: string; type?: string }) => n.id === id && n.type === "human");
-  const gate = run.status === "paused" ? run.gate_node_id : run.status === "failed" && isGate(run.current_node_id) ? run.current_node_id : undefined;
+  const gates: Array<{ id?: string; asker?: string }> = ((wf as any)?.nodes ?? []).filter((n: { type?: string }) => n.type === "human");
+  // A failed run stood at its gate when it ended at the gate itself, or at the station that presents it (its asker=):
+  // a presenter that parked or was cancelled before posting the card leaves the run there, its question never asked.
+  const failedAt = run.status === "failed" && run.current_node_id
+    ? gates.find((n) => n.id === run.current_node_id) ?? gates.find((n) => n.asker === run.current_node_id)
+    : undefined;
+  const gate = run.status === "paused" ? run.gate_node_id : failedAt?.id;
   if (!gate) throw new ConvexError(`The run is ${run.status}${run.current_node_id ? ` at ${run.current_node_id}` : ""}: it is not waiting on a decision, and did not end at one`);
   if (!(await runMachine(ctx, run))) throw new ConvexError("The run names no machine to pick it up");
   const asked = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
-  const node = opts.at?.trim() || opts.asker?.trim() || gate;
+  const node = opts.at?.trim() || opts.asker?.trim() || (failedAt ? run.current_node_id! : gate);
   // `check`: every refusal above, and nothing written, so the CLI stops the old runner only for a run that will move.
   if (opts.check) return { run_id: run._id, task: task?.short_id ?? null, resumed_at: node, replaced: null as string | null };
   await resumeRunAt(ctx, userId, run, node, now);

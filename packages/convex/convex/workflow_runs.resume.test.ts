@@ -103,6 +103,15 @@ describe("reaskRunCore", () => {
     expect(tables.tasks[0].execution_status).toBeUndefined();
   });
 
+  test("a run that failed inside the station presenting its gate, before the card was posted, is asked again there", async () => {
+    const presenting = { status: "failed", current_node_id: "card_write", fail_reason: "Cancelled by user", gate_node_id: undefined, gate_decision_id: undefined };
+    const { ctx, tables } = await waiting(presenting);
+    tables.workflows[0].nodes = [{ id: "card_write", type: "prompt" }, { id: "decide", type: "human", asker: "card_write" }];
+    expect(await reaskRunCore(ctx, HOST, RUN, {}, NOW + 1)).toMatchObject({ resumed_at: "card_write", replaced: null });
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "running", current_node_id: "card_write" });
+    expect(commandArgs(tables)).toEqual([{ command: "run_workflow", device: "dev-mini", args: { workflow_run_id: RUN } }]);
+  });
+
   test("a run whose runner never named its machine is asked again on the machine its command was sent to, and refused with none", async () => {
     const unnamed = { runner_device: undefined, node_statuses: [] };
     const sent = await waiting(unnamed);
