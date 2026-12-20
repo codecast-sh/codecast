@@ -216,6 +216,12 @@ describe("hero sandbox isolation", () => {
       await act(async () => appRoot.render(<MemoryRouter initialEntries={["/"]}><AppShell /></MemoryRouter>));
       bodyBefore = [...w.document.body.children];
 
+      // jsdom's selector engine (@asamuzakjp/dom-selector) is built per document on its first query, and it adds
+      // its own focus, key and mouse listeners to the window then. Build it here, before the spies, so (c) counts
+      // only what the app adds: when another file in the same process ran first, the first query came mid-film.
+      w.document.querySelector("body");
+      w.document.body.matches("body");
+      w.document.body.closest("html");
       const winAdd = spyOn(w, "addEventListener").mockImplementation(function (this: unknown, type: string) {
         listeners.push(`window:${type}`);
       } as any);
