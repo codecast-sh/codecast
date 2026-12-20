@@ -7,8 +7,13 @@ run-name: Finalize CLI release ${{ inputs.version }} ${{ inputs.deploy }}
 # .codecast/release/finalize.toml). There the CI gate is codecast's own verdict
 # on the source commit (commit_ci, kind runner), which the driver reads and
 # hands in as ci_verdict, instead of GitHub's verify job. A dry run checks the
-# identity, rebuilds the non-macOS binaries against the builder's manifest and
-# checks the verdict, and writes nothing anywhere.
+# identity, builds the non-macOS binaries and checks the verdict, and writes
+# nothing anywhere.
+#
+# The builder (the cut, on a Mac) builds, signs and stages only the two darwin
+# binaries, the only ones that need the Mac and its certificate. This job builds
+# linux-arm64, linux-x64 and windows-x64 itself, from the source commit, and
+# those bytes are the release's.
 #
 # The version lives on its tag, an annotated vX on the source commit itself:
 # nothing is committed to main. latest.json moves only forward: a release that
@@ -150,11 +155,9 @@ jobs:
              (.built | type == "string" and length > 0) and
              (.artifacts | type == "object")' \
             $RUNNER_TEMP/release-expected.json >/dev/null
-          if [[ "$(jq -r '.artifacts | keys | length' $RUNNER_TEMP/release-expected.json)" != "5" ]]; then
-            echo "::error::artifact manifest must contain exactly five entries"
-            exit 1
-          fi
-          for artifact in "${artifacts[@]}"; do
+          # The builder's entries are the darwin pair. A builder from before finalize built the other three also lists
+          # them; their names are checked below and their entries dropped, as this job builds those itself.
+          for artifact in codecast-darwin-arm64 codecast-darwin-x64; do
             jq -e \
               --arg artifact "$artifact" \
               '.artifacts[$artifact].sha256 |
@@ -168,23 +171,12 @@ jobs:
             # The cast computer helper is a separately signed app bundle inside
             # the darwin binaries, so it is part of what a darwin artifact IS.
             # A darwin entry without it means the builder shipped a macOS CLI
-            # that cannot drive the Mac; a non-darwin entry with it means the
-            # helper leaked into a build that can never run it. (ct-49524)
-            case "$artifact" in
-              codecast-darwin-*)
-                jq -e \
-                  --arg artifact "$artifact" \
-                  '.artifacts[$artifact].computer_helper_sha256 |
-                   type == "string" and test("^[0-9a-f]{64}$")' \
-                  $RUNNER_TEMP/release-expected.json >/dev/null
-                ;;
-              *)
-                jq -e \
-                  --arg artifact "$artifact" \
-                  '.artifacts[$artifact] | has("computer_helper_sha256") | not' \
-                  $RUNNER_TEMP/release-expected.json >/dev/null
-                ;;
-            esac
+            # that cannot drive the Mac. (ct-49524)
+            jq -e \
+              --arg artifact "$artifact" \
+              '.artifacts[$artifact].computer_helper_sha256 |
+               type == "string" and test("^[0-9a-f]{64}$")' \
+              $RUNNER_TEMP/release-expected.json >/dev/null
           done
           # One helper per release: the builder compiles and signs it once and
           # embeds the same bytes in both darwin binaries. Two hashes here would
@@ -195,12 +187,15 @@ jobs:
             echo "::error::the two darwin artifacts carry different cast computer helpers"
             exit 1
           fi
-          expected_keys=$(jq -r '.artifacts | keys[]' $RUNNER_TEMP/release-expected.json)
-          actual_keys=$(printf '%s\n' "${artifacts[@]}" | sort)
-          if [[ "$(sort <<<"$expected_keys")" != "$actual_keys" ]]; then
-            echo "::error::artifact manifest contains an unexpected filename"
-            exit 1
-          fi
+          while IFS= read -r key; do
+            if ! printf '%s\n' "${artifacts[@]}" | grep -Fxq -- "$key"; then
+              echo "::error::artifact manifest contains an unexpected filename"
+              exit 1
+            fi
+          done < <(jq -r '.artifacts | keys[]' $RUNNER_TEMP/release-expected.json)
+          jq -S '.artifacts |= with_entries(select(.key | startswith("codecast-darwin-")))' \
+            $RUNNER_TEMP/release-expected.json > $RUNNER_TEMP/release-expected.darwin.json
+          mv $RUNNER_TEMP/release-expected.darwin.json $RUNNER_TEMP/release-expected.json
 
           # The release is the build it made: latest.json names SOURCE_COMMIT and the
           # binaries are checked against that commit's manifest, CI and fallback build.
