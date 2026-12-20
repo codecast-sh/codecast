@@ -72,7 +72,8 @@ beforeAll(async () => {
   filters = await import('@codecast/web/lib/priorityFilters');
 });
 
-const NOW = Date.now();
+// A fixed local noon: the timeline groups by local day, so a wall-clock NOW just after midnight split "today" in two.
+const NOW = new Date(2026, 11, 10, 12).getTime();
 const HOUR = 3_600_000;
 type Over = Record<string, unknown>;
 const sess = (id: string, state: string, over: Over = {}) => ({
