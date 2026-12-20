@@ -85,8 +85,22 @@ describe("a switch while no primary daemon is online", () => {
     const f = fixture();
     f.tables.conversations.splice(0, 1);
     await expect(f.request({ email: "ashot@example.com" })).rejects.toThrow(
-      /No online machine can run this switch: parked sessions on Ashot Main Mac stay parked while it is offline.*run the switch again once it is back/,
+      /No online machine can run this switch: parked sessions on Ashot Main Mac stay parked while it is offline\. No primary machine is online.*run the switch again once one is back/,
     );
+    expect(f.tables.daemon_commands).toHaveLength(0);
+  });
+
+  test("a host on the laptop's pushed login is named as waiting for the primary, not as missing the account", async () => {
+    const f = fixture();
+    f.tables.conversations.splice(0, 2, {
+      ...f.tables.conversations[0], _id: "conversations_cloud", owner_device_id: "cloud-1",
+    });
+    f.tables.devices.push({
+      _id: "devices_cloud", user_id: "users_owner", device_id: "cloud-1", label: "cloud-1", last_seen: Date.now(), is_remote: true,
+    });
+    const err = await f.request({ email: "ashot@example.com" }).catch((e: Error) => e);
+    expect(err.message).toMatch(/No online machine can run this switch: cloud-1 runs on the primary's pushed login/);
+    expect(err.message).not.toMatch(/cast accounts save/);
     expect(f.tables.daemon_commands).toHaveLength(0);
   });
 
