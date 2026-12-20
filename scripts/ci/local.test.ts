@@ -174,7 +174,7 @@ describe("planJobs", () => {
 
   test("--full runs each gated job's ci.yml steps once per matrix runner, typecheck still through cast check by program", () => {
     const p = plan(["packages/web/lib/x.ts", "packages/cli/src/x.ts"], true);
-    expect(argvs(p.typecheck)).toEqual([["cast", "check", "web", "cli", "evals", "convex", "sim", "playground", "--json"]]);
+    expect(argvs(p.typecheck)).toEqual([["cast", "check", "web", "cli", "evals", "ci-scripts", "convex", "sim", "playground", "--json"]]);
     const web = p["test-web"].steps;
     expect(web.map((s) => s.name)).toEqual([1, 2, 3, 4].map((n) => `Unit tests (web package) [${n}/4]`).concat("Perf budgets (web) [1/4]"));
     expect(web.map((s) => !!s.shard)).toEqual([true, true, true, true, false]);
