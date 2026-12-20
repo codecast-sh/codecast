@@ -1,5 +1,6 @@
 import { EFFORT_SCOPE_ATTR, useEffortKeys } from "../hooks/useEffortKeys";
 import { useFireAndForgetOn, useFireAndForgetSend } from "../hooks/useFireAndForget";
+import type { FireAndForgetImage } from "../lib/fireAndForget";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -281,6 +282,16 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   shipOnRef.current = shipOn;
   // The standalone popup tells the main window about a session it ships, as for any send (handleSubmit).
   const shipSend = useFireAndForgetSend(sessionId, isElectron() && !onClose ? broadcastComposeStarted : undefined);
+  // The start reads its picks (folder, machine, agent) off this stub a tick after the keypress, and closing
+  // prunes the stub, so the composer closes once the start has them, never before (it went out with no folder).
+  const shipAndClose = useCallback(async (text: string, images?: FireAndForgetImage[]) => {
+    await shipSend(text, images);
+    if (onClose) return onClose();
+    if (!isElectron()) return router.back();
+    const submit = bridge("composeSubmit");
+    if (submit) submit({ navigate: false });
+    else bridge("paletteHide")?.();
+  }, [shipSend, onClose, router]);
 
   // The hosted path of a send. MessageInput's gate hands over the text once it
   // has emptied the composer; the optimistic bubble goes on the stub and its
@@ -424,19 +435,8 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   // the popup is already gone.
   const handleSubmit = useCallback((navigate: boolean) => {
     if (!sessionId) return;
-    // Started fire and forget (shipSend already has it): there is nothing to
-    // open, so both intents only close the composer.
-    if (shipOnRef.current && !recipientRef.current) {
-      if (onClose) { onClose(); return; }
-      if (isElectron()) {
-        const submit = bridge("composeSubmit");
-        if (submit) submit({ navigate: false });
-        else bridge("paletteHide")?.();
-        return;
-      }
-      router.back();
-      return;
-    }
+    // Started fire and forget: nothing to open; the gate (shipAndClose) closes the composer.
+    if (shipOnRef.current && !recipientRef.current) return;
     const r = recipientRef.current;
     if (r) {
       // Sent to a role (wakeRole already queued it). The blank stub stays
@@ -697,7 +697,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
           acceptFiles
           onLightboxChange={setLightboxOpen}
           onPopulateInput={populateInputRef}
-          onGateSend={recipient ? async (text, images) => { await wakeRole(text, images); } : shipOn ? shipSend : hosted ? startHosted : undefined}
+          onGateSend={recipient ? async (text, images) => { await wakeRole(text, images); } : shipOn ? shipAndClose : hosted ? startHosted : undefined}
           composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : shipOn ? "What should change? It ships to production on its own" : hosted ? "Ask anything, or hand me a chore" : startsProject ? "What is the project for? Its first line names it" : undefined}
           onSubmitWithIntent={handleSubmit}
           onDidSend={(info) => { if (navIntentRef.current) broadcastComposeOptimistic(info); }}

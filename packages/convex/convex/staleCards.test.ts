@@ -42,3 +42,36 @@ test("--user counts a teammate's re-asked card in the shared team, never one fro
   expect((read as any).stale.map((s: any) => [s.short_id, s.kind, s.after])).toEqual([["sd-2", "reasked", "sd-1"]]);
   expect(await t.query(api.staleCards.forCli, { api_token: TOKEN, user: "Cy", from: 0, to: 0, pending: true })).toEqual({ error: "--user Cy: nobody by that name, email or @handle in a team you administer" });
 });
+
+test("a dismissed card is settled elsewhere when the person's own words answered it a sitting before, and declined otherwise", async () => {
+  const t = convexTest(schema, allModules);
+  const M = 60_000;
+  await t.run(async (ctx) => {
+    const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+    await ctx.db.insert("api_tokens", { user_id: ada, token_hash: await hashToken(TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any);
+    const conv = await ctx.db.insert("conversations", {
+      user_id: ada, is_private: true, agent_type: "claude_code", session_id: "s", short_id: "jx7ask", title: "asking", started_at: NOW, updated_at: NOW, message_count: 1, status: "active",
+    } as any);
+    const storage_id = await ctx.storage.store(new Blob(["<p>page</p>"]));
+    const page = await ctx.db.insert("artifacts", { slug: "pg1", user_id: ada, title: "case", storage_id, size: 11, version: 1, created_at: NOW - 5 * H, updated_at: NOW - 5 * H } as any);
+    const dismissed = async (short_id: string, created_at: number, resolved_at: number, extra: object = {}) => {
+      const id = await ctx.db.insert("session_decisions", {
+        conversation_id: conv, session_id: "s", user_id: ada, asked_user_ids: [ada], short_id, question: `Which one? ${short_id}`,
+        options: [{ label: "One" }, { label: "Two" }], blocking: true, created_at, status: "dismissed", resolved_at, resolved_by: ada, ...extra,
+      } as any);
+      await ctx.db.insert("decision_inbox", { decision_id: id, user_id: ada, status: "done", status_at: resolved_at, created_at } as any);
+    };
+    const prompt = (timestamp: number, content: string) => ctx.db.insert("messages", { conversation_id: conv, role: "user", content, timestamp, nav_prompt: true } as any);
+    // sd-1: answered on its page 17 minutes before it was dismissed (sd-7325).
+    await dismissed("sd-1", NOW - 4 * H, NOW - 3 * H, { report_slug: "pg1" });
+    await ctx.db.insert("artifact_comments", { artifact_id: page, batch_id: "b", author_name: "Ada", author_user_id: ada, text: "Option one, please.", version: 1, status: "open", delivered: false, created_at: NOW - 3 * H - 17 * M } as any);
+    // sd-2: a reply typed in its thread 16 seconds before the dismissal: one sitting (sd-6217).
+    await dismissed("sd-2", NOW - 2.5 * H, NOW - 2 * H);
+    await prompt(NOW - 2 * H - 16_000, "Actually, find me a corkboard map instead.");
+    // sd-3: only another session wrote while it waited, and the person dismissed a card that was never theirs (sd-6837).
+    await dismissed("sd-3", NOW - 1.5 * H, NOW - H);
+    await prompt(NOW - 1.4 * H, '<session-message from="jx7w">\nD5 holding.\n</session-message>');
+  });
+  const read = await t.query(api.staleCards.forCli, { api_token: TOKEN, from: NOW - 5 * H, to: NOW });
+  expect((read as any).stale.map((s: any) => [s.short_id, s.kind, s.from])).toEqual([["sd-1", "dismissed_settled", NOW - 3 * H - 17 * M]]);
+});

@@ -10,6 +10,7 @@ import { useServerAuthenticated } from "./useServerAuthSettled";
 import { toast } from "sonner";
 import { useInboxStore, findProjectPathByName } from "../store/inboxStore";
 import { parseComposeLink, draftForTask, resolveLinkProject, stripComposeLink } from "../lib/composeLink";
+import { PREFILL_MAX_LENGTH } from "../lib/composerPrefill";
 import { startFolderInStore } from "../lib/priorityStartFolder";
 import { taskPinnedFolder } from "../lib/taskCompose";
 import { useSyncTaskDetail } from "./useSyncTasks";
@@ -122,6 +123,7 @@ export function useComposeLink(active: boolean): void {
     if (link.project && !projectPath) {
       toast(`No folder "${link.project}" on your machines, so this session starts in your usual one`);
     }
+    if (link.cut) toast(`The text was longer than a link carries, so only its first ${PREFILL_MAX_LENGTH.toLocaleString()} characters are in the composer`);
     router.replace(stripComposeLink(pathname, key));
   }, [active, key, settingsReady, rosterReady, rosterEmpty, answer, timedOut]);
 }

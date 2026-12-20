@@ -24,5 +24,5 @@ test("reads the waiting cards once and one window a day, then counts each card o
   const text = formatStaleReport(report);
   expect(text).toContain("Stale decision cards for Jason");
   expect(text).toContain("2026-12-15:\n  hidden while its run waits: sd-9");
-  expect(text).toContain("2026-12-13:\n  re-asked after approval: sd-1");
+  expect(text).toContain("2026-12-13:\n  re-asked after approval, with no new reason: sd-1");
 });

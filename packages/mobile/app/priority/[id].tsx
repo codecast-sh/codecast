@@ -32,6 +32,7 @@ import { LIST_DAYS, finishedSessions, leftoverModel, lastDays, localDayKey } fro
 import { prioritySig } from '@codecast/web/lib/priorities';
 import { evaluatingBadge, rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
+import { usePriorityShips } from '@codecast/web/hooks/usePriorityShips';
 import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, PendingMark, newSession, priorityMenuSheet, writes, type OwnOf } from '@/components/priorities/PriorityParts';
@@ -73,6 +74,8 @@ export default function PriorityScreen() {
 function PriorityBody({ row }: { row: PriorityView }) {
   const Theme = useTheme();
   const now = useCoarseNow(30_000);
+  // Its sessions' pushes to main and where they went live: History's change log, read only here.
+  const shipped = usePriorityShips(row.short_id);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
   // Typing per day is computed on read (no table to mirror): an enrichment beside the row. The same call as the
@@ -123,7 +126,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} page />
 
         <RNView style={styles.items}>
-          <ItemList model={model} now={now} own={own} page progress={row.progress_history} />
+          <ItemList model={model} now={now} own={own} page progress={row.progress_history} ships={shipped.ships} shipsCut={shipped.cut} />
         </RNView>
 
         {row.corrections.length > 0 && (

@@ -12,7 +12,7 @@ workflow = ".github/workflows/cut-cli-release.yml"
 [vars]
 CLI_RELEASE_RUNNER = "codecast"
 
-# The staging upload (the builder's five objects, which finalize checks against the manifest).
+# The staging upload (the builder's two darwin objects, which finalize checks against the manifest).
 [secrets.R2_ACCESS_KEY_ID]
 vault = "cli-release-r2-access-key-id"
 jobs = ["build"]

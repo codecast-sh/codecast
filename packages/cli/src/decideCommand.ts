@@ -733,7 +733,7 @@ export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   brief: { usage: "cast decide brief", summary: "The presenter brief: how to write a decision a person answers without opening the session, with this repository's addendum" },
   read: { usage: "cast decide read <sd-N> --version <n> --verdict pass|revise|stand_down --findings -", summary: "As a card's reader, record your verdict on the version you read", flags: ["--version", "--verdict", "--findings", "--session", "--json"] },
   check: { usage: "cast decide check [sd-N]", summary: "Start fresh readers on your card's current version (when they failed to start or died)", flags: ["--session", "--json"] },
-  stale: { usage: "cast decide stale [--since 7d] [--user <person>] [--json]", summary: "Per day, your cards that were stale (re-asked after approval, dismissed after their session moved on, waiting on a closed task, hidden while their run waits), with their ids", flags: ["--since", "--user", "--json"] },
+  stale: { usage: "cast decide stale [--since 7d] [--user <person>] [--json]", summary: "Per day, your cards that were stale (re-asked after approval with no new reason, dismissed after they were settled elsewhere, waiting on a closed task, hidden while their run waits), with their ids", flags: ["--since", "--user", "--json"] },
 };
 
 /** Every top-level verb and alias the root knows, lazy groups included (their stubs carry the names). */
