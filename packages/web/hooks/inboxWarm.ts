@@ -1,7 +1,6 @@
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore, isConvexId, ensureHydrated, visualOrderViewSig, inboxMemberRows, placeInboxRows, sessionRowFromConversation, sessionStructuralSig, pendingSendIdsOf, type InboxSession } from "../store/inboxStore";
-import { authPrincipal } from "../lib/authPrincipal";
 import { makeCollectionSig } from "../store/wakeSig";
 import { whenInputQuiet } from "../lib/inputQuiet";
 import { windowDrawsTranscripts } from "../lib/windowRole";
@@ -218,14 +217,13 @@ export async function fetchMessagesAround(
 // a busy account is many seconds; a window primed here over a separate path
 // lands first and the jump paints from it. Entries are short-lived: a window
 // is only a starting point, and newer pages load through the usual paths.
-// They hold one account's messages, so each is keyed by the principal it was
-// fetched for and the whole map goes at an account boundary
-// (clearPrimedWindows, from principalBoundary.ts): another account's jump
-// never reads one, even in the moment before the boundary fires.
+// They hold one account's messages, so the whole map goes at an account
+// boundary (clearPrimedWindows, from principalBoundary.ts, which runs at the
+// token write before anything renders for the next account).
 const PRIMED_TTL_MS = 60_000;
 const PRIMED_MAX = 30;
 const primedWindows = new Map<string, { at: number; result: Promise<any> }>();
-const primedKey = (conversationId: string, center: number) => `${authPrincipal.current() ?? ""}:${conversationId}:${center}`;
+const primedKey = (conversationId: string, center: number) => `${conversationId}:${center}`;
 
 /** Drop every primed window: they were fetched for the account being left. */
 export function clearPrimedWindows(): void {
