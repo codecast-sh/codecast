@@ -8790,8 +8790,8 @@ async function executeRemoteCommand(
           let fleetMoved = false;
           if (profile) {
             try {
-              // On the fleet store the store is rewritten and running
-              // sessions follow it. Otherwise the keychain when the saved
+              // On the fleet store the store is rewritten, and sessions running
+              // before it restart onto it (below). Otherwise the keychain when the saved
               // login is usable, else the minted setup-token (the launch
               // record: the fleet moves, the keychain login stays); the
               // restarts below then carry the pins the server corrected.
