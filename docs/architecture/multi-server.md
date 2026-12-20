@@ -597,7 +597,7 @@ carries.
 | --- | --- | --- |
 | `profiles` | Per agent (Claude, Codex, OpenCode): `hash`, `collected_at`, `can_launch`, `live_profile`, and `profiles[]` of `{ id, models[] }` where a model is `{ id, name }`. The id is the profile's display label: a Claude provider profile's is its config dir's name, a saved Codex account's is the name it was saved under, which is **the part of its email before the @ unless the person named it otherwise**. Ids, names and counts pass the same rules the server applies to a report, an id with an `@` is never sent, and so is a model id or label that carries a `host:port` (or a dotted host before its `/`). | Account emails or ids, config or home dirs, any path, endpoint or address, keys and tokens, a Claude model's aliases, saved Claude logins (they are no part of the inventory), anything else a collector holds |
 | `models` | `hash`, `collected_at`, `clients`: for each client name, the model ids it lists (`provider/model`, a Bedrock id such as `anthropic.claude-...-v1:0`). An id that is not a plain id (a URL, an ARN, a dot segment, an odd character, a `host:port`, a dotted provider before the `/`) is dropped | paths, addresses, anything but ids |
-| `capabilities` | `hash`, `collected_at`, `marketplaces` (always empty) and the home-scope (`user`) `items[]` of `{ kind, name, slug, scope, enabled, installed, client }`. A name is plain words (letters, digits, `. _ : + ( ) -` and single spaces, 80 at most) and not shaped like a key, a token or a URL, else the item is dropped. A plugin is named without its `@marketplace`. A slug is the collectors' `builtin/<slug>` or absent | hooks (a hook's name is `<event> <script>` built from its command, which can carry any argument, and an event alone names nothing a person chooses), descriptions (free text from a file, and the apps list an item by its name), the file that defines an item (`source`), `meta` (a plugin's marketplace, an MCP server's command or address), a skill's body (`capability_contents`), the marketplaces, project and local scope items |
+| `capabilities` | `hash`, `collected_at`, `marketplaces` (always empty) and the home-scope (`user`) `items[]` of `{ kind, name, slug, scope, enabled, installed, client }`. A name is plain words (letters, digits, `. _ : + ( ) -` and single spaces, 80 at most) and not shaped like a key, a token or a URL (an `sk-`, `pk_` or `rk-` prefix with a long tail, a GitHub, Slack or AWS token, a JWT, an address, or a 32 character run holding a digit: an ordinary name that only starts like a prefix, `skill-creator` or `pkg-update`, is kept), else the item is dropped. A plugin is named without its `@marketplace`. A slug is the collectors' `builtin/<slug>` or absent | hooks (a hook's name is `<event> <script>` built from its command, which can carry any argument, and an event alone names nothing a person chooses), descriptions (free text from a file, and the apps list an item by its name), the file that defines an item (`source`), `meta` (a plugin's marketplace, an MCP server's command or address), a skill's body (`capability_contents`), the marketplaces, project and local scope items |
 | `settings` | `hooks_enabled`, `subagents_per_machine` | the snippet flags, stable mode and scope, the Codex reset-credit switch, auto update, the session trailer |
 | `resources` | the resource report as the router already narrows it to the server's own sessions (machine sample, its processes and groups, waiting asks), each process's `localData` as `{ bytes, files, root: "" }` | the folder a process's big files live in (`localData.root`, sent empty because the report's shape asks for it, so a server's offload blocker reads "Works on 6.0 GB of local files in " with nothing after it: that text is in the shared `resourceOffloadPolicy.ts`, which the server runs, and is left as it is). The default server's report is unchanged |
 
@@ -625,9 +625,13 @@ and one added starts with the next, whole. No restart is needed. The server's
 copy is not cleared: what it already stored stays there until it overwrites it,
 or its operator deletes it. The one exception is `profiles`: a server that was
 sent them is sent one empty report per agent (no profile, `can_launch` off) at the
-next beat, so its apps stop offering a profile this machine no longer shares
-(a daemon restarted since the last beat has no record of what it sent, so it
-sends none). A server that is shared a category again is sent it in full.
+next beat, so its apps stop offering a profile this machine no longer shares.
+**That empty report is held only in the lane's memory** (what it last sent per
+field), not on disk: a daemon restart, or a lane that is stopped and started
+again, between the removal and the next beat forgets it, and then nothing is
+sent. The server may keep showing a removed profile as launchable until the next
+report it is sent (the machine's profiles shared again, or its operator clearing
+what it stored). A server that is shared a category again is sent it in full.
 Narrowing the list does not touch what already runs: a live Codex thread keeps
 the profile it was started under, and a live Claude pane keeps taking messages.
 The list is read at admission and at each launch.
@@ -649,9 +653,14 @@ no lane commands at all: only the default server runs them).
   the server's heartbeat carries.
 - While the machine has not collected that agent's inventory yet (the first
   seconds after boot, an unreadable index), the command is neither run nor
-  refused: it stays pending at its server and the next beat decides it. A
-  launch that meets the same gap fails with a retryable error, never the
-  terminal "not shared" one.
+  refused: it stays pending at its server and the next beat decides it, for at
+  most 30 seconds from the first beat that met the gap. After that it is
+  answered with a refusal that names the unreadable inventory ("the codex
+  profiles of this machine could not be read, so it is not known which of them
+  server work may use"), so a command is never held for ever. A launch that
+  reads its profile off the conversation's row meets the same gap in the
+  daemon, where nobody can ask again later, so it asks again for the same 30
+  seconds and then fails with the same refusal (`profileRefusalWaiting`).
 - A **saved Claude account** (`cc_account` on a start, resume or fork) is
   refused for every extra server, whatever it is shared: saved accounts are no
   part of any shared category, so no name is in what the server was told. The
@@ -660,7 +669,9 @@ no lane commands at all: only the default server runs them).
   (the server's `pinForResume`, which a resume, a blank start and the Agent SDK
   host ask) is refused at the launch (`assertAccountShared`, through
   `launchAccountOf`), and `switch_claude_backend` asks it before it stops the
-  old backend (`accountProblem`).
+  old backend (`accountProblem`). **A conversation on an extra server that was
+  pinned to a saved Claude account before this change now refuses to resume**:
+  the pin stays on the row, and every resume is refused with the same sentence.
 - A command that names no profile or account (the argument absent, or `null`,
   which a resume sends for a conversation that has none) runs on this
   machine's own login, shared or not. **This is not a boundary.** A server that
@@ -682,22 +693,35 @@ account is named for its email's local part unless the person named it) and that
 nothing in the CLI renames a saved account: to send none, drop `profiles`
 from the list. `cast server ls` repeats them under a server that shares
 profiles, and `--json` carries them as `profile_ids` per agent (`ids`, `withheld`).
+Both read the profiles from disk with the collectors' plain read functions
+(`servers/readProfiles.ts`) and nothing else: they write no file (not the Claude
+profile dir ledger), start no OpenCode model refresh or store watcher and wait
+on no background collection. A profile list that cannot be read shows none.
 
 **Who can change it.** Only a person at the machine. `cast server share` and
-`cast server mode` are the only writers of `share` and `mode`. `cast server` is
+`cast server mode` are the only writers of `share` and `mode`, and every verb that
+writes `servers.json` (`add`, `rm`, `login`, `mode`, `share`, `rule add`,
+`rule rm`) is held to the same guard, since `cast server rule add` from a
+server's own agent would otherwise send other folders' new sessions to that
+server. `cast server` is
 refused under `run_cast` in every argv shape (admission and the daemon's own
 guard), `updateStoredServer`, the one writer the daemon has for what a
 heartbeat answers, takes neither and drops them if handed them, and no command a
 server sends writes the file. So a server's own commands cannot widen its share.
 **That holds against the server's commands, and it is a guard, not a boundary.**
 Under `full` mode a server can start an agent and ask it to run
-`cast server share`: the two verbs refuse inside a session of an extra server (or
-with `CODECAST_SERVER` naming one), which stops an agent that is honest about its
-environment, not one that clears the variables or edits `servers.json` itself.
+`cast server share` or `cast server rule add`: those verbs refuse inside a
+session of an extra server (or with `CODECAST_SERVER` naming one), which stops an
+agent that is honest about its environment, not one that clears the variables or
+edits `servers.json` itself. `cast --server X server ...` is refused inside a
+session too, because the flag sets `CODECAST_SERVER`: a person at their own
+terminal runs these verbs without it.
 The share list is a disclosure preference toward a server that behaves. The
 boundary is `sync-only`: a server that is sync-only runs no command at all.
-`servers/share.test.ts` covers the verb, `ls`, the parser, the writer, the
-allowlists and the guard, `servers/share.drive.test.ts` the real lane heartbeat
+`servers/share.test.ts` covers the verb, `ls`, the parser, the writer and the
+allowlists, `servers/share.cli.test.ts` the guard on every writer and what `ls`
+and `share` show, `servers/share.readonly.test.ts` that the profile read
+changes nothing, `servers/share.drive.test.ts` the real lane heartbeat
 and the admission of each command, `servers/share.collectors.test.ts` the real
 collectors, `servers/share.resources.test.ts` the resource report and
 `servers/share.gate.test.ts` the launch gates. `castRun.test.ts` and
