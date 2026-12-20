@@ -129,15 +129,18 @@ describe("a folder", () => {
     expect(rule(routed, "config_create", { dir_path: "/w/b/.claude", filename: "x.md" })).toContain("server work");
   });
 
-  test("the line and merge commands run only in folders the default owns, unless the session is the default's", () => {
+  test("the line and merge commands run only in folders the default owns, whoever's session they name", () => {
     const routed = boot();
     for (const [command, args] of [["line_profile_edit", { root: "/w/r" }], ["line_graph_edit", { root: "/w/r" }], ["line_try", { root: "/w/r", file: "g.cast" }], ["line_deploy", { root: "/w/r" }], ["line_fixloop", { roots: ["/elsewhere", "/w/r"] }], ["line_trial_reask", { project_path: "/w/r" }], ["run_reask", { project_path: "/w/r" }], ["org_template_bind", { dir: "/w/r" }]] as Array<[string, object]>) {
       expect(rule(routed, command, args), command).toContain("server work");
     }
     expect(rule(routed, "merge_back", { conversation_id: "conv-unknown", worktree_path: "/w/r", target_path: "/w/main" })).toContain("server work");
-    // A session the default holds is run for the default even in a folder a rule gave away since: the pin comes first.
-    expect(rule(routed, "merge_back", { conversation_id: "conv-me", worktree_path: "/w/r", target_path: "/w/main" })).toBeNull();
+    // A pinned session does not turn the folder checks off: a merge reads and writes folders of its own, not only the session's.
+    expect(rule(routed, "merge_back", { conversation_id: "conv-me", worktree_path: "/w/r", target_path: "/elsewhere/main" })).toContain("/w/r is set to server work");
+    expect(rule(routed, "merge_back", { conversation_id: "conv-me", worktree_path: "/elsewhere/r", target_path: "/w/main" })).toContain("/w/main is set to server work");
+    expect(rule(routed, "merge_back", { conversation_id: "conv-me", worktree_path: "/elsewhere/r", target_path: "/elsewhere/main" })).toBeNull();
     expect(rule(routed, "cloud_live_sync", { conversation_id: "conv-unknown", local_root: "/l/x" })).toContain("server lab");
+    expect(rule(routed, "cloud_live_sync", { conversation_id: "conv-me", local_root: "/l/x" })).toContain("server lab");
   });
 
   test("a lane may not run a command that names a folder (they are the machine's), and its own starts still follow the rule", () => {
@@ -219,7 +222,7 @@ describe("what is not listed", () => {
     expect(refusal(routed, "default", "future_command", { note: "see /w/app and " + S_WORK })).toBeNull();
   });
 
-  test("every command the daemon's switch runs is listed, with the argument names it reads", () => {
+  test("every command the daemon's switch runs is listed (the argument names are held to its handlers in attribution.args.test.ts)", () => {
     const source = fs.readFileSync(path.join(import.meta.dir, "..", "daemon.ts"), "utf-8");
     const start = source.indexOf("async function executeRemoteCommand(");
     const body = source.slice(start, source.indexOf("\nasync function ", start + 100));
@@ -227,6 +230,6 @@ describe("what is not listed", () => {
     expect(cases.length).toBeGreaterThan(40);
     expect(cases.filter((c) => !(c in COMMAND_ARGS))).toEqual([]);
     expect(Object.keys(COMMAND_ARGS).filter((c) => !cases.includes(c))).toEqual([]);
-    expect(namedBy({ command: "start_session" }).folders).toEqual([""]);
+    expect(namedBy({ command: "start_session" }).places).toEqual([""]);
   });
 });

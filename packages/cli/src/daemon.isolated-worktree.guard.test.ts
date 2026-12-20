@@ -39,7 +39,8 @@ describe("an isolated start never falls back to the main checkout", () => {
   });
 
   test("a resume places an isolated conversation only inside its own worktree", () => {
-    expect(functionBlock(daemon, "resolveResumeCwdOrRefuse").text).toContain("if (local) return resumableIn(conversationId, local) ? local : null;");
+    // The server rules' check of the resolved folder (servers/boot.ts placeRefusal) follows the worktree check on the same line.
+    expect(functionBlock(daemon, "resolveResumeCwdOrRefuse").text).toContain("if (local) return resumableIn(conversationId, local) && !(await");
   });
 
   test("createWorktree reports why it failed instead of null", () => {

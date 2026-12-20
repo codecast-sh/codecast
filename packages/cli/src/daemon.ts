@@ -727,9 +727,9 @@ async function resolveResumeCwdOrRefuse(opts: {
         }
       : undefined,
   });
-  if (local) return resumableIn(conversationId, local) ? local : null;
+  if (local) return resumableIn(conversationId, local) && !(await (await import("./servers/boot.js")).placeRefusal(conversationId, local, "resume_session", log)) ? local : null;
   const recorded = opts.cwdOverride || opts.recordedCwd;
-  return conversationId && recorded ? fetchFolderFromPeers(conversationId, recorded) : null;
+  return conversationId && recorded ? fetchFolderFromPeers(conversationId, recorded).then(async (dir) => dir && await (await import("./servers/boot.js")).placeRefusal(conversationId, dir, "resume_session", log) ? null : dir) : null;
 }
 
 // A session this machine owns whose folder is only on another of the owner's
@@ -1829,7 +1829,7 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
   const run: any = await fetch(`${siteUrl}/cli/workflow-runs/get`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: apiToken, run_id: runId }) })
     .then((resp) => resp.json() as any).then((data) => data?.run ?? null).catch(() => null);
   const way = await clearWayForAttempt(runId, runAttempt(run));
-  if (way.heldBy) return { error: `run ${runId} is already driven by pid ${way.heldBy}` };
+  if (way.heldBy || !(await import("./servers/boot.js")).defaultOwnsRun(run?.session_id, run?.project_path)) return { error: way.heldBy ? `run ${runId} is already driven by pid ${way.heldBy}` : `run ${runId} belongs to another server's folder or session, so this machine does not run it for the default server` };
   if (way.stopped) log(`[WORKFLOW] ${runId}: stopped pid ${way.stopped}, its runner from an attempt that ended, to start the attempt it is on now`);
   if (!hasTmux()) return { error: "tmux is not installed" };
   const tmuxSession = runPaneName(runId);
@@ -7747,18 +7747,18 @@ async function executeRemoteCommand(
           // its transcript syncs even outside their selected folders. A folder
           // they excluded outright never uploads: say so on the session rather
           // than run an agent whose replies would never arrive.
-          let scopeRefusal = launchScopeRefusal(cwd, activeConfig ?? config);
+          let scopeRefusal = await (await import("./servers/boot.js")).launchRefusal(conversationId, cwd, log, launchScopeRefusal(cwd, activeConfig ?? config));
           // The folder may have been synced moments ago (the banner's Sync
           // folder): read the person's lists fresh before refusing on them.
           if (scopeRefusal && !scopeRefusal.startsWith("excluded path")) {
             const fresh = await syncServiceRef.getSyncSettings().catch(() => null);
             if (fresh) {
               applyServerSyncSettings(fresh);
-              scopeRefusal = launchScopeRefusal(cwd, activeConfig ?? config);
+              scopeRefusal = await (await import("./servers/boot.js")).launchRefusal(conversationId, cwd, log, launchScopeRefusal(cwd, activeConfig ?? config));
             }
           }
           if (scopeRefusal) {
-            error = excludedFolderStartError(cwd, scopeRefusal.startsWith("excluded path"));
+            error = (await import("./servers/boot.js")).startError(scopeRefusal, excludedFolderStartError(cwd, scopeRefusal.startsWith("excluded path")));
             log(`[REMOTE] start_session refused: ${scopeRefusal}`);
             syncServiceRef.setSessionError(conversationId, error).catch(() => {});
             break;

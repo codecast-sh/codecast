@@ -4,6 +4,7 @@
 // a real server or holds a real token.
 
 import { afterEach, beforeEach } from "bun:test";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { MANAGED_PREFS_ENV, resetManagedPolicyCache } from "../config/managedPolicy.js";
 import { createDaemonSync } from "../servers/boot.js";
@@ -20,6 +21,10 @@ export type Seen = { origin: string; path: string; text: string; args: any };
 
 export type ServersHarness = {
   readonly dir: string;
+  /** HOME for the test: transcripts under .claude/projects here are the machine's. */
+  readonly home: string;
+  /** Write a Claude transcript of `sessionId` whose cwd is `cwd`. */
+  transcript(sessionId: string, cwd: string): void;
   /** Every request the HTTP layer saw, newest last. */
   seen: Seen[];
   logs: string[];
@@ -40,11 +45,17 @@ export function serversHarness(prefix = "servers-"): ServersHarness {
   let realFetch: typeof fetch;
   const h: { -readonly [K in keyof ServersHarness]: ServersHarness[K] } = {
     dir: "",
+    home: "",
+    transcript: (sessionId, cwd) => {
+      const folder = path.join(h.home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, `${sessionId}.jsonl`), `${JSON.stringify({ type: "user", cwd, sessionId, message: { role: "user", content: "hi" } })}\n`);
+    },
     seen: [] as Seen[],
     logs: [] as string[],
     answers: (_o: string, p: string) => (p === "conversations:createConversation" ? `conv-${h.seen.length}` : null),
     store: (over = {}) => ({
-      servers: { work: { url: WORK.url, auth_token: WORK.token, user_id: WORK.user }, lab: { url: LAB.url, auth_token: LAB.token, user_id: LAB.user } },
+      servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user }, lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, user_id: LAB.user } },
       rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/l", server: "lab" }],
       ...over,
     }),
@@ -56,9 +67,13 @@ export function serversHarness(prefix = "servers-"): ServersHarness {
     drain: () => h.seen.splice(0).map((s) => [s.origin, s.path]),
   };
   beforeEach(() => {
-    prevEnv = { [MANAGED_PREFS_ENV]: process.env[MANAGED_PREFS_ENV] };
+    prevEnv = { [MANAGED_PREFS_ENV]: process.env[MANAGED_PREFS_ENV], HOME: process.env.HOME };
     isolated = isolateCodecastDir(prefix);
     h.dir = isolated.dir;
+    // The daemon looks for a session's transcript under HOME: a scratch one, never the person's.
+    h.home = path.join(h.dir, "home");
+    fs.mkdirSync(h.home, { recursive: true });
+    process.env.HOME = h.home;
     process.env[MANAGED_PREFS_ENV] = path.join(h.dir, "no-profile.json");
     resetManagedPolicyCache();
     h.seen = [];

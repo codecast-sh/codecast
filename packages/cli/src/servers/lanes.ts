@@ -28,7 +28,8 @@
 import { postCommandResult } from "../commandResult.js";
 import type { Config } from "../config/types.js";
 import type { RoutedSync } from "./routedSync.js";
-import { attributionRefusal, ownIds, STARTS, type PaneFacts } from "./attribute.js";
+import { attributionRefusal, namedBy, ownIds, STARTS, type PaneFacts } from "./attribute.js";
+import { recordedFor } from "./place.js";
 import { DEFAULT_SERVER } from "./rules.js";
 import { updateStoredServer } from "./store.js";
 
@@ -121,15 +122,15 @@ export type LaneDeps = {
 const siteOf = (url: string): string => url.replace(".cloud", ".site");
 
 /** Why `server` may not run `cmd`, or null when it may. `panes` is what tmux said about the panes it names (attribute.ts paneTargets). */
-export function commandRefusal(deps: Pick<LaneDeps, "routed" | "rules" | "home">, server: string, cmd: LaneCommand, panes?: ReadonlyMap<string, readonly PaneFacts[]>): string | null {
+export function commandRefusal(deps: Pick<LaneDeps, "routed" | "rules" | "home">, server: string, cmd: LaneCommand, panes?: ReadonlyMap<string, readonly PaneFacts[]>, recorded?: readonly string[]): string | null {
   if (server !== DEFAULT_SERVER && !LANE_COMMANDS.has(cmd.command)) return `${cmd.command} acts on the whole machine, which only the default server runs: it is not available from server ${server}`;
-  return attributionRefusal({ ledger: deps.routed.ledger, rules: deps.rules(), held: deps.routed.held(), heldAll: deps.routed.heldAll(), problem: deps.routed.problem(), home: deps.home(), panes }, server, cmd);
+  return attributionRefusal({ ledger: deps.routed.ledger, rules: deps.rules(), held: deps.routed.held(), heldAll: deps.routed.heldAll(), problem: deps.routed.problem(), home: deps.home(), panes, recorded }, server, cmd);
 }
 
-/** Bind what an admitted command names to the server that sent it: its conversation, and for a start its session. */
+/** Bind what an admitted command names to the server that sent it: its conversation, and for a start its session and the folder it was placed in. */
 export function pinCommand(routed: Pick<RoutedSync, "ledger">, server: string, cmd: LaneCommand): void {
   const { conversation, session } = ownIds(cmd);
-  if (conversation || (session && STARTS.has(cmd.command))) routed.ledger.pin(STARTS.has(cmd.command) ? session : undefined, conversation, server);
+  if (conversation || (session && STARTS.has(cmd.command))) routed.ledger.pin(STARTS.has(cmd.command) ? session : undefined, conversation, server, STARTS.has(cmd.command) ? namedBy(cmd).places[0] || undefined : undefined);
 }
 
 export function startServerLanes(deps: LaneDeps): () => void {
@@ -157,7 +158,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
     if (!entry || !token || !Array.isArray(cmds) || cmds.length === 0) return;
     const ok: LaneCommand[] = [];
     for (const cmd of cmds) {
-      const why = commandRefusal(deps, name, cmd);
+      const why = commandRefusal(deps, name, cmd, undefined, await recordedFor(deps.routed.ledger, cmd, deps.home()));
       if (why) {
         if (refused.has(cmd.id)) continue;
         refused.add(cmd.id);

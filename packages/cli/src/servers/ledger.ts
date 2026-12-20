@@ -33,6 +33,8 @@ export class ServerLedger {
   private readonly sessions = new Map<string, string>();
   private readonly conversations = new Map<string, string>();
   private readonly feed = new Map<string, string>();
+  // The folder a session was placed in, recorded with the pin of the start that made it (a conversation's too).
+  private readonly folders = new Map<string, string>();
   // Bumped by every change, so the prefix index below is rebuilt only when an id was added.
   private version = 0;
   private index: { version: number; server: string; byPrefix: Map<string, string[]> } | null = null;
@@ -62,15 +64,24 @@ export class ServerLedger {
     lines.forEach((line, i) => {
       if (!line.trim()) return;
       try {
-        const row = JSON.parse(line) as { session?: string; conversation?: string; server?: string };
+        const row = JSON.parse(line) as { session?: string; conversation?: string; server?: string; folder?: string };
         if (typeof row.server !== "string") return;
-        if (typeof row.session === "string" && !this.sessions.has(row.session)) this.sessions.set(row.session, row.server);
-        if (typeof row.conversation === "string" && !this.conversations.has(row.conversation)) this.conversations.set(row.conversation, row.server);
+        if (typeof row.session === "string" && !this.sessions.has(row.session)) { this.sessions.set(row.session, row.server); this.keep(row.session, row.folder); }
+        if (typeof row.conversation === "string" && !this.conversations.has(row.conversation)) { this.conversations.set(row.conversation, row.server); this.keep(row.conversation, row.folder); }
       } catch {
         // A torn last line is a write cut short: the entry it would have made is made again by the next call. Any other line that does not parse has lost a pin.
         if (i !== last) this.unreadable ??= `${this.file} has a line that is not an entry (line ${i + 1}), so which server holds each session is unknown`;
       }
     });
+  }
+
+  private keep(id: string, folder: unknown): void {
+    if (typeof folder === "string" && folder) this.folders.set(id, folder);
+  }
+
+  /** The folder the session or conversation was placed in when its pin was made, as the start named it; undefined for a pin made without one. */
+  folderOf(id: string): string | undefined {
+    return this.folders.get(id);
   }
 
   serverOfSession(sessionId: string): string | undefined {
@@ -144,18 +155,22 @@ export class ServerLedger {
    * Pin a session (and its conversation, when known) to `server`. A session
    * already pinned keeps its server, and the one it is pinned to is returned.
    * A conversation first seen here is bound to the session's server, never to
-   * the one asked for.
+   * the one asked for. `folder` is where a start placed it, kept with the pin of
+   * an id first seen here: it is the one folder a later resume may name whatever
+   * the rules say by then.
    */
-  pin(sessionId: string | undefined, conversationId: string | undefined, server: string): string {
+  pin(sessionId: string | undefined, conversationId: string | undefined, server: string, folder?: string): string {
     const settled = (sessionId ? this.sessions.get(sessionId) : undefined) ?? (conversationId ? this.conversations.get(conversationId) : undefined) ?? server;
-    const rows: Array<{ session?: string; conversation?: string; server: string }> = [];
+    const rows: Array<{ session?: string; conversation?: string; server: string; folder?: string }> = [];
     if (sessionId && !this.sessions.has(sessionId)) {
       this.sessions.set(sessionId, settled);
-      rows.push({ session: sessionId, server: settled });
+      this.keep(sessionId, folder);
+      rows.push({ session: sessionId, server: settled, ...(folder ? { folder } : {}) });
     }
     if (conversationId && !this.conversations.has(conversationId)) {
       this.conversations.set(conversationId, settled);
-      rows.push({ conversation: conversationId, server: settled });
+      this.keep(conversationId, folder);
+      rows.push({ conversation: conversationId, server: settled, ...(folder ? { folder } : {}) });
     }
     if (rows.length > 0) { this.version++; this.append(rows); }
     return settled;

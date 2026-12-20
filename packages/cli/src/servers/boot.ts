@@ -24,6 +24,7 @@ import { readServerStore, serversPath, storedAuthTokens, storedToken, type Store
 import { DEFAULT_SERVER, ServerConfigError, folderIsRuled, resolveServerForFolder } from "./rules.js";
 import { commandRefusal, holdLaneClaim, isLaneConfig, pinCommand, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
 import { paneTargets, type PaneFacts } from "./attribute.js";
+import { recordedFor, resolvedFolderRefusal } from "./place.js";
 import { makeScope, type Scope } from "./scope.js";
 import { extraSecrets, rebuildKnownValues } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
@@ -90,6 +91,14 @@ function watchForServers(dir: string, bootStamp: string, log: (line: string) => 
   timer.unref?.();
 }
 
+let conversationCacheOf: (() => Record<string, string>) | null = null;
+
+/** The sessions the daemon's conversation cache holds for a conversation. */
+function sessionsOfConversation(conversationId: string): string[] {
+  const cache = conversationCacheOf?.() ?? {};
+  return Object.keys(cache).filter((sessionId) => cache[sessionId] === conversationId);
+}
+
 export function createDaemonSync(opts: {
   convexUrl: string;
   config: Pick<Config, "auth_token" | "user_id" | "team_id">;
@@ -109,6 +118,7 @@ export function createDaemonSync(opts: {
   watchMs?: number;
 }): SyncService {
   router.current = null;
+  conversationCacheOf = opts.conversationCache;
   conversationTargets.of = null;
   extraSecrets.of = null;
   const def = new SyncService({ convexUrl: opts.convexUrl, authToken: opts.config.auth_token, userId: opts.config.user_id });
@@ -260,6 +270,34 @@ export function uploadableLogs<T extends { message: string; metadata?: unknown }
   return router.current ? logs.filter((l) => logBelongsToDefault(l.message, l.metadata)) : logs;
 }
 
+const SERVER_REFUSAL = "server rules: ";
+
+/**
+ * Why a session of `conversationId` may not run in `cwd`, a folder the daemon resolved only after it admitted the
+ * command that asked (a foreign path moved under home, a convention, a clone, a regenerated transcript's checkout),
+ * or null. The conversation's server (the default's when nobody pinned it) must own the folder unless it is the
+ * folder the session already lives in. Nothing on a single-server machine.
+ */
+export async function placeRefusal(conversationId: string | undefined, cwd: string, command: string, log: (line: string) => void): Promise<string | null> {
+  const routed = router.current;
+  if (!routed) return null;
+  const why = await resolvedFolderRefusal({ ledger: routed.ledger, rules: routed.rules(), held: routed.held(), heldAll: routed.heldAll(), problem: routed.problem(), home: process.env.HOME || "" }, conversationId, cwd, command, sessionsOfConversation);
+  if (why) log(`[SERVERS] ${command} in ${cwd} refused: ${why}`);
+  return why;
+}
+
+/** A start's refusal: the sync scope's (`scope`, null when it allows the folder), else the server rules' for the folder the start resolved to. */
+export async function launchRefusal(conversationId: string | undefined, cwd: string, log: (line: string) => void, scope: string | null): Promise<string | null> {
+  if (scope) return scope;
+  const why = await placeRefusal(conversationId, cwd, "start_session", log);
+  return why ? SERVER_REFUSAL + why : null;
+}
+
+/** The error a refused start shows: the server rules' own text, else `otherwise` (the sync scope's). */
+export function startError(refusal: string, otherwise: string): string {
+  return refusal.startsWith(SERVER_REFUSAL) ? refusal.slice(SERVER_REFUSAL.length) : otherwise;
+}
+
 const refusedCommands = new Set<string>();
 
 const PANE_FORMAT = ["#{@codecast_session_id}", "#{@codecast_conversation_id}", "#{@codecast_project_path}", "#{pane_current_path}"].join("\t");
@@ -302,7 +340,7 @@ export async function admitCommands<T extends LaneCommand>(cmds: T[], config: Co
   for (const cmd of cmds) {
     const panes = new Map<string, PaneFacts[]>();
     for (const target of paneTargets(cmd, routed.ledger)) panes.set(target, await lookup(target));
-    const why = commandRefusal({ routed, rules: () => routed.rules(), home: () => process.env.HOME || "" }, DEFAULT_SERVER, cmd, panes);
+    const why = commandRefusal({ routed, rules: () => routed.rules(), home: () => process.env.HOME || "" }, DEFAULT_SERVER, cmd, panes, await recordedFor(routed.ledger, cmd, process.env.HOME || "", sessionsOfConversation));
     if (!why) {
       pinCommand(routed, DEFAULT_SERVER, cmd);
       ok.push(cmd);

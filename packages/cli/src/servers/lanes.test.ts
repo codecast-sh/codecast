@@ -57,7 +57,7 @@ afterEach(() => {
 
 function boot() {
   writeServerStore({
-    servers: { work: { url: WORK.url, auth_token: WORK.token, user_id: WORK.user }, lab: { url: LAB.url, auth_token: LAB.token, user_id: LAB.user } },
+    servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user }, lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, user_id: LAB.user } },
     rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/l", server: "lab" }],
   }, dir);
   createDaemonSync({ convexUrl: ME.url, config: { auth_token: ME.token, user_id: ME.user }, conversationCache: () => ({}), log: (l) => logs.push(l), configDir: dir });
@@ -102,8 +102,10 @@ describe("what the default server's commands are held to", () => {
     expect(commandRefusal(deps(routed), "default", cmd("2", "start_session", { project_path: "/w/app" }))).toContain("/w/app is set to server work");
     expect(commandRefusal(deps(routed), "default", cmd("3", "start_session", { project_path: "/elsewhere" }))).toBeNull();
     expect(commandRefusal(deps(routed), "default", cmd("4", "restart_daemon"))).toBeNull();
-    routed.ledger.pin(undefined, "conv-d", "default");
-    expect(commandRefusal(deps(routed), "default", cmd("5", "resume_session", { conversation_id: "conv-d", project_path: "/w/app" }))).toBeNull();
+    routed.ledger.pin(undefined, "conv-d", "default", "/w/app");
+    // A pinned conversation resumes in the folder it was placed in (given as its recorded folder), not in another server's.
+    expect(commandRefusal(deps(routed), "default", cmd("5", "resume_session", { conversation_id: "conv-d", project_path: "/w/app" }), undefined, ["/w/app"])).toBeNull();
+    expect(commandRefusal(deps(routed), "default", cmd("5b", "resume_session", { conversation_id: "conv-d", project_path: "/w/app" }))).toContain("/w/app is set to server work");
   });
 });
 
@@ -169,7 +171,7 @@ describe("a lane's config and what it may run", () => {
 
   test("a lane's command config carries the lane's own web address, or none, never the default's", async () => {
     writeServerStore({
-      servers: { work: { url: WORK.url, auth_token: WORK.token, user_id: WORK.user, web_url: "https://web.work.example" }, lab: { url: LAB.url, auth_token: LAB.token, user_id: LAB.user } },
+      servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user, web_url: "https://web.work.example" }, lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, user_id: LAB.user } },
       rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/l", server: "lab" }],
     }, dir);
     createDaemonSync({ convexUrl: ME.url, config: { auth_token: ME.token, user_id: ME.user }, conversationCache: () => ({}), log: (l) => logs.push(l), configDir: dir });

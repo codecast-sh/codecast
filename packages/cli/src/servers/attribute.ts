@@ -13,8 +13,9 @@
 // daemon's command switch and requires every command to be listed, so a new
 // command cannot name a folder or a session without saying so here.
 
+import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import type { ServerLedger } from "./ledger.js";
-import { DEFAULT_SERVER, folderIsRuled, resolveServerForFolder, type ServerRule } from "./rules.js";
+import { DEFAULT_SERVER, canonicalFolder, folderIsRuled, resolveServerForFolder, type ServerRule } from "./rules.js";
 
 export type CommandLike = { command: string; args?: string };
 
@@ -28,12 +29,16 @@ type Spec = {
   other?: readonly string[];
   /** Records keyed by conversation id with ids as values: both are named. */
   keyed?: readonly string[];
-  /** Folders it reads, writes or runs in. */
+  /** Folders it reads, writes or runs in: always checked against the rules. */
   folders?: readonly string[];
+  /** The folder a session is placed in (a start, a resume, a backend switch): the rules place a new session, and a session already placed stays in the folder it was placed in. */
+  place?: readonly string[];
   /** tmux panes it streams or types into. */
   panes?: readonly string[];
   /** A string that is a session id when the ledger knows it, else a tmux session name. */
   either?: readonly string[];
+  /** Reads the folder its own session lives in (its transcript's cwd): checked against the rules when the session is not pinned. */
+  recorded?: true;
 };
 
 const OWN = ["conversation_id", "session_id"] as const;
@@ -49,13 +54,13 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   stream_pane: { panes: ["target"] },
   stream_browser: { other: ["session_uuid"], panes: ["tmux_session"], either: ["key"] },
   export_folder: { folders: ["path"] },
-  export_session: OWNED,
-  start_session: { own: OWN, folders: ["project_path"] },
-  resume_session: { own: OWN, other: ["parent_session_id"], folders: ["project_path"] },
-  fork_session: { own: OWN, other: ["parent_session_id"], folders: ["project_path"] },
+  export_session: { own: OWN, recorded: true },
+  start_session: { own: OWN, place: ["project_path"] },
+  resume_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"] },
+  fork_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"] },
   escape: OWNED, rewind: OWNED, send_keys: OWNED, set_permission_mode: OWNED, kill_session: OWNED, retire_on_live: OWNED, hibernate_session: OWNED,
   quiesce_session: OWNED, release_session: OWNED, rewind_files: OWNED, move_to_device: OWNED, cloud_spawn: OWNED, cloud_agent_action: OWNED,
-  switch_claude_backend: { own: OWN, folders: ["project_path"] },
+  switch_claude_backend: { own: OWN, place: ["project_path"] },
   cloud_live_sync: { own: OWN, folders: ["local_root"] },
   merge_back: { own: OWN, folders: ["worktree_path", "target_path"] },
   switch_account: { other: ["conversation_ids", "follow_ids"], keyed: ["session_ids", "client_ids"] },
@@ -98,8 +103,11 @@ export function ownIds(cmd: CommandLike): { conversation?: string; session?: str
   return { conversation, session };
 }
 
-/** What a command names, by kind. */
-export type Named = { own: string[]; ids: string[]; folders: string[]; panes: string[]; either: string[] };
+/** What a command names, by kind. `lookup` is what `either` leaves for tmux to say: the values that attribute nothing else about the command. */
+export type Named = { own: string[]; ids: string[]; folders: string[]; places: string[]; panes: string[]; either: string[]; lookup: string[] };
+
+/** The prefix a simulator's browser key carries before the session id it belongs to. */
+const SIM_KEY = "sim:";
 
 export function namedBy(cmd: CommandLike): Named {
   const args = argsOf(cmd);
@@ -110,18 +118,30 @@ export function namedBy(cmd: CommandLike): Named {
     return v && typeof v === "object" && !Array.isArray(v) ? [...Object.keys(v), ...Object.values(v).flatMap(strings)] : [];
   });
   const folders = pick(args, spec.folders);
-  if (STARTS.has(cmd.command) && folders.length === 0) folders.push("");
-  const either = pick(args, spec.either);
-  return { own, ids: [...own, ...pick(args, spec.other), ...keyed, ...either], folders, panes: pick(args, spec.panes), either };
+  const places = pick(args, spec.place);
+  if (STARTS.has(cmd.command) && places.length === 0) places.push("");
+  const panes = pick(args, spec.panes);
+  const other = pick(args, spec.other);
+  // A key that is "sim:<session id>" names that session. Any other is a session id or a tmux session name, said by tmux only when nothing else in the command already names the session.
+  const sim = pick(args, spec.either).filter((v) => v.startsWith(SIM_KEY)).map((v) => v.slice(SIM_KEY.length));
+  const either = pick(args, spec.either).filter((v) => !v.startsWith(SIM_KEY));
+  const lookup = panes.length > 0 || other.length > 0 ? [] : either;
+  return { own, ids: [...own, ...other, ...keyed, ...sim, ...either], folders, places, panes, either, lookup };
 }
 
 /** What a tmux pane is running, as tmux says: the session and conversation stamped on it and the folder it is in. */
 export type PaneFacts = { sessionId?: string; conversationId?: string; folder?: string };
 
+/** Whether a command's own session's recorded folder matters to it (`recordedFolders`, place.ts). */
+export function readsRecorded(cmd: CommandLike): boolean {
+  const spec = COMMAND_ARGS[cmd.command];
+  return spec !== undefined && (spec.place !== undefined || spec.recorded === true);
+}
+
 /** The pane targets a command names that the ledger does not already resolve, for the caller to look up before asking `attribution`. */
 export function paneTargets(cmd: CommandLike, ledger: Pick<ServerLedger, "serverOf">): string[] {
   const named = namedBy(cmd);
-  return [...named.panes, ...named.either.filter((v) => ledger.serverOf(v) === undefined)];
+  return [...named.panes, ...named.lookup.filter((v) => ledger.serverOf(v) === undefined)];
 }
 
 export type AttributionContext = {
@@ -137,12 +157,29 @@ export type AttributionContext = {
   home: string;
   /** What `paneTargets` asked tmux, by target: every pane the target can name, none when tmux could not say. */
   panes?: ReadonlyMap<string, readonly PaneFacts[]>;
+  /** The folders the command's own session or conversation is recorded in (`recordedFolders`, place.ts): a stored one, or its transcript's cwd. */
+  recorded?: readonly string[];
 };
 
 const who = (server: string): string => (server === DEFAULT_SERVER ? "the default server" : `server ${server}`);
 
-/** Why `server` may not act on a folder, or null when it may. */
+/** Whether `a` and `b` are the same folder on this machine: as written, or `a` moved under this home (another machine's /Users/x). */
+export function sameFolder(a: string, b: string, home: string): boolean {
+  const target = canonicalFolder(b);
+  return canonicalFolder(a) === target || canonicalFolder(folderOnThisMachine(a, home)) === target;
+}
+
+/** Why `server` may not act on a folder, or null when it may. The folder is checked as written and where this machine puts it (another machine's /Users/x/app is home/app here). */
 function folderRefusal(ctx: AttributionContext, server: string, folder: string, cmd: CommandLike): string | null {
+  const here = folderOnThisMachine(folder, ctx.home);
+  for (const form of here === folder ? [folder] : [folder, here]) {
+    const why = formRefusal(ctx, server, form, cmd);
+    if (why) return why;
+  }
+  return null;
+}
+
+function formRefusal(ctx: AttributionContext, server: string, folder: string, cmd: CommandLike): string | null {
   const start = STARTS.has(cmd.command);
   if (ctx.heldAll) return `${ctx.problem}, so ${folder} cannot be matched to a server and ${start ? "no session starts there" : `${cmd.command} waits`} until it is fixed: cast server ls`;
   const ruled = resolveServerForFolder(ctx.rules, folder);
@@ -153,13 +190,20 @@ function folderRefusal(ctx: AttributionContext, server: string, folder: string, 
     : `${folder} is set to ${who(ruled)}, so ${who(server)} cannot run ${cmd.command} there`;
 }
 
+/** Why a session that already runs in `cwd` may not be placed in `folder` for `server` (a resume or switch in another folder than it lives in), or null. */
+export function placementRefusal(ctx: AttributionContext, server: string, folder: string, cmd: CommandLike): string | null {
+  return ctx.recorded?.some((r) => sameFolder(r, folder, ctx.home)) ? null : folderRefusal(ctx, server, folder, cmd);
+}
+
 /**
  * Why `server` may not run `cmd`, or null when it may. A session or
  * conversation another server owns, a parent session another server owns, a
  * folder another server's rule owns and a pane running another server's session
- * each refuse it. The command's own session decides it before its folder does
- * (a folder's rule only places a new session), and a start that names neither
- * is placed by its folder.
+ * each refuse it. A folder a command reads or writes is always checked, as
+ * written and where this machine puts it. The folder a session is placed in is
+ * decided by the rules for a session not pinned yet; a pinned one keeps only
+ * the folder it was placed in (stored with its pin, or its transcript's cwd), and
+ * a start that names no folder is placed in home.
  */
 export function attributionRefusal(ctx: AttributionContext, server: string, cmd: CommandLike): string | null {
   const named = namedBy(cmd);
@@ -168,14 +212,24 @@ export function attributionRefusal(ctx: AttributionContext, server: string, cmd:
     if (owner && owner !== server) return `session ${id.slice(0, 12)} syncs to ${who(owner)}, not ${server}: one session, one server`;
     if (!owner && ctx.heldAll && !STARTS.has(cmd.command) && !named.either.includes(id)) return `${ctx.problem}, so which server ${id.slice(0, 12)} belongs to is unknown and ${cmd.command} waits until it is fixed: cast server ls`;
   }
+  // A folder a command reads or writes is always the server's to name. The one a session is placed in is
+  // only decided by the rules for a session not placed yet: a pinned session keeps the folder it was placed in.
   const decided = named.own.some((id) => ctx.ledger.serverOf(id) === server);
-  if (!decided) {
-    for (const folder of named.folders) {
-      const why = folderRefusal(ctx, server, folder || ctx.home, cmd);
+  for (const folder of named.folders) {
+    const why = folderRefusal(ctx, server, folder, cmd);
+    if (why) return why;
+  }
+  for (const folder of named.places) {
+    const why = decided ? placementRefusal(ctx, server, folder || ctx.home, cmd) : folderRefusal(ctx, server, folder || ctx.home, cmd);
+    if (why) return why;
+  }
+  if (COMMAND_ARGS[cmd.command]?.recorded && !decided) {
+    for (const folder of ctx.recorded ?? []) {
+      const why = folderRefusal(ctx, server, folder, cmd);
       if (why) return why;
     }
   }
-  for (const target of [...named.panes, ...named.either.filter((v) => ctx.ledger.serverOf(v) === undefined)]) {
+  for (const target of [...named.panes, ...named.lookup.filter((v) => ctx.ledger.serverOf(v) === undefined)]) {
     const found = ctx.panes?.get(target);
     if (!found || found.length === 0) return `pane ${target} cannot be matched to a session on this machine, so ${cmd.command} is not run for ${who(server)}: it could be a session of another server`;
     for (const facts of found) {

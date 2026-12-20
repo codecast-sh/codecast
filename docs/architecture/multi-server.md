@@ -28,7 +28,9 @@ one server (the default one) and are separate changes.
   is synced to is recorded in `session-servers.jsonl` (`servers/ledger.ts`) and
   never changes. Moving or removing a rule later only decides where a *new*
   session goes. History is never copied across. A session that existed before
-  any server was added is pinned to the default.
+  any server was added is pinned to the default. The pin of a start also stores
+  the folder the start named (`folder` on the ledger line), which is the one
+  folder the session may be resumed in whatever the rules say by then.
 - **A child session follows its parent's server**, whatever folder it runs in.
 - **A fork or an agent switch settles on what is already pinned.** A call that
   pins several sessions at once (`pinAll`) gives each the server its session, or
@@ -134,6 +136,34 @@ created lazily.
   when a pane cannot be matched to a session on this machine. With the ledger or
   `servers.json` unreadable every unpinned session and folder is refused.
   A lane runs a start, resume or fork only for its own folders, never `status`.
+  - **A pin never turns the folder checks off.** A folder a command reads or
+    writes (a merge's worktree and target, a cloud sync's local root, a config
+    path, a line root, an export) is the sending server's whatever session the
+    command names. Only the folder a session is *placed* in (the `project_path`
+    of a start, resume, fork or backend switch) is decided differently: the rules
+    place a session that is not pinned, and a pinned one is exempt only in the
+    folder it was placed in, stored with its pin or recorded as its transcript's
+    cwd. Any other folder must be the sender's by the rules, so a lane cannot
+    resume its own conversation in the default's folder, and the default cannot
+    resume one in a folder another server owns.
+  - **A path is checked as written and where this machine puts it.** Another
+    machine's `/Users/x/app` becomes `<home>/app` here (`folderOnThisMachine`), as
+    `export_folder` and the folder fetches handle it, so both forms must be the
+    sender's.
+  - **A folder the daemon resolves after admission is checked again** before
+    anything runs in it: the cwd a start or resume ends up in (a foreign path
+    mapped under home, a convention, a clone, a regenerated transcript's checkout)
+    goes through `placeRefusal` (`servers/boot.ts`, `servers/place.ts`) for the
+    conversation's server, the default's when nobody pinned it. A refused start
+    shows the rules' own message.
+  - **What the default hands out is checked too.** A workflow run whose folder or
+    session another server owns is not launched, and a due scheduled task whose
+    folder or conversation another server owns is dropped from the list the
+    scheduler sees (one log line per task).
+  - **A key names a session when the ledger knows it.** `stream_browser`'s
+    `sim:<session id>` key is that session; any other key is looked up in tmux only
+    when `session_uuid` and `tmux_session` do not already attribute the command.
+  - **`export_session` of a session nobody pinned** is held to its transcript's cwd.
 - **Sessions are pinned when the daemon's conversation cache is saved**
   (`pinCachedSessions`, called from `saveConversationCache`). That is where an
   agent switch and a fork record their new session, so each gets the server its
@@ -144,11 +174,15 @@ created lazily.
   storage ids from accepted rows route their answers back to the sender, and
   conversation ids are never remembered from a feed. So a server cannot claim a
   conversation by naming it, and the messages a server delivers are only for
-  conversations it owns.
+  conversations it owns. A row that names a session (a permission answer carries
+  only `session_id`) is held to the same rule, so a server cannot answer a prompt
+  in a session it does not hold.
 - **A token belongs to its server's address.** `servers.json` stores
   `token_origin` beside the encrypted token, and a token whose recorded origin is
-  not the server's address is not used (the server counts as signed out). An
-  extra server must use `https://`, except on loopback.
+  not the server's address, or that has none (written by hand, or before login
+  recorded it), is sent nowhere: the server counts as signed out, and `cast server
+  ls` and the daemon say to run `cast server login <name>`. An extra server must
+  use `https://`, except on loopback.
 - **A lane's `web_url` is the lane's own.** The default's web address is never
   put in a lane's config.
 - **Images follow the conversation.** A storage id is good only on the server
@@ -198,7 +232,8 @@ goes:
 | Remote logs | lines that name nothing of another server's work, read from the message and its metadata (`session_id`, and any path or id in the serialized metadata). An id counts whole or by its first 8 or more characters, as log lines print it, Convex ids and UUIDs alike | not uploaded |
 | Checkout reports after a sweep, repo icons | folders it owns | not sent |
 | Transcript export and resume, screen recordings | by the conversation's server credentials | the same |
-| Workflow run ingest | runs whose session and folder it owns | not sent |
+| Workflow run ingest, workflow run launch | runs whose session and folder it owns | not sent |
+| Scheduled tasks (`getDueTasks`) | tasks whose folder and conversation it owns | not asked |
 
 ### One helper decides
 
@@ -384,3 +419,8 @@ same for the review's later findings.
 ruled folder's work never appears in what the default receives, with a control
 that a folder of the default still does. `scope.test.ts` covers the helper and
 `daemonWiring.test.ts` pins the daemon call sites that feed it.
+`attribution.test.ts` and `placement.test.ts` cover what a command names (the
+folder a session lives in, mapped paths, folders resolved after admission, due
+tasks and workflow runs, `stream_browser` keys, `export_session`), and
+`attribution.args.test.ts` scans the daemon's command handlers for the ids and
+folders they read and requires each to be in `COMMAND_ARGS`.

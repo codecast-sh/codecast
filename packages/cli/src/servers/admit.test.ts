@@ -48,10 +48,26 @@ describe("a command the default server sends", () => {
     expect(routedSync()!.ledger.serverOfSession(SESSION_2)).toBe("default");
   });
 
-  test("a resume of a conversation the default already holds runs in a folder a rule gives away since, because the pin comes first", async () => {
+  test("a resume of a session the default holds runs in the folder it was placed in even after a rule gave it away, and in no other folder of another server", async () => {
     h.boot(h.store(), { [SESSION_2]: "conv-old" });
-    const out = await admitCommands([cmd("c3", "resume_session", { conversation_id: "conv-old", project_path: "/w/x" })], DEFAULT_CONFIG, () => {});
+    // Placed in /w/x before the rule existed: the transcript says so.
+    h.transcript(SESSION_2, "/w/x");
+    const logs: string[] = [];
+    const out = await admitCommands([
+      cmd("c3", "resume_session", { conversation_id: "conv-old", session_id: SESSION_2, project_path: "/w/x" }),
+      cmd("c3b", "resume_session", { conversation_id: "conv-old", session_id: SESSION_2, project_path: "/w/y" }),
+    ], DEFAULT_CONFIG, (l) => logs.push(l));
     expect(out.map((c) => c.id)).toEqual(["c3"]);
+    expect(logs[0]).toContain("/w/y is set to server work");
+  });
+
+  test("a start's folder is stored with its pin, so the retried start and the resume of that session are admitted there and nowhere else", async () => {
+    h.boot();
+    const start = cmd("c3c", "start_session", { conversation_id: "conv-s", session_id: SESSION_2, project_path: "/elsewhere/x" });
+    expect((await admitCommands([start], DEFAULT_CONFIG, () => {})).map((c) => c.id)).toEqual(["c3c"]);
+    expect(routedSync()!.ledger.folderOf("conv-s")).toBe("/elsewhere/x");
+    const again = [cmd("c3d", "resume_session", { conversation_id: "conv-s", session_id: SESSION_2, project_path: "/elsewhere/x" }), cmd("c3e", "resume_session", { conversation_id: "conv-s", session_id: SESSION_2, project_path: "/w/x" })];
+    expect((await admitCommands(again, DEFAULT_CONFIG, () => {})).map((c) => c.id)).toEqual(["c3d"]);
   });
 
   test("a command for a conversation pinned to another server is refused, and a machine-wide command is not", async () => {
@@ -63,13 +79,14 @@ describe("a command the default server sends", () => {
     expect(logs[0]).toContain("one session, one server");
   });
 
-  test("with the rules held back, a start is refused anywhere but a conversation already pinned still resumes", async () => {
+  test("with the rules held back, a start is refused anywhere but a session resumes in the folder it was placed in", async () => {
     h.boot();
-    routedSync()!.ledger.pin(SESSION_2, "conv-old", "default");
+    routedSync()!.ledger.pin(SESSION_2, "conv-old", "default", "/elsewhere");
     fs.writeFileSync(serversPath(h.dir), "{ not json");
     const out = await admitCommands([
       cmd("c6", "start_session", { conversation_id: "conv-new", project_path: "/elsewhere" }),
-      cmd("c7", "resume_session", { conversation_id: "conv-old", project_path: "/elsewhere" }),
+      cmd("c7", "resume_session", { conversation_id: "conv-old", session_id: SESSION_2, project_path: "/elsewhere" }),
+      cmd("c7b", "resume_session", { conversation_id: "conv-old", session_id: SESSION_2, project_path: "/other" }),
     ], DEFAULT_CONFIG, () => {});
     expect(out.map((c) => c.id)).toEqual(["c7"]);
   });
