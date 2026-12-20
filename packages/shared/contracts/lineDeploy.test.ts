@@ -64,3 +64,19 @@ describe("deployNoteHeadline", () => {
     expect(deployNoteHeadline(null)).toBeNull();
   });
 });
+
+// ct-114502: a Gate stop whose runner's own "==> run dp-N: failed" read as the cause hid why it failed (dp-7224).
+describe("a runner's wrapper lines are never the cause", () => {
+  const log = [
+    "ci-verdict: success, evals: failure",
+    "[config] GOOGLE_CALENDAR_CLIENT_ID not set — calendar OAuth (booking, sync) will not work",
+    "Deploy row 1066dc03: failed",
+    "Run dp-7224 ended: failed (ci=success evals=failure deploy=skipped)",
+    "==> run dp-7224: failed",
+    "exited 1: ==> run dp-7224: failed",
+  ].join("\n");
+  test("the cause is the run's own ending, in a fresh cause line and in a note written before this", () => {
+    expect(deployCauseLine(log)).toBe("Run dp-7224 ended: failed (ci=success evals=failure deploy=skipped)");
+    expect(deployNoteHeadline(`Stopped at Gate: ==> run dp-7224: failed\n${log}`)).toBe("Stopped at Gate: Run dp-7224 ended: failed (ci=success evals=failure deploy=skipped)");
+  });
+});

@@ -639,7 +639,13 @@ cutting on GitHub`. The run builds main's head, which holds the deploy's
 commit; naming an older commit would reuse the tag of main's newest version
 bump (dp-7302). A deploy asked for with no commit takes main's head as
 codecast has read it, and one its machine has begun (a run, a step entered,
-a send that ran) never falls back. The cut names the deploy in its run-name and hands it to the
+a send that ran) never falls back. A send its machine took but never began
+falls back once that machine has been offline longer than ten minutes since it
+took it, noted `<machine> went offline after it took the send, before its run
+began` (dp-7510 waited four hours on Dec 20 for a Mac that claimed it and went
+silent). A deploy that fell back is no longer its machine's: that machine's
+runner, coming back, has every report refused before its step runs a command,
+and its exit report changes nothing (`deploys.report`). The cut names the deploy in its run-name and hands it to the
 finalize it starts, which names it too, and the deploy follows that run
 (`deployTargetsCi.ts recordFallbackCut`); a cut codecast's app started that
 names no deploy yet lands by its send, and any other records nothing. A run passing does not make
