@@ -22,8 +22,10 @@ export class NoRoomToMake extends Error {}
 /**
  * Run `run` with every making inside it waiting at most `ms` in all, from now, then failing with NoRoomToMake. A deploy
  * step takes this (deployAtCommit.ts): queued behind a machine short of memory it sat out its whole 90-minute Send
- * (dp-5768, Dec 15), where failing in minutes lets its target go out from another machine. Anything else that makes a
- * tree (cast ws acquire, a line run's tree, the warm pool) waits its turn however long, as before.
+ * (dp-5768, Dec 15), where failing in minutes lets its target go out from another machine. A making inside it also
+ * takes the place kept beyond the cap and waits ahead of other makers, since change runs holding every place once
+ * failed a release that had memory to spare (dp-7593, Dec 20). Anything else that makes a tree (cast ws acquire, a
+ * line run's tree, the warm pool) waits its turn however long, as before.
  */
 export function makingWithin<T>(ms: number, run: () => Promise<T>): Promise<T> {
   return deadline.run(Date.now() + ms, run);
@@ -34,6 +36,7 @@ export async function materializing<T>(what: string, make: () => Promise<T>): Pr
   const slot = await takeMachineSlot("materialize", {
     what,
     signals: false,
+    setAside: until !== undefined,
     ...(until === undefined ? {} : { waitMs: Math.max(0, until - Date.now()) }),
     onWait: (why) => process.stderr.write(`waiting to make ${what}: ${why}; it starts in turn when one frees (cast slot ls lists them)\n`),
   });

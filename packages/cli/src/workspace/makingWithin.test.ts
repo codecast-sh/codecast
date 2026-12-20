@@ -36,6 +36,20 @@ describe("making a tree on a machine short of memory", () => {
     expect(made).toBe(false);
   }, 30_000);
 
+  test("a deploy waiting inside makingWithin goes ahead of a maker that queued before it", async () => {
+    shortOfMemory();
+    await someoneMaking();
+    const order: string[] = [];
+    const queued = materializing("worktree change-run", async () => { order.push("change run"); });
+    await Bun.sleep(1_200);
+    const deploy = makingWithin(10_000, () => materializing("worktree deploy-cli", async () => { order.push("deploy"); }));
+    await Bun.sleep(1_200);
+    held!();
+    held = null;
+    await Promise.all([queued, deploy]);
+    expect(order).toEqual(["deploy", "change run"]);
+  }, 30_000);
+
   test("outside it a making waits its turn however long, and goes once the place frees", async () => {
     shortOfMemory();
     await someoneMaking();
@@ -46,6 +60,61 @@ describe("making a tree on a machine short of memory", () => {
     held!();
     held = null;
     await making;
+    expect(made).toBe(true);
+  }, 30_000);
+});
+
+describe("making a deploy's tree while change runs hold every place", () => {
+  // dp-7593 (Dec 20): two change runs held both materialize places on an offload box with memory to spare, and the cli
+  // deploy's Send gave up after its three minutes: "device busy: could not make worktree deploy-cli in time".
+  const plenty = () => { machineMemoryProbe.read = () => null; };
+  const holders: Array<() => void> = [];
+  const changeRunMaking = async () => { holders.push(await acquireFileSlot(machineSlotDir("materialize"), 2, { what: "worktree change-run" })); };
+  afterEach(() => { while (holders.length) holders.pop()!(); });
+
+  test("a deploy takes the place set aside for deploys at once", async () => {
+    plenty();
+    await changeRunMaking();
+    await changeRunMaking();
+    let made = false;
+    await makingWithin(1_500, () => materializing("worktree deploy-cli", async () => { made = true; }));
+    expect(made).toBe(true);
+  }, 30_000);
+
+  test("a change run queued for a place does not stand ahead of the deploy", async () => {
+    plenty();
+    await changeRunMaking();
+    await changeRunMaking();
+    let queuedMade = false;
+    const queued = materializing("worktree change-run-3", async () => { queuedMade = true; });
+    await Bun.sleep(1_200);
+    let made = false;
+    await makingWithin(2_500, () => materializing("worktree deploy-cli", async () => { made = true; }));
+    expect(made).toBe(true);
+    expect(queuedMade).toBe(false);
+    holders.pop()!();
+    await queued;
+    expect(queuedMade).toBe(true);
+  }, 30_000);
+
+  test("anything else still waits for one of the two places while a deploy holds the third", async () => {
+    plenty();
+    await changeRunMaking();
+    await changeRunMaking();
+    let release!: () => void;
+    const deployHolds = new Promise<void>((r) => { release = r; });
+    const deploy = makingWithin(1_500, () => materializing("worktree deploy-cli", () => deployHolds));
+    await Bun.sleep(500);
+    let made = false;
+    const other = materializing("worktree change-run-3", async () => { made = true; });
+    await Bun.sleep(2_000);
+    expect(made).toBe(false);
+    release();
+    await deploy;
+    await Bun.sleep(1_500);
+    expect(made).toBe(false);
+    holders.pop()!();
+    await other;
     expect(made).toBe(true);
   }, 30_000);
 });
