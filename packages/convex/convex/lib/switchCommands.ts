@@ -70,6 +70,10 @@ export async function insertSwitchCommands(
   messaged: number;
   unswitchable: number;
   unswitchableDevices: string[];
+  // Hosts on the primary's pushed login that own parked sessions while no
+  // primary is online: they cannot switch until it is back, and saving the
+  // account on them would not help, so they are not unswitchable.
+  waitingOnPrimaryDevices: string[];
   commandIds: Id<"daemon_commands">[];
 }> {
   const onlineById = new Map(opts.online.map((d) => [d.device_id, d]));
@@ -162,11 +166,16 @@ export async function insertSwitchCommands(
   let restarted = 0;
   let unswitchable = 0;
   const unswitchableDevices: string[] = [];
+  const waitingOnPrimaryDevices: string[] = [];
   for (const [deviceId, convs] of groups) {
     const device = deviceFor(deviceId);
     // A host on a fleet store of its own (line-pool copies) switches under
     // its own name for the account, like any local machine.
     const isRemote = runsPushedLogin(device);
+    if (switchRequested && isRemote && !opts.primary) {
+      waitingOnPrimaryDevices.push(device?.label ?? deviceId.slice(0, 8));
+      continue;
+    }
     if (switchRequested && isRemote && !primaryCanSwitch) {
       unswitchable += convs.length;
       unswitchableDevices.push(device?.label ?? deviceId.slice(0, 8));
@@ -268,5 +277,5 @@ export async function insertSwitchCommands(
       );
     }
   }
-  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, commandIds };
+  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds };
 }

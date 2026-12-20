@@ -490,10 +490,16 @@ export const requestAccountSwitch = mutation({
     }
     if ((args.profile || args.email) && res.devices === 0) {
       const offline = primary ? [] : await offlineOwnerLabels(ctx, userId, blocked, onlineById);
+      const waiting = res.waitingOnPrimaryDevices;
+      const notes = [
+        offline.length > 0 &&
+          `parked sessions on ${offline.join(", ")} stay parked while ${offline.length === 1 ? "it is" : "they are"} offline`,
+        waiting.length > 0 &&
+          `${waiting.join(", ")} ${waiting.length === 1 ? "runs" : "run"} on the primary's pushed login, so ${waiting.length === 1 ? "its" : "their"} parked sessions wait for the primary`,
+      ].filter(Boolean);
       const offlineNote =
-        `parked sessions on ${offline.join(", ")} stay parked while it is offline, ` +
-        "since no primary machine is online to take them over; run the switch again once it is back";
-      if (offline.length > 0 && res.unswitchableDevices.length === 0) {
+        `${notes.join("; ")}. No primary machine is online to take them over; run the switch again once one is back`;
+      if (notes.length > 0 && res.unswitchableDevices.length === 0) {
         throw new Error(`No online machine can run this switch: ${offlineNote}.`);
       }
       throw new Error(
@@ -502,7 +508,7 @@ export const requestAccountSwitch = mutation({
             ? ` (missing on ${res.unswitchableDevices.join(", ")})`
             : "") +
           " — log into it there once and save it: cast accounts save <name>" +
-          (offline.length > 0 ? `. Also, ${offlineNote}.` : ""),
+          (notes.length > 0 ? `. Also, ${offlineNote}.` : ""),
       );
     }
 
@@ -541,6 +547,8 @@ export const requestAccountSwitch = mutation({
       // no command was sent for them; the account must be saved there first.
       unswitchable: res.unswitchable,
       unswitchable_devices: res.unswitchableDevices,
+      // Hosts on the primary's pushed login whose parked sessions wait for it.
+      waiting_on_primary_devices: res.waitingOnPrimaryDevices,
       command_ids: res.commandIds,
     };
   },
