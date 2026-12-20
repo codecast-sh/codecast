@@ -66,6 +66,9 @@ describe("gateResponseOf", () => {
     expect(matchGateChoice(gateResponseOf(undefined, "[A] fine by me", undefined, false), approve)?.key).toBe("A");
     expect(matchGateChoice(gateResponseOf(undefined, "a", undefined, false), approve)?.key).toBe("A");
   });
+  test("an answer with no words and no option (a form card's values) still hands over its label, so the run resumes", () => {
+    expect(gateResponseOf(undefined, undefined, "env=prod; n=3", false)).toBe("env=prod; n=3");
+  });
   test("a picked option routes by its key, with the note after it", () => {
     expect(matchGateChoice(gateResponseOf("A", undefined, "[A] Approve", true), approve)?.key).toBe("A");
     expect(gateResponseOf("R", "tighten the copy", "[R] Revise", true)).toBe("R: tighten the copy");

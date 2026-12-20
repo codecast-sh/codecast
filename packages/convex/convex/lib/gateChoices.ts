@@ -97,9 +97,11 @@ export async function standingCard(
 // and "A few concerns" must never approve. Led this way they name no key, so the
 // runner hands them to the presenting station as a question back
 // (runner.ts executeRemoteHumanGate, which takes the lead off), on every CLI version.
+// An answer with no words (a form, multi or rank card's answer_json) still
+// hands over its label, so the run resumes on it.
 export function gateResponseOf(key: string | undefined, note: string | undefined, label: string | undefined, picked: boolean): string {
   const text = note?.trim();
-  if (!picked) return !text ? "" : namesGateKey(text) ? text : `${OWN_WORDS_LEAD}${text}`;
+  if (!picked && text) return namesGateKey(text) ? text : `${OWN_WORDS_LEAD}${text}`;
   if (!key) return text || label || "";
   if (!text) return key;
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
