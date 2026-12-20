@@ -35,7 +35,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
-import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, heldDir, leftOutWhy, type FrozenChange } from "./flowChangeFile.js";
+import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, restoreHeld, setHeldAside, type FrozenChange } from "./flowChangeFile.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originSupersedes, originTip } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
@@ -113,7 +113,7 @@ const heldReason = ({ credentials, stale }: Pick<FrozenAttribution, "credentials
  * $diff_base): upstream, or where HEAD left it when the change is behind, so
  * a review sees the checkout's own unpushed commits the ship carries with it.
  */
-async function cutChange(root: string, frozen: Frozen, upstream: string, specs: CommitSpec[], branch: string): Promise<Pick<FrozenChange, "base" | "tip" | "behind" | "unpushed">> {
+async function cutChange(root: string, frozen: Frozen, upstream: string, specs: CommitSpec[], branch: string, branchWas?: string): Promise<Pick<FrozenChange, "base" | "tip" | "behind" | "unpushed">> {
   const { tip: onHead } = await buildCommits(root, frozen, specs);
   let [base, tip] = [frozen.base, onHead];
   let behind: FrozenChange["behind"];
@@ -133,9 +133,16 @@ async function cutChange(root: string, frozen: Frozen, upstream: string, specs: 
       base = (await gitTry(root, ["merge-base", frozen.base, upstreamSha])) ?? frozen.base;
     }
   }
-  await git(root, ["update-ref", `refs/heads/${branch}`, tip]);
+  await (branchWas ? moveBranch(root, branch, tip, branchWas) : git(root, ["update-ref", `refs/heads/${branch}`, tip]));
   return { base, tip, ...(behind ? { behind } : {}), ...(unpushed.length ? { unpushed } : {}) };
 }
+
+/** Move `branch` from `was` to `to`; a branch something else moved meanwhile (a commit made in the run's worktree) refuses. */
+async function moveBranch(root: string, branch: string, to: string, was: string): Promise<void> {
+  if ((await gitTry(root, ["update-ref", `refs/heads/${branch}`, to, was])) === null) throw committedOn(branch, await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]), was);
+}
+const committedOn = (branch: string, now: string | null, was: string) =>
+  new Error(`Something committed on ${branch} while the run froze the change again (it is at ${now?.slice(0, 10) ?? "nowhere"}, not ${was.slice(0, 10)}), so it is left as it is`);
 
 /** How a held file another live run of the same session froze is said (previewSessionChange). */
 const CLAIMED_BY = "another live run";
@@ -207,10 +214,10 @@ export async function previewSessionChange(root: string, session: string, only?:
  * caller's preview just fetched, so this does not fetch again. Throws when the
  * session wrote nothing that is changed.
  */
-export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string> }): Promise<FrozenChange> {
+export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string>; branchWas?: string }): Promise<FrozenChange> {
   const { frozen, upstream, session: id, conversation, paths, shared, held, leftOut, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: opts.keep, claimed: opts.claimed });
   if (!paths.length) throw new Error(`Session ${id} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}${leftOut.length ? ` (left out: ${leftOut.map((l) => `${l.path}, ${l.why}`).join("; ")})` : ""}`);
-  const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch);
+  const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch, opts.branchWas);
   return {
     source: "session", session: id, ...(conversation ? { conversation } : {}), ...cut, ...(landed ? { landed } : {}), branch: opts.branch, worktree: opts.worktree, paths, shared, held, ...(leftOut.length ? { left_out: leftOut } : {}),
     // A file a fix round added joins the list, so a later round's refreeze keeps it too; one another run holds does not.
@@ -288,10 +295,10 @@ export async function previewCheckoutChange(root: string, opts: { roster?: Roste
  * the session that wrote it; a file no session's edit names has no entry.
  * Throws NoCheckoutChange when nothing can ship.
  */
-export async function freezeCheckoutChange(root: string, opts: { branch: string; worktree: string; title?: string | null; roster?: Roster; keep?: Keep; fetched?: boolean; hold?: string }): Promise<FrozenChange> {
+export async function freezeCheckoutChange(root: string, opts: { branch: string; worktree: string; title?: string | null; roster?: Roster; keep?: Keep; fetched?: boolean; hold?: string; branchWas?: string }): Promise<FrozenChange> {
   const { frozen, upstream, groups, held, landed } = await previewCheckoutChange(root, { ...opts, fetch: !opts.fetched });
   if (!groups.length) throw new NoCheckoutChange(root, held);
-  const cut = await cutChange(root, frozen, upstream, await Promise.all(groups.map(async (g) => ({ message: g.message.trim() + (await trailerFor(g)), paths: g.paths }))), opts.branch);
+  const cut = await cutChange(root, frozen, upstream, await Promise.all(groups.map(async (g) => ({ message: g.message.trim() + (await trailerFor(g)), paths: g.paths }))), opts.branch, opts.branchWas);
   const writers: NonNullable<FrozenChange["writers"]> = {};
   for (const g of groups) {
     const conversation = g.session?.conversation_id;
@@ -442,7 +449,7 @@ function madeByWriter(p: string, theirs: string[], workspaces: string[] | null):
  * another session's `bun install` or codegen. Cut per writer as before. A pass whose files the checkout no longer
  * changes because upstream already holds them has landed: the change comes back as it was, with `landed` set.
  */
-async function refreezeCheckoutChange(root: string, before: FrozenChange, roster?: Roster, since?: number): Promise<FrozenChange> {
+async function refreezeCheckoutChange(root: string, before: FrozenChange, branchWas: string, roster?: Roster, since?: number): Promise<FrozenChange> {
   const paths = new Set(before.paths);
   const writers = new Set(Object.values(before.writers ?? {}).map((w) => w.conversation));
   // A rename keeps a file's mtime and moves its ctime.
@@ -474,7 +481,7 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, roster
   try {
     const change = await freezeCheckoutChange(root, {
       branch: before.branch, worktree: before.worktree, title: before.title ?? null, roster,
-      keep,
+      keep, branchWas,
     });
     return { ...change, ...subject };
   } catch (err) {
@@ -489,11 +496,11 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, roster
  * `since` (the fix's brief) even when the change's list does not name it, unless another live run of the session
  * froze it (claimedByOtherRuns); one whose files upstream now holds as the checkout does comes back as it was, landed.
  */
-async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, since?: number): Promise<FrozenChange> {
+async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas: string, since?: number): Promise<FrozenChange> {
   try {
     return await freezeSessionChange(root, before.conversation ?? before.session!, {
       branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since,
-      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before),
+      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before), branchWas,
     });
   } catch (err) {
     const landed = err instanceof NoSessionChange ? await pathsLandedOn(root, before.paths, before.tip) : null;
@@ -578,7 +585,7 @@ async function replayCarry(root: string, from: string, top: string, onto: string
  * made in the run's worktree stays in the change through every later refreeze. A change that came back as it was
  * (landed) with nothing new carried is returned as it is, landed only while upstream also holds what was carried.
  */
-async function carryOntoFreeze(root: string, before: FrozenChange, change: FrozenChange, top: string): Promise<FrozenChange> {
+async function carryOntoFreeze(root: string, before: FrozenChange, change: FrozenChange, top: string, left: string): Promise<FrozenChange> {
   const asItWas = change.tip === before.tip;
   const under = asItWas ? before.frozen_tip ?? before.tip : change.tip;
   const from = asItWas ? before.tip : before.frozen_tip ?? before.tip;
@@ -592,7 +599,7 @@ async function carryOntoFreeze(root: string, before: FrozenChange, change: Froze
   }
   const tip = await replayCarry(root, from, top, change.tip, "the change frozen again from the checkout");
   if (tip === change.tip) return change;
-  await git(root, ["update-ref", `refs/heads/${change.branch}`, tip]);
+  await moveBranch(root, change.branch, tip, left);
   const carried = (await git(root, ["diff", "--name-only", under, tip])).split("\n").filter(Boolean);
   const { landed: _, ...rest } = change;
   return { ...rest, tip, frozen_tip: under, carried };
@@ -674,29 +681,6 @@ async function branchCarry(root: string, runDir: string, before: FrozenChange, h
   return { tip: from === top ? remote : await replayCarry(root, from, top, remote, `origin's ${before.branch} at ${remote.slice(0, 10)}`), ...seen };
 }
 
-/** Put held files back in the run's worktree from the run's directory, when the reset that followed setHeldAside failed. */
-function restoreHeld(tree: string, runDir: string, carry: TreeCarry): void {
-  for (const { path: p } of carry.held) {
-    const from = path.join(heldDir(runDir), p);
-    if (!fs.existsSync(from)) continue;
-    fs.mkdirSync(path.dirname(path.join(tree, p)), { recursive: true });
-    fs.copyFileSync(from, path.join(tree, p));
-    fs.rmSync(from, { force: true });
-  }
-}
-
-/** Move the files a carry held out from the run's worktree into the run's directory (heldDir), before the reset. */
-function setHeldAside(tree: string, runDir: string, carry: TreeCarry): void {
-  for (const { path: p } of carry.held) {
-    const from = path.join(tree, p);
-    if (!fs.existsSync(from)) continue;
-    const to = path.join(heldDir(runDir), p);
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.copyFileSync(from, to);
-    fs.rmSync(from, { force: true });
-  }
-}
-
 /** Whether a change is frozen again from a checkout (the session's own edits, or a checkout's), not read off its branch. */
 const rebuiltFrom = (change: FrozenChange) => change.source === "checkout" || (change.source === "session" && !change.pushed);
 
@@ -747,12 +731,17 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
     writeFrozenChange(runDir, back.change);
     return { ...back, held: [] };
   }
+  const local = () => git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${before.branch}`]).catch(() => before.tip);
   for (let reads = 1; ; reads++) {
+    // The branch as the refreeze found it, read before the worktree: every move the refreeze makes is from where it
+    // last left it, so a commit made in the run's worktree in between refuses rather than being written over.
+    const branchWas = rebuilt ? await local() : "";
     const { seen, carry } = worktreePath ? await treeCarry(worktreePath, runDir, before) : { seen: null, carry: null };
-    const local = () => git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${before.branch}`]).catch(() => before.tip);
     const head = carry?.head ?? (worktreePath ? await git(worktreePath, ["rev-parse", "HEAD"]) : rebuilt ? before.tip : await local());
     const top = carry?.commit ?? head;
     let change: FrozenChange;
+    // Where this refreeze leaves the branch. A named branch's refreeze moves nothing.
+    let left = head;
     if (rebuilt) {
       // The run's worktree holds the change as last frozen, or a rebase of it this run's station recorded (Union's
       // landing squashes it onto the default branch): one reset or rebased otherwise holds something else.
@@ -761,20 +750,30 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       await refuseCommittedCredentials(root, under, head);
       // What the worktree holds over that rebase is the session's own, carried as if made on the change as last frozen.
       const own = under === before.tip ? top : top === under ? before.tip : await replayCarry(root, under, top, before.tip, "the change as last frozen");
-      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, opts.since);
-      // The freeze has moved the branch: put it back where the worktree had it when the carry cannot go on top.
-      change = await carryOntoFreeze(root, before, change, own).catch(async (err) => {
-        await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
+      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since);
+      // The freeze moved the branch to its tip, or left it (a change that came back landed): anywhere else, something committed.
+      left = await local();
+      if (left !== change.tip && left !== branchWas) throw committedOn(before.branch, left, change.tip);
+      // The branch goes back where the refreeze found it when the carry cannot go on top.
+      const frozen = change;
+      change = await carryOntoFreeze(root, before, change, own, left).catch(async (err) => {
+        await moveBranch(root, before.branch, branchWas, left);
         throw err;
       });
+      if (change.tip !== frozen.tip) left = change.tip;
     } else {
       // A named branch or pull request is the change: the session fixes it by committing there (a pull request's by
       // pushing), here or from elsewhere. The worktree is on it (above), so the reset moves the branch here.
       change = { ...before, ...(await branchCarry(root, runDir, before, head, top)) };
     }
-    // A write while the refreeze ran would be lost to the reset: read the worktree once more first.
-    if (worktreePath && (await freezeWorktree(worktreePath)).tree !== seen) {
-      if (rebuilt) await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
+    // A write while the refreeze ran would be lost to the reset: read the worktree once more first. A commit made there
+    // is a write too: it moves HEAD and leaves the files as they were. HEAD reads `left` when the worktree is on the branch.
+    const again = worktreePath ? await freezeWorktree(worktreePath) : null;
+    const attached = again && rebuilt && (await gitTry(worktreePath!, ["symbolic-ref", "--quiet", "--short", "HEAD"])) === before.branch;
+    const expectedHead = attached ? left : head;
+    if (again && (again.tree !== seen || again.base !== expectedHead)) {
+      // The branch goes back only from where this refreeze left it: a commit on top of that is the session's own.
+      if (rebuilt) await moveBranch(root, before.branch, branchWas, left);
       if (reads < 2) continue;
       throw new Error(`The run's worktree ${worktreePath} kept changing while the run froze the change again, so it is left as it is`);
     }
@@ -784,14 +783,14 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
     // The run's worktree holds no work of its own: it is the change, so it follows the new tip. What the reset puts
     // back is what the run's own stations wrote there before the brief; what the carry held out waits in the run's directory.
     if (worktreePath) {
-      if (carry) setHeldAside(worktreePath, runDir, carry);
-      // A reset that fails puts back what the run controls: the branch where the worktree had it (a checkout's freeze
-      // has already moved it), the held files, change.json unwritten. Files it got partway through may be reset.
+      if (carry) setHeldAside(worktreePath, runDir, carry.held);
+      // A reset that fails puts back what the run controls: the held files, change.json unwritten, and the branch where
+      // the refreeze found it, from where it left it (a commit there, which may be why the reset failed, refuses and stays).
       await (await import("../workspace/reinstall.js")).resetAndReinstall(worktreePath, change.tip).catch(async (err: Error) => {
-        await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
-        if (carry) restoreHeld(worktreePath, runDir, carry);
+        if (carry) restoreHeld(worktreePath, runDir, carry.held);
+        await moveBranch(root, before.branch, rebuilt ? branchWas : head, left);
         const kept = top !== head ? ` The session's edits are kept in commit ${top.slice(0, 10)}: \`git -C ${worktreePath} checkout ${top.slice(0, 10)} -- .\` puts them back.` : "";
-        throw new Error(`Could not reset the run's worktree to the change (${err.message.split("\n").find((l) => /error|fatal/i.test(l))?.trim() || err.message.split("\n")[0]}). The worktree may be partly reset; the branch is back at ${head.slice(0, 10)} and the change as it was.${kept}`);
+        throw new Error(`Could not reset the run's worktree to the change (${err.message.split("\n").find((l) => /error|fatal/i.test(l))?.trim() || err.message.split("\n")[0]}). The worktree may be partly reset; the branch is back at ${(rebuilt ? branchWas : head).slice(0, 10)} and the change as it was.${kept}`);
       });
     }
     writeFrozenChange(runDir, change);

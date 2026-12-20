@@ -103,6 +103,29 @@ describe("a branch's carry", () => {
     expect(git(origin, "rev-parse", "feat")).toBe(theirs);
   }, 180_000);
 
+  test("a commit the session makes in the worktree while the refreeze runs stays its own commit, message and all", async () => {
+    const { here, worktree, runDir, start, push } = originWorld("racy");
+    start();
+    const theirs = push("y.txt", "another clone\n", "y there");
+    await snapshotRunTree(worktree, runDir);
+    // The session stages a fix and commits it in the middle of the refreeze: after the carry has read the worktree,
+    // at the refreeze's first ref update (its fetch of origin). The files do not change; only HEAD moves.
+    write(worktree, "x.txt", "fixed here\n");
+    git(worktree, "add", "x.txt");
+    const mark = path.join(sandbox, "racy-committed");
+    const hook = path.join(here, ".git", "hooks", "reference-transaction");
+    fs.writeFileSync(hook, `#!/bin/sh\n[ "$1" = committed ] || exit 0\n[ -e "${mark}" ] && exit 0\ntouch "${mark}"\nunset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\ngit -C "${worktree}" commit --quiet -m "The session's own message"\n`, { mode: 0o755 });
+    try {
+      const { change } = await refreezeSessionChange(here, runDir, worktree);
+      expect(fs.existsSync(mark)).toBe(true);
+      expect(git(here, "log", "--format=%s", `${theirs}..${change.tip}`)).toBe("The session's own message");
+      expect(git(here, "show", `${change.tip}:x.txt`)).toBe("fixed here");
+      expect(git(worktree, "rev-parse", "HEAD")).toBe(change.tip);
+    } finally {
+      fs.rmSync(hook);
+    }
+  }, 180_000);
+
   test("a commit a force-push took off origin is not brought back by the replay (ct-99118)", async () => {
     const { origin, here, there, worktree, runDir, start } = originWorld("force");
     // The branch held x.txt, here and on origin, when the run last froze it.

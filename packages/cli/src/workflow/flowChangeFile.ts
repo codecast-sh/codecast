@@ -64,6 +64,29 @@ export const BRIEF_TREE = "brief-tree";
 /** Where files the session left in the run's worktree that the change holds out are kept, so the next stage checks the change alone. */
 export const heldDir = (runDir: string) => path.join(runDir, "held");
 
+/** Put held files back in the run's worktree from the run's directory, when the reset that followed setHeldAside failed. */
+export function restoreHeld(tree: string, runDir: string, held: FrozenChange["held"]): void {
+  for (const { path: p } of held) {
+    const from = path.join(heldDir(runDir), p);
+    if (!fs.existsSync(from)) continue;
+    fs.mkdirSync(path.dirname(path.join(tree, p)), { recursive: true });
+    fs.copyFileSync(from, path.join(tree, p));
+    fs.rmSync(from, { force: true });
+  }
+}
+
+/** Move the files a carry held out from the run's worktree into the run's directory (heldDir), before the reset. */
+export function setHeldAside(tree: string, runDir: string, held: FrozenChange["held"]): void {
+  for (const { path: p } of held) {
+    const from = path.join(tree, p);
+    if (!fs.existsSync(from)) continue;
+    const to = path.join(heldDir(runDir), p);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+    fs.rmSync(from, { force: true });
+  }
+}
+
 /**
  * Why a changed file the session touched stays out of its change (FrozenChange.left_out): a run that listed 5 files
  * where the session changed 6 said nothing about the sixth (jx7d9jd, Dec 16). `named`: the change's --only list (or
