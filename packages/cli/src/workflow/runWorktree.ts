@@ -96,6 +96,16 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
   return "restored";
 }
 
+/** Stop the typecheck watchers rooted in `tree` (check.ts stopWatchersIn) and give them a few seconds to exit. */
+async function stopTreeWatchers(tree: string, waitMs = 5_000): Promise<void> {
+  const { stopWatchersIn } = await import("../check.js");
+  const stopped = stopWatchersIn(tree);
+  if (!stopped.length) return;
+  console.log(`${c.dim}Stopped ${stopped.length} typecheck watcher${stopped.length === 1 ? "" : "s"} in ${path.basename(tree)}${c.reset}`);
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (const until = Date.now() + waitMs; stopped.some((w) => alive(w.pid)) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
+}
+
 /**
  * A run that ended takes its checkout with it: it made the tree, so it
  * removes it, and with it the tree's port slot. Whatever the tree holds
@@ -117,6 +127,10 @@ export async function releaseEndedRunTree(cwd: string, context: Record<string, s
     const repoRoot = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     const { readState } = await import("../workspace/contract.js");
     const tree = readState(repoRoot, name)?.path ?? path.join(repoRoot, ".codecast", "worktrees", name);
+    // Nobody asks the tree's typecheck watchers again once its run is over, and each holds gigabytes of the
+    // machine's typecheck budget until its 45-minute idle exit (ct-115006). Their tsc works in the tree, so they
+    // go before the look at what sits in it, or they alone would keep it.
+    await stopTreeWatchers(tree);
     if (!fs.existsSync(tree)) return;
     const { readProcessCwds } = await import("../land/scan.js");
     const cwds = await readProcessCwds();
