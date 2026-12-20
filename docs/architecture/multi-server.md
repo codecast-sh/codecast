@@ -111,7 +111,8 @@ created lazily.
   each with its own token, and joined. The ids are remembered against the
   server that sent them, so the handler's answer goes back to the same one.
   Image storage ids ride the same way, since a storage id is only good on the
-  server that holds the file.
+  server that holds the file. A server in `sync-only` mode (below) is read and
+  then dropped whole: nothing it sends is joined or remembered.
 - **Lanes** (`servers/lanes.ts`) give each extra server its own presence: a
   30 second heartbeat carrying identity and health only, and a subscription for
   the commands that server sends. A lane command runs through the daemon's own
@@ -267,7 +268,7 @@ goes:
 | Data | Default server | Extra server |
 | --- | --- | --- |
 | Transcript sync, session registration, project paths, skills lists | its own sessions | its own sessions (router) |
-| Messages waiting for local sessions, permission answers | its feed | its feed, own token |
+| Messages waiting for local sessions, permission answers | its feed | its feed, own token, unless the server is sync-only (then dropped) |
 | Message status, image offload and download | by id | by id (router, remembered ids) |
 | Commands, command results, command claims | heartbeat, subscription, poll | lane heartbeat and subscription, lane config |
 | Machine resource snapshot | machine sample, unattributed processes, its sessions' processes | machine sample, its sessions' processes |
@@ -300,7 +301,7 @@ through it, or through a client that is addressed by the session.
 | --- | --- | --- | --- |
 | Router calls (transcripts, session registration, messages, images, project paths, repo ingest, folder drift, git activity) | the session's rows | yes | the session's server from the ledger, or the folder's rule for a call that names a path (`recordGitActivity` by checkout root) |
 | Router machine calls (resources, managed-session heartbeats, tabs, trees, counts, live sessions) | the machine's facts plus per-session rows | partly | each server, its own sessions only |
-| Pending-message and permission feeds | reads and answers | yes | every server, each with its own token |
+| Pending-message and permission feeds | reads and answers | yes | every server, each with its own token. A sync-only server's rows are dropped and answered to nobody |
 | Default heartbeat | project roots, git plane, line checkouts, harness file changes | yes | default, limited to folders it owns |
 | Default heartbeat inventories (models, provider profiles, capabilities, device settings, host readiness, accounts, keys, tailnet, update state) | machine and account facts | no, see below | default |
 | Lane heartbeat and command subscription | identity and health | no | the lane's server |
@@ -378,11 +379,41 @@ The mode is the `mode` field of the server's entry in `servers.json`. It is
 (`cast server mode default ...` is refused): it is the machine's own server.
 
 What a sync-only server keeps: its beat (the machine stays registered there with
-that server's token), its command subscription, and every session of its
-folders, synced exactly as before. A session started on this machine in one of its
-folders still syncs to it, because the routing rules are unchanged.
+that server's token), its command subscription (to answer each command with its
+refusal), and every session of its folders, synced exactly as before. A session
+started on this machine in one of its folders still syncs to it, because the
+routing rules are unchanged.
 
-What it refuses: every command it sends except `version`. That covers what
+What it cannot do, in every way a server reaches a session:
+
+- **The command lane.** Every command it sends except `version` is refused. A
+  machine-wide command (restart, update, export a folder, ...) is refused with
+  the "acts on the whole machine" reason, as for any extra server, not with the
+  sync-only one. A command from a server with no stored entry is refused too
+  ("not stored on this machine or cannot take effect").
+- **The pending-message feed.** The messages typed for a session on that server
+  are dropped in the feed (`servers/mux.ts`, read on every update), so nothing
+  is pasted into a session and no dead session is resumed for one. The mode is
+  read on each update, so a switch applies to the next update of the open
+  subscription and the next HTTP read, with no restart. `claimPendingMessageForDelivery`,
+  the paste-time re-check, resolves null for a session pinned to that server.
+- **The permission feed.** The answers it gives to permission cards are dropped
+  the same way, so none of them presses Enter or Escape or answers a waiting
+  hook. `getPermissionDecision` returns null for its sessions, and
+  `createPermissionRequest` is refused for them, so a session on such a server
+  keeps its terminal prompt at once and no card waits an hour for an answer
+  nobody can give.
+- **Its permission rules.** `checkPermission` answers `ask` for its sessions
+  without asking the server, so a saved `allow` on the server cannot approve
+  a tool call before anyone is asked.
+
+The trade-off: this machine's own revives also travel through the server's
+pending messages (`queueRevive` -> `sendMessageToSession`), so for a session on a
+sync-only server they are dropped too. That is on purpose: a message coming back
+from the server is indistinguishable from one the server typed, and the server
+could forge the origin. Such a session is revived by a person at the machine.
+
+The refused commands cover what
 starts, resumes, forks or types into a session (`start_session`,
 `resume_session`, `fork_session`, `send_keys`) and every other command that acts
 on one (`kill_session`, `escape`, `rewind`, `rewind_files`, `hibernate_session`,
@@ -396,9 +427,12 @@ nothing is pinned for a refused command.
 How it is set and read. The mode lives next to the server's address and
 sign-in and is read with the rest of `servers.json`, so it reloads the way rules
 and servers do, with no daemon restart. The lane reads the entry on each
-command: a switch to `sync-only` applies to the next command that server sends,
-and a switch back to `full` the same way. The lane itself is not restarted by a
-mode change. A mode the build does not know (a typo, a newer value) holds the
+command and each feed update: a switch to `sync-only` applies within about a
+second (the file is looked at once a second at most), and a switch back to `full`
+the same way. The lane itself is not restarted by a mode change. Messages and
+answers a server sent while it was sync-only were dropped, not held: the server
+still has them pending, and they are read again when it next pushes its feed
+after a switch back to `full`. A mode the build does not know (a typo, a newer value) holds the
 server's commands the same way, with a reason that says so, and never runs them.
 
 It changes nothing already synced. Sessions, their pins in
@@ -406,14 +440,21 @@ It changes nothing already synced. Sessions, their pins in
 untouched; commands the server sent earlier and this machine already ran are not
 undone. It controls only which commands run from now on.
 
+A daemon from before this change that is still running after the CLI updated
+does not know the `mode` key and rejects the file as unreadable, so it holds
+every extra server until it is restarted: no folder a rule covers syncs in the
+meantime. That fails closed.
+
 Only a person at the machine changes it. `cast server mode` is the one writer,
 and `cast server` is refused under `run_cast` in every argv shape, in admission
 (`servers/attribute.ts`) and in the daemon's own guard, so an approved command
 card cannot change it either. No command a server sends and no answer it gives
-writes the field: the daemon's writer of the one thing a heartbeat can update
-(`updateStoredServer`, for the team id) takes no mode and drops one if handed it.
+writes the field: `updateStoredServer`, the writer of what a heartbeat can
+update (the team id) and of what `serverSelectBoot.ts` records, takes no mode
+and drops one if handed it.
 `servers/mode.test.ts` covers the lane, the switch, the unknown mode and the
-single writer, `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
+single writer, `servers/syncOnly.drive.test.ts` the feeds, the claim, the
+permission decision and rule check, and the terminal fallback, `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
 `daemonWiring.test.ts` the refusal under `run_cast`.
 
 ## The CLI
