@@ -43,6 +43,9 @@ export type MissedNotification = {
   data?: unknown;
   channel_id?: string;
   interruption_level?: string;
+  /** The stamp the server sends on a live push as data.server. The ring keeps
+   *  the data from before it, so the server adds it to each entry it replays. */
+  server?: string | null;
 };
 
 // Matches the server ring's capacity: remembering fewer keys than the server
@@ -199,5 +202,24 @@ export function readPushStamp(
     key: raw.notificationKey,
     seq: raw.notificationSeq,
     epoch: raw.notificationEpoch,
+  };
+}
+
+/**
+ * The payload of a replayed banner: what the live push would have carried, so a
+ * tap on it routes the same way. The server's own stamp wins; an older server
+ * sends none, and the copy then names `fallbackServer` (the stamp of the server
+ * the app is on), which is right because a catch-up reads from that server. A
+ * copy with no stamp would act on whichever server the app is on at tap time.
+ */
+export function replayedData(entry: MissedNotification, fallbackServer: string): Record<string, unknown> {
+  const data = (entry.data && typeof entry.data === "object" ? entry.data : {}) as Record<string, unknown>;
+  const inData = typeof data.server === "string" && data.server ? data.server : null;
+  return {
+    ...data,
+    server: entry.server || inData || fallbackServer,
+    notificationKey: entry.key,
+    notificationSeq: entry.seq,
+    notificationEpoch: entry.epoch,
   };
 }
