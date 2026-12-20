@@ -1,5 +1,10 @@
 import type { Doc, Id } from "../_generated/dataModel";
-import { holdsPauseAuthority } from "@codecast/shared/contracts/deployPause";
+import { PAUSE_AUTHORITY_ID, PAUSE_AUTHORITY_KIND } from "@codecast/shared/contracts/deployPause";
+
+/** A role's pause grant, when it holds one that has not expired. */
+export function holdsPauseAuthority(role: Doc<"org_roles"> | null | undefined, now: number): boolean {
+  return !!role && role.status === "active" && (role.authority ?? []).some((a) => a.id === PAUSE_AUTHORITY_ID && a.kind === PAUSE_AUTHORITY_KIND && (a.expires_at === undefined || a.expires_at > now));
+}
 
 /**
  * The team's Release Captain: an active role holding the pause authority, `@release` first. The one rule for who it

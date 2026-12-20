@@ -14,7 +14,8 @@ import { deployTeamFor } from "./changesDeploy";
 import { roleForSession } from "./orgRoles";
 import { resolveAssigneeToUserId } from "./tasks";
 import { cancelForPause } from "./deployDispatch";
-import { PAUSE_HOLDERS, holdsPauseAuthority, type DeployPauseView } from "@codecast/shared/contracts/deployPause";
+import { PAUSE_HOLDERS, type DeployPauseView } from "@codecast/shared/contracts/deployPause";
+import { holdsPauseAuthority } from "./lib/releaseCaptain";
 
 export type PauseHolder = Doc<"deploy_pauses">["by"];
 
