@@ -10,6 +10,8 @@ import * as path from "node:path";
 import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, repoKeyMatches, type CastRun } from "./placedChange";
 import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowChangeFile";
 import { refreezeSessionChange } from "./flowChange";
+import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
+import { lineRunDir } from "./runner";
 
 const ORIGIN = "git@github.com:codecast-sh/codecast.git";
 
@@ -183,6 +185,34 @@ describe("a change placed on another machine", () => {
     } finally {
       git(laptop, "remote", "set-url", "--push", "origin", fetchUrl);
     }
+  });
+
+  test("a clean worktree an ended run left holding the branch on the run's machine is released, and the run starts (jx74kqazb:515)", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const branch = "codecast/decision-open-session";
+    git(laptop, "branch", "-f", branch, "main");
+    git(laptop, "push", "-q", "-f", "origin", branch);
+    const tip = git(laptop, "rev-parse", branch);
+    // An earlier run of another task (ct-715) ran this branch here and ended, its worktree still on it.
+    git(box, "fetch", "-q", "origin", `${branch}:${branch}`);
+    const leftover = path.join(box, ".codecast", "worktrees", "change-ct-715");
+    git(box, "worktree", "add", "-q", leftover, branch);
+    fs.mkdirSync(lineRunDir(box, "change-ct-715"), { recursive: true });
+    const change: FrozenChange = { source: "branch", base: tip, tip, branch, worktree: "change-ct-906", paths: [], shared: [], held: [], pushed: true };
+    const worktrees = path.join(box, ".codecast", "worktrees");
+    const live: RunLiveness = { trees: async () => new Map(), taskRun: async () => null };
+    const claim = (b: string) => claimRunBranch(box, change.worktree, b, { rewrites: false, live, cwd: box, now: Date.now() + YOUNG_TREE_MS + 60_000, processes: async () => [] });
+    const log = console.log;
+    console.log = () => {};
+    try {
+      const ready = await preparePlacedChange(box, lineRunDir(box, change.worktree), change, fakeCast(worktrees), "run906", { claim });
+      expect(ready).toMatchObject({ tip, branch });
+    } finally {
+      console.log = log;
+    }
+    expect(git(path.join(worktrees, "change-ct-906"), "symbolic-ref", "--short", "HEAD")).toBe(branch);
+    expect(git(leftover, "rev-parse", "HEAD")).toBe(tip);
   });
 
   test("a worktree the run's machine cannot make fails the run with why", async () => {

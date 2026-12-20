@@ -208,8 +208,8 @@ function refuseUnlessCallersOwn(repo: string, holder: string, branch: string, cw
 
 type Post = (route: string, body: Record<string, any>) => Promise<any>;
 
-/** claimRunBranch as `cast flow run` asks it, its liveness and hands read from the server through `post`. */
-export async function claimRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; rewrites: boolean }, post: Post): Promise<string | null> {
+/** claimRunBranch as `cast flow run` asks it (and a placed run's machine, placedChange.ts), its liveness and hands read from the server through `post`. */
+export async function claimRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; rewrites: boolean; cwd?: string }, post: Post): Promise<string | null> {
   const { runHandsVia } = await import("../lineTrialBranch.js");
   const live: RunLiveness = {
     trees: async () => {
