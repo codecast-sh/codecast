@@ -202,6 +202,7 @@ const serverSwitch = createServerSwitch({
   clearStorage,
   refresh: () => buildAppMenu(),
   current: CUSTOM_SERVER,
+  local: !process.env.CODECAST_URL && BASE_URL === LOCAL_DEV_URL,
   envUrl: process.env.CODECAST_URL,
 });
 // Removing the server a run loaded leaves its clear to the next start, since its
@@ -3488,8 +3489,12 @@ async function confirmQuit() {
 // Remove Server for signing out of one and forgetting it.
 function serverMenu() {
   const known = knownServers(loadFullSettings());
+  const envUrl = process.env.CODECAST_URL;
+  const local = !envUrl && BASE_URL === LOCAL_DEV_URL;
   return [
-    { label: "codecast.sh", type: "radio", checked: !CUSTOM_SERVER && !process.env.CODECAST_URL, click: () => serverSwitch.use(null) },
+    { label: "codecast.sh", type: "radio", checked: !CUSTOM_SERVER && !envUrl && !local, click: () => serverSwitch.use(null) },
+    // What this run loads when it is not one of the above: shown ticked and not pickable, since nothing here can change CODECAST_URL, and the local site has its own switch.
+    ...(envUrl || local ? [{ label: envUrl || LOCAL_DEV_URL, type: "radio", checked: true, enabled: false }] : []),
     ...known.map((origin) => ({ label: origin, type: "radio", checked: origin === CUSTOM_SERVER, click: () => serverSwitch.use(origin) })),
     { type: "separator" },
     { label: "Add Server…", click: () => serverSwitch.choose() },

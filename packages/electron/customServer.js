@@ -87,7 +87,9 @@ function bookOf(settings) {
  * for codecast.sh) the server of the next run. The leaving server's headers and
  * certificate move into the book under its origin, and the target's move out
  * of it into the active slots the rest of the shell reads: a record is in one
- * place, and one that names another origin is dropped.
+ * place, and one that names another origin is dropped. A saved choice of the
+ * local dev site is cleared too: it outranks the custom server at startup, so
+ * it would send the relaunch back there.
  */
 function switchPatch(settings, target) {
   const current = storedServer(settings?.customServer);
@@ -99,7 +101,7 @@ function switchPatch(settings, target) {
   }
   const parked = target ? servers[target] : undefined;
   if (target) servers[target] = {};
-  return { customServer: target ?? undefined, customServerAccess: parked?.access, customServerCert: parked?.cert, servers };
+  return { customServer: target ?? undefined, customServerAccess: parked?.access, customServerCert: parked?.cert, servers, ...(settings?.env === "local" ? { env: undefined } : {}) };
 }
 
 const accessOf = (settings, origin) => (settings?.customServer === origin ? settings.customServerAccess : settings?.servers?.[origin]?.access);
@@ -238,12 +240,13 @@ function askAddress(BrowserWindow, current) {
 
 /**
  * The menu's actions. `current` is the custom server this run loads (or null),
- * `envUrl` is CODECAST_URL, `settings` is settingsFile, `relaunch` restarts the app (it may return a
+ * `local` is whether it loads the local dev site, `envUrl` is CODECAST_URL,
+ * `settings` is settingsFile, `relaunch` restarts the app (it may return a
  * promise), `clearStorage(origins, keepHosts)` drops the web storage of those
  * origins and the cookies of every host but `keepHosts`, and `refresh` rebuilds
  * the menu after a change that needs no relaunch.
  */
-function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearStorage, refresh, current, envUrl }) {
+function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearStorage, refresh, current, local = false, envUrl }) {
   let busy = false;
   const once = (fn) => async (...args) => {
     if (busy) return;
@@ -300,12 +303,14 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
   // A switch to codecast.sh, or to a server the book already holds.
   // Resolves to whether it relaunched.
   async function switchTo(origin) {
-    if ((origin ?? null) === (current ?? null)) return false;
+    // The local dev site is none of the servers: leaving it for codecast.sh is a switch too.
+    if (!local && (origin ?? null) === (current ?? null)) return false;
     const name = origin ?? "codecast.sh";
+    const leaving = local ? new URL(LOCAL_DEV_URL).hostname : current ?? "codecast.sh";
     const { response } = await dialog.showMessageBox({
       type: "question",
       message: `Switch to ${name}?`,
-      detail: `Codecast restarts on ${name}. You stay signed in to ${current ?? "codecast.sh"}, and signing in again is not needed when you come back.`,
+      detail: `Codecast restarts on ${name}. You stay signed in to ${leaving}, and signing in again is not needed when you come back.`,
       buttons: ["Cancel", "Switch"],
       defaultId: 0,
       cancelId: 0,

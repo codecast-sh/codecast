@@ -93,3 +93,45 @@ test("with CODECAST_URL set, picking a server does not change settings", async (
   assert.equal(harness.readSettings().customServer, undefined);
   assert.equal(rig.electron.app.relaunches, 0);
 });
+
+test("with CODECAST_URL set the menu ticks that address, which no click can change, and not codecast.sh", () => {
+  process.env.CODECAST_URL = "https://dev.example.com";
+  const menu = serverMenu(harness.loadShell({ servers: { [B]: {} } }, { packaged: true }));
+  const radios = menu.filter((item) => item.type === "radio");
+  assert.deepEqual(radios.map((item) => [item.label, item.checked]), [["codecast.sh", false], ["https://dev.example.com", true], [B, false]]);
+  assert.equal(radios[1].enabled, false);
+});
+
+const LOCAL = "https://local.codecast.sh";
+const onLocal = (extra = {}) => ({ env: "local", localDev: true, servers: { [B]: {} }, ...extra });
+
+test("on the local dev site the menu ticks that site, not codecast.sh", () => {
+  const menu = serverMenu(harness.loadShell(onLocal(), { packaged: true }));
+  const radios = menu.filter((item) => item.type === "radio");
+  assert.deepEqual(radios.map((item) => [item.label, item.checked]), [["codecast.sh", false], [LOCAL, true], [B, false]]);
+  assert.equal(radios[1].enabled, false);
+});
+
+test("picking a server from the local dev site goes there, because the saved local choice is cleared", async () => {
+  const rig = harness.loadShell(onLocal(), { packaged: true });
+  rig.dialogs.answer = 1;
+  await serverMenu(rig).find((item) => item.label === B).click();
+  assert.match(rig.dialogs.boxes[0].detail, /local\.codecast\.sh/);
+  const saved = harness.readSettings();
+  assert.equal(saved.customServer, B);
+  assert.equal(saved.env, undefined);
+  assert.equal(rig.electron.app.relaunches, 1);
+  harness.teardown();
+  harness.setup();
+  const next = harness.loadShell(saved, { packaged: true });
+  assert.equal(next.mainWindow.url, `${B}/inbox`, "the next run loads it, not the local site");
+  assert.deepEqual(serverMenu(next).filter((item) => item.type === "radio").map((item) => [item.label, item.checked]), [["codecast.sh", false], [B, true]]);
+});
+
+test("picking codecast.sh from the local dev site relaunches onto it", async () => {
+  const rig = harness.loadShell(onLocal(), { packaged: true });
+  rig.dialogs.answer = 1;
+  await serverMenu(rig).find((item) => item.label === "codecast.sh").click();
+  assert.equal(harness.readSettings().env, undefined);
+  assert.equal(rig.electron.app.relaunches, 1);
+});

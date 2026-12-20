@@ -123,7 +123,7 @@ test("forgetting a server drops it and what it parked, and leaves the others", (
 
 // A stand-in for the dialog, the settings file and the app.
 // `whileAsking` runs while a dialog is open, as something else changing the settings would; `clear` stands in for the storage clear.
-function rig({ settings = {}, current = null, envUrl, confirm = 1, whileAsking, clear } = {}) {
+function rig({ settings = {}, current = null, local = false, envUrl, confirm = 1, whileAsking, clear } = {}) {
   const boxes = [];
   const store = { ...settings };
   const cleared = [];
@@ -137,6 +137,7 @@ function rig({ settings = {}, current = null, envUrl, confirm = 1, whileAsking, 
     clearStorage: async (origins, keepHosts) => { await clear?.(origins, keepHosts); cleared.push(origins); },
     refresh: () => { refreshes++; },
     current,
+    local,
     envUrl,
   });
   return { sw, boxes, store, cleared, relaunches: () => relaunches, refreshes: () => refreshes };
@@ -285,6 +286,23 @@ test("a clear that fails is told to the person and left to run again at the next
   assert.match(box.message, /b\.example\.com/);
   assert.match(box.detail, /next time/i);
   assert.equal(r.refreshes(), 1);
+});
+
+test("a run on the local dev site switches away from it to codecast.sh or a server, and clears the saved choice that would send it back", async () => {
+  const settings = { env: "local", servers: { [B]: {} } };
+  const toProd = rig({ settings, local: true });
+  await toProd.sw.use(null);
+  assert.match(toProd.boxes[0].detail, /local\.codecast\.sh/);
+  assert.equal(toProd.store.env, undefined);
+  assert.equal(toProd.relaunches(), 1);
+  const toServer = rig({ settings, local: true });
+  await toServer.sw.use(B);
+  assert.equal(toServer.store.customServer, B);
+  assert.equal(toServer.store.env, undefined);
+  assert.equal(toServer.relaunches(), 1);
+  const typed = switchPatch({ env: "local", servers: {} }, null);
+  assert.ok("env" in typed && typed.env === undefined);
+  assert.equal("env" in switchPatch({ customServer: A }, B), false, "a saved choice that is not local is left alone");
 });
 
 test("declining the removal clears and forgets nothing", async () => {
