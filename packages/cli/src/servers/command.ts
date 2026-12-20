@@ -192,13 +192,26 @@ export async function sharedProfileIds(deps: ServersCliDeps, only?: string): Pro
   }
 }
 
+/** How a person renames a saved Codex account by hand: the profile is a directory under the config dir and a key in its index (codexAccounts.ts profileDir and indexPath). `old` is a withheld id, the example for the rest. */
+export function renameSteps(configDir: string, old: string): string[] {
+  const root = path.join(configDir, "codex-accounts");
+  return [
+    `To rename the withheld Codex account "${old}" (repeat for each withheld id):`,
+    `  1. Move the profile directory: mv ${path.join(root, old)} ${path.join(root, "<new-name>")}`,
+    `  2. In ${path.join(configDir, "codex-accounts.json")}, under "profiles", change the key "${old}" to "<new-name>".`,
+    "  A new name is up to 41 letters, digits, dots, underscores or dashes, starting with a letter or digit, and is not the email's local part, its domain's first label or that label with a -N suffix.",
+  ];
+}
+
 /** After `cast server share`: the exact profile ids the server is sent, before they leave, and what an id is. */
 export async function showSentProfiles(name: string, deps: ServersCliDeps): Promise<void> {
   const shown = await sharedProfileIds(deps, name);
   if (!shown) return;
   deps.log(`Profile ids sent to ${name} (a profile's id is its name on this machine, with its models' ids):`);
   for (const line of profileLines(shown)) deps.log(`  ${line}`);
-  deps.log(`A Claude provider profile is named for its config directory, so an id can spell a name. A saved Codex account that codex login named for its email is withheld (never sent, and the server cannot launch it) until you rename it. (Saved Claude logins are never sent.) cast has no command that renames a saved account, so the ids above are what leave this machine. To send none, drop profiles from the list: cast server share ${name} <the other categories>.`);
+  deps.log(`A Claude provider profile is named for its config directory, so an id can spell a name. A saved Codex account that codex login named for its email is withheld (never sent, and the server cannot launch it) until you rename it. (Saved Claude logins are never sent.) cast has no command that renames a saved account, so rename it by hand (steps below), and the ids above are what leave this machine. To send none, drop profiles from the list: cast server share ${name} <the other categories>.`);
+  const [first] = shown.codex.withheldIds;
+  if (first) for (const line of renameSteps(deps.configDir(), first)) deps.log(line);
 }
 
 /** Every command that writes servers.json (add, rm, login, mode, share, rule add, rule rm) is for a person at this machine. Refused inside a session of an extra server (or with CODECAST_SERVER naming one, which `cast --server X` sets): an agent a server started could otherwise widen what that server sees, or send other folders' new sessions to it. This is a guard, not a boundary (a full server's agent has a shell as this user): only sync-only stops a server driving this machine. */

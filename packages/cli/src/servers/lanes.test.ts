@@ -10,7 +10,7 @@ import type { Config } from "../config/types.js";
 import { MANAGED_PREFS_ENV } from "../config/managedPolicy.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
 import { admitCommands, commandConfig, createDaemonSync, holdClaim, releaseHeldLaneClaims, routedSync } from "./boot.js";
-import { CLAIM_LEASE_MS, holdLaneClaim, isLaneConfig, commandRefusal, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
+import { CLAIM_LEASE_MS, MAX_REFUSED_COMMANDS, holdLaneClaim, isLaneConfig, commandRefusal, releaseLaneClaims, startServerLanes, type LaneCommand, type LanesHandle } from "./lanes.js";
 import { writeServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
@@ -159,6 +159,26 @@ describe("a lane's heartbeat and commands", () => {
     const results = sent.filter((s) => s.path === "/cli/command-result");
     expect(results.map((r) => [r.origin, r.body.command_id, r.body.api_token]).sort()).toEqual([[WORK.url, "bad-1", WORK.token], [WORK.url, "bad-2", WORK.token]]);
     expect(results.every((r) => typeof r.body.error === "string" && r.body.error.length > 0)).toBe(true);
+  });
+
+  test("a refusal is reported once, and the commands it remembers are bounded: the oldest is reported again if it is still pending", async () => {
+    const routed = boot();
+    start(routed, []);
+    await settle();
+    const beat = async (ids: string[]) => {
+      commandsFor[WORK.url] = ids.map((id) => cmd(id, "restart_daemon"));
+      await (stop as LanesHandle).beatNow("work");
+    };
+    const reported = (id: string) => sent.filter((s) => s.path === "/cli/command-result" && s.body.command_id === id).length;
+    const ids = Array.from({ length: MAX_REFUSED_COMMANDS + 1 }, (_, i) => `bad-${i}`);
+    await beat(ids);
+    expect(sent.filter((s) => s.path === "/cli/command-result").length).toBe(ids.length);
+    // Still pending, still remembered: not reported twice.
+    await beat([ids[ids.length - 1], ids[1]]);
+    expect([reported(ids[ids.length - 1]), reported(ids[1])]).toEqual([1, 1]);
+    // The first one was dropped to keep the memory bounded, so it is answered again rather than held for ever.
+    await beat([ids[0]]);
+    expect(reported(ids[0])).toBe(2);
   });
 });
 

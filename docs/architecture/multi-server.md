@@ -692,7 +692,22 @@ ids each agent sends before they leave, and the ids it leaves out: a saved Codex
 account named after its own email (`jane.doe` for the login `jane.doe@...`) is
 listed as withheld with the reason (named after the account's email, rename it to
 share it), counted in `withheld` and never sent. Nothing in the CLI renames a
-saved account, so it is renamed outside cast. To send no profile, drop `profiles`
+saved account, so it is renamed by hand in two steps, and `cast server share`
+prints them with this machine's paths. A profile is a directory and a key in the
+profile index, both under the config dir (`~/.codecast`, or `$CODECAST_DIR`):
+
+1. Move the profile directory: `mv ~/.codecast/codex-accounts/<old> ~/.codecast/codex-accounts/<new>`.
+2. In `~/.codecast/codex-accounts.json`, under `profiles`, change the key `<old>`
+   to `<new>`.
+
+The new name is up to 41 letters, digits, dots, underscores or dashes, starting
+with a letter or digit. It must not be the email's local part, its domain's first
+label or that label with a `-N` suffix, since a name that still derives from the
+email is withheld whatever the index says. Auto-save records a name it derived in
+the row's `auto_named`, and the mark stays when the same account signs in under a
+new email, so a later email change does not un-withhold the name. A renamed key no
+longer matches its mark, so the rename alone shares it. A profile saved before the
+mark existed is told by its derivation alone. To send no profile, drop `profiles`
 from the list. `cast server ls` repeats them under a server that shares
 profiles, and `--json` carries them as `profile_ids` per agent (`ids`, `withheld`, `withheldIds`).
 Both read the profiles from disk with the collectors' plain read functions

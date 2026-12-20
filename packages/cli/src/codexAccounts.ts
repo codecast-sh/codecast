@@ -88,6 +88,10 @@ export interface CodexProfileMeta {
   account_id?: string;
   plan?: string;
   saved_at?: number;
+  /** The name autoSaveActiveCodexProfile derived from the account's email, recorded under that name. It stays through a
+   *  re-save, so a later change of the account's email does not make the name look hand-picked. A profile renamed by
+   *  hand no longer matches it, so the rename alone is what shares it. */
+  auto_named?: string;
 }
 
 interface ProfileIndex {
@@ -110,7 +114,7 @@ const VALID_PROFILE_NAME = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 
 /** Snapshot the active login into a named profile dir. Refuses unusable blobs
  * (API-key-only or logged out) so a bad save can't poison a good profile. */
-export function saveCodexProfile(name: string): CodexProfileMeta & { name: string } {
+export function saveCodexProfile(name: string, opts: { autoNamed?: boolean } = {}): CodexProfileMeta & { name: string } {
   if (!VALID_PROFILE_NAME.test(name)) {
     throw new CodexAccountError(`Invalid profile name "${name}"`);
   }
@@ -126,13 +130,14 @@ export function saveCodexProfile(name: string): CodexProfileMeta & { name: strin
   // to change if auth.json's mode ever moves, which is how the two drift apart.
   const dir = profileDir(name);
   atomicWriteFile(path.join(dir, "auth.json"), raw, { mode: 0o600 });
+  const index = readProfileIndex();
   const meta: CodexProfileMeta = {
     email: summary.email,
     account_id: summary.account_id,
     plan: summary.plan,
     saved_at: Date.now(),
+    ...(opts.autoNamed || index.profiles[name]?.auto_named === name ? { auto_named: name } : {}),
   };
-  const index = readProfileIndex();
   index.profiles[name] = meta;
   writeProfileIndex(index);
   invalidateCodexAccountsCache();
@@ -240,7 +245,7 @@ export function autoSaveActiveCodexProfile(): (CodexProfileMeta & { name: string
   if (!active.usable || (!active.account_id && !active.email)) return null;
   const index = readProfileIndex();
   if (profileCovering(index, active)) return null;
-  return saveCodexProfile(deriveProfileName(active.email, Object.keys(index.profiles)));
+  return saveCodexProfile(deriveProfileName(active.email, Object.keys(index.profiles)), { autoNamed: true });
 }
 
 /** Codex twin of ccAccounts' migrateLegacyProfileNames: rename profiles still

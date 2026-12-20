@@ -14,7 +14,7 @@ import {
   type DeviceCodexProfileInventory,
 } from "@codecast/shared/contracts/codexProfile";
 import { activeCodexProfileName, profileDir, readProfileIndex } from "./codexAccounts.js";
-import { deriveProfileName } from "./ccAccounts.js";
+import { deriveProfileName, isLegacyDerivedName } from "./ccAccounts.js";
 import { codexHome } from "./codexUsage.js";
 import { createInventoryReporter, type ProfileHomeKind } from "./profileShared.js";
 
@@ -97,9 +97,9 @@ function derivedFromEmail(name: string, email: string | undefined): boolean {
   return false;
 }
 
-/** The saved profiles whose name was derived from their own account's email (autoSaveActiveCodexProfile): the name carries part of an address. Reads the index's `email` field only. */
+/** The saved profiles whose name was derived from their own account's email (autoSaveActiveCodexProfile): the name carries part of an address. Reads the index's `email` and `auto_named` fields only. A profile that auto-save named carries `auto_named` equal to its name, which holds after the account's email changes and stops matching once a person renames it, and an older one without it is told by its derivation. A name the old rule derived (the email domain's org part, with a -N suffix) counts too, since the startup rename to the current rule (migrateLegacyCodexProfileNames) leaves some of those names as they were. */
 export function codexAutoNamedIds(): string[] {
-  return Object.entries(readProfileIndex().profiles).filter(([name, meta]) => derivedFromEmail(name, meta.email)).map(([name]) => name);
+  return Object.entries(readProfileIndex().profiles).filter(([name, meta]) => meta.auto_named === name || derivedFromEmail(name, meta.email) || isLegacyDerivedName(name, meta.email)).map(([name]) => name);
 }
 
 /**
