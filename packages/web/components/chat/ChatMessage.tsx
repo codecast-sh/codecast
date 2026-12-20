@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useContext, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { SmilePlus, MessageSquare, MoreHorizontal, RotateCw, AlertTriangle, Link2, Pencil, Trash2, Forward, PhoneCall, EyeOff, ExternalLink, Bot } from "lucide-react";
 import { SlackLogo } from "../SlackLogo";
@@ -12,6 +12,7 @@ import { RevealHost } from "../ObjectReveal";
 import { ChatAuthorFace } from "./ChatAuthorFace";
 import { EntityIdPill } from "../EntityIdPill";
 import Link from "next/link";
+import { InertLinks } from "../../lib/inertLinks";
 import { remarkChatMentions, channelNameMap } from "../../lib/remarkChatMentions";
 import { remarkEntityCards } from "../../lib/remarkEntityCards";
 import { compactAge } from "../../lib/threadState";
@@ -167,6 +168,7 @@ export const ChatMessage = memo(function ChatMessage({
 }: ChatMessageProps) {
   const { author, agentStatus } = message;
   const [menuOpen, setMenuOpen] = useState(false);
+  const inertLinks = useContext(InertLinks);
   const [pickerOpen, setPickerOpen] = useState(false);
   // Bumped to open the OS emoji panel again on a picker that is already open.
   const [pickerRound, setPickerRound] = useState(0);
@@ -345,7 +347,7 @@ export const ChatMessage = memo(function ChatMessage({
             {author.session || (author.standingSessionId && !author.role) ? (
               <a
                 className="ch-msg-author"
-                href={`/conversation/${encodeURIComponent(author.session?.id ?? author.standingSessionId!)}`}
+                href={inertLinks ? undefined : `/conversation/${encodeURIComponent(author.session?.id ?? author.standingSessionId!)}`}
                 title={`${author.name} · open session`}
               >
                 {author.name}
