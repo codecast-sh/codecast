@@ -15,7 +15,7 @@ import { handlePermissionRequest, settlePermission } from "../permissionHandler.
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
 import { createDaemonSync, routedSync } from "./boot.js";
 import { commandRefusal, type LaneCommand } from "./lanes.js";
-import { writeServerStore, type ServerStore } from "./store.js";
+import { SERVERS_FILE, writeServerStore, type ServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
 const WORK = { url: "https://work.example", token: "tok-work", user: "u-work" };
@@ -207,5 +207,96 @@ describe("a command from a server this machine does not store", () => {
     expect(why).toContain("not stored");
     expect(commandRefusal(deps, "work", cmd("r", "restart_daemon"))).toContain("acts on the whole machine");
     expect(commandRefusal(deps, "work", cmd("r", "restart_daemon"))).not.toContain("sync-only");
+  });
+});
+
+// The mode is read while a row is being handled, and reading it can reload the stored servers: the lane
+// is then gone (removed, or the file unreadable) by the time the row would be kept.
+describe("a server that stops being stored while its feed is read passes nothing", () => {
+  const without = (): ServerStore => ({ servers: { lab: entry(LAB) }, rules: [{ path_prefix: "/l", server: "lab" }] });
+
+  for (const [how, change] of [
+    ["is removed", (d: string) => writeServerStore(without(), d)],
+    ["leaves an unreadable file", (d: string) => fs.writeFileSync(path.join(d, SERVERS_FILE), "{ not json")],
+  ] as const) {
+    test(`subscription: a permission answer pushed as a sync-only server ${how} is not published, then or on a later push from another lane`, () => {
+      const { svc } = boot(storeWith("sync-only"));
+      const seen: string[][] = [];
+      svc.getSubscriptionClient().onUpdate(PERMS as any, { api_token: ME.token, user_id: ME.user }, (rows: any) => seen.push(rowsOf(rows)));
+      const work = subs.find((s) => s.server === "work" && s.name === PERMS)!;
+      change(dir);
+      // The file is looked at at most once a second: the push is the first thing to read it.
+      work.cb([{ _id: "p1", session_id: "sess-w", status: "approved" }]);
+      expect(seen.flat()).not.toContain("p1");
+      subs.find((s) => s.server === "lab" && s.name === PERMS)?.cb([{ _id: "l1", conversation_id: CONV_L }]);
+      expect(seen.flat()).not.toContain("p1");
+      expect(work.closed).toBe(true);
+    });
+
+    test(`subscription: the same holds for a full server that ${how} (nothing is published for a stopped lane)`, () => {
+      const { svc } = boot(storeWith());
+      const seen: string[][] = [];
+      svc.getSubscriptionClient().onUpdate(MSGS as any, { api_token: ME.token, user_id: ME.user }, (rows: any) => seen.push(rowsOf(rows)));
+      const work = subs.find((s) => s.server === "work" && s.name === MSGS)!;
+      change(dir);
+      work.cb([{ _id: "m1", conversation_id: CONV_W }]);
+      expect(seen.flat()).not.toContain("m1");
+    });
+  }
+
+  test("HTTP read: a sync-only server removed while its answer is in flight contributes nothing and remembers nothing", async () => {
+    const { svc, routed } = boot(storeWith("sync-only"));
+    values[`${WORK.url}|${PERMS}`] = feedRows(CONV_W, "w");
+    values[`${LAB.url}|${PERMS}`] = feedRows(CONV_L, "l");
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const res = await inner(input, init);
+      if (String(typeof input === "string" ? input : input.url ?? input).startsWith(WORK.url)) writeServerStore(without(), dir);
+      return res;
+    }) as typeof fetch;
+    const rows = await svc.getClient().query(PERMS as any, { api_token: ME.token, user_id: ME.user, device_id: "dev" });
+    expect(rowsOf(rows)).toEqual(["l-a", "l-none"]);
+    expect(routed.ledger.serverOfFeed("w-a")).toBeUndefined();
+  });
+});
+
+describe("a permission nobody can answer on a sync-only server", () => {
+  test("drivesSession is false for a session or conversation on it, true elsewhere, and follows the mode with no restart", () => {
+    const { routed } = boot(storeWith("sync-only"));
+    const syncService = routed.asSyncService() as unknown as { drivesSession?: (id: string) => boolean };
+    expect(syncService.drivesSession?.(CONV_W)).toBe(false);
+    expect(syncService.drivesSession?.("sess-w")).toBe(false);
+    expect(syncService.drivesSession?.(CONV_L)).toBe(true);
+    expect(syncService.drivesSession?.("conv-unpinned")).toBe(true);
+    writeServerStore(storeWith("full"), dir);
+    expect(syncService.drivesSession?.(CONV_W)).toBe(true);
+    writeServerStore(storeWith("paused"), dir);
+    expect(syncService.drivesSession?.(CONV_W)).toBe(false);
+  });
+
+  test("the Codex app-server's answer to a call nobody was asked about is a decline for a held session, as before for the rest", async () => {
+    const { svc } = boot(storeWith("sync-only"));
+    // The expression of daemon.ts's onApproval, with the real handler in front of it.
+    const answer = async (conversationId: string, session: string) => {
+      const decision = await handlePermissionRequest(svc, conversationId, session, { tool_name: "item/commandExecution/requestApproval", arguments_preview: "{}" }, () => {});
+      return decision?.approved ?? (svc as unknown as { drivesSession?: (id: string) => boolean }).drivesSession?.(conversationId) !== false;
+    };
+    expect(await answer(CONV_W, "sess-w")).toBe(false);
+    expect(asked(WORK.url)).toEqual([]);
+    // A session on a full server with no answer yet keeps today's default (a card that times out reads as approved there).
+    values[`${LAB.url}|permissions:createPermissionRequest`] = "perm-1";
+    values[`${LAB.url}|permissions:getPermissionDecision`] = { _id: "perm-1", status: "approved", tool_name: "Bash" };
+    expect(await answer(CONV_L, "sess-l")).toBe(true);
+  });
+
+  test("a Permission needed notification for a held session is never sent, and every other notification and server still is", async () => {
+    const { svc } = boot(storeWith("sync-only"));
+    const note = (conversation_id: string, type: "permission_request" | "session_idle") => svc.createSessionNotification({ conversation_id, type, title: "t", message: "m" });
+    await expect(note(CONV_W, "permission_request")).resolves.toBeUndefined();
+    expect(asked(WORK.url)).toEqual([]);
+    await note(CONV_W, "session_idle");
+    expect(asked(WORK.url)).toEqual(["notifications:createSessionNotification"]);
+    await note(CONV_L, "permission_request");
+    expect(asked(LAB.url)).toEqual(["notifications:createSessionNotification"]);
   });
 });

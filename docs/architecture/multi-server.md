@@ -400,9 +400,16 @@ What it cannot do, in every way a server reaches a session:
 - **The permission feed.** The answers it gives to permission cards are dropped
   the same way, so none of them presses Enter or Escape or answers a waiting
   hook. `getPermissionDecision` returns null for its sessions, and
-  `createPermissionRequest` is refused for them, so a session on such a server
-  keeps its terminal prompt at once and no card waits an hour for an answer
-  nobody can give.
+  `createPermissionRequest` is refused for them, so no card waits an hour for
+  an answer nobody can give, and the "Permission needed" notification for such
+  a session is not sent either (nothing could answer it). What the session does
+  with no card depends on how it asks:
+  - Claude in a terminal or through the hook: the prompt stays in the terminal
+    for the person at the machine.
+  - Claude through the SDK: the call is denied.
+  - Codex app-server: the call is declined (`drivesSession` on the router tells
+    the daemon the session's server is held), because that thread has no
+    terminal to fall back to and must never read "no answer" as approval.
 - **Its permission rules.** `checkPermission` answers `ask` for its sessions
   without asking the server, so a saved `allow` on the server cannot approve
   a tool call before anyone is asked.
@@ -432,7 +439,12 @@ second (the file is looked at once a second at most), and a switch back to `full
 the same way. The lane itself is not restarted by a mode change. Messages and
 answers a server sent while it was sync-only were dropped, not held: the server
 still has them pending, and they are read again when it next pushes its feed
-after a switch back to `full`. A mode the build does not know (a typo, a newer value) holds the
+after a switch back to `full`. Switching back to `full` therefore delivers what
+the server still has pending, and a permission answer given while the server was
+sync-only, for a card made earlier while it was full, can land late, as any late
+answer can. A server that is no longer stored passes nothing either, whatever
+mode it had: a row that arrives while the stored servers are being read again
+is dropped, and nothing is published for a stopped lane. A mode the build does not know (a typo, a newer value) holds the
 server's commands the same way, with a reason that says so, and never runs them.
 
 It changes nothing already synced. Sessions, their pins in

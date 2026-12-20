@@ -16,7 +16,7 @@
 // default server.
 
 import { isAuthError } from "../syncRefusals.js";
-import { DEFAULT_SERVER, drivesMachine } from "./rules.js";
+import { DEFAULT_SERVER } from "./rules.js";
 
 /** The queries every server is asked, each with its own token. */
 export const FEED_QUERIES = new Set(["pendingMessages:getPendingMessagesForDaemon", "permissions:getAllRespondedPermissions"]);
@@ -34,8 +34,8 @@ export type LaneAccess = {
   /** The server a call's arguments belong to (ledger, then default). Throws when they span two. */
   serverFor: (values: unknown[], what: string) => string;
   remember: (id: string, server: string) => void;
-  /** The mode a server's stored entry carries (absent is full), undefined when it is not stored. Read on every feed update, so a switch applies with no restart. */
-  mode: (name: string) => string | undefined;
+  /** The mode a server's stored entry carries (`full` when it carries none), null when it is not stored. Read on every feed update, so a switch applies with no restart. */
+  mode: (name: string) => string | null;
   /** The server a conversation is pinned to, or undefined when none is. */
   owner: (conversationId: string) => string | undefined;
   isRejected: (name: string) => boolean;
@@ -70,16 +70,17 @@ const droppedRows = new Set<string>();
  * (a message, a file) so the answer goes back to it. A conversation id is never
  * remembered: only a pin says where a conversation's own calls go.
  *
- * Nothing a server that may not drive this machine sends passes (a sync-only
- * server or a mode this build does not know): its typed messages and its
- * permission answers would type into sessions and approve tool calls. Its rows
- * are dropped whole, remembered against nothing, by the mode as it is now.
+ * Nothing passes from a server that is not stored in `full` mode right now (a
+ * sync-only server, a mode this build does not know, or one removed since the
+ * subscription or read began): its typed messages and its permission answers
+ * would type into sessions and approve tool calls. Its rows are dropped whole,
+ * remembered against nothing, by the mode as it is now.
  */
 function note(access: LaneAccess, server: string, rows: unknown): unknown {
-  if (server !== DEFAULT_SERVER && !drivesMachine(access.mode(server))) {
+  if (server !== DEFAULT_SERVER && access.mode(server) !== "full") {
     if (!droppedRows.has(server)) {
       droppedRows.add(server);
-      access.log(`[SERVERS] ${server}: its feeds are not read: it is not in full mode on this machine, so what it sends cannot type into or approve for a session`);
+      access.log(`[SERVERS] ${server}: its feeds are not read: it is not stored in full mode on this machine, so what it sends cannot type into or approve for a session`);
     }
     return [];
   }
@@ -184,6 +185,8 @@ export class MuxSubscriptionClient {
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     // What each server's subscription was opened with: a server stored under the same name with another address or sign-in is another subscription.
     const opened = new Map<string, string | undefined>();
+    // Which opening a callback belongs to: reading a row's mode can reload the stored servers and stop or reopen its own lane.
+    const live = new Map<string, object>();
     let closed = false;
     const publish = () => cb([...latest.values()].flat());
     const stop = (server: string): void => {
@@ -192,15 +195,19 @@ export class MuxSubscriptionClient {
       try { unsubs.get(server)?.(); } catch { /* already gone */ }
       unsubs.delete(server);
       opened.delete(server);
+      live.delete(server);
       latest.delete(server);
     };
     const open = (server: string): void => {
       if (closed) return;
       opened.set(server, this.access.identity(server));
+      const mine = {};
+      live.set(server, mine);
       try {
         const own = server === DEFAULT_SERVER;
         unsubs.set(server, this.access.subscription(server).onUpdate(name, argsFor(this.access, server, args), (rows: unknown) => {
           const noted = note(this.access, server, rows);
+          if (live.get(server) !== mine) return;
           latest.set(server, Array.isArray(noted) ? noted : []);
           publish();
         }, own ? onError : (err: unknown) => retryLane(server, err)));
@@ -212,6 +219,7 @@ export class MuxSubscriptionClient {
     const retryLane = (server: string, err: unknown): void => {
       try { unsubs.get(server)?.(); } catch { /* already gone */ }
       unsubs.delete(server);
+      live.delete(server);
       latest.delete(server);
       if (isAuthError(err)) this.access.noteRejected(server);
       else this.access.log(`[SERVERS] ${server}: subscription to ${String(name)} failed: ${err instanceof Error ? err.message : String(err)}`);

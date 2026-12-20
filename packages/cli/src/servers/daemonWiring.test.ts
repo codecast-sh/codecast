@@ -54,6 +54,12 @@ describe("daemon call sites", () => {
     expect(source).toContain("stableLaunchOptions(stableConfig, cwd, stablePrefs, conversationId)");
   });
 
+  test("the Codex app-server declines a call its session's sync-only server cannot answer, instead of approving it", () => {
+    // handlePermissionRequest answers null there (no card, no wait): a null that approved would let every tool call through unasked.
+    expect(source).toContain("return decision?.approved ?? (syncService as { drivesSession?: (id: string) => boolean }).drivesSession?.(entry.conversationId) !== false;");
+    expect(source).not.toMatch(/decision\?\.approved \?\? true/);
+  });
+
   test("a log line goes out with its metadata, and a files fetch names the conversation it belongs to", () => {
     expect(source).toContain("logBelongsToDefault(message, metadata)");
     expect(source).toContain("svc.getImageUrl(storageId, conversationId)");

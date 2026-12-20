@@ -128,7 +128,13 @@ const WHEN_HELD: Record<string, (server: string) => unknown> = {
   claimPendingMessageForDelivery: () => null,
   getPermissionDecision: () => null,
   checkPermission: () => ({ action: "ask" }),
+  createSessionNotification: () => undefined,
   createPermissionRequest: (server) => Promise.reject(new ServerConfigError(`server ${server} is sync-only (or in a mode this build does not know) on this machine, so nobody there can answer a permission card: the prompt stays in the terminal`)),
+};
+
+/** Of the held methods, those that are held only for some arguments: a notification is held only when it announces a permission card nobody can answer. */
+const HELD_ONLY: Record<string, (args: any[]) => boolean> = {
+  createSessionNotification: (args) => args[0]?.type === "permission_request",
 };
 
 /** A field of an argument object that holds an id: `conversationId`, `session_id`, `_id`, `messageIds`, `storageId`. */
@@ -389,6 +395,8 @@ export class RoutedSync {
   /** What the daemon's code sees as a member of its SyncService. */
   private member(prop: string | symbol): unknown {
     const def = this.deps.def as unknown as Record<string | symbol, unknown>;
+    // Not a SyncService method: a question only the router can answer, which the daemon asks as `syncService.drivesSession?.(id)`.
+    if (prop === "drivesSession") return (id: string) => this.drivesSession(id);
     if (typeof prop === "symbol" || typeof def[prop] !== "function") return def[prop as string];
     switch (prop) {
       case "createConversation": return (p: CreateConversationParams) => this.createConversation(p);
@@ -419,7 +427,7 @@ export class RoutedSync {
       userId: (name) => (name === DEFAULT_SERVER ? this.deps.defaultIdentity.userId : this.laneEntry(name)?.userId),
       serverFor: (values, what) => { const named = namedBy(what, values); return this.serverFor(named.ids, what, undefined, named.paths); },
       remember: (id, name) => this.deps.ledger.remember(id, name),
-      mode: (name) => this.laneEntry(name)?.mode,
+      mode: (name) => { const lane = this.laneEntry(name); return lane ? (lane.mode ?? "full") : null; },
       owner: (conversationId) => this.deps.ledger.serverOf(conversationId),
       isRejected: (name) => this.isRejected(name),
       noteRejected: (name) => this.noteRejected(name),
@@ -444,15 +452,23 @@ export class RoutedSync {
     try {
       const named = namedBy(method, args);
       const name = this.serverFor(named.ids, method, undefined, named.paths);
-      return name !== DEFAULT_SERVER && !drivesMachine(this.laneEntry(name)?.mode) ? name : undefined;
+      if (name === DEFAULT_SERVER) return undefined;
+      // A server no longer stored cannot drive anything either.
+      const lane = this.laneEntry(name);
+      return lane && drivesMachine(lane.mode) ? undefined : name;
     } catch {
       return undefined;
     }
   }
 
+  /** Whether the server a conversation or session syncs to may drive this machine. False is a sync-only server (or a mode this build does not know, or one no longer stored): nobody there can answer a card for it. */
+  drivesSession(id: string): boolean {
+    return this.heldServer("drivesSession", [id]) === undefined;
+  }
+
   private keyed(method: string, args: any[]): unknown {
     try {
-      const held = WHEN_HELD[method] && this.heldServer(method, args);
+      const held = WHEN_HELD[method] && (HELD_ONLY[method]?.(args) ?? true) && this.heldServer(method, args);
       if (held) return Promise.resolve(WHEN_HELD[method](held));
       const named = namedBy(method, args);
       const name = this.serverFor(named.ids, method, PATH_ARG[method]?.(args), named.paths);
