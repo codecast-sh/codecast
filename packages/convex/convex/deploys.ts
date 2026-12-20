@@ -43,7 +43,7 @@ import { devPushedOver, targetBehind, targetRows } from "./deployTargetsState";
 import { activePauseOf } from "./deployPause";
 import { sendsThroughGithub } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { exitFromMachineLeft, machineStoppedSend, moveSend, sentThroughGithub } from "./deploySenders";
+import { exitFromMachineLeft, machineStoppedSend, moveSend, sentThroughGithub, stoppedSendToGithub } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -642,6 +642,8 @@ export const report = mutation({
     const stopped = args.status === "failed" && OPEN.has(d.status) ? machineStoppedSend(args.note) : null;
     const movedTo = stopped ? await moveSend(ctx, d, stopped) : null;
     if (movedTo) return { short_id: d.short_id, status: "requested" as const, moved_to: movedTo };
+    // No standby took it: a target with a fallback workflow cuts it on GitHub instead.
+    if (stopped && (await stoppedSendToGithub(ctx, d, stopped))) return { short_id: d.short_id, status: "requested" as const, moved_to: "GitHub" };
     const now = Date.now();
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
     // A run another deploy already carries (its own marker recorded it at the sha it shipped) stays that deploy's.

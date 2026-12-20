@@ -162,6 +162,38 @@ describe("a send its machine cannot take goes to the target's fallback workflow"
     expect((await w.dp()).entered).toBeUndefined();
   });
 
+  // dp-7593, dp-7597 and dp-7600, Dec 20: each send reached the Main Mac, found both its materialize places held by
+  // change runs and stopped; failed, the next send went to the same Mac, and the commits waited 74 minutes.
+  test("a send its machine stopped for want of room is cut on GitHub at once, not failed", async () => {
+    const w = await world();
+    await w.patchCommand({ claimed_at: Date.now(), claimed_by: "boot-1" });
+    await w.patchDeploy({ status: "running", entered: "send" });
+    const busy = "Stopped at Send: device busy: could not make worktree deploy-cli in time (all 2 materialize slots on this machine stayed taken). This checkout (at 6ffce19) is behind 104e7c7.";
+    const fail = (note: string) => w.t.mutation(api.deploys.report, { api_token: TOKEN, deploy: "dp-1", device_id: MAC, status: "failed", note } as any);
+    expect(await fail(busy)).toEqual({ short_id: "dp-1", status: "requested", moved_to: "GitHub" });
+    expect(await w.dp()).toMatchObject({
+      status: "requested",
+      note: "Mac - main-mac stopped the send (device busy: could not make worktree deploy-cli in time (all 2 materialize slots on this machine stayed taken). This checkout (at 6ffce19) is behind 104e7c7.): cutting on GitHub",
+      dispatch: { state: "queued", workflow: "cut-cli-release.yml", inputs: { source_commit: "", deploy: "dp-1" } },
+    });
+    expect((await w.dp()).entered).toBeUndefined();
+    expect(await w.next()).toEqual({ sending: "dp-1" });
+    // The Mac's runner, ending, changes nothing.
+    await expect(fail(busy)).rejects.toThrow("dp-1 was sent through GitHub");
+  });
+
+  test("a stopped send that already ran its command, a rollback, or a target with no fallback fails as before", async () => {
+    const busy = "Stopped at Send: device busy: could not make worktree deploy-cli in time (all 2 materialize slots on this machine stayed taken).";
+    const { fallback_workflow: _f, ...plain } = CLI;
+    for (const [opts, fields] of [[{}, { sent_at: Date.now() }], [{}, { action: "rollback" }], [{ target: plain }, {}]] as const) {
+      const w = await world(opts);
+      await w.patchDeploy({ status: "running", ...fields });
+      const r = await w.t.mutation(api.deploys.report, { api_token: TOKEN, deploy: "dp-1", device_id: MAC, status: "failed", note: busy } as any);
+      expect(r).toEqual({ short_id: "dp-1", status: "failed" });
+      expect((await w.dp()).dispatch).toBeUndefined();
+    }
+  });
+
   test("a send its machine has begun (a claim that failed open) never falls back", async () => {
     for (const begun of [{ sent_at: Date.now() }, { entered: "send" }]) {
       const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
