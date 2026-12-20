@@ -147,7 +147,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   const until = now() + (a.budgetMs ?? LANDING_CI_MS);
   /** One landing run of `sha` on `to`, waited for until the budget ends: its state then, or null past the budget. */
   const ask = async (sha: string, to: string, again: boolean): Promise<{ status: string; conclusion: string | null } | null> => {
-    let state = await a.post("/cli/ci/request", { repository, sha, landing: to, ...(again ? { again: true } : {}) });
+    let state = await a.post("/cli/ci/request", { repository, sha, landing: to, run_id: a.runId, ...(again ? { again: true } : {}) });
     a.log(`CI (${runner}) on ${short(sha)} as ${to}: ${state.status}`);
     while (state.status !== "completed") {
       if (now() >= until) return null;

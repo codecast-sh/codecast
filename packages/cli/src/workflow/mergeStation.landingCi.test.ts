@@ -53,7 +53,8 @@ describe("cast ship land with the landing gate on", () => {
       expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
       expect(s.git(s.work, "rev-parse", `${r.line}^`)).toBe(theirs);
       // CI ran on exactly the sha that landed, from a branch of the repository's own.
-      expect(p.asks).toEqual([{ repository: "o/r", sha: r.line, landing: "land/run_1" }]);
+      // Asked as its run, so the pool serves the lease holder first (ciLeases.pending).
+      expect(p.asks).toEqual([{ repository: "o/r", sha: r.line, landing: "land/run_1", run_id: "run_1" }]);
       expect(p.branchSeen).toEqual([true]);
       expect(spawnSync("git", ["--git-dir", s.origin, "rev-parse", "-q", "--verify", "refs/heads/land/run_1"]).status).not.toBe(0);
     } finally { s.done(); }
