@@ -38,7 +38,7 @@ import { filterResourceSnapshot, mergeResourceAnswers } from "./filters.js";
 import { MuxHttpClient, MuxSubscriptionClient, type LaneAccess } from "./mux.js";
 
 /** What the router needs to know about an extra server. The token is read when a service is first built, never kept here. */
-export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; token: () => string | undefined; /** Every form of the token a transcript could hold, for redaction. */ secrets?: () => string[] };
+export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; /** The server's own web address, when stored. */ webUrl?: string; token: () => string | undefined; /** Every form of the token a transcript could hold, for redaction. */ secrets?: () => string[] };
 
 /** What the stored servers say right now: the rules, the lanes, and whether they can take effect. */
 export type RuleState = {
@@ -238,13 +238,13 @@ export class RoutedSync {
   /** Whether the rules cannot be known at all: every session no ledger line names is held back from every server. */
   heldAll(): boolean {
     this.refresh();
-    return this.state.heldAll;
+    return this.state.heldAll || this.deps.ledger.unreadable !== undefined;
   }
 
   /** The first thing stopping the stored servers taking effect, or undefined. */
   problem(): string | undefined {
     this.refresh();
-    return this.state.problems[0];
+    return this.state.problems[0] ?? this.deps.ledger.unreadable;
   }
 
   /** Names of the extra servers this machine is configured for. */

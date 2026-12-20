@@ -7,8 +7,9 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { storedFromBearer } from "../bearerToken.js";
 import { SyncService } from "../syncService.js";
-import { serversHarness } from "../test-helpers/serversHarness.js";
+import { serversHarness, WORK } from "../test-helpers/serversHarness.js";
 import { hereScope, routedSync } from "./boot.js";
 import { chooseServer, type ChooseInput } from "./choose.js";
 import { runRm, type ServersCliDeps } from "./command.js";
@@ -83,6 +84,56 @@ describe("a servers.json that cannot be read", () => {
     expect(scope.folder("/elsewhere")).toBe(false);
     expect(scope.session(SESSION_D)).toBe(true);
     expect(scope.session(SESSION_N)).toBe(false);
+  });
+});
+
+describe("a server whose address was edited after its sign-in", () => {
+  test("the old token is not sent to the new address: the session is refused, and nothing is sent anywhere", async () => {
+    const entry = { url: "https://moved.example", auth_token: storedFromBearer(WORK.token), token_origin: new URL(WORK.url).origin, user_id: WORK.user };
+    const svc = h.boot({ servers: { work: entry }, rules: [{ path_prefix: "/w", server: "work" }] });
+    await expect(h.create(svc, SESSION_W, "/w/a")).rejects.toThrow(/not signed in to server work/);
+    expect(h.seen).toHaveLength(0);
+    expect(h.seen.some((s) => s.text.includes(WORK.token))).toBe(false);
+  });
+
+  test("the same entry with the address it was signed in at is used, with its token", async () => {
+    const entry = { url: WORK.url, auth_token: storedFromBearer(WORK.token), token_origin: new URL(WORK.url).origin, user_id: WORK.user };
+    const svc = h.boot({ servers: { work: entry }, rules: [{ path_prefix: "/w", server: "work" }] });
+    await h.create(svc, SESSION_W, "/w/a");
+    expect(h.seen.map((s) => s.origin)).toEqual([WORK.url]);
+    expect(h.seen[0].text).toContain(WORK.token);
+  });
+});
+
+describe("a session-servers.jsonl that cannot be read", () => {
+  const damage = () => fs.writeFileSync(path.join(h.dir, LEDGER_FILE), `${JSON.stringify({ session: SESSION_W, conversation: "conv-w", server: "work" })}\nnot an entry\n${JSON.stringify({ session: SESSION_D, server: "default" })}\n`);
+
+  test("the daemon routes even with no servers.json, and holds every session the readable lines do not name", async () => {
+    damage();
+    const svc = h.boot(null, { [SESSION_N]: "conv-n" });
+    const routed = routedSync()!;
+    expect(routed).not.toBeNull();
+    expect(routed.heldAll()).toBe(true);
+    expect(routed.problem()).toContain("not an entry");
+    // Nothing was pinned from the conversation cache onto a ledger whose pins are unknown.
+    expect(routed.ledger.serverOfSession(SESSION_N)).toBeUndefined();
+    await expect(h.create(svc, SESSION_N, "/elsewhere/b")).rejects.toThrow(/not an entry/);
+    expect(h.seen).toHaveLength(0);
+    const scope = hereScope();
+    expect(scope.session(SESSION_N)).toBe(false);
+    expect(scope.folder("/elsewhere")).toBe(false);
+    // A line that parsed still pins: the work session is work's, the default's is the default's.
+    expect(scope.session(SESSION_W)).toBe(false);
+    expect(scope.session(SESSION_D)).toBe(true);
+  });
+
+  test("a cast process reads the same scope from the files, and a ledger with only a torn last line is fine", () => {
+    damage();
+    const scope = diskScope(h.dir);
+    expect(scope.open).toBe(false);
+    expect(scope.session(SESSION_N)).toBe(false);
+    fs.writeFileSync(path.join(h.dir, LEDGER_FILE), `${JSON.stringify({ session: SESSION_D, server: "default" })}\n{"session":"x","serv`);
+    expect(diskScope(h.dir).open).toBe(true);
   });
 });
 

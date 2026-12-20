@@ -11,9 +11,10 @@
 //    folder, a config write, move a session to a device, ...) is refused with
 //    that reason, since a server that is not the machine's default does not
 //    run the machine.
-//  - A command for a conversation pinned to another server is refused.
-//  - A command that starts a session in a folder some other server's rule owns
-//    is refused, so a folder's sessions only ever reach the folder's server.
+//  - A command that names a session, conversation, parent session, folder or
+//    tmux pane another server owns is refused (attribute.ts), so a server only
+//    ever acts on its own sessions and a folder's sessions only reach the
+//    folder's server.
 //
 // The default server's commands go through the same two checks (boot.ts
 // admitCommands), so a session started from the default's web app in a folder
@@ -27,7 +28,8 @@
 import { postCommandResult } from "../commandResult.js";
 import type { Config } from "../config/types.js";
 import type { RoutedSync } from "./routedSync.js";
-import { DEFAULT_SERVER, folderIsRuled, resolveServerForFolder } from "./rules.js";
+import { attributionRefusal, ownIds, STARTS, type PaneFacts } from "./attribute.js";
+import { DEFAULT_SERVER } from "./rules.js";
 import { updateStoredServer } from "./store.js";
 
 export const LANE_BEAT_MS = 30_000;
@@ -36,12 +38,9 @@ const REJECTED_BEAT_MS = 5 * 60_000;
 
 /** Commands an extra server may send: each acts on one session this machine runs for that server. */
 export const LANE_COMMANDS = new Set([
-  "status", "version", "start_session", "resume_session", "fork_session", "kill_session", "send_keys", "set_permission_mode",
+  "version", "start_session", "resume_session", "fork_session", "kill_session", "send_keys", "set_permission_mode",
   "escape", "rewind", "rewind_files", "hibernate_session", "retire_on_live", "switch_claude_backend", "quiesce_session", "release_session",
 ]);
-
-/** The commands that begin a session, whose folder decides the server. */
-const STARTS = new Set(["start_session", "resume_session", "fork_session"]);
 
 const laneConfigs = new WeakMap<object, string>();
 
@@ -121,29 +120,16 @@ export type LaneDeps = {
 
 const siteOf = (url: string): string => url.replace(".cloud", ".site");
 
-function argsOf(cmd: LaneCommand): Record<string, unknown> {
-  try {
-    const parsed = cmd.args ? JSON.parse(cmd.args) : {};
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+/** Why `server` may not run `cmd`, or null when it may. `panes` is what tmux said about the panes it names (attribute.ts paneTargets). */
+export function commandRefusal(deps: Pick<LaneDeps, "routed" | "rules" | "home">, server: string, cmd: LaneCommand, panes?: ReadonlyMap<string, readonly PaneFacts[]>): string | null {
+  if (server !== DEFAULT_SERVER && !LANE_COMMANDS.has(cmd.command)) return `${cmd.command} acts on the whole machine, which only the default server runs: it is not available from server ${server}`;
+  return attributionRefusal({ ledger: deps.routed.ledger, rules: deps.rules(), held: deps.routed.held(), heldAll: deps.routed.heldAll(), problem: deps.routed.problem(), home: deps.home(), panes }, server, cmd);
 }
 
-/** Why `server` may not run `cmd`, or null when it may. The owner a conversation is pinned to comes first, the folder's rule only for a start that names no known conversation. */
-export function commandRefusal(deps: Pick<LaneDeps, "routed" | "rules" | "home">, server: string, cmd: LaneCommand): string | null {
-  if (server !== DEFAULT_SERVER && !LANE_COMMANDS.has(cmd.command)) return `${cmd.command} acts on the whole machine, which only the default server runs: it is not available from server ${server}`;
-  const args = argsOf(cmd);
-  const conversation = typeof args.conversation_id === "string" ? args.conversation_id : undefined;
-  const owner = conversation ? deps.routed.ledger.serverOfConversation(conversation) : undefined;
-  if (owner && owner !== server) return `conversation ${conversation!.slice(0, 12)} syncs to server ${owner}, not ${server}: one session, one server`;
-  if (owner || !STARTS.has(cmd.command)) return null;
-  const folder = typeof args.project_path === "string" && args.project_path ? args.project_path : deps.home();
-  if (deps.routed.heldAll()) return `${deps.routed.problem()}, so ${folder} cannot be matched to a server and no session starts there until it is fixed: cast server ls`;
-  const ruled = resolveServerForFolder(deps.rules(), folder);
-  if (ruled === server && deps.routed.held() && folderIsRuled(deps.rules(), folder)) return `${folder} is under a server rule, and the server rules cannot be applied (${deps.routed.problem()}): cast server ls`;
-  const where = ruled === DEFAULT_SERVER ? "the default server" : `server ${ruled}`;
-  return ruled === server ? null : `${folder} is set to ${where}, so ${server === DEFAULT_SERVER ? "the default server" : server} cannot start a session there. Set it with: cast server rule add ${folder} ${server}`;
+/** Bind what an admitted command names to the server that sent it: its conversation, and for a start its session. */
+export function pinCommand(routed: Pick<RoutedSync, "ledger">, server: string, cmd: LaneCommand): void {
+  const { conversation, session } = ownIds(cmd);
+  if (conversation || (session && STARTS.has(cmd.command))) routed.ledger.pin(STARTS.has(cmd.command) ? session : undefined, conversation, server);
 }
 
 export function startServerLanes(deps: LaneDeps): () => void {
@@ -158,7 +144,9 @@ export function startServerLanes(deps: LaneDeps): () => void {
 
   const laneConfig = (name: string, token: string): Config => {
     const entry = deps.routed.laneEntry(name)!;
-    const config: Config = { ...(deps.defaultConfig() ?? {}), convex_url: entry.url, auth_token: token, user_id: entry.userId, team_id: entry.teamId };
+    const { web_url: _defaults, ...rest } = deps.defaultConfig() ?? ({} as Config);
+    // The default's own web address is not this server's: a lane has its own, or none.
+    const config: Config = { ...rest, convex_url: entry.url, auth_token: token, user_id: entry.userId, team_id: entry.teamId, ...(entry.webUrl ? { web_url: entry.webUrl } : {}) };
     laneConfigs.set(config, name);
     return config;
   };
@@ -177,8 +165,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
         await postCommandResult(siteOf(entry.url), token, cmd.id, undefined, why).catch(() => {});
         continue;
       }
-      const conversation = argsOf(cmd).conversation_id;
-      if (typeof conversation === "string") deps.routed.ledger.pin(undefined, conversation, name);
+      pinCommand(deps.routed, name, cmd);
       ok.push(cmd);
     }
     if (ok.length > 0) await deps.execute(ok, laneConfig(name, token), `${source}:${name}`);

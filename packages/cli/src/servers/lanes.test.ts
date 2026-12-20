@@ -108,13 +108,13 @@ describe("what the default server's commands are held to", () => {
 });
 
 describe("a lane's heartbeat and commands", () => {
-  const start = (routed: ReturnType<typeof boot>, executed: Array<{ cmds: LaneCommand[]; config: Config }>) => {
+  const start = (routed: ReturnType<typeof boot>, executed: Array<{ cmds: LaneCommand[]; config: Config }>, defaultConfig: Config = { convex_url: ME.url, auth_token: ME.token, user_id: ME.user } as Config) => {
     // The command subscription is a websocket in production: a recorder stands in, so nothing connects anywhere.
     (routed as any).service = (name: string) => ({ getSubscriptionClient: () => ({ onUpdate: (q: string, args: any) => { subscribed.push({ name, q, args }); return () => {}; } }) });
     stop = startServerLanes({
       routed,
       machine: async (server) => ({ version: "9.9.9", device_id: "dev-1", boot_id: "boot-1", pending_syncs: routed.ledger.countOn(server) }),
-      defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token, user_id: ME.user } as Config),
+      defaultConfig: () => defaultConfig,
       execute: async (cmds, config) => { executed.push({ cmds, config }); },
       rules: () => routed.rules(),
       home: () => "/home/x",
@@ -157,6 +157,37 @@ describe("a lane's heartbeat and commands", () => {
     const results = sent.filter((s) => s.path === "/cli/command-result");
     expect(results.map((r) => [r.origin, r.body.command_id, r.body.api_token]).sort()).toEqual([[WORK.url, "bad-1", WORK.token], [WORK.url, "bad-2", WORK.token]]);
     expect(results.every((r) => typeof r.body.error === "string" && r.body.error.length > 0)).toBe(true);
+  });
+});
+
+describe("a lane's config and what it may run", () => {
+  test("status is the default's: its counts are the machine's, so a lane is refused it", () => {
+    const routed = boot();
+    expect(commandRefusal(deps(routed), "work", cmd("s1", "status"))).toContain("whole machine");
+    expect(commandRefusal(deps(routed), "default", cmd("s2", "status"))).toBeNull();
+  });
+
+  test("a lane's command config carries the lane's own web address, or none, never the default's", async () => {
+    writeServerStore({
+      servers: { work: { url: WORK.url, auth_token: WORK.token, user_id: WORK.user, web_url: "https://web.work.example" }, lab: { url: LAB.url, auth_token: LAB.token, user_id: LAB.user } },
+      rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/l", server: "lab" }],
+    }, dir);
+    createDaemonSync({ convexUrl: ME.url, config: { auth_token: ME.token, user_id: ME.user }, conversationCache: () => ({}), log: (l) => logs.push(l), configDir: dir });
+    const routed = routedSync()!;
+    routed.ledger.pin("sess-w", CONV_W, "work");
+    routed.ledger.pin("sess-l", CONV_L, "lab");
+    (routed as any).service = () => ({ getSubscriptionClient: () => ({ onUpdate: () => () => {} }) });
+    commandsFor[WORK.url] = [cmd("w1", "send_keys", { conversation_id: CONV_W })];
+    commandsFor[LAB.url] = [cmd("l1", "send_keys", { conversation_id: CONV_L })];
+    const executed: Array<{ config: Config }> = [];
+    stop = startServerLanes({
+      routed, machine: async () => ({ version: "9", device_id: "dev-1", boot_id: "boot-1" }), defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token, user_id: ME.user, web_url: "https://web.me.example" } as Config),
+      execute: async (_c, config) => { executed.push({ config }); }, rules: () => routed.rules(), home: () => "/home/x", defaultUrl: () => ME.url, log: (l) => logs.push(l),
+    });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+    const of = (url: string) => executed.find((e) => e.config.convex_url === url)!.config;
+    expect(of(WORK.url).web_url).toBe("https://web.work.example");
+    expect("web_url" in of(LAB.url)).toBe(false);
   });
 });
 

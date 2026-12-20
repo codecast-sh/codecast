@@ -20,16 +20,17 @@ import * as path from "node:path";
 import { postCommandResult } from "../commandResult.js";
 import { LEDGER_FILE, ServerLedger } from "./ledger.js";
 import { RoutedSync, type LaneEntry, type RuleState } from "./routedSync.js";
-import { readServerStore, serversPath, storedAuthTokens, type StoredServer } from "./store.js";
+import { readServerStore, serversPath, storedAuthTokens, storedToken, type StoredServer } from "./store.js";
 import { DEFAULT_SERVER, ServerConfigError, folderIsRuled, resolveServerForFolder } from "./rules.js";
-import { commandRefusal, holdLaneClaim, isLaneConfig, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
+import { commandRefusal, holdLaneClaim, isLaneConfig, pinCommand, releaseLaneClaims, startServerLanes, type LaneCommand } from "./lanes.js";
+import { paneTargets, type PaneFacts } from "./attribute.js";
 import { makeScope, type Scope } from "./scope.js";
 import { extraSecrets, rebuildKnownValues } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
 import { credsFor, router } from "./router.js";
 
 export { isLaneConfig };
-import { hasTmux } from "../tmux.js";
+import { hasTmux, tmuxRunAsync } from "../tmux.js";
 import { deviceId, deviceLabel, stableHostnameAsync } from "../remote/device.js";
 
 export { credsFor };
@@ -41,12 +42,7 @@ export function routedSync(): RoutedSync | null {
 
 /** A stored server's token as the wire carries it, or undefined when not signed in or unreadable on this machine. */
 export function laneToken(entry: StoredServer): string | undefined {
-  if (!entry.auth_token) return undefined;
-  try {
-    return bearerFromStored(entry.auth_token);
-  } catch {
-    return undefined;
-  }
+  return storedToken(entry);
 }
 
 /** Every form of a stored token a transcript could hold: the bearer, the stored form and the secret inside it. */
@@ -63,7 +59,7 @@ function laneSecrets(entry: StoredServer): string[] {
 }
 
 export function laneEntries(servers: Record<string, StoredServer>): Map<string, LaneEntry> {
-  return new Map(Object.entries(servers).map(([name, s]) => [name, { name, url: s.url, userId: s.user_id, teamId: s.team_id, token: () => laneToken(s), secrets: () => laneSecrets(s) }]));
+  return new Map(Object.entries(servers).map(([name, s]) => [name, { name, url: s.url, userId: s.user_id, teamId: s.team_id, webUrl: s.web_url, token: () => laneToken(s), secrets: () => laneSecrets(s) }]));
 }
 
 export const POLICY_LOCK_PROBLEM = "your organization's policy sets the server, so extra servers are off";
@@ -129,12 +125,13 @@ export function createDaemonSync(opts: {
   const stamp = fileStamp(serversPath(dir));
   const first = load();
   const ledger = new ServerLedger(opts.configDir ? path.join(opts.configDir, LEDGER_FILE) : undefined);
-  if (first.lanes.size === 0 && first.problems.length === 0 && !ledger.hasExtraPins()) {
+  if (first.lanes.size === 0 && first.problems.length === 0 && !ledger.hasExtraPins() && !ledger.unreadable) {
     if (opts.restart) watchForServers(dir, stamp, opts.log, opts.restart, opts.watchMs);
     return def;
   }
-  for (const p of first.problems) opts.log(`[SERVERS] ${p}`);
-  ledger.pinAll(Object.entries(opts.conversationCache()), DEFAULT_SERVER);
+  for (const p of [...first.problems, ...(ledger.unreadable ? [ledger.unreadable] : [])]) opts.log(`[SERVERS] ${p}`);
+  // Not onto a ledger whose pins are unknown: a line appended there would pin a session to the default that an unread line gave to another server.
+  if (!ledger.unreadable) ledger.pinAll(Object.entries(opts.conversationCache()), DEFAULT_SERVER);
   const routed = new RoutedSync({
     def,
     defaultIdentity: { userId: opts.config.user_id, teamId: opts.config.team_id, token: opts.config.auth_token },
@@ -253,25 +250,49 @@ export function uploadableLogs<T extends { message: string; metadata?: unknown }
 
 const refusedCommands = new Set<string>();
 
+const PANE_FORMAT = ["#{@codecast_session_id}", "#{@codecast_conversation_id}", "#{@codecast_project_path}", "#{pane_current_path}"].join("\t");
+
+/** A tmux user option's value, or undefined when unset (an old tmux hands the placeholder back). */
+const stamped = (raw: string | undefined): string | undefined => (raw && raw.trim() && !raw.includes("#{") ? raw.trim() : undefined);
+
+/**
+ * What tmux says a pane target runs. The target is read the way the daemon's pane
+ * code reads it (a bare name is its first pane) and as written, since either can
+ * name a pane: every form that resolves is returned, none when tmux cannot say.
+ */
+export async function paneFacts(target: string): Promise<PaneFacts[]> {
+  const out: PaneFacts[] = [];
+  for (const form of new Set([target, target.includes(":") ? target : `${target}:0.0`])) {
+    try {
+      const r = await tmuxRunAsync(["display-message", "-p", "-t", form, PANE_FORMAT], { timeout: 3_000 });
+      if (r.status !== 0 || !r.stdout.trim()) continue;
+      const [sessionId, conversationId, project, current] = r.stdout.replace(/\n$/, "").split("\t");
+      out.push({ sessionId: stamped(sessionId), conversationId: stamped(conversationId), folder: stamped(project) ?? stamped(current) });
+    } catch { /* tmux is not here to ask: the pane stays unattributed */ }
+  }
+  return out;
+}
+
 /**
  * The commands of a delivery batch that this machine may run for the server
- * that sent them. A command that names a conversation pinned to another server,
- * or starts a session in a folder another server's rule owns, is answered with
- * the reason and left out, and a conversation a command names is pinned to the
- * server that sent it, so the daemon's own calls about it follow. The default
- * server's commands go through the same check as a lane's. Everything passes on
- * a single-server machine, and a lane's batch (already checked in lanes.ts)
- * passes as it came.
+ * that sent them. A command that names a session, conversation, parent
+ * session, folder or tmux pane another server owns is answered with the
+ * reason and left out (attribute.ts), and what a command names of its own is
+ * pinned to the server that sent it, so the daemon's own calls about it
+ * follow. The default server's commands go through the same check as a
+ * lane's. Everything passes on a single-server machine, and a lane's batch
+ * (already checked in lanes.ts) passes as it came.
  */
-export async function admitCommands<T extends LaneCommand>(cmds: T[], config: Config, log: (line: string) => void): Promise<T[]> {
+export async function admitCommands<T extends LaneCommand>(cmds: T[], config: Config, log: (line: string) => void, lookup: (target: string) => Promise<PaneFacts[]> = paneFacts): Promise<T[]> {
   if (!router.current || isLaneConfig(config)) return cmds;
   const routed = router.current;
   const ok: T[] = [];
   for (const cmd of cmds) {
-    const why = commandRefusal({ routed, rules: () => routed.rules(), home: () => process.env.HOME || "" }, DEFAULT_SERVER, cmd);
+    const panes = new Map<string, PaneFacts[]>();
+    for (const target of paneTargets(cmd, routed.ledger)) panes.set(target, await lookup(target));
+    const why = commandRefusal({ routed, rules: () => routed.rules(), home: () => process.env.HOME || "" }, DEFAULT_SERVER, cmd, panes);
     if (!why) {
-      const conversation = commandConversation(cmd);
-      if (conversation) routed.ledger.pin(undefined, conversation, DEFAULT_SERVER);
+      pinCommand(routed, DEFAULT_SERVER, cmd);
       ok.push(cmd);
       continue;
     }
@@ -282,15 +303,6 @@ export async function admitCommands<T extends LaneCommand>(cmds: T[], config: Co
     if (site && config.auth_token) await postCommandResult(site, config.auth_token, cmd.id, undefined, why).catch(() => {});
   }
   return ok;
-}
-
-function commandConversation(cmd: LaneCommand): string | undefined {
-  try {
-    const id = (JSON.parse(cmd.args ?? "{}") as { conversation_id?: unknown }).conversation_id;
-    return typeof id === "string" && id ? id : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** The config a command's handlers read settings from: a lane's own (it names that server), else the daemon's live one, as it always was. */
