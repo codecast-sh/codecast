@@ -86,7 +86,7 @@ export type RoutedSyncDeps = {
 };
 
 /** Methods that name a folder, and where: a new session in a ruled folder goes to that folder's server even when no id is known yet. */
-const PATH_ARG: Record<string, (args: any[]) => string | undefined> = {
+export const PATH_ARG: Record<string, (args: any[]) => string | undefined> = {
   updateProjectPath: (a) => a[1],
   setAvailableSkills: (a) => a[2],
   updateSessionId: (a) => a[2],
@@ -97,10 +97,10 @@ const PATH_ARG: Record<string, (args: any[]) => string | undefined> = {
 };
 
 /** Arguments that are a file path naming a transcript, where the session's id sits inside the path. */
-const TRANSCRIPT_ARG: Record<string, readonly number[]> = { getSyncCursor: [0] };
+export const TRANSCRIPT_ARG: Record<string, readonly number[]> = { getSyncCursor: [0] };
 
 /** Bare arguments that are free text, never an id: a title, a message body, an error, a path, a client id. */
-const FREE_TEXT_ARG: Record<string, readonly number[]> = {
+export const FREE_TEXT_ARG: Record<string, readonly number[]> = {
   updateTitle: [1],
   updateAgentTitle: [1],
   enqueueUserMessage: [1, 2],

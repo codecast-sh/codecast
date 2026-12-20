@@ -162,7 +162,7 @@ describe("one session, one server", () => {
 });
 
 describe("tokens stay with their own server", () => {
-  test("no request to a server carries another server's token, across every kind of call the daemon makes", async () => {
+  test("no request to a server carries another server's token, across the calls this test makes (a creation, titles and statuses, a query, a feed, an answer, a heartbeat, a resource report; methods.guard.test.ts routes every method)", async () => {
     answers = (o, p, args) => {
       if (p === "conversations:createConversation") return `conv-of-${args.session_id}`;
       if (p === "pendingMessages:getPendingMessagesForDaemon") return [{ _id: `msg-${o}`, conversation_id: `conv-of-${o === WORK.url ? SESSION_W : SESSION_M}`, content: "hi" }];
