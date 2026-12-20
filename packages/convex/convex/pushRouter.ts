@@ -36,6 +36,7 @@ import { canAccessConversation, viewingAccessStamp, workspaceGrantsAccess, works
 import { recordView } from "./lib/sessionViews";
 import type { Id } from "./_generated/dataModel";
 import { PUSH_TYPE_LABELS } from "./lib/pushPrivacy";
+import { serverStamp } from "./lib/expoPushMessage";
 import { DECISION_PUSH_TYPE, liveDecisionPush, settleDecisionWaiting } from "./lib/decisionRing";
 
 // Client heartbeats every ~30s while visible; background browser tabs get
@@ -260,6 +261,11 @@ export type MissedPush = RoutedPushContent & {
   seq: number;
   epoch: string;
   created_at: number;
+  /** The deployment's own stamp (lib/expoPushMessage serverStamp), the one a
+   *  live push carries as data.server: the ring stores the data before that
+   *  stamp goes on, so a replayed copy gets it from here. Null on a
+   *  deployment that does not know its address. */
+  server?: string | null;
 };
 
 // The cut, pure so both epoch cases are testable without a db. A matching epoch
@@ -319,7 +325,9 @@ export async function readMissedSince(
     if (await workspaceGrantsAccess(ctx, userId, row.workspace)) mine.push(row);
   }
   mine.sort((a, b) => a.seq - b.seq);
+  const server = serverStamp();
   const entries = selectMissedSince(mine as MissedPush[], args).map((row) => ({
+    server,
     key: row.key,
     seq: row.seq,
     epoch: row.epoch,
