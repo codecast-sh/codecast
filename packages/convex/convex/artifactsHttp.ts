@@ -1515,6 +1515,7 @@ export const serve = httpAction(async (ctx, request) => {
   // off. Page-level only: this document is cached for every viewer, and a
   // browser's navigation carries no sign-in (the desktop sheet decides the rest).
   const installable = await ctx.runQuery(internal.artifacts.pageInstallAllowed, { artifact_id: artifact._id });
+  const card = await ctx.runQuery(internal.artifacts.pageBacksLiveCard, { artifact_id: artifact._id });
   // Bake the validated gate tokens into the meta URL so the bar's polling
   // clears the same gates the document did.
   const metaTokens = `${mToken ? `&m=${mToken}` : ""}${kToken ? `&k=${kToken}` : ""}${artifact.email_gate && q.get("e") ? `&e=${q.get("e")}` : ""}`;
@@ -1540,6 +1541,7 @@ export const serve = httpAction(async (ctx, request) => {
     live: q.get("live") === "1",
     hasThumb: !!artifact.thumb_storage_id,
     hasAgent: !!artifact.session_conversation_id,
+    card,
     installable,
   });
   return pageDocResponse(branded, cachePolicy(artifact), doc.version, false);
