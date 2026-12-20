@@ -1,0 +1,15 @@
+// The CI and release scripts under scripts/ci, checked as one program, so a change here reaches this project and
+// the ones that hold its imports instead of every project (.codecast/check.toml). Run with bun, which reads .ts imports.
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "allowImportingTsExtensions": true,
+    "types": ["bun"],
+    "typeRoots": ["../../packages/cli/node_modules/@types"]
+  },
+  "include": ["**/*.ts"]
+}

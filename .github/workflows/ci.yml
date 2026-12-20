@@ -213,7 +213,7 @@ jobs:
       matrix:
         include:
           - { key: web, programs: web }
-          - { key: cli-evals, programs: cli evals }
+          - { key: cli-evals, programs: cli evals ci-scripts }
           - { key: convex-sim-playground, programs: convex sim playground }
     name: typecheck (${{ matrix.programs }})
     steps:

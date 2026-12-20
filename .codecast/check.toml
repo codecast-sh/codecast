@@ -19,7 +19,11 @@ evals = "packages/evals/tsconfig.json"
 # The playground (packages/playground/SPEC.md): its shell and its own Convex
 # deployment's functions, one program.
 playground = "packages/playground/tsconfig.json"
-# The repository's scripts (CI, release, line tooling). Without a program of
-# their own, a changed script sat in none, and a bare check then checked every
-# project: a cli plus scripts/ci change waited on all seven.
-scripts = "scripts/tsconfig.json"
+# The CI and release scripts (scripts/ci). Without a program of their own, a
+# changed one sat in none, and a bare check then checked every project: a cli
+# plus scripts/ci change started six more watchers (about 30 GB at their p95)
+# on machines with no room. This program is 243 files (30 scripts, 15 shared
+# contracts, no convex) and a 0.3 GB watcher, which a change to those contracts
+# now also starts. The top-level scripts stay out: line.ts and its neighbours
+# import convex and evals, which would grow it to ~3,200 files.
+ci-scripts = "scripts/ci/tsconfig.json"
