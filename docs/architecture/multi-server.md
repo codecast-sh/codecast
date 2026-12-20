@@ -422,6 +422,15 @@ server: it keeps `ns` `""`, the legacy keys and the legacy cache file, and the
 build's own server moves to a new `ns`, so nobody loses a warm cache or an unsent
 message and nobody is asked to do anything.
 
+A stored list this build cannot read (a repeated `ns`, a version from a newer
+build after an OTA rollback) is not read as absent: it may say that a legacy
+server owns `""`. While it stands, the active server and the build's own server
+each get an `ns` of their own (`unreadable...`, the same on every launch), and the
+stored list is never rewritten, so the build that wrote it reads it again. A
+server taken off the list has its cache and pending-input files deleted
+(`lib/cacheFiles.ts`), and adding a listed server again keeps its access headers
+unless new ones are typed.
+
 ### Namespaces
 
 `ns` keys the store's cache file, the last verified principal and the access
@@ -475,7 +484,8 @@ server that never reported one. The build's own server is asked only while the
 app is on it. A push is matched on the stored stamp (`lib/pushServer.ts`), and
 an entry that has not reported one is matched on its typed host.
 
-- No stamp (an older server): opens on the current server, as before.
+- No stamp (an older server): opens on the current server while no other server
+  holds a session, and nothing otherwise (whose ids it carries cannot be told).
 - The current server's stamp: opens here.
 - Another known server's stamp: the tap is stashed with the stamp
   (`lib/pendingPushTap.ts`), the app switches and the tap is opened on that server
@@ -488,7 +498,12 @@ an entry that has not reported one is matched on its typed host.
   typed as) is never stored for a second one (`stampRefusal`, logged), and a
   typed host never claims codecast.sh's host or another entry's stamp.
 
-A push that arrives in the foreground for another server is not counted in the
+A copy of a missed push that catch-up shows again carries the stamp too: the
+server adds its own to each entry it replays (`readMissedSince`), because the
+ring keeps the payload from before the stamp goes on, and an older server's
+entries get the stamp of the server the app is on (`replayedData`). So a tap on a
+replayed banner after a switch goes back to the server it came from. A push that
+arrives in the foreground for another server is not counted in the
 current server's catch-up watermark. The notification service extension's cache
 has no server on it, so a switch takes the extension's token away and drops what
 it saved (`dropPushPrefetch`), and the next sign-in shares its own.
