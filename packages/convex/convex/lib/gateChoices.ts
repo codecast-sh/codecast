@@ -7,6 +7,7 @@
 // no key, and its label routes as text.
 import { taggedVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import { isPriorityCard } from "./priorityCardAccess";
+import type { Doc } from "../_generated/dataModel";
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
 
@@ -92,4 +93,30 @@ export function gateResponseOf(key: string | undefined, note: string | undefined
   if (!text) return key;
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`^\\[?${escaped}\\]?([:\\s]|$)`, "i").test(text) ? text : `${key}: ${text}`;
+}
+
+/**
+ * What a resume at `node` does to the run's gate binding: keep it, bind the answer back, or clear it (null).
+ *
+ * The run went on from its gate on an answered card and is resumed at a station other than that gate. The card is
+ * spent for the gate (gate_routed_at), so the binding is the only record of whose answer the run went on from, and a
+ * station past the gate reads it (Union's Person approved, landApprover). So it is kept, and a binding an earlier
+ * resume cleared is bound back to the run's newest card for that gate when that card is answered and routed. A newer
+ * card still open for the gate, a run paused at its gate, or a resume at the gate itself asks again as before.
+ * ct-114957: card-approves failed on a host with no model key, a resume at Person approved cleared the binding, and
+ * Ashot's Ship on sd-7492 could never be read again.
+ */
+export async function gateKeptOn(ctx: { db: any }, run: Doc<"workflow_runs">, node: string): Promise<Partial<Doc<"workflow_runs">> | null> {
+  const gate = run.gate_node_id;
+  if (run.status === "paused" || !gate || node === gate) return null;
+  if (!(run.node_statuses ?? []).some((n) => n.node_id === gate && n.status === "completed")) return null;
+  if (run.gate_decision_id) return (await ctx.db.get(run.gate_decision_id))?.status === "answered" ? {} : null;
+  if (!run.task_id || !run.gate_choices?.length) return null;
+  const cards = (await ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", run.task_id)).collect())
+    .filter((d: any) => String(d.workflow_run_id ?? "") === String(run._id) && d.gate_node_id === gate && d.status !== "withdrawn" && d.status !== "dismissed" && d.status !== "suggested");
+  const card = cards.sort((a: any, b: any) => b.created_at - a.created_at)[0];
+  if (!card || card.status !== "answered" || !card.gate_routed_at) return null;
+  const choices = gateMirror(card.options, run.gate_choices);
+  const i = card.answer_index ?? -1;
+  return { gate_decision_id: card._id, gate_choices: choices, gate_response: gateResponseOf(choices[i]?.key, card.answer_text, card.options[i]?.label) };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { BYIDS_CHUNK, chunkIds, planFeedApply, type FeedChange } from "./useSyncChangeFeed";
+import { BYIDS_CHUNK, TASK_THREADS_PER_CALL, batchGet, chunkIds, planFeedApply, type FeedChange } from "./useSyncChangeFeed";
 
 const c = (entity_type: string, entity_id: string): FeedChange => ({ entity_type, entity_id });
 
@@ -53,5 +53,30 @@ describe("chunkIds", () => {
   it("keeps a small page in one chunk and an empty page in none", () => {
     expect(chunkIds(["a", "b"])).toEqual([["a", "b"]]);
     expect(chunkIds([])).toEqual([]);
+  });
+});
+
+describe("batchGet", () => {
+  // A fake client that answers every id it is asked for and records each call's size.
+  const fakeConvex = (sizes: number[]) => ({
+    query: async (_fn: unknown, args: { ids: string[] }) => {
+      sizes.push(args.ids.length);
+      const rows = args.ids.map((_id) => ({ _id }));
+      return { items: rows, docs: rows, sessions: rows };
+    },
+  });
+
+  it("asks for tasks in calls small enough for their threads to fit the read cap", async () => {
+    const sizes: number[] = [];
+    const ids = Array.from({ length: 300 }, (_, i) => `t${i}`);
+    const rows = await batchGet(fakeConvex(sizes), "tasks", ids);
+    expect(Math.max(...sizes)).toBe(TASK_THREADS_PER_CALL);
+    expect(rows.map((r) => r._id)).toEqual(ids);
+  });
+
+  it("keeps the 300-id call for collections whose rows carry no thread", async () => {
+    const sizes: number[] = [];
+    await batchGet(fakeConvex(sizes), "docs", Array.from({ length: 300 }, (_, i) => `d${i}`));
+    expect(sizes).toEqual([BYIDS_CHUNK]);
   });
 });
