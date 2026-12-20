@@ -595,11 +595,11 @@ carries.
 
 | Category | Fields a server is told | What is never sent |
 | --- | --- | --- |
-| `profiles` | Per agent (Claude, Codex, OpenCode): `hash`, `collected_at`, `can_launch`, `live_profile`, and `profiles[]` of `{ id, models[] }` where a model is `{ id, name }`. The id is the profile's display label (a config dir's name, a saved account's name). Ids, names and counts pass the same rules the server applies to a report. | Account emails or ids, config or home dirs, any path, endpoint or address, keys and tokens, a Claude model's aliases, anything else a collector holds |
-| `models` | `hash`, `collected_at`, `clients`: for each client name, the model ids it lists (`provider/model`). An id that is not a plain id (a URL, an ARN, a dot segment, an odd character) is dropped | paths, addresses, anything but ids |
-| `capabilities` | `hash`, `collected_at`, `marketplaces` (always empty) and the home-scope (`user`) `items[]` of `{ kind, name, slug, description, scope, enabled, installed, client }`, a description cut at 400 characters. An item whose name looks like a path or an address is dropped | the file that defines an item (`source`), `meta` (a plugin's marketplace, an MCP server's command or address), a skill's body (`capability_contents`), the marketplaces, project and local scope items |
+| `profiles` | Per agent (Claude, Codex, OpenCode): `hash`, `collected_at`, `can_launch`, `live_profile`, and `profiles[]` of `{ id, models[] }` where a model is `{ id, name }`. The id is the profile's display label: a Claude provider profile's is its config dir's name, a saved Codex account's is the name it was saved under, which is **the part of its email before the @ unless the person named it otherwise**. Ids, names and counts pass the same rules the server applies to a report, an id with an `@` is never sent, and so is a model id or label that carries a `host:port` (or a dotted host before its `/`). | Account emails or ids, config or home dirs, any path, endpoint or address, keys and tokens, a Claude model's aliases, saved Claude logins (they are no part of the inventory), anything else a collector holds |
+| `models` | `hash`, `collected_at`, `clients`: for each client name, the model ids it lists (`provider/model`, a Bedrock id such as `anthropic.claude-...-v1:0`). An id that is not a plain id (a URL, an ARN, a dot segment, an odd character, a `host:port`, a dotted provider before the `/`) is dropped | paths, addresses, anything but ids |
+| `capabilities` | `hash`, `collected_at`, `marketplaces` (always empty) and the home-scope (`user`) `items[]` of `{ kind, name, slug, scope, enabled, installed, client }`. A name is plain words (letters, digits, `. _ : + ( ) -` and single spaces, 80 at most) and not shaped like a key, a token or a URL, else the item is dropped. A plugin is named without its `@marketplace`. A slug is the collectors' `builtin/<slug>` or absent | hooks (a hook's name is `<event> <script>` built from its command, which can carry any argument, and an event alone names nothing a person chooses), descriptions (free text from a file, and the apps list an item by its name), the file that defines an item (`source`), `meta` (a plugin's marketplace, an MCP server's command or address), a skill's body (`capability_contents`), the marketplaces, project and local scope items |
 | `settings` | `hooks_enabled`, `subagents_per_machine` | the snippet flags, stable mode and scope, the Codex reset-credit switch, auto update, the session trailer |
-| `resources` | the resource report as the router already narrows it to the server's own sessions (machine sample, its processes and groups, waiting asks), each process's `localData` as `{ bytes, files, root: "" }` | the folder a process's big files live in (`localData.root`, sent empty because the report's shape asks for it). The default server's report is unchanged |
+| `resources` | the resource report as the router already narrows it to the server's own sessions (machine sample, its processes and groups, waiting asks), each process's `localData` as `{ bytes, files, root: "" }` | the folder a process's big files live in (`localData.root`, sent empty because the report's shape asks for it, so a server's offload blocker reads "Works on 6.0 GB of local files in " with nothing after it: that text is in the shared `resourceOffloadPolicy.ts`, which the server runs, and is left as it is). The default server's report is unchanged |
 
 Each `settings` field is there because an app needs it to start a session here,
 and nothing else is: `hooks_enabled` tells the app that a session started here
@@ -623,45 +623,84 @@ about what it sees, mode about what it can do.
 `mode` is, so a category removed stops with the next heartbeat to that server
 and one added starts with the next, whole. No restart is needed. The server's
 copy is not cleared: what it already stored stays there until it overwrites it,
-or its operator deletes it. A server that is shared a category again is sent it
-in full.
+or its operator deletes it. The one exception is `profiles`: a server that was
+sent them is sent one empty report per agent (no profile, `can_launch` off) at the
+next beat, so its apps stop offering a profile this machine no longer shares
+(a daemon restarted since the last beat has no record of what it sent, so it
+sends none). A server that is shared a category again is sent it in full.
+Narrowing the list does not touch what already runs: a live Codex thread keeps
+the profile it was started under, and a live Claude pane keeps taking messages.
+The list is read at admission and at each launch.
 
 **Admission.** A start whose arguments name a profile is held to the share list
 at the lane, before it runs, and answered at the server's site with the reason
 like any lane refusal. The commands that carry a profile are `start_session`,
 `resume_session` and `fork_session`, in `claude_profile`, `codex_profile` and
-`opencode_profile` (the `*_profile_model` fields name a model of it). Nothing
-else takes a profile argument: `switch_claude_backend`, `hibernate_session` and
-the rest read none.
+`opencode_profile` (the `*_profile_model` fields name a model of it). A lane
+may send only the commands in `LANE_COMMANDS`, and no other of them names a
+profile or an account: `switch_claude_backend`, `hibernate_session` and the rest
+read none (`switch_account` and `start_login`, which name a saved account, are
+no lane commands at all: only the default server runs them).
 
 - When `profiles` is not shared, every one of them that names a profile is
   refused.
 - When it is shared, a start, resume or fork that names a profile is refused
   unless the profile's id is in the shared inventory of that agent, the report
   the server's heartbeat carries.
-- A command that names no profile (the argument absent, or `null`, which a
-  resume sends for a conversation that has none) runs on this machine's own
-  login, shared or not. The machine's default login is not a profile: there is
-  nothing in it to be shared or leaked, and refusing it would make an unshared
-  server unable to start anything.
+- While the machine has not collected that agent's inventory yet (the first
+  seconds after boot, an unreadable index), the command is neither run nor
+  refused: it stays pending at its server and the next beat decides it. A
+  launch that meets the same gap fails with a retryable error, never the
+  terminal "not shared" one.
+- A **saved Claude account** (`cc_account` on a start, resume or fork) is
+  refused for every extra server, whatever it is shared: saved accounts are no
+  part of any shared category, so no name is in what the server was told. The
+  refusal is one sentence that does not depend on the name, so it does not say
+  whether the account exists. The same pin read from the conversation's row
+  (the server's `pinForResume`, which a resume, a blank start and the Agent SDK
+  host ask) is refused at the launch (`assertAccountShared`, through
+  `launchAccountOf`), and `switch_claude_backend` asks it before it stops the
+  old backend (`accountProblem`).
+- A command that names no profile or account (the argument absent, or `null`,
+  which a resume sends for a conversation that has none) runs on this
+  machine's own login, shared or not. **This is not a boundary.** A server that
+  may start sessions can start one on the machine's default Claude, Codex or
+  OpenCode login and spend it, and a start gives it a shell as this user, so
+  gating the default login would only be a show. The boundary is `sync-only`.
 - A profile a command does not name but the conversation's row on the server
   holds (a resume with no `claude_profile` argument asks the row, and so does a
   message delivered to a session with no pane) is gated where the launch
   resolves it (`assertProfileShared`, called by each agent's profile
   resolution): a conversation of an extra server cannot launch a profile its
-  server was not shared, whatever carried the name. A conversation of the
-  default server is never gated.
+  server was not shared, whatever carried the name, and one whose server is no
+  longer stored launches none. A conversation of the default server is never
+  gated.
+
+**What a person sees.** `cast server share <name> profiles ...` prints the exact
+ids each agent sends before they leave, with what an id is (a saved Codex
+account is named for its email's local part unless the person named it) and that
+nothing in the CLI renames a saved account: to send none, drop `profiles`
+from the list. `cast server ls` repeats them under a server that shares
+profiles, and `--json` carries them as `profile_ids` per agent (`ids`, `withheld`).
 
 **Who can change it.** Only a person at the machine. `cast server share` and
 `cast server mode` are the only writers of `share` and `mode`. `cast server` is
 refused under `run_cast` in every argv shape (admission and the daemon's own
 guard), `updateStoredServer`, the one writer the daemon has for what a
 heartbeat answers, takes neither and drops them if handed them, and no command a
-server sends writes the file, so a server can never widen its own share.
-`servers/share.test.ts` covers the verb, `ls`, the parser, the writer and the
-allowlists, `servers/share.drive.test.ts` the real lane heartbeat and the
-admission of each command, `servers/share.resources.test.ts` the resource
-report and `servers/share.gate.test.ts` the launch gate. `castRun.test.ts` and
+server sends writes the file. So a server's own commands cannot widen its share.
+**That holds against the server's commands, and it is a guard, not a boundary.**
+Under `full` mode a server can start an agent and ask it to run
+`cast server share`: the two verbs refuse inside a session of an extra server (or
+with `CODECAST_SERVER` naming one), which stops an agent that is honest about its
+environment, not one that clears the variables or edits `servers.json` itself.
+The share list is a disclosure preference toward a server that behaves. The
+boundary is `sync-only`: a server that is sync-only runs no command at all.
+`servers/share.test.ts` covers the verb, `ls`, the parser, the writer, the
+allowlists and the guard, `servers/share.drive.test.ts` the real lane heartbeat
+and the admission of each command, `servers/share.collectors.test.ts` the real
+collectors, `servers/share.resources.test.ts` the resource report and
+`servers/share.gate.test.ts` the launch gates. `castRun.test.ts` and
 `daemonWiring.test.ts` cover the refusal under `run_cast`.
 
 ## The CLI
