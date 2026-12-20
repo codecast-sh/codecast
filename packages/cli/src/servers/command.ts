@@ -19,6 +19,7 @@ import { noSiteMessage, explicitSiteOf, siteOfServer } from "./site.js";
 import { LoginError, loginWithBrowser, loginWithSetupToken, type LoginIo } from "./login.js";
 import { originOf } from "@codecast/shared/contracts/accessHeaders";
 import { canonicalFolder, DEFAULT_SERVER, matchServerRule, ServerConfigError, serverNameError } from "./rules.js";
+import { isShareCategory, SHARE_CATEGORIES, SHARE_NONE, storedShare } from "./share.js";
 import { readServerStore, storedToken, SYNC_ONLY, withServersLock, writeServerStore, type ServerStore } from "./store.js";
 
 export interface ServersCliDeps {
@@ -93,10 +94,10 @@ export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
   const ledger = new ServerLedger(path.join(dir, LEDGER_FILE));
   const rows = [
     { name: DEFAULT_SERVER, url: defaultUrl ?? null, signed_in: !!readConfigFile(sharedConfigFile(dir))?.auth_token, sessions: ledger.countOn(DEFAULT_SERVER) },
-    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: storedToken(s) !== undefined, sessions: ledger.countOn(name), mode: s.mode ?? "full" })),
+    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: storedToken(s) !== undefined, sessions: ledger.countOn(name), mode: s.mode ?? "full", share: [...storedShare(s.share)] })),
   ];
   if (opts.json) return deps.log(JSON.stringify({ servers: rows, rules: read.rules, problems: read.problems }, null, 2));
-  for (const r of rows) deps.log(`${r.name}  ${r.url ?? "(no address set)"}  ${r.signed_in ? "signed in" : "not signed in"}${"mode" in r ? `  ${r.mode === "full" || r.mode === SYNC_ONLY ? r.mode : "unknown mode, its commands are held"}` : ""}${r.sessions ? `  ${r.sessions} pinned` : ""}`);
+  for (const r of rows) deps.log(`${r.name}  ${r.url ?? "(no address set)"}  ${r.signed_in ? "signed in" : "not signed in"}${"mode" in r ? `  ${r.mode === "full" || r.mode === SYNC_ONLY ? r.mode : "unknown mode, its commands are held"}` : ""}${"share" in r ? `  shares ${r.share.length ? r.share.join(",") : "nothing"}${r.share.some((c) => !isShareCategory(c)) ? ` (${r.share.filter((c) => !isShareCategory(c)).join(",")} unknown here, never sent)` : ""}` : ""}${r.sessions ? `  ${r.sessions} pinned` : ""}`);
   deps.log(read.rules.length === 0 ? "No folder rules: every folder syncs to the default server." : "Folder rules (longest match wins, anything else goes to default):");
   for (const rule of read.rules) deps.log(`  ${rule.path_prefix} -> ${rule.server}`);
   for (const p of read.problems) deps.log(`PROBLEM: ${p}`);
@@ -152,6 +153,32 @@ export function runMode(name: string, mode: string, deps: ServersCliDeps): void 
       ? `Server ${name} is sync-only. It still syncs its folders' sessions, and its commands (start, resume, fork, send keys, stop and the rest) are refused with that reason, except version. Nothing already synced changes.`
       : `Server ${name} is full. Its commands run again, each checked against its own sessions and folders.`);
     deps.log("A running daemon applies this within about a second, with no restart.");
+  });
+}
+
+/** `cast server share <name> [categories...]`: what the server is shared of this machine, set exactly. Only here, at the machine, is it written. */
+export function runShare(name: string, categories: string[], deps: ServersCliDeps): void {
+  if (name === DEFAULT_SERVER) throw new ServerConfigError("the default server is shared everything: it is this machine's own server. Only an extra server has a share list");
+  const names = [...new Set(categories)];
+  const unknown = names.filter((c) => c !== SHARE_NONE && !isShareCategory(c));
+  if (unknown.length > 0) throw new ServerConfigError(`unknown ${unknown.length > 1 ? "categories" : "category"} ${unknown.join(", ")}: the categories are ${SHARE_CATEGORIES.join(", ")}, or ${SHARE_NONE} to share nothing`);
+  if (names.includes(SHARE_NONE) && names.length > 1) throw new ServerConfigError(`${SHARE_NONE} shares nothing, so it takes no other category`);
+  if (names.length === 0) {
+    const entry = load(deps).store.servers[name];
+    if (!entry) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
+    const now = storedShare(entry.share);
+    return deps.log(`Server ${name} is shared ${now.length ? now.join(", ") : "nothing"}${entry.share === undefined ? " (the default)" : ""}. Set it with: cast server share ${name} <${SHARE_CATEGORIES.join("|")}>... or ${SHARE_NONE}`);
+  }
+  const share = SHARE_CATEGORIES.filter((c) => names.includes(c));
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    const entry = store.servers[name];
+    if (!entry) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
+    store.servers[name] = { ...entry, share };
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(share.length > 0
+      ? `Server ${name} is shared ${share.join(", ")} of this machine, and nothing else of it beyond its own sessions. What it already stored is not cleared.`
+      : `Server ${name} is shared nothing of this machine beyond its own sessions. What it already stored is not cleared.`);
+    deps.log("A running daemon applies this at its next heartbeat to that server, with no restart.");
   });
 }
 
@@ -216,6 +243,9 @@ export function mountServerCommands(server: Command, deps: ServersCliDeps = defa
   server.command("mode <name> <mode>").description("Whether an extra server may have this machine run its commands: sync-only keeps its sessions syncing and refuses every command but version, full is the default")
     .allowExcessArguments(false)
     .action((name: string, mode: string) => run(async () => runMode(name, mode, deps))());
+  server.command("share <name> [categories...]").description(`What an extra server is shared of this machine besides its own sessions: ${SHARE_CATEGORIES.join(", ")} (${SHARE_NONE} for nothing; resources by default). Sets the list exactly; with no category it shows it`)
+    .allowExcessArguments(false)
+    .action((name: string, categories: string[]) => run(async () => runShare(name, categories, deps))());
   server.command("which [folder]").description("The server a folder's sessions sync to (default: the current folder)").allowExcessArguments(false)
     .action((folder: string | undefined) => run(async () => runWhich(folder, deps))());
   const rule = server.command("rule").description("Folder rules: which server a folder's new sessions sync to (longest match wins, the rest go to the default)");

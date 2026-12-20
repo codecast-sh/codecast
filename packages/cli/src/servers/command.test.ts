@@ -140,7 +140,7 @@ describe("rm and ls", () => {
     out = [];
     runLs({}, deps());
     expect(out[0]).toBe("default  https://me.example  not signed in");
-    expect(out[1]).toBe("work  https://work.convex.cloud  signed in  full");
+    expect(out[1]).toBe("work  https://work.convex.cloud  signed in  full  shares resources");
     expect(out.join("\n")).toContain("/srv/w -> work");
     expect(out.join("\n")).not.toContain("bearer-work");
     out = [];
@@ -165,8 +165,8 @@ describe("mode", () => {
     expect(out.join("\n")).toContain("Nothing already synced changes");
     out = [];
     runLs({}, deps());
-    expect(out.find((l) => l.startsWith("work "))).toBe("work  https://work.convex.cloud  signed in  sync-only");
-    expect(out.find((l) => l.startsWith("lab "))).toBe("lab  https://lab.convex.cloud  not signed in  full");
+    expect(out.find((l) => l.startsWith("work "))).toBe("work  https://work.convex.cloud  signed in  sync-only  shares resources");
+    expect(out.find((l) => l.startsWith("lab "))).toBe("lab  https://lab.convex.cloud  not signed in  full  shares resources");
     expect(out.find((l) => l.startsWith("default "))).not.toMatch(/full|sync-only/);
     out = [];
     runLs({ json: true }, deps());

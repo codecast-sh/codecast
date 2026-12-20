@@ -51,6 +51,12 @@ export type StoredServer = {
    * Only `cast server mode` writes it, at this machine: nothing the daemon does with a server's answers does (updateStoredServer).
    */
   mode?: string;
+  /**
+   * The categories of this machine the server is shared (share.ts): a list of `profiles`, `models`, `capabilities`, `settings`, `resources`.
+   * Absent is `["resources"]`, the compatibility default, and an empty list shares nothing. A name this build does not know is kept, never sent.
+   * Only `cast server share` writes it, at this machine, as with `mode`.
+   */
+  share?: string[];
 };
 
 export type ServerStore = {
@@ -92,7 +98,7 @@ export function serversPath(configDir: string = defaultConfigDir()): string {
 const EMPTY = (): ServerStore => ({ servers: {}, rules: [] });
 
 const TOP_KEYS = new Set(["version", "servers", "rules"]);
-const SERVER_KEYS = new Set(["url", "auth_token", "token_origin", "user_id", "team_id", "web_url", "site_url", "token_site", "mode"]);
+const SERVER_KEYS = new Set(["url", "auth_token", "token_origin", "user_id", "team_id", "web_url", "site_url", "token_site", "mode", "share"]);
 const RULE_KEYS = new Set(["path_prefix", "server"]);
 
 /** A key the format does not have is a typo ("Rules") that would otherwise read as no rules at all and send every folder to the default. */
@@ -116,6 +122,10 @@ function parse(text: string): ServerStore {
         if (entry[key] === undefined) continue;
         if (typeof entry[key] !== "string") throw new Error(`server ${name}: ${key} is not text`);
         s[key] = entry[key] as string;
+      }
+      if (entry.share !== undefined) {
+        if (!Array.isArray(entry.share) || entry.share.some((c) => typeof c !== "string")) throw new Error(`server ${name}: share is not a list of text`);
+        s.share = [...entry.share] as string[];
       }
       out.servers[name] = s;
     }
@@ -239,14 +249,14 @@ export function withServersLock<T>(configDir: string, fn: () => T): T {
 
 /**
  * Change one stored server's fields, rewriting the file whole, under the lock. Returns false when the server is not stored.
- * Never the mode: this is what the daemon calls with what a server answered, and a server cannot change its own mode.
+ * Never the mode or the share list: this is what the daemon calls with what a server answered, and a server cannot change its own mode or widen what it is shared.
  */
-export function updateStoredServer(name: string, fields: Partial<Omit<StoredServer, "mode">>, configDir: string = defaultConfigDir(), defaultUrl?: string): boolean {
+export function updateStoredServer(name: string, fields: Partial<Omit<StoredServer, "mode" | "share">>, configDir: string = defaultConfigDir(), defaultUrl?: string): boolean {
   return withServersLock(configDir, () => {
     const store = readServerStore(configDir, defaultUrl);
     const entry = store.servers[name];
     if (!entry || store.problems.length > 0) return false;
-    const { mode: _kept, ...safe } = fields as Partial<StoredServer>;
+    const { mode: _mode, share: _share, ...safe } = fields as Partial<StoredServer>;
     store.servers[name] = { ...entry, ...safe };
     writeServerStore(store, configDir, defaultUrl);
     return true;

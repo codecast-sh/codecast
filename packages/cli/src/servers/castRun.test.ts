@@ -65,7 +65,7 @@ describe("run_cast's argv", () => {
     expect(await admitted(run("v4", ["task", "server"], open))).toBe(true);
   });
 
-  test("cast server mode (and share) is refused in every argv shape, past a --server flag, its value or --", async () => {
+  test("cast server mode and cast server share are refused in every argv shape, past a --server flag, its value or --", async () => {
     const { open } = tree();
     const shapes = [
       ["server", "mode", "work", "full"],
@@ -77,6 +77,12 @@ describe("run_cast's argv", () => {
       ["--server", "default", "--", "server", "mode", "work", "full"],
       ["server", "share", "work", "profiles"],
       ["--server=default", "server", "share", "work", "profiles"],
+      ["--server", "work", "server", "share", "work", "resources", "profiles", "models", "capabilities", "settings"],
+      ["--server=work", "server", "share", "work", "none"],
+      ["--server", "default", "server", "share", "work", "profiles"],
+      ["--", "server", "share", "work", "profiles"],
+      ["--server", "default", "--", "server", "share", "work", "none"],
+      ["server", "share", "work"],
     ];
     for (const [i, argv] of shapes.entries()) expect(await admitted(run(`m${i}`, argv, open)), argv.join(" ")).toBe(false);
     // The shapes that name the sender's own server are refused for the subcommand; one that names another server, for that.
