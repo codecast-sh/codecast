@@ -8620,23 +8620,6 @@ async function executeRemoteCommand(
         const continueClientIds: Record<string, string> =
           parsed.client_ids && typeof parsed.client_ids === "object" ? parsed.client_ids : {};
 
-        // A continue that just went out is still starting its session. Moving
-        // the fleet under it is how a click onto an empty account lasted
-        // thirty seconds and the continues came back on the spent one.
-        const continues = await switchContinues();
-        const pacedHold = (): string | null => {
-          const starting = continues.startingUnder();
-          return profile && starting && starting !== profile ? starting : null;
-        };
-        const holdForPace = (heldFor: string): void => {
-          log(`[ACCOUNTS] not moving the fleet to "${profile}": paced continues are still going out on "${heldFor}"`);
-          result = JSON.stringify({ switched: null, killed: 0, continued: 0, held_for: heldFor });
-        };
-        const heldBefore = pacedHold();
-        if (heldBefore) {
-          holdForPace(heldBefore);
-          break;
-        }
 
         // save_as mode: snapshot the CURRENT login as a named profile (the web
         // Settings "save as profile" button). Pure save — no swap, no kills.
@@ -8796,13 +8779,6 @@ async function executeRemoteCommand(
         if (gateWaitMs > 250) {
           log(`[ACCOUNTS] ${profile ? `switch to "${profile}"` : "recovery"} waited ${gateWaitMs}ms for in-flight Claude launches to spawn`);
         }
-        // Again behind the gate: a switch queued behind another saw no pace (2026-12-16).
-        const heldBehindGate = pacedHold();
-        if (heldBehindGate) {
-          releaseAccountSwitch();
-          holdForPace(heldBehindGate);
-          break;
-        }
         try {
           let switched: string | null = null;
           let fleetMoved = false;
@@ -8864,6 +8840,9 @@ async function executeRemoteCommand(
           // clears, so overlapping switches named the same ~250 sessions,
           // answered ones included, and each re-continued all of them
           // (ct-113255). The queue reads each session's transcript.
+          // The switch never waits on this queue: continues still waiting go
+          // out on whatever account the fleet is on when room comes.
+          const continues = await switchContinues();
           const owed = conversationIds.filter((convId) => continues.owes(convId, sessionIds[convId]));
           let killed = 0;
           for (const convId of owed) {
@@ -8891,7 +8870,7 @@ async function executeRemoteCommand(
             offered = continues.offer([
               ...conversationIds.map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
               ...followIds.map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId), waitMs: followWaitMs })),
-            ], profile);
+            ]);
             continued = await continues.drain();
           }
           // admission: the server's backup continue (enqueueSwitchContinue) leaves these to this queue.
