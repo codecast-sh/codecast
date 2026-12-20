@@ -1,5 +1,5 @@
 // What a machine with one server pays for the multi-server code: one stat of
-// servers.json per question, and one 5 second stat while the daemon runs. It
+// servers.json per question, and one 1 second stat while the daemon runs. It
 // opens and parses nothing.
 
 import { describe, expect, spyOn, test } from "bun:test";
@@ -31,7 +31,7 @@ describe("a machine with no servers.json", () => {
     }
   });
 
-  test("the only timer it starts is the 5 second stat of the file, and without a restart hook there is none", () => {
+  test("the only timer it starts is the 1 second stat of the file, and without a restart hook there is none", () => {
     const timers = spyOn(globalThis, "setInterval");
     try {
       h.boot(null);
@@ -39,7 +39,7 @@ describe("a machine with no servers.json", () => {
       expect(timers.mock.calls).toHaveLength(0);
       h.boot(null, {}, { restart: () => {} });
       expect(timers.mock.calls).toHaveLength(1);
-      expect(timers.mock.calls[0][1]).toBe(5_000);
+      expect(timers.mock.calls[0][1]).toBe(1_000);
       const read = spyOn(fs, "readFileSync");
       try {
         (timers.mock.calls[0][0] as () => void)();

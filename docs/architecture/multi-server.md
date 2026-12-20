@@ -124,6 +124,33 @@ created lazily.
   run, once per command. The owner is read from the ledger first and the folder
   rule second. Every conversation a default command names is pinned to the
   default, so a rule added later cannot move it.
+- **Every command is attributed before it runs**, whichever server sent it
+  (`servers/attribute.ts`, one table entry per command the daemon executes, a test
+  keeps the table equal to the daemon's switch). The session id, the parent
+  session id, the folder (`path` of an export, `cwd` of a command run) and a tmux
+  pane target (resolved to its session through the pane's `@codecast_*` options)
+  are checked against the ledger and the rules. A command is refused when what it
+  touches belongs to another server, when its session and its folder disagree, or
+  when a pane cannot be matched to a session on this machine. With the ledger or
+  `servers.json` unreadable every unpinned session and folder is refused.
+  A lane runs a start, resume or fork only for its own folders, never `status`.
+- **Sessions are pinned when the daemon's conversation cache is saved**
+  (`pinCachedSessions`, called from `saveConversationCache`). That is where an
+  agent switch and a fork record their new session, so each gets the server its
+  conversation already has, else the default, without a pin call of its own.
+- **A feed row never decides where a conversation goes.** A row a server sends
+  for a conversation pinned to another server, or by an extra server for a
+  conversation not pinned to it, is dropped (logged once). Message, command and
+  storage ids from accepted rows route their answers back to the sender, and
+  conversation ids are never remembered from a feed. So a server cannot claim a
+  conversation by naming it, and the messages a server delivers are only for
+  conversations it owns.
+- **A token belongs to its server's address.** `servers.json` stores
+  `token_origin` beside the encrypted token, and a token whose recorded origin is
+  not the server's address is not used (the server counts as signed out). An
+  extra server must use `https://`, except on loopback.
+- **A lane's `web_url` is the lane's own.** The default's web address is never
+  put in a lane's config.
 - **Images follow the conversation.** A storage id is good only on the server
   that holds the file, so `getImageUrl(storageId, conversationId)` resolves the
   server from the conversation's pin at every call site, the peer transfers' bundle
@@ -150,7 +177,7 @@ created lazily.
   its stat stamp changes (a file written in the last 25 ms is always read again,
   since a rewrite in the same timestamp tick would carry the same stamp). A
   machine with no `servers.json` pays one stat per question and opens nothing, and
-  the only timer a single-server daemon runs for this is the 5 second stat of the
+  the only timer a single-server daemon runs for this is the 1 second stat of the
   file.
 
 ### What each server sees
@@ -326,6 +353,13 @@ never writes its token or address into `config.json`.
   reload without a restart once the router exists, but the plain `SyncService`
   cannot become one, so the first `servers.json` ends that daemon process and the
   watchdog or service manager starts the next one, as after a self-update.
+- **Sessions started in the restart window go to the default.** A daemon without
+  the router looks at `servers.json` once a second, and restarts when the first
+  server or rule appears. A session that daemon creates in that second, or while
+  it restarts (a few seconds), is already synced to the default and is pinned
+  there when the router boots, even if the new rule covers its folder. Nothing is
+  copied or moved later. Add the first rule before starting work in its folder, or
+  start the session again afterwards.
 - **A default command in a folder nobody pinned still uses the folder rule.** A
   command that names a conversation the ledger has never seen, with a path, falls
   to the rule for that path. The conversation is pinned to the default the first

@@ -80,7 +80,7 @@ function fileStamp(file: string): string {
  * to another server syncing to the default until someone restarts it. So it
  * looks for the file changing and restarts itself onto the router, once.
  */
-function watchForServers(dir: string, bootStamp: string, log: (line: string) => void, restart: () => void, everyMs = 5_000): void {
+function watchForServers(dir: string, bootStamp: string, log: (line: string) => void, restart: () => void, everyMs = 1_000): void {
   const timer = setInterval(() => {
     if (fileStamp(serversPath(dir)) === bootStamp) return;
     clearInterval(timer);
