@@ -28,7 +28,7 @@ import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
 import { gateKeptOn, gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
-import { matchGateChoice } from "@codecast/shared/contracts/gateReply";
+import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { stationStay } from "./lib/stationStay";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
@@ -158,8 +158,8 @@ function stripGateKey(label: string): string {
   return label.replace(/^\[[^\]]*\]\s*/, "").trim() || label;
 }
 
-// The run panel's free text picks an option when it starts with a gate key
-// (exact, "A:", "A ", "[A]"), the same rule the runner applies to the text.
+// The option a gate key in the run panel's text names. answerGateCore asks it
+// only of text that names a key outright (namesGateKey).
 export function gateChoiceIndex(choices: Array<{ key: string }> | undefined, response: string): number {
   const hit = matchGateChoice(response, choices ?? []);
   return hit ? (choices ?? []).indexOf(hit) : -1;
@@ -392,9 +392,10 @@ export async function pauseAtGateCore(
   return { ok: true, decision_id: decision?.id, decision_short_id: decision?.short_id };
 }
 
-// Answer the run's open gate with free text (the-line.md L4): text that
-// starts with a gate key picks that option; anything else is the typed
-// answer and routes the run on its unconditional edge. The answer goes
+// Answer the run's open gate with free text (the-line.md L4): text that names a
+// gate key outright (the bare key, "K: note", "[K] note"; namesGateKey) picks
+// that option; any other words are the person's own and pick none, even when
+// they open with a key's letter ("A few concerns" must never approve). The answer goes
 // through finalizeAnswer (first writer wins; settleGateRun writes
 // gate_response and status running). A run paused before gates were
 // decisions has no decision row and is patched directly, as before.
@@ -407,7 +408,7 @@ export async function answerGateCore(ctx: Ctx, run: any, response: string, by: A
     // The run panel answers under the same rule as the decision card: anyone
     // who may read the gate may answer it, and its people hear about it.
     if (by.user_id && !(await userMayRead(ctx as any, by.user_id, decision))) return { error: "Unauthorized: not your decision" };
-    const idx = gateChoiceIndex(run.gate_choices, trimmed);
+    const idx = namesGateKey(trimmed) ? gateChoiceIndex(run.gate_choices, trimmed) : -1;
     const verdict = normalizeVerdict(decision, idx >= 0
       ? { status: "answered", answer_index: idx, answer_text: trimmed }
       : { status: "answered", answer_text: trimmed });
@@ -416,7 +417,7 @@ export async function answerGateCore(ctx: Ctx, run: any, response: string, by: A
     return { ok: true };
   }
   if (decision) return { error: `Gate already ${decision.status}` };
-  await ctx.db.patch(run._id, { gate_response: trimmed, status: "running", updated_at: now });
+  await ctx.db.patch(run._id, { gate_response: gateResponseOf(undefined, trimmed, undefined, false), status: "running", updated_at: now });
   return { ok: true };
 }
 

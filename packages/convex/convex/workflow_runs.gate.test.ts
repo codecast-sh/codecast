@@ -189,6 +189,14 @@ describe("answering a gate resumes the run (the-line.md L4)", () => {
     expect(userMsg.content).toBe("B: go");
   });
 
+  test("the run page's own words pick no option even when they open with a key's letter", async () => {
+    const { ctx, tables } = await seed();
+    await pause(ctx);
+    await (respondToGate as any)._handler(asUser(ctx, HOST), { id: RUN, response: "A few concerns before this goes: who reads the log?" });
+    expect(tables.session_decisions[0].answer_index).toBeUndefined();
+    expect(tables.workflow_runs[0].gate_response).toBe("(in their own words) A few concerns before this goes: who reads the log?");
+  });
+
   test("respondToGateFromCli is the same call; free text becomes answer_text; first writer wins", async () => {
     const { ctx, tables } = await seed();
     await pause(ctx);

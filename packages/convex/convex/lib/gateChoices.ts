@@ -90,8 +90,8 @@ export async function standingCard(
 // What an answer hands the runner as gate_response (the-line.md L4): the
 // chosen option's key; a note typed beside it after the key, so the runner
 // routes on the key and hands the note to the next node; the note or the
-// option's words alone when the option names no edge. Words with no option
-// picked route as written when they name a key outright ("R: note", the
+// option's label when the option names no edge. Words with no option picked,
+// or beside an option that names no edge, route as written when they name a key outright ("R: note", the
 // dispatcher's gather; namesGateKey). Any other words (the card's open
 // answer) go behind OWN_WORDS_LEAD: the runner also reads "K words" as option K,
 // and "A few concerns" must never approve. Led this way they name no key, so the
@@ -101,8 +101,10 @@ export async function standingCard(
 // hands over its label, so the run resumes on it.
 export function gateResponseOf(key: string | undefined, note: string | undefined, label: string | undefined, picked: boolean): string {
   const text = note?.trim();
-  if (!picked && text) return namesGateKey(text) ? text : `${OWN_WORDS_LEAD}${text}`;
-  if (!key) return text || label || "";
+  // A picked option that names no edge (gateMirror's key "") is not one the runner can route, so its note reads as
+  // unpicked words do.
+  if ((!picked || !key) && text) return namesGateKey(text) ? text : `${OWN_WORDS_LEAD}${text}`;
+  if (!key) return label || "";
   if (!text) return key;
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`^\\[?${escaped}\\]?([:\\s]|$)`, "i").test(text) ? text : `${key}: ${text}`;
@@ -131,5 +133,5 @@ export async function gateKeptOn(ctx: { db: any }, run: Doc<"workflow_runs">, no
   if (!card || card.status !== "answered" || !card.gate_routed_at) return null;
   const choices = gateMirror(card.options, run.gate_choices);
   const i = card.answer_index ?? -1;
-  return { gate_decision_id: card._id, gate_choices: choices, gate_response: gateResponseOf(choices[i]?.key, card.answer_text, card.options[i]?.label) };
+  return { gate_decision_id: card._id, gate_choices: choices, gate_response: gateResponseOf(choices[i]?.key, card.answer_text, card.options[i]?.label, card.answer_index !== undefined) };
 }
