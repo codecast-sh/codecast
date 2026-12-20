@@ -54,6 +54,7 @@ import "./priorities-handoff.css";
 
 const NO_CALLS: readonly PriorityCallEntry[] = [];
 const NO_PROGRESS: readonly PriorityProgressEvent[] = [];
+const NO_SHIPS: readonly PriorityShip[] = [];
 
 const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
   let sig = "";
@@ -72,7 +73,7 @@ const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-me
  * Memoized: its model is the same object while the row has nothing new to
  * draw (hooks/usePriorityModels useRowModels).
  */
-export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, page = false, quiet = false, calls = NO_CALLS, progress = NO_PROGRESS, focusCall = null }: {
+export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, page = false, quiet = false, calls = NO_CALLS, progress = NO_PROGRESS, ships = NO_SHIPS, shipsCut = false, focusCall = null }: {
   model: PriorityModel;
   /** The keyboard focus's key when it is on one of these items. */
   kbFocus?: string;
@@ -82,6 +83,10 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   calls?: readonly PriorityCallEntry[];
   /** A page's progress events, oldest first (its view's progress_history): its History draws each estimate and goal change. */
   progress?: readonly PriorityProgressEvent[];
+  /** A page's pushes to main, newest first (hooks/usePriorityShips): its History draws each with where it went live. */
+  ships?: readonly PriorityShip[];
+  /** Older pushes were left out: History ends "Earlier changes not shown". */
+  shipsCut?: boolean;
   /** The call a link opened the page at (`?call=`): its History entry is lit. */
   focusCall?: string | null;
   /** A priority's own page: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
@@ -105,7 +110,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
-  if (!open.length && !low.length && !done.length && !calls.length && !progress.length) {
+  if (!open.length && !low.length && !done.length && !calls.length && !progress.length && !ships.length) {
     // A row cached by a build from before items (the store's copy until the feed's first answer) says nothing rather than "Nothing linked yet".
     if (!row.items) return null;
     // The list read none of a cut row's items: its page has them. On that page they are still loading, so it draws nothing yet.
@@ -119,7 +124,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
       <div data-items>
         <ul ref={openList} data-items-open>{handoff.lines.map((i) => line(i))}</ul>
         {low.length > 0 && <ul data-items-low className={open.length ? "mt-1" : undefined}>{low.map(quietLine)}</ul>}
-        {(done.length > 0 || calls.length > 0 || progress.length > 0) && <DoneTimeline done={done} calls={calls} progress={progress} litCall={focusCall} line={(i) => line(i, false, true)} />}
+        {(done.length > 0 || calls.length > 0 || progress.length > 0 || ships.length > 0) && <DoneTimeline done={done} calls={calls} progress={progress} ships={ships} shipsCut={shipsCut} litCall={focusCall} line={(i) => line(i, false, true)} />}
       </div>
     );
   }
@@ -149,11 +154,13 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
 const closedUnfinished = (item: ItemLine) => (item.kind === "task" ? item.status === "dropped" : item.kind === "session" && sessionRowStatus(item).mark === "killed");
 
 /** A page's completed items as the Completed timeline draws them (components/priorities/timelineParts): its header, then each local day's items on the spine, newest first. */
-function DoneTimeline({ done, calls, progress, litCall, line }: { done: readonly ItemLine[]; calls: readonly PriorityCallEntry[]; progress: readonly PriorityProgressEvent[]; litCall: string | null; line: (item: ItemLine) => ReactNode }) {
+function DoneTimeline({ done, calls, progress, ships, shipsCut, litCall, line }: { done: readonly ItemLine[]; calls: readonly PriorityCallEntry[]; progress: readonly PriorityProgressEvent[]; ships: readonly PriorityShip[]; shipsCut: boolean; litCall: string | null; line: (item: ItemLine) => ReactNode }) {
   // Its own clock, waking only when the local day turns, so Today and Yesterday move at midnight.
   const now = useNowWhen(localDayKey, 60_000);
   const entries = useMemo(() => progressEntries(progress).map((p) => ({ ...p, at: p.event.at })), [progress]);
-  const t = useMemo(() => pageTimeline<ItemLine, PriorityCallEntry, ProgressEntry & { at: number }>(done, calls, now, undefined, entries), [done, calls, entries, now]);
+  // A session that finished on a push's day carries it under its own row; the rest are "Shipped from" entries.
+  const placed = useMemo(() => placeShips(ships, done), [ships, done]);
+  const t = useMemo(() => pageTimeline<ItemLine, PriorityCallEntry, ProgressEntry & { at: number }, ShipGroup<PriorityShip>>(done, calls, now, undefined, entries, placed.groups), [done, calls, entries, placed, now]);
   const newest = t.days.flatMap((d) => d.entries).find((e) => e.item)?.item;
   return (
     <section data-items-done-list data-items-timeline aria-label="History" className="mt-5">
