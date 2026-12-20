@@ -140,3 +140,31 @@ test("settings that cannot be written leave the record to run again, without thr
   assert.equal(failed, 1);
   assert.equal(logged.length, 1);
 });
+
+test("a waiting record is checked against the settings of now: origins in use are left, hosts in use are kept", async () => {
+  const record = { origins: [A, B], keepHosts: ["codecast.sh"] };
+  const { settings, file } = store({ pendingClear: [record] });
+  const seen = [];
+  const inUse = () => ({ origins: new Set([B]), hosts: new Set(["b.example.com", "a.example.com"]) });
+  await settlePendingClears({ settings: file, inUse, clearStorage: async (origins, keep) => { seen.push([origins, [...keep].sort()]); } });
+  assert.deepEqual(seen, [[[A], ["a.example.com", "b.example.com", "codecast.sh"]]], "B is listed again, and a server on A's host keeps the cookies");
+  assert.equal(settings.pendingClear, undefined);
+});
+
+test("a record whose every origin is in use again is dropped without a clear", async () => {
+  const { settings, file } = store({ pendingClear: [{ origins: [A], keepHosts: [] }] });
+  const seen = [];
+  await settlePendingClears({ settings: file, inUse: () => ({ origins: new Set([A]), hosts: new Set(["a.example.com"]) }), clearStorage: async (origins) => { seen.push(origins); } });
+  assert.deepEqual(seen, []);
+  assert.equal(settings.pendingClear, undefined);
+});
+
+test("settling the records that satisfy `where` leaves the others", async () => {
+  const first = { origins: [A], keepHosts: [] };
+  const second = { origins: [B], keepHosts: [] };
+  const { settings, file } = store({ pendingClear: [first, second] });
+  const seen = [];
+  await settlePendingClears({ settings: file, where: (record) => record.origins.includes(B), clearStorage: async (origins) => { seen.push(origins); } });
+  assert.deepEqual(seen, [[B]]);
+  assert.deepEqual(settings.pendingClear, [first]);
+});

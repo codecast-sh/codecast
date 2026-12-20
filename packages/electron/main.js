@@ -95,8 +95,8 @@ const { createOsPermissions, loadNotificationsAddon } = require("./osPermissions
 const { createComputerPermissions, resolveCli, runCli } = require("./computerPermissions");
 const { createDaemonSetup } = require("./daemonSetup");
 const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
-const { resolveServer, createServerSwitch, knownServers } = require("./customServer");
-const { clearServerStorage, settlePendingClears } = require("./serverStorage");
+const { resolveServer, createServerSwitch, knownServers, settleClears } = require("./customServer");
+const { clearServerStorage } = require("./serverStorage");
 const { createSettingsFile } = require("./settingsFile");
 const { createDeviceMute } = require("./deviceMute");
 const { createEditUndo } = require("./editUndo");
@@ -209,13 +209,15 @@ const serverSwitch = createServerSwitch({
 // page keeps writing until the process is gone (serverStorage.js). It runs once
 // the app is ready and before anything below opens a window or handles a click.
 // A clear that fails keeps its record for the start after, and one that hangs
-// does not hold the windows back past CLEAR_WAIT_MS.
+// does not hold the windows back past CLEAR_WAIT_MS. The record is checked
+// against the settings of this start (customServer.js settleClears), and the
+// address this run loads counts as in use.
 const CLEAR_WAIT_MS = 10_000;
 const serverStorageReady = app.whenReady().then(async () => {
   let timer;
   const wait = new Promise((resolve) => { timer = setTimeout(resolve, CLEAR_WAIT_MS); });
   try {
-    await Promise.race([settlePendingClears({ settings: settingsFile, clearStorage }), wait]);
+    await Promise.race([settleClears({ settings: settingsFile, clearStorage, loaded: BASE_URL }), wait]);
   } catch (err) {
     console.error("pending server clear failed:", err);
   } finally {

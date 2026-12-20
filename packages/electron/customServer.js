@@ -29,7 +29,10 @@
 // it is loaded again, never read by another. Sign-in lives in the web app's own
 // per-origin storage and a switch never clears it; only removing a server does,
 // and for the loaded one that happens at the next start, before any window loads
-// (serverStorage.js): its page would write the storage again until then.
+// (serverStorage.js): its page would write the storage again until then. A
+// clear that waits is checked against the settings of the start that runs it,
+// so a server listed again since, or one that shares its host, loses nothing;
+// and adding or switching to a server settles the clears naming it first.
 //
 // Kept free of electron so it is unit-testable (customServer.test.js); main.js
 // supplies BrowserWindow, dialog, settings and the relaunch.
@@ -141,6 +144,20 @@ function serverOrigins(settings, origin) {
 function sharedHosts(settings, origin) {
   return new Set([...originsInUse(settings, origin)].map((used) => new URL(used).hostname));
 }
+
+/**
+ * What is in use right now, for a waiting clear that was frozen earlier: the
+ * origins codecast.sh, every listed server (and its Convex address) and the
+ * address this run loads (`loaded`) use, and their host names.
+ */
+function liveServers(settings, loaded) {
+  const origins = originsInUse(settings, null);
+  if (typeof loaded === "string" && URL.canParse(loaded)) origins.add(new URL(loaded).origin);
+  return { origins, hosts: new Set([...origins].map((used) => new URL(used).hostname)) };
+}
+
+/** Settles the waiting clears (see settlePendingClears) against the settings of now. */
+const settleClears = ({ settings, clearStorage, loaded, ...rest }) => settlePendingClears({ settings, clearStorage, inUse: (stored) => liveServers(stored, loaded), ...rest });
 
 /** The patch that removes a server and everything parked for it, or null when the book does not hold it. */
 function forgetPatch(settings, origin) {
@@ -260,6 +277,21 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
     }
   };
 
+  // A clear still waiting for a server about to be loaded runs now, while that server's page is not: otherwise the next start could wipe the sign-in it is about to make.
+  // Resolves to whether it is done; when it is not, the person is told and the switch does not happen.
+  async function settledFor(origins) {
+    const naming = (record) => record.origins.some((origin) => origins.includes(origin));
+    const failed = await settleClears({ settings, clearStorage, where: naming });
+    if (!failed) return true;
+    await dialog.showMessageBox({
+      type: "warning",
+      message: `Couldn't finish signing out of ${origins[0]}`,
+      detail: `${origins[0]} was removed earlier and some of its stored data is still on this computer. Codecast could not clear it, so it did not switch. Try again, or restart Codecast first.`,
+      buttons: ["OK"],
+    });
+    return false;
+  }
+
   // CODECAST_URL wins over any stored choice, so no menu action can take effect under it.
   async function envWins() {
     if (!envUrl) return false;
@@ -297,6 +329,7 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
       cancelId: 0,
     });
     if (response !== 1) return;
+    if (!(await settledFor([origin]))) return;
     // The old server's header and certificate are parked under its own origin, not carried to the new one.
     settings.update(switchPatch(settings.load(), origin));
     await relaunch();
@@ -318,6 +351,7 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
       cancelId: 0,
     });
     if (response !== 1) return false;
+    if (origin && !(await settledFor([origin, convexOf(settings.load(), origin)].filter(Boolean)))) return false;
     settings.update(switchPatch(settings.load(), origin));
     await relaunch();
     return true;
@@ -367,4 +401,4 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
   return { choose, use, forget };
 }
 
-module.exports = { normalizeServerUrl, storedServer, knownServers, switchPatch, forgetPatch, serverOrigins, sharedHosts, resolveServer, serverPromptUrl, promptAnswer, createServerSwitch };
+module.exports = { normalizeServerUrl, storedServer, knownServers, switchPatch, forgetPatch, serverOrigins, sharedHosts, liveServers, settleClears, resolveServer, serverPromptUrl, promptAnswer, createServerSwitch };

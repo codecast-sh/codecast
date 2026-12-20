@@ -375,3 +375,12 @@ test("removing the stored server from the local dev site keeps the saved choice 
   await to.sw.use(null);
   assert.equal(to.store.env, undefined, "a switch still leaves it");
 });
+
+test("switching to a listed server drops a waiting record that names it, and clears nothing of it", async () => {
+  const r = rig({ settings: { customServer: A, servers: { [B]: {} }, pendingClear: [{ origins: [B], keepHosts: [] }] }, current: A });
+  await r.sw.use(B);
+  assert.deepEqual(r.cleared, []);
+  assert.equal(r.store.pendingClear, undefined);
+  assert.equal(r.store.customServer, B);
+  assert.equal(r.relaunches(), 1);
+});

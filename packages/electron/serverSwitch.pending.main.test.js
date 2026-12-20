@@ -9,6 +9,8 @@
 // directory that outlives the process (mainTestRig.js).
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { harness } = require("./mainTestRig");
 
 const HOST = "https://host.example.com";
@@ -39,13 +41,25 @@ async function remove(rig, origin) {
   rig.dialogs.answer = 1;
   await serverMenu(rig).find((item) => item.label === "Remove Server").submenu.find((item) => item.label === origin).click();
 }
+/** Add Server… with `address` typed into its window, and the confirm answered as `rig.dialogs.answer` says. */
+async function add(rig, address) {
+  const before = rig.windows.length;
+  const done = serverMenu(rig).find((item) => item.label === "Add Server…").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  rig.windows[before].emit("page-title-updated", { preventDefault() {} }, `answer:set:${encodeURIComponent(address)}`);
+  await done;
+}
 /** The process ends and starts again on what it saved, over the same profile. */
 async function restart(profile, { clear } = {}) {
   const saved = harness.readSettings();
   harness.teardown();
   harness.setup();
   const rig = harness.loadShell(saved, { packaged: true, profile });
-  if (clear) rig.electron.session.defaultSession.clearStorageData = clear;
+  // `clear` gets the real clear as its second argument, to stand in front of it.
+  if (clear) {
+    const real = rig.electron.session.defaultSession.clearStorageData;
+    rig.electron.session.defaultSession.clearStorageData = (opts) => clear(opts, real);
+  }
   await rig.ready();
   return rig;
 }
@@ -135,4 +149,73 @@ test("removing a server that is not loaded clears right away and leaves nothing 
   assert.deepEqual(names(profile), []);
   assert.equal(harness.readSettings().pendingClear, undefined);
   assert.equal(rig.electron.app.relaunches, 0);
+});
+
+const failing = (broken) => async (opts, real) => {
+  if (broken.on) throw new Error("storage busy");
+  return real(opts);
+};
+const waitingRecord = () => harness.readSettings().pendingClear;
+// A removal whose clear failed at the next start: the record still waits, and the server is off the list.
+async function removedAndStuck(profile, broken) {
+  const rig = harness.loadShell(settingsHost(), { packaged: true, profile });
+  await remove(rig, HOST);
+  const stuck = await restart(profile, { clear: failing(broken) });
+  assert.equal(waitingRecord().length, 1);
+  return stuck;
+}
+
+test("adding a server back settles its waiting clear first, so it starts from nothing and keeps what it signs in to", async () => {
+  const profile = { jar: [cookie("old", "host.example.com", true)], storage: [{ origin: HOST, type: "indexdb" }, { origin: CONVEX, type: "localstorage" }] };
+  const broken = { on: true };
+  const stuck = await removedAndStuck(profile, broken);
+  broken.on = false;
+  stuck.dialogs.answer = 1;
+  await add(stuck, HOST);
+  assert.deepEqual(rows(profile), [], "what the removed server left is gone before it is loaded again");
+  assert.deepEqual(names(profile), []);
+  assert.equal(harness.readSettings().customServer, HOST);
+  assert.equal(waitingRecord(), undefined);
+  assert.equal(stuck.electron.app.relaunches, 1);
+
+  profile.storage.push({ origin: HOST, type: "localstorage" });
+  await restart(profile);
+  assert.deepEqual(rows(profile), [`${HOST} localstorage`], "the new sign-in survives the start");
+});
+
+test("adding a server back stops when its waiting clear cannot finish, and says so", async () => {
+  const profile = { jar: [], storage: [{ origin: HOST, type: "indexdb" }] };
+  const stuck = await removedAndStuck(profile, { on: true });
+  stuck.dialogs.answer = 1;
+  await add(stuck, HOST);
+  assert.equal(stuck.electron.app.relaunches, 0, "no switch");
+  assert.equal(harness.readSettings().customServer, undefined);
+  assert.equal(waitingRecord().length, 1, "the record still waits");
+  const box = stuck.dialogs.boxes.at(-1);
+  assert.equal(box.type, "warning");
+  assert.match(box.message, /host\.example\.com/);
+});
+
+test("a server listed again with a record still waiting keeps its sign-in at the next start", async () => {
+  const profile = { jar: [], storage: [{ origin: HOST, type: "indexdb" }] };
+  await removedAndStuck(profile, { on: true });
+  // Listed again by a switch that did not settle first, and signed in.
+  const saved = harness.readSettings();
+  fs.writeFileSync(path.join(harness.userData, "settings.json"), JSON.stringify({ ...saved, customServer: HOST, servers: { ...saved.servers } }));
+  profile.storage.push({ origin: HOST, type: "localstorage" });
+  const next = await restart(profile);
+  assert.deepEqual(next.clears.filter((opts) => opts.origin === HOST), [], "its storage is not touched");
+  assert.ok(rows(profile).includes(`${HOST} localstorage`), "still signed in");
+  assert.equal(waitingRecord(), undefined, "and the record is gone");
+});
+
+test("a server added after the failure on the removed host keeps the cookies it shares", async () => {
+  const profile = { jar: [cookie("shared", "host.example.com", true)], storage: [{ origin: HOST, type: "indexdb" }] };
+  await removedAndStuck(profile, { on: true });
+  const other = `${HOST}:8443`;
+  const saved = harness.readSettings();
+  fs.writeFileSync(path.join(harness.userData, "settings.json"), JSON.stringify({ ...saved, servers: { ...saved.servers, [other]: {} } }));
+  await restart(profile);
+  assert.deepEqual(rows(profile), [], "the removed origin's storage goes");
+  assert.deepEqual(names(profile), ["shared"], "but a cookie its host shares with the new server stays");
 });
