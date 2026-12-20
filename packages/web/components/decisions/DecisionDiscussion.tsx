@@ -3,7 +3,7 @@
 // session itself (at the ask, when it is the asker; useJumpToDecisionAsk), where
 // the person talks to it like any other conversation.
 // Every decision surface away from that session draws it: the decision page, the queue card, the
-// change card, a run's page, the line's Talk panel and the Threads page.
+// change card, a run's page, and the line's Talk panel.
 import { useContext } from "react";
 import { MessagesSquare } from "lucide-react";
 import { useT } from "../../hooks/useI18n";
