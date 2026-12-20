@@ -3739,7 +3739,9 @@ export default defineSchema({
     // The one job this machine is kept for (e.g. "Union line"), set by its owner in Settings → Machines or
     // `cast devices reserve`. Automatic placement never picks it (deviceRouting.pickOwnerDevice and every
     // other picker go through isReservedDevice): work reaches it only by name (a --device pick, a move, a
-    // line slot) or because it already runs there. Absent means any work may land here.
+    // line slot, the owner's saved new-session default) or because it already runs there. The saved default
+    // is the person's own word, so newSessionDefaults.defaultDeviceFor and web's intendedMachineId honor it
+    // on a reserved machine on purpose. Absent means any work may land here.
     reserved_for: v.optional(v.string()),
     ...deviceStartQueueFields,
     // Git-plane health per repo with live sessions on this device (gitPlane.ts),
