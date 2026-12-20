@@ -118,8 +118,12 @@ const IDENTITY = /^[A-Za-z0-9](?:[A-Za-z0-9._:+()-]| (?! |$)){0,79}$/;
 const SLUG = /^builtin\/[a-z0-9][a-z0-9._-]{0,119}$/;
 const KIND = /^[a-z][a-z0-9_-]{0,39}$/;
 const CLIENT = /^[a-z][a-z0-9_-]{0,39}$/;
-/** What a key or a token looks like inside a name: a well known prefix, a URL or a long unbroken run. */
-const SECRET_SHAPED = /(?:^|[\s._:+()-])(?:sk|pk|rk|ghp|gho|ghs|xox[a-z]|akia|eyj)[A-Za-z0-9_-]{6,}|:\/\/|www\.|(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}/i;
+/**
+ * What a key or a token looks like inside a name: a vendor's key shape (`sk-`/`pk_`/`rk-` and a long tail, a GitHub token,
+ * a Slack token, an AWS key id, a JWT), a URL or a long unbroken run. A prefix alone is not a key: `skill-creator`,
+ * `sketchbook` and `pkg-update` are names, so each shape needs the separator and the length the real key has.
+ */
+const SECRET_SHAPED = /(?:^|[\s._:+()-])(?:(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[a-z]-[A-Za-z0-9-]{8,}|akia[A-Z0-9]{12,}|eyj[A-Za-z0-9_-]{10,})|:\/\/|www\.|(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}/i;
 const UNSAFE_TEXT = /\/\/|\x00|^arn:/i;
 
 export type SharedCapabilities = { hash: string; collected_at: number; items: Array<Record<string, unknown>>; marketplaces: [] };

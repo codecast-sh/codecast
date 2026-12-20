@@ -234,6 +234,17 @@ describe("the allowlists", () => {
     expect(shareCapabilities({ items })!.items.map((i) => i.name)).toEqual(["shipshape:handle-pr", "Brand Voice (v2)"]);
   });
 
+  test("capabilities: an ordinary name that starts like a key prefix is shared, and a name that is key-shaped is still dropped", () => {
+    const names = ["skill-creator", "plugin-dev:skill-development", "my-skill-builder", "sketchbook", "pkg-update", "rk-helper", "risk-review", "task-runner"];
+    const keys = [
+      ["sk", runOf("Zq81Lm", 20)].join("-"), ["sk", "proj", runOf("Zq81Lm", 24)].join("-"), ["pk", runOf("Zq81Lm", 20)].join("_"), ["rk", "live", runOf("Zq81Lm", 20)].join("_"),
+      `use ${["sk", "ant", "api03", runOf("Zq81Lm", 14)].join("-")}`, ["ghp", runOf("A1b2C3", 36)].join("_"), ["gho", runOf("A1b2C3", 36)].join("_"), ["github", "pat", runOf("A1b2C3", 40)].join("_"),
+      ["xoxb", runOf("1234", 20)].join("-"), ["AKIA", runOf("Q7", 16)].join(""), ["eyJ", runOf("hbGci", 30)].join(""),
+    ];
+    const row = (name: string) => ({ kind: "skill", name, scope: "user", enabled: true });
+    expect(shareCapabilities({ items: [...names, ...keys].map(row) })!.items.map((i) => i.name)).toEqual(names);
+  });
+
   test("capabilities: a plugin is named without its marketplace and one plugin from two marketplaces is one item, a description never rides, a slug is the builtin one or none", () => {
     const row = (over: object) => ({ kind: "plugin", scope: "user", enabled: true, client: "claude", description: "calls https://x.example", ...over });
     const out = shareCapabilities({ items: [row({ name: "plug@market-one" }), row({ name: "plug@market-two" }), row({ name: "@market-only" }), row({ kind: "snippet", name: "tone", slug: "builtin/tone" }), row({ kind: "snippet", name: "other", slug: "../up/x" }), row({ kind: "snippet", name: "third", slug: "team/third" })] })!;
