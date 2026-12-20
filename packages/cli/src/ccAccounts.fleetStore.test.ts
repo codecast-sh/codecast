@@ -27,6 +27,7 @@ import {
   getAccountsHeartbeatPayload,
   switchFleetTo,
 } from "./ccAccounts.js";
+import { launchedOnCurrentFleet } from "./ccFleetState.js";
 import { removePoolProfile } from "./ccPool.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
@@ -139,6 +140,30 @@ describe("fleet store (sandboxed $HOME)", () => {
     await putFleetOn("tok", now);
     expect(JSON.parse(fs.readFileSync(path.join(fleetStoreDir(), ".credentials.json"), "utf-8")).claudeAiOauth.accessToken).toBe(TOKEN);
     expect(launchProfileName(now)).toBe("tok");
+  });
+
+  // A running Claude Code keeps the credential it launched with: a pane started
+  // while the store carried a spent account still spends it after the store
+  // moves, so a recovery continue into it re-parked on the old account's week
+  // (49 sessions on pool-arc, 2026-12-20). The store records when it changed
+  // account, and a pane counts as following it only when launched since.
+  it("records when the store changed account, and a pane launched before then does not follow it", async () => {
+    await putFleetOn("live", now);
+    expect(readFleetState()?.profile_since).toBe(now);
+    // Rewriting the same account (a refreshed bearer) is not a change.
+    await putFleetOn("live", now + 60_000);
+    expect(readFleetState()?.profile_since).toBe(now);
+    const paneOnLive = now + 30_000;
+    expect(launchedOnCurrentFleet(paneOnLive, readFleetState())).toBe(true);
+
+    await putFleetOn("tok", now + 120_000);
+    expect(readFleetState()?.profile_since).toBe(now + 120_000);
+    expect(launchedOnCurrentFleet(paneOnLive, readFleetState())).toBe(false);
+    expect(launchedOnCurrentFleet(now + 120_000, readFleetState())).toBe(true);
+    // A pane adopted from tmux has no launch time: it may hold any account.
+    expect(launchedOnCurrentFleet(undefined, readFleetState())).toBe(false);
+    // A state written before the field existed proves no change.
+    expect(launchedOnCurrentFleet(undefined, { profile: "tok", via: "token", expires_at: now, written_at: now })).toBe(true);
   });
 
   it("a cloud host drops a launch account of its own and launches on the pushed login", () => {

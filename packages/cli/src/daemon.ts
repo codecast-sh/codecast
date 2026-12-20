@@ -149,6 +149,7 @@ import {
   unstampedClaudeHolders,
   type LiveClaudeSession,
 } from "./ccLiveGate.js";
+import { launchedOnCurrentFleet, readFleetState } from "./ccFleetState.js";
 import {
   startAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
@@ -6862,15 +6863,18 @@ export async function killLocalPanesForConversation(
 // auto-resumes. Shared by kill_session and switch_account — the latter recycles
 // limit-blocked sessions so a fresh `claude --resume` re-reads the just-swapped
 // account credential. Extracted verbatim from the kill_session command body.
-/** Whether a conversation's live Claude pane reads the fleet store: true when
- *  it launched on it, false when it holds a credential of its own (a pane from
- *  before the store, or a pinned one), null when no live pane is known (a
- *  continue then resumes it, and the resume lands on the store). */
+/** Whether a conversation's live Claude pane runs on the account the fleet
+ *  store carries now: true when it launched on the store since the store last
+ *  changed account, false when it holds a credential of its own (a pane from
+ *  before the store, a pinned one, or one launched on the store's previous
+ *  account), null when no live pane is known (a continue then resumes it, and
+ *  the resume lands on the store). */
 function paneFollowsFleet(conversationId: string): boolean | null {
   const sessionId = buildReverseConversationCache(readConversationCache())[conversationId];
   const names = new Set([startedSessionTmux.get(conversationId)?.tmuxSession, sessionId ? resumeSessionCache.get(sessionId) : undefined].filter(Boolean));
   const pane = liveClaudeSessions().find((s) => names.has(s.id));
-  return pane ? pane.account === FLEET_GATE_ACCOUNT : null;
+  if (!pane) return null;
+  return pane.account === FLEET_GATE_ACCOUNT && launchedOnCurrentFleet(pane.since, readFleetState());
 }
 
 async function killConversationBackends(
@@ -8819,19 +8823,24 @@ async function executeRemoteCommand(
           }
 
           // The server counts every session on a fleet machine as a follower,
-          // but a `claude` started by hand reads the keychain, not the store,
-          // and would resume on the exhausted account forever. Restart those.
+          // but two kinds would resume on the exhausted account forever: a
+          // `claude` started by hand reads the keychain, not the store, and a
+          // pane launched on the store before it moved keeps the credential it
+          // started with (Claude Code 2.1.353 still answered on the old
+          // account 16 minutes after a move, 2026-12-20). Restart both.
           if (fleetMoved && followIds.length > 0) {
             const reverse = buildReverseConversationCache(readConversationCache());
             const storeDir = fleetStoreDir();
             for (const convId of [...followIds]) {
               const sessionId = reverse[convId];
               const proc = sessionId ? await findSessionProcess(sessionId, "claude") : null;
-              if (!proc || followsCredentialStore(proc.pid, storeDir) !== false) continue;
+              if (!proc) continue;
+              const offStore = followsCredentialStore(proc.pid, storeDir) === false;
+              if (!offStore && paneFollowsFleet(convId) !== false) continue;
               followIds.splice(followIds.indexOf(convId), 1);
               conversationIds.push(convId);
               sessionIds[convId] = sessionId;
-              log(`[ACCOUNTS] ${shortId(sessionId)} (pid ${proc.pid}) is not on the fleet store; restarting it instead of following`);
+              log(`[ACCOUNTS] ${shortId(sessionId)} (pid ${proc.pid}) ${offStore ? "is not on the fleet store" : "launched before the store moved"}; restarting it instead of following`);
             }
           }
 

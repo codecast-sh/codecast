@@ -1600,8 +1600,11 @@ export async function putFleetOn(name: string, now = Date.now()): Promise<FleetS
     throw new CcAccountError(`Profile "${name}" has no setup-token and no live login to put on the fleet — sign into it again from Settings`);
   }
   if ((await readFleetStoreBlob()) !== bearer.blob) await writeFleetStoreBlob(bearer.blob);
+  const before = readFleetState();
+  const profileSince = before?.profile === name ? before.profile_since : now;
   const state: FleetState = {
     profile: name, via: bearer.via, expires_at: bearer.expires_at, written_at: now,
+    ...(profileSince !== undefined ? { profile_since: profileSince } : {}),
     ...(bearer.via === "login" && machine ? { keychain: true as const } : {}),
   };
   atomicWriteFile(fleetStatePath(), JSON.stringify(state), { mode: 0o600 });
