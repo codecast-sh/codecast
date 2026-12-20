@@ -25,7 +25,8 @@ export type CallServerVerdict =
 export function callServerVerdict(stamp: unknown, list: ServerList, defaultUrl: string, activeUrl: string): CallServerVerdict {
   const known = knownServers(list, defaultUrl);
   const target = pushServerTarget(stamp, known, activeUrl);
-  if (target.kind === 'here') return { kind: 'here' };
+  // No flag is passed, so an unstamped ring is the current server's (an older server's), as before.
+  if (target.kind === 'here' || target.kind === 'unstamped') return { kind: 'here' };
   if (target.kind === 'switch') return { kind: 'foreign', host: hostOf(target.url) };
   // Several servers go by this stamp: whose ring it is cannot be told, so it is never answered here.
   if (target.kind === 'ambiguous') return { kind: 'foreign', host: target.host };
