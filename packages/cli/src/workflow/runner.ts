@@ -503,7 +503,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   const answer = async (count: number, at: number, delivery: boolean) => waitOnStation(node, graph, context, cwd, options, undefined, {
     ...subject, sentAtCount: count, sentAt: at, awaitDelivery: delivery, unreadDeliveryAt: at - CLOCK_SKEW_MS, turn: await new SubjectTurn({ cwd, branch: readFrozenChange(context["run_dir"])?.branch ?? context["branch"] ?? null, shortId: subject.shortId, conversationId: subject.conversationId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, note }), taskWaitReadMs: options.taskWaitReadMs }).begin(),
     onPerson: (pin) => waiting(pin === null ? on : { ...on, since: Date.now(), note: pin.slice(0, 600), blocked: true }),
-    onTaskWait: (what) => waiting({ ...on, since: Date.now(), note: `Waiting on ${what}; goes on when ${subject.shortId} next ends a turn` }),
+    onTaskWait: (what) => waiting({ ...on, since: Date.now(), note: `Waiting on ${what}; goes on once that clears or ${subject.shortId} next ends a turn` }),
   }).then((o) => (o === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, `session ${subject.shortId}'s change`) : o));
   // Each wait is kept as it starts, so a resume waits on the same turn.
   const awaiting = (count: number, at: number, delivery: boolean) => (kept.keep({ count, at, delivery }), answer(count, at, delivery));
@@ -1086,7 +1086,7 @@ async function waitOnStation(
     // Only that subject (`onTaskWait`): a writer does not hold the run's task, so the blocker's wake never reaches it.
     const taskWait = subject?.onTaskWait && pinned?.status === "dormant" && !row.is_killed && subject.turn.holdsOn(pinned?.at, row.message_count ?? 0) ? await taskWaiting((route, body) => cliCall(options, route, body), options.taskId) : null;
     if (taskWait) {
-      console.log(`  ${c.yellow}waiting on its task${c.reset}: ${taskWait}; the run goes on when ${shortId} next ends a turn`);
+      console.log(`  ${c.yellow}waiting on its task${c.reset}: ${taskWait}; the run goes on once that clears or ${shortId} next ends a turn`);
       await subject!.onTaskWait!(taskWait);
       person = { at: pinned?.at, count: row.message_count ?? 0, shown: true, task: true };
       continue;

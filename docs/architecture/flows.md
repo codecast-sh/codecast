@@ -404,8 +404,11 @@ such pins ended 8 of 164 Land runs, each needing a person to Ship again). A
 dormant pin answers the station, unless the run's task is held back by an open
 wait or a blocking task not yet closed (`taskWaiting`, parkedClock.ts): its
 change is not ready, so the run holds the same way, clock stopped, its row's
-note naming what the task waits on, until the session's next turn, the one the
-blocker's clearing wakes it for (ct-110065). Only the run's own subject holds
+note naming what the task waits on, until the session's next turn (ct-110065)
+or until the wait clears, which the run reads from the task again once a minute
+(`taskWaitCleared`, subjectTurn.ts): the blocker's clearing does not always wake
+the session, and a session whose dormant pin named the run, not the blocker, as
+its wake has nothing to wake it, so the two waited on each other (ct-115163). Only the run's own subject holds
 so; a writer does not hold the run's task, so no blocker wakes it, and its
 dormant pin answers as before. The session is never reported as a hand of the run,
 so the run's end does not stop it as it stops hands. The runner reads the
