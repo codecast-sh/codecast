@@ -4,12 +4,12 @@ import { STALE_KINDS, staleDays, type StaleCard, type StaleDay, type StaleKind }
 
 const DAY = 86_400_000;
 const KIND_WORDS: Record<StaleKind, string> = {
-  reasked: "re-asked after approval",
-  dismissed_moved_on: "dismissed after its session moved on",
+  reasked: "re-asked after approval, with no new reason",
+  dismissed_settled: "dismissed after it was settled elsewhere",
   pending_on_closed_task: "waiting on a done or dropped task",
   hidden_waiting: "hidden while its run waits",
 };
-const KIND_HEAD: Record<StaleKind, string> = { reasked: "Re-asked", dismissed_moved_on: "Dismissed", pending_on_closed_task: "Task closed", hidden_waiting: "Hidden" };
+const KIND_HEAD: Record<StaleKind, string> = { reasked: "Re-asked", dismissed_settled: "Settled", pending_on_closed_task: "Task closed", hidden_waiting: "Hidden" };
 
 export type StaleReport = { person: string | null; since: number; now: number; read: number; days: StaleDay[] };
 
