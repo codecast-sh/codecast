@@ -16,12 +16,21 @@
 # still running then is stopped here, since a Verify the runner kills exits
 # 124 and reads as a failed check. Then it ends as 2, and the stop's last line
 # repeats which machines the last ask tried, kept from its stderr as it streams.
+# A project that passed stays passed: the tree does not change inside Verify, so
+# the next ask names only the projects still without a verdict. Asking for all of
+# them again let cast check stop this tree's idle watchers that had passed, to
+# make room for the rest, and rebuild them on the next ask: every project passed
+# at some point and the hour still ran out (ct-112332).
 wait_s="${FLOW_CHECK_WAIT_S:-3500}"
 pause_s="${FLOW_CHECK_PAUSE_S:-60}"
 elsewhere=()
 cast check --help 2>/dev/null | grep -q -- "--elsewhere" && elsewhere=(--elsewhere)
 err="$(mktemp "${TMPDIR:-/tmp}/flow-check.XXXXXX")"
-trap 'rm -f "$err" "$err.stopped"' EXIT
+trap 'rm -f "$err" "$err.out" "$err.stopped"' EXIT
+# The projects to judge (the ones asked for, else the ones the first ask said it
+# was checking), and the ones that have passed so far.
+selected=("$@")
+passed=" "
 # The machines the last finished ask tried: an ask the deadline stops has not
 # named them yet, and its tee has already emptied $err.
 tried=""
@@ -33,7 +42,8 @@ left() { echo $((wait_s - (SECONDS - began))); }
 ask() {
   rm -f "$err.stopped"
   set -m
-  ( { cast check "${elsewhere[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; } 3>&1; exit "${PIPESTATUS[0]}" ) &
+  : > "$err.out"
+  ( { { cast check "${elsewhere[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
   local pid=$!
   set +m
   ( while kill -0 "$pid" 2>/dev/null; do
@@ -46,10 +56,22 @@ ask() {
   kill "$dog" 2>/dev/null
   wait "$dog" 2>/dev/null
   [ -e "$err.stopped" ] && return 142
-  local named
+  local named p
   named="$(grep -o 'no machine could check.*' "$err" | tail -1)"
   [ -n "$named" ] && tried="$named"
+  if [ "${#selected[@]}" -eq 0 ]; then
+    read -r -a selected <<< "$(sed -n 's/^ *checking \([^;]*\).*/\1/p' "$err" | head -1 | tr -d ',')"
+  fi
+  for p in $(sed -n 's/^✓ \([A-Za-z0-9_-]*\): 0 errors.*/\1/p' "$err.out"); do
+    [[ "$passed" == *" $p "* ]] || passed+="$p "
+  done
   return "$code"
+}
+# The selected projects that have no pass yet; empty when it is not known which
+# were selected, so the next ask is the same as the first.
+unjudged() {
+  local p
+  for p in "${selected[@]}"; do [[ "$passed" == *" $p "* ]] || echo "$p"; done
 }
 # No room anywhere yet: a later ask may find it. A bare 2 (projects that do not
 # resolve, an old cast that never looked elsewhere) would only say the same again.
@@ -83,6 +105,16 @@ while :; do
     exit "$code"
   fi
   tries=$((tries + 1))
-  ask "$@"
+  left_over=($(unjudged))
+  if [ "${#selected[@]}" -gt 0 ] && [ "${#left_over[@]}" -eq 0 ]; then
+    echo "flow-check: every project passed across $((tries - 1)) asks (${selected[*]})" >&2
+    exit 0
+  fi
+  if [ "${#selected[@]}" -gt 0 ]; then
+    kept="${passed# }"; echo "flow-check: kept the passes of ${kept% }; asking for ${left_over[*]}" >&2
+    ask "${left_over[@]}"
+  else
+    ask "$@"
+  fi
   code=$?
 done

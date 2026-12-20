@@ -25,19 +25,24 @@ const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-check-"));
 afterAll(() => fs.rmSync(fakeDir, { recursive: true, force: true }));
 // A `cast` that logs each call's arguments and exits with the next code from the list. Its help names --elsewhere only
 // when FAKE_CAST_ELSEWHERE is set, as a cast from before ct-112974 does not, and a help call is not an ask. An ask
-// writes a line to stdout and FAKE_CAST_STDERR (when set) to stderr.
+// writes a line to stdout and FAKE_CAST_STDERR (when set) to stderr, then the n-th ask's own stdout and stderr when
+// the case gives them (`said`).
 fs.writeFileSync(
   path.join(fakeDir, "cast"),
-  '#!/usr/bin/env bash\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(wc -l < "$FAKE_CAST_LOG")\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
+  '#!/usr/bin/env bash\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(wc -l < "$FAKE_CAST_LOG")\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\n[ -f "$FAKE_CAST_EXITS.out$n" ] && cat "$FAKE_CAST_EXITS.out$n"\n[ -f "$FAKE_CAST_EXITS.err$n" ] && cat "$FAKE_CAST_EXITS.err$n" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
   { mode: 0o755 },
 );
 
 let run = 0;
 /** Runs the [verify] command the way `cast ws check` does (bash -c, in the worktree), with `cast check` exiting `exits` in turn. */
-function verify(exits: number[], opts: { elsewhere?: boolean; stderr?: string; env?: Record<string, string> } = {}) {
+function verify(exits: number[], opts: { elsewhere?: boolean; stderr?: string; env?: Record<string, string>; said?: Array<{ out?: string; err?: string }> } = {}) {
   const log = path.join(fakeDir, `log-${++run}`);
   const exitsFile = path.join(fakeDir, `exits-${run}`);
   fs.writeFileSync(exitsFile, exits.join("\n") + "\n");
+  (opts.said ?? []).forEach((said, i) => {
+    if (said.out) fs.writeFileSync(`${exitsFile}.out${i + 1}`, said.out + "\n");
+    if (said.err) fs.writeFileSync(`${exitsFile}.err${i + 1}`, said.err + "\n");
+  });
   const r = spawnSync("bash", ["-c", readVerifyCommand(REPO)!], {
     cwd: REPO,
     encoding: "utf-8",
@@ -78,6 +83,25 @@ describe("codecast's change-flow Check", () => {
       expect([r.exit, r.asks.length]).toEqual([verdict, 5]);
     }
     expect(verify([75, 0]).stderr).toContain("cast check exited 75 with no verdict (no room yet); asking again");
+  });
+
+  // ct-112332: each ask named all six projects, so cast check stopped this tree's idle watchers that had passed to make
+  // room for the rest, and rebuilt them on the next ask. Every project passed at some point and the hour still ran out.
+  test("a project that passed stays passed: the next ask names only the projects still without a verdict", () => {
+    const checking = "  checking cli, web, convex, mobile, sim, evals; skipped playground: none of the 13 files changed";
+    const ok = (...ps: string[]) => ps.map((p) => `✓ ${p}: 0 errors (pass 0s old, watcher started by this call)`).join("\n");
+    const r = verify([75, 75, 0], { elsewhere: true, said: [{ out: ok("cli", "web", "convex"), err: checking }, { out: ok("mobile", "sim") }, { out: ok("evals") }] });
+    expect([r.exit, r.asks]).toEqual([0, ["check --elsewhere", "check --elsewhere mobile sim evals", "check --elsewhere evals"]]);
+    expect(r.stderr).toContain("flow-check: kept the passes of cli web convex; asking for mobile sim evals");
+    // The last project passes on an ask that still exits 75 for no room: every project has its pass, so Check passes.
+    const late = verify([75, 75, 75], { said: [{ out: ok("cli", "web"), err: checking }, { out: ok("convex", "mobile", "sim", "evals") }] });
+    expect([late.exit, late.asks.length]).toEqual([0, 2]);
+    expect(late.stderr).toContain("flow-check: every project passed across 2 asks (cli web convex mobile sim evals)");
+    // A type error in a later ask is the change's.
+    expect(verify([75, 1], { said: [{ out: ok("cli"), err: checking }, { out: "✗ web: 2 errors" }] }).exit).toBe(1);
+    // A project with errors is never counted as passed.
+    const red = verify([75, 75, 0], { said: [{ out: `${ok("cli")}\n✗ web: 3 errors`, err: checking }] });
+    expect(red.asks[1]).toBe("check web convex mobile sim evals");
   });
 
   test("70 (a watcher died, bun or tsc missing) gets one more ask, not a wait: waiting installs no tool", () => {
