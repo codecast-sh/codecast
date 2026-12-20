@@ -10634,7 +10634,7 @@ export function _resetChildAuqProbeCacheForTests(): void {
 export async function buildAskingParents(
   ctx: any,
   childrenByParent: Map<string, any[]>,
-  maps: Pick<InboxSessionMaps, "liveConvIds" | "agentStatusMap" | "openTasksMap"> & Partial<Pick<InboxSessionMaps, "lastHeartbeatMap">>,
+  maps: InboxSessionMaps,
   now: number,
   alreadyAsking?: Pick<ReadonlySet<string>, "has">,
   // Whether a child is still in the pool at instant t (default: always). A
@@ -10651,6 +10651,12 @@ export async function buildAskingParents(
   const probedAuqOpen = new Map<string, boolean>();
   const probes: Array<{ pid: string; cid: string; convId: Id<"conversations">; key: string; at: number }> = [];
   const probeKey = (c: any) => `${c._id.toString()}:${c.message_count ?? 0}`;
+  // The child's own row facts at t, read as if its newest message were an
+  // open poll: the probe gate asks them whether that poll would ask, and
+  // liftUntil reads its deadlines from the same facts.
+  const pollFactsAt = (c: any, t: number) => deriveLivenessAt(
+    c, maps, { lastMsgRole: c.last_message_role, lastUserMessage: c.last_message_preview || null, auqOpen: true }, null, t,
+  );
   // What a child's status says about its ask at instant t: a permission
   // prompt, a status under which an AskUserQuestion poll may be open, or none.
   const childAskAt = (c: any, t: number): "permission" | "poll" | null => {
@@ -10663,8 +10669,13 @@ export async function buildAskingParents(
     if (status === "permission_blocked") return "permission";
     // Only a child with content can hold an AskUserQuestion poll: an empty
     // one never spends the probe's message read.
-    if ((c.message_count ?? 0) > 0 && status !== undefined && status !== "idle") return "poll";
-    return null;
+    if ((c.message_count ?? 0) === 0 || status === undefined || status === "idle") return null;
+    // An open poll lifts the parent only where it would ask on the child's own
+    // row: deriveLiveAt reads a poll as awaiting input only while the child is
+    // not idle (or is hibernated). A settled child (done, dormant, stopped
+    // past its grace) cannot be asking, so it never spends a probe. Idle is
+    // monotone in time, so a child that cannot ask at t cannot ask later.
+    return pollFactsAt(c, t).awaiting_input ? "poll" : null;
   };
   for (const [pid, children] of childrenByParent) {
     if (alreadyAsking?.has(pid)) { asking.add(pid); continue; }
@@ -10720,8 +10731,9 @@ export async function buildAskingParents(
   // child asks.
   const liftUntil = (pid: string): number | null => {
     if (!asking.has(pid)) return null;
-    const deadlines = (childrenByParent.get(pid) ?? []).flatMap((c) =>
-      rowLiveDeadlines({ updated_at: c.updated_at, last_heartbeat: maps.lastHeartbeatMap?.get(c._id.toString()) ?? null }));
+    // Every instant a child's ask can end: its status-change grace and its
+    // daemon's deadline as well as its update and heartbeat times.
+    const deadlines = (childrenByParent.get(pid) ?? []).flatMap((c) => rowLiveDeadlines(pollFactsAt(c, now)));
     const ahead = [...new Set(deadlines.filter((d): d is number => d != null && d > now))].sort((a, b) => a - b);
     return ahead.find((d) => !askingAt(pid, d)) ?? null;
   };
