@@ -15,7 +15,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { teamVisibleConvTeam } from "./privacy";
-import { conversationOfSessionRef } from "./conversationSessionLookup";
+import { conversationOfSessionRef, sharedSessionRefError } from "./conversationSessionLookup";
 import { nextShortId } from "./counters";
 import type { Doc, Id } from "./_generated/dataModel";
 import { liveRoleByHandle, userCanAccessRole, userCanAdminRole, type ScopedSeat } from "./lib/orgAccess";
@@ -152,6 +152,8 @@ export async function createStackCore(
   let teamId = args.team_id;
   if (!teamId && args.session_id) {
     const conversation = await conversationOfSessionRef(ctx, args.session_id, userId);
+    const shared = conversation ? await sharedSessionRefError(ctx, args.session_id, conversation, userId) : null;
+    if (shared) return { error: shared };
     if (conversation) teamId = teamVisibleConvTeam(conversation) ?? undefined;
   }
   if (teamId) {

@@ -113,3 +113,69 @@ test("a comment from a session named by short id is that session's, not a loose 
   const comment = await t.run(async (ctx) => ctx.db.get(said.comment_id));
   expect(String((comment as any)?.decision_session_id)).toBe(convId);
 });
+
+// ct-86756: a Build hand called itself by its short id, which a newer session of the same person shared; its presenter
+// asked "for session <short id>", the newest twin took the card, and the run's gate, asking the hand, found none.
+test("a card asked by a short id two of the caller's sessions share is refused, naming each; a distinct ref lands it", async () => {
+  const t = convexTest(schema, allModules);
+  backends.push(t);
+  const now = Date.now();
+  const { hand, twin, short } = await t.run(async (ctx) => {
+    const ana = await ctx.db.insert("users", { name: "Ana" } as any);
+    await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
+    const row = (session_id: string, title: string) => ({
+      user_id: ana, agent_type: "claude_code", session_id, title,
+      started_at: now, updated_at: now, message_count: 3, is_private: true, status: "active", project_path: "/repo",
+    });
+    const hand = await ctx.db.insert("conversations", row("sess-hand", "Grader decline bug") as any);
+    const twin = await ctx.db.insert("conversations", row("sess-twin", "Review reach") as any);
+    const short = String(hand).slice(0, 7);
+    await ctx.db.patch(hand, { short_id: short } as any);
+    await ctx.db.patch(twin, { short_id: short } as any);
+    return { hand: String(hand), twin: String(twin), short };
+  });
+  const options = [{ label: "Ship", description: "x" }, { label: "No", description: "y" }];
+  const refused = await t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: short, question: "Ship it?", options });
+  // Each twin is named by a ref that reaches it alone.
+  const handRef = /(\S+) \(Grader decline bug\)/.exec(refused.error ?? "")?.[1] ?? "";
+  const twinRef = /(\S+) \(Review reach\)/.exec(refused.error ?? "")?.[1] ?? "";
+  expect(hand.startsWith(handRef) && handRef.length > short.length).toBe(true);
+  expect(twin.startsWith(twinRef) && twinRef.length > short.length).toBe(true);
+  expect(await t.run(async (ctx) => (await ctx.db.query("session_decisions").collect()).length)).toBe(0);
+  for (const ref of [handRef, hand, "sess-hand"]) {
+    const asked = await t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: ref, question: `Ship it (${ref})?`, options });
+    expect(asked.error).toBeUndefined();
+    const stored: any = await t.run(async (ctx) => ctx.db.get(asked.id));
+    expect(String(stored.conversation_id)).toBe(hand);
+    await t.mutation(api.sessionDecisions.withdraw, { api_token: TOKEN, decision_id: asked.id, session_id: ref });
+  }
+});
+
+// The name a session learns for itself is what `cast state` echoes; with a twin it is the ref that reaches it alone.
+test("pinning a state echoes a ref that reaches the session alone when its short id is shared", async () => {
+  const t = convexTest(schema, allModules);
+  backends.push(t);
+  const now = Date.now();
+  const { hand, short } = await t.run(async (ctx) => {
+    const ana = await ctx.db.insert("users", { name: "Ana" } as any);
+    await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
+    const row = (session_id: string) => ({
+      user_id: ana, agent_type: "claude_code", session_id, title: session_id,
+      started_at: now, updated_at: now, message_count: 3, is_private: true, status: "active", project_path: "/repo",
+    });
+    const hand = await ctx.db.insert("conversations", row("sess-pin-hand") as any);
+    const short = String(hand).slice(0, 7);
+    await ctx.db.patch(hand, { short_id: short } as any);
+    return { hand: String(hand), short };
+  });
+  const alone = await t.mutation(api.conversations.setThreadState, { api_token: TOKEN, session: "sess-pin-hand", text: "Building", status: "working" } as any);
+  expect(alone.short_id).toBe(short);
+  await t.run(async (ctx) => {
+    const ana = (await ctx.db.query("users").first())!._id;
+    const twin = await ctx.db.insert("conversations", { user_id: ana, agent_type: "claude_code", session_id: "sess-pin-twin", title: "twin", started_at: now, updated_at: now, message_count: 1, is_private: true, status: "active", project_path: "/repo" } as any);
+    await ctx.db.patch(twin, { short_id: short } as any);
+  });
+  const shared = await t.mutation(api.conversations.setThreadState, { api_token: TOKEN, session: "sess-pin-hand", text: "Building", status: "working" } as any);
+  expect(shared.short_id.length).toBeGreaterThan(short.length);
+  expect(hand.startsWith(shared.short_id)).toBe(true);
+});

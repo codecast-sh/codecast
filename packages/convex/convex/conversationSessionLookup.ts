@@ -275,3 +275,24 @@ export const conversationOfSessionRef = async (
     .first();
   return exact ?? (await findConversationByAnyRefWhere(ctx, ref, () => true, callerFirst(authUserId)));
 };
+
+// Why `ref` cannot name the session a write files something under, or null when it can. A short id that several of
+// the caller's own sessions share names none of them: conversationOfSessionRef hands back the newest twin, and a card
+// asked that way lands in a session that never asked it (ct-86756: a Build hand's presenter asked "for session
+// jx7agpk", a newer session of the same person took the card, and the run's gate, asking the hand, found none). The
+// error names each twin by a ref that reaches it.
+export const sharedSessionRefError = async (
+  ctx: LookupCtx,
+  ref: string,
+  chosen: LookupRecord,
+  authUserId: { toString(): string } | string
+): Promise<string | null> => {
+  const rank = callerFirst(authUserId);
+  const twins = (await otherShortIdMatches(ctx, ref, chosen)).filter((c) => rank(c) === rank(chosen));
+  if (!twins.length) return null;
+  const named = await Promise.all([chosen, ...twins].map(async (c) => {
+    const distinct = await distinctShortRef(ctx, c);
+    return `${distinct === ref.trim() ? String(c._id) : distinct}${c.title ? ` (${c.title})` : ""}`;
+  }));
+  return `${ref.trim()} names ${named.length} of your sessions: ${named.join(", ")}. Pass the one you mean by its longer ref, or leave --session off inside that session.`;
+};
