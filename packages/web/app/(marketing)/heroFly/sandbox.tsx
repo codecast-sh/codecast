@@ -70,6 +70,7 @@ import { TaskActiveSessionsOverride } from "@/components/tasks/taskActiveSession
 import { FeedTriageOff } from "@/hooks/useFeedCardTriage";
 import { InstalledAppsOff } from "@/hooks/useInstalledApps";
 import { useWatchEffect } from "@/hooks/useWatchEffect";
+import { InertLinks } from "@/lib/inertLinks";
 import { heroConvexStub } from "./convexStub";
 import { HERO_ENTITIES } from "./fixtures";
 
@@ -135,11 +136,17 @@ const NO_ACTIVE_SESSIONS = {};
 /** The toolbars never act, so they never show. */
 const HERO_CSS = `.hero-sandbox ${INERT.split(",").join(",.hero-sandbox ")}{display:none!important}`;
 
-/** The page's router is masked first, since a router refuses to mount inside another. */
+/**
+ * The page's router is masked first, since a router refuses to mount inside another.
+ * Its links render without an href: the film's sidebar and pills would otherwise
+ * hand crawlers ~25 links into the signed-in app as the homepage's own.
+ */
 function HeroRouter({ children }: { children: ReactNode }) {
   return (
     <UNSAFE_LocationContext.Provider value={null as never}>
-      <MemoryRouter initialEntries={["/inbox"]}>{children}</MemoryRouter>
+      <MemoryRouter initialEntries={["/inbox"]}>
+        <InertLinks.Provider value={true}>{children}</InertLinks.Provider>
+      </MemoryRouter>
     </UNSAFE_LocationContext.Provider>
   );
 }

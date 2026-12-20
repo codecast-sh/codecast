@@ -1,4 +1,5 @@
 import type { SeoEntry } from "./seoRoutes";
+import { SITE_LINKS } from "./siteLinks";
 
 /**
  * The <head> tags a page goes out with when the server, not the SPA, names it.
@@ -13,9 +14,25 @@ export function escapeHtml(s: string): string {
 }
 
 /**
- * JSON-LD for the crawler snapshots: SoftwareApplication on the homepage,
- * Article on blog posts and guides. Kept to fields we can fill truthfully from
- * the SEO manifest — no invented ratings or review counts.
+ * The site's identity for search engines: its name, logo and the profiles that
+ * are ours. Other things are called CodeCast (a podcast, a learning tool, an
+ * anime term), and these are what tell Google which one codecast.sh is.
+ */
+function organization(siteUrl: string): Record<string, unknown> {
+  return {
+    "@type": "Organization",
+    "@id": `${siteUrl}/#organization`,
+    name: "Codecast",
+    url: siteUrl,
+    logo: `${siteUrl}/logo-final.png`,
+    sameAs: [SITE_LINKS.githubOrg, SITE_LINKS.githubRepo, SITE_LINKS.x, SITE_LINKS.appStore, SITE_LINKS.chromeExtension],
+  };
+}
+
+/**
+ * JSON-LD for the crawler snapshots: the site, its organization and the app on
+ * the homepage, Article on blog posts and guides. Kept to fields we can fill
+ * truthfully from the SEO manifest — no invented ratings or review counts.
  */
 function jsonLd(entry: SeoEntry, siteUrl: string): string | null {
   const url = entry.path === "/" ? siteUrl : `${siteUrl}${entry.path}`;
@@ -23,14 +40,27 @@ function jsonLd(entry: SeoEntry, siteUrl: string): string | null {
   if (entry.path === "/") {
     data = {
       "@context": "https://schema.org",
-      "@type": "SoftwareApplication",
-      name: "Codecast",
-      applicationCategory: "DeveloperApplication",
-      operatingSystem: "macOS, Linux, Windows, iOS, Web",
-      description: entry.description,
-      url: siteUrl,
-      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-      publisher: { "@type": "Organization", name: "codecast", url: siteUrl },
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "@id": `${siteUrl}/#website`,
+          name: "Codecast",
+          alternateName: ["codecast.sh"],
+          url: siteUrl,
+          publisher: { "@id": `${siteUrl}/#organization` },
+        },
+        organization(siteUrl),
+        {
+          "@type": "SoftwareApplication",
+          name: "Codecast",
+          applicationCategory: "DeveloperApplication",
+          operatingSystem: "macOS, Linux, Windows, iOS, Web",
+          description: entry.description,
+          url: siteUrl,
+          offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+          publisher: { "@id": `${siteUrl}/#organization` },
+        },
+      ],
     };
   } else if (entry.path.startsWith("/blog/") || entry.path.startsWith("/documentation/") || entry.path.startsWith("/compare/")) {
     data = {
@@ -40,7 +70,7 @@ function jsonLd(entry: SeoEntry, siteUrl: string): string | null {
       description: entry.description,
       url,
       ...(entry.published ? { datePublished: entry.published } : {}),
-      publisher: { "@type": "Organization", name: "codecast", url: siteUrl },
+      publisher: { "@type": "Organization", "@id": `${siteUrl}/#organization`, name: "Codecast", url: siteUrl },
     };
   } else {
     return null;

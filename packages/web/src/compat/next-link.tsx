@@ -1,8 +1,9 @@
 import { Link as RRLink, useNavigate } from "react-router";
-import { forwardRef, useCallback, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { forwardRef, useCallback, useContext, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { interceptSettingsNav, shouldUseTabRouting, tabNavigate } from "./tabRouting";
 import { divertNavigation } from "@/lib/openIntent";
 import { openInPinnedStage } from "@/lib/stage";
+import { InertLinks } from "@/lib/inertLinks";
 
 interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {
   href: string;
@@ -14,6 +15,7 @@ interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"
 
 const Link = forwardRef<HTMLAnchorElement, LinkProps>(
   ({ href, prefetch, replace, scroll, onClick, ...props }, ref) => {
+    const inert = useContext(InertLinks);
     const navigate = useNavigate();
     const handleClick = useCallback((e: React.MouseEvent<HTMLAnchorElement>) => {
       if (onClick) onClick(e);
@@ -45,6 +47,7 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(
       }
     }, [href, onClick, replace, navigate]);
 
+    if (inert) return <a ref={ref} onClick={onClick} {...props} />;
     if (href.startsWith("http") || href.startsWith("mailto:") || href.startsWith("#")) {
       return <a href={href} ref={ref} onClick={onClick} {...props} />;
     }

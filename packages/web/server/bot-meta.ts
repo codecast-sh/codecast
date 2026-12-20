@@ -31,8 +31,11 @@ const SOCIAL_BOT_PATTERNS = [
 ];
 
 const CRAWLER_PATTERNS = [
-  // Search engines
-  "Googlebot", "bingbot", "Applebot", "DuckDuckBot", "Baiduspider",
+  // Search engines. Google crawls under several names besides Googlebot: the
+  // URL Inspection live test (Google-InspectionTool), GoogleOther, and the
+  // ads and shopping checkers. Each of them otherwise gets the SPA shell with
+  // the homepage's title and no canonical, on every URL.
+  "Googlebot", "Google-InspectionTool", "GoogleOther", "AdsBot-Google", "Storebot-Google", "bingbot", "Applebot", "DuckDuckBot", "Baiduspider",
   "YandexBot", "Yeti", "SeznamBot",
   // AI / LLM crawlers — none of them execute JavaScript, so the prerendered
   // snapshots are the only codecast content they can ever ingest.

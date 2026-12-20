@@ -329,6 +329,10 @@ describe("hero sandbox isolation", () => {
       expect(click.defaultPrevented, "a click on a link React does not own").toBe(true);
       stray.remove();
 
+      // The film's links draw without an href, so the homepage lists no signed-in app route (/threads, /vault, /pr/…) to crawlers.
+      const hrefs = [...host.querySelectorAll("[data-hero-sandbox] a[href^=\"/\"]")].map((a) => a.getAttribute("href"));
+      expect(hrefs, "site paths linked from inside the hero").toEqual([]);
+
       // Every surface and region rendered, and no part fell into its boundary.
       for (const s of SURFACES) for (const name of Object.keys(s.regions)) expect(host.querySelector(`[data-region="${s.id}.${name}"]`), `${s.id}.${name}`).not.toBeNull();
       expect(errors.filter((e) => e.includes("ErrorBoundary:HeroFlythrough")), "no part failed").toEqual([]);

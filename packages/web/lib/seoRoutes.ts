@@ -64,7 +64,7 @@ const STATIC_ENTRIES: SeoEntry[] = [
   },
   {
     path: "/documentation",
-    title: "Documentation — Codecast",
+    title: "Codecast docs: set up and use the app",
     description:
       "Install the cast CLI, sync every agent session to one searchable place, and give your agents shared memory. Setup, commands, and deep guides.",
   },

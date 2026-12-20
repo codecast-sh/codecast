@@ -22,6 +22,17 @@ describe("seoHead", () => {
     expect(buildHead(seoFor("/")!, SITE_URL)).toContain('"@type":"SoftwareApplication"');
   });
 
+  test("the homepage names the site and its organization, with the profiles that are ours", () => {
+    const head = buildHead(seoFor("/")!, SITE_URL);
+    const ld = JSON.parse(head.match(/<script type="application\/ld\+json">(.*?)<\/script>/)![1]);
+    const types = ld["@graph"].map((n: { "@type": string }) => n["@type"]);
+    expect(types).toEqual(["WebSite", "Organization", "SoftwareApplication"]);
+    const org = ld["@graph"][1];
+    expect(org.name).toBe("Codecast");
+    expect(org.sameAs).toContain("https://github.com/codecast-sh/codecast");
+    expect(org.sameAs).toContain("https://apps.apple.com/app/id6757820850");
+  });
+
   test("an explicit url replaces the path as the canonical", () => {
     const head = buildHead({ path: "/r/o/n/blob/main", url: `${SITE_URL}/r/o/n/blob/main?path=a`, title: "t", description: "d" }, SITE_URL);
     expect(head).toContain('<link rel="canonical" href="https://codecast.sh/r/o/n/blob/main?path=a" />');
