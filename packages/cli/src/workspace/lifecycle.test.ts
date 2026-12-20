@@ -896,6 +896,32 @@ range = 100
     expect(execSync("git status --porcelain", { cwd: repoRoot, encoding: "utf8" })).toBe("");
   });
 
+  // ct-114957: a cloud worktree's input snapshot was its only copy of the env files, so tools run from the host's main
+  // checkout (the land gate's approval check) found no .env there and failed on a missing model key.
+  test("a worktree acquired from an input snapshot fills the main checkout's missing env files and overwrites none", async () => {
+    withManifest();
+    fs.appendFileSync(path.join(repoRoot, ".gitignore"), ".env.local\n");
+    fs.writeFileSync(path.join(repoRoot, "tracked.env"), "tracked\n");
+    execSync("git add . && git commit -q -m more", { cwd: repoRoot });
+    fs.rmSync(path.join(repoRoot, "tracked.env"));
+    fs.writeFileSync(path.join(repoRoot, ".env.local"), "host copy\n");
+    const inputs = fs.mkdtempSync(path.join(os.tmpdir(), "ws-iso-inputs-"));
+    extraRepos.push(inputs);
+    fs.mkdirSync(path.join(inputs, ".codecast"));
+    fs.writeFileSync(path.join(inputs, ".codecast/workspace.toml"), manifest.replace('copy = [".env"]', 'copy = [".env", ".env.local", "tracked.env"]'));
+    for (const f of [".env", ".env.local", "tracked.env"]) fs.writeFileSync(path.join(inputs, f), "laptop copy\n");
+    fs.writeFileSync(path.join(inputs, "CLAUDE.local.md"), "laptop notes\n");
+    const r = await acquireWorkspace(repoRoot, "iso", { inputRoot: inputs, skipSetup: true, skipHooks: true, skipPool: true, noPortProbe: true });
+    expect(fs.readFileSync(path.join(r.workspace.path, ".env"), "utf8")).toBe("laptop copy\n");
+    // The root lacked .env: seeded from the snapshot.
+    expect(fs.readFileSync(path.join(repoRoot, ".env"), "utf8")).toBe("laptop copy\n");
+    // The root's own copy stands; a tracked path is never written; agent config is not the team's env.
+    expect(fs.readFileSync(path.join(repoRoot, ".env.local"), "utf8")).toBe("host copy\n");
+    expect(fs.existsSync(path.join(repoRoot, "tracked.env"))).toBe(false);
+    expect(fs.existsSync(path.join(repoRoot, "CLAUDE.local.md"))).toBe(false);
+    expect(execSync("git status --porcelain", { cwd: repoRoot, encoding: "utf8" })).toBe(" D tracked.env\n");
+  });
+
   test("branch follows HEAD across runs; validateWorkspace and heal pass after a branch switch", async () => {
     withManifest();
     await acquireRootCheckout(repoRoot, { skipSetup: true });

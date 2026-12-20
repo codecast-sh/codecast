@@ -30,7 +30,7 @@ import {
   launchChrome,
   stopChrome,
 } from "./chrome.js";
-import { copyFiles } from "./copy.js";
+import { copyFiles, seedRootFromInputs } from "./copy.js";
 import {
   WORKSPACES_STATE_DIR,
   listStates,
@@ -45,7 +45,7 @@ import { buildHookEnv, runHook } from "./hooks.js";
 import { PortAllocationError, allocatePorts, computePorts, isPortFree, portsToEnv } from "./ports.js";
 import { judgeStaleReservations, noteReclaimed, partitionReservations, readReservations, withPortReservations, withWorkspaceOperation, type PortReservation, type StaleJudgments } from "./portReservations.js";
 import { portExhaustion, withoutPorts } from "./portRelease.js";
-import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
+import { declaredManifest, MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { runSetup } from "./setup.js";
 import { moveToTrash, sweepTrashDetached } from "./trash.js";
@@ -608,6 +608,8 @@ function copyWorkspaceFiles(
 ): void {
   copyFiles(manifest, inputRoot ?? repoRoot, worktreePath, { log: () => {} });
   if (!inputRoot) return;
+  // The host's main checkout gets the declared env files it lacks from the same snapshot (ct-114957).
+  seedRootFromInputs(declaredManifest(repoRoot, inputRoot), inputRoot, repoRoot, { log: () => {} });
   const source = path.join(inputRoot, MANIFEST_REL_PATH);
   const dest = path.join(worktreePath, MANIFEST_REL_PATH);
   if (fs.existsSync(source) && (freshWorktree || !fs.existsSync(dest))) {

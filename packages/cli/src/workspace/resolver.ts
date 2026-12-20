@@ -38,6 +38,11 @@ export { MANIFEST_REL_PATH };
  * file granularity so a worktree — local or cloud — starts with them.
  */
 export function resolveManifest(repoRoot: string, inputRoot = repoRoot): WorkspaceManifest {
+  return withAgentConfigCopies(declaredManifest(repoRoot, inputRoot), inputRoot ?? repoRoot, { isInputRoot: inputRoot !== repoRoot });
+}
+
+/** The manifest the project declares (detection merged with .codecast/workspace.toml), before agent config is added to its copy list. */
+export function declaredManifest(repoRoot: string, inputRoot = repoRoot): WorkspaceManifest {
   const detected = detectProject(repoRoot);
   if (inputRoot !== repoRoot) {
     // The input root is the checkout files are taken from, so its copy and
@@ -47,7 +52,7 @@ export function resolveManifest(repoRoot: string, inputRoot = repoRoot): Workspa
     detected.setup.share = fromInput.setup.share;
   }
   const file = parseManifest(path.join(inputRoot, MANIFEST_REL_PATH));
-  return withAgentConfigCopies(mergeManifests(detected, file), inputRoot ?? repoRoot, { isInputRoot: inputRoot !== repoRoot });
+  return mergeManifests(detected, file);
 }
 
 export const AGENT_CONFIG_COPY_CANDIDATES: readonly string[] = [
