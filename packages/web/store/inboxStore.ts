@@ -1640,8 +1640,8 @@ export type SessionDecisionItem = {
   /** A pointer card (a staffing proposal's): answering clears it and
    *  delivers nothing into the session. */
   silent?: boolean;
-  // withdrawn: the agent took its question back (`cast decide cancel`). suggested: an observer row, never a queue card.
-  status: "pending" | "answered" | "dismissed" | "withdrawn" | "checking" | "suggested";
+  // withdrawn: the agent took its question back (`cast decide cancel`).
+  status: "pending" | "answered" | "dismissed" | "withdrawn" | "checking";
   answer_index?: number;
   answer_text?: string;
   // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.
