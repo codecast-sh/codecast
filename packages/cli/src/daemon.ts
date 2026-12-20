@@ -10236,7 +10236,7 @@ async function executeRemoteCommand(
         const parsed = commandArgs ? JSON.parse(commandArgs) : {};
         const decisionId: string | undefined = typeof parsed.decision_id === "string" ? parsed.decision_id : undefined;
         const argv: string[] | null = Array.isArray(parsed.argv) && parsed.argv.every((a: unknown) => typeof a === "string") ? parsed.argv : null;
-        if (!decisionId || !argv?.length || argv[0] === "decide") {
+        if (!decisionId || !argv?.length || argv.find((a, i) => !a.startsWith("-") && argv[i - 1] !== "--server") === "decide") {
           error = "run_cast: missing decision_id or argv";
           break;
         }

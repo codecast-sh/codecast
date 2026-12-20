@@ -19,6 +19,14 @@ describe("daemon call sites", () => {
     expect(source).toContain('const fresh = (await (await import("./servers/boot.js")).admitCommands(cmds, config, log)).filter(');
   });
 
+  test("run_cast's own decide guard, which runs with no router too, finds the subcommand past flags and a --server value", () => {
+    const guard = source.match(/argv\.find\(\(a, i\) => [^\n]*?\) === "decide"/)?.[0];
+    expect(guard).toBeDefined();
+    const isDecide = new Function("argv", `return ${guard};`) as (argv: string[]) => boolean;
+    for (const argv of [["decide"], ["--server", "default", "decide"], ["--server=default", "decide", "--run"], ["--", "decide"]]) expect(isDecide(argv)).toBe(true);
+    expect(isDecide(["task", "decide"])).toBe(false);
+  });
+
   test("a run_cast child is told the default server by the environment, which the CLI's own folder choice does not override", () => {
     expect(source).toContain('const env = (await import("./servers/boot.js")).routedEnv(personEnv());');
   });
