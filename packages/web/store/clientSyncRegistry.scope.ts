@@ -50,6 +50,7 @@ export const DATA_SCOPE = {
   priorities: "workspace",
   priorityRanks: "viewer",
   priorityDetails: "entity",
+  priorityShips: "entity",
   handledDecisions: "viewer",
   decisionDetails: "entity",
   planDetails: "entity",

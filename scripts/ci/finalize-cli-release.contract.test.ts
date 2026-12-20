@@ -415,6 +415,73 @@ describe("the build it made (ct-102056)", () => {
   });
 });
 
+describe("the darwin pair from the builder, the rest built here", () => {
+  const helper = "c".repeat(64);
+  const darwin = { sha256: "a".repeat(64), size: 2_000_000, computer_helper_sha256: helper };
+  /** The validate step's manifest checks, from the darwin loop to the filter, on a manifest of `artifacts`. */
+  function validate(artifacts: Record<string, unknown>) {
+    const run = step("Validate immutable release identity and source").run as string;
+    // A run's text has its block indent stripped: the artifacts list, then the darwin checks through the filter.
+    const filtered = "mv $RUNNER_TEMP/release-expected.darwin.json $RUNNER_TEMP/release-expected.json";
+    const body = run.slice(run.indexOf("artifacts=("), run.indexOf(")\n", run.indexOf("artifacts=(")) + 2)
+      + run.slice(run.indexOf("for artifact in codecast-darwin-arm64 codecast-darwin-x64; do"), run.indexOf(filtered) + filtered.length);
+    const root = mkdtempSync(join(tmpdir(), "cli-validate-"));
+    try {
+      writeFileSync(join(root, "release-expected.json"), JSON.stringify({ version: "1.2.4", imsg: { sha256: "d".repeat(64) }, artifacts }));
+      const r = Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${body}`], { env: { ...process.env, RUNNER_TEMP: root } });
+      return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString(), manifest: r.exitCode === 0 ? JSON.parse(readFileSync(join(root, "release-expected.json"), "utf8")) : null };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("a builder's darwin pair passes and is kept, with the manifest's other fields", () => {
+    const r = validate({ "codecast-darwin-arm64": darwin, "codecast-darwin-x64": darwin });
+    expect(r.code).toBe(0);
+    expect(Object.keys(r.manifest.artifacts).sort()).toEqual(["codecast-darwin-arm64", "codecast-darwin-x64"]);
+    expect(r.manifest.imsg).toEqual({ sha256: "d".repeat(64) });
+  });
+
+  test("a builder that still lists all five has its linux and windows entries dropped", () => {
+    const other = { sha256: "b".repeat(64), size: 2_000_000 };
+    const r = validate({ "codecast-darwin-arm64": darwin, "codecast-darwin-x64": darwin, "codecast-linux-arm64": other, "codecast-linux-x64": other, "codecast-windows-x64.exe": other });
+    expect(r.code).toBe(0);
+    expect(Object.keys(r.manifest.artifacts).sort()).toEqual(["codecast-darwin-arm64", "codecast-darwin-x64"]);
+  });
+
+  test("a missing darwin entry, a darwin entry without its helper, or an unknown filename is refused", () => {
+    expect(validate({ "codecast-darwin-arm64": darwin }).code).not.toBe(0);
+    expect(validate({ "codecast-darwin-arm64": darwin, "codecast-darwin-x64": { ...darwin, computer_helper_sha256: undefined } }).code).not.toBe(0);
+    const unknown = validate({ "codecast-darwin-arm64": darwin, "codecast-darwin-x64": darwin, "codecast-freebsd-x64": darwin });
+    expect(unknown.code).not.toBe(0);
+    expect(unknown.out).toContain("artifact manifest contains an unexpected filename");
+  });
+
+  test("the build step adds each linux and windows binary it built to the manifest", () => {
+    const run = step("Build the non-macOS binaries").run as string;
+    const merge = run.slice(run.lastIndexOf("for artifact in \\"));
+    const root = mkdtempSync(join(tmpdir(), "cli-build-merge-"));
+    const bin = join(root, "bin");
+    try {
+      mkdirSync(join(root, "out"));
+      mkdirSync(bin);
+      // GNU stat's -c, as the Linux runner has it.
+      writeFileSync(join(bin, "stat"), `#!/bin/sh\nwc -c < "$3" | tr -d ' '\n`, { mode: 0o755 });
+      for (const name of ["codecast-linux-arm64", "codecast-linux-x64", "codecast-windows-x64.exe"]) writeFileSync(join(root, "out", name), `built ${name}`);
+      writeFileSync(join(root, "release-expected.json"), JSON.stringify({ version: "1.2.4", artifacts: { "codecast-darwin-arm64": darwin, "codecast-darwin-x64": darwin } }));
+      const r = Bun.spawnSync(["bash", "-c", `set -euo pipefail\noutput_root=${join(root, "out")}\n${merge}`], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root } });
+      expect(r.exitCode).toBe(0);
+      const artifacts = JSON.parse(readFileSync(join(root, "release-expected.json"), "utf8")).artifacts;
+      expect(Object.keys(artifacts).sort()).toEqual(getRequiredReleaseAssetNames().slice().sort());
+      const bytes = "built codecast-windows-x64.exe";
+      expect(artifacts["codecast-windows-x64.exe"]).toEqual({ sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length });
+      expect(artifacts["codecast-darwin-arm64"]).toEqual(darwin);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("downloading the builder artifacts", () => {
   // R2 holds this version's staging objects under cli/staging/v<version>/ and an older release's bytes at the root
   // aliases. The poll recorded the staging objects; the re-check after the download must read those same keys.
@@ -428,16 +495,21 @@ describe("downloading the builder artifacts", () => {
       const put = (key: string, bytes: string) => writeFileSync(join(r2, key.replaceAll("/", "__")), bytes, { mode: 0o755 });
       const artifacts: Record<string, { sha256: string; size: number }> = {};
       const snapshot: string[] = [];
+      // The darwin pair comes from staging; the other three are this job's own build.
+      mkdirSync(join(root, "cli-build-output"));
       for (const name of getRequiredReleaseAssetNames()) {
         const bytes = name === "codecast-linux-x64" ? "#!/bin/sh\necho 1.2.4\n" : `new ${name}`;
-        put(`cli/staging/v1.2.4/${name}`, bytes);
         put(name, `an older release's ${name}, a different length`);
         artifacts[name] = { sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
-        snapshot.push([name, "staging", `"${createHash("md5").update(bytes).digest("hex")}"`, "2026-12-19T00:00:00Z", bytes.length].join("\t"));
+        if (name.startsWith("codecast-darwin-")) {
+          put(`cli/staging/v1.2.4/${name}`, bytes);
+          snapshot.push([name, "staging", `"${createHash("md5").update(bytes).digest("hex")}"`, "2026-12-19T00:00:00Z", bytes.length].join("\t"));
+        } else {
+          writeFileSync(join(root, "cli-build-output", name), bytes, { mode: 0o755 });
+        }
       }
       writeFileSync(join(root, "release-expected.json"), JSON.stringify({ version: "1.2.4", artifacts }));
       writeFileSync(join(root, "cli-object-snapshot.tsv"), snapshot.join("\n") + "\n");
-      writeFileSync(join(root, "cli-fallback-ready"), "");
       writeFileSync(join(bin, "aws"), `#!/bin/bash
 set -euo pipefail
 file() { echo "${r2}/\${1//\\//__}"; }
@@ -709,17 +781,16 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
   });
 
   test("a dry run writes nothing: every step that stages, tags or publishes is skipped", () => {
-    const writes = ["Wait for all five mutable staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Tag the source commit", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
+    const writes = ["Wait for the two darwin staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Tag the source commit", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
     for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
-    // Every step after the validation is either one of those, the rebuild, or a gate.
-    const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build exact non-macOS fallbacks while signed artifacts upload", "Report the non-macOS rebuilds", "Wait for CI on the source commit", CODECAST_GATE]);
+    // Every step after the validation is either one of those, the build, or a gate.
+    const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build the non-macOS binaries", "Wait for CI on the source commit", CODECAST_GATE]);
     for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect(writes, s.name).toContain(s.name);
   });
 
-  test("a dry run proves the non-macOS bytes by rebuilding them", () => {
-    const req = step("Report the non-macOS rebuilds");
-    expect(req.if).toBe("${{ inputs.dry_run }}");
-    expect(at(req.name)).toBeGreaterThan(at("Build exact non-macOS fallbacks while signed artifacts upload"));
-    for (const a of ["codecast-linux-arm64", "codecast-linux-x64", "codecast-windows-x64.exe"]) expect(req.run).toContain(a);
+  test("a dry run builds the non-macOS binaries too", () => {
+    const build = step("Build the non-macOS binaries");
+    expect(build.if).toBeUndefined();
+    for (const t of ["linux-arm64", "linux-x64", "windows-x64"]) expect(build.run).toContain(t);
   });
 });
