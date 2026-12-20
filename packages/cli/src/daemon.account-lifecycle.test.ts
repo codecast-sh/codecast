@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { QUEUE_START_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
+import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
@@ -372,13 +372,21 @@ test("profile maintenance bypasses the switch hold, and continues waiting for ro
   expect(h.events).toContain("enqueue:rest");
 });
 
-test("a switch to another account waits while a continue is still starting, then goes ahead", async () => {
+test("a switch while a long queue drains goes through, and the waiting continues go out on the new account", async () => {
   const h = harness();
-  await h.switchAccount({ profile: "a", conversation_ids: ["first"] });
-  expect(JSON.parse((await h.switchAccount({ profile: "b", conversation_ids: [] })).result!)).toMatchObject({ held_for: "a" });
-  h.state.now += QUEUE_START_SPACING_MS;
-  expect((await h.switchAccount({ profile: "b", conversation_ids: [] })).result).not.toContain("held_for");
+  const parked = Array.from({ length: 50 }, (_, i) => `p${i}`);
+  await h.switchAccount({ profile: "a", conversation_ids: parked });
+  for (let i = 0; i < 3; i++) { h.state.now += RESUME_BURST_SPACING_MS; await h.switchContinues.drain(); }
+  expect(h.switchContinues.waiting.length).toBeGreaterThan(40);
+  // The account runs dry mid-drain: a person's (or the loop's) switch is never refused.
+  const moved = JSON.parse((await h.switchAccount({ profile: "b", conversation_ids: parked })).result!);
+  expect(moved).toMatchObject({ switched: "b", queued: 0 });
+  expect(moved.held_for).toBeUndefined();
   expect(h.state.account).toBe("b");
+  const before = h.events.filter(e => e.startsWith("enqueue:")).length;
+  h.state.now += RESUME_BURST_SPACING_MS;
+  await h.switchContinues.drain();
+  expect(h.events.filter(e => e.startsWith("enqueue:")).length).toBe(before + 1);
 });
 
 test("daemon wires one shared account gate without wrapping the Codex app-server", () => {
