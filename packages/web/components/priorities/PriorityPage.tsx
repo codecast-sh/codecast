@@ -23,6 +23,7 @@ import { isOpenPriority, progressReset, type PriorityHistory } from "@codecast/s
 import type { PriorityView } from "../../lib/priorityDetail";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
+import { usePriorityShips } from "../../hooks/usePriorityShips";
 import { usePriorityModel } from "../../hooks/usePriorityModels";
 import { ShellPathCtx, useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -88,6 +89,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const focusSession = params?.get("session") ?? null;
   // Opened from the /priorities call banner (`?call=`): that call's History entry is lit.
   const focusCall = params?.get("call") ?? null;
+  // Its sessions' pushes to main and where they went live: History's change log, read only here.
+  const shipped = usePriorityShips(row.short_id);
   useMountEffect(() => {
     if (focusSession) document.querySelector("[data-priority-page] [data-item][data-focus]")?.scrollIntoView?.({ block: "center" });
   });
@@ -160,7 +163,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </section>
 
       <section data-items-section className="mt-4">
-        <ShellPathCtx.Provider value={shellPath}><ItemList model={model} focusSession={focusSession} page calls={row.calls} progress={row.progress_history} focusCall={focusCall} /></ShellPathCtx.Provider>
+        <ShellPathCtx.Provider value={shellPath}><ItemList model={model} focusSession={focusSession} page calls={row.calls} progress={row.progress_history} ships={shipped.ships} shipsCut={shipped.cut} focusCall={focusCall} /></ShellPathCtx.Provider>
       </section>
 
       {corrections.length > 0 && (

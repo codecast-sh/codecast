@@ -227,6 +227,27 @@ describe('ItemList', () => {
     expect(one(t, 'priorities-items-node-ct-3').findByType('Feather' as any).props.name).toBe('check');
   });
 
+  test('History draws the pushes: under the session that finished that day, else a "Shipped from" entry; a chip opens its deploy\'s screen', () => {
+    pushed.length = 0;
+    const ship = (key: string, session: string, at: number, targets: unknown[]) => ({ key, session: { id: `conv-${session}`, short_id: session, title: `Session ${session}` }, at, subject: `Change ${key}`, commits: 1, repository: 'acme/app', targets });
+    const ships = [
+      ship('a', 'd', NOW - 2 * 60_000, [{ target: 'web', state: 'live', deploy: { short_id: 'dp-7', at: NOW - 60_000 } }]),
+      ship('b', 'x', NOW - 3 * 24 * HOUR, [{ target: 'cli', state: 'failed', deploy: { short_id: 'dp-8', at: NOW - 3 * 24 * HOUR } }]),
+    ] as any;
+    const root = render(<ItemList model={modelOf(row([sess('d', 'done', { last_active_at: NOW - 60_000 })]))} now={NOW} own={own} page ships={ships} shipsCut />);
+    const days = one(root, 'priorities-items-done-list-pri-1').findAll((n) => typeof n.type === 'string' && String(n.props.testID ?? '').startsWith('priorities-items-day-'));
+    expect(days).toHaveLength(2);
+    expect(byId(days[0], 'priorities-ship-a')).toHaveLength(1);
+    expect(byId(days[0], 'priorities-ship-entry-conv-x:' + timeline.dayKeyIn(NOW - 3 * 24 * HOUR))).toHaveLength(0);
+    const entry = days[1].findAll((n) => typeof n.type === 'string' && String(n.props.testID ?? '').startsWith('priorities-ship-entry-'));
+    expect(entry).toHaveLength(1);
+    expect(textOf(one(entry[0], 'priorities-ship-session'))).toContain('Shipped from Session x');
+    expect(textOf(one(entry[0], 'priorities-ship-chip-cli'))).toBe('cli failed');
+    TestRenderer.act(() => one(days[0], 'priorities-ship-chip-web').props.onPress());
+    expect(pushed).toEqual(['/deploy/dp-7']);
+    expect(byId(root, 'priorities-ships-cut-pri-1')).toHaveLength(1);
+  });
+
   test('every line is one press that opens its native screen; each open line\'s ⋯ holds its own actions, then a session\'s place', () => {
     pushed.length = 0;
     sheets.length = 0;

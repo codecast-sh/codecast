@@ -4,6 +4,8 @@
 import { toast } from "sonner";
 import { createOptionsFromStub, isConvexId, useInboxStore } from "../store/inboxStore";
 import { awaitUpload } from "./pendingUploads";
+import { composeLinkHref } from "./composeLink";
+import { isPaletteWindow } from "./windowRole";
 
 export type FireAndForgetImage = { storageId?: string; previewUrl: string; mime: string; uploading: boolean };
 
@@ -19,7 +21,12 @@ const gist = (text: string) => {
 export async function startFireAndForgetFrom(stubId: string, text: string, images: FireAndForgetImage[] = []): Promise<string | null> {
   const store = useInboxStore.getState();
   const row = store.sessions[stubId] as Record<string, any> | undefined;
-  const reopen = () => useInboxStore.getState().openCompose(text, { projectPath: row?.project_path || undefined, gitRoot: row?.git_root || undefined, agentType: row?.agent_type, ...(row?.target_device_id ? { deviceId: row.target_device_id } : {}) });
+  const reopen = () => {
+    // The desktop's popup window has hidden by now and draws no other composer:
+    // the main window opens one on the same words (a compose link).
+    if (isPaletteWindow()) return window.__CODECAST_ELECTRON__?.paletteNavigate?.(composeLinkHref(text, { project: row?.project_path || undefined }));
+    useInboxStore.getState().openCompose(text, { projectPath: row?.project_path || undefined, gitRoot: row?.git_root || undefined, agentType: row?.agent_type, ...(row?.target_device_id ? { deviceId: row.target_device_id } : {}) });
+  };
   try {
     const ids = (await Promise.all(images.map((img) => img.storageId ?? awaitUpload(img.previewUrl)))).filter((x): x is string => !!x);
     const opts = createOptionsFromStub(store, stubId, { firstMessage: { content: text, clientId: "" } });

@@ -71,4 +71,25 @@ describe("Ship it", () => {
     await startFireAndForgetFrom(STUB, "fix the typo");
     expect(reopened).toEqual([["fix the typo", { projectPath: "/Users/riley/src/app", gitRoot: "/Users/riley/src/app", agentType: "claude_code" }]]);
   });
+
+  test("from the desktop's popup window, a refused start opens the main window's composer on the same words", async () => {
+    stub();
+    const navigated: string[] = [];
+    const g = globalThis as any;
+    const hadWindow = "window" in g;
+    const prev = g.window;
+    g.window = { location: { pathname: "/palette" }, __CODECAST_ELECTRON__: { paletteNavigate: (p: string) => navigated.push(p) } };
+    try {
+      useInboxStore.setState({ createSession: async () => { throw new Error("Pick the project the change goes into"); } } as any);
+      await startFireAndForgetFrom(STUB, "fix the typo");
+    } finally {
+      if (hadWindow) g.window = prev;
+      else delete g.window;
+    }
+    expect(navigated).toHaveLength(1);
+    const sp = new URLSearchParams(navigated[0].split("?")[1]);
+    expect(navigated[0].startsWith("/inbox?")).toBe(true);
+    expect(sp.get("compose")).toBe("fix the typo");
+    expect(sp.get("project")).toBe("/Users/riley/src/app");
+  });
 });

@@ -220,10 +220,10 @@ export function resolveLinkProject(
 }
 
 /** The address that opens a new session's composer with `draft` typed, and
- *  what it starts in (a task, a priority): the link parseComposeLink reads. */
-export function composeLinkHref(draft: string, start: ComposeLinkStart = {}): string {
+ *  what it starts in (a task, a priority, a folder): the link parseComposeLink reads. */
+export function composeLinkHref(draft: string, start: ComposeLinkStart & Pick<ComposeLink, "project"> = {}): string {
   const sp = new URLSearchParams({ compose: draft });
-  for (const k of ["task", "priority"] as const) {
+  for (const k of ["task", "priority", "project"] as const) {
     const v = start[k];
     if (v) sp.set(k, v);
   }
