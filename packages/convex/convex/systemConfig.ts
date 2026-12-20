@@ -2,10 +2,13 @@ import { query, mutation } from "./functions";
 import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { isStaff } from "./lib/staff";
-import { userTeams } from "./lib/teamFeatureGuard";
-import { isBelowMinimum } from "@platform/flags";
-import type { Id } from "./_generated/dataModel";
+import { effectiveMinCliVersion, getSystemConfig, highestFloor } from "./lib/systemConfigRead";
 import { serverStamp } from "./lib/expoPushMessage";
+
+// The readers moved to lib/systemConfigRead so a module that only needs the
+// floor (devices.ts) does not load this one, with its public functions and the
+// staff and token checks they pull in. They stay importable from here.
+export { effectiveMinCliVersion, getSystemConfig, highestFloor };
 
 // Admin-gated upsert of a single system_config row. Shared by every "minimum
 // version" lever (CLI binary, desktop app) so the auth + upsert lives once.
@@ -46,31 +49,6 @@ async function setSystemConfig(
   }
 
   return { success: true, version: value };
-}
-
-export async function getSystemConfig(ctx: any, key: string): Promise<string | null> {
-  const config = await ctx.db
-    .query("system_config")
-    .withIndex("by_key", (q: any) => q.eq("key", key))
-    .unique();
-  return config?.value ?? null;
-}
-
-/** The highest of the given floors; null when none is set. */
-export function highestFloor(floors: Array<string | null | undefined>): string | null {
-  return floors.reduce<string | null>((top, f) => (f && (!top || isBelowMinimum(top, f)) ? f : top), null);
-}
-
-/**
- * The CLI floor a user's machines are held to: the global min_cli_version
- * raised by the floor of every team they belong to. A team floor never lowers
- * the global one. Null when nothing is set.
- */
-export async function effectiveMinCliVersion(ctx: any, userId: Id<"users"> | null | undefined): Promise<string | null> {
-  const global = await getSystemConfig(ctx, "min_cli_version");
-  if (!userId) return global;
-  const teams = await userTeams(ctx, userId);
-  return highestFloor([global, ...teams.map((t) => t?.min_cli_version)]);
 }
 
 // A daemon that sends its token gets its owner's floor (team floors included);

@@ -1,0 +1,32 @@
+// Reads of the system_config table and the CLI floor built on them. A leaf: it
+// imports only the team gate and the flags package, so a module that needs the
+// floor (devices.ts) does not load systemConfig.ts and what its public functions
+// pull in. systemConfig.ts re-exports these, so the old import path still works.
+import { userTeams } from "./teamFeatureGuard";
+import { isBelowMinimum } from "@platform/flags";
+import type { Id } from "../_generated/dataModel";
+
+export async function getSystemConfig(ctx: any, key: string): Promise<string | null> {
+  const config = await ctx.db
+    .query("system_config")
+    .withIndex("by_key", (q: any) => q.eq("key", key))
+    .unique();
+  return config?.value ?? null;
+}
+
+/** The highest of the given floors; null when none is set. */
+export function highestFloor(floors: Array<string | null | undefined>): string | null {
+  return floors.reduce<string | null>((top, f) => (f && (!top || isBelowMinimum(top, f)) ? f : top), null);
+}
+
+/**
+ * The CLI floor a user's machines are held to: the global min_cli_version
+ * raised by the floor of every team they belong to. A team floor never lowers
+ * the global one. Null when nothing is set.
+ */
+export async function effectiveMinCliVersion(ctx: any, userId: Id<"users"> | null | undefined): Promise<string | null> {
+  const global = await getSystemConfig(ctx, "min_cli_version");
+  if (!userId) return global;
+  const teams = await userTeams(ctx, userId);
+  return highestFloor([global, ...teams.map((t) => t?.min_cli_version)]);
+}

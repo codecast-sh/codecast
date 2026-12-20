@@ -34,7 +34,7 @@ import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainS
 import { notifySessionExecutionTaken } from "./sessionAssignmentNotifications";
 import { releasePreviousOwner } from "./sessionRelease";
 import { findSharedCheckoutOccupant, unparkForMove } from "./cloudPlacement";
-import { effectiveMinCliVersion } from "./systemConfig";
+import { effectiveMinCliVersion } from "./lib/systemConfigRead";
 import { isBelowMinimum } from "@platform/flags";
 import { queueMoveContinueIfMidTurn } from "./moveContinue";
 import { followNewRunner } from "./lib/followNewRunner";
