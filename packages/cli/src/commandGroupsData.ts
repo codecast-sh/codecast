@@ -1,10 +1,7 @@
 /**
- * The lazy command groups for data from outside the workspace: what a running
- * product reports (sources, events, replays, metrics, connectors), the
- * person's own mail and iMessage, and the person's activity (timeline, typed).
- * A slice of COMMAND_GROUPS kept in its own file so neither file outgrows the
- * line ratchet; commandGroups.ts's header holds the rules, and this file is a
- * leaf like it (bench/bootGraph.guard.test.ts): type imports only.
+ * Lazy command groups for data from outside the workspace (product reports,
+ * mail and iMessage, activity): a slice of COMMAND_GROUPS kept apart for the
+ * line ratchet. commandGroups.ts holds the rules. A leaf: type imports only.
  */
 
 import type { CommandGroup } from "./commandGroupTypes.js";

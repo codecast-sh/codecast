@@ -1,35 +1,27 @@
-// Redaction by known value: the second half of transcript redaction.
+// Redaction by known value, the second half of transcript redaction.
 //
-// secretRedaction.ts catches secrets by SHAPE (vendor prefixes, PEM blocks,
-// `NAME_SECRET=…` assignments). A secret with no recognizable shape (a random
-// password, an internal service token) passes those patterns untouched. This
-// module closes that gap the way Delta does: the daemon collects the real
-// secret values present on this machine (its environment, codecast's own
-// config, the standard credential files, and the .env files of live sessions'
-// working directories), plus every Vault value its user can read
-// (secrets/redactionSource.ts), and replaces every exact occurrence before a
-// transcript syncs.
+// secretRedaction.ts catches secrets by SHAPE. A secret with none (a random
+// password, an internal token) passes it, so the daemon collects the secret
+// values on this machine (its environment, codecast's config, the standard
+// credential files, the .env files of live sessions' cwds) plus every Vault
+// value its user can read (secrets/redactionSource.ts), and replaces every
+// exact occurrence before a transcript syncs.
 //
 // Rules:
-//  - Values live only in memory. Nothing here logs, persists or sends a value;
-//    log lines name sources and counts only.
-//  - Only the files listed in CREDENTIAL_FILES, codecast's config dir, and
-//    `.env` / `.env.*` in a tracked cwd (and its git root) are ever read.
-//  - Length floors keep common words from being "secrets": 8 chars minimum,
-//    12 when the value is all digits, 16 when it is letters only (a plain word
-//    or identifier like `development` or `postgres_user`). A Vault value skips
-//    them and needs only SECRET_REDACTION_MIN: a person put it there, which says it
-//    is secret whatever its shape.
-//  - Each value is matched as written and as a JSON string carries it (once
-//    and twice escaped), since tool call input syncs JSON-stringified and a
-//    quote, backslash or newline inside a value would otherwise hide it. A
-//    Vault value is also matched base64 and base64url encoded at each byte
-//    alignment (inside a Basic auth header, `user:pass` and all) and
-//    percent-encoded (a URL's userinfo), since verbose clients under
-//    `cast vault run` print it that way. An encoded form needs MIN_LENGTH.
-//  - Matches are exact, longest first, never overlapping, and each becomes
-//    `[redacted:known]` or `[redacted:known:NAME]`. A value that occurs inside
-//    a marker is dropped, so a second pass is a no-op.
+//  - Values live only in memory. Logs name sources and counts, never a value.
+//  - Only CREDENTIAL_FILES, codecast's config dir, and `.env` / `.env.*` in a
+//    tracked cwd (and its git root) are read.
+//  - Length floors keep words from being "secrets": 8 chars, 12 if all digits,
+//    16 if letters only (`development`, `postgres_user`). A Vault value needs
+//    only SECRET_REDACTION_MIN: a person put it there.
+//  - Each value matches as written and JSON-escaped once and twice (tool input
+//    syncs stringified). A Vault value also matches base64 and base64url at
+//    each byte alignment (Basic auth) and percent-encoded (URL userinfo), as
+//    verbose clients under `cast vault run` print it. Encoded forms need
+//    MIN_LENGTH.
+//  - Matches are exact, longest first, non-overlapping, and become
+//    `[redacted:known]` or `[redacted:known:NAME]`. A value inside a marker is
+//    dropped, so a second pass is a no-op.
 //
 // The store is empty until the daemon calls startKnownValueRedaction, so
 // redactKnownValues is a pass-through in every other process.
