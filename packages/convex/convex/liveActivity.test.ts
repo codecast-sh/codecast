@@ -6,7 +6,7 @@ import {
   liveActivitySessionOf,
   requestRefresh,
 } from "./liveActivity";
-import { coalesceLiveActivityRefresh, scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
+import { LIVE_ACTIVITY_URGENT_COALESCE_MS, coalesceLiveActivityRefresh, scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { getFunctionName } from "convex/server";
 import {
   LIVE_ACTIVITY_ATTRIBUTES_TYPE,
@@ -700,12 +700,12 @@ describe("coalesceLiveActivityRefresh", () => {
     expect(await coalesceLiveActivityRefresh(bare.ctx, "u1" as any, { urgent: true })).toBe(false);
     expect(bare.scheduled).toHaveLength(0);
   });
-  test("urgent fires now and stamps the row; a routine ask yields to it", async () => {
+  test("urgent fires after the coalescing window and stamps the row; a routine ask yields to it", async () => {
     freezeTime(NOW);
     const w = world();
     expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true })).toBe(true);
-    expect(w.scheduled[0]).toMatchObject({ delay: 0, args: { user_id: "u1", due: NOW } });
-    expect(w.tables.live_activities[0].refresh_due_at).toBe(NOW);
+    expect(w.scheduled[0]).toMatchObject({ delay: LIVE_ACTIVITY_URGENT_COALESCE_MS, args: { user_id: "u1", due: NOW + LIVE_ACTIVITY_URGENT_COALESCE_MS } });
+    expect(w.tables.live_activities[0].refresh_due_at).toBe(NOW + LIVE_ACTIVITY_URGENT_COALESCE_MS);
     expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, {})).toBe(false);
     expect(w.scheduled).toHaveLength(1);
   });
@@ -713,7 +713,7 @@ describe("coalesceLiveActivityRefresh", () => {
     freezeTime(NOW);
     const w = world({ row: { activity_id: "act1", activity_token: "t", refresh_due_at: NOW + 40_000 } });
     expect(await coalesceLiveActivityRefresh(w.ctx, "u1" as any, { urgent: true })).toBe(true);
-    expect(w.tables.live_activities[0].refresh_due_at).toBe(NOW);
+    expect(w.tables.live_activities[0].refresh_due_at).toBe(NOW + LIVE_ACTIVITY_URGENT_COALESCE_MS);
   });
   test("inside a relay hold, an urgent ask runs an early look and leaves the pending fire alone", async () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
@@ -731,10 +731,10 @@ describe("coalesceLiveActivityRefresh", () => {
     const held = world({ row: { environment: "production", retry_after_at: NOW + 30_000, refresh_due_at: NOW + 30_000 } });
     expect(await coalesceLiveActivityRefresh(held.ctx, "u1" as any, { urgent: true })).toBe(true);
     expect(held.tables.live_activities[0].refresh_due_at).toBe(NOW + 30_000);
-    // Past the interval it owns the next fire, now.
+    // Past the interval it owns the next fire.
     const due = world({ row: { ...bound, last_push_at: NOW - LIVE_ACTIVITY_PUSH_INTERVAL_MS } });
     expect(await coalesceLiveActivityRefresh(due.ctx, "u1" as any, { urgent: true })).toBe(true);
-    expect(due.tables.live_activities[0].refresh_due_at).toBe(NOW);
+    expect(due.tables.live_activities[0].refresh_due_at).toBe(NOW + LIVE_ACTIVITY_URGENT_COALESCE_MS);
   });
   test("inside a relay hold, the last session going quiet still ends the strip at once", async () => {
     process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
@@ -781,5 +781,32 @@ describe("coalesceLiveActivityRefresh", () => {
     // slot costs a request, a refresh and its re-armed sweep.
     expect(pushed).toBeGreaterThanOrEqual(3);
     expect(writes).toBeLessThanOrEqual(4 * (pushed + 1));
+  });
+  test("a daemon reporting many sessions at once writes an unbound phone's row about twice a second, not twice a report", async () => {
+    process.env.PUSH_RELAY_URL = "https://convex.codecast.sh";
+    process.env.PUSH_RELAY_TOKEN = "relay-token";
+    freezeTime(NOW);
+    // No strip yet and the person at a desktop: every refresh decides to wait
+    // a sweep, and an urgent ask supersedes a sweep.
+    const presence = [{ _id: "p1", user_id: "u1", surface: "desktop", focused: true, last_seen: NOW - 1_000, last_input_at: NOW - 500 }];
+    const w = world({ row: { environment: "production" }, presence });
+    let writes = 0;
+    const patch = w.ctx.db.patch;
+    w.ctx.db.patch = async (id: string, v: any) => { if (String(id).startsWith("la")) writes++; return patch(id, v); };
+    // A status report every 10ms for 3s, each tick first running what the
+    // scheduler has made due, as Convex would.
+    for (let t = 0; t < 3_000; t += 10) {
+      freezeTime(NOW + t);
+      for (const job of w.scheduled.splice(0)) {
+        const name = getFunctionName(job.fn as any);
+        if (name === "liveActivity:requestRefresh") await (requestRefresh as any)._handler(w.ctx, job.args);
+        else if (name === "liveActivity:refresh" && (job.args.due === undefined || NOW + t >= job.args.due)) await performLiveActivityRefresh(w.ctx, "u1" as any, job.args.due);
+        else if (!job.args.event) w.scheduled.push(job);
+      }
+      await scheduleLiveActivityRefresh({ db: { ...w.ctx.db }, scheduler: w.ctx.scheduler }, "u1" as any, { urgent: true });
+    }
+    expect(pushes(w)).toHaveLength(0);
+    // Firing at once wrote the row 2 times per report here (600).
+    expect(writes).toBeLessThanOrEqual(8);
   });
 });
