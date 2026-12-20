@@ -23,7 +23,7 @@ import { opencodeMajorVersion } from "./opencodeProfileCli.js";
 import { noteProfileLaunch, waitForProbeMarker } from "./opencodeProfileProbeMarker.js";
 import { opencodeProfileDbPath } from "./opencodeProfileStores.js";
 import { opencodeDbPath, opencodeStoreProfileId, registeredOpencodeStores, removedOpencodeProfileOfSession, sessionExistsInOpencodeDb } from "./opencodeStorage.js";
-import { OPENCODE_PROFILE_MEMO, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileServer } from "./profileShared.js";
+import { OPENCODE_PROFILE_MEMO, assertProfileShared, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileServer } from "./profileShared.js";
 import { execFileAsync, whichBin } from "./proc.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
@@ -184,6 +184,7 @@ export async function resolveOpencodeProfile(
     choice = requested !== undefined ? requested : await answers.conversationProfile(server, conversationId, known);
   }
   if (!choice) return null;
+  await assertProfileShared(conversationId, "opencode", choice.id);
   try {
     return findOpencodeProfile(choice);
   } catch (err) {
