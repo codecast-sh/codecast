@@ -758,6 +758,7 @@ jobs:
           src/remote/device.async.test.ts
           src/resourceMonitor.parseEtime.test.ts
           src/resourceMonitor.test.ts
+          src/sim/recovery.test.ts
           src/sim/sim.test.ts
           src/supervision.recovery.e2e.test.ts
           src/syncService.uploadImageDownscale.test.ts

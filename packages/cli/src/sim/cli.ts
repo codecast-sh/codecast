@@ -17,7 +17,7 @@ import { commandGroup } from "../commandGroupLookup.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { spawnSync } from "../proc.js";
 import { agentTempPath } from "../tempFiles.js";
-import { acquire, heldByCaller, lockDir, poolStatus, readPool, releaseLock, writePool, type PoolEntry } from "./pool.js";
+import { acquire, acquireNamed, assertOwnedTarget, custodyStatus, heldByCaller, lockDir, poolStatus, readPool, releaseOwnedLock, resolveNamedDevice, writePool, type PoolEntry } from "./pool.js";
 import { axe, axeBin, boot, bundleIdOf, DEFAULT_POOL_SIZE, ensurePool, hasSimctl, listDevices, listRuntimes, screenshot, shutdown, simctl, why } from "./simctl.js";
 import { describeUi, findElements, formatElement, formatTree, screenPoints, type UiElement } from "./ui.js";
 import { CLEAN_STATUS_BAR, PRIVACY_SERVICES, privacyServices, statusBarArgs, type StatusBarOptions } from "./settings.js";
@@ -25,6 +25,8 @@ import { startRecording, stopRecording } from "./record.js";
 import { noteSimAction } from "./activity.js";
 import { toPanel, turned, uprightDegrees } from "./orientation.js";
 import { readOrientation, type SimOrientation } from "./pool.js";
+import type { InputExpectation } from "./input.js";
+import { canonicalUdid } from "./inputTransport.js";
 
 const OK = fmt.success(icons.check);
 
@@ -43,8 +45,13 @@ function attempt<T>(fn: () => T): T {
 }
 
 /** The device a per-device verb acts on: --udid, else the one this session holds. */
+let mutationTarget: string | undefined;
 function target(udid?: string): string {
-  if (udid) return udid;
+  if (mutationTarget) {
+    if (udid && canonicalUdid(udid) !== mutationTarget) throw new Error("Input target changed during the operation");
+    return mutationTarget;
+  }
+  if (udid) return canonicalUdid(udid);
   const held = heldByCaller();
   if (held) return held.udid;
   die("this session holds no simulator", "cast sim acquire  (or pass --udid)");
@@ -119,10 +126,15 @@ function onPanel(udid: string, pts: number[]): number[] {
   return out;
 }
 
-function axeOrDie(args: string[]): string {
-  const r = axe(args);
-  if (!r.ok) die(why(r));
-  return r.stdout;
+async function inputOrDie(id: string, args: string[], opts: { expectedLabel?: string; input?: string } = {}): Promise<string> {
+  const { runSimInput } = await import("./inputTransport.js");
+  const expectedEffect: InputExpectation | undefined = opts.expectedLabel ? { kind: "label", label: opts.expectedLabel } : undefined;
+  const result = await runSimInput(id, args, { expectedEffect, input: opts.input });
+  if (result.classification.status !== "delivered")
+    die(`${result.classification.reason}. Receipt: ${result.receiptPath}`,
+      result.stopped ? "Input was NOT replayed. Inspect the receipt; cast sim recover --reboot resets an unresolved guest." : undefined);
+  console.error(fmt.muted(`${result.effectObserved ? "Delivered: intended effect observed on two fresh reads" : "Input transport completed"} · ${result.receiptPath}`));
+  return result.run?.stdout ?? "";
 }
 
 export function registerSimCommand(program: Command, deps: PublishDeps): void {
@@ -134,12 +146,35 @@ export function registerSimCommand(program: Command, deps: PublishDeps): void {
 A session acquires one pool simulator and every other verb targets it:
 
   cast sim acquire               # takes a free simulator, boots it, prints its UDID
+  cast sim acquire --name "Codecast 3"  # explicitly claim an existing named device, outside the pool
   cast sim install path/To.app --launch   # prints the bundle id; launches it too
   cast sim shot                  # screenshot into the thread (points: a pixel is a tap coordinate)
   cast sim ui                    # the accessibility tree, each element with its tap point
   cast sim tap --label "Sign in" # or -x 120 -y 640
   cast sim scroll down           # shows what is further down the page
   cast sim release               # done; the daemon shuts idle simulators down`);
+
+  // One operation lock and custody check for both named and pool mutations.
+  // Read-only inspection stays available while a durable input stop is present.
+  let releaseOperation: (() => void) | undefined;
+  const readOnly = new Set(["list", "ui", "shot", "inspect", "doctor", "pool", "reap", "acquire"]);
+  const rawReads = new Set(["describe-ui", "displays"]);
+  sim.hook("preAction", async (_command, action) => {
+    const verb = action.name();
+    if (readOnly.has(verb)) return;
+    const explicit = action.opts().udid ?? (["boot", "shutdown", "release"].includes(verb) ? action.args[0] : undefined);
+    const id = canonicalUdid(assertOwnedTarget(explicit ? canonicalUdid(explicit) : undefined).udid);
+    const { lockSimOperation, assertInputReady } = await import("./inputTransport.js");
+    releaseOperation = await lockSimOperation(id);
+    try {
+      assertOwnedTarget(id);
+      mutationTarget = id;
+      const raw = action.args[0];
+      if (verb !== "recover" && verb !== "record" && !(verb === "axe" && rawReads.has(Array.isArray(raw) ? raw[0] : raw)))
+        await assertInputReady(id);
+    } catch (error) { releaseOperation(); releaseOperation = undefined; mutationTarget = undefined; throw error; }
+  });
+  sim.hook("postAction", () => { releaseOperation?.(); releaseOperation = undefined; mutationTarget = undefined; });
 
   sim
     .command("list", { isDefault: true })
@@ -148,7 +183,7 @@ A session acquires one pool simulator and every other verb targets it:
     .option("-q, --quiet", "Only the acquirable UDIDs (free or stale)")
     .option("--json", "Machine-readable")
     .action((o: { quiet?: boolean; json?: boolean }) => {
-      const status = poolStatus();
+      const status = custodyStatus();
       if (o.quiet) { for (const e of status) if (e.state !== "held") console.log(e.udid); return; }
       const booted = new Map<string, string>();
       if (hasSimctl()) for (const d of attempt(listDevices)) booted.set(d.udid, d.state);
@@ -163,23 +198,50 @@ A session acquires one pool simulator and every other verb targets it:
     .command("acquire [index]")
     .description("Take a free pool simulator for this session and boot it; prints the UDID")
     .option("--no-boot", "Take the lock only")
-    .action((index: string | undefined, o: { boot: boolean }) => {
+    .option("--name <name>", "Claim this uniquely named existing simulator, without adding it to the pool")
+    .action(async (index: string | undefined, o: { boot: boolean; name?: string }) => {
+      if (index !== undefined && o.name) die("choose a pool index or --name, not both");
+      const { lockSimOperation, assertInputReady } = await import("./inputTransport.js");
       const mine = heldByCaller();
       if (mine) {
-        if (o.boot) attempt(() => boot(mine.udid));
+        if (o.name && mine.name !== o.name) die(`this session already holds ${mine.name}; release it first`);
+        const unlock = await lockSimOperation(mine.udid);
+        try { assertOwnedTarget(mine.udid); if (o.boot) { await assertInputReady(mine.udid); boot(mine.udid); } }
+        finally { unlock(); }
         console.error(fmt.muted(`this session already holds ${mine.name}`));
         console.log(mine.udid);
+        return;
+      }
+      if (o.name) {
+        const devices = attempt(listDevices);
+        const device = resolveNamedDevice(o.name, devices);
+        // Named rota devices must already be out of the pool. This also avoids
+        // converting a device while an older daemon's reap snapshot names it.
+        if (readPool().some((d) => d.udid.toUpperCase() === device.udid.toUpperCase()))
+          die(`${device.name} is registered in the pool; use pool acquire, or remove it from the pool under the rota first`);
+        const unlock = await lockSimOperation(device.udid);
+        try {
+          const got = acquireNamed({ name: o.name, devices });
+          if (!got) die(`${device.name} is already held`);
+          if (o.boot) { await assertInputReady(device.udid); boot(device.udid); }
+          console.log(device.udid);
+        } finally { unlock(); }
         return;
       }
       const pool = attempt(() => ensurePool());
       const got = acquire({ pool, preferred: index === undefined ? undefined : parseInt(index, 10) });
       if (!got) die("every simulator in the pool is in use", "cast sim list  shows who holds each; try again in a few minutes");
       if (got.reclaimed) console.error(fmt.muted(`reclaimed a stale lock (holder ${got.reclaimed} exited)`));
+      const unlock = await lockSimOperation(got.device.udid);
+      try {
+      assertOwnedTarget(got.device.udid);
       if (o.boot) {
         console.error(fmt.muted(`booting ${got.device.name}…`));
-        try { boot(got.device.udid); } catch (err) { releaseLock(got.device.udid); die((err as Error).message); }
+        await assertInputReady(got.device.udid);
+        boot(got.device.udid);
       }
       console.log(got.device.udid);
+      } finally { unlock(); }
     });
 
   sim
@@ -187,10 +249,10 @@ A session acquires one pool simulator and every other verb targets it:
     .description("Give the simulator back to the pool (default: the one this session holds)")
     .option("--shutdown", "Shut it down too")
     .action((udid: string | undefined, o: { shutdown?: boolean }) => {
-      const id = udid ?? heldByCaller()?.udid;
+      const id = target(udid);
       if (!id) die("this session holds no simulator");
       if (o.shutdown) shutdown(id);
-      if (!releaseLock(id)) die(`simulator ${id} was not locked`);
+      if (!releaseOwnedLock(id)) die(`simulator ${id} was not locked`);
       console.log(`Released simulator ${id}`);
     });
 
@@ -315,8 +377,10 @@ A session acquires one pool simulator and every other verb targets it:
     .option("-y <y>", "Y in points")
     .option("-l, --label <text>", "The element to tap, by label, value or id")
     .option("--nth <n>", "Which match, when several elements match --label")
+    .option("--hold <seconds>", "Hold before releasing (for a long-press menu)")
+    .option("--expect-label <label>", "Exact newly visible label proving the effect after a stale display observation")
     .option("--shot", "Screenshot into the thread after the tap")
-    .action(async (o: { udid?: string; x?: string; y?: string; label?: string; nth?: string; shot?: boolean }) => {
+    .action(async (o: { udid?: string; x?: string; y?: string; label?: string; nth?: string; shot?: boolean; hold?: string; expectLabel?: string }) => {
       if (!o.label && (o.x === undefined || o.y === undefined)) die("pass --label <text>, or both -x and -y in points", 'cast sim tap --label "Sign in"  (cast sim ui lists labels and tap points)');
       const nth = o.nth === undefined ? undefined : parseNum(o.nth, "--nth");
       const id = target(o.udid);
@@ -330,7 +394,8 @@ A session acquires one pool simulator and every other verb targets it:
         what = `${x},${y}`;
       }
       const at = onPanel(id, [x, y]);
-      axeOrDie(["tap", "-x", String(at[0]), "-y", String(at[1]), "--udid", id]);
+      const { completeTapArgs } = await import("./inputTransport.js");
+      await inputOrDie(id, completeTapArgs(at[0], at[1], o.hold === undefined ? undefined : parseNum(o.hold, "--hold")), { expectedLabel: o.expectLabel });
       noteSimAction(id, { kind: "tap", x, y });
       console.log(`${OK} tapped ${what}`);
       if (o.shot) { await new Promise((r) => setTimeout(r, 600)); console.log(inlineImageMarker(attempt(() => takeShot(id)).file)); }
@@ -340,11 +405,11 @@ A session acquires one pool simulator and every other verb targets it:
     .command("type [text]")
     .description("Type text into the focused field (- or no argument reads stdin)")
     .option("--udid <udid>", "Target simulator")
-    .action((text: string | undefined, o: { udid?: string }) => {
+    .option("--expect-label <label>", "Exact newly visible label proving the effect after a stale display observation")
+    .action(async (text: string | undefined, o: { udid?: string; expectLabel?: string }) => {
       const body = readTextArg(text);
       const id = target(o.udid);
-      axeOrDie(["type", body, "--udid", id]);
-      noteSimAction(id, { kind: "type", text: body });
+      await inputOrDie(id, ["type", "--stdin"], { input: body, expectedLabel: o.expectLabel });
       console.log(`${OK} typed ${body.length} character(s)`);
     });
 
@@ -357,9 +422,9 @@ A session acquires one pool simulator and every other verb targets it:
     const dirs: Record<string, number[]> = { up: [cx, cy + dy, cx, cy - dy], down: [cx, cy - dy, cx, cy + dy], left: [cx + dx, cy, cx - dx, cy], right: [cx - dx, cy, cx + dx, cy] };
     return dirs[finger]!;
   };
-  const swipeAlong = (id: string, pts: number[], duration?: string): void => {
+  const swipeAlong = async (id: string, pts: number[], duration?: string, expectLabel?: string): Promise<void> => {
     const p = onPanel(id, pts);
-    axeOrDie(["swipe", "--start-x", String(p[0]), "--start-y", String(p[1]), "--end-x", String(p[2]), "--end-y", String(p[3]), ...(duration ? ["--duration", duration] : []), "--udid", id]);
+    await inputOrDie(id, ["swipe", "--start-x", String(p[0]), "--start-y", String(p[1]), "--end-x", String(p[2]), "--end-y", String(p[3]), ...(duration ? ["--duration", duration] : [])], { expectedLabel: expectLabel });
     noteSimAction(id, { kind: "swipe", x: pts[0], y: pts[1], x2: pts[2], y2: pts[3] });
   };
 
@@ -368,13 +433,14 @@ A session acquires one pool simulator and every other verb targets it:
     .description("Scroll the screen one page: down shows what is further down, like cast computer scroll")
     .option("--udid <udid>", "Target simulator")
     .option("--direction <dir>", "up | down | left | right (same as the argument)")
-    .action((dir: string | undefined, o: { udid?: string; direction?: string }) => {
+    .option("--expect-label <label>", "Exact newly visible label proving the effect after a stale display observation")
+    .action(async (dir: string | undefined, o: { udid?: string; direction?: string; expectLabel?: string }) => {
       const scroll = dir ?? o.direction;
       if (!scroll || !DIRECTIONS.includes(scroll)) die(`scroll takes up, down, left or right${scroll ? `, not '${scroll}'` : ""}`, "cast sim scroll down  (shows what is further down the page)");
       const id = target(o.udid);
       // The finger moves against the scroll: scrolling down is a swipe up.
       const finger = { down: "up", up: "down", right: "left", left: "right" }[scroll]!;
-      swipeAlong(id, fingerPath(id, finger));
+      await swipeAlong(id, fingerPath(id, finger), undefined, o.expectLabel);
       console.log(`${OK} scrolled ${scroll}`);
     });
 
@@ -385,14 +451,15 @@ A session acquires one pool simulator and every other verb targets it:
     .option("--direction <dir>", "up | down | left | right: the way the finger moves, so up shows what is further down")
     .option("--start-x <n>").option("--start-y <n>").option("--end-x <n>").option("--end-y <n>")
     .option("--duration <s>", "Seconds")
-    .action((o: { udid?: string; direction?: string; startX?: string; startY?: string; endX?: string; endY?: string; duration?: string }) => {
+    .option("--expect-label <label>", "Exact newly visible label proving the effect after a stale display observation")
+    .action(async (o: { udid?: string; direction?: string; startX?: string; startY?: string; endX?: string; endY?: string; duration?: string; expectLabel?: string }) => {
       if (o.direction && !DIRECTIONS.includes(o.direction)) die(`--direction is up, down, left or right, not '${o.direction}'`, "it is the way the finger moves; to scroll the page, cast sim scroll down");
       if (!o.direction && [o.startX, o.startY, o.endX, o.endY].some((v) => v === undefined)) die("pass --direction up|down|left|right, or all four of --start-x --start-y --end-x --end-y");
       const id = target(o.udid);
       const pts = o.direction
         ? fingerPath(id, o.direction)
         : [parseNum(o.startX!, "--start-x"), parseNum(o.startY!, "--start-y"), parseNum(o.endX!, "--end-x"), parseNum(o.endY!, "--end-y")];
-      swipeAlong(id, pts, o.duration);
+      await swipeAlong(id, pts, o.duration, o.expectLabel);
       console.log(`${OK} swiped ${pts[0]},${pts[1]} → ${pts[2]},${pts[3]}`);
     });
 
@@ -400,11 +467,12 @@ A session acquires one pool simulator and every other verb targets it:
     .command("button <name>")
     .description("Press a hardware button: home, lock, side-button, siri, apple-pay")
     .option("--udid <udid>", "Target simulator")
-    .action((name: string, o: { udid?: string }) => {
+    .option("--expect-label <label>", "Exact newly visible label proving the effect after a stale display observation")
+    .action(async (name: string, o: { udid?: string; expectLabel?: string }) => {
       const buttons = ["home", "lock", "side-button", "siri", "apple-pay"];
       if (!buttons.includes(name)) die(`no hardware button '${name}'`, `one of: ${buttons.join(", ")}`);
       const id = target(o.udid);
-      axeOrDie(["button", name, "--udid", id]);
+      await inputOrDie(id, ["button", name], { expectedLabel: o.expectLabel });
       noteSimAction(id, { kind: "button", name });
       console.log(`${OK} pressed ${name}`);
     });
@@ -509,11 +577,55 @@ A session acquires one pool simulator and every other verb targets it:
 
   sim
     .command("axe <args...>")
-    .description("Run any other axe verb against this session's simulator (key, gesture, touch, record-video…)")
+    .description("Single-dispatch AXe input (key, gesture…) or read-only inspection; retained input/batches are refused")
     .option("--udid <udid>", "Target simulator")
+    .option("--expect-label <label>", "Exact newly visible label proving the effect after a stale display observation")
     .allowUnknownOption()
-    .action((args: string[], o: { udid?: string }) => {
-      process.stdout.write(axeOrDie([...args, "--udid", target(o.udid)]));
+    .action(async (args: string[], o: { udid?: string; expectLabel?: string }) => {
+      const id = target(o.udid);
+      if (rawReads.has(args[0])) {
+        // No target or environment overrides through the passthrough.
+        if (args.slice(1).some((arg) => arg !== "--verbose"))
+          die("raw inspection permits only --verbose; cast sim ui prints the tree");
+        const r = axe([...args, "--udid", id]);
+        if (!r.ok) die(why(r));
+        process.stdout.write(r.stdout);
+        return;
+      }
+      if (args[0] === "type") {
+        if (args.length !== 2 || args[1] !== "--stdin") die("use cast sim type (or cast sim axe type --stdin)");
+        process.stdout.write(await inputOrDie(id, args, { input: readTextArg("-"), expectedLabel: o.expectLabel }));
+      } else process.stdout.write(await inputOrDie(id, args, { expectedLabel: o.expectLabel }));
+    });
+
+  sim.command("inspect")
+    .description("Read this session's simulator custody and unresolved input receipt")
+    .option("--udid <udid>", "Target simulator")
+    .action(async (o: { udid?: string }) => {
+      const id = target(o.udid);
+      const { inputStopPath } = await import("./inputTransport.js");
+      const { readInputStop } = await import("./input.js");
+      console.log(JSON.stringify({ custody: assertOwnedTarget(id), stop: readInputStop(inputStopPath(id)) ?? null }, null, 2));
+    });
+
+  sim.command("recover")
+    .description("Reset an owned simulator's unknown input epoch; never replay the input")
+    .option("--udid <udid>", "Target simulator")
+    .requiredOption("--reboot", "Confirm loss of unsaved guest state")
+    .action(async (o: { udid?: string }) => {
+      const id = target(o.udid);
+      const { recoverInput, axeRecoveryPaths, withAxeInputLease } = await import("./recovery.js");
+      const { inputStopPath, foundationTempDir, readDisplay, requireAxeVersion } = await import("./inputTransport.js");
+      requireAxeVersion();
+      const result = await recoverInput({ udid: id, stopPath: inputStopPath(id), paths: axeRecoveryPaths(id, foundationTempDir()) }, {
+        assertOwned: () => { assertOwnedTarget(id); },
+        readDisplay,
+        shutdown: (udid) => { if (!shutdown(udid)) throw new Error("Simulator shutdown failed; input remains stopped"); },
+        readState: (udid) => listDevices().find((d) => d.udid === udid)?.state,
+        boot,
+        withCommonLease: withAxeInputLease,
+      });
+      console.log(JSON.stringify(result, null, 2));
     });
 
   sim
