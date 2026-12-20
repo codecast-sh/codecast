@@ -951,7 +951,7 @@ export const createFromCli = mutation({
       : args.detach && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
-    const missing = asker ? missingAgentOn(asker, needs) : null;
+    const missing = asker ? missingAgentOn(asker, needs, now) : null;
     const unfit = !asker ? null
       : missing ? `${deviceDisplayName(asker)} has no ${agentDisplayName(missing.agent)} sign-in, which ${workflowName} needs (\`${missing.login}\` there)`
       : lineRun && asker.line_hold ? `${deviceDisplayName(asker)} is held from line runs (${asker.line_hold.why ?? "an operator's hold"})`
@@ -962,11 +962,15 @@ export const createFromCli = mutation({
     // pool machine with the most free runs, in its checkout, never the asking
     // machine. With the pool full nothing starts, and the problem goes back to
     // the line's queue for the sweep to start in rank order.
-    // A machine named outright (`--device`) wins over the pool.
-    const lead = args.detach && lineRun && taskRow && !chosen ? await projectLeadRole(ctx, taskRow) : null;
+    // A machine named outright (`--device`) wins over the pool. A run of any flow on a problem whose asking machine
+    // cannot run it (a Union starter on a box whose Claude was signed out, Dec 19) takes the same pool rather than
+    // dying at its first station there.
+    const lead = args.detach && (lineRun || unfit) && taskRow && !chosen ? await projectLeadRole(ctx, taskRow) : null;
     const room = lead ? await admitRoleRun(ctx, lead, now, undefined, needs) : null;
     // The pool takes the runner's own runs, and anyone's the asking machine cannot run.
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
+    // The sweep starts the line's own flow, so only a line run waits in its queue; any other refuses with the reason.
+    if (pooled && "waiting" in pooled && !lineRun) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${unfit}, and every line machine is full (${pooled.waiting})`);
     if (pooled && "waiting" in pooled) {
       const refusal = await liveRunRefusal(ctx, taskRow, args.force);
       if (refusal) throw new Error(refusal);

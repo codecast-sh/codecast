@@ -501,15 +501,16 @@ describe("orgLine admission (LE6)", () => {
       ], edges: [] };
       const mateHost = (id: string, runs: number, over: Record<string, any> = {}) => ({ ...host(id, runs, over), _id: `devices_${id}`, user_id: MATE });
       const MATE_TOKEN = "mate-token";
-      const start = async (devices: any[], o: { as?: "host" | "mate" } = {}) => {
+      const onefix = { ...flow, _id: "workflows_onefix", name: "onefix", slug: "onefix" };
+      const start = async (devices: any[], o: { as?: "host" | "mate"; flow?: string } = {}) => {
         const { hashToken } = await import("./apiTokens");
         const f = fixtures({ role: caps({ hands_per_day: 100 }), extra: {
-          initiatives, tasks: [failed(0)], devices, workflow_runs: [dead(0)], workflows: [flow, { ...flow, _id: "workflows_line_mate", user_id: MATE }],
+          initiatives, tasks: [failed(0)], devices, workflow_runs: [dead(0)], workflows: [flow, { ...flow, _id: "workflows_line_mate", user_id: MATE }, onefix, { ...onefix, _id: "workflows_onefix_mate", user_id: MATE }],
           api_tokens: [{ _id: "api_tokens_1", user_id: HOST, token_hash: await hashToken(TOKEN) }, { _id: "api_tokens_2", user_id: MATE, token_hash: await hashToken(MATE_TOKEN) }],
         } });
         const { createFromCli } = await import("./workflow_runs");
         const mate = o.as === "mate";
-        const run = () => (createFromCli as any)._handler(f.ctx, { api_token: mate ? MATE_TOKEN : TOKEN, workflow_name: "line", task_id: "ct-c0", detach: true, run_on_device: mate ? "dev-mate" : "dev-laptop" });
+        const run = () => (createFromCli as any)._handler(f.ctx, { api_token: mate ? MATE_TOKEN : TOKEN, workflow_name: o.flow ?? "line", task_id: "ct-c0", detach: true, run_on_device: mate ? "dev-mate" : "dev-laptop" });
         return { ...f, run };
       };
 
@@ -550,6 +551,41 @@ describe("orgLine admission (LE6)", () => {
         const none = await start([laptop, host("h1", 1, signedOut), mateBox], { as: "mate" });
         await expect(none.run()).rejects.toThrow("ct-c0 did not start: union-shared has no Codex sign-in, which line needs (`codex login` there), and no line machine can take it");
         expect(none.tables.daemon_commands).toHaveLength(0);
+      });
+      // Dec 19-20: Union's starter on the MacStadium Mac "6962" kept handing onefix runs to its own daemon after its
+      // Claude was signed out (accounts saved, none it could launch on), and each died at Triage on an auth error.
+      describe("whose Claude is signed out", () => {
+        const profiles = [{ name: "pool-a", email: "a@example.com" }];
+        const noClaude = { cloud_agent_blocks: [], cc_accounts: { profiles } };
+        const signedIn = { cloud_agent_blocks: [], cc_accounts: { active_email: "a@example.com", profiles } };
+        const box = (over: Record<string, any>) => ({ _id: "devices_mate_box", user_id: MATE, device_id: "dev-mate", label: "6962", last_seen: NOW, ...over });
+
+        test("counts as missing Claude only when it reports accounts and none it can launch on", async () => {
+          const { missingAgentOn } = await import("./lib/linePlacement");
+          expect(missingAgentOn(noClaude, ["claude"], NOW)).toEqual({ agent: "claude", login: "claude auth login" });
+          expect(missingAgentOn(noClaude, ["codex"], NOW)).toBeNull();
+          expect(missingAgentOn(signedIn, ["claude"], NOW)).toBeNull();
+          expect(missingAgentOn({ cc_accounts: { fleet_store: true, launch_profile: "pool-a", profiles } }, ["claude"], NOW)).toBeNull();
+          // A launch profile whose minted token ran out carries nothing.
+          expect(missingAgentOn({ cc_accounts: { launch_profile: "pool-a", profiles: [{ ...profiles[0], setup_token: { stored_at: 1, expires_at: NOW - 1 } }] } }, ["claude"], NOW)).toMatchObject({ agent: "claude" });
+          // A daemon that reports no accounts says nothing about Claude.
+          expect(missingAgentOn({}, ["claude"], NOW)).toBeNull();
+        });
+
+        test("a run of any flow it asks for goes to the line's pool, and stays on it again once it is signed back in", async () => {
+          const out = await (await start([laptop, host("h1", 1), box(noClaude)], { as: "mate", flow: "onefix" })).run();
+          expect(out).toMatchObject({ runner_device: "h1" });
+          const back = await start([laptop, host("h1", 1), box(signedIn)], { as: "mate", flow: "onefix" });
+          expect((await back.run()).runner_device).toBeUndefined();
+          expect(back.tables.daemon_commands.at(-1)!.target_device_id).toBe("dev-mate");
+        });
+
+        test("is no slot of the pool, and with no machine left the start is refused naming the sign-in", async () => {
+          expect(await (await start([laptop, host("h1", 2, noClaude), mateHost("m1", 1)])).run()).toMatchObject({ runner_device: "m1" });
+          const none = await start([laptop, host("h1", 1, noClaude), box(noClaude)], { as: "mate", flow: "onefix" });
+          await expect(none.run()).rejects.toThrow("ct-c0 did not start: 6962 has no Claude sign-in, which onefix needs (`claude auth login` there), and no line machine can take it");
+          expect(none.tables.daemon_commands).toHaveLength(0);
+        });
       });
     });
 
