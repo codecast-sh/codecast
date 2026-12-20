@@ -33,7 +33,7 @@ export interface ServersCliDeps {
   readStdin: () => string;
   /** The environment this process runs in (tests set it); the process's own by default. */
   env?: () => Record<string, string | undefined>;
-  /** The raw profile inventories this machine holds, as the daemon's collectors do (tests seed them). */
+  /** The raw profile inventories this machine holds, read from disk with no side effect (readProfiles.ts; tests seed them). */
   profiles?: () => Promise<{ claude?: unknown; codex?: unknown; opencode?: unknown }>;
 }
 
@@ -57,7 +57,7 @@ export const defaultServersDeps: ServersCliDeps = {
   log: (line) => console.log(line),
   login: defaultLogin,
   readStdin: () => fs.readFileSync(0, "utf-8"),
-  profiles: async () => (await import("./boot.js")).collectorSources(() => null).profiles(),
+  profiles: async () => (await import("./readProfiles.js")).readProfileInventories(),
 };
 
 function load(deps: ServersCliDeps): { store: ServerStore; dir: string; defaultUrl?: string } {

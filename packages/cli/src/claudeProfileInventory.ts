@@ -99,7 +99,7 @@ async function realDir(dir: string): Promise<string> {
 
 /** Every provider profile found through the existing config-dir discovery, each
  *  with its dir. The dir is for launching on this machine and is never reported. */
-export async function collectClaudeProviderProfileDirs(home?: string, opts?: { fresh?: boolean }): Promise<{ profile: ClaudeProviderProfile; dir: string }[]> {
+export async function collectClaudeProviderProfileDirs(home?: string, opts?: { fresh?: boolean; remember?: boolean }): Promise<{ profile: ClaudeProviderProfile; dir: string }[]> {
   const defaultDir = await realDir(defaultClaudeConfigDir(home));
   const found: { profile: ClaudeProviderProfile; dir: string }[] = [];
   const seen = new Set<string>();
@@ -111,14 +111,15 @@ export async function collectClaudeProviderProfileDirs(home?: string, opts?: { f
     if (!profile || seen.has(profile.id)) continue;
     seen.add(profile.id);
     found.push({ profile, dir });
-    rememberClaudeProfileDir(dir, profile.id);
+    // A caller that only reads (`cast server ls`) leaves claude-profile-dirs.json alone: remembering is the daemon's.
+    if (opts?.remember !== false) rememberClaudeProfileDir(dir, profile.id);
     if (found.length >= MAX_CLAUDE_PROVIDER_PROFILES) break;
   }
   return found;
 }
 
-export async function collectClaudeProviderProfiles(home?: string): Promise<ClaudeProviderProfile[]> {
-  return (await collectClaudeProviderProfileDirs(home)).map((p) => p.profile);
+export async function collectClaudeProviderProfiles(home?: string, opts?: { remember?: boolean }): Promise<ClaudeProviderProfile[]> {
+  return (await collectClaudeProviderProfileDirs(home, opts)).map((p) => p.profile);
 }
 
 export function hashClaudeProviderProfiles(profiles: ClaudeProviderProfile[]): string {
