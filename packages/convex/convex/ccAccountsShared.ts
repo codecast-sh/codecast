@@ -9,6 +9,7 @@ import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
   isReservedDevice,
+  isCiReservation,
   blockedKindsForAgent,
   fallbackProfiles,
   isUsageExhausted,
@@ -1162,10 +1163,18 @@ export async function listOnlineDevices(
     .collect();
   const user = await ctx.db.get(userId);
   const online = devices.filter((d) => isDeviceOnline(d, now)).map((d) => withPersonRecovery(d, user));
-  // A machine reserved for one job never takes a revive or a restart on another's behalf.
+  // A reservation keeps automatic placement off a machine, so an unreserved
+  // machine is preferred. It does not take away the keychain: when every
+  // local machine is reserved (a person reserving their own laptop against
+  // line work), one of them still runs account switches, the one with a
+  // signed-in account first, while insertSwitchCommands keeps it from
+  // reclaiming an offline machine's sessions. A CI reservation holds no
+  // credentials and never qualifies.
+  const rank = (d: Doc<"devices">) =>
+    (isReservedDevice(d) ? 2 : 0) + ((d.cc_accounts as any)?.active_email ? 0 : 1);
   const primary = online
-    .filter((d) => !d.is_remote && !isReservedDevice(d))
-    .sort((a, b) => b.last_seen - a.last_seen)[0];
+    .filter((d) => !d.is_remote && !isCiReservation(d))
+    .sort((a, b) => rank(a) - rank(b) || b.last_seen - a.last_seen)[0];
   return { online, primary };
 }
 

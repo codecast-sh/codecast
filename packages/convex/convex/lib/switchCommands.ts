@@ -16,7 +16,7 @@ import {
   runsOwnFleet,
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
-import { withSafetyBlock } from "@codecast/shared/contracts";
+import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
 
 export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: Id<"conversations">): Promise<boolean> {
   for (const status of ["pending", "injected"] as const) {
@@ -112,12 +112,20 @@ export async function insertSwitchCommands(
   };
 
   const groups = new Map<string, Doc<"conversations">[]>();
+  // Sessions of offline machines a reserved primary would have reclaimed.
+  let heldBack = 0;
   for (const conv of opts.blocked) {
     if (withSafetyBlock(conv).pending_api_error_kind === "safety") continue;
+    // The primary reclaims a session whose owner is offline only when it is
+    // unreserved: a reserved machine runs a switch for its own keychain and
+    // never takes over another machine's sessions.
     const owner =
       conv.owner_device_id && onlineById.has(conv.owner_device_id)
         ? conv.owner_device_id
-        : opts.primary?.device_id;
+        : opts.primary && !isReservedDevice(opts.primary)
+          ? opts.primary.device_id
+          : undefined;
+    if (!owner && opts.primary) heldBack++;
     if (!owner) {
       // No daemon to execute a restart. A plain continue still has a home —
       // the delivery rail holds it until a daemon comes back — so the
@@ -132,7 +140,9 @@ export async function insertSwitchCommands(
   // Accounts are device-specific: a switch runs on the devices that own the
   // blocked sessions, not on the primary as a matter of course. The primary
   // joins without blocked work of its own in exactly two cases: a pure swap
-  // (nothing blocked — the Settings flow), and a fleet with remote-owned
+  // (nothing blocked, the Settings flow; or sessions of offline machines a
+  // reserved primary leaves alone, where an unreserved one would have joined
+  // by reclaiming them), and a fleet with remote-owned
   // sessions (remotes never swap locally; their credential is the primary's
   // push, so the primary must perform the swap for their revive to matter).
   const hasRemoteGroup = [...groups.keys()].some((id) => runsPushedLogin(deviceFor(id)));
@@ -140,7 +150,7 @@ export async function insertSwitchCommands(
     switchRequested &&
     opts.primary &&
     !groups.has(opts.primary.device_id) &&
-    (opts.blocked.length === 0 || hasRemoteGroup)
+    (opts.blocked.length === 0 || heldBack > 0 || hasRemoteGroup)
   ) {
     groups.set(opts.primary.device_id, []);
   }
