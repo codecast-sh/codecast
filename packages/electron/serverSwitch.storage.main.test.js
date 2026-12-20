@@ -107,8 +107,36 @@ test("a removed server's Convex origin is spared when another server or its Conv
   assert.deepEqual(names(alone), []);
 });
 
+test("a cookie set with Domain= the removed host goes too, one for a parent domain stays", async () => {
+  const rig = harness.loadShell({ customServer: CODECAST, servers: { [STAGING]: {} } }, { packaged: true });
+  rig.jar.push(
+    cookie("proxy-session", ".staging.corp.com", false),
+    cookie("corp-sso", ".corp.com", false),
+    cookie("codecast-session", "codecast.corp.com", true),
+    cookie("host-only", "staging.corp.com", true),
+    cookie("sub-session", ".api.staging.corp.com", false),
+  );
+  await remove(rig, STAGING);
+  assert.deepEqual(names(rig), ["codecast-session", "corp-sso", "sub-session"], "the proxy's cookie signs the removed server out, a subdomain's own is not its");
+});
+
+test("a Domain= cookie stays while another server sits on a subdomain it is sent to", async () => {
+  const API = "https://api.staging.corp.com";
+  const rig = harness.loadShell({ customServer: API, servers: { [STAGING]: {} } }, { packaged: true });
+  rig.jar.push(cookie("proxy-session", ".staging.corp.com", false), cookie("host-only", "staging.corp.com", true));
+  await remove(rig, STAGING);
+  assert.deepEqual(names(rig), ["proxy-session"], "the api server still needs it, the host-only one goes");
+});
+
+test("a Domain= cookie with the name of a parent domain's is left, since removing it would take the parent's", async () => {
+  const rig = harness.loadShell({ customServer: CODECAST, servers: { [STAGING]: {} } }, { packaged: true });
+  rig.jar.push(cookie("sid", ".staging.corp.com", false), cookie("sid", ".corp.com", false), cookie("other", ".staging.corp.com", false));
+  await remove(rig, STAGING);
+  assert.deepEqual(rig.jar.map((c) => `${c.name} ${c.domain}`).sort(), ["sid .corp.com", "sid .staging.corp.com"]);
+});
+
 test("codecast.sh's own cookies survive removing a server that shares its parent domain", async () => {
-  const rig = harness.loadShell({ customServer: "https://staging.codecast.sh" }, { packaged: true });
+  const rig = harness.loadShell({ customServer: CODECAST, servers: { "https://staging.codecast.sh": {} } }, { packaged: true });
   rig.jar.push(cookie("prod-session", "codecast.sh", true), cookie("staging-session", "staging.codecast.sh", true), cookie("parent", ".codecast.sh", false));
   await remove(rig, "https://staging.codecast.sh");
   assert.deepEqual(names(rig), ["parent", "prod-session"]);
