@@ -280,15 +280,17 @@ export const conversationOfSessionRef = async (
 // the caller's own sessions share names none of them: conversationOfSessionRef hands back the newest twin, and a card
 // asked that way lands in a session that never asked it (ct-86756: a Build hand's presenter asked "for session
 // jx7agpk", a newer session of the same person took the card, and the run's gate, asking the hand, found none). The
-// error names each twin by a ref that reaches it.
+// error names each twin by a ref that reaches it. Only the caller's own sessions count, and only when the ref chose
+// one of them: a stranger's session sharing the prefix is never named (its title is not the caller's to read), and a
+// ref that chose another account's session is left to the caller's access check.
 export const sharedSessionRefError = async (
   ctx: LookupCtx,
   ref: string,
   chosen: LookupRecord,
   authUserId: { toString(): string } | string
 ): Promise<string | null> => {
-  const rank = callerFirst(authUserId);
-  const twins = (await otherShortIdMatches(ctx, ref, chosen)).filter((c) => rank(c) === rank(chosen));
+  if (!hasMatchingUser(chosen, authUserId)) return null;
+  const twins = (await otherShortIdMatches(ctx, ref, chosen)).filter((c) => hasMatchingUser(c, authUserId));
   if (!twins.length) return null;
   const named = await Promise.all([chosen, ...twins].map(async (c) => {
     const distinct = await distinctShortRef(ctx, c);

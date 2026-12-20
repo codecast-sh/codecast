@@ -179,3 +179,41 @@ test("pinning a state echoes a ref that reaches the session alone when its short
   expect(shared.short_id.length).toBeGreaterThan(short.length);
   expect(hand.startsWith(shared.short_id)).toBe(true);
 });
+
+// Other people's sessions that share the prefix are never named: a caller who owns none is refused as before, and one
+// who owns one of them asks from it.
+test("a shared short id names no stranger's session: owning none is Unauthorized, owning one lands the card there", async () => {
+  const t = convexTest(schema, allModules);
+  backends.push(t);
+  const now = Date.now();
+  const short = await t.run(async (ctx) => {
+    const ana = await ctx.db.insert("users", { name: "Ana" } as any);
+    const bob = await ctx.db.insert("users", { name: "Bob" } as any);
+    const carol = await ctx.db.insert("users", { name: "Carol" } as any);
+    await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
+    const row = (user_id: any, session_id: string, title: string) => ({
+      user_id, agent_type: "claude_code", session_id, title,
+      started_at: now, updated_at: now, message_count: 3, is_private: true, status: "active", project_path: "/repo",
+    });
+    const bobs = await ctx.db.insert("conversations", row(bob, "sess-bob", "Bob secret plan") as any);
+    const carols = await ctx.db.insert("conversations", row(carol, "sess-carol", "Carol private notes") as any);
+    const short = String(bobs).slice(0, 7);
+    for (const id of [bobs, carols]) await ctx.db.patch(id, { short_id: short } as any);
+    return short;
+  });
+  const options = [{ label: "Ship", description: "x" }, { label: "No", description: "y" }];
+  const strangers = await t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: short, question: "Ship it?", options });
+  expect(strangers.error).toBe("Unauthorized: not your session");
+  const stack = await t.mutation(api.decisionStacks.createStack, { api_token: TOKEN, title: "Launch", session_id: short } as any);
+  expect(JSON.stringify(stack)).not.toContain("Bob secret plan");
+  expect(JSON.stringify(stack)).not.toContain("Carol private notes");
+  const own = await t.run(async (ctx) => {
+    const ana = (await ctx.db.query("users").first())!._id;
+    const id = await ctx.db.insert("conversations", { user_id: ana, agent_type: "claude_code", session_id: "sess-ana", title: "Ana's", started_at: now, updated_at: now, message_count: 1, is_private: true, status: "active", project_path: "/repo" } as any);
+    await ctx.db.patch(id, { short_id: short } as any);
+    return String(id);
+  });
+  const asked = await t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: short, question: "Ship it?", options });
+  expect(asked.error).toBeUndefined();
+  expect(String(((await t.run(async (ctx) => ctx.db.get(asked.id))) as any).conversation_id)).toBe(own);
+});
