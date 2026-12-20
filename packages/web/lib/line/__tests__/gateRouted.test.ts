@@ -13,3 +13,9 @@ test("the edge an answer took is the mirror entry its key names", () => {
   expect(gateRouted({ gate_choices, gate_response: "S: watch the first week" })?.label).toBe("[S] Ship");
   expect(gateRouted({ gate_choices, gate_response: "can you explain this plainly?" })).toBeUndefined();
 });
+
+// A person's own words reach the run behind the server's lead (gateReply.ts) and route nowhere, whatever letter they open with.
+test("a person's own words take no edge", () => {
+  expect(gateRouted({ gate_choices, gate_response: "(in their own words) Ship it once the copy reads right" })).toBeUndefined();
+  expect(gateRouted({ gate_choices, gate_response: "(in their own words) R is wrong here" })).toBeUndefined();
+});

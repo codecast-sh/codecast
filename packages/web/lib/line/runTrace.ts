@@ -5,6 +5,7 @@
 // decided; the run row's own node record adds the nuts and bolts the model
 // leaves out: the session and its size, the script's printed output, tokens,
 // cost, how the run failed.
+import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
 import { toolCallGist } from "../toolCallGist";
 import type { LineModel, LineRunModel, LineVisit, StepKind } from "./lineModel";
 import { closedGate, LANDING_STATIONS, stationEnd, stepFailWords, type ReportRun, type StepState } from "./runReport";
@@ -108,11 +109,14 @@ export type TraceExtra = { reviews?: ReadonlyMap<string, ReviewVerdict> };
 export function gateCard(raw: Pick<TraceRun, "gate_prompt" | "gate_choices" | "gate_answer" | "gate_response"> | null | undefined, outcome?: string | null): { question: string | null; choices: string[]; answer: string | null; note: string | null } {
   const label = (l: string) => l.replace(/^\s*\[[^\]]{1,3}\]\s*/, "").trim();
   const choices = raw?.gate_choices ?? [];
-  const response = raw?.gate_response?.trim() ?? "";
-  // "A: note", or a bare "A": the key leads, the rest is the note.
-  const keyed = /^([A-Za-z])(?:\s*[:.)-]\s*|$)/.exec(response);
+  const sent = raw?.gate_response?.trim() ?? "";
+  // The person's words as they wrote them: the server's own-words lead is for the runner (gateReply.ts).
+  const response = ownWordsOf(sent);
+  // "A: note", or a bare "A": a key leads, by the runner's own reading (matchGateChoice), and the rest is the note.
+  const hit = response === sent ? matchGateChoice(response, choices.filter((c) => !!c.key)) : undefined;
+  const keyed = hit ? new RegExp(`^\\[?${hit.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]?[\\s:.)-]*`, "i").exec(response) : null;
   // A gate's generic "failure" or "success" is the runner's, never a choice a person made.
-  const said = raw?.gate_answer?.trim() || keyed?.[1] || (outcome && !/^(failure|success)$/i.test(outcome) ? outcome : null) || null;
+  const said = raw?.gate_answer?.trim() || hit?.key || (outcome && !/^(failure|success)$/i.test(outcome) ? outcome : null) || null;
   const chosen = said ? choices.find((c) => c.key.toLowerCase() === said.toLowerCase() || label(c.label).toLowerCase() === said.toLowerCase()) : undefined;
   const question = raw?.gate_prompt?.trim().split(/\n\s*\n/)[0]?.trim() || null;
   return {

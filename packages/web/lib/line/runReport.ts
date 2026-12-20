@@ -4,6 +4,7 @@
 // version of the line delivered is lineVersions.ts). The run page, the task
 // page's Line block, the /line rows and the project's Line tab all read it, so
 // a run is told the same way everywhere. Pure: no store, no React.
+import { matchGateChoice } from "@codecast/shared/contracts/gateReply";
 import { mergeOffIn } from "@codecast/shared/contracts/mergeOff";
 import { CARD_GATE_NODE_ID, isLineRun, passedUnansweredCard, type LineRunEnd } from "@codecast/shared/contracts/changeCard";
 import { threadStateHeadline, threadStateResult } from "@codecast/shared/contracts";
@@ -500,8 +501,8 @@ export function gateAnswer(run: Pick<ReportRun, "gate_answer" | "gate_choices" |
 
 /** The gate choice a run's answer took: the mirror entry whose key leads gate_response ("S", "S: note"), else none. */
 export function gateRouted(run: Pick<ReportRun, "gate_choices" | "gate_response">): { key: string; label: string } | undefined {
-  const key = (run.gate_response ?? "").match(/^\[?([A-Za-z0-9]{1,3})\]?(?::|\s|$)/)?.[1]?.toUpperCase();
-  return key ? run.gate_choices?.find((c) => !!c.key && c.key.toUpperCase() === key) : undefined;
+  // The runner's own reading (matchGateChoice): a person's own words behind the server's lead route nowhere.
+  return matchGateChoice(run.gate_response ?? "", (run.gate_choices ?? []).filter((c) => !!c.key));
 }
 
 /** "noted": a step that did not do its part but did not stop the run either

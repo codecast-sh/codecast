@@ -71,6 +71,12 @@ describe("runTrace", () => {
     const [s] = runTrace({ steps: {} } as never, { visits: [visit] } as never, raw);
     expect(s.gate).toEqual({ ref: null, question: "Should the close note ask who else they would want to meet?", choices: ["Approve", "Revise"], answer: "Approve", note: "Stand-in approval." });
   });
+  test("a person's own words read as they wrote them, with no option chosen, even when they open with a key's letter", () => {
+    const raw = { node_statuses: [], gate_node_id: "proposal_gate", gate_prompt: "Ship it?", gate_choices: [{ key: "A", label: "[A] Approve" }, { key: "R", label: "[R] Revise" }], gate_response: "(in their own words) A few concerns: who reads the log?" } as TraceRun;
+    const visit = { node: "proposal_gate", label: "Proposal", kind: "person", status: "done", inferred: false, durationMs: 1, sessionId: null, decided: { outcome: "success", words: "" } };
+    const [s] = runTrace({ steps: {} } as never, { visits: [visit] } as never, raw);
+    expect(s.gate).toMatchObject({ answer: null, note: "A few concerns: who reads the log?" });
+  });
   test("a ship the runner failed because the decision was taken back unanswered did not run: no failure, no fail reason (ct-59561 Run 5)", () => {
     const visit = { node: "ship", label: "Ship", kind: "script", status: "failed", inferred: false, durationMs: 14_000, sessionId: null, decided: { outcome: null, words: "Failed" } };
     const withdrawn = { node_statuses: [{ node_id: "ship", status: "failed" }], fail_reason: "gate withdrawn", gate_decision_status: "withdrawn" } as TraceRun;
