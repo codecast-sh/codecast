@@ -22839,7 +22839,10 @@ workflow
       try {
         const { runHandsVia } = await import("./lineTrialBranch.js");
         const hands = runHandsVia((route, body) => cliPost(route, body, { throwOnError: true }));
-        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { task: run.task_short_id ?? undefined, hands });
+        // No task: this run is the task's live one. The checkout is the caller, so only run trees are ever released here.
+        const { claimRunBranchVia } = await import("./workflow/runBranch.js");
+        const claim = (branch: string) => claimRunBranchVia(projectPath, run.placed_change.worktree, branch, { rewrites: false, cwd: projectPath }, (route, body) => cliPost(route, body));
+        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { task: run.task_short_id ?? undefined, hands, claim });
         console.log(`On ${change.branch} at ${change.tip.slice(0, 10)}, fetched from origin into worktree ${change.worktree}`);
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);

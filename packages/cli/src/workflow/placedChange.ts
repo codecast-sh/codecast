@@ -73,6 +73,9 @@ function originHasBranchAt(top: string, branch: string): boolean {
   return remote.status === 0 && remote.stdout.split(/\s/)[0] === local.stdout.trim();
 }
 
+/** Make `branch` free for the run on this machine (runBranch.ts claimRunBranchVia), or throw why not; says what it released. */
+export type ClaimBranch = (branch: string) => Promise<string | null>;
+
 /** A child `cast` on the run's machine; `stopped` when it ran out of its wait (flowAcquire.ts acquireWithin). */
 export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; out: string; err: string; stopped?: { afterMs: number; doing: string | null } }>;
 
@@ -81,7 +84,7 @@ export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; o
  * run's worktree made on it (or an earlier one moved to its tip), and change.json written to the run's directory.
  * Throws with why, which the run fails with.
  */
-export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { task?: string; hands?: RunHands } = {}): Promise<FrozenChange> {
+export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { task?: string; hands?: RunHands; claim?: ClaimBranch } = {}): Promise<FrozenChange> {
   if (!fs.existsSync(projectPath)) throw new Error(`The run's checkout ${projectPath} is not on this machine`);
   const { fetchBranch, UnpushedCommitsError } = await import("./flowChange.js");
   const { writeFrozenChange, acquireFailureWords, acquireStoppedWords } = await loadHelpers();
@@ -94,6 +97,11 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     const dirty = spawnSync("git", ["-C", earlier, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf-8" }).stdout.trim();
     if (dirty) throw new Error(`The run's worktree ${earlier} holds uncommitted work from an earlier run; finish or clear it before running this change again`);
   }
+  // The branch is this run's alone on this machine too, as `cast flow run` makes it on the asking one: a clean worktree
+  // an ended run left holding it here is released, anything else refuses with why (runBranch.ts claimRunBranch). The
+  // asking machine claimed only its own trees, so an earlier run's tree here failed the start (jx74kqazb:515).
+  const freed = await opts.claim?.(placed.branch);
+  if (freed) console.log(freed);
   let tip: string;
   try {
     tip = await fetchBranch(projectPath, placed.branch);
