@@ -6,7 +6,7 @@ import { ASK_SYSTEM_PROMPT, askTermsRequest } from '../../../../convex/convex/li
 import type { Fixture } from '../../adapters/resolver';
 import { REPO_ROOT } from '../../paths';
 import type { CallResult, ReplayCtx, ReplayResult, SurfaceRequest } from '../../surface';
-import ask, { citationCheck, parseAskCall, type AskSnap } from './index';
+import ask, { citationCheck, lineRanges, parseAskCall, type AskSnap } from './index';
 
 const DIR = join(REPO_ROOT, 'packages', 'evals', 'fixtures', 'ask');
 const fixtures = readdirSync(DIR)
@@ -107,5 +107,23 @@ describe('the ask replay', () => {
     expect(view[0]!.text).toContain(snap.question);
     expect(view[1]!.text).toContain('STAGING_TOKEN');
     expect(ask.productionReply?.(snap)).toBeNull();
+  });
+});
+
+describe("the judge's view of what the model was shown", () => {
+  test('shown lines read as ranges', () => {
+    expect(lineRanges([5, 1, 2, 3, 9, 10, 3])).toBe('1–3, 5, 9–10');
+  });
+
+  test("a rep's note names every shown line, so a shown citation the judge's own excerpt lacks is not called unshown", () => {
+    const snap = fixtures[0]!.fixture.snapshot;
+    const notes = ask.judgeNotes!(snap, { parsed: { shown: [1, 2, 3, 393, 489] } } as unknown as ReplayResult);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.text).toContain('messages 1–3, 393, 489');
+    expect(Date.parse(notes[0]!.at)).toBeLessThanOrEqual(Date.parse(new Date(snap.rows.at(-1)!.timestamp).toISOString()));
+  });
+
+  test('a rep with no shown lines adds nothing', () => {
+    expect(ask.judgeNotes!(fixtures[0]!.fixture.snapshot, { parsed: { shown: [] } } as unknown as ReplayResult)).toEqual([]);
   });
 });
