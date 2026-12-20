@@ -96,7 +96,7 @@ const { useInboxStore } = await import("../../../store/inboxStore");
 const { HeroSandbox } = await import("./sandbox");
 const { World } = await import("./surfaces");
 const { createFilmClock, FilmClockContext } = await import("./filmClock");
-const { loadAllChapters } = await import("./chapters");
+const { LAZY_CHAPTERS, loadAllChapters } = await import("./chapters");
 const { DURATION, SCENES, SURFACES } = await import("./world");
 const { MemoryRouter, useLocation } = await import("react-router");
 const { useMentionLinkNavigation } = await import("../../../hooks/useMentionLinkNavigation");
@@ -188,7 +188,11 @@ describe("hero sandbox isolation", () => {
     let setItem: ReturnType<typeof spyOn>;
 
     beforeAll(async () => {
-      // Let module boot settle before taking the baseline.
+      // Let module boot settle before taking the baseline. Loading the hero's code requests its conversation chapter
+      // at once (chapters/index.ts), and that chunk brings in the app's write log, which puts its key and pointer
+      // listeners on the window as it loads. Wait for that load itself: a fixed pause ran out on a slow runner, so
+      // the listeners landed after the spies and (c) counted them as the film's.
+      await LAZY_CHAPTERS.conversation();
       await act(async () => new Promise((r) => setTimeout(r, 50)));
       store.getState()._setIDBWrite((...args: unknown[]) => void idbWrites.push(args));
       store.getState()._setOutbox(async (e: unknown) => void enqueued.push(e), async () => {}, async () => []);
