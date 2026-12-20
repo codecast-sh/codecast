@@ -86,3 +86,35 @@ describe("a run resumed at its gate", () => {
     expect(approvalOutsideOwners(row, { status: "answered", answer_index: 1 }, { kind: "user", user_id: MATE })).toBe(false);
   });
 });
+
+// ct-114957: the gate routed Ashot's Ship on sd-7492 to Person approved, whose approval check failed on a host with no
+// model key. A resume at Person approved must still read whose answer the run went on from.
+describe("a run resumed past its gate", () => {
+  async function shippedThenFailedAtApproved() {
+    const { ctx, tables } = await seed();
+    tables.conversations.push(station);
+    tables.workflow_runs[0].node_statuses = [{ node_id: "present", status: "completed", session_id: "sess-card", started_at: 0 }];
+    const card = await askCore(ctx, { userId: HOST }, { session_id: "sess-card", question: "Ship?", options, blocking: true });
+    await pause(ctx);
+    await answerCore(ctx, { userId: HOST }, { decision_id: String(card.id), answer_index: 0 });
+    await report(ctx, { node_id: GATE, node_status: "completed", outcome: "s" });
+    await report(ctx, { node_id: "land__approved", node_status: "failed", outcome: "failure", run_status: "failed", fail_reason: "card-approves: ANTHROPIC_API_KEY: Required" });
+    expect(tables.session_decisions[0].gate_routed_at).toBeNumber();
+    return { ctx, tables, card };
+  }
+
+  test("at the station after the gate keeps the answered card bound", async () => {
+    const { ctx, tables, card } = await shippedThenFailedAtApproved();
+    await resumeRunAt(ctx, HOST, tables.workflow_runs[0], "land__approved", Date.now() + 60_000);
+    const run = tables.workflow_runs[0];
+    expect(run).toMatchObject({ status: "running", current_node_id: "land__approved", gate_node_id: GATE, gate_decision_id: card.id });
+    // What landApprover reads: the chosen index's choice is the edge to card__ship.
+    expect(run.gate_choices[tables.session_decisions[0].answer_index].target).toBe("land__card__ship");
+  });
+
+  test("at the gate itself drops the binding, and the spent card is not taken again", async () => {
+    const { ctx, tables } = await shippedThenFailedAtApproved();
+    await resumeRunAt(ctx, HOST, tables.workflow_runs[0], GATE, Date.now() + 60_000);
+    expect(tables.workflow_runs[0].gate_decision_id).toBeUndefined();
+  });
+});

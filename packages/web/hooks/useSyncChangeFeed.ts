@@ -145,6 +145,17 @@ export function planFeedApply(changes: FeedChange[]): Record<Collection, string[
 // visible" and would be pruned.
 export const BYIDS_CHUNK = 300;
 
+// tasks.webGetByIds sends each task with its whole comment thread and every
+// commenting session's identity and access check (tasks.ts enrichTasks). 300
+// comment-heavy tasks pass Convex's 4,096 reads per call, the call throws, and
+// the sync log's catch-up retries the same page forever, so that scope stops
+// applying changes (2026-12-19 from 23:00 UTC, ~50 refused calls an hour).
+export const TASK_THREADS_PER_CALL = 50;
+
+export function byIdsChunkFor(coll: Collection): number {
+  return coll === "tasks" ? TASK_THREADS_PER_CALL : BYIDS_CHUNK;
+}
+
 export function chunkIds(ids: string[], size: number = BYIDS_CHUNK): string[][] {
   const chunks: string[][] = [];
   for (let i = 0; i < ids.length; i += size) chunks.push(ids.slice(i, i + size));
@@ -171,7 +182,7 @@ async function batchGetChunk(convex: any, coll: Collection, ids: string[]): Prom
 export async function batchGet(convex: any, coll: Collection, ids: string[]): Promise<any[]> {
   if (!ids.length) return [];
   const rows: any[] = [];
-  for (const chunk of chunkIds(ids)) {
+  for (const chunk of chunkIds(ids, byIdsChunkFor(coll))) {
     rows.push(...(await batchGetChunk(convex, coll, chunk)));
   }
   return rows;
