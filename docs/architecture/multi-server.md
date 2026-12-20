@@ -516,7 +516,12 @@ the phone is signed in to can ring it. The ring payload carries the same stamp
 checks it before the ring watch (`calls.ringLive`) or the answer runs
 (`lib/calls/callServer.ts`):
 
-- No stamp, or this server's: as before.
+- No stamp, or this server's: as before. Unlike a push, a ring with no stamp
+  still counts as this server's while another server is signed in: rings skip
+  the push relay (`lib/pushRelay.ts`), so only a server holding the app's own
+  VoIP key can ring, today codecast.sh, which stamps its rings. Refusing them
+  would drop real calls while that server's deploy is behind the app. Revisit
+  this if a second server ever holds the key.
 - Another server's, one nobody owns, or one several servers go by: the ring is
   ended (reported unanswered) and a notice names the server. Nothing is sent to any server.
 - A stamp that matches nobody while a server has not reported its stamp: the ring
