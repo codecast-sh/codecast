@@ -16,6 +16,7 @@ import { isConvexId } from "../lib/entityLinks";
 import { pinDetailRows, taskCommentsRow, taskThreadStale, type TaskCommentsRow } from "../lib/detailRows";
 import { useServerAuthState } from "./useServerAuthSettled";
 import { useWatchEffect } from "./useWatchEffect";
+import { TASK_THREADS_PER_CALL } from "./useSyncChangeFeed";
 
 const api = _api as any;
 
@@ -365,9 +366,6 @@ export function useTaskComments(taskId: string | null | undefined): any[] {
 const threadsInFlight = new Map<string, number>();
 const threadsLeftOut = new Map<string, { stamp: number; at: number }>();
 const LEFT_OUT_RETRY_MS = 10 * 60 * 1000;
-// Each byIds row carries its comments and their sessions (tasks.ts enrichTasks):
-// 300 comment-heavy rows in one call have gone past the function read cap.
-const THREAD_CHUNK = 50;
 const THREAD_CALLS_AT_ONCE = 4;
 
 /** Test seam. */
@@ -423,7 +421,7 @@ export function useSyncTaskThreads(tasks: ReadonlyArray<{ _id: string; last_comm
     }
     if (!need.length) return;
     const chunks: Array<typeof need> = [];
-    for (let i = 0; i < need.length; i += THREAD_CHUNK) chunks.push(need.slice(i, i + THREAD_CHUNK));
+    for (let i = 0; i < need.length; i += TASK_THREADS_PER_CALL) chunks.push(need.slice(i, i + TASK_THREADS_PER_CALL));
     void (async () => {
       const rows: any[] = [];
       // The tasks a confirmed caller's answer left out.
