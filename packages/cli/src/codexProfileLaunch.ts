@@ -9,7 +9,7 @@
 
 import { isCodexModelId, isCodexProfileId } from "@codecast/shared/contracts/codexProfile";
 import { collectCodexProfileHomes } from "./codexProfileInventory.js";
-import { CODEX_PROFILE_MEMO, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileHomeKind, type ProfileServer } from "./profileShared.js";
+import { CODEX_PROFILE_MEMO, assertProfileShared, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileHomeKind, type ProfileServer } from "./profileShared.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
 export type CodexProfileChoice = ProfileChoice;
@@ -110,6 +110,7 @@ export async function resolveCodexProfile(
   // A recorded profile answers first (the thread lives in its home). Then the row a pending message carried, the freshest word of the server.
   const choice = requested !== undefined ? requested : await answers.conversationProfile(server, conversationId, known === undefined && !recorded ? carriedRow(conversationId) : known, recorded);
   if (!choice) return null;
+  await assertProfileShared(conversationId, "codex", choice.id);
   try {
     return await findCodexProfile(choice);
   } catch (err) {

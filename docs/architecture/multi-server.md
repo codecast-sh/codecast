@@ -70,7 +70,7 @@ only default pins runs the plain `SyncService`.
 | Piece | File | Notes |
 | --- | --- | --- |
 | Default server | `config.json` | Unchanged. No migration. |
-| Extra servers, rules | `servers.json` (0600) | Each entry has its own `url`, `auth_token`, `user_id`, `team_id`, `web_url`, and `mode` (absent is `full`). |
+| Extra servers, rules | `servers.json` (0600) | Each entry has its own `url`, `auth_token`, `user_id`, `team_id`, `web_url`, `mode` (absent is `full`) and `share` (absent is `["resources"]`). |
 | Session ledger | `session-servers.jsonl` | Append-only, first line per session or conversation wins. |
 
 `servers.json` is a separate file on purpose. A machine with no `servers.json`
@@ -116,8 +116,9 @@ created lazily.
   server that holds the file. A server in `sync-only` mode (below) is read and
   then dropped whole: nothing it sends is joined or remembered.
 - **Lanes** (`servers/lanes.ts`) give each extra server its own presence: a
-  30 second heartbeat carrying identity and health only, and a subscription for
-  the commands that server sends. A lane command runs through the daemon's own
+  30 second heartbeat carrying identity and health, plus the categories the
+  server is shared (see Sharing below), and a subscription for the commands that
+  server sends. A lane command runs through the daemon's own
   command executor with a config naming that server, so results, leases and
   claims go to the right place. A lane refuses machine-wide commands (restart,
   update, export a folder, config writes), commands for a conversation pinned to
@@ -273,11 +274,11 @@ goes:
 | Messages waiting for local sessions, permission answers | its feed | its feed, own token, unless the server is sync-only (then dropped) |
 | Message status, image offload and download | by id | by id (router, remembered ids) |
 | Commands, command results, command claims | heartbeat, subscription, poll | lane heartbeat and subscription, lane config |
-| Machine resource snapshot | machine sample, unattributed processes, its sessions' processes | machine sample, its sessions' processes |
+| Machine resource snapshot | machine sample, unattributed processes, its sessions' processes | only when shared `resources` (the default): machine sample, its sessions' processes, no data folder |
 | Answer to the resource report (park, background, unattended, ranks) | acts on its own sessions, and its park request is the machine's | acts on its own sessions only (the ledger decides), never parks the machine |
 | Managed-session heartbeat batch, tree snapshots, message counts, local mirror activity, live sessions | its sessions | its sessions |
 | Browser tabs | its tabs, and an empty report so stale rows clear | the same |
-| Heartbeat | full beat, with project roots, git plane and line checkouts limited to folders it owns, sync backlog counted for its sessions | identity and health, backlog counted for its sessions |
+| Heartbeat | full beat, with project roots, git plane and line checkouts limited to folders it owns, sync backlog counted for its sessions | identity and health, backlog counted for its sessions, and the shared categories `models`, `profiles`, `capabilities`, `settings`, each as its allowlist rebuilds it |
 | Remote logs | lines that name nothing of another server's work, read from the message and its metadata (`session_id`, and any path or id in the serialized metadata). An id counts whole or by its first 8 or more characters, as log lines print it, Convex ids and UUIDs alike | not uploaded |
 | Checkout reports after a sweep, repo icons | folders it owns | not sent |
 | Transcript export and resume, screen recordings | by the conversation's server credentials | the same |
@@ -306,8 +307,8 @@ through it, or through a client that is addressed by the session.
 | Router machine calls (resources, managed-session heartbeats, tabs, trees, counts, live sessions) | the machine's facts plus per-session rows | partly | each server, its own sessions only |
 | Pending-message and permission feeds | reads and answers | yes | every server, each with its own token. A sync-only server's rows are dropped and answered to nobody |
 | Default heartbeat | project roots, git plane, line checkouts, harness file changes | yes | default, limited to folders it owns |
-| Default heartbeat inventories (models, provider profiles, capabilities, device settings, host readiness, accounts, keys, tailnet, update state) | machine and account facts | no, see below | default |
-| Lane heartbeat and command subscription | identity and health | no | the lane's server |
+| Default heartbeat inventories (models, provider profiles, capabilities, device settings, host readiness, accounts, keys, tailnet, update state) | machine and account facts | no, see below | default. An extra server gets its models, provider profiles, capabilities and settings only as a shared category, field by field (Sharing) |
+| Lane heartbeat and command subscription | identity and health, and the categories the server is shared (allowlisted, Sharing below) | no | the lane's server |
 | Lane commands (results, claims, stream panes, line tries, workflow run reads) | the command's own data | by command | the lane's server, from the command's config |
 | Remote logs | log lines | yes | default, lines that name nothing of another server's work |
 | Checkout reports, repo icons, workflow run ingest | checkouts, icons, runs | yes | the server that owns the folder or session |
@@ -324,6 +325,10 @@ through it, or through a client that is addressed by the session.
 | Cloud start, cloud wake, cloud mirror | a conversation or a project's context | yes | refused for another server's folder or session, see below |
 
 ### Account and machine data that stays on the default
+
+The first four bullets below are what an extra server can be shared, category
+by category, through an allowlist (Sharing, below). Everything else here is the
+default's alone.
 
 None of these is derived from a folder or a session, so none is filtered. The
 evidence is in the code that builds each one:
@@ -556,9 +561,177 @@ permission decision and rule check, and the terminal fallback,
 resurrection gate and the hibernation park (a full server as the control), `servers/syncOnly.answers.drive.test.ts` the resource report's answer and the project row's remote, profiles and folder (the default and a full server as the controls), `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
 `daemonWiring.test.ts` the refusal under `run_cast`.
 
+### Sharing
+
+A server's apps start sessions on this machine, and to offer a profile or a model
+they have to know which ones this machine has. The default server is told all of
+it. An extra server is told what its `share` list names, and nothing else beyond
+its own sessions, the machine's identity and health.
+
+    cast server share work profiles models
+    cast server share work none
+    cast server share work
+
+The list is the `share` field of the server's entry in `servers.json`: a list of
+categories (`profiles`, `models`, `capabilities`, `settings`, `resources`).
+`cast server share <name> <categories...>` sets it exactly (the list replaces
+the old one, in the categories' own order), `none` shares nothing, and with no
+category it prints the list. `default` and an unknown server are refused, and so
+is a category this build does not name. `cast server ls` shows each extra
+server's list (`shares resources`, `shares nothing`), `--json` carries it as
+`share`, and a name this build does not know, such as one a newer build wrote, is
+kept in the file, flagged by `ls` and never sent.
+
+**The default is `["resources"]`**: a server with no `share` field keeps getting
+the resource sample, since extra servers already did before sharing existed, so
+turning it off silently would change what existing setups see. An empty list
+turns it off too.
+
+**Each category is an allowlist of fields**, written as code in
+`servers/shareOut.ts`. Its output is rebuilt from the keys below, so a field a
+collector adds later reaches no server until it is added there and here. The
+values are the collectors' own, the same inventories the default's heartbeat
+carries.
+
+| Category | Fields a server is told | What is never sent |
+| --- | --- | --- |
+| `profiles` | Per agent (Claude, Codex, OpenCode): `hash`, `collected_at`, `can_launch`, `live_profile`, and `profiles[]` of `{ id, models[] }` where a model is `{ id, name }`. The id is the profile's display label: a Claude provider profile's is its config dir's name (`~/.claude-acme-bedrock` is `claude-acme-bedrock`), a saved Codex account's is the name it was saved under, which `codex login` makes **the part of its email before the @ unless the person named it otherwise**. The Codex collector marks a saved profile whose name `deriveProfileName` would produce from that profile's own email (the local part, the domain's first label, either with a `-N` suffix), and such a profile is **withheld**: its id is not sent, it counts in `withheld` of `cast server share` and `cast server ls`, and it is not launchable from the server, because admission and `assertProfileShared` read the same report. Renaming the profile shares it. Ids, names and counts pass the same rules the server applies to a report, and a model id or label that carries a `host:port` (or a dotted host before its `/`) is dropped. | Account emails or ids, config or home dirs, any path, endpoint or address, keys and tokens, a Claude model's aliases, saved Claude logins (they are no part of the inventory), anything else a collector holds |
+| `models` | `hash`, `collected_at`, `clients`: for each client name, the model ids it lists (`provider/model`, a Bedrock id such as `anthropic.claude-...-v1:0`). An id that is not a plain id (a URL, an ARN, a dot segment, an odd character, a `host:port`, a dotted provider before the `/`) is dropped | paths, addresses, anything but ids |
+| `capabilities` | `hash`, `collected_at`, `marketplaces` (always empty) and the home-scope (`user`) `items[]` of `{ kind, name, slug, scope, enabled, installed, client }`. A name is plain words (letters, digits, `. _ : + ( ) -` and single spaces, 80 at most) and not shaped like a key, a token or a URL (an `sk-`, `pk_` or `rk-` prefix with a long tail, a GitHub, Slack or AWS token, a JWT, an address, or a 32 character run holding a digit: an ordinary name that only starts like a prefix, `skill-creator` or `pkg-update`, is kept), else the item is dropped. A plugin is named without its `@marketplace`. A slug is the collectors' `builtin/<slug>` or absent | hooks (a hook's name is `<event> <script>` built from its command, which can carry any argument, and an event alone names nothing a person chooses), descriptions (free text from a file, and the apps list an item by its name), the file that defines an item (`source`), `meta` (a plugin's marketplace, an MCP server's command or address), a skill's body (`capability_contents`), the marketplaces, project and local scope items |
+| `settings` | `hooks_enabled`, `subagents_per_machine` | the snippet flags, stable mode and scope, the Codex reset-credit switch, auto update, the session trailer |
+| `resources` | the resource report as the router already narrows it to the server's own sessions, rebuilt field by field: the sample (`at`, `cpuPercent`, `memoryTotal`, `memoryAvailable`, `memoryAvailableIsEstimate`, `compressedBytes`, `swapUsedBytes`, `pressure`, `load1`, `logicalCpus`, `processCount`, `threadCount`, the disk and network rates, `governor`), each process (`pid`, `ppid`, `startedAt`, `name`, `kind`, `cpu`, `rss`, `sessionId`, `sharedSessionIds`, `detached`, `background`, `localData` as `{ bytes, files, root: "" }`), each group (`kind`, `cpu`, `rss`, `processCount`), each waiting ask (`kind`, `project`, `conversationId`, `at`), and the report's `version`, `deviceId`, `platform`, `omittedProcessCount`, `collectionDurationMs`, `processesAt` and `limitations` (fixed sentences about the collector's own adapter, which the route requires). A key not named here is dropped | the folder a process's big files live in (`localData.root`, sent empty because the report's shape asks for it, so a server's offload blocker reads "Works on 6.0 GB of local files in " with nothing after it: that text is in the shared `resourceOffloadPolicy.ts`, which the server runs, and is left as it is). The default server's report is unchanged |
+
+Each `settings` field is there because an app needs it to start a session here,
+and nothing else is: `hooks_enabled` tells the app that a session started here
+reports its status (codecast's hooks are installed), and the web already warns
+on it. `subagents_per_machine` is the cap on workers per machine that the
+server's start queue judges every start against. The other settings only
+mirror toggles in Settings and decide nothing about a start.
+
+**Delivery.** `models`, `profiles`, `capabilities` and `settings` ride the lane's
+own heartbeat, under the field names the server's heartbeat route already reads
+(`model_inventory`, `claude_profiles`, `codex_profiles`, `opencode_profiles`,
+`capability_state`, `settings`), so the server needs no change. Each lane keeps
+what it last sent per field and sends a field when its hash changed, and once an
+hour as the default's heartbeat does, once the server took the beat. A collector
+that fails leaves its field out of that beat, and nothing else. `resources`
+stays on the router's resource report (`routedSync.ts`): a server not shared it
+gets no report. A sync-only server may still be shared any category: sharing is
+about what it sees, mode about what it can do.
+
+**Removal.** The list is read from the stored entry at every beat, the way
+`mode` is, so a category removed stops with the next heartbeat to that server
+and one added starts with the next, whole. No restart is needed. The server's
+copy is not cleared: what it already stored stays there until it overwrites it,
+or its operator deletes it. The one exception is `profiles`: a server that was
+sent them is sent one empty report per agent (no profile, `can_launch` off) at the
+next beat, so its apps stop offering a profile this machine no longer shares.
+**That empty report is held only in the lane's memory** (what it last sent per
+field), not on disk: a daemon restart, or a lane that is stopped and started
+again, between the removal and the next beat forgets it, and then nothing is
+sent. The server may keep showing a removed profile as launchable until the next
+report it is sent (the machine's profiles shared again, or its operator clearing
+what it stored). A server that is shared a category again is sent it in full.
+Narrowing the list does not touch what already runs: a live Codex thread keeps
+the profile it was started under, and a live Claude pane keeps taking messages.
+The list is read at admission and at each launch.
+
+**Admission.** A start whose arguments name a profile is held to the share list
+at the lane, before it runs, and answered at the server's site with the reason
+like any lane refusal. The commands that carry a profile are `start_session`,
+`resume_session` and `fork_session`, in `claude_profile`, `codex_profile` and
+`opencode_profile` (the `*_profile_model` fields name a model of it). A lane
+may send only the commands in `LANE_COMMANDS`, and no other of them names a
+profile or an account: `switch_claude_backend`, `hibernate_session` and the rest
+read none (`switch_account` and `start_login`, which name a saved account, are
+no lane commands at all: only the default server runs them).
+
+- When `profiles` is not shared, every one of them that names a profile is
+  refused.
+- When it is shared, a start, resume or fork that names a profile is refused
+  unless the profile's id is in the shared inventory of that agent, the report
+  the server's heartbeat carries.
+- While the machine has not collected that agent's inventory yet (the first
+  seconds after boot, an unreadable index), the command is neither run nor
+  refused: it stays pending at its server and the next beat decides it, for at
+  most 30 seconds from the first beat that met the gap. After that it is
+  answered with a refusal that names the unreadable inventory ("the codex
+  profiles of this machine could not be read, so it is not known which of them
+  server work may use"), so a command is never held for ever. A launch that
+  reads its profile off the conversation's row meets the same gap in the
+  daemon, where nobody can ask again later, so it asks again for the same 30
+  seconds and then fails with the same refusal (`profileRefusalWaiting`).
+- A **saved Claude account** (`cc_account` on a start, resume or fork) is
+  refused for every extra server, whatever it is shared: saved accounts are no
+  part of any shared category, so no name is in what the server was told. The
+  refusal is one sentence that does not depend on the name, so it does not say
+  whether the account exists. The same pin read from the conversation's row
+  (the server's `pinForResume`, which a resume, a blank start and the Agent SDK
+  host ask) is refused at the launch (`assertAccountShared`, through
+  `launchAccountOf`), and `switch_claude_backend` asks it before it stops the
+  old backend (`accountProblem`). **A conversation on an extra server that was
+  pinned to a saved Claude account before this change now refuses to resume**:
+  the pin stays on the row, and every resume is refused with the same sentence.
+- A command that names no profile or account (the argument absent, or `null`,
+  which a resume sends for a conversation that has none) runs on this
+  machine's own login, shared or not. **This is not a boundary.** A server that
+  may start sessions can start one on the machine's default Claude, Codex or
+  OpenCode login and spend it, and a start gives it a shell as this user, so
+  gating the default login would only be a show. The boundary is `sync-only`.
+- A profile a command does not name but the conversation's row on the server
+  holds (a resume with no `claude_profile` argument asks the row, and so does a
+  message delivered to a session with no pane) is gated where the launch
+  resolves it (`assertProfileShared`, called by each agent's profile
+  resolution): a conversation of an extra server cannot launch a profile its
+  server was not shared, whatever carried the name, and one whose server is no
+  longer stored launches none. A conversation of the default server is never
+  gated.
+
+**What a person sees.** `cast server share <name> profiles ...` prints the exact
+ids each agent sends before they leave, and the ids it leaves out: a saved Codex
+account named after its own email (`jane.doe` for the login `jane.doe@...`) is
+listed as withheld with the reason (named after the account's email, rename it to
+share it), counted in `withheld` and never sent. Nothing in the CLI renames a
+saved account, so it is renamed outside cast. To send no profile, drop `profiles`
+from the list. `cast server ls` repeats them under a server that shares
+profiles, and `--json` carries them as `profile_ids` per agent (`ids`, `withheld`, `withheldIds`).
+Both read the profiles from disk with the collectors' plain read functions
+(`servers/readProfiles.ts`) and nothing else: they write no file (not the Claude
+profile dir ledger), start no OpenCode model refresh or store watcher and wait
+on no background collection. A profile list that cannot be read shows none.
+
+**Who can change it.** Only a person at the machine. `cast server share` and
+`cast server mode` are the only writers of `share` and `mode`, and every verb that
+writes `servers.json` (`add`, `rm`, `login`, `mode`, `share`, `rule add`,
+`rule rm`) is held to the same guard, since `cast server rule add` from a
+server's own agent would otherwise send other folders' new sessions to that
+server. `cast server` is
+refused under `run_cast` in every argv shape (admission and the daemon's own
+guard), `updateStoredServer`, the one writer the daemon has for what a
+heartbeat answers, takes neither and drops them if handed them, and no command a
+server sends writes the file. So a server's own commands cannot widen its share.
+**That holds against the server's commands, and it is a guard, not a boundary.**
+Under `full` mode a server can start an agent and ask it to run
+`cast server share` or `cast server rule add`: those verbs refuse inside a
+session of an extra server (or with `CODECAST_SERVER` naming one), which stops an
+agent that is honest about its environment, not one that clears the variables or
+edits `servers.json` itself. `cast --server X server ...` is refused inside a
+session too, because the flag sets `CODECAST_SERVER`: a person at their own
+terminal runs these verbs without it.
+The share list is a disclosure preference toward a server that behaves. The
+boundary is `sync-only`: a server that is sync-only runs no command at all.
+`servers/share.test.ts` covers the verb, `ls`, the parser, the writer and the
+allowlists, `servers/share.cli.test.ts` the guard on every writer and what `ls`
+and `share` show, `servers/share.readonly.test.ts` that the profile read
+changes nothing, `servers/share.drive.test.ts` the real lane heartbeat
+and the admission of each command, `servers/share.collectors.test.ts` the real
+collectors, `servers/share.resources.test.ts` the resource report and
+`servers/share.gate.test.ts` the launch gates. `castRun.test.ts` and
+`daemonWiring.test.ts` cover the refusal under `run_cast`.
+
 ## The CLI
 
-`cast server add|ls|rm|login|mode|which` and `cast server rule add|ls|rm` manage
+`cast server add|ls|rm|login|mode|share|which` and `cast server rule add|ls|rm` manage
 `servers.json` (`servers/command.ts`), beside `cast server headers` and
 `cast server cert`. `login` takes a setup token (the argument, or `-` for
 stdin) or opens the server's web sign-in in a browser. Nothing prints a token.
@@ -743,11 +916,12 @@ like any other, so tapping it switches to that server and joins there.
 
 ## Tradeoffs
 
-- **A lane sends identity and health, not inventories.** An extra server sees
-  that the machine is online and can start, stop and message its sessions. It
-  does not see the machine's model, provider or capability inventories, which
-  would repeat the default account's data on every server. A later change can
-  add them per lane.
+- **A lane sends identity and health, and what it is shared.** An extra server
+  sees that the machine is online and can start, stop and message its sessions.
+  It sees the machine's model, provider profile and capability inventories and
+  device settings only when a person at the machine shares that category with it
+  (`cast server share`), and then only the allowlisted fields. By default it
+  sees the resource sample, as it always has.
 - **A lane's team policy and sync settings are not applied.** The heartbeat's
   account-level answers belong to the default account.
 - **Held-back beats guessing.** An invalid store holds back every folder a rule

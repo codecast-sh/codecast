@@ -12,7 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import { atomicWriteFile } from "./atomicWrite.js";
-import { CLAUDE_PROFILE_MEMO, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileServer } from "./profileShared.js";
+import { CLAUDE_PROFILE_MEMO, assertProfileShared, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileServer } from "./profileShared.js";
 import { FLEET_GATE_ACCOUNT } from "./ccAccounts.js";
 import { claudeProjectsDirs } from "./claudeConfigDirs.js";
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
@@ -151,6 +151,7 @@ export async function resolveClaudeProfile(
 ): Promise<ResolvedClaudeProfile | null> {
   const choice = requested !== undefined ? requested : await conversationClaudeProfile(server, conversationId, known);
   if (!choice) return null;
+  await assertProfileShared(conversationId, "claude", choice.id);
   try {
     return await findClaudeProfile(choice);
   } catch (err) {

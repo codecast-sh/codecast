@@ -14,6 +14,7 @@ import {
   type DeviceCodexProfileInventory,
 } from "@codecast/shared/contracts/codexProfile";
 import { activeCodexProfileName, profileDir, readProfileIndex } from "./codexAccounts.js";
+import { deriveProfileName } from "./ccAccounts.js";
 import { codexHome } from "./codexUsage.js";
 import { createInventoryReporter, type ProfileHomeKind } from "./profileShared.js";
 
@@ -84,6 +85,37 @@ export async function collectCodexProfileHomes(): Promise<CodexProfileHome[]> {
   return found;
 }
 
+/** Whether `name` is a name `codex login` would auto-save for `email` (the local part, else the domain's first label, each with a -N suffix when taken). */
+function derivedFromEmail(name: string, email: string | undefined): boolean {
+  if (!email?.includes("@")) return false;
+  const taken: string[] = [];
+  for (let i = 0; i < MAX_CODEX_PROFILES + 2; i++) {
+    const next = deriveProfileName(email, taken);
+    if (next === name) return true;
+    taken.push(next);
+  }
+  return false;
+}
+
+/** The saved profiles whose name was derived from their own account's email (autoSaveActiveCodexProfile): the name carries part of an address. Reads the index's `email` field only. */
+export function codexAutoNamedIds(): string[] {
+  return Object.entries(readProfileIndex().profiles).filter(([name, meta]) => derivedFromEmail(name, meta.email)).map(([name]) => name);
+}
+
+/**
+ * An inventory as an extra server's lane reads it: a copy marked with the ids named after an email (`autoNamed`, which
+ * shareProfiles leaves out), so the report the default server gets is untouched. Undefined when the index cannot be read,
+ * since what to leave out is then unknown and the inventory counts as not collected.
+ */
+export function markAutoNamed<T extends object>(inventory: T | undefined): (T & { autoNamed: string[] }) | undefined {
+  if (!inventory) return undefined;
+  try {
+    return { ...inventory, autoNamed: codexAutoNamedIds() };
+  } catch {
+    return undefined;
+  }
+}
+
 export function hashCodexProfiles(profiles: CodexProfile[]): string {
   return crypto.createHash("sha1").update(JSON.stringify(profiles)).digest("hex").slice(0, 16);
 }
@@ -117,5 +149,6 @@ const reporter = createInventoryReporter(collectCodexProfileInventory);
 
 export const ensureCodexProfileInventoryFresh = (): Promise<void> => reporter.ensureFresh();
 export const pendingCodexProfileInventoryPayload = (): DeviceCodexProfileInventory | undefined => reporter.pending();
+export const currentCodexProfileInventory = (): DeviceCodexProfileInventory | undefined => reporter.current();
 export const markCodexProfileInventorySent = (hash: string): void => reporter.markSent(hash);
 export const resetCodexProfileInventoryForTests = (): void => reporter.reset();

@@ -21,6 +21,11 @@
 // a rule gives to another server is refused there too, instead of being made
 // on the default and synced to the other one.
 //
+// What a server is shared of this machine's account and machine level data (store.ts `share`, shareOut.ts) rides
+// this heartbeat, each category only while the stored list names it, read again at every beat. A start, resume or fork
+// that names a profile is admitted only for a server shared `profiles` and a profile among those it was shared, and a
+// command that names a saved account of this machine (shareOut.ts ACCOUNT_ARGS) is admitted for no extra server.
+//
 // What the lane's heartbeat answers about the account (team policy, sync
 // settings, permission modes, default models) is for the default server's
 // account and is not applied here.
@@ -32,6 +37,7 @@ import { attributionRefusal, namedBy, ownIds, STARTS, type PaneFacts } from "./a
 import { recordedFor } from "./place.js";
 import { DEFAULT_SERVER, drivesMachine } from "./rules.js";
 import { noSiteMessage } from "./site.js";
+import { commandProfileRefusal, inventoryUnreadable, NO_SOURCES, PROFILE_WAIT_MS, ProfileInventoryPendingError, shareFields, type SentState, type ShareSources } from "./shareOut.js";
 import { SYNC_ONLY, updateStoredServer } from "./store.js";
 
 export const LANE_BEAT_MS = 30_000;
@@ -118,6 +124,10 @@ export type LaneDeps = {
   home: () => string;
   defaultUrl: () => string | undefined;
   log: (line: string) => void;
+  /** What the collectors hold of this machine, for the categories a server is shared (shareOut.ts). Absent: nothing to share. */
+  share?: ShareSources;
+  /** The clock a command's wait for an uncollected profile inventory runs on (tests replace it). */
+  now?: () => number;
 };
 
 /** Why `server` may not run `cmd`, or null when it may. `panes` is what tmux said about the panes it names (attribute.ts paneTargets). */
@@ -140,13 +150,19 @@ export function pinCommand(routed: Pick<RoutedSync, "ledger">, server: string, c
   if (conversation || (session && STARTS.has(cmd.command))) routed.ledger.pin(STARTS.has(cmd.command) ? session : undefined, conversation, server, STARTS.has(cmd.command) ? namedBy(cmd).places[0] || undefined : undefined);
 }
 
-export function startServerLanes(deps: LaneDeps): () => void {
+/** The stop function of the running lanes, and `beatNow`: one lane's heartbeat at once, the very function its timer calls (tests drive a second beat with it). */
+export type LanesHandle = (() => void) & { beatNow: (server: string) => Promise<void> };
+
+export function startServerLanes(deps: LaneDeps): LanesHandle {
   const timers = new Set<ReturnType<typeof setInterval | typeof setTimeout>>();
   const unsubs = new Map<string, () => void>();
   /** The lanes in motion, each with what stops it, and the address and sign-in it was started with. */
   const running = new Map<string, () => void>();
   const started = new Map<string, string>();
   const refused = new Set<string>();
+  /** The commands held for an inventory that is not collected yet, and when each was first held. */
+  const waiting = new Map<string, number>();
+  const sent = new Map<string, SentState>();
   const warned = new Set<string>();
   let stopped = false;
 
@@ -167,12 +183,34 @@ export function startServerLanes(deps: LaneDeps): () => void {
     for (const cmd of cmds) {
       const why = commandRefusal(deps, name, cmd, undefined, await recordedFor(deps.routed.ledger, cmd, deps.home()));
       if (why) {
+        waiting.delete(cmd.id);
         if (refused.has(cmd.id)) continue;
         refused.add(cmd.id);
         deps.log(`[SERVERS] ${name}: ${cmd.command} refused: ${why}`);
         await postCommandResult(entry.site, token, cmd.id, undefined, why).catch(() => {});
         continue;
       }
+      let unshared: string | null;
+      try {
+        unshared = await commandProfileRefusal(name, entry.share, deps.share ?? NO_SOURCES, cmd);
+      } catch (err) {
+        if (!(err instanceof ProfileInventoryPendingError)) throw err;
+        // Not an answer yet: the command stays pending at its server and comes again with the next beat, once the profiles are collected.
+        const since = waiting.get(cmd.id) ?? (deps.now ?? Date.now)();
+        if (!waiting.has(cmd.id)) { waiting.set(cmd.id, since); deps.log(`[SERVERS] ${name}: ${cmd.command} waits: ${err.message}`); }
+        // An inventory that stays uncollected is an answer after all: the profiles cannot be read, and a command is not held for ever.
+        if ((deps.now ?? Date.now)() - since < PROFILE_WAIT_MS) continue;
+        unshared = `${cmd.command} is not run: ${inventoryUnreadable(name, err.agent)}`;
+      }
+      if (unshared) {
+        waiting.delete(cmd.id);
+        if (refused.has(cmd.id)) continue;
+        refused.add(cmd.id);
+        deps.log(`[SERVERS] ${name}: ${cmd.command} refused: ${unshared}`);
+        await postCommandResult(entry.site, token, cmd.id, undefined, unshared).catch(() => {});
+        continue;
+      }
+      waiting.delete(cmd.id);
       pinCommand(deps.routed, name, cmd);
       ok.push(cmd);
     }
@@ -192,11 +230,16 @@ export function startServerLanes(deps: LaneDeps): () => void {
       return;
     }
     try {
-      const body = JSON.stringify({ api_token: token, ...(await deps.machine(name)) });
+      // The share list is the stored entry's as it is now, so a category removed stops with this beat and one added starts with it.
+      const state = sent.get(name) ?? new Map();
+      sent.set(name, state);
+      const shared = await shareFields(entry.share, deps.share ?? NO_SOURCES, state);
+      const body = JSON.stringify({ api_token: token, ...(await deps.machine(name)), ...shared.fields });
       const response = await fetch(`${entry.site}/cli/heartbeat`, { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15_000), body });
       if (response.status === 401) { deps.routed.noteRejected(name); return; }
       if (!response.ok) { deps.log(`[SERVERS] ${name}: heartbeat failed: ${response.status}`); return; }
       deps.routed.noteAccepted(name);
+      shared.commit();
       const data = (await response.json()) as { commands?: LaneCommand[]; team_id?: string | null };
       if (typeof data.team_id === "string" && data.team_id !== entry.teamId) {
         if (updateStoredServer(name, { team_id: data.team_id }, undefined, deps.defaultUrl())) (entry as { teamId?: string }).teamId = data.team_id;
@@ -265,6 +308,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
       stop();
       running.delete(name);
       started.delete(name);
+      sent.delete(name);
       warned.delete(name);
       if (!wanted.has(name)) deps.log(`[SERVERS] ${name}: no longer stored, its lane stopped`);
     }
@@ -277,10 +321,11 @@ export function startServerLanes(deps: LaneDeps): () => void {
 
   sync();
   const unwatch = deps.routed.onReload(sync);
-  return () => {
+  const stop = (): void => {
     stopped = true;
     unwatch();
     for (const t of timers) clearTimeout(t as ReturnType<typeof setTimeout>);
     for (const u of unsubs.values()) { try { u(); } catch { /* already gone */ } }
   };
+  return Object.assign(stop, { beatNow: beat });
 }
