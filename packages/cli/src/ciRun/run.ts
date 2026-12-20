@@ -431,6 +431,7 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
   envAcc = { ...envAcc, ...resolveEnv(job.env, ctxNow()), ...(c.env ?? {}), ...services };
 
   const runnerEnv = (): Record<string, string> => ({
+    ...ex.cacheEnv,
     PATH: [...pathPrefix, ex.basePath()].join(":"),
     HOME: ex.home,
     USER: ex.user,
