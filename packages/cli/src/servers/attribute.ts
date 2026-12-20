@@ -36,6 +36,8 @@ type Spec = {
   folders?: readonly string[];
   /** The folder a session is placed in (a start, a resume, a backend switch): the rules place a new session, and a session already placed stays in the folder it was placed in. */
   place?: readonly string[];
+  /** Files it reads that its argument names as `<file>` or `<file>#<heading>`, relative to home: each is a folder it reads, checked as the file the handler opens. */
+  files?: readonly string[];
   /** A `cast` argv it runs: its `--server` is the sender's or none, and each token that is a path on this machine is a folder it reads or writes (the folders entry names the cwd it runs in). */
   argv?: readonly string[];
   /** tmux panes it streams or types into. */
@@ -54,8 +56,12 @@ const OWNED: Spec = { own: OWN };
 export const COMMAND_ARGS: Record<string, Spec> = {
   status: NOTHING, version: NOTHING, get_terminal_endpoint: NOTHING, restart: NOTHING, force_update: NOTHING, reinstall: NOTHING, desktop_update: NOTHING,
   apply_snippet: NOTHING, set_provider_key: NOTHING, cloud_agent_login: NOTHING, agent_tool_setup: NOTHING, cloud_host_action: NOTHING, start_login: NOTHING,
-  rehearse_moves: NOTHING, migrate_sessions: NOTHING, team_host_member: NOTHING, cap_publish: NOTHING, run_workflow: NOTHING, cloud_browser_sync: NOTHING,
+  rehearse_moves: NOTHING, migrate_sessions: NOTHING, team_host_member: NOTHING, run_workflow: NOTHING,
   vault_capture_signin: NOTHING, vault_check_signin: NOTHING,
+  // Publishes an item looked up by name in this machine's own folders, or the section of the file `instructions` names.
+  cap_publish: { files: ["instructions"] },
+  // Carries this laptop's browser login into a cloud host for one conversation.
+  cloud_browser_sync: { other: ["conversation_id"] },
   stream_pane: { panes: ["target"] },
   stream_browser: { other: ["session_uuid"], panes: ["tmux_session"], either: ["key"] },
   export_folder: { folders: ["path"] },
@@ -113,6 +119,12 @@ export function argvServers(argv: readonly string[]): string[] {
   return argv.flatMap((t, i) => (t === "--server" ? [argv[i + 1] ?? ""] : t.startsWith("--server=") ? [t.slice("--server=".length)] : []));
 }
 
+/** The file a `<file>#<heading>` argument opens: the part before the last `#`, relative to home, as kitPublish's readInstructionSection resolves it. */
+export function homeFile(spec: string, home: string): string {
+  const hash = spec.lastIndexOf("#");
+  return path.resolve(home, hash > 0 ? spec.slice(0, hash) : spec);
+}
+
 /** The tokens of a `cast` argv that name something on this machine (a path, or `--flag=path`), relative to `cwd` and with ~ for home, as the child resolves them. */
 export function argvPaths(argv: readonly string[], cwd: string | undefined, home: string): string[] {
   const found = new Set<string>();
@@ -127,7 +139,7 @@ export function argvPaths(argv: readonly string[], cwd: string | undefined, home
 }
 
 /** What a command names, by kind. `lookup` is what `either` leaves for tmux to say: the values that attribute nothing else about the command. */
-export type Named = { own: string[]; ids: string[]; folders: string[]; places: string[]; panes: string[]; either: string[]; lookup: string[] };
+export type Named = { own: string[]; ids: string[]; folders: string[]; files: string[]; places: string[]; panes: string[]; either: string[]; lookup: string[] };
 
 /** The prefix a simulator's browser key carries before the session id it belongs to. */
 const SIM_KEY = "sim:";
@@ -149,7 +161,7 @@ export function namedBy(cmd: CommandLike): Named {
   const sim = pick(args, spec.either).filter((v) => v.startsWith(SIM_KEY)).map((v) => v.slice(SIM_KEY.length));
   const either = pick(args, spec.either).filter((v) => !v.startsWith(SIM_KEY));
   const lookup = panes.length > 0 || other.length > 0 ? [] : either;
-  return { own, ids: [...own, ...other, ...keyed, ...sim, ...either], folders, places, panes, either, lookup };
+  return { own, ids: [...own, ...other, ...keyed, ...sim, ...either], folders, files: pick(args, spec.files), places, panes, either, lookup };
 }
 
 /** What a tmux pane is running, as tmux says: the session and conversation stamped on it and the folder it is in. */
@@ -257,7 +269,7 @@ export function attributionRefusal(ctx: AttributionContext, server: string, cmd:
   // A folder a command reads or writes is always the server's to name. The one a session is placed in is
   // only decided by the rules for a session not placed yet: a pinned session keeps the folder it was placed in.
   const decided = named.own.some((id) => ctx.ledger.serverOf(id) === server);
-  for (const folder of named.folders) {
+  for (const folder of [...named.folders, ...named.files.map((f) => homeFile(f, ctx.home))]) {
     const why = folderRefusal(ctx, server, folder, cmd);
     if (why) return why;
   }

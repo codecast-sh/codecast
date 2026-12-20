@@ -1,7 +1,8 @@
 // `run_cast` runs a `cast` argv a person approved, as the default server's command. The argv
 // picks the server the child talks to and the files it reads, so admission reads it as well
 // as the cwd: no `--server` of another server, no `decide` behind a flag, and a path it names
-// is a folder the rules must give to the sender.
+// is a folder the rules must give to the sender. `cap_publish` names a file the same way
+// (`<file>#<heading>`, relative to home), and `cloud_browser_sync` a conversation.
 
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
@@ -9,6 +10,7 @@ import * as path from "node:path";
 import type { Config } from "../config/types.js";
 import { serversHarness, ME } from "../test-helpers/serversHarness.js";
 import { admitCommands, routedEnv } from "./boot.js";
+import { routedSync } from "./boot.js";
 import { chooseServer } from "./choose.js";
 import { router } from "./router.js";
 import type { LaneCommand } from "./lanes.js";
@@ -81,5 +83,32 @@ describe("run_cast's argv", () => {
     const input = { argv: ["bun", "cast", "task", "ls"], env: {}, cwd: "/w/app", store, defaultUrl: ME.url, policyLocked: false, tokenOf: () => "bearer" };
     expect(chooseServer(input).kind).toBe("select");
     expect(chooseServer({ ...input, env: { CODECAST_SERVER: "default" } }).kind).toBe("none");
+  });
+});
+
+const command = (id: string, name: string, args: object): LaneCommand => ({ id, command: name, args: JSON.stringify(args) });
+
+describe("the files and conversations other commands name", () => {
+  test("cap_publish's instructions file is a folder the rules check, as the handler resolves it", async () => {
+    const { b, open } = tree();
+    const publish = (id: string, instructions: string) => command(id, "cap_publish", { kind: "instructions", instructions, name: "x" });
+    expect(await admitted(publish("i1", `${path.join(b, "NOTES.md")}#Heading`))).toBe(false);
+    // Relative paths are read from home, whatever the daemon's own cwd.
+    expect(await admitted(publish("i2", "b/proj/NOTES.md#Heading"))).toBe(false);
+    expect(await admitted(publish("i3", "b/proj/NOTES.md"))).toBe(false);
+    expect(h.logs.join("\n")).toContain("cannot run cap_publish there");
+    expect(await admitted(publish("i4", `${path.join(open, "NOTES.md")}#Heading`))).toBe(true);
+    expect(await admitted(publish("i5", "open/NOTES.md#Heading"))).toBe(true);
+    // A skill published by name reads nothing a rule covers.
+    expect(await admitted(command("i6", "cap_publish", { kind: "skill", name: "review" }))).toBe(true);
+  });
+
+  test("cloud_browser_sync for a conversation another server holds is refused", async () => {
+    tree();
+    routedSync()!.ledger.pin(undefined, "conv-work", "work");
+    const sync = (id: string, conversation_id: string) => command(id, "cloud_browser_sync", { host_device_id: "d1", cdp_port: 9222, origin: "https://example.com", conversation_id });
+    expect(await admitted(sync("b1", "conv-work"))).toBe(false);
+    expect(h.logs.join("\n")).toContain("syncs to server work");
+    expect(await admitted(sync("b2", "conv-mine"))).toBe(true);
   });
 });
