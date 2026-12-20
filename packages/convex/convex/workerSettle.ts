@@ -46,17 +46,14 @@ function episodeOf(w: WorkerRow): string {
   return `${w.message_count ?? 0}:${threadStateHeadline(w.thread_state ?? "").slice(0, 200)}`;
 }
 
-function refOf(w: WorkerRow): string {
-  return w.short_id ?? String(w._id).slice(0, 7);
-}
-
-type Told = { worker: WorkerRow; why: string; typed?: string; ref?: string };
+type Told = { worker: WorkerRow; why: string; typed?: string };
 
 /** The frame the parent reads: one `<worker-report>` per worker (the web draws
- *  each as a live session row), a title for previews, and the ask. */
-export function workerSettleFrame(told: Told[], now: number) {
+ *  each as a live session row), a title for previews, and the ask. Each worker
+ *  is named by `ref`, the prefix that picks it out (distinctShortRef). */
+export function workerSettleFrame(told: Array<Told & { ref: string }>, now: number) {
   const workers = told.map(({ worker, why, typed, ref }) => ({
-    short_id: ref ?? refOf(worker),
+    short_id: ref,
     title: (worker.title ?? "").slice(0, 80),
     why,
     since: now,
@@ -125,15 +122,16 @@ export async function performTellParent(
   // A settled worker gives its slot back, and the queue behind it starts.
   if ((await fleetSlotOf(ctx, worker)) === "running") await drainFleet(ctx, worker.user_id);
   if (told.length === 0) return { told: 0, reason: "already" };
+  const named: Array<Told & { ref: string }> = [];
   for (const t of told) {
-    if (!threadStateHeadline(t.worker.thread_state ?? "")) t.typed = await lastTypedLine(ctx, t.worker._id);
+    const typed = threadStateHeadline(t.worker.thread_state ?? "") ? undefined : await lastTypedLine(ctx, t.worker._id);
     // The parent acts on this ref with `cast read`, which opens the caller's
     // own newest match first, so a shared short id could open another session.
-    t.ref = await distinctShortRef(ctx, t.worker);
+    named.push({ ...t, typed, ref: await distinctShortRef(ctx, t.worker) });
   }
 
   await enqueuePendingMessage(ctx, parent, worker.user_id, {
-    content: formatScheduledTask(workerSettleFrame(told, now)),
+    content: formatScheduledTask(workerSettleFrame(named, now)),
     origin: "scheduler",
     client_id: `worker-settled:${told.map(({ worker: w }) => `${w._id}@${episodeOf(w)}`).join(",")}`,
   });

@@ -14,6 +14,7 @@ import { enqueuePendingMessage } from "../pendingMessages";
 import { inboxOwnersOf, unseatedChild } from "./inboxOwners";
 export { escalateWait } from "./inboxOwners";
 import { isSpawnedWorker } from "./workerSettleTrigger";
+import { distinctShortRef } from "../conversationSessionLookup";
 import { roleMachineAway } from "./orgRoutine";
 import { runnerDeviceOf } from "./runnerDevice";
 import { notPriorityCard } from "./priorityCardAccess";
@@ -76,7 +77,8 @@ export async function routeWaitToAgentOwner(
   const state = String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
   const episode = `${conv.message_count ?? 0}:${state}`;
   if (conv.hand_wake_notified_key === episode) return "already";
-  const shortId = conv.short_id ?? String(conv._id).slice(0, 7);
+  // The parent reads and answers by this ref: one that picks out this session even when another shares its short id.
+  const shortId = await distinctShortRef(ctx, conv);
   await enqueuePendingMessage(ctx, parent, parent.user_id, {
     content: formatScheduledTask({
       title: `Session ${shortId} waits on you`,

@@ -79,6 +79,17 @@ describe("agent owners answer a session's waits", () => {
     expect(tables.conversations[0].wait_up_at).toBeGreaterThanOrEqual(now);
   });
 
+  test("a parent owner is told the waiting session by the ref that picks it out when another session shares its short id", async () => {
+    const { ctx, tables } = parentWorld(true);
+    // conv1 and conv9 both answer to the short id "conv": `cast send conv` alone could reach conv9.
+    tables.conversations[0].short_id = "conv";
+    tables.conversations.push({ _id: "conv9", user_id: "u1", short_id: "conv", title: "Another session", status: "active", team_id: "team1", message_count: 4 });
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    const [frame] = told(tables, "parent");
+    expect([frame?.title, frame?.waiting?.short_id]).toEqual(["Session conv1 waits on you", "conv1"]);
+    expect(frame?.body).toContain("cast read conv1 and answer with cast send conv1");
+  });
+
   test("a parent session owner is told the wait as its next turn, once per ask; nobody is rung", async () => {
     const { ctx, tables } = parentWorld(true);
     const res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });

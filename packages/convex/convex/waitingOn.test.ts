@@ -179,6 +179,25 @@ describe("cast state --on: the wake", () => {
     expect(await s.wakes(s.ids.lead)).toHaveLength(1);
   });
 
+  test("the wake names the settled session by a ref that picks it out when another of the waiter's sessions shares its short id", async () => {
+    const s = await setup();
+    await s.pin("Waiting on the builder", "dormant", "jxbuild");
+    // Every convex-test id starts with these 7 characters: give the builder and
+    // Ana's own finished session that short id, so `cast read <short id>` alone
+    // would open whichever ranks first.
+    await s.t.run(async (ctx) => {
+      await ctx.db.patch(s.ids.builder, { short_id: "0000000", thread_state: "Branch ready", thread_state_status: "done", thread_state_at: Date.now(), thread_state_msg_count: 3 } as any);
+      await ctx.db.patch(s.ids.finished, { short_id: "0000000" } as any);
+    });
+    await s.settle(s.ids.builder, "idle", 30);
+    await s.runScheduled("waitingOn:tellSessionWaiters");
+    const [wake] = await s.wakes(s.ids.lead);
+    const ref = wake.match(/cast read (\S+)/)![1];
+    expect(String(s.ids.builder).startsWith(ref)).toBe(true);
+    expect(String(s.ids.finished).startsWith(ref)).toBe(false);
+    expect(wake).toContain(`cast state --on ${ref}`);
+  });
+
   test("a short id another workspace shares wakes nobody, and leaks nothing", async () => {
     const s = await setup();
     await s.pin("Waiting on the builder", "dormant", "jxbuild");

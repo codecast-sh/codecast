@@ -9,6 +9,7 @@ import { insertTask } from "./lib/triggerInsert";
 import { askPerson, escalatePersonWaitCore, withdrawPersonCards } from "./lib/personWait";
 import { hasUnreadWork, workerSettleWhy } from "./lib/sessionSettle";
 import { isSpawnedWorker } from "./lib/workerSettleTrigger";
+import { distinctShortRef } from "./conversationSessionLookup";
 import { PR_WAKE_EVENTS, prWakeFailed, prWakePrompt, prWakeTitle, prWakeTriggers, wakeWaiters } from "./lib/waitingOn";
 import { prOfWaitingRef } from "@codecast/shared/contracts/waitingOn";
 import { WORKER_SETTLE_WORDS, inlineForeignText, threadStateHeadline } from "@codecast/shared/contracts";
@@ -64,7 +65,8 @@ export const tellSessionWaiters = internalMutation({
       ? "stopped"
       : hasUnreadWork(target, session?.agent_status_updated_at) ? null : workerSettleWhy(target, session?.agent_status, Date.now());
     if (!why) return { told: 0 };
-    const label = target.short_id ?? String(target._id).slice(0, 7);
+    // The ref the waiter acts on picks out this session even when another shares its short id.
+    const label = await distinctShortRef(ctx, target);
     const title = target.title ? ` ("${inlineForeignText(target.title).replace(/"/g, "'").slice(0, 80)}")` : "";
     const headline = threadStateHeadline(target.thread_state ?? "");
     const lead = isSpawnedWorker(target) ? String(target.parent_conversation_id) : null;
