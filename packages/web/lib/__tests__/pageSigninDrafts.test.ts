@@ -138,6 +138,22 @@ describe("published page sign-in", () => {
     w.close();
   });
 
+  // sd-7325: on a live decision card's page every steering comment goes to the
+  // card's asker, so no draft offers to stay behind.
+  test("on a card's page every draft goes to the asker, and its toggle says so and stays on", async () => {
+    const posts: Record<string, unknown>[] = [];
+    const dr = encodeURIComponent(JSON.stringify([{ text: "Option 1 wins", anchor: null }]));
+    const w = load(`#i=tok123&dr=${dr}`, { name: "Ada Lovelace", roster: [], steer: "teammate" }, page({ hasAgent: true, card: true }), { posts });
+    await settle();
+    const cb = w.document.querySelector("#__cc_cpanel .__cc_toagent input");
+    expect([cb.checked, cb.disabled]).toEqual([true, true]);
+    expect(w.document.querySelector("#__cc_cpanel .__cc_toagent").textContent).toBe("Goes to the session that asked this card");
+    w.document.getElementById("__cc_sendbtn").click();
+    expect((posts[0].comments as Array<{ deliver: boolean }>)[0].deliver).toBe(true);
+    await settle();
+    w.close();
+  });
+
   test("an owner signed in on the page can send the comments that never reached the agent", async () => {
     const posts: Record<string, unknown>[] = [];
     const unsent = { id: "c1", text: "Unsent note", author_name: "Ada Lovelace", role: "owner", delivered: false, status: "open", version: 1, created_at: 0 };
