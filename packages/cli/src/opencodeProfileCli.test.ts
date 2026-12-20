@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -234,6 +235,9 @@ posix("cast opencode profile add", () => {
     const slow = capture();
     const fast = capture();
     const first = addOpencodeProfile("work", slow.io, noProcesses);
+    // The second starts once the first's login holds the slow role, so the run that claimed the tree is the slow one;
+    // started together, either login could win the mkdir, and a claimed tree whose own login failed is removed.
+    await pollUntil(() => fs.existsSync(path.join(stub, "first")), "the first login to start");
     const second = addOpencodeProfile("work", fast.io, noProcesses);
     expect([await first, await second]).toEqual([0, 1]);
     expect(fs.readFileSync(path.join(profileDir("work"), "data/opencode/auth.bin"), "utf8")).toBe("x");
