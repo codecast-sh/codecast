@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { QUEUE_START_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
-import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
+import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
+import { SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 
 const GB = 1024 ** 3;
 
@@ -13,13 +13,16 @@ function host(file?: string) {
     parks: new Map<string, SwitchPark>(),
     memoryAvailable: 40 * GB,
     sent: [] as string[],
+    startedAt: [] as number[],
+    // What each resumed process takes once it has loaded (0: memory never moves).
+    perResume: 0,
   };
   const make = () => new SwitchContinueQueue({
     now: () => state.now,
     deviceId: () => "mac",
-    sample: (): QueueSample => ({ at: state.now, memoryTotal: 64 * GB, memoryAvailable: state.memoryAvailable, memoryAvailableIsEstimate: false, pressure: "normal" }),
+    sample: async (): Promise<QueueSample> => ({ at: state.now, memoryTotal: 64 * GB, memoryAvailable: state.memoryAvailable, memoryAvailableIsEstimate: false, pressure: "normal" }),
     parkOf: (id) => state.parks.get(id) ?? { owed: true, mark: `limit:${id}` },
-    enqueue: async (id) => { state.sent.push(id); return true; },
+    enqueue: async (id) => { state.sent.push(id); state.startedAt.push(state.now); state.memoryAvailable -= state.perResume; return true; },
     log: () => {},
     file,
   });
@@ -27,6 +30,47 @@ function host(file?: string) {
 }
 
 const offers = (ids: string[]) => ids.map((id) => ({ conversationId: id, clientId: `c-${id}` }));
+
+// The daemon's drain timer, on the test's clock.
+async function tick(h: ReturnType<typeof host>, q: SwitchContinueQueue, forMs: number) {
+  for (const end = h.state.now + forMs; h.state.now < end;) {
+    h.state.now += SWITCH_DRAIN_INTERVAL_MS;
+    await q.drain();
+  }
+}
+
+test("a roomy host starts the next continue as soon as a sample after the last start shows room", async () => {
+  const h = host();
+  const q = h.make();
+  const ids = Array.from({ length: 250 }, (_, i) => `s${i}`);
+  q.offer(offers(ids));
+  await q.drain();
+  const began = h.state.now;
+  await tick(h, q, QUEUE_START_SPACING_MS);
+  // Faster than one start per 2 minutes, and never closer than the provider's resume pace.
+  expect(h.state.sent.length).toBeGreaterThanOrEqual(QUEUE_START_SPACING_MS / RESUME_BURST_SPACING_MS);
+  for (let i = 1; i < h.state.startedAt.length; i++) expect(h.state.startedAt[i] - h.state.startedAt[i - 1]).toBeGreaterThanOrEqual(RESUME_BURST_SPACING_MS);
+  while (q.waiting.length) await tick(h, q, SWITCH_DRAIN_INTERVAL_MS);
+  expect(h.state.sent).toHaveLength(250);
+  // 250 sessions: one start per resume pace, about an hour and a half.
+  expect(h.state.now - began).toBeLessThanOrEqual(250 * (RESUME_BURST_SPACING_MS + SWITCH_DRAIN_INTERVAL_MS));
+});
+
+test("a host whose memory fills as sessions resume stops at the floor by itself and holds there", async () => {
+  const h = host();
+  const q = h.make();
+  // 40 GB free of 64, each resume takes 6 GB: room (16 GB free) lasts five starts.
+  h.state.perResume = 6 * GB;
+  q.offer(offers(Array.from({ length: 20 }, (_, i) => `s${i}`)));
+  await q.drain();
+  await tick(h, q, 30 * 60_000);
+  expect(h.state.sent).toHaveLength(5);
+  expect(h.state.memoryAvailable).toBeLessThan(16 * GB);
+  // Two sessions finish and free their memory: the queue goes on.
+  h.state.memoryAvailable += 12 * GB;
+  await tick(h, q, 5 * 60_000);
+  expect(h.state.sent.length).toBeGreaterThan(5);
+});
 
 test("a restarted daemon takes up the waiting continues one at a time, never as a burst", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "switch-continues-"));
