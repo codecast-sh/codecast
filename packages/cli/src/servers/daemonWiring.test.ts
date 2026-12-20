@@ -38,7 +38,7 @@ describe("daemon call sites", () => {
   });
 
   test("a daemon that booted with one server restarts when servers.json appears", () => {
-    expect(source).toContain(`conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared"),`);
+    expect(source).toContain(`conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared") });`);
   });
 
   test("a lease taken from a lane is recorded for that lane, and every lane's is handed back on a graceful stop", () => {
@@ -48,7 +48,8 @@ describe("daemon call sites", () => {
 
   test("every save of the conversation cache pins the sessions it names, which is where an agent switch and a fork write theirs", () => {
     const save = source.slice(source.indexOf("function saveConversationCache("), source.indexOf("let projectMapCache"));
-    expect(save).toContain('import("./servers/boot.js").then((m) => m.pinCachedSessions(cache))');
+    // On a line of its own after the memo assignment (the daemon's static graph is at its file ceiling, so no leaf can be imported for it), not joined onto it.
+    expect(save).toContain('size: stat.size };\n    // Sessions the cache gains belong to their conversation\'s server: pinned now, nothing on a single-server machine (servers/boot.ts).\n    void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {});\n');
     // The agent switch and the fork paths write their new session into the cache and save it: no path of its own to pin.
     for (const write of ["cache[newSessionId] = conversationId;", "cache[realForkId] = conversationId;", "cache[nativeId] = conversationId;"]) {
       const at = source.indexOf(write);

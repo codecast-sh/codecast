@@ -10653,7 +10653,9 @@ function saveConversationCache(cache: ConversationCache): void {
   fs.writeFileSync(cacheFile, JSON.stringify(cache, null, 2));
   try {
     const stat = fs.statSync(cacheFile);
-    conversationCacheMemo = { data: cache, mtimeMs: stat.mtimeMs, size: stat.size }; void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {});
+    conversationCacheMemo = { data: cache, mtimeMs: stat.mtimeMs, size: stat.size };
+    // Sessions the cache gains belong to their conversation's server: pinned now, nothing on a single-server machine (servers/boot.ts).
+    void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {});
   } catch {
     conversationCacheMemo = null;
   }
@@ -31783,9 +31785,7 @@ async function main(): Promise<void> {
     log(`Excluded paths: ${config.excluded_paths}`);
   }
 
-  const syncService = (await import("./servers/boot.js")).createDaemonSync({
-    convexUrl, config, log, conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared"),
-  });
+  const syncService = (await import("./servers/boot.js")).createDaemonSync({ convexUrl, config, log, conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared") });
   syncServiceRef = syncService;
   // Before any transcript is read: redactSecrets replaces this machine's real
   // secret values from here on (knownValueRedaction.ts).
