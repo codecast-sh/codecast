@@ -413,6 +413,22 @@ What it cannot do, in every way a server reaches a session:
 - **Its permission rules.** `checkPermission` answers `ask` for its sessions
   without asking the server, so a saved `allow` on the server cannot approve
   a tool call before anyone is asked.
+- **What it writes on a session's row.** The inbox marks of a session on that
+  server (a Kill, Stash, Dismiss or Close in its inbox) never stop this machine:
+  `getConversationLifecycle` still answers for it, with `inboxKilledAt`,
+  `inboxStashedAt`, `inboxDismissedAt`, `inboxClosedAt` and `closed` emptied and
+  `hideStateKnown` false (the degraded answer of an old backend). The reaper
+  reads that as `hide-state-unknown` and keeps the pane and the worktree, a
+  hibernation park reads `lifecycle-degraded`, auto-resume and crash handling
+  do not read "killed" (`conversationForbidsResurrection`), and the mid-work
+  revive and the turn claims hold. The rest of the answer stays, because it
+  only keeps this machine from acting or is this machine's own: `status`,
+  `hasPendingMessages`, `loopState`, `agentType` and `inboxPinnedAt`. The row's
+  `cc_account` is ignored for a resume (`pinForResume` names no account, and
+  `getProjectInfo` drops the pin), and `isWorktreeShared` answers "shared"
+  without asking, so no worktree is released on its word. Who owns a session
+  (`getConversationOwner`) is asked as before: it can only make this machine
+  back off, never tear anything down.
 
 The trade-off: this machine's own revives also travel through the server's
 pending messages (`queueRevive` -> `sendMessageToSession`), so for a session on a
@@ -466,7 +482,9 @@ update (the team id) and of what `serverSelectBoot.ts` records, takes no mode
 and drops one if handed it.
 `servers/mode.test.ts` covers the lane, the switch, the unknown mode and the
 single writer, `servers/syncOnly.drive.test.ts` the feeds, the claim, the
-permission decision and rule check, and the terminal fallback, `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
+permission decision and rule check, and the terminal fallback,
+`servers/syncOnly.lifecycle.drive.test.ts` the row's marks through the reaper, the
+resurrection gate and the hibernation park (a full server as the control), `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
 `daemonWiring.test.ts` the refusal under `run_cast`.
 
 ## The CLI
