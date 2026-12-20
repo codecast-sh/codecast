@@ -5,6 +5,7 @@ import { isStaff } from "./lib/staff";
 import { userTeams } from "./lib/teamFeatureGuard";
 import { isBelowMinimum } from "@platform/flags";
 import type { Id } from "./_generated/dataModel";
+import { serverStamp } from "./lib/expoPushMessage";
 
 // Admin-gated upsert of a single system_config row. Shared by every "minimum
 // version" lever (CLI binary, desktop app) so the auth + upsert lives once.
@@ -117,7 +118,12 @@ export const setMinDesktopVersion = mutation({
 // app; additive changes the app already degrades around don't need a bump.
 export const SERVER_API_LEVEL = 1;
 
-export type ServerInfo = { apiLevel: number; webOrigin: string | null };
+// `serverStamp` is the identity this deployment puts on every phone push and
+// call (lib/expoPushMessage serverStamp, the same function). A phone signed in
+// to several servers stores it when the server is added and matches pushes and
+// calls on it, not on the address that was typed, which can be a proxy or an
+// alias. Null when the deployment does not know its own address.
+export type ServerInfo = { apiLevel: number; webOrigin: string | null; serverStamp: string | null };
 
 /** The web origin from a SITE_URL value: trailing slashes stripped, null when unset or blank. */
 export function normalizeWebOrigin(siteUrl: string | undefined | null): string | null {
@@ -126,12 +132,13 @@ export function normalizeWebOrigin(siteUrl: string | undefined | null): string |
 }
 
 // Public and unauthenticated: an app asks it before signing in to learn which
-// API level this server speaks and where its web app lives. It reads only the
-// deployment's environment, never a user or a row.
+// API level this server speaks, where its web app lives and what it stamps on
+// its pushes. It reads only the deployment's environment, never a user or a row.
 export const getServerInfo = query({
   args: {},
   handler: async (): Promise<ServerInfo> => ({
     apiLevel: SERVER_API_LEVEL,
     webOrigin: normalizeWebOrigin(process.env.SITE_URL),
+    serverStamp: serverStamp(),
   }),
 });

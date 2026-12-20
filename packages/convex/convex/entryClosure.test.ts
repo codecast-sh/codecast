@@ -25,7 +25,7 @@ const BUDGETS: Record<string, number> = {
   "cloud.ts": 125,
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
-  "devices.ts": 145,
+  "devices.ts": 146,
   "machineResources.ts": 80,
   "pendingMessages.ts": 110,
 };
