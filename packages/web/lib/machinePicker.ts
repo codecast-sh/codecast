@@ -262,21 +262,25 @@ export type MachineIntentOpts = {
  * the next rung rather than highlight a chip that can't run anything.
  */
 export function intendedMachineId(devices: MachineCandidate[], opts: MachineIntentOpts): string | null {
-  // A machine reserved for one job is chosen by hand each time, never by default.
-  devices = devices.filter((d) => !isReservedDevice(d));
+  // A machine reserved for one job never takes new work by inference (a last
+  // pick, the machine you happen to be at). A default the person saved is
+  // their word, so it holds on a reserved machine too: a reservation keeps
+  // automatic placement off a machine, not its owner's own sessions.
+  const unreserved = devices.filter((d) => !isReservedDevice(d));
   // A saved default waits for a sleeping cloud host to boot. A last pick of one
   // waits only where there is no machine here (phone, plain web): at a laptop,
   // a host asleep for days must not pull new sessions off it.
-  const usable = (id: string | null | undefined, wake: boolean): string | null => {
-    const d = id ? devices.find((x) => x.device_id === id) : undefined;
+  const usable = (pool: MachineCandidate[], id: string | null | undefined, wake: boolean): string | null => {
+    const d = id ? pool.find((x) => x.device_id === id) : undefined;
     if (!d) return null;
     const waking = wake && !!opts.wakeOk?.(d);
     if (!(d.online || waking)) return null;
     return canOpen(d, opts.projectPath) || waking ? d.device_id : null;
   };
-  const here = opts.localDeviceId ? devices.find((d) => d.device_id === opts.localDeviceId)?.device_id ?? null : null;
-  const fromDefault = opts.defaultDevice === THIS_DEVICE ? here : usable(opts.defaultDevice, true);
-  return fromDefault ?? usable(opts.lastPicked, !here) ?? here;
+  const hereIn = (pool: MachineCandidate[]) => (opts.localDeviceId ? pool.find((d) => d.device_id === opts.localDeviceId)?.device_id ?? null : null);
+  const here = hereIn(unreserved);
+  const fromDefault = opts.defaultDevice === THIS_DEVICE ? hereIn(devices) : usable(devices, opts.defaultDevice, true);
+  return fromDefault ?? usable(unreserved, opts.lastPicked, !here) ?? here;
 }
 
 export function defaultMachineId(
@@ -295,13 +299,13 @@ export function defaultMachineId(
   const owner = ownerDeviceId ? devices.find((d) => d.device_id === ownerDeviceId) : undefined;
   if (owner && canServe(owner)) return owner.device_id;
 
-  // Past the owner, a machine reserved for one job is never the default: it
-  // takes new work only when the person picks it.
-  devices = devices.filter((d) => !isReservedDevice(d));
-
   // 2. Your intent: saved default, last hand pick, the machine you are at.
   const intended = intendedMachineId(devices, opts);
   if (intended) return intended;
+
+  // Past your intent, a machine reserved for one job is never the default: it
+  // takes new work only when the person picks it or saves it as their default.
+  devices = devices.filter((d) => !isReservedDevice(d));
 
   const hasCheckout = (d: MachineCandidate) => !!projectPath && deviceSeesPath(d, projectPath);
   // Narrow to the machines that can open the path, but only on the word of

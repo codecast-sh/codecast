@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { THIS_DEVICE } from "@codecast/shared/contracts";
 import { dedupeProjectsByRepoName, defaultMachineId, listedMachines, pathOnMyMachines, projectCheckoutOn, projectOfPath, repoName, resolveMachineSelection, strandedMoveTarget, type MachineCandidate } from "./machinePicker";
 
 const dev = (id: string, over: Partial<MachineCandidate> = {}): MachineCandidate => ({
@@ -372,9 +373,15 @@ describe("defaultMachineId with a machine reserved for one job", () => {
   const line = dev("line-4", { platform: "linux", last_seen: 9000, local_project_roots: [path], reserved_for: "Union line" });
   const offload = dev("offload", { platform: "linux", last_seen: 5000, local_project_roots: [path] });
 
-  it("never defaults to it, however fresh its checkout", () => {
+  it("never defaults to it by inference, however fresh its checkout", () => {
     expect(defaultMachineId([line, offload], { projectPath: path })).toBe("offload");
-    expect(defaultMachineId([line, offload], { projectPath: path, defaultDevice: "line-4", lastPicked: "line-4", localDeviceId: "line-4" })).toBe("offload");
+    expect(defaultMachineId([line, offload], { projectPath: path, lastPicked: "line-4", localDeviceId: "line-4" })).toBe("offload");
+  });
+
+  it("serves a default the person saved: the machine by name, or This device while they are at it", () => {
+    expect(defaultMachineId([line, offload], { projectPath: path, defaultDevice: "line-4" })).toBe("line-4");
+    expect(defaultMachineId([line, offload], { projectPath: path, defaultDevice: THIS_DEVICE, localDeviceId: "line-4" })).toBe("line-4");
+    expect(defaultMachineId([line, offload], { projectPath: path, defaultDevice: THIS_DEVICE })).toBe("offload");
   });
 
   it("keeps a conversation it already owns", () => {

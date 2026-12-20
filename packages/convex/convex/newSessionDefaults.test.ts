@@ -27,6 +27,10 @@ describe("defaultDeviceFor", () => {
     expect(await defaultDeviceFor(db({ default_device: "box" }, [box]), "u" as any, ["/Users/a/src/littlebird"])).toBeNull();
   });
 
+  test("a machine reserved for one job still serves the default the person saved", async () => {
+    expect(await defaultDeviceFor(db({ default_device: "studio" }, [{ ...studio, reserved_for: "own work" }]), "u" as any, [])).toBe("studio");
+  });
+
   test("a trigger needs the checkout itself", async () => {
     expect(await defaultDeviceFor(db({ default_device: "laptop" }, [laptop]), "u" as any, ["/Users/a/src/littlebird"])).toBe("laptop");
     expect(await defaultDeviceFor(db({ default_device: "laptop" }, [laptop]), "u" as any, ["/Users/a/src/littlebird"], { needsCheckout: true })).toBeNull();
