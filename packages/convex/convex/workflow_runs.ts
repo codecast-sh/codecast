@@ -290,7 +290,7 @@ export async function pauseAtGateCore(
   // asks nothing of its own: an answered card is the gate's answer at once, and with no card standing nobody is asked
   // and the run goes back to the station to present one.
   const station = await stationSession(ctx, args.asker_session_id, run);
-  const own = station ? await standingCard(ctx, run, station._id, args.node_id, args.asker_session_id) : null;
+  const own = station ? await standingCard(ctx, run, station._id, args.node_id, { node: args.asker, session: args.asker_session_id }) : null;
   if (!own && (station || args.asker || !GATE_COMPOSES_CARDS)) return { error: `${args.asker ?? "the presenting station"} posted no card for this gate`, present_again: true };
   if (own) {
     // A card still waiting (or still with its readers) joins the gate's stack (a trial's runs gather in one the person opens when they review).

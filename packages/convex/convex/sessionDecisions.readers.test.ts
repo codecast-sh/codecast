@@ -199,14 +199,24 @@ describe("a gate holds on a card still with its readers", () => {
     expect(card?.status).toBe("checking");
   });
 
-  // The runner names its presenting station by full conversation id; the run's row keeps the 7-character short id the
-  // runner reported. An answer given after that station presented is still the gate's (ct-86756).
-  test("standingCard finds the asker's visit when it is named by full id and the row holds its short id", async () => {
+  // The runner names its presenting station by full conversation id, while the run's row keeps the short id it reported,
+  // and a short id grows on collision: the older session keeps jx7agpk, the newer gets jx7agpkx. The asker's visit is
+  // found by its node, so an answer from before the presenter's latest visit is never the gate's (ct-86756).
+  test("standingCard finds the asker's visit by its node, never by a shared short-id prefix", async () => {
     const { ctx, row } = await world(false);
-    Object.assign(row(), { status: "answered", answer_index: 0, resolved_at: 200 });
-    const run = { _id: "workflow_runs_1", node_statuses: [{ node_id: "build", session_id: "convers", started_at: 100 }] };
-    expect((await standingCard(ctx, run, "conversations_plain", "decide", "conversations_plain"))?._id).toBe(row()._id);
-    expect(await standingCard(ctx, run, "conversations_plain", "decide", "kx9unrelated0")).toBeNull();
+    const run = { _id: "workflow_runs_1", node_statuses: [
+      { node_id: "build", session_id: "jx7agpk", started_at: 100 },
+      { node_id: "present", session_id: "jx7agpkx", started_at: 500 },
+    ] };
+    const asker = { node: "present", session: "jx7agpkxvwtdhhk9p9hn0az2fx98m1zyt" };
+    Object.assign(row(), { status: "answered", answer_index: 0, resolved_at: 300 });
+    expect(await standingCard(ctx, run, "conversations_plain", "decide", asker)).toBeNull();
+    Object.assign(row(), { resolved_at: 600 });
+    expect((await standingCard(ctx, run, "conversations_plain", "decide", asker))?._id).toBe(row()._id);
+    // With no station named, only the exact session id finds the visit: jx7agpkx is not jx7agpk's.
+    Object.assign(row(), { resolved_at: 300 });
+    expect(await standingCard(ctx, run, "conversations_plain", "decide", { session: "jx7agpkx" })).toBeNull();
+    expect((await standingCard(ctx, run, "conversations_plain", "decide", { session: "jx7agpk" }))?._id).toBe(row()._id);
   });
 });
 
