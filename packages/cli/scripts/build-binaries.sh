@@ -72,16 +72,29 @@ echo "Building codecast binaries..."
 
 # Build for each platform
 # bun compile supports: darwin-arm64, darwin-x64, linux-arm64, linux-x64, windows-x64
+# CODECAST_BUILD_TARGETS names a subset: the release cut on the signing Mac builds only the two darwin targets, and
+# finalize builds the other three on Linux (.github/workflows/finalize-cli-release.yml).
 
-targets=(
+all_targets=(
   "darwin-arm64"
   "darwin-x64"
   "linux-arm64"
   "linux-x64"
   "windows-x64"
 )
+read -r -a targets <<<"${CODECAST_BUILD_TARGETS:-${all_targets[*]}}"
+for target in "${all_targets[@]}"; do
+  # A target this build skips leaves no earlier build's binary behind to pass for this one.
+  if [[ " ${targets[*]} " != *" $target "* ]]; then
+    rm -f "$OUTPUT_DIR/codecast-$target" "$OUTPUT_DIR/codecast-$target.exe"
+  fi
+done
 
 for target in "${targets[@]}"; do
+  if [[ " ${all_targets[*]} " != *" $target "* ]]; then
+    echo "ABORT: unknown build target $target (CODECAST_BUILD_TARGETS)" >&2
+    exit 1
+  fi
   echo "Building for $target..."
 
   if [[ "$target" == "windows-x64" ]]; then
