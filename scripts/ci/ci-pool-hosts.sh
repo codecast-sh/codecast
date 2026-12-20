@@ -9,7 +9,7 @@
 #                                                one more host from the launch template (spot unless --on-demand); a
 #                                                type or zone unlike the others' is a fallback when theirs has no capacity
 #   ci-pool-hosts.sh setup <name|all>            the CI layout on a running host (idempotent)
-#   ci-pool-hosts.sh register <name>             the codecast daemon on it: cast hosts add + provision --idle 0, then clean
+#   ci-pool-hosts.sh register <name>             the codecast daemon on it: cast hosts add + provision --idle 0, then clean, then cast hosts rm
 #   ci-pool-hosts.sh clean <name>                remove every personal login provisioning or the daemon put on it
 #   ci-pool-hosts.sh image <name>                capture a prepared host as the template's image (new hosts boot ready)
 #   ci-pool-hosts.sh ready <name>                seconds since the instance's last start until the host answers ready
@@ -411,6 +411,9 @@ register() {
   local dev; dev=$(jq -r --arg id "$id" '(if type=="array" then . else .hosts end)[] | select(.id==$id) | .deviceId // empty' "$HOME/.codecast/browser/hosts.json")
   if [ -n "$dev" ]; then cast devices reserve "$dev" "ci: $REPO pool"; else echo "no device id for $id yet: reserve it with cast devices reserve <device> \"ci: $REPO pool\"" >&2; fi
   clean "$n"
+  # Left in this machine's host registry, the pool host is one `cast run` and `cast check --elsewhere` pick on their
+  # own, and the pool stops it when idle, so every check here waits on it (ci-4, Dec 19). The instance is untouched.
+  cast hosts rm "$id" --force
 }
 
 image() {
