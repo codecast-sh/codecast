@@ -501,7 +501,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   await waiting(on);
   // It answers only with a turn after the brief reached it (a detached run's caller can still be mid-turn when a fast check fails); where the delivery cannot be read, the send is when it arrived.
   const answer = async (count: number, at: number, delivery: boolean) => waitOnStation(node, graph, context, cwd, options, undefined, {
-    ...subject, sentAtCount: count, sentAt: at, awaitDelivery: delivery, unreadDeliveryAt: at - CLOCK_SKEW_MS, turn: await new SubjectTurn({ cwd, branch: readFrozenChange(context["run_dir"])?.branch ?? context["branch"] ?? null, shortId: subject.shortId, conversationId: subject.conversationId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, note }) }).begin(),
+    ...subject, sentAtCount: count, sentAt: at, awaitDelivery: delivery, unreadDeliveryAt: at - CLOCK_SKEW_MS, turn: await new SubjectTurn({ cwd, branch: readFrozenChange(context["run_dir"])?.branch ?? context["branch"] ?? null, shortId: subject.shortId, conversationId: subject.conversationId, call: (route, body) => cliCall(options, route, body), say: (note) => waiting({ ...on, note }), taskWaitReadMs: options.taskWaitReadMs }).begin(),
     onPerson: (pin) => waiting(pin === null ? on : { ...on, since: Date.now(), note: pin.slice(0, 600), blocked: true }),
     onTaskWait: (what) => waiting({ ...on, since: Date.now(), note: `Waiting on ${what}; goes on when ${subject.shortId} next ends a turn` }),
   }).then((o) => (o === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, `session ${subject.shortId}'s change`) : o));
@@ -517,7 +517,7 @@ async function refreezeAfterFix(node: WorkflowNode, graph: WorkflowGraph, contex
   try {
     const { refreezeSessionChange, resumeAfterFix } = await import("./flowChange.js");
     const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { since: sentAt, resume: resumeAfterFix(graph, node.id, options.taskId) });
-    Object.assign(context, frozenChangeContext(context["run_dir"]));
+    Object.assign(context, frozenChangeContext(context["run_dir"], context["project_path"]));
     const heldNote = noteHeld(context, held);
     // Nothing is left to check or land: the run ends done here (runNodeLoop).
     if (change.landed) context["change_landed"] = change.landed;
@@ -634,7 +634,7 @@ async function briefWriters(node: WorkflowNode, graph: WorkflowGraph, context: R
     // Files a writer's shell made after its brief (a lockfile, codegen output) are its fix too.
     const since = Math.min(...waits.map((w) => w.sentAt));
     const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { roster: inboxRosterVia(call), since, resume: resumeAfterFix(graph, node.id, options.taskId) });
-    Object.assign(context, frozenChangeContext(context["run_dir"]));
+    Object.assign(context, frozenChangeContext(context["run_dir"], context["project_path"]));
     const heldNote = noteHeld(context, held);
     // Nothing is left to check or land: the run ends done here (runNodeLoop).
     if (change.landed) context["change_landed"] = change.landed;
@@ -883,7 +883,7 @@ async function waitOnStation(
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
   // A dormant pin while its task waits holds the same way, its note what the task waits on (`onTaskWait`).
-  let person: { at: unknown; count: number; shown: boolean } | null = null;
+  let person: { at: unknown; count: number; shown: boolean; task?: boolean } | null = null;
   const endIfCancelled = async () => {
     if (await stationWatch(options).ended?.()) throw new RunEndedOnServer(options.endedOnServer!);
   };
@@ -929,15 +929,15 @@ async function waitOnStation(
     if (moved || heldDormant || state === "working" || HAND_AT_WORK.has(row.agent_status ?? "")) watch.active();
     lastCount = row.message_count ?? 0;
     // A subject waiting for a person whose transcript has not moved has pinned nothing new: one read of its row and
-    // one of the run's status a poll, its clock stopped. Back at work, the run's row says it is fixing again. One
-    // killed meanwhile is read in full below, where its pin stops the run.
+    // one of the run's status a poll, its clock stopped. Back at work, the run's row says it is fixing again. One killed
+    // meanwhile, or held on its task's wait once that clears (subjectTurn.ts taskWaitCleared), is read in full below.
     if (person && !row.is_killed) {
       const atWork = state === "working" || AGENT_AT_WORK.has(row.agent_status ?? "");
       if (atWork && person.shown) {
         person.shown = false;
         await subject?.onPerson?.(null);
       }
-      if (!atWork && (row.message_count ?? 0) === person.count) {
+      if (!atWork && (row.message_count ?? 0) === person.count && !(person.task && await subject!.turn.taskWaitCleared(options.taskId))) {
         clock.park();
         watch.active();
         await endIfCancelled();
@@ -1082,13 +1082,13 @@ async function waitOnStation(
     // The run's subject is the exception: it pins dormant naming this run as its wake ("the run re-checks when this
     // turn ends", ct-85419 waited 15 minutes at Fix check), so its dormant pin after the brief is its answer, unless
     // its task waits (another change to land first, a PR, a time): its change is not ready, so the run holds as for a
-    // person until its next turn ends, never on the pin read between the two (ct-110065); the same pin holds once (holdsOn).
+    // person until its next turn ends or the wait clears, never on the pin read between the two (ct-110065, ct-115163); the same pin holds once (holdsOn).
     // Only that subject (`onTaskWait`): a writer does not hold the run's task, so the blocker's wake never reaches it.
     const taskWait = subject?.onTaskWait && pinned?.status === "dormant" && !row.is_killed && subject.turn.holdsOn(pinned?.at, row.message_count ?? 0) ? await taskWaiting((route, body) => cliCall(options, route, body), options.taskId) : null;
     if (taskWait) {
       console.log(`  ${c.yellow}waiting on its task${c.reset}: ${taskWait}; the run goes on when ${shortId} next ends a turn`);
       await subject!.onTaskWait!(taskWait);
-      person = { at: pinned?.at, count: row.message_count ?? 0, shown: true };
+      person = { at: pinned?.at, count: row.message_count ?? 0, shown: true, task: true };
       continue;
     }
     if (!subject && pinned?.status === "dormant" && state !== "done" && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
@@ -1732,6 +1732,7 @@ export interface RunOptions {
   handoffAskGraceMs?: number;
   /** How long a reviewer that left no verdict has to take the ask to finish (VERDICT_ASK_GRACE_MS; tests shorten it). */
   verdictAskGraceMs?: number;
+  /** How often a subject station held on its task's wait reads the task again (subjectTurn.ts TASK_WAIT_READ_MS; tests shorten it). */ taskWaitReadMs?: number;
   /** Continue this run row from where it stands instead of from start (runResume.ts). */
   resume?: ResumeRow;
   /** The resume is the daemon's own, after its runner died: a station it must not run again fails (automaticResumeRefusal). */
@@ -2349,7 +2350,7 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
   // A run with no cause keeps its files under its own id, so a resume finds them.
   initialContext["run_dir"] = lineRunDir(cwd, !initialContext["task_id"] && options.runId ? `${slugPart(graph.name)}-${slugPart(options.runId)}` : runSlug(graph, initialContext, "run"));
   // A change frozen for this run (flows.md FL4) waits on its own branch and worktree: every station starts on it.
-  Object.assign(initialContext, frozenChangeContext(initialContext["run_dir"]));
+  Object.assign(initialContext, frozenChangeContext(initialContext["run_dir"], cwd));
 
   if (options.continueFresh) options.loadedStamp = runnerStamp(graph);
   // One runner per run: a resume never drives a run a live runner holds.

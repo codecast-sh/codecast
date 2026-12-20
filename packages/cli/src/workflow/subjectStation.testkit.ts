@@ -43,8 +43,9 @@ export const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C"
 export const CONV = "jx7ssssssssssssssssssssssssssss1";
 
 export let worlds = 0;
-/** A shared checkout where session CONV changed a.txt, its transcript saying so; `edit` writes any file as the session. */
-export function world(content: string) {
+/** A shared checkout where session CONV changed a.txt, its transcript saying so; `edit` writes any file as the session.
+ *  `sessionCwd` is where the session itself runs, when that is another checkout than the one it edits. */
+export function world(content: string, opts: { sessionCwd?: string } = {}) {
   Object.assign(process.env, { CODECAST_DIR: path.join(sandbox, `.codecast-${++worlds}`) });
   const root = path.join(sandbox, `repo-${worlds}`);
   fs.mkdirSync(root);
@@ -59,7 +60,7 @@ export function world(content: string) {
   const lines: object[] = [];
   const edit = (text: string, name = "a.txt") => {
     fs.writeFileSync(path.join(root, name), text);
-    lines.push({ type: "assistant", timestamp: new Date().toISOString(), cwd: root, message: { role: "assistant", content: [{ type: "tool_use", id: `t${lines.length}`, name: "Edit", input: { file_path: path.join(root, name), old_string: "x", new_string: "y" } }] } });
+    lines.push({ type: "assistant", timestamp: new Date().toISOString(), cwd: opts.sessionCwd ?? root, message: { role: "assistant", content: [{ type: "tool_use", id: `t${lines.length}`, name: "Edit", input: { file_path: path.join(root, name), old_string: "x", new_string: "y" } }] } });
     fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
     const ledgerFile = path.join(defaultConfigDir(), "sync-ledger.json");
     fs.mkdirSync(path.dirname(ledgerFile), { recursive: true });

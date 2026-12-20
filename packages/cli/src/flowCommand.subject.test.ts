@@ -60,6 +60,9 @@ describe("changeTitleOf", () => {
 describe("changeReturnWords", () => {
   test("each kind of change says how the run takes the fix back", () => {
     expect(changeReturnWords({ source: "session" })).toBe("When you end your turn the run freezes this session's edits again");
+    // The checkout it refreezes from, named: a session running in another checkout would not guess it (ct-115163).
+    expect(changeReturnWords({ source: "session" }, "/src/repo/.codecast/worktrees/hosts")).toBe("When you end your turn the run freezes this session's edits in /src/repo/.codecast/worktrees/hosts again");
+    expect(changeReturnWords({ source: "checkout" }, "/src/repo")).toBe("When you end your turn the run freezes the shared checkout's change in /src/repo again, your edits included");
     expect(changeReturnWords({ source: "branch", branch: "feat" })).toBe("Commit the fix to branch feat and push it (with --force-with-lease if you rebased it), since the run may be on another machine and read the branch from origin; when you end your turn the run reads that branch again");
     expect(changeReturnWords({ source: "pr", branch: "feat" })).toContain("Push the fix to the pull request's branch feat");
   });
