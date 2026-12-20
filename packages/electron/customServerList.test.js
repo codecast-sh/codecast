@@ -6,7 +6,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { knownServers, switchPatch, forgetPatch, createServerSwitch } = require("./customServer");
+const { knownServers, switchPatch, forgetPatch, serverOrigins, sharedHosts, createServerSwitch } = require("./customServer");
 const { createVault, sealAccess, resolveAccess } = require("./accessHeaders");
 const { rememberedIdentities } = require("./clientCertificate");
 
@@ -233,4 +233,53 @@ test("declining the removal clears and forgets nothing", async () => {
   assert.deepEqual(knownServers(r.store), [B, A]);
   await r.sw.forget("https://never.example.com");
   assert.equal(r.boxes.length, 1, "an unknown server asks nothing");
+});
+
+test("a Convex origin another server or its Convex uses is not cleared with the server being removed", () => {
+  const access = (origin, convex) => ({ origin, convex, headers: [] });
+  const settings = { customServer: A, customServerAccess: access(A, CONVEX_A), servers: { [B]: { access: access(B, CONVEX_A) }, "https://c.example.com": { access: access("https://c.example.com", "https://api.c.example.com") } } };
+  assert.deepEqual(serverOrigins(settings, B), [B], "A's Convex is the same origin");
+  assert.deepEqual(serverOrigins(settings, "https://c.example.com"), ["https://c.example.com", "https://api.c.example.com"]);
+  assert.deepEqual(serverOrigins(settings, A), [A], "B's Convex is the same origin");
+  assert.deepEqual(serverOrigins({ customServer: A, servers: { [B]: { access: access(B, "https://codecast.sh") } } }, B), [B], "codecast.sh's origin is never cleared by a removal");
+});
+
+test("the hosts whose cookies stay are codecast.sh's and every other server's, with their Convex hosts, whatever the port", () => {
+  const settings = { customServer: A, customServerAccess: { origin: A, convex: "https://api.shared.example.com:8443", headers: [] }, servers: { [B]: {}, "https://b.example.com:8443": {} } };
+  assert.deepEqual([...sharedHosts(settings, B)].sort(), ["a.example.com", "api.shared.example.com", "b.example.com", "codecast.sh"]);
+  assert.equal(sharedHosts(settings, A).has("a.example.com"), false);
+  assert.equal(sharedHosts({ customServer: A }, A).has("codecast.sh"), true);
+});
+
+test("a switch that is declined, refused or not allowed rebuilds the menu, one that relaunches does not", async () => {
+  const declined = rig({ settings: { customServer: A, servers: { [B]: {} } }, current: A, confirm: 0 });
+  await declined.sw.use(B);
+  assert.equal(declined.refreshes(), 1, "Electron already ticked B's radio item");
+  await declined.sw.use(null);
+  assert.equal(declined.refreshes(), 2);
+  const env = rig({ settings: { servers: { [B]: {} } }, envUrl: "https://dev.example.com" });
+  await env.sw.use(B);
+  assert.equal(env.refreshes(), 1);
+  const never = rig({ settings: { customServer: A }, current: A });
+  await never.sw.use("https://new.example.com");
+  assert.equal(never.refreshes(), 1);
+  const taken = rig({ settings: { customServer: A, servers: { [B]: {} } }, current: A });
+  await taken.sw.use(B);
+  assert.equal(taken.relaunches(), 1);
+  assert.equal(taken.refreshes(), 0);
+});
+
+test("removing a server passes the hosts to spare along with the origins", async () => {
+  const seen = [];
+  const store = { customServer: A, servers: { [B]: {} } };
+  const sw = createServerSwitch({
+    BrowserWindow: class extends EventEmitter {},
+    dialog: { showMessageBox: async () => ({ response: 1 }) },
+    settings: { load: () => store, update: (patch) => Object.assign(store, patch) },
+    relaunch() {},
+    clearStorage: async (origins, keepHosts) => { seen.push([origins, [...keepHosts].sort()]); },
+    current: A,
+  });
+  await sw.forget(B);
+  assert.deepEqual(seen, [[[B], ["a.example.com", "codecast.sh"]]]);
 });

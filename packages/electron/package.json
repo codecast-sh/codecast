@@ -37,6 +37,7 @@
       "main.js",
       "shellAuthority.js",
       "customServer.js",
+      "serverStorage.js",
       "accessHeaders.js",
       "accessHeadersWindow.js",
       "clientCertificate.js",

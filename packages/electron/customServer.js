@@ -99,11 +99,42 @@ function switchPatch(settings, target) {
   return { customServer: target ?? undefined, customServerAccess: parked?.access, customServerCert: parked?.cert, servers };
 }
 
-/** The origins a server's session lives on: its web app, and the Convex address saved with its access headers. */
+const accessOf = (settings, origin) => (settings?.customServer === origin ? settings.customServerAccess : settings?.servers?.[origin]?.access);
+const convexOf = (settings, origin) => {
+  const convex = accessOf(settings, origin)?.convex;
+  return typeof convex === "string" && URL.canParse(convex) ? new URL(convex).origin : null;
+};
+
+/** Every origin something other than `origin` uses: codecast.sh, and each other server in the book with its Convex address. */
+function originsInUse(settings, origin) {
+  const used = new Set([PROD_URL]);
+  for (const other of knownServers(settings)) {
+    if (other === origin) continue;
+    used.add(other);
+    const convex = convexOf(settings, other);
+    if (convex) used.add(convex);
+  }
+  return used;
+}
+
+/**
+ * The origins whose web storage goes with a server: its web app, and the Convex
+ * address saved with its access headers, unless another server or codecast.sh
+ * uses that same origin (clearing it would sign them out too).
+ */
 function serverOrigins(settings, origin) {
-  const access = settings?.customServer === origin ? settings.customServerAccess : settings?.servers?.[origin]?.access;
-  const convex = typeof access?.convex === "string" && URL.canParse(access.convex) ? new URL(access.convex).origin : null;
-  return [origin, ...(convex && convex !== origin ? [convex] : [])];
+  const convex = convexOf(settings, origin);
+  const used = originsInUse(settings, origin);
+  return [origin, ...(convex && convex !== origin && !used.has(convex) ? [convex] : [])];
+}
+
+/**
+ * The host names whose cookies stay when `origin` is removed. A cookie belongs
+ * to a host and ignores the port, so a server on another port of the same host
+ * shares them, as does codecast.sh and any other server (or its Convex address).
+ */
+function sharedHosts(settings, origin) {
+  return new Set([...originsInUse(settings, origin)].map((used) => new URL(used).hostname));
 }
 
 /** The patch that removes a server and everything parked for it, or null when the book does not hold it. */
@@ -205,7 +236,7 @@ function askAddress(BrowserWindow, current) {
 /**
  * The menu's actions. `current` is the custom server this run loads (or null),
  * `envUrl` is CODECAST_URL, `settings` is settingsFile, `relaunch` restarts the
- * app, `clearStorage(origins)` drops the web storage of those origins, and
+ * app, `clearStorage(origins, keepHosts)` drops the web storage of those origins and the cookies of every host but `keepHosts`, and
  * `refresh` rebuilds the menu after a change that needs no relaunch.
  */
 function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearStorage, refresh, current, envUrl }) {
@@ -263,8 +294,9 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
   });
 
   // A switch to codecast.sh, or to a server the book already holds.
+  // Resolves to whether it relaunched.
   async function switchTo(origin) {
-    if ((origin ?? null) === (current ?? null)) return;
+    if ((origin ?? null) === (current ?? null)) return false;
     const name = origin ?? "codecast.sh";
     const { response } = await dialog.showMessageBox({
       type: "question",
@@ -274,16 +306,18 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
       defaultId: 0,
       cancelId: 0,
     });
-    if (response !== 1) return;
+    if (response !== 1) return false;
     settings.update(switchPatch(settings.load(), origin));
     relaunch();
+    return true;
   }
 
   // Only an origin the book holds can be named here: a new one goes through `choose`, which confirms it.
+  // Electron has already ticked the radio item that was clicked, so unless this relaunches the menu is rebuilt to show the server that is still loaded.
   const use = once(async (origin) => {
-    if (await envWins()) return;
-    if (origin !== null && !knownServers(settings.load()).includes(origin)) return;
-    await switchTo(origin);
+    let relaunched = false;
+    if (!(await envWins()) && (origin === null || knownServers(settings.load()).includes(origin))) relaunched = await switchTo(origin);
+    if (!relaunched) refresh?.();
   });
 
   const forget = once(async (origin) => {
@@ -301,9 +335,10 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
     });
     if (response !== 1) return;
     const origins = serverOrigins(stored, origin);
+    const keepHosts = sharedHosts(stored, origin);
     settings.update(patch);
     try {
-      await clearStorage?.(origins);
+      await clearStorage?.(origins, keepHosts);
     } finally {
       if (origin === current) relaunch();
       else refresh?.();
@@ -313,4 +348,4 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
   return { choose, use, forget, reset: use.bind(null, null) };
 }
 
-module.exports = { normalizeServerUrl, storedServer, knownServers, switchPatch, forgetPatch, serverOrigins, resolveServer, serverPromptUrl, promptAnswer, createServerSwitch };
+module.exports = { normalizeServerUrl, storedServer, knownServers, switchPatch, forgetPatch, serverOrigins, sharedHosts, resolveServer, serverPromptUrl, promptAnswer, createServerSwitch };

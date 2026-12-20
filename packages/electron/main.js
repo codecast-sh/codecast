@@ -96,6 +96,7 @@ const { createComputerPermissions, resolveCli, runCli } = require("./computerPer
 const { createDaemonSetup } = require("./daemonSetup");
 const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
 const { resolveServer, createServerSwitch, knownServers } = require("./customServer");
+const { clearServerStorage } = require("./serverStorage");
 const { createSettingsFile } = require("./settingsFile");
 const { createDeviceMute } = require("./deviceMute");
 const { createEditUndo } = require("./editUndo");
@@ -175,6 +176,17 @@ const { baseUrl: BASE_URL, customServer: CUSTOM_SERVER } = resolveServer({
 });
 if (CUSTOM_SERVER) process.env[CUSTOM_SERVER_FLAG] = CUSTOM_SERVER;
 else delete process.env[CUSTOM_SERVER_FLAG];
+// Every relaunch below goes through here. app.exit skips before-quit, so flush
+// what Chromium holds lazily first: a token refreshed just before a switch or a
+// restart would otherwise be lost. (Electron 44's flushStorageData returns void.)
+function relaunchApp() {
+  try {
+    session.defaultSession.flushStorageData();
+  } finally {
+    app.relaunch();
+    app.exit(0);
+  }
+}
 // Codecast > Server: the only way to add or pick a self-hosted server, since
 // its origin gets the bridge. Switching relaunches into the chosen server and
 // keeps every server's own sign-in; only Remove clears one server's storage.
@@ -182,10 +194,8 @@ const serverSwitch = createServerSwitch({
   BrowserWindow,
   dialog,
   settings: settingsFile,
-  relaunch: () => { app.relaunch(); app.exit(0); },
-  clearStorage: async (origins) => {
-    for (const origin of origins) await session.defaultSession.clearStorageData({ origin });
-  },
+  relaunch: relaunchApp,
+  clearStorage: (origins, keepHosts) => clearServerStorage(session.defaultSession, origins, keepHosts),
   refresh: () => buildAppMenu(),
   current: CUSTOM_SERVER,
   envUrl: process.env.CODECAST_URL,
@@ -199,7 +209,7 @@ const headersEditor = require("./accessHeadersWindow").createHeadersEditor({
   BrowserWindow,
   dialog,
   settings: settingsFile,
-  relaunch: () => { app.relaunch(); app.exit(0); },
+  relaunch: relaunchApp,
   vault: headerVault,
   customServer: CUSTOM_SERVER,
 });
@@ -211,7 +221,7 @@ const certEditor = require("./clientCertificateMain").installClientCertificates(
   dialog,
   session,
   settings: settingsFile,
-  relaunch: () => { app.relaunch(); app.exit(0); },
+  relaunch: relaunchApp,
   customServer: CUSTOM_SERVER,
 });
 const SHELL_ORIGINS = shellOrigins({ localDev: LOCAL_DEV_ALLOWED, baseUrl: BASE_URL });

@@ -184,11 +184,16 @@ class FakeWindow {
 const cursorReads = { count: 0 };
 
 function fakeElectron({ packaged = false } = {}) {
+  let ready;
+  let resolveReady;
+  ready = new Promise((resolve) => { resolveReady = resolve; });
   const windows = [];
   const handlers = new Map();
   const listeners = new Map();
   const shortcuts = new Map();
   const focus = { window: null };
+  // What the session was asked, in order: flush, relaunch and exit.
+  const order = [];
   const app = {
     name: "",
     setPath: () => {},
@@ -196,11 +201,12 @@ function fakeElectron({ packaged = false } = {}) {
     commandLine: { appendSwitch: () => {} },
     on: (event, cb) => listeners.set(event, cb),
     once: () => {},
-    whenReady: () => new Promise(() => {}),
+    // Never resolves unless a test calls rig.ready(): the startup block is opt-in.
+    whenReady: () => ready,
     getVersion: () => "0.0.0-test",
     setAboutPanelOptions: () => {},
     isPackaged: packaged,
-    dock: { setIcon: () => {} },
+    dock: { setIcon: () => {}, setMenu: () => {} },
     requestSingleInstanceLock: () => true,
     setAsDefaultProtocolClient: () => {},
     setAppUserModelId(id) {
@@ -215,8 +221,11 @@ function fakeElectron({ packaged = false } = {}) {
     relaunches: 0,
     relaunch() {
       this.relaunches += 1;
+      order.push("relaunch");
     },
-    exit() {},
+    exit(code) {
+      order.push(`exit:${code}`);
+    },
   };
   // What the shell asked of the app menu and of the native dialogs: each
   // built menu template, each box shown (answered with `dialogs.answer`, the
@@ -224,6 +233,24 @@ function fakeElectron({ packaged = false } = {}) {
   const menus = [];
   const dialogs = { boxes: [], answer: 0 };
   const cleared = [];
+  // The default session's storage as Chromium keeps it: cookies (domain, hostOnly,
+  // path, name) and one row per origin and storage type, plus every clear asked.
+  const jar = [];
+  const storage = [];
+  const clears = [];
+  const beforeSend = [];
+  const hostOf = (url) => new URL(url).hostname;
+  const bare = (c) => c.domain.replace(/^\./, "");
+  const sentTo = (c, host) => (c.hostOnly ? c.domain === host : host === bare(c) || host.endsWith(`.${bare(c)}`));
+  const dropCookies = (match) => {
+    for (let i = jar.length - 1; i >= 0; i--) if (match(jar[i])) jar.splice(i, 1);
+  };
+  const ALL_STORAGES = ["cookies", "filesystem", "indexdb", "localstorage", "shadercache", "serviceworkers", "cachestorage"];
+  const cookies = {
+    // As Chromium does: a url finds every cookie that would be sent to it, the parent domain's included.
+    get: async (filter) => jar.filter((c) => (!filter.url || (sentTo(c, hostOf(filter.url)) && new URL(filter.url).pathname.startsWith(c.path))) && (!filter.domain || bare(c) === filter.domain || bare(c).endsWith(`.${filter.domain}`)) && (!filter.name || c.name === filter.name)).map((c) => ({ ...c })),
+    remove: async (url, name) => dropCookies((c) => c.name === name && sentTo(c, hostOf(url)) && new URL(url).pathname.startsWith(c.path)),
+  };
   const BrowserWindow = class extends FakeWindow {
     constructor(options) {
       super(options);
@@ -279,11 +306,20 @@ function fakeElectron({ packaged = false } = {}) {
         return false;
       }
     },
-    session: { defaultSession: { setPermissionRequestHandler: noop, webRequest: { onHeadersReceived: noop }, clearStorageData: async (opts) => { cleared.push(opts.origin); }, flushStorageData() { this.flushes = (this.flushes ?? 0) + 1; } } },
+    session: { defaultSession: { setPermissionRequestHandler: noop, setCertificateVerifyProc: noop, setPermissionCheckHandler: noop, setDisplayMediaRequestHandler: noop, setDevicePermissionHandler: noop, webRequest: { onHeadersReceived: noop, onBeforeSendHeaders: (filter, handler) => { beforeSend.push({ filter, handler }); } }, cookies, clearStorageData: async (opts) => {
+      cleared.push(opts.origin);
+      clears.push(opts);
+      const types = opts.storages ?? ALL_STORAGES;
+      // Chromium's origin filter for cookies takes every cookie that would be sent to that URL: no port, parent domains too.
+      if (types.includes("cookies")) dropCookies((c) => sentTo(c, hostOf(opts.origin)));
+      for (let i = storage.length - 1; i >= 0; i--) if (storage[i].origin === opts.origin && types.includes(storage[i].type)) storage.splice(i, 1);
+    }, flushStorageData() { this.flushes = (this.flushes ?? 0) + 1; order.push("flush"); } } },
+    // Not a cipher: a sealed form that is not the typed value, so the settings file never holds one in the clear.
+    safeStorage: { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "keychain", encryptString: (s) => Buffer.from(`sealed:${s}`), decryptString: (b) => b.toString().replace(/^sealed:/, "") },
     powerMonitor: { on: noop },
     desktopCapturer: { getSources: async () => [] },
   };
-  return { electron, windows, handlers, listeners, shortcuts, focus, menus, dialogs, cleared };
+  return { electron, windows, handlers, listeners, shortcuts, focus, menus, dialogs, cleared, jar, storage, clears, beforeSend, order, resolveReady };
 }
 
 /**
@@ -293,6 +329,24 @@ function fakeElectron({ packaged = false } = {}) {
  * belong to a process that normally lives for hours).
  */
 const timers = [];
+function trackTimers() {
+  const realInterval = globalThis.setInterval;
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setInterval = (...args) => {
+    const t = realInterval(...args);
+    timers.push(() => clearInterval(t));
+    return t;
+  };
+  globalThis.setTimeout = (...args) => {
+    const t = realTimeout(...args);
+    timers.push(() => clearTimeout(t));
+    return t;
+  };
+  return () => {
+    globalThis.setInterval = realInterval;
+    globalThis.setTimeout = realTimeout;
+  };
+}
 const harness = {
   userData: null,
 
@@ -318,27 +372,25 @@ const harness = {
     fs.writeFileSync(path.join(harness.userData, "settings.json"), JSON.stringify(settings));
     require.cache[ELECTRON] = { id: ELECTRON, filename: ELECTRON, loaded: true, exports: rig.electron };
     delete require.cache[MAIN];
-    const realInterval = globalThis.setInterval;
-    const realTimeout = globalThis.setTimeout;
-    globalThis.setInterval = (...args) => {
-      const t = realInterval(...args);
-      timers.push(() => clearInterval(t));
-      return t;
-    };
-    globalThis.setTimeout = (...args) => {
-      const t = realTimeout(...args);
-      timers.push(() => clearTimeout(t));
-      return t;
-    };
+    const restore = trackTimers();
     try {
       require(MAIN);
       rig.listeners.get("activate")();
     } finally {
-      globalThis.setInterval = realInterval;
-      globalThis.setTimeout = realTimeout;
+      restore();
     }
     rig.mainWindow = rig.windows[rig.windows.length - 1];
     rig.event = (wc = rig.mainWindow.webContents) => ({ sender: wc, senderFrame: wc.mainFrame });
+    // Runs app.whenReady()'s startup block, which no other test does; its timers are stopped on teardown like the rest.
+    rig.ready = async () => {
+      const restore = trackTimers();
+      try {
+        rig.resolveReady();
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        restore();
+      }
+    };
     return rig;
   },
 
