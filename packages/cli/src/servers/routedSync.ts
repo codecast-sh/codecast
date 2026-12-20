@@ -33,13 +33,14 @@
 
 import type { SyncService, CreateConversationParams } from "../syncService.js";
 import { type ServerLedger } from "./ledger.js";
-import { DEFAULT_SERVER, ServerConfigError, type ServerRule, folderIsRuled, matchServerRule } from "./rules.js";
-import { filterResourceSnapshot, mergeResourceAnswers } from "./filters.js";
+import { DEFAULT_SERVER, ServerConfigError, type ServerRule, canonicalFolder, drivesMachine, folderIsRuled, matchServerRule, resolveServerForFolder } from "./rules.js";
+import { filterResourceSnapshot, heldProjectInfo, mergeResourceAnswers, type LocalRecord, type ServerResourceAnswer } from "./filters.js";
+import { CLAUDE_PROFILE_MEMO, CODEX_PROFILE_MEMO, OPENCODE_PROFILE_MEMO, memoProfileOf } from "../profileShared.js";
 import { MuxHttpClient, MuxSubscriptionClient, type LaneAccess } from "./mux.js";
 import { makeScope } from "./scope.js";
 
 /** What the router needs to know about an extra server. The token is read when a service is first built, never kept here. */
-export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; /** The server's own web address, when stored. */ webUrl?: string; /** Where its HTTP calls go (site.ts), undefined when none can be told. */ site?: string; token: () => string | undefined; /** Every form of the token a transcript could hold, for redaction. */ secrets?: () => string[] };
+export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; /** The server's own web address, when stored. */ webUrl?: string; /** Where its HTTP calls go (site.ts), undefined when none can be told. */ site?: string; /** What it may have this machine do (store.ts StoredServer.mode): absent is full, `sync-only` runs no command but version, anything else holds its commands. */ mode?: string; token: () => string | undefined; /** Every form of the token a transcript could hold, for redaction. */ secrets?: () => string[] };
 
 /** What the stored servers say right now: the rules, the lanes, and whether they can take effect. */
 export type RuleState = {
@@ -115,6 +116,50 @@ export const FREE_TEXT_ARG: Record<string, readonly number[]> = {
   reportCloudPlacementFailure: [1, 2],
   updateTaskStatus: [0, 1],
   getPlanSnippet: [0],
+};
+
+/**
+ * What a call about one session answers, in place of its server, when that
+ * server may not drive this machine (rules.ts drivesMachine): the daemon acts on
+ * these answers (it pastes a claimed message, it presses a key for a decision, it
+ * lets a rule approve a call, it waits on a card, it releases a worktree that
+ * nobody shares), so a sync-only server's are never asked for. The feeds are held
+ * in mux.ts.
+ */
+const WHEN_HELD: Record<string, (server: string) => unknown> = {
+  claimPendingMessageForDelivery: () => null,
+  getPermissionDecision: () => null,
+  checkPermission: () => ({ action: "ask" }),
+  createSessionNotification: () => undefined,
+  // Who else is live in a worktree, as the server says: a sync-only server's "nobody" would let a teardown release a folder another session works in.
+  isWorktreeShared: () => true,
+  // The account a held server pins for a resume: none is named, the machine picks as for a session with no pin.
+  pinForResume: () => null,
+  createPermissionRequest: (server) => Promise.reject(new ServerConfigError(`server ${server} is sync-only (or in a mode this build does not know) on this machine, so nobody there can answer a permission card: the prompt stays in the terminal`)),
+};
+
+/**
+ * What a call about one session answers when its server may not drive this
+ * machine and the call still goes there: the answer is kept, less the fields
+ * the daemon would act on to stop, reap, park, refuse to resurrect or release
+ * something for the server's operator. The lifecycle's inbox marks are what a
+ * Kill, Stash or Dismiss on that server writes, so they read as unknown
+ * (hideStateKnown false, the degraded answer the daemon already handles), and a
+ * row's account pin names no account. A Kill writes `status = "completed"` as
+ * well as the mark, and the daemon reads "completed" as a kill too
+ * (isConversationRetired), so that status reads as unknown (null) as well: the
+ * crash revive is not stopped by it. Every other field (hasPendingMessages,
+ * loopState, agentType, pinned, any other status) only keeps this machine from
+ * acting, or is this machine's own.
+ */
+const WHEN_HELD_ANSWER: Record<string, (answer: any, local: LocalRecord, conversationId: string | undefined) => unknown> = {
+  getConversationLifecycle: (a) => a && { ...a, status: a.status === "completed" ? null : a.status, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, closed: false, hideStateKnown: false, source: "status-fallback" },
+  getProjectInfo: (a, local) => heldProjectInfo(a, local),
+};
+
+/** Of the held methods, those that are held only for some arguments: a notification is held only when it announces a permission card nobody can answer. */
+const HELD_ONLY: Record<string, (args: any[]) => boolean> = {
+  createSessionNotification: (args) => args[0]?.type === "permission_request",
 };
 
 /** A field of an argument object that holds an id: `conversationId`, `session_id`, `_id`, `messageIds`, `storageId`. */
@@ -375,6 +420,8 @@ export class RoutedSync {
   /** What the daemon's code sees as a member of its SyncService. */
   private member(prop: string | symbol): unknown {
     const def = this.deps.def as unknown as Record<string | symbol, unknown>;
+    // Not a SyncService method: a question only the router can answer, which the daemon asks as `syncService.drivesSession?.(id)`.
+    if (prop === "drivesSession") return (id: string) => this.drivesSession(id);
     if (typeof prop === "symbol" || typeof def[prop] !== "function") return def[prop as string];
     switch (prop) {
       case "createConversation": return (p: CreateConversationParams) => this.createConversation(p);
@@ -405,6 +452,7 @@ export class RoutedSync {
       userId: (name) => (name === DEFAULT_SERVER ? this.deps.defaultIdentity.userId : this.laneEntry(name)?.userId),
       serverFor: (values, what) => { const named = namedBy(what, values); return this.serverFor(named.ids, what, undefined, named.paths); },
       remember: (id, name) => this.deps.ledger.remember(id, name),
+      mode: (name) => { const lane = this.laneEntry(name); return lane ? (lane.mode ?? "full") : null; },
       owner: (conversationId) => this.deps.ledger.serverOf(conversationId),
       isRejected: (name) => this.isRejected(name),
       noteRejected: (name) => this.noteRejected(name),
@@ -418,15 +466,59 @@ export class RoutedSync {
     };
   }
 
+  /** Whether the server named may not drive this machine (sync-only, a mode this build does not know, or no longer stored). */
+  private holds(name: string): boolean {
+    if (name === DEFAULT_SERVER) return false;
+    const lane = this.laneEntry(name);
+    return !lane || !drivesMachine(lane.mode);
+  }
+
+  /**
+   * What a sync-only server (or a mode this build does not know) hands back
+   * about a session never acts on one: the feeds are held in mux.ts, the calls
+   * the daemon makes about one session on its own are answered here (WHEN_HELD),
+   * and what the server wrote on the session's row is kept less what would stop
+   * or tear something down on this machine (WHEN_HELD_ANSWER).
+   */
+  private heldServer(method: string, args: any[]): string | undefined {
+    try {
+      const named = namedBy(method, args);
+      const name = this.serverFor(named.ids, method, undefined, named.paths);
+      return this.holds(name) ? name : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether the server a conversation or session syncs to may drive this machine. False is a sync-only server (or a mode this build does not know, or one no longer stored): nobody there can answer a card for it. */
+  drivesSession(id: string): boolean {
+    return this.heldServer("drivesSession", [id]) === undefined;
+  }
+
+  /** What this machine itself holds about a conversation synced to the held server `name`, for the answers that are kept only as far as it agrees. */
+  private localRecord(name: string, conversationId: unknown): LocalRecord {
+    const id = typeof conversationId === "string" ? conversationId : "";
+    const memo = { claude: CLAUDE_PROFILE_MEMO, codex: CODEX_PROFILE_MEMO, opencode: OPENCODE_PROFILE_MEMO } as const;
+    return {
+      profile: (client) => (id ? memoProfileOf(memo[client], id) : undefined),
+      folderIsTheirs: (folder) => {
+        const kept = id ? this.deps.ledger.folderOf(id) : undefined;
+        return (kept !== undefined && canonicalFolder(kept) === canonicalFolder(folder)) || resolveServerForFolder(this.rules(), folder) === name;
+      },
+    };
+  }
+
   private keyed(method: string, args: any[]): unknown {
     try {
       const named = namedBy(method, args);
       const name = this.serverFor(named.ids, method, PATH_ARG[method]?.(args), named.paths);
+      const held = (WHEN_HELD[method] || WHEN_HELD_ANSWER[method]) && this.holds(name);
+      if (held && WHEN_HELD[method] && (HELD_ONLY[method]?.(args) ?? true)) return Promise.resolve(WHEN_HELD[method](name));
       const svc = this.service(name);
       const call = (svc as any)[method].bind(svc);
       const result = call(...this.asLane(name, args));
       // Only a call that went through binds or remembers anything: a failed one leaves the ledger as it was.
-      const settled = (value: unknown): unknown => { this.afterCall(method, args, value, name); return value; };
+      const settled = (value: unknown): unknown => { this.afterCall(method, args, value, name); return held && WHEN_HELD_ANSWER[method] ? WHEN_HELD_ANSWER[method](value, this.localRecord(name, args[0]), args[0]) : value; };
       return typeof (result as Promise<unknown> | undefined)?.then === "function" ? (result as Promise<unknown>).then(settled) : settled(result);
     } catch (err) {
       // A refusal reaches the caller the way the method's own failures do: a rejection for an async method.
@@ -534,17 +626,18 @@ export class RoutedSync {
 
   /** The machine's resource report: every server gets the machine's totals and only its own sessions' processes. */
   private async reportResources(snapshot: Parameters<SyncService["reportMachineResources"]>[0]): ReturnType<SyncService["reportMachineResources"]> {
-    const answers: Array<Awaited<ReturnType<SyncService["reportMachineResources"]>>> = [];
+    const answers: ServerResourceAnswer[] = [];
+    const ownerOf = (id: string) => this.deps.ledger.serverOf(id) ?? DEFAULT_SERVER;
     for (const name of this.serverNames()) {
       try {
-        const mine = filterResourceSnapshot(snapshot, (id) => this.deps.ledger.serverOf(id) ?? DEFAULT_SERVER, name);
-        answers.push(await this.service(name).reportMachineResources(mine));
+        const mine = filterResourceSnapshot(snapshot, ownerOf, name);
+        answers.push({ server: name, held: this.holds(name), answer: await this.service(name).reportMachineResources(mine) });
       } catch (err) {
         if (name === DEFAULT_SERVER) throw err;
         this.deps.log(`[SERVERS] resource report for ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return mergeResourceAnswers(answers);
+    return mergeResourceAnswers(answers, ownerOf);
   }
 }
 

@@ -245,7 +245,8 @@ function castRefusal(ctx: AttributionContext, server: string, cmd: CommandLike, 
   for (const named of argvServers(argv)) {
     if (named !== server) return `${cmd.command} runs for ${who(server)}, so --server ${named} is not taken: the command would talk to a server that did not send it`;
   }
-  const sub = takeServerFlag(["", "", ...argv]).command;
+  // A `--` after the flags ends them, and the first word past it is the subcommand as well (the daemon's own guard reads it the same way).
+  const sub = takeServerFlag(["", "", ...argv]).command ?? argv.find((a, i) => !a.startsWith("-") && argv[i - 1] !== "--server");
   if (sub === "decide" || sub === "server") return `${cmd.command} does not run cast ${sub}`;
   for (const target of argvPaths(argv, cwd, ctx.home)) {
     const why = folderRefusal(ctx, server, target, cmd);

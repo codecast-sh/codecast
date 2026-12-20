@@ -33909,7 +33909,7 @@ async function main(): Promise<void> {
       };
       try {
         const decision = await handlePermissionRequest(syncService, entry.conversationId, threadId, permissionPrompt, log);
-        return decision?.approved ?? true;
+        return decision?.approved ?? (syncService as { drivesSession?: (id: string) => boolean }).drivesSession?.(entry.conversationId) !== false;
       } catch (err) {
         log(`[codex-app-server] approval error: ${err instanceof Error ? err.message : String(err)}`);
         return true;

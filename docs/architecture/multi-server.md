@@ -70,7 +70,7 @@ only default pins runs the plain `SyncService`.
 | Piece | File | Notes |
 | --- | --- | --- |
 | Default server | `config.json` | Unchanged. No migration. |
-| Extra servers, rules | `servers.json` (0600) | Each entry has its own `url`, `auth_token`, `user_id`, `team_id`, `web_url`. |
+| Extra servers, rules | `servers.json` (0600) | Each entry has its own `url`, `auth_token`, `user_id`, `team_id`, `web_url`, and `mode` (absent is `full`). |
 | Session ledger | `session-servers.jsonl` | Append-only, first line per session or conversation wins. |
 
 `servers.json` is a separate file on purpose. A machine with no `servers.json`
@@ -113,7 +113,8 @@ created lazily.
   each with its own token, and joined. The ids are remembered against the
   server that sent them, so the handler's answer goes back to the same one.
   Image storage ids ride the same way, since a storage id is only good on the
-  server that holds the file.
+  server that holds the file. A server in `sync-only` mode (below) is read and
+  then dropped whole: nothing it sends is joined or remembered.
 - **Lanes** (`servers/lanes.ts`) give each extra server its own presence: a
   30 second heartbeat carrying identity and health only, and a subscription for
   the commands that server sends. A lane command runs through the daemon's own
@@ -269,10 +270,11 @@ goes:
 | Data | Default server | Extra server |
 | --- | --- | --- |
 | Transcript sync, session registration, project paths, skills lists | its own sessions | its own sessions (router) |
-| Messages waiting for local sessions, permission answers | its feed | its feed, own token |
+| Messages waiting for local sessions, permission answers | its feed | its feed, own token, unless the server is sync-only (then dropped) |
 | Message status, image offload and download | by id | by id (router, remembered ids) |
 | Commands, command results, command claims | heartbeat, subscription, poll | lane heartbeat and subscription, lane config |
 | Machine resource snapshot | machine sample, unattributed processes, its sessions' processes | machine sample, its sessions' processes |
+| Answer to the resource report (park, background, unattended, ranks) | acts on its own sessions, and its park request is the machine's | acts on its own sessions only (the ledger decides), never parks the machine |
 | Managed-session heartbeat batch, tree snapshots, message counts, local mirror activity, live sessions | its sessions | its sessions |
 | Browser tabs | its tabs, and an empty report so stale rows clear | the same |
 | Heartbeat | full beat, with project roots, git plane and line checkouts limited to folders it owns, sync backlog counted for its sessions | identity and health, backlog counted for its sessions |
@@ -302,7 +304,7 @@ through it, or through a client that is addressed by the session.
 | --- | --- | --- | --- |
 | Router calls (transcripts, session registration, messages, images, project paths, repo ingest, folder drift, git activity) | the session's rows | yes | the session's server from the ledger, or the folder's rule for a call that names a path (`recordGitActivity` by checkout root) |
 | Router machine calls (resources, managed-session heartbeats, tabs, trees, counts, live sessions) | the machine's facts plus per-session rows | partly | each server, its own sessions only |
-| Pending-message and permission feeds | reads and answers | yes | every server, each with its own token |
+| Pending-message and permission feeds | reads and answers | yes | every server, each with its own token. A sync-only server's rows are dropped and answered to nobody |
 | Default heartbeat | project roots, git plane, line checkouts, harness file changes | yes | default, limited to folders it owns |
 | Default heartbeat inventories (models, provider profiles, capabilities, device settings, host readiness, accounts, keys, tailnet, update state) | machine and account facts | no, see below | default |
 | Lane heartbeat and command subscription | identity and health | no | the lane's server |
@@ -365,9 +367,198 @@ sent to the default:
 
 Routing these to the server that owns the work is a later item.
 
+### Sync-only servers
+
+A server's operator controls what lands in its command queue. A person who
+wants a server's view of their sessions without letting it drive agents on the
+machine sets that server to `sync-only`:
+
+    cast server mode work sync-only
+    cast server mode work full
+
+The mode is the `mode` field of the server's entry in `servers.json`. It is
+`full` when the field is absent, and `full` keeps everything above as it is.
+`cast server ls` shows each extra server's mode. The default server has no mode
+(`cast server mode default ...` is refused): it is the machine's own server.
+
+What a sync-only server keeps: its beat (the machine stays registered there with
+that server's token), its command subscription (to answer each command with its
+refusal), and every session of its folders, synced exactly as before. A session
+started on this machine in one of its folders still syncs to it, because the
+routing rules are unchanged.
+
+What it cannot do, in every way a server reaches a session:
+
+- **The command lane.** Every command it sends except `version` is refused. A
+  machine-wide command (restart, update, export a folder, ...) is refused with
+  the "acts on the whole machine" reason, as for any extra server, not with the
+  sync-only one. A command from a server with no stored entry is refused too
+  ("not stored on this machine or cannot take effect").
+- **The pending-message feed.** The messages typed for a session on that server
+  are dropped in the feed (`servers/mux.ts`, read on every update), so nothing
+  is pasted into a session and no dead session is resumed for one. The mode is
+  read on each update, so a switch applies to the next update of the open
+  subscription and the next HTTP read, with no restart. `claimPendingMessageForDelivery`,
+  the paste-time re-check, resolves null for a session pinned to that server.
+- **The permission feed.** The answers it gives to permission cards are dropped
+  the same way, so none of them presses Enter or Escape or answers a waiting
+  hook. `getPermissionDecision` returns null for its sessions, and
+  `createPermissionRequest` is refused for them, so no card waits an hour for
+  an answer nobody can give, and the "Permission needed" notification for such
+  a session is not sent either (nothing could answer it). What the session does
+  with no card depends on how it asks:
+  - Claude in a terminal or through the hook: the prompt stays in the terminal
+    for the person at the machine.
+  - Claude through the SDK: the call is denied.
+  - Codex app-server: the call is declined (`drivesSession` on the router tells
+    the daemon the session's server is held), because that thread has no
+    terminal to fall back to and must never read "no answer" as approval.
+- **Its permission rules.** `checkPermission` answers `ask` for its sessions
+  without asking the server, so a saved `allow` on the server cannot approve
+  a tool call before anyone is asked.
+- **What it writes on a session's row.** The inbox marks of a session on that
+  server (a Kill, Stash, Dismiss or Close in its inbox) never stop this machine:
+  `getConversationLifecycle` still answers for it, with `inboxKilledAt`,
+  `inboxStashedAt`, `inboxDismissedAt`, `inboxClosedAt` and `closed` emptied and
+  `hideStateKnown` false (the degraded answer of an old backend). The reaper
+  reads that as `hide-state-unknown` and keeps the pane and the worktree, a
+  hibernation park reads `lifecycle-degraded`, auto-resume and delivery do not
+  read "killed" (`conversationForbidsResurrection`), and the mid-work revive and
+  the turn claims hold. A Kill also writes `status = "completed"`, which the daemon
+  reads as a kill too (`isConversationRetired`), so that status reads as unknown
+  (`null`) as well: a pane that dies after the operator's Kill is brought back
+  by crash recovery, as for any session this machine owns. No local record of
+  a completion this machine made itself is consulted by that gate, so a held
+  row's `completed` is simply not trusted. The rest of the answer stays, because it
+  only keeps this machine from acting or is this machine's own: any other
+  `status`, `hasPendingMessages`, `loopState`, `agentType` and `inboxPinnedAt`. The row's
+  `cc_account` is ignored for a resume (`pinForResume` names no account, and
+  `getProjectInfo` drops the pin), and `isWorktreeShared` answers "shared"
+  without asking, so no worktree is released on its word. Who owns a session
+  (`getConversationOwner`) is asked as before: it can only make this machine
+  back off, never tear anything down.
+
+- **Parking.** The person cannot park a session on a sync-only server either:
+  an explicit `cast hibernate` and the `max_live_sessions` policy go through the
+  same gate as the idle sweep, and the emptied marks above make it refuse with
+  `lifecycle-degraded`. A session of that server stays in its pane until its
+  person ends it.
+- **Its answer to the resource report.** The report's answer parks idle
+  sessions and sets which are background, unattended or ranked, so it is a
+  command by another route. A held server's answer keeps `accepted` and nothing
+  more (`mergeResourceAnswers`, `servers/filters.ts`). This rule is not
+  specific to the mode: any extra server's answer acts on its own sessions only
+  (the ids the ledger pins to it), and its park request is dropped, since that
+  sweeps every idle session on the machine. Only the default's park request is
+  the machine's, and its lists keep the ids no other server owns. So a full-mode
+  extra server can no longer request an idle park, which it could before this
+  change. `accepted` is taken from any server, held ones included, because it
+  only decides whether the ranks file is rewritten (`reportMachine`,
+  `systemResources.ts`), and the ranks themselves come from live servers and
+  only for the ids they own. The worst a held server's `accepted` does is
+  clear the ranks, which puts the work queue back to oldest first.
+- **Git.** The git plane sets a checkout's origin to the remote a session's row
+  names, fetches it, and pushes the working tree's snapshot there, and a resume
+  or a start clones it. A held server's row names none: `getProjectInfo`
+  answers `git_remote_url` null, so nothing is added, repointed, cloned or
+  pushed on its word. Its other fields that could steer the same things are
+  answered from this machine, too (`heldProjectInfo`, `servers/filters.ts`): the
+  Claude, Codex and OpenCode profiles and their models are what the profile memo
+  holds for the conversation (what this machine launched it with, since a Codex
+  thread lives in its profile's home), the
+  `project_path` is kept only when the ledger recorded that folder for the
+  session or a folder rule of the person's gives it to that server, and the
+  `git_root` only when it holds that folder. The row's `effort` stands: it is
+  one word for the session's own CLI and names no account, model or folder.
+  A held conversation this machine has no profile record for (never recorded,
+  past the memo's 90 days or 500 entries) is not read as "none": the row names
+  the client in `profile_unknown`, the launch reads that as a row it cannot
+  read, and the resume refuses with the client's lookup error and writes no
+  memo entry, rather than starting on the machine's own login. This is the
+  case for a `claude` the person started by hand in a sync-only folder, which
+  has no memo entry from the start, so each daemon resume of it throws
+  `ClaudeProfileLookupError` until it is started from codecast once. Reading
+  the profile from where the transcript lives (`claudeTranscriptAt`) was
+  considered and left out: it is not a small change (the profile dirs are found
+  by an async scan, the transcript's folder slug and session id are needed to
+  search for it, and `LocalRecord.profile` is synchronous), and it is not safe,
+  since a resume copies a transcript into the profile's dir and leaves the
+  older copy where it was, so a transcript under `~/.claude` does not prove the session ran with no
+  profile, and guessing "none" is the very start on the machine's own login
+  this refusal exists to prevent. A memo of "none"
+  stays none, and a Codex thread record is consulted first, as everywhere. A
+  store-owned resume (Cursor, OpenCode) of a held session whose folder is
+  neither in the ledger nor under a rule of that server starts with no folder,
+  so in the home directory.
+
+A persisted Codex app-server thread with an active turn whose conversation is on
+a sync-only server is never recovered: the recovery has to read the lifecycle's
+hide state to know the conversation was not killed (`daemon.ts`, the persisted
+thread recovery), the held answer never gives it, and the attempt throws
+"waiting to verify" and is retried every 30 seconds, logging each time. The
+log line is in `daemon.ts`, which has no room for a once-per-thread guard, so
+it stays. The thread resumes when the server is switched to full.
+
+The trade-off: this machine's own revives also travel through the server's
+pending messages (`queueRevive` -> `sendMessageToSession`), so for a session on a
+sync-only server they are dropped too. That is on purpose: a message coming back
+from the server is indistinguishable from one the server typed, and the server
+could forge the origin. Such a session is revived by a person at the machine.
+
+The refused commands cover what
+starts, resumes, forks or types into a session (`start_session`,
+`resume_session`, `fork_session`, `send_keys`) and every other command that acts
+on one (`kill_session`, `escape`, `rewind`, `rewind_files`, `hibernate_session`,
+`set_permission_mode`, `switch_claude_backend`, `quiesce_session`,
+`release_session`, `retire_on_live`), and the machine-wide commands a lane
+never ran anyway. Each refusal is answered at that server's site with the
+reason ("... server work is sync-only on this machine ..."), once per command
+id, and logged as `[SERVERS] work: <command> refused: ...`. Nothing runs, and
+nothing is pinned for a refused command.
+
+How it is set and read. The mode lives next to the server's address and
+sign-in and is read with the rest of `servers.json`, so it reloads the way rules
+and servers do, with no daemon restart. The lane reads the entry on each
+command and each feed update: a switch to `sync-only` applies within about a
+second (the file is looked at once a second at most), and a switch back to `full`
+the same way. The lane itself is not restarted by a mode change. Messages and
+answers a server sent while it was sync-only were dropped, not held: the server
+still has them pending, and they are read again when it next pushes its feed
+after a switch back to `full`. Switching back to `full` therefore delivers what
+the server still has pending, and a permission answer given while the server was
+sync-only, for a card made earlier while it was full, can land late, as any late
+answer can. A server that is no longer stored passes nothing either, whatever
+mode it had: a row that arrives while the stored servers are being read again
+is dropped, and nothing is published for a stopped lane. A mode the build does not know (a typo, a newer value) holds the
+server's commands the same way, with a reason that says so, and never runs them.
+
+It changes nothing already synced. Sessions, their pins in
+`session-servers.jsonl`, what the server already holds and the folder rules are
+untouched; commands the server sent earlier and this machine already ran are not
+undone. It controls only which commands run from now on.
+
+A daemon from before this change that is still running after the CLI updated
+does not know the `mode` key and rejects the file as unreadable, so it holds
+every extra server until it is restarted: no folder a rule covers syncs in the
+meantime. That fails closed.
+
+Only a person at the machine changes it. `cast server mode` is the one writer,
+and `cast server` is refused under `run_cast` in every argv shape, in admission
+(`servers/attribute.ts`) and in the daemon's own guard, so an approved command
+card cannot change it either. No command a server sends and no answer it gives
+writes the field: `updateStoredServer`, the writer of what a heartbeat can
+update (the team id) and of what `serverSelectBoot.ts` records, takes no mode
+and drops one if handed it.
+`servers/mode.test.ts` covers the lane, the switch, the unknown mode and the
+single writer, `servers/syncOnly.drive.test.ts` the feeds, the claim, the
+permission decision and rule check, and the terminal fallback,
+`servers/syncOnly.lifecycle.drive.test.ts` the row's marks through the reaper, the
+resurrection gate and the hibernation park (a full server as the control), `servers/syncOnly.answers.drive.test.ts` the resource report's answer and the project row's remote, profiles and folder (the default and a full server as the controls), `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
+`daemonWiring.test.ts` the refusal under `run_cast`.
+
 ## The CLI
 
-`cast server add|ls|rm|login|which` and `cast server rule add|ls|rm` manage
+`cast server add|ls|rm|login|mode|which` and `cast server rule add|ls|rm` manage
 `servers.json` (`servers/command.ts`), beside `cast server headers` and
 `cast server cert`. `login` takes a setup token (the argument, or `-` for
 stdin) or opens the server's web sign-in in a browser. Nothing prints a token.

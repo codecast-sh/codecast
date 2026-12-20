@@ -1,4 +1,4 @@
-// `cast server add|ls|rm|login|which` and `cast server rule add|ls|rm`: the
+// `cast server add|ls|rm|login|mode|which` and `cast server rule add|ls|rm`: the
 // extra servers this machine syncs to and the folder rules that pick one
 // (store.ts, rules.ts), beside `cast server headers|cert` in the same group.
 //
@@ -19,7 +19,7 @@ import { noSiteMessage, explicitSiteOf, siteOfServer } from "./site.js";
 import { LoginError, loginWithBrowser, loginWithSetupToken, type LoginIo } from "./login.js";
 import { originOf } from "@codecast/shared/contracts/accessHeaders";
 import { canonicalFolder, DEFAULT_SERVER, matchServerRule, ServerConfigError, serverNameError } from "./rules.js";
-import { readServerStore, storedToken, withServersLock, writeServerStore, type ServerStore } from "./store.js";
+import { readServerStore, storedToken, SYNC_ONLY, withServersLock, writeServerStore, type ServerStore } from "./store.js";
 
 export interface ServersCliDeps {
   configDir: () => string;
@@ -93,10 +93,10 @@ export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
   const ledger = new ServerLedger(path.join(dir, LEDGER_FILE));
   const rows = [
     { name: DEFAULT_SERVER, url: defaultUrl ?? null, signed_in: !!readConfigFile(sharedConfigFile(dir))?.auth_token, sessions: ledger.countOn(DEFAULT_SERVER) },
-    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: storedToken(s) !== undefined, sessions: ledger.countOn(name) })),
+    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: storedToken(s) !== undefined, sessions: ledger.countOn(name), mode: s.mode ?? "full" })),
   ];
   if (opts.json) return deps.log(JSON.stringify({ servers: rows, rules: read.rules, problems: read.problems }, null, 2));
-  for (const r of rows) deps.log(`${r.name}  ${r.url ?? "(no address set)"}  ${r.signed_in ? "signed in" : "not signed in"}${r.sessions ? `  ${r.sessions} pinned` : ""}`);
+  for (const r of rows) deps.log(`${r.name}  ${r.url ?? "(no address set)"}  ${r.signed_in ? "signed in" : "not signed in"}${"mode" in r ? `  ${r.mode === "full" || r.mode === SYNC_ONLY ? r.mode : "unknown mode, its commands are held"}` : ""}${r.sessions ? `  ${r.sessions} pinned` : ""}`);
   deps.log(read.rules.length === 0 ? "No folder rules: every folder syncs to the default server." : "Folder rules (longest match wins, anything else goes to default):");
   for (const rule of read.rules) deps.log(`  ${rule.path_prefix} -> ${rule.server}`);
   for (const p of read.problems) deps.log(`PROBLEM: ${p}`);
@@ -136,6 +136,22 @@ export async function runLogin(name: string, token: string | undefined, deps: Se
     writeServerStore(now, where, url);
     deps.log(`Signed in to server ${name} (${server.url}).${creds.user_id ? ` User ${creds.user_id}.` : ""}`);
     deps.log(APPLY);
+  });
+}
+
+/** `cast server mode <name> sync-only|full`: what the server may have this machine do. Only here, at the machine, is a mode written. */
+export function runMode(name: string, mode: string, deps: ServersCliDeps): void {
+  if (name === DEFAULT_SERVER) throw new ServerConfigError("the default server has no mode: it is this machine's own server and always runs its commands. Only an extra server can be sync-only");
+  if (mode !== SYNC_ONLY && mode !== "full") throw new ServerConfigError(`mode must be sync-only or full, not ${mode}`);
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    const entry = store.servers[name];
+    if (!entry) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
+    store.servers[name] = { ...entry, mode };
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(mode === SYNC_ONLY
+      ? `Server ${name} is sync-only. It still syncs its folders' sessions, and its commands (start, resume, fork, send keys, stop and the rest) are refused with that reason, except version. Nothing already synced changes.`
+      : `Server ${name} is full. Its commands run again, each checked against its own sessions and folders.`);
+    deps.log("A running daemon applies this within about a second, with no restart.");
   });
 }
 
@@ -197,6 +213,9 @@ export function mountServerCommands(server: Command, deps: ServersCliDeps = defa
   server.command("login <name> [token]").description("Sign this machine in to an extra server: through its web app in a browser, or with a setup token (- reads it from stdin)")
     .allowExcessArguments(false)
     .action((name: string, token: string | undefined) => run(() => runLogin(name, token, deps))());
+  server.command("mode <name> <mode>").description("Whether an extra server may have this machine run its commands: sync-only keeps its sessions syncing and refuses every command but version, full is the default")
+    .allowExcessArguments(false)
+    .action((name: string, mode: string) => run(async () => runMode(name, mode, deps))());
   server.command("which [folder]").description("The server a folder's sessions sync to (default: the current folder)").allowExcessArguments(false)
     .action((folder: string | undefined) => run(async () => runWhich(folder, deps))());
   const rule = server.command("rule").description("Folder rules: which server a folder's new sessions sync to (longest match wins, the rest go to the default)");

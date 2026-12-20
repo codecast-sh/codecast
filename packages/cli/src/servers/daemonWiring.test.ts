@@ -24,6 +24,8 @@ describe("daemon call sites", () => {
     expect(guard).toBeDefined();
     const refused = new Function("argv", `return ${guard};`) as (argv: string[]) => boolean;
     for (const argv of [["decide"], ["--server", "default", "decide"], ["--server=default", "decide", "--run"], ["--", "decide"], ["server", "rm", "work"], ["--server", "default", "server", "add"], ["--", "server"]]) expect(refused(argv), argv.join(" ")).toBe(true);
+    // The verbs that change what a server may do stay at the machine, in every argv shape.
+    for (const argv of [["server", "mode", "work", "full"], ["--server", "work", "server", "mode", "work", "full"], ["--server=work", "server", "mode", "work", "sync-only"], ["--", "server", "mode", "work", "full"], ["--server", "default", "--", "server", "mode", "work", "full"], ["server", "share", "work", "profiles"]]) expect(refused(argv), argv.join(" ")).toBe(true);
     expect(refused(["task", "decide"])).toBe(false);
     expect(refused(["task", "server"])).toBe(false);
     expect(refused(["--server", "server", "task"])).toBe(false);
@@ -50,6 +52,12 @@ describe("daemon call sites", () => {
   test("a started session reads its stable context with the config the command was delivered with, unless it is a lane's", () => {
     expect(source).toContain('const stableConfig = (await import("./servers/boot.js")).commandConfig(config, activeConfig);');
     expect(source).toContain("stableLaunchOptions(stableConfig, cwd, stablePrefs, conversationId)");
+  });
+
+  test("the Codex app-server declines a call its session's sync-only server cannot answer, instead of approving it", () => {
+    // handlePermissionRequest answers null there (no card, no wait): a null that approved would let every tool call through unasked.
+    expect(source).toContain("return decision?.approved ?? (syncService as { drivesSession?: (id: string) => boolean }).drivesSession?.(entry.conversationId) !== false;");
+    expect(source).not.toMatch(/decision\?\.approved \?\? true/);
   });
 
   test("a log line goes out with its metadata, and a files fetch names the conversation it belongs to", () => {

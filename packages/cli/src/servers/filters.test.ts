@@ -42,13 +42,31 @@ describe("the resource snapshot", () => {
 });
 
 describe("the answers of several servers", () => {
-  test("no answer at all is no answer, and the lists of every server are joined", () => {
-    expect(mergeResourceAnswers([undefined, undefined])).toBeUndefined();
-    const merged = mergeResourceAnswers([{ accepted: false, background_sessions: ["a"], ranks: { a: 1 } }, { accepted: true, background_sessions: ["a", "b"], idle_park_requested_at: 5 }, undefined])!;
+  const ans = (server: string, answer: any, held = false) => ({ server, held, answer });
+  const ownerOfIds = (id: string) => (id.startsWith("w-") ? "work" : id.startsWith("l-") ? "lab" : "default");
+
+  test("no answer at all is no answer", () => {
+    expect(mergeResourceAnswers([ans("default", undefined), ans("work", undefined)], owner)).toBeUndefined();
+  });
+
+  test("each server's lists and ranks keep the sessions it owns, and only the default's park request stands", () => {
+    const merged = mergeResourceAnswers([
+      ans("default", { accepted: false, background_sessions: ["d-1", "w-1"], ranks: { "d-1": 1, "l-1": 9 }, idle_park_requested_at: 5 }),
+      ans("work", { accepted: true, background_sessions: ["w-1", "d-1"], unattended_sessions: ["w-2", "l-1"], ranks: { "w-1": 2, "d-1": 8 }, idle_park_requested_at: 99 }),
+    ], ownerOfIds)!;
     expect(merged.accepted).toBe(true);
-    expect(merged.background_sessions).toEqual(["a", "b"]);
-    expect(merged.ranks).toEqual({ a: 1 });
+    expect(merged.background_sessions).toEqual(["d-1", "w-1"]);
+    expect(merged.unattended_sessions).toEqual(["w-2"]);
+    expect(merged.ranks).toEqual({ "d-1": 1, "w-1": 2 });
     expect(merged.idle_park_requested_at).toBe(5);
+  });
+
+  test("a held server's answer keeps accepted and nothing more", () => {
+    const merged = mergeResourceAnswers([
+      ans("default", { accepted: false }),
+      ans("work", { accepted: true, background_sessions: ["w-1"], unattended_sessions: ["w-1"], ranks: { "w-1": 1 }, idle_park_requested_at: 99 }, true),
+    ], ownerOfIds)!;
+    expect(merged).toEqual({ accepted: true });
   });
 });
 

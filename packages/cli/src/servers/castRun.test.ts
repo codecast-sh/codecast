@@ -65,6 +65,27 @@ describe("run_cast's argv", () => {
     expect(await admitted(run("v4", ["task", "server"], open))).toBe(true);
   });
 
+  test("cast server mode (and share) is refused in every argv shape, past a --server flag, its value or --", async () => {
+    const { open } = tree();
+    const shapes = [
+      ["server", "mode", "work", "full"],
+      ["--server", "work", "server", "mode", "work", "full"],
+      ["--server", "default", "server", "mode", "work", "full"],
+      ["--server=work", "server", "mode", "work", "full"],
+      ["--server=default", "server", "mode", "work", "full"],
+      ["--", "server", "mode", "work", "full"],
+      ["--server", "default", "--", "server", "mode", "work", "full"],
+      ["server", "share", "work", "profiles"],
+      ["--server=default", "server", "share", "work", "profiles"],
+    ];
+    for (const [i, argv] of shapes.entries()) expect(await admitted(run(`m${i}`, argv, open)), argv.join(" ")).toBe(false);
+    // The shapes that name the sender's own server are refused for the subcommand; one that names another server, for that.
+    expect(h.logs.filter((l) => l.includes("does not run cast server")).length).toBe(shapes.filter((a) => !a.some((t) => t === "--server=work" || a[a.indexOf("--server") + 1] === "work")).length);
+    expect(await admitted(run("m-d", ["--server", "default", "--", "decide", "--run"], open))).toBe(false);
+    // A word that is only an argument of another command is not the subcommand.
+    expect(await admitted(run("m-ok", ["task", "server", "mode"], open))).toBe(true);
+  });
+
   test("a path the argv names is a folder the rules check: absolute, with ~, relative to the cwd, or after =", async () => {
     const { b, open } = tree();
     const refused: Array<[string[], string | undefined]> = [

@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { bearerFromStored } from "../bearerToken.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
-import { runAdd, runLogin, runLs, runRm, runRuleAdd, runRuleRm, runWhich, type ServersCliDeps } from "./command.js";
+import { runAdd, runLogin, runLs, runMode, runRm, runRuleAdd, runRuleRm, runWhich, type ServersCliDeps } from "./command.js";
 import { ServerLedger, LEDGER_FILE } from "./ledger.js";
 import { LoginError } from "./login.js";
 import { ServerConfigError } from "./rules.js";
@@ -140,7 +140,7 @@ describe("rm and ls", () => {
     out = [];
     runLs({}, deps());
     expect(out[0]).toBe("default  https://me.example  not signed in");
-    expect(out[1]).toBe("work  https://work.convex.cloud  signed in");
+    expect(out[1]).toBe("work  https://work.convex.cloud  signed in  full");
     expect(out.join("\n")).toContain("/srv/w -> work");
     expect(out.join("\n")).not.toContain("bearer-work");
     out = [];
@@ -148,6 +148,82 @@ describe("rm and ls", () => {
     const json = JSON.parse(out[0]);
     expect(json.servers.map((s: { name: string }) => s.name)).toEqual(["default", "work"]);
     expect(out[0]).not.toContain("bearer-work");
+  });
+});
+
+describe("mode", () => {
+  test("sync-only and full are written on the server's entry, the rest of it is kept, and ls shows each server's mode", async () => {
+    runAdd("work", "https://work.convex.cloud", { webUrl: "https://web.work.example" }, deps());
+    runAdd("lab", "https://lab.convex.cloud", {}, deps());
+    await runLogin("work", "setup-1", deps());
+    const signedIn = read().servers.work;
+    out = [];
+    runMode("work", "sync-only", deps());
+    expect(read().servers.work).toEqual({ ...signedIn, mode: "sync-only" });
+    expect(read().servers.lab.mode).toBeUndefined();
+    expect(out.join("\n")).toContain("Server work is sync-only");
+    expect(out.join("\n")).toContain("Nothing already synced changes");
+    out = [];
+    runLs({}, deps());
+    expect(out.find((l) => l.startsWith("work "))).toBe("work  https://work.convex.cloud  signed in  sync-only");
+    expect(out.find((l) => l.startsWith("lab "))).toBe("lab  https://lab.convex.cloud  not signed in  full");
+    expect(out.find((l) => l.startsWith("default "))).not.toMatch(/full|sync-only/);
+    out = [];
+    runLs({ json: true }, deps());
+    expect(JSON.parse(out[0]).servers.map((s: { name: string; mode?: string }) => [s.name, s.mode])).toEqual([["default", undefined], ["lab", "full"], ["work", "sync-only"]]);
+    runMode("work", "full", deps());
+    expect(read().servers.work).toEqual({ ...signedIn, mode: "full" });
+    // Signing in again, or a team id, keeps the mode.
+    runMode("work", "sync-only", deps());
+    await runLogin("work", "setup-1", deps());
+    expect(read().servers.work.mode).toBe("sync-only");
+  });
+
+  test("the default server has no mode, an unknown server and a mode that is neither value are refused, and nothing is written", () => {
+    runAdd("work", "https://work.convex.cloud", {}, deps());
+    const before = fs.readFileSync(serversPath(dir), "utf-8");
+    expect(() => runMode("default", "sync-only", deps())).toThrow(/default server has no mode/);
+    expect(() => runMode("default", "full", deps())).toThrow(/always runs its commands/);
+    expect(() => runMode("nope", "sync-only", deps())).toThrow(/no server named nope/);
+    for (const bad of ["read-only", "Sync-Only", "sync_only", "", "full "]) expect(() => runMode("work", bad, deps()), JSON.stringify(bad)).toThrow(/mode must be sync-only or full/);
+    expect(fs.readFileSync(serversPath(dir), "utf-8")).toBe(before);
+  });
+
+  test("a policy that sets the server, and a store with problems, refuse it like every other change", () => {
+    runAdd("work", "https://work.convex.cloud", {}, deps());
+    locked = true;
+    expect(() => runMode("work", "sync-only", deps())).toThrow(/policy sets the server/);
+    locked = false;
+    fs.writeFileSync(serversPath(dir), JSON.stringify({ version: 1, servers: { work: { url: "https://work.convex.cloud" } }, rules: [{ path_prefix: "/a", server: "work" }, { path_prefix: "/a", server: "work" }] }));
+    expect(() => runMode("work", "sync-only", deps())).toThrow(/two rules for \/a/);
+  });
+
+  test("a stored mode this build does not know shows as held in ls", () => {
+    fs.writeFileSync(serversPath(dir), JSON.stringify({ version: 1, servers: { work: { url: "https://work.convex.cloud", site_url: "https://work.convex.site", mode: "paused" } }, rules: [] }));
+    runLs({}, deps());
+    expect(out.find((l) => l.startsWith("work "))).toContain("unknown mode, its commands are held");
+  });
+
+  test("the verb is mounted under cast server, takes a name and a mode, and its help names the server it acts on", async () => {
+    const { Command } = await import("commander");
+    const { mountServerCommands } = await import("./command.js");
+    const server = new Command("server");
+    mountServerCommands(server, deps());
+    const mode = server.commands.find((c) => c.name() === "mode")!;
+    expect(mode.registeredArguments.map((a) => [a.name(), a.required])).toEqual([["name", true], ["mode", true]]);
+    expect(mode.description()).toContain("sync-only");
+    runAdd("work", "https://work.convex.cloud", {}, deps());
+    await server.parseAsync(["mode", "work", "sync-only"], { from: "user" });
+    expect(read().servers.work.mode).toBe("sync-only");
+    process.exitCode = 0;
+    const errors: string[] = [];
+    const spy = console.error;
+    console.error = (m: string) => { errors.push(m); };
+    try { await server.parseAsync(["mode", "work", "paused"], { from: "user" }); } finally { console.error = spy; }
+    expect(errors.join("\n")).toContain("mode must be sync-only or full");
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(read().servers.work.mode).toBe("sync-only");
   });
 });
 
