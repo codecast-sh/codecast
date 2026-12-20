@@ -358,7 +358,7 @@ export async function putChangeInWorktree(repo: string, slug: string, earlier: s
     if (freed?.committed) console.error(`Committed what an earlier run left uncommitted in ${earlier} onto ${on} as ${(await git(repo, ["rev-parse", on])).slice(0, 10)}, and released that worktree for ${change.branch}`);
   }
   await acquire();
-  if (earlier && on === change.branch) await git(earlier, ["reset", "--quiet", "--hard", change.tip]);
+  if (earlier && on === change.branch) await (await import("../workspace/reinstall.js")).resetAndReinstall(earlier, change.tip);
 }
 
 /**
@@ -787,7 +787,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       if (carry) setHeldAside(worktreePath, runDir, carry);
       // A reset that fails puts back what the run controls: the branch where the worktree had it (a checkout's freeze
       // has already moved it), the held files, change.json unwritten. Files it got partway through may be reset.
-      await git(worktreePath, ["reset", "--quiet", "--hard", change.tip]).catch(async (err: Error) => {
+      await (await import("../workspace/reinstall.js")).resetAndReinstall(worktreePath, change.tip).catch(async (err: Error) => {
         await git(root, ["update-ref", `refs/heads/${before.branch}`, head]);
         if (carry) restoreHeld(worktreePath, runDir, carry);
         const kept = top !== head ? ` The session's edits are kept in commit ${top.slice(0, 10)}: \`git -C ${worktreePath} checkout ${top.slice(0, 10)} -- .\` puts them back.` : "";

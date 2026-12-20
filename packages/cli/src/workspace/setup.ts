@@ -14,6 +14,7 @@
 import { childDone, spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeInstallStamp } from "./installStamp.js";
 import type { WorkspaceManifest } from "./types.js";
 
 export type SetupPhase = "install" | "generate" | "migrate";
@@ -115,6 +116,8 @@ export async function runSetup(
         logStream.write(`\n--- ${phase}: ok (${durationMs}ms) ---\n\n`);
         ran.push({ phase, command, durationMs });
       }
+      // What this install read, so a later refresh of the tree installs again only when that moved (reinstallIfStale).
+      if (phase === "install") writeInstallStamp(worktreePath, commands, manifest.run?.depsKey);
     }
     logStream.write(`=== setup complete ===\n`);
     return { ran, logPath };

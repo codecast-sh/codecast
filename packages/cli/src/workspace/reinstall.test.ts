@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { spawnSync } from "child_process";
-import { depsChangedBetween, fileDepDirs, reinstallWorkspace } from "./reinstall.js";
+import { depsChangedBetween, fileDepDirs, reinstallIfStale, reinstallWorkspace } from "./reinstall.js";
 
 // Every test drives real git in a temp repo: well under a second on an idle machine, past bun's 5s default on a
 // loaded Mac (6-7s at load 396), where the timeout kills the git still running and the next call fails.
@@ -67,5 +67,42 @@ describe("cast ws install", () => {
   test("a repository with no install step runs nothing", async () => {
     commit({ "README.md": "1\n" });
     expect(await reinstallWorkspace(repo, { stream: null })).toEqual({ ran: false, why: "no install step" });
+  });
+
+  // A refresh of a tree (a change run's worktree reset onto a newer main, ct-114952) installs only when what an
+  // install reads moved since the last install, which setup records under the tree's git dir.
+  test("after a refresh: installs when the inputs moved since the recorded install, and not when they did not", async () => {
+    const log = path.join(repo, "ran.txt");
+    commit({ ".codecast/workspace.toml": `[setup]\ninstall = ["echo install >> ran.txt"]\n`, ".gitignore": "ran.txt\n.codecast/logs/\n", "bun.lock": "1\n" });
+    await reinstallWorkspace(repo, { stream: null });
+    expect(await reinstallIfStale(repo)).toEqual({ ran: false, why: "unchanged" });
+    commit({ "src/a.ts": "1\n" });
+    expect(await reinstallIfStale(repo)).toEqual({ ran: false, why: "unchanged" });
+    commit({ "bun.lock": "2\n" });
+    expect(await reinstallIfStale(repo)).toMatchObject({ ran: true });
+    expect(await reinstallIfStale(repo)).toEqual({ ran: false, why: "unchanged" });
+    expect(fs.readFileSync(log, "utf-8")).toBe("install\ninstall\n");
+  });
+
+  test("after a refresh of a tree with no recorded install: judged by what changed since the commit it stood on, then recorded", async () => {
+    const log = path.join(repo, "ran.txt");
+    const base = commit({ ".codecast/workspace.toml": `[setup]\ninstall = ["echo install >> ran.txt"]\n`, ".gitignore": "ran.txt\n.codecast/logs/\n", "bun.lock": "1\n" });
+    commit({ "bun.lock": "2\n" });
+    expect(await reinstallIfStale(repo, base)).toMatchObject({ ran: true, why: expect.stringContaining("bun.lock changed") });
+    expect(fs.readFileSync(log, "utf-8")).toBe("install\n");
+    // A fresh clone of the same tree with no record, moved only past other files: nothing runs, and the key is kept.
+    fs.rmSync(path.join(repo, ".git", "codecast"), { recursive: true });
+    const before = git("rev-parse", "HEAD");
+    commit({ "src/a.ts": "1\n" });
+    expect(await reinstallIfStale(repo, before)).toEqual({ ran: false, why: "unchanged" });
+    commit({ "bun.lock": "3\n" });
+    expect(await reinstallIfStale(repo)).toMatchObject({ ran: true, why: "what an install reads changed since the last install" });
+    expect(fs.readFileSync(log, "utf-8")).toBe("install\ninstall\n");
+  });
+
+  test("an install that fails is returned, never thrown", async () => {
+    const base = commit({ ".codecast/workspace.toml": `[setup]\ninstall = ["exit 3"]\n`, ".gitignore": ".codecast/logs/\n", "bun.lock": "1\n" });
+    commit({ "bun.lock": "2\n" });
+    expect(await reinstallIfStale(repo, base)).toMatchObject({ ran: false, why: "install failed" });
   });
 });

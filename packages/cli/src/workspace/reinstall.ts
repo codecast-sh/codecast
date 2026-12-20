@@ -10,31 +10,21 @@
  * its content (bun serves the old copy until it is purged and reinstalled).
  *
  * This is the rule run/runnerSlots.ts `depsKeyFor` keys warm dependency trees
- * by. That file ships to hosts as its own source and can import nothing, so it
- * keeps its own copy: change both together.
+ * by, and installStamp.ts keys a tree's last install by. runnerSlots.ts ships
+ * to hosts as its own source and can import nothing, so it keeps its own copy:
+ * change both together.
  */
 
-import { spawnSync } from "../proc.js";
+import { execFileAsync, spawnSync } from "../proc.js";
 import { resolveManifest } from "./resolver.js";
+import { fileDepDirs, installKey, LOCKFILES, readByInstall, readInstallStamp, writeInstallStamp } from "./installStamp.js";
 import { runSetup } from "./setup.js";
 
-export const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"];
-
-/** The repo-relative folders a lockfile's `file:` dependencies point at (none outside the repo). */
-export function fileDepDirs(lockText: string): string[] {
-  const dirs = new Set<string>();
-  for (const m of lockText.matchAll(/@file:([^"'\s,)]+)/g)) if (!m[1]!.includes("..")) dirs.add(m[1]!.replace(/^\.\//, "").replace(/\/+$/, ""));
-  return [...dirs].sort();
-}
+export { LOCKFILES, fileDepDirs };
 
 function git(repo: string, args: string[]): { ok: boolean; out: string } {
   const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
   return { ok: r.status === 0, out: String(r.stdout ?? "") };
-}
-
-function keyMatches(file: string, depsKey: string[] | undefined): boolean {
-  if (depsKey?.length) return depsKey.some((g) => (/[*?[{]/.test(g) ? new Bun.Glob(g).match(file) : file === g));
-  return [...LOCKFILES, "package.json"].includes(file) || file.startsWith("patches/");
 }
 
 /** The first changed path that makes an install on `from` stale on `to`, or undefined when none does. Throws when git cannot compare them. */
@@ -42,7 +32,7 @@ export function depsChangedBetween(repo: string, from: string, to: string, depsK
   const diff = git(repo, ["diff", "--name-only", "--no-renames", from, to]);
   if (!diff.ok) throw new Error(`git diff ${from} ${to} failed in ${repo}`);
   const changed = diff.out.split("\n").filter(Boolean);
-  const hit = changed.find((f) => keyMatches(f, depsKey));
+  const hit = changed.find((f) => readByInstall(f, depsKey));
   if (hit) return hit;
   const dirs = new Set<string>();
   for (const rev of [from, to]) {
@@ -72,6 +62,59 @@ export async function reinstallWorkspace(tree: string, opts: { since?: string; s
   if (opts.since && !changed) return { ran: false, why: "unchanged" };
   const r = await runSetup(manifest, tree, { skipPhases: ["generate", "migrate"], stream: opts.stream });
   return { ran: true, ...(changed ? { changed } : {}), log: r.logPath };
+}
+
+export type StaleInstallResult =
+  | { ran: false; why: "no install step" | "unchanged" }
+  | { ran: true; why: string; log: string }
+  | { ran: false; why: "install failed"; error: string };
+
+/**
+ * Run the manifest's install step in `tree` when what an install reads differs from what its last completed install
+ * read (installStamp.ts), so a tree a refresh moved onto a newer base (a change run's worktree reset onto main) has the
+ * dependencies that base needs, and an unchanged one costs a hash. A tree whose last install left no record (made
+ * before the stamp existed, or by a warm slot) is judged by what changed between `from`, the commit it stood on
+ * before the refresh, and HEAD, and the key it holds now is recorded when nothing did. Never throws: an install that
+ * fails is returned for the caller to say, and the station that needs the dependencies fails on them.
+ */
+export async function reinstallIfStale(tree: string, from?: string): Promise<StaleInstallResult> {
+  try {
+    const manifest = resolveManifest(tree);
+    const install = manifest.setup.install;
+    if (!install.length) return { ran: false, why: "no install step" };
+    const depsKey = manifest.run?.depsKey;
+    const last = readInstallStamp(tree);
+    let why: string;
+    if (last) {
+      if (last === installKey(tree, install, depsKey)) return { ran: false, why: "unchanged" };
+      why = "what an install reads changed since the last install";
+    } else {
+      const changed = from ? depsChangedBetween(tree, from, "HEAD", depsKey) : undefined;
+      if (!changed) {
+        writeInstallStamp(tree, install, depsKey);
+        return { ran: false, why: "unchanged" };
+      }
+      why = `${changed} changed since ${from!.slice(0, 10)}`;
+    }
+    const r = await runSetup(manifest, tree, { skipPhases: ["generate", "migrate"], stream: null });
+    return { ran: true, why, log: r.logPath };
+  } catch (err) {
+    return { ran: false, why: "install failed", error: (err as Error).message };
+  }
+}
+
+/**
+ * Reset a tree to `tip` (a change run's worktree: flowChange.ts putChangeInWorktree and refreezeSessionChange), then
+ * install again when what an install reads moved, said on stderr. The new tip can sit on a main that added a
+ * dependency: ct-114906 failed Check and Local CI on "Cannot find module 'jpeg-js'". Throws only when the reset fails,
+ * with git's words; a failed install is said and left to the station that needs the dependencies.
+ */
+export async function resetAndReinstall(tree: string, tip: string): Promise<void> {
+  const was = git(tree, ["rev-parse", "HEAD"]);
+  await execFileAsync("git", ["-C", tree, "reset", "--quiet", "--hard", tip], { encoding: "utf-8" });
+  const r = await reinstallIfStale(tree, was.ok ? was.out.trim() : undefined);
+  if (r.ran) console.error(`Installed dependencies again in ${tree} (${r.why}); log ${r.log}`);
+  else if (r.why === "install failed") console.error(`Installing dependencies again in ${tree} failed: ${r.error}`);
 }
 
 /** `cast ws install [--since <rev>]` in `tree`: says what it did, and returns 0, or 1 when the install or the comparison failed. */

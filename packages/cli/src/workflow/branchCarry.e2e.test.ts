@@ -27,6 +27,8 @@ describe("a branch's carry", () => {
     write(here, "a.txt", "a\n");
     write(here, "package.json", "{}\n");
     write(here, "bun.lock", "lock 1\n");
+    // A no-op install step: a refreeze across a lockfile change installs again (ct-114952), and the detected bun install would be real.
+    write(here, ".codecast/workspace.toml", "[setup]\ninstall = [\"true\"]\n");
     git(here, "add", "-A");
     git(here, "commit", "--quiet", "-m", "base");
     git(here, "push", "--quiet", "origin", "HEAD:refs/heads/main", `HEAD:refs/heads/${branch}`);
