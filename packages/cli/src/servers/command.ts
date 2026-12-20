@@ -20,7 +20,7 @@ import { LoginError, loginWithBrowser, loginWithSetupToken, type LoginIo } from 
 import { originOf } from "@codecast/shared/contracts/accessHeaders";
 import { canonicalFolder, DEFAULT_SERVER, matchServerRule, ServerConfigError, serverNameError } from "./rules.js";
 import { isShareCategory, sharedCategories, SHARE_CATEGORIES, SHARE_NONE, storedShare } from "./share.js";
-import { shownProfiles, type ProfileAgent, type ShownProfiles } from "./shareOut.js";
+import { shownProfiles, WITHHELD_REASON, type ProfileAgent, type ShownProfiles } from "./shareOut.js";
 import { readServerStore, storedToken, SYNC_ONLY, withServersLock, writeServerStore, type ServerStore } from "./store.js";
 
 export interface ServersCliDeps {
@@ -172,9 +172,12 @@ export function runMode(name: string, mode: string, deps: ServersCliDeps): void 
   });
 }
 
-/** What each agent's profile ids are, one line per agent: `codex: alice, bob`, and what was left out. */
+/** What each agent's profile ids are, one line per agent: `codex: alice, bob`, and the ids left out with the reason. */
 function profileLines(shown: ShownProfiles): string[] {
-  return (Object.keys(shown) as ProfileAgent[]).map((agent) => `${agent} profiles: ${shown[agent].ids.length ? shown[agent].ids.join(", ") : "none"}${shown[agent].withheld ? ` (${shown[agent].withheld} left out, its id has an @)` : ""}`);
+  return (Object.keys(shown) as ProfileAgent[]).map((agent) => {
+    const { ids, withheldIds } = shown[agent];
+    return `${agent} profiles: ${ids.length ? ids.join(", ") : "none"}${withheldIds.length ? ` (withheld: ${withheldIds.join(", ")}, ${WITHHELD_REASON})` : ""}`;
+  });
 }
 
 /** The ids each agent's server is sent when `profiles` is shared with any extra server, as this machine holds them now, else undefined. A machine that cannot read them shows none. */
@@ -195,7 +198,7 @@ export async function showSentProfiles(name: string, deps: ServersCliDeps): Prom
   if (!shown) return;
   deps.log(`Profile ids sent to ${name} (a profile's id is its name on this machine, with its models' ids):`);
   for (const line of profileLines(shown)) deps.log(`  ${line}`);
-  deps.log(`A saved Codex account is named for the part of its email before the @ unless you named it yourself, and a Claude provider profile for its config directory, so an id can spell part of an address or a name. (Saved Claude logins are never sent.) cast has no command that renames a saved account, so the ids above are what leave this machine. To send none, drop profiles from the list: cast server share ${name} <the other categories>.`);
+  deps.log(`A Claude provider profile is named for its config directory, so an id can spell a name. A saved Codex account that codex login named for its email is withheld (never sent, and the server cannot launch it) until you rename it. (Saved Claude logins are never sent.) cast has no command that renames a saved account, so the ids above are what leave this machine. To send none, drop profiles from the list: cast server share ${name} <the other categories>.`);
 }
 
 /** Every command that writes servers.json (add, rm, login, mode, share, rule add, rule rm) is for a person at this machine. Refused inside a session of an extra server (or with CODECAST_SERVER naming one, which `cast --server X` sets): an agent a server started could otherwise widen what that server sees, or send other folders' new sessions to it. This is a guard, not a boundary (a full server's agent has a shell as this user): only sync-only stops a server driving this machine. */

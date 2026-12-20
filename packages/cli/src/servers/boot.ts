@@ -405,10 +405,13 @@ export function collectorSources(config: () => Config | null, home?: string): Sh
       const [claude, codex, opencode] = await Promise.all([import("../claudeProfileInventory.js"), import("../codexProfileInventory.js"), import("../opencodeProfileInventory.js")]);
       const timeout = new Promise<void>((resolve) => { const t = setTimeout(resolve, FIRST_COLLECTION_MS); t.unref?.(); });
       await Promise.race([Promise.all([claude.ensureClaudeProfileInventoryFresh(), codex.ensureCodexProfileInventoryFresh(), opencode.ensureOpencodeProfileInventoryFresh()]), timeout]);
-      return { claude: claude.currentClaudeProfileInventory(), codex: codex.currentCodexProfileInventory(), opencode: opencode.currentOpencodeProfileInventory() };
+      return { claude: claude.currentClaudeProfileInventory(), codex: codex.markAutoNamed(codex.currentCodexProfileInventory()), opencode: opencode.currentOpencodeProfileInventory() };
     },
     capabilities: async () => {
       const c = await import("../capabilities/heartbeat.js");
+      // One cache serves the default heartbeat and every lane, and a `home` that differs from the one it last scanned resets
+      // it. In the daemon `home` is absent (the person's own, as the default heartbeat scans), so the cache is never reset
+      // here; only a test passes another home, and it then owns the cache.
       c.ensureCapabilityInventoryFresh(home);
       return c.currentCapabilityPayload();
     },

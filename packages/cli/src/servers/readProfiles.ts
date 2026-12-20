@@ -8,14 +8,14 @@
 //
 // Loaded by dynamic import only.
 
-type Report = { collected_at: number; profiles: unknown[]; can_launch: true; live_profile: true };
+type Report = { collected_at: number; profiles: unknown[]; can_launch: true; live_profile: true; autoNamed?: string[] };
 
 /** An agent whose profiles cannot be read is absent from the answer (not "no profiles"), as an uncollected inventory is for the daemon. */
 export async function readProfileInventories(): Promise<{ claude?: Report; codex?: Report; opencode?: Report }> {
   const report = (profiles: unknown[]): Report => ({ collected_at: Date.now(), profiles, can_launch: true, live_profile: true });
   const [claude, codex, opencode] = await Promise.all([
     import("../claudeProfileInventory.js").then((m) => m.collectClaudeProviderProfiles(undefined, { remember: false })).then(report, () => undefined),
-    import("../codexProfileInventory.js").then((m) => m.collectCodexProfileHomes()).then((homes) => report(homes.map((h) => h.profile)), () => undefined),
+    import("../codexProfileInventory.js").then((m) => m.collectCodexProfileHomes().then((homes) => ({ ...report(homes.map((h) => h.profile)), autoNamed: m.codexAutoNamedIds() }))).catch(() => undefined),
     import("../opencodeProfileInventory.js").then((m) => m.collectOpencodeProfiles()).then(report, () => undefined),
   ]);
   return { ...(claude ? { claude } : {}), ...(codex ? { codex } : {}), ...(opencode ? { opencode } : {}) };

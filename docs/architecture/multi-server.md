@@ -595,7 +595,7 @@ carries.
 
 | Category | Fields a server is told | What is never sent |
 | --- | --- | --- |
-| `profiles` | Per agent (Claude, Codex, OpenCode): `hash`, `collected_at`, `can_launch`, `live_profile`, and `profiles[]` of `{ id, models[] }` where a model is `{ id, name }`. The id is the profile's display label: a Claude provider profile's is its config dir's name, a saved Codex account's is the name it was saved under, which is **the part of its email before the @ unless the person named it otherwise**. Ids, names and counts pass the same rules the server applies to a report, an id with an `@` is never sent, and so is a model id or label that carries a `host:port` (or a dotted host before its `/`). | Account emails or ids, config or home dirs, any path, endpoint or address, keys and tokens, a Claude model's aliases, saved Claude logins (they are no part of the inventory), anything else a collector holds |
+| `profiles` | Per agent (Claude, Codex, OpenCode): `hash`, `collected_at`, `can_launch`, `live_profile`, and `profiles[]` of `{ id, models[] }` where a model is `{ id, name }`. The id is the profile's display label: a Claude provider profile's is its config dir's name (`~/.claude-acme-bedrock` is `claude-acme-bedrock`), a saved Codex account's is the name it was saved under, which `codex login` makes **the part of its email before the @ unless the person named it otherwise**. The Codex collector marks a saved profile whose name `deriveProfileName` would produce from that profile's own email (the local part, the domain's first label, either with a `-N` suffix), and such a profile is **withheld**: its id is not sent, it counts in `withheld` of `cast server share` and `cast server ls`, and it is not launchable from the server, because admission and `assertProfileShared` read the same report. Renaming the profile shares it. Ids, names and counts pass the same rules the server applies to a report, and a model id or label that carries a `host:port` (or a dotted host before its `/`) is dropped. | Account emails or ids, config or home dirs, any path, endpoint or address, keys and tokens, a Claude model's aliases, saved Claude logins (they are no part of the inventory), anything else a collector holds |
 | `models` | `hash`, `collected_at`, `clients`: for each client name, the model ids it lists (`provider/model`, a Bedrock id such as `anthropic.claude-...-v1:0`). An id that is not a plain id (a URL, an ARN, a dot segment, an odd character, a `host:port`, a dotted provider before the `/`) is dropped | paths, addresses, anything but ids |
 | `capabilities` | `hash`, `collected_at`, `marketplaces` (always empty) and the home-scope (`user`) `items[]` of `{ kind, name, slug, scope, enabled, installed, client }`. A name is plain words (letters, digits, `. _ : + ( ) -` and single spaces, 80 at most) and not shaped like a key, a token or a URL (an `sk-`, `pk_` or `rk-` prefix with a long tail, a GitHub, Slack or AWS token, a JWT, an address, or a 32 character run holding a digit: an ordinary name that only starts like a prefix, `skill-creator` or `pkg-update`, is kept), else the item is dropped. A plugin is named without its `@marketplace`. A slug is the collectors' `builtin/<slug>` or absent | hooks (a hook's name is `<event> <script>` built from its command, which can carry any argument, and an event alone names nothing a person chooses), descriptions (free text from a file, and the apps list an item by its name), the file that defines an item (`source`), `meta` (a plugin's marketplace, an MCP server's command or address), a skill's body (`capability_contents`), the marketplaces, project and local scope items |
 | `settings` | `hooks_enabled`, `subagents_per_machine` | the snippet flags, stable mode and scope, the Codex reset-credit switch, auto update, the session trailer |
@@ -688,11 +688,13 @@ no lane commands at all: only the default server runs them).
   gated.
 
 **What a person sees.** `cast server share <name> profiles ...` prints the exact
-ids each agent sends before they leave, with what an id is (a saved Codex
-account is named for its email's local part unless the person named it) and that
-nothing in the CLI renames a saved account: to send none, drop `profiles`
+ids each agent sends before they leave, and the ids it leaves out: a saved Codex
+account named after its own email (`jane.doe` for the login `jane.doe@...`) is
+listed as withheld with the reason (named after the account's email, rename it to
+share it), counted in `withheld` and never sent. Nothing in the CLI renames a
+saved account, so it is renamed outside cast. To send no profile, drop `profiles`
 from the list. `cast server ls` repeats them under a server that shares
-profiles, and `--json` carries them as `profile_ids` per agent (`ids`, `withheld`).
+profiles, and `--json` carries them as `profile_ids` per agent (`ids`, `withheld`, `withheldIds`).
 Both read the profiles from disk with the collectors' plain read functions
 (`servers/readProfiles.ts`) and nothing else: they write no file (not the Claude
 profile dir ledger), start no OpenCode model refresh or store watcher and wait

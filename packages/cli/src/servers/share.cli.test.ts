@@ -38,7 +38,7 @@ afterEach(() => {
 const read = () => readServerStore(dir, "https://me.example");
 
 describe("the ids a server is sent, and who may change what it is shared", () => {
-  const seeded = { claude: { collected_at: 1, profiles: [{ id: "claude-go", models: [] }] }, codex: { collected_at: 1, profiles: [{ id: "alice", models: [] }, { id: "bob@corp", models: [] }] }, opencode: { collected_at: 1, profiles: [] } };
+  const seeded = { claude: { collected_at: 1, profiles: [{ id: "claude-go", models: [] }] }, codex: { collected_at: 1, autoNamed: ["bob"], profiles: [{ id: "alice", models: [] }, { id: "bob", models: [] }] }, opencode: { collected_at: 1, profiles: [] } };
   const withIds = (extra: Partial<ServersCliDeps> = {}): ServersCliDeps => ({ ...deps(), profiles: async () => seeded, ...extra });
   const add = async () => {
     runAdd("work", "https://work.convex.cloud", {}, deps());
@@ -54,12 +54,11 @@ describe("the ids a server is sent, and who may change what it is shared", () =>
     const text = out.join("\n");
     expect(text).toContain("Profile ids sent to work");
     expect(out).toContain("  claude profiles: claude-go");
-    expect(out).toContain("  codex profiles: alice (1 left out, its id has an @)");
+    expect(out).toContain("  codex profiles: alice (withheld: bob, named after the account's email, rename it to share it)");
     expect(out).toContain("  opencode profiles: none");
-    expect(text).toContain("part of its email before the @");
+    expect(text).toContain("codex login named for its email is withheld");
     expect(text).toContain("cast has no command that renames a saved account");
     expect(text).toContain("cast server share work <the other categories>");
-    expect(text).not.toContain("bob");
     // Not shared, nothing to show: no inventory is read for it.
     out = [];
     runShare("work", ["models"], deps());
@@ -71,10 +70,10 @@ describe("the ids a server is sent, and who may change what it is shared", () =>
     await add();
     runShare("work", ["profiles"], deps());
     const shown = await sharedProfileIds(withIds());
-    expect(shown?.codex).toEqual({ ids: ["alice"], withheld: 1 });
+    expect(shown?.codex).toEqual({ ids: ["alice"], withheld: 1, withheldIds: ["bob"] });
     out = [];
     runLs({}, deps(), shown);
-    expect(out).toContain("  work sends codex profiles: alice (1 left out, its id has an @)");
+    expect(out).toContain("  work sends codex profiles: alice (withheld: bob, named after the account's email, rename it to share it)");
     expect(out.filter((l) => l.startsWith("  lab sends"))).toEqual([]);
     out = [];
     runLs({ json: true }, deps(), shown);

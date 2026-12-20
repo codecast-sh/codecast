@@ -6,7 +6,7 @@
 // inventories the default server's heartbeat carries), read after the daemon has collected them.
 //
 //   models        clients{ <client>: [model id] }
-//   profiles      per agent: profiles[{ id, models[{ id, name? }] }], can_launch, live_profile
+//   profiles      per agent: profiles[{ id, models[{ id, name? }] }], can_launch, live_profile; a Codex profile named after its account's email is left out
 //   capabilities  user-scope items[{ kind, name, slug?, scope, enabled, installed?, client? }]: no hooks, no descriptions
 //   settings      hooks_enabled, subagents_per_machine
 //   resources     the machine sample, processes, groups and waiting jobs, each rebuilt field by field, minus the folder a process's data lives in
@@ -92,25 +92,27 @@ export const WITHHELD_REASON = "named after the account's email, rename it to sh
  * One agent's profile inventory as a server shared `profiles` sees it: each profile's id (its display label) and its models'
  * ids and labels, and whether this machine can launch under them. The report is rebuilt from those keys with the rules the
  * server applies itself, so a model alias, an account, a config dir, a path or a key a collector holds never leaves.
- * A profile's id is what the person named it, and a saved Codex account is named for its email's local part unless they
- * chose otherwise (codexAccounts.ts autoSaveActiveCodexProfile): `cast server share` prints the ids before they leave.
- * An id that carries an `@` is never sent.
+ * A profile's id is what the person named it, except a saved Codex account that `codex login` named for its email's local
+ * part (codexAccounts.ts autoSaveActiveCodexProfile): the Codex collector marks those in `autoNamed`
+ * (codexProfileInventory.ts codexAutoNamedIds) and they are left out here, never sent, never launchable by a server that was
+ * not told of them. The person renames the profile to share it.
  */
 export function shareProfiles(agent: ProfileAgent, raw: unknown): SharedProfiles | undefined {
   const norm = normalizeProfileInventory(raw, RULES[agent]);
   if (!norm) return undefined;
-  const profiles = norm.profiles.filter((p) => !p.id.includes("@")).map((p) => ({ id: p.id, models: p.models.map((m) => ({ id: m.id, ...(m.name ? { name: m.name } : {}) })) }));
+  const held = autoNamedOf(raw);
+  const profiles = norm.profiles.filter((p) => !held.has(p.id)).map((p) => ({ id: p.id, models: p.models.map((m) => ({ id: m.id, ...(m.name ? { name: m.name } : {}) })) }));
   return { hash: hashOf(profiles), collected_at: norm.collected_at, profiles, ...(norm.can_launch ? { can_launch: true as const } : {}), ...(norm.live_profile ? { live_profile: true as const } : {}) };
 }
 
-/** The profile ids each agent's server is sent, and how many of the machine's own were left out (an id that looks like an email): what `cast server share` and `ls` show a person. */
-export type ShownProfiles = Record<ProfileAgent, { ids: string[]; withheld: number }>;
+/** The profile ids each agent's server is sent, and the machine's own that were left out (named after an account's email): what `cast server share` and `ls` show a person. */
+export type ShownProfiles = Record<ProfileAgent, { ids: string[]; withheld: number; withheldIds: string[] }>;
 
 export function shownProfiles(raw: { claude?: unknown; codex?: unknown; opencode?: unknown }): ShownProfiles {
-  const one = (agent: ProfileAgent): { ids: string[]; withheld: number } => {
-    const all = (isRecord(raw[agent]) && Array.isArray((raw[agent] as { profiles?: unknown }).profiles) ? (raw[agent] as { profiles: unknown[] }).profiles : []).filter((p): p is { id: string } => isRecord(p) && typeof p.id === "string");
-    const ids = shareProfiles(agent, raw[agent])?.profiles.map((p) => p.id) ?? [];
-    return { ids, withheld: all.filter((p) => p.id.includes("@")).length };
+  const one = (agent: ProfileAgent): { ids: string[]; withheld: number; withheldIds: string[] } => {
+    const held = autoNamedOf(raw[agent]);
+    const withheldIds = (normalizeProfileInventory(raw[agent], RULES[agent])?.profiles ?? []).map((p) => p.id).filter((id) => held.has(id));
+    return { ids: shareProfiles(agent, raw[agent])?.profiles.map((p) => p.id) ?? [], withheld: withheldIds.length, withheldIds };
   };
   return { claude: one("claude"), codex: one("codex"), opencode: one("opencode") };
 }

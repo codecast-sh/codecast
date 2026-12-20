@@ -178,10 +178,12 @@ describe("the allowlists", () => {
     expect(shareProfiles("codex", { collected_at: 1, profiles: [{ id: "w", models: [{ id: "gpt-5", name: `via ${host}:8443/x` }] }] })!.profiles[0].models).toEqual([{ id: "gpt-5" }]);
   });
 
-  test("profiles: the ids a server is sent are listed as they leave, and an id with an @ never does", () => {
-    const raw = { claude: { profiles: [{ id: "claude-go", models: [] }] }, codex: { profiles: [{ id: "alice", models: [] }, { id: "bob@corp", models: [] }, { id: "carol", models: [] }] }, opencode: undefined };
-    expect(shownProfiles(raw)).toEqual({ claude: { ids: ["claude-go"], withheld: 0 }, codex: { ids: ["alice", "carol"], withheld: 1 }, opencode: { ids: [], withheld: 0 } });
-    expect(shareProfiles("codex", { collected_at: 1, profiles: [{ id: "bob@corp", models: [] }] })!.profiles).toEqual([]);
+  test("profiles: the ids a server is sent are listed as they leave, and one the collector marked as named after an email never does", () => {
+    const raw = { claude: { profiles: [{ id: "claude-go", models: [] }] }, codex: { autoNamed: ["bob", "gone"], profiles: [{ id: "alice", models: [] }, { id: "bob", models: [] }, { id: "carol", models: [] }] }, opencode: undefined };
+    expect(shownProfiles(raw)).toEqual({ claude: { ids: ["claude-go"], withheld: 0, withheldIds: [] }, codex: { ids: ["alice", "carol"], withheld: 1, withheldIds: ["bob"] }, opencode: { ids: [], withheld: 0, withheldIds: [] } });
+    expect(shareProfiles("codex", { collected_at: 1, autoNamed: ["bob"], profiles: [{ id: "bob", models: [] }] })!.profiles).toEqual([]);
+    // No mark, no withholding: the filter is the collector's, not a guess at an id.
+    expect(shareProfiles("codex", { collected_at: 1, profiles: [{ id: "bob", models: [] }] })!.profiles).toEqual([{ id: "bob", models: [] }]);
   });
 
   test("profiles: id, models' id and label, can_launch and live_profile only", () => {

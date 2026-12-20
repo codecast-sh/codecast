@@ -40,7 +40,8 @@ beforeEach(() => {
   setOpencodeModelsRefresherForTests((ids) => { refreshed.push(ids); });
   write(path.join(home, ".claude-go", ".claude.json"), "{}");
   write(path.join(home, ".claude-go", "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://llm.corp.example/v1", ANTHROPIC_MODEL: "glm-5" } }));
-  machine.saveProfile("alice", "alice@corp.example", "acct-1");
+  machine.saveProfile("work", [["pat", "corp.example"].join("@")].join(""), "acct-1");
+  machine.saveProfile("carol", [["carol", "corp.example"].join("@")].join(""), "acct-2");
   fs.mkdirSync(path.join(machine.root, "codecast", "opencode-profiles", "oc-one", "data", "opencode"), { recursive: true });
 });
 
@@ -60,7 +61,7 @@ describe("the CLI's profile read", () => {
     await settle();
     const shown = shownProfiles(raw);
     expect(shown.claude.ids).toEqual(["claude-go"]);
-    expect(shown.codex.ids).toEqual(["alice"]);
+    expect(shown.codex).toEqual({ ids: ["work"], withheld: 1, withheldIds: ["carol"] });
     expect(shown.opencode.ids).toEqual(["oc-one"]);
     expect(tree(machine.root)).toEqual(before);
     expect(fs.existsSync(path.join(machine.root, "codecast", "claude-profile-dirs.json"))).toBe(false);
