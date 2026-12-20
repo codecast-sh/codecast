@@ -7,11 +7,15 @@
 
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { queuedWords, ranSinceStashWords } from "@codecast/shared/contracts";
+import { isConvexId } from "@codecast/shared/entities";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
 
 export type CardLineRow = StatusRow & {
+  _id?: string;
+  /** A fresh-launch blank the store holds locally until its first send. */
+  _landing?: boolean;
   user_rest?: string | null;
   _hasDraft?: boolean;
   subagent_slot?: string | null;
@@ -112,6 +116,9 @@ function reasonOf(input: CardLineInput): Reason {
     case "idle":
       if ((row.message_count ?? 0) > 0) return { reason: null };
       if (row._hasDraft) return { reason: "Draft" };
+      // A landing blank has asked no machine for anything yet: its create
+      // fires on the first send, so there is no connection to wait for.
+      if (row._landing && row._id && !isConvexId(row._id)) return { reason: "Ready" };
       return sessionStartupState({ isConnected: !!row.is_connected, ageMs: now - (row.started_at || row.updated_at || now) }) === "stalled"
         ? { reason: "Waiting for connection" }
         : { reason: "Ready" };
