@@ -994,6 +994,7 @@ import type * as priorityRead from "../priorityRead.js";
 import type * as prioritySessionTitleBackfill from "../prioritySessionTitleBackfill.js";
 import type * as prioritySessionUnstash from "../prioritySessionUnstash.js";
 import type * as prioritySessions from "../prioritySessions.js";
+import type * as priorityShips from "../priorityShips.js";
 import type * as priorityStartRepair from "../priorityStartRepair.js";
 import type * as priorityStepsToRefs from "../priorityStepsToRefs.js";
 import type * as priorityTaskSettle from "../priorityTaskSettle.js";
@@ -2195,6 +2196,7 @@ declare const fullApi: ApiFromModules<{
   prioritySessionTitleBackfill: typeof prioritySessionTitleBackfill;
   prioritySessionUnstash: typeof prioritySessionUnstash;
   prioritySessions: typeof prioritySessions;
+  priorityShips: typeof priorityShips;
   priorityStartRepair: typeof priorityStartRepair;
   priorityStepsToRefs: typeof priorityStepsToRefs;
   priorityTaskSettle: typeof priorityTaskSettle;
