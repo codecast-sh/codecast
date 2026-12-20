@@ -2009,10 +2009,10 @@ export type DocDetail = DocItem & {
 };
 
 import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings";
-export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
-import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips, LocaleClientUI } from "./clientPrefsTypes";
+export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, NoProjectGrouping, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
+import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, NoProjectGrouping, ClientLayouts, ClientDismissed, ClientTips, LocaleClientUI } from "./clientPrefsTypes";
 import { watchRailFilter } from "./railFilterPersist";
-import { arrangeOfMode, arrangeRows, compareDeferred, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
+import { arrangeOfMode, arrangeRows, compareDeferred, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, resolveNoProjectGrouping, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
 
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
@@ -2376,6 +2376,9 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // The time sorts (Recent, Created) list oldest first instead of newest
   // first. Read through resolveInboxArrange.
   inbox_sort_oldest_first?: boolean;
+  // The Project view's sessions with no project: by repo folder (unset) or
+  // together in one "other" group. Read through resolveNoProjectGrouping.
+  inbox_no_project?: NoProjectGrouping;
   // Per-user manual order for the "time" view: a SPARSE map of conversation id →
   // sort key, where the key lives in the SAME epoch-ms space as started_at. Rows
   // absent from the map fall back to their creation time, so un-dragged rows and
@@ -6244,7 +6247,7 @@ export function manualOrderKeysForDrop(rows: InboxSession[], opts: {
 // is what re-plans the inbox warm loop (hooks/inboxWarm.ts). Lives beside the
 // chokepoint so the synced view keys are read inside the store, nowhere else.
 export function visualOrderViewSig(state: {
-  clientState: { ui?: { inbox_view_mode?: InboxViewMode; inbox_flat_view?: boolean; inbox_sort_oldest_first?: boolean; show_subagents?: boolean; subagent_rows?: SubagentRowsMode; subagent_filter?: SubagentFilter; inbox_scope?: "mine" | "team"; inbox_show_old?: boolean; modern_style?: boolean; modern_focused?: boolean; active_team_id?: string | null } };
+  clientState: { ui?: { inbox_view_mode?: InboxViewMode; inbox_flat_view?: boolean; inbox_sort_oldest_first?: boolean; inbox_no_project?: NoProjectGrouping; show_subagents?: boolean; subagent_rows?: SubagentRowsMode; subagent_filter?: SubagentFilter; inbox_scope?: "mine" | "team"; inbox_show_old?: boolean; modern_style?: boolean; modern_focused?: boolean; active_team_id?: string | null } };
   teams?: readonly unknown[] | null;
   activeProjectFilter?: string | null;
   activeBucketFilter?: string | null;
@@ -6261,7 +6264,7 @@ export function visualOrderViewSig(state: {
   return [
     group, sort, resolveShowOld(ui), ui?.inbox_scope ?? "mine", resolveShowSubagents(ui), resolveSubagentFilter(ui),
     terms(chipProjectFilters(state)), terms(chipBucketFilters(state)), !!state.showFavorites, state.teamInboxIds?.size ?? 0,
-    nestsWorkers(ui), oldestFirst,
+    nestsWorkers(ui), oldestFirst, resolveNoProjectGrouping(ui),
   ].join("|");
 }
 
@@ -6337,7 +6340,7 @@ function visualOrderOf(state: {
   // Local answered/dismissed marks — same map the panel renders with, so nav
   // walks exactly the QUESTIONS section on screen.
   questionResolutions?: QuestionResolutions;
-  clientState: { ui?: { inbox_view_mode?: InboxViewMode; inbox_flat_view?: boolean; inbox_sort_oldest_first?: boolean; inbox_manual_order?: Record<string, number>; show_subagents?: boolean; subagent_rows?: SubagentRowsMode; subagent_filter?: SubagentFilter; inbox_scope?: "mine" | "team"; inbox_show_old?: boolean; modern_style?: boolean; modern_focused?: boolean } };
+  clientState: { ui?: { inbox_view_mode?: InboxViewMode; inbox_flat_view?: boolean; inbox_sort_oldest_first?: boolean; inbox_no_project?: NoProjectGrouping; inbox_manual_order?: Record<string, number>; show_subagents?: boolean; subagent_rows?: SubagentRowsMode; subagent_filter?: SubagentFilter; inbox_scope?: "mine" | "team"; inbox_show_old?: boolean; modern_style?: boolean; modern_focused?: boolean } };
 }, opts: {
   // Only one slice of the rows (InboxWalk), in the same on-screen order; see
   // visualOrderSessions. Every mode honors it, so a jump lands on the first
@@ -6436,7 +6439,7 @@ function visualOrderOf(state: {
     ];
   }
   if (isOrgLensMode(mode)) {
-    const { groups, projectGroups } = groupSessionsForOrgLens(mode, base, orgLensSourcesOf(state));
+    const { groups, projectGroups } = groupSessionsForOrgLens(mode, base, orgLensSourcesOf(state), resolveNoProjectGrouping(state.clientState.ui));
     return [
       ...groups.flatMap((g) => shown(g.items, `${mode}_${g.key}`, { leadFirst: g.lead, pinsLead: true })),
       ...projectGroups.flatMap((g) => shown(g.items, `${mode}proj_${g.name}`)),
@@ -7580,6 +7583,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setInboxGroup: (group: InboxGroup) => void;
   setInboxSort: (sort: InboxSort) => void;
   setInboxOldestFirst: (oldestFirst: boolean) => void;
+  setInboxNoProject: (grouping: NoProjectGrouping) => void;
   // Ctrl+,: the next grouping the panel offers, keeping the sort.
   cycleInboxViewMode: () => void;
   /** Drag-to-reorder in the "time" view: pin each id at its key (epoch-ms
@@ -11498,6 +11502,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
     writeInboxArrange(get, { oldestFirst });
     // A frozen recent order was taken in the old direction.
     get().thawRecentOrder();
+  },
+  setInboxNoProject: (grouping: NoProjectGrouping) => {
+    get().updateClientUI({ inbox_no_project: grouping });
   },
   // Steps through the tabs the panel shows, so the key never lands on a
   // grouping without a tab. With no panel showing them there is nothing to

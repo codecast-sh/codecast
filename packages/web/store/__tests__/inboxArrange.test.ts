@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { computeVisualOrder, useInboxStore, type InboxSession } from "../inboxStore";
-import { arrangeOfMode, inboxArrangeOptions, modeOfArrange, resolveInboxArrange } from "../inboxArrange";
+import { arrangeOfMode, inboxArrangeOptions, modeOfArrange, resolveInboxArrange, resolveNoProjectGrouping } from "../inboxArrange";
 import type { InboxGroup, InboxSort, InboxViewMode } from "../clientPrefsTypes";
 import { arrangeInboxAxis } from "../../shortcuts/actions";
 
@@ -258,5 +258,33 @@ describe("every grouping orders its sessions by the chosen sort", () => {
     const byRecent = order({ inbox_group: "status", inbox_sort: "recent" });
     expect(sections(order({ inbox_group: "status", inbox_sort: "created" }))).toEqual(sections(byRecent));
     expect(sections(order({ inbox_group: "status", inbox_sort: "priority" }))).toEqual(sections(byRecent));
+  });
+});
+
+describe("the Project view's sessions with no project", () => {
+  it("the setter writes the pref beside Group and Sort, and the resolver reads it back", () => {
+    useInboxStore.setState({ teams: [TEAM], clientState: { ui: { active_team_id: TEAM._id, inbox_group: "project", inbox_sort: "recent" } }, pending: {} } as any);
+    const ui = () => useInboxStore.getState().clientState.ui!;
+    expect(resolveNoProjectGrouping(ui())).toBe("folder");
+    useInboxStore.getState().setInboxNoProject("together");
+    expect(ui()).toMatchObject({ inbox_no_project: "together", inbox_group: "project", inbox_sort: "recent" });
+    expect(resolveNoProjectGrouping(ui())).toBe("together");
+    useInboxStore.getState().setInboxNoProject("folder");
+    expect(resolveNoProjectGrouping(ui())).toBe("folder");
+    useInboxStore.setState({ clientState: {} } as any);
+  });
+
+  it("the keyboard walk follows the pref: folders by size, or one other group among the projects", () => {
+    const loose = [row("x1", 6, 60, { git_root: "/x/a", project_path: "/x/a" }), row("x2", 7, 70, { git_root: "/x/b", project_path: "/x/b" }), row("x3", 8, 80, { git_root: "/x/b", project_path: "/x/b" })];
+    const extra = { sessions: Object.fromEntries([...members, ...loose].map((s) => [s._id, s])) };
+    const walk = (arrange: Record<string, unknown>) => order({ inbox_group: "project", inbox_sort: "recent", ...arrange }, extra).map(tagOf);
+    const byFolder = ["s1", "s2", "s3", "s4", "x2", "x3", "x1"];
+    expect(walk({})).toEqual(byFolder);
+    expect(walk({ inbox_no_project: "folder" })).toEqual(byFolder);
+    expect(walk({ inbox_no_project: "together" })).toEqual(["s1", "s2", "s3", "s4", "x1", "x2", "x3"]);
+    // Oldest first flips the rows inside the group, as it does in every group.
+    expect(walk({ inbox_no_project: "together", inbox_sort_oldest_first: true })).toEqual(["s4", "s3", "s2", "s1", "x3", "x2", "x1"]);
+    // The pref belongs to the Project view: another lens keeps its folder tier.
+    expect(order({ inbox_group: "goal", inbox_sort: "recent", inbox_no_project: "together" }, extra).map(tagOf)).toEqual(order({ inbox_group: "goal", inbox_sort: "recent" }, extra).map(tagOf));
   });
 });

@@ -84,7 +84,7 @@ export type WorkbenchFilter = {
 export const WORKBENCH_VIEW_KEYS = [
   // The inbox session list: Group, Sort, folds, the filter menu's scope and
   // old sessions, the view menu's card rows, and what an empty inbox shows.
-  "inbox_group", "inbox_sort", "inbox_sort_oldest_first", "inbox_view_mode", "inbox_flat_view",
+  "inbox_group", "inbox_sort", "inbox_sort_oldest_first", "inbox_no_project", "inbox_view_mode", "inbox_flat_view",
   "inbox_folds", "inbox_scope", "inbox_show_old", "card_bars", "subagent_rows", "subagent_filter", "inbox_home",
   // Each page's own toolbar.
   "priorities_view", "task_view", "doc_view", "plan_view", "decision_view", "session_map_view",
