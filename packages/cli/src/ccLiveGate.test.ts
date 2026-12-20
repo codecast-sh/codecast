@@ -45,9 +45,9 @@ describe("live claude gate on the OAuth refresh", () => {
   // the daemon would rotate — it cannot be stranded by a refresh, so it must
   // not hold one off either.
   it("does not hold for a session pinned to a saved profile", () => {
-    markClaudeSessionLive("cc-claude-pinned", "work");
+    markClaudeSessionLive("cc-claude-pinned", "work", 1000);
     expect(hasLiveClaudeOnActiveCredential()).toBe(false);
-    expect(liveClaudeSessions()).toEqual([{ id: "cc-claude-pinned", account: "work" }]);
+    expect(liveClaudeSessions()).toEqual([{ id: "cc-claude-pinned", account: "work", since: 1000 }]);
   });
 
   it("fires the drain listener once, on the 1 to 0 transition", () => {
@@ -68,13 +68,13 @@ describe("live claude gate on the OAuth refresh", () => {
   });
 
   it("persists every mark so a restart can restore the gate", async () => {
-    markClaudeSessionLive("cc-claude-abc");
-    markClaudeSessionLive("cc-claude-pinned", "work");
+    markClaudeSessionLive("cc-claude-abc", undefined, 1000);
+    markClaudeSessionLive("cc-claude-pinned", "work", 2000);
     await flushLiveClaudeGate();
-    expect(readGateFile()).toEqual([{ id: "cc-claude-abc" }, { id: "cc-claude-pinned", account: "work" }]);
+    expect(readGateFile()).toEqual([{ id: "cc-claude-abc", since: 1000 }, { id: "cc-claude-pinned", account: "work", since: 2000 }]);
     markClaudeSessionEnded("cc-claude-abc");
     await flushLiveClaudeGate();
-    expect(readGateFile()).toEqual([{ id: "cc-claude-pinned", account: "work" }]);
+    expect(readGateFile()).toEqual([{ id: "cc-claude-pinned", account: "work", since: 2000 }]);
   });
 
   // The restart the gate exists for: a claude that outlived the daemon still
@@ -99,6 +99,13 @@ describe("live claude gate on the OAuth refresh", () => {
     expect(drains).toBe(1);
   });
 
+  it("restores a pane's launch time across a restart", async () => {
+    fs.writeFileSync(gateFile(), JSON.stringify({ sessions: [{ id: "cc-claude-alive", account: "+fleet", since: 1234 }] }));
+    await seedLiveClaudeSessions();
+    reconcileLiveClaudeSessions([{ id: "cc-claude-alive", account: "+fleet" }]);
+    expect(liveClaudeSessions()).toEqual([{ id: "cc-claude-alive", account: "+fleet", since: 1234 }]);
+  });
+
   it("keeps a seeded session the live tmux list still carries", async () => {
     fs.writeFileSync(gateFile(), JSON.stringify({ sessions: [{ id: "cc-claude-alive" }] }));
     await seedLiveClaudeSessions();
@@ -116,21 +123,22 @@ describe("live claude gate on the OAuth refresh", () => {
   });
 
   it("takes the account attribution from the live list", () => {
-    markClaudeSessionLive("cc-claude-abc");
+    markClaudeSessionLive("cc-claude-abc", undefined, 1000);
     expect(hasLiveClaudeOnActiveCredential()).toBe(true);
     // The pane's own stamp says it runs on a profile's setup-token after all.
     reconcileLiveClaudeSessions([{ id: "cc-claude-abc", account: "work" }]);
     expect(hasLiveClaudeOnActiveCredential()).toBe(false);
-    expect(liveClaudeSessions()).toEqual([{ id: "cc-claude-abc", account: "work" }]);
+    // The launch time is the daemon's own record and survives the reconcile.
+    expect(liveClaudeSessions()).toEqual([{ id: "cc-claude-abc", account: "work", since: 1000 }]);
   });
 
   it("drops every id the live list omits", async () => {
-    markClaudeSessionLive("cc-claude-1");
-    markClaudeSessionLive("cc-claude-2");
+    markClaudeSessionLive("cc-claude-1", undefined, 1000);
+    markClaudeSessionLive("cc-claude-2", undefined, 2000);
     reconcileLiveClaudeSessions([{ id: "cc-claude-2" }]);
-    expect(liveClaudeSessions()).toEqual([{ id: "cc-claude-2" }]);
+    expect(liveClaudeSessions()).toEqual([{ id: "cc-claude-2", since: 2000 }]);
     await flushLiveClaudeGate();
-    expect(readGateFile()).toEqual([{ id: "cc-claude-2" }]);
+    expect(readGateFile()).toEqual([{ id: "cc-claude-2", since: 2000 }]);
   });
 
   it("ignores a malformed gate file rather than throwing at startup", async () => {

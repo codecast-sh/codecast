@@ -28,15 +28,18 @@ import * as path from "path";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isClaudeCommand, type ProcRow } from "./processTable.js";
 
-/** One live claude pane: the tmux session name, and the saved profile it was
- *  launched under (absent = the machine's keychain login). */
+/** One live claude pane: the tmux session name, the saved profile it was
+ *  launched under (absent = the machine's keychain login), and when this
+ *  daemon saw it launch (absent = adopted from tmux, launch time unknown). */
 export interface LiveClaudeSession {
   id: string;
   account?: string;
+  since?: number;
 }
 
 interface GateEntry {
   account?: string;
+  since?: number;
   /** Restored from disk and not yet seen in a live tmux list. Holds the gate
    *  closed until a reconcile either confirms or releases it. */
   unconfirmed?: boolean;
@@ -99,7 +102,11 @@ export function hasLiveClaudeOnActiveCredential(): boolean {
 
 /** Every pane the gate believes is live, newest state first for logging. */
 export function liveClaudeSessions(): LiveClaudeSession[] {
-  return [...live.entries()].map(([id, entry]) => ({ id, ...(entry.account ? { account: entry.account } : {}) }));
+  return [...live.entries()].map(([id, entry]) => ({
+    id,
+    ...(entry.account ? { account: entry.account } : {}),
+    ...(entry.since !== undefined ? { since: entry.since } : {}),
+  }));
 }
 
 /** Called when the last live claude on the keychain login goes away. The
@@ -117,8 +124,8 @@ function notifyIfDrained(hadHolders: boolean): void {
 
 /** A claude pane just started. `account` is the saved profile it was launched
  *  under, the same value accountSourcePrefix exports as CODECAST_CC_ACCOUNT. */
-export function markClaudeSessionLive(id: string, account?: string): void {
-  live.set(id, account ? { account } : {});
+export function markClaudeSessionLive(id: string, account?: string, now = Date.now()): void {
+  live.set(id, { ...(account ? { account } : {}), since: now });
   void persist();
 }
 
@@ -149,7 +156,9 @@ export function reconcileLiveClaudeSessions(alive: readonly LiveClaudeSession[])
   const seen = new Set<string>();
   for (const session of alive) {
     seen.add(session.id);
-    live.set(session.id, session.account ? { account: session.account } : {});
+    // The launch time is this daemon's own record; the tmux list cannot carry it.
+    const since = live.get(session.id)?.since;
+    live.set(session.id, { ...(session.account ? { account: session.account } : {}), ...(since !== undefined ? { since } : {}) });
   }
   for (const id of [...live.keys()]) if (!seen.has(id)) live.delete(id);
   void persist();
@@ -203,8 +212,9 @@ export async function seedLiveClaudeSessions(): Promise<LiveClaudeSession[]> {
   for (const session of Array.isArray(parsed?.sessions) ? parsed.sessions : []) {
     if (!session || typeof session.id !== "string" || !session.id) continue;
     const account = typeof session.account === "string" && session.account ? session.account : undefined;
-    live.set(session.id, { ...(account ? { account } : {}), unconfirmed: true });
-    restored.push({ id: session.id, ...(account ? { account } : {}) });
+    const since = typeof session.since === "number" ? session.since : undefined;
+    live.set(session.id, { ...(account ? { account } : {}), ...(since !== undefined ? { since } : {}), unconfirmed: true });
+    restored.push({ id: session.id, ...(account ? { account } : {}), ...(since !== undefined ? { since } : {}) });
   }
   return restored;
 }
