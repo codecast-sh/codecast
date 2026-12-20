@@ -15,6 +15,7 @@ import {
   type ServerList,
   authNamespaceOf,
   findServer,
+  UNLISTED_CACHE_NS,
   isStoredServerList,
   stampRefusal,
   nsOf,
@@ -87,7 +88,7 @@ function bootServer() {
     webOrigin,
     readFailed: !stored.ok,
     // A server the list refused holds no cache of anyone's.
-    ns: nsOf(list, custom ? url : null, DEFAULT_CONVEX_URL) ?? 'unlisted',
+    ns: nsOf(list, custom ? url : null, DEFAULT_CONVEX_URL) ?? UNLISTED_CACHE_NS,
     authNamespace: authNamespaceOf(list, custom ? url : null, DEFAULT_CONVEX_URL),
   };
 }
@@ -105,7 +106,16 @@ export const BOOT_SERVER: {
   authNamespace: string;
 } = bootServer();
 
+// A list this build cannot read was written by another build (a newer one an
+// OTA rolled back past): rewriting it from the keys derived here would lose
+// the servers it holds, so it stays as it is and this run works from the derived one.
+function storedListUnreadable(): boolean {
+  const raw = read(LIST_KEY);
+  return raw.ok && !!raw.value && !isStoredServerList(raw.value, DEFAULT_CONVEX_URL);
+}
+
 function writeList(list: ServerList): void {
+  if (storedListUnreadable()) return;
   SecureStore.setItem(LIST_KEY, serializeServerList(list), WRITE);
 }
 

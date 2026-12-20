@@ -275,3 +275,60 @@ test('the stamp a server reports is kept on its list entry, and a server added b
   expect(asked.some((u) => u.startsWith('https://two.example.com'))).toBe(false);
   expect(JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === 'https://one.example.com').stamp).toBe('internal.one.test');
 });
+
+// A stored list this build cannot read (a newer build's) is the only record of
+// the servers it holds: nothing here may overwrite it from what was derived.
+test('a stored list this build cannot read is never rewritten, whatever is switched to or removed', async () => {
+  const newer = JSON.stringify({ v: 2, defaultNs: '', servers: [{ url: 'https://one.example.com', ns: '' }, { url: 'https://two.example.com', ns: 'two' }] });
+  values.set('codecast.servers', newer);
+  values.set('codecast.server_url', 'https://one.example.com');
+  await switchServer('https://two.example.com', 'https://app.two.example.com', undefined, 'internal.two.test');
+  expect(values.get('codecast.servers')).toBe(newer);
+  expect(values.get('codecast.server_url')).toBe('https://two.example.com');
+  await removeServer('https://three.example.com');
+  expect(values.get('codecast.servers')).toBe(newer);
+  await switchServer(null, null);
+  expect(values.get('codecast.servers')).toBe(newer);
+});
+
+test('an address that reads as codecast.sh to the app is never made the server', async () => {
+  for (const url of ['https://convex-codecast.sh', 'https://convexco.de/castsh']) {
+    await switchServer(url, null);
+    expect(alerts).toEqual(["Can't use that server"]);
+    alerts.length = 0;
+    expect(values.has('codecast.server_url')).toBe(false);
+    expect(values.has('codecast.servers')).toBe(false);
+  }
+  expect(updateReloads + devReloads).toBe(0);
+});
+
+test('switching to another server stops the extension and drops what it saved for the old one', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  prefetch.saved.push('{"conversation_id":"jx7abc","messages":[{"from":"the old server"}]}');
+  await switchServer('https://two.example.com', null);
+  expect(prefetch.tokens).toEqual([null]);
+  expect(prefetch.saved).toEqual([]);
+  expect(prefetch.taken).toBe(1);
+  expect(updateReloads).toBe(1);
+});
+
+test('saving the same server again keeps the extension\'s rows for it', async () => {
+  values.set('codecast.server_url', BOOT_SERVER.convexUrl);
+  prefetch.saved.push('{"conversation_id":"jx7abc","messages":[{"from":"this server"}]}');
+  await switchServer(BOOT_SERVER.convexUrl === 'https://convex.codecast.sh' ? null : BOOT_SERVER.convexUrl, null);
+  expect(prefetch.tokens).toEqual([]);
+  expect(prefetch.saved.length).toBe(1);
+});
+
+test('the stamp a server reports is kept on its list entry, and a server added before stamps is asked once', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  await switchServer('https://two.example.com', null, undefined, 'internal.two.test:3210');
+  expect(JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === 'https://two.example.com').stamp).toBe('internal.two.test:3210');
+  // The first server never reported one: the next launch asks it.
+  asked.length = 0;
+  await refreshServerStamps();
+  // The boot server (the build's own here) and the added server with no stamp are asked; the stamped one is not.
+  expect(asked.some((u) => u.startsWith('https://one.example.com'))).toBe(true);
+  expect(asked.some((u) => u.startsWith('https://two.example.com'))).toBe(false);
+  expect(JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === 'https://one.example.com').stamp).toBe('internal.one.test');
+});

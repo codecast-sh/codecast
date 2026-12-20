@@ -3,13 +3,16 @@ import {
   authNamespaceOf,
   authStorageKeyFor,
   findServer,
+  isStoredServerList,
   nsOf,
   resolveServerList,
   scopedKey,
   serializeServerList,
   serverAddRefusal,
   stampOf,
+  serverKeyOf,
   stampRefusal,
+  UNLISTED_CACHE_NS,
   withServer,
   withStamp,
   withoutServer,
@@ -61,10 +64,42 @@ test('the build default is never listed and a removed server frees its entry', (
   expect(withoutServer(list, OWN).servers).toEqual([]);
 });
 
-test('a stored list that repeats an ns, or does not parse, is not trusted', () => {
+// A list this build cannot read (a repeated ns, an unknown version from a newer
+// build an OTA rolled back past) says nothing about who holds the legacy cache
+// "" and its unsent pending-input rows. Reading it as absent would hand them to
+// whichever server is active, so the active server gets a key of its own and the
+// stored list is left to the build that wrote it.
+test('a stored list that repeats an ns, or does not parse, fails closed: no server takes the legacy ns', () => {
   const clash = JSON.stringify({ v: 1, defaultNs: '', servers: [{ url: OWN, ns: 'a' }, { url: OTHER, ns: 'a' }] });
-  expect(resolveServerList(clash, OWN, null, DEFAULT).servers[0].ns).toBe('');
-  expect(resolveServerList('{nope', null, null, DEFAULT)).toEqual({ defaultNs: '', servers: [] });
+  const newer = JSON.stringify({ v: 2, defaultNs: '', servers: [{ url: OWN, ns: '' }] });
+  for (const raw of [clash, newer, '{nope', 'null']) {
+    const list = resolveServerList(raw, OWN, null, DEFAULT);
+    expect(isStoredServerList(raw, DEFAULT)).toBe(false);
+    expect(list.servers).toHaveLength(1);
+    expect(list.servers[0].url).toBe(OWN);
+    expect(list.servers[0].ns).toMatch(/^[a-z0-9]{1,48}$/);
+    expect(list.servers[0].ns).not.toBe('');
+    expect(list.defaultNs).not.toBe('');
+    expect(list.defaultNs).not.toBe(list.servers[0].ns);
+    // The same unreadable list gives the same keys on every launch, so a warm cache stays warm.
+    expect(resolveServerList(raw, OWN, null, DEFAULT)).toEqual(list);
+  }
+  const onDefault = resolveServerList('{nope', null, null, DEFAULT);
+  expect(onDefault.servers).toEqual([]);
+  expect(onDefault.defaultNs).not.toBe('');
+  // No list stored at all is the install from before the list, and keeps its keys.
+  expect(resolveServerList(null, OWN, null, DEFAULT).servers[0].ns).toBe('');
+  expect(resolveServerList('', null, null, DEFAULT)).toEqual({ defaultNs: '', servers: [] });
+});
+
+// The cache ns of an address the list refused. `https://unlisted` is a legal
+// server whose key is "unlisted": the stand-in must never be that.
+test('the ns a refused server gets is one no listed server can have', () => {
+  const unlisted = withServer(resolveServerList(null, null, null, DEFAULT), 'https://unlisted', null, DEFAULT);
+  expect(unlisted.servers[0].ns).toBe(serverKeyOf('https://unlisted'));
+  expect(UNLISTED_CACHE_NS).not.toBe(unlisted.servers[0].ns);
+  const raw = JSON.stringify({ v: 1, defaultNs: '', servers: [{ url: OWN, ns: UNLISTED_CACHE_NS }] });
+  expect(isStoredServerList(raw, DEFAULT)).toBe(false);
 });
 
 test('every server keeps its tokens under its own keychain key', () => {

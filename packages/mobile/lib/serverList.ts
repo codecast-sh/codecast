@@ -46,6 +46,13 @@ export type ServerList = {
 
 const NS_SHAPE = /^[a-z0-9]{1,48}$/;
 const DEFAULT_NS_WHEN_TAKEN = 'default';
+// What the keys of a list nobody can read are built from (resolveServerList).
+const UNREADABLE_DEFAULT_NS = 'unreadabledefault';
+const UNREADABLE_PREFIX = 'unreadable';
+/** The cache ns of a server the list refused: it holds no cache of anyone's.
+ *  An underscore is a character NS_SHAPE rejects and serverKeyOf never emits, so
+ *  no listed server (https://unlisted included) can have it. */
+export const UNLISTED_CACHE_NS = '_unlisted';
 
 /** `<base>` for the legacy ns "", else `<base>.<ns>`: a keychain key a server owns. */
 export function scopedKey(base: string, ns: string): string {
@@ -74,7 +81,11 @@ function takenNs(list: ServerList): Set<string> {
 
 /** The stored list, or what a single-server install implies. `legacyUrl` and
  *  `legacyWebOrigin` are the keychain's old single-server entries. A list that
- *  does not parse is treated as absent. */
+ *  is stored but does not parse (a repeated ns, a version from a newer build) is
+ *  NOT absent: it may say that a legacy server owns the ns "" and its cache, so
+ *  no server takes "" while it stands. The active server and the build's own
+ *  each get a key of their own, the same on every launch, and the stored list is
+ *  never rewritten here (lib/serverConfig), so the build that wrote it reads it again. */
 export function resolveServerList(
   raw: string | null | undefined,
   legacyUrl: string | null | undefined,
@@ -84,6 +95,10 @@ export function resolveServerList(
   const parsed = parseServerList(raw, fallbackUrl);
   if (parsed) return parsed;
   const { url, custom } = resolveConvexUrl(legacyUrl, fallbackUrl);
+  if (raw) {
+    const servers = custom ? [{ url, webOrigin: normalizeWebOrigin(legacyWebOrigin), ns: `${UNREADABLE_PREFIX}${serverKeyOf(url)}` }] : [];
+    return { defaultNs: UNREADABLE_DEFAULT_NS, servers };
+  }
   if (!custom) return { defaultNs: '', servers: [] };
   return { defaultNs: DEFAULT_NS_WHEN_TAKEN, servers: [{ url, webOrigin: normalizeWebOrigin(legacyWebOrigin), ns: '' }] };
 }
