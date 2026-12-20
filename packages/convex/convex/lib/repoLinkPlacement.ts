@@ -1,7 +1,7 @@
 // Placing a new session by its owner's repo link (session-projects.md SP7). A leaf of its own so the entries that place
 // (conversations.ts, dispatch) load only this and lib/access, never the move's scan (entryClosure.test.ts budgets).
 import type { Id } from "../_generated/dataModel";
-import { LINK_MARK_NEW, repoLinkTargetOf, type RepoLinkSession, type RepoLinkTarget } from "@codecast/shared/contracts/projectRepoLink";
+import { LINK_MARK_NEW, repoLinkTargetOf, takesLinkedSessions, type RepoLinkSession, type RepoLinkTarget } from "@codecast/shared/contracts/projectRepoLink";
 import { canAccessProject } from "./access";
 
 type Db = { db: any };
@@ -13,10 +13,6 @@ export const NEW_SESSION_MS = 60 * 60 * 1000;
  *  plan, no parent. */
 export const unplaced = (c: any): boolean =>
   !c.project_id && c.project_via_link !== "none" && !c.active_task_id && !c.active_plan_id && !c.parent_conversation_id && !c.spawned_by_conversation_id && !c.is_subagent;
-
-/** Whether a project takes sessions a link sends it: a finished (done) project takes none, whether the link places a new session
- *  or the one-time move takes an old one. */
-export const takesLinkedSessions = (project: any): boolean => project.status !== "done";
 
 /** The person's link row for a target, or null. */
 export async function linkFor(ctx: Db, userId: Id<"users">, t: RepoLinkTarget): Promise<any | null> {

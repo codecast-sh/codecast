@@ -2,7 +2,7 @@
 // (docs/architecture/session-projects.md SP7). No React Native in here, so bun
 // tests it directly. The decisions (what names a link, what the sheet offers,
 // what the move's confirm says) are the web's too: both read the shared contract.
-import { repoLinkCountText, repoLinkHoldsMove, repoLinkRunLive, repoLinkTargetKey, targetOfLink, type ProjectRepoLinkRow, type RepoLinkCandidate, type RepoLinkTarget } from '@codecast/shared/contracts/projectRepoLink';
+import { repoLinkCanUndo, repoLinkCountText, repoLinkHoldsMove, repoLinkRunLive, repoLinkTargetKey, takesLinkedSessions, targetOfLink, type ProjectRepoLinkRow, type RepoLinkCandidate, type RepoLinkTarget } from '@codecast/shared/contracts/projectRepoLink';
 
 /** What names a link: the repo key, or a remote-less folder's path with its machine. */
 export function targetLabel(t: RepoLinkTarget, machineName: (deviceId: string) => string): { name: string; where: string | null } {
@@ -18,7 +18,15 @@ export function linkRowSpec(link: ProjectRepoLinkRow, machineName: (deviceId: st
   const moved = link.moved_count ?? 0;
   const live = repoLinkRunLive(link, now);
   const running = live ? (link.move_run === 'moving' ? `Moving: ${moved} so far` : `Taking back: ${moved} left`) : null;
-  return { key: repoLinkTargetKey(target), name, meta: where, moved, canUndo: !!link.move_mark && !live, running, holdsMove: repoLinkHoldsMove(link, now) };
+  return { key: repoLinkTargetKey(target), name, meta: where, moved, canUndo: repoLinkCanUndo(link) && !live, running, holdsMove: repoLinkHoldsMove(link, now) };
+}
+
+/** What a link's sheet offers before Unlink: nothing while a run goes, the undo of a move that put sessions in, or the move.
+ *  A done project takes no sessions (the server refuses the move), so it is offered no move. */
+export function firstRowAction(spec: { canUndo: boolean; running: string | null }, project: { status?: string }): 'undo' | 'move' | null {
+  if (spec.running) return null;
+  if (spec.canUndo) return 'undo';
+  return takesLinkedSessions(project) ? 'move' : null;
 }
 
 /** The repos the sheet offers, with the project that already holds one (choosing it takes it over). */

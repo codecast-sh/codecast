@@ -169,6 +169,22 @@ describe("ProjectRepoLinks", () => {
     expect(dispatches.map((d) => d.action)).toEqual(["undoProjectRepoLinkMove"]);
   });
 
+  test("a done project offers no move, and still offers the undo of one made before", async () => {
+    await mount(<ProjectRepoLinks project={{ ...PROJECT, status: "done" }} />);
+    expect(body().querySelector("[data-repo-link-move]")).toBeNull();
+    expect((body().querySelector("[data-repo-link-remove]") as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => { useInboxStore.setState({ projectRepoLinks: { l1: link({ move_mark: "move:5", moved_count: 3 }) } } as any); });
+    expect(body().textContent).toContain("Undo move of 3 sessions");
+  });
+
+  test("a move that died before moving anything leaves no Undo: the row offers the move again and can be unlinked", async () => {
+    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: Date.now() - RUN_STALE_MS - 1000, move_mark: "move:5" }) } } as any);
+    await mount(<ProjectRepoLinks project={PROJECT} />);
+    expect(body().querySelector("[data-repo-link-undo]")).toBeNull();
+    expect(body().querySelector("[data-repo-link-move]")).not.toBeNull();
+    expect((body().querySelector("[data-repo-link-remove]") as HTMLButtonElement).disabled).toBe(false);
+  });
+
   test("unlinking is one press and dispatches the removal", async () => {
     await mount(<ProjectRepoLinks project={PROJECT} />);
     await click(body().querySelector("[data-repo-link-remove]"));

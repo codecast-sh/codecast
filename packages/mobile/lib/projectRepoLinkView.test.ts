@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { candidateItems, linkRowSpec, moveConfirm, targetLabel } from './projectRepoLinkView';
+import { candidateItems, firstRowAction, linkRowSpec, moveConfirm, targetLabel } from './projectRepoLinkView';
 import { RUN_STALE_MS, repoLinkCandidates } from '@codecast/shared/contracts/projectRepoLink';
 
 const machine = (id: string) => (id === 'box' ? 'Home box' : id);
@@ -23,6 +23,18 @@ describe('linkRowSpec', () => {
     expect(linkRowSpec(link({ move_run: 'moving', run_at: dead }), machine, NOW)).toMatchObject({ running: null, canUndo: false, holdsMove: false });
     expect(linkRowSpec(link({ move_run: 'moving' }), machine, NOW)).toMatchObject({ running: null, holdsMove: false });
   });
+  test('a move that died before moving anything leaves no Undo and holds nothing', () => {
+    expect(linkRowSpec(link({ move_run: 'moving', run_at: NOW - RUN_STALE_MS - 1, move_mark: 'move:5' }), machine, NOW)).toMatchObject({ canUndo: false, holdsMove: false });
+  });
+  test('the sheet offers the move only to a project that takes sessions, and the undo either way', () => {
+    const idle = linkRowSpec(link(), machine, NOW)!;
+    const moved = linkRowSpec(link({ move_mark: 'move:5', moved_count: 3 }), machine, NOW)!;
+    const running = linkRowSpec(link({ move_run: 'moving', run_at: NOW - 1000 }), machine, NOW)!;
+    expect(firstRowAction(idle, { status: 'active' })).toBe('move');
+    expect(firstRowAction(idle, { status: 'done' })).toBeNull();
+    expect(firstRowAction(moved, { status: 'done' })).toBe('undo');
+    expect(firstRowAction(running, { status: 'active' })).toBeNull();
+  });
   test('a remote-less folder is named by path and machine', () => {
     expect(linkRowSpec(link({ repo_key: undefined, device_id: 'box', folder_path: '/s' }), machine, NOW)).toMatchObject({ name: '/s', meta: 'Home box' });
     expect(targetLabel({ kind: 'folder', device_id: 'mac', path: '/x' }, machine)).toEqual({ name: '/x', where: 'mac' });
@@ -39,7 +51,7 @@ describe('candidateItems', () => {
     { git_root: '/s', owner_device_id: 'box', updated_at: 1, user_id: 'me' },
   ], 'me');
   test('a repo whose holder can still undo its move says so', () => {
-    const links = [link({ _id: 'l2', project_id: 'p2', repo_key: 'github.com/a/held', move_mark: 'move:1' })];
+    const links = [link({ _id: 'l2', project_id: 'p2', repo_key: 'github.com/a/held', move_mark: 'move:1', moved_count: 2 })];
     const items = candidateItems(candidates, links, 'p1', () => 'Website', machine, NOW);
     expect(items.find((i) => i.label === 'github.com/a/held')?.detail).toBe('undo its move first');
   });

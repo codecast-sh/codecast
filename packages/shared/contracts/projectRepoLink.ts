@@ -110,9 +110,17 @@ export const RUN_STALE_MS = 10 * 60 * 1000;
  *  all judge a run by this, so a dead run is never shown as progress and never blocks a restart. */
 export const repoLinkRunLive = (l: Pick<ProjectRepoLinkRow, "move_run" | "run_at">, now: number): boolean => !!l.move_run && (l.run_at ?? 0) > now - RUN_STALE_MS;
 
+/** Whether a project takes sessions a link sends it: a finished (done) project takes none, whether the link places a new session
+ *  or the one-time move takes an old one. The server refuses the move by it, and the clients offer no move by it. */
+export const takesLinkedSessions = (project: { status?: string }): boolean => project.status !== "done";
+
+/** Whether a link holds sessions a move put in the project, which Undo takes back out. A marker with nothing under it (a move that
+ *  died before its first page, or found nothing) holds none: no Undo is offered for it. */
+export const repoLinkCanUndo = (l: Pick<ProjectRepoLinkRow, "move_mark" | "moved_count">): boolean => !!l.move_mark && (l.moved_count ?? 0) > 0;
+
 /** Whether a link still holds a move that can be undone, or is in a live run: it can be neither unlinked nor handed to another
- *  project. A dead run holds nothing by itself (its marker, if any, still does, and Undo is offered). */
-export const repoLinkHoldsMove = (l: Pick<ProjectRepoLinkRow, "move_mark" | "move_run" | "run_at">, now: number): boolean => !!l.move_mark || repoLinkRunLive(l, now);
+ *  project. A dead run holds nothing by itself. */
+export const repoLinkHoldsMove = (l: Pick<ProjectRepoLinkRow, "move_mark" | "moved_count" | "move_run" | "run_at">, now: number): boolean => repoLinkCanUndo(l) || repoLinkRunLive(l, now);
 
 /** The row key a link is painted under before the server row arrives. */
 export const repoLinkClientKey = (projectId: string, t: RepoLinkTarget): string => `${projectId}|${repoLinkTargetKey(t)}`;

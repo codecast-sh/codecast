@@ -16,9 +16,11 @@ import { deviceDisplayName } from "@codecast/shared/contracts";
 import {
   repoLinkCandidates,
   repoLinkCountText,
+  repoLinkCanUndo,
   repoLinkHoldsMove,
   repoLinkRunLive,
   repoLinkTargetKey,
+  takesLinkedSessions,
   targetOfLink,
   type ProjectRepoLinkRow,
   type RepoLinkTarget,
@@ -44,7 +46,7 @@ function useTargetName() {
   };
 }
 
-function LinkRow({ link, projectTitle, now }: { link: ProjectRepoLinkRow; projectTitle: string; now: number }) {
+function LinkRow({ link, projectTitle, takes, now }: { link: ProjectRepoLinkRow; projectTitle: string; takes: boolean; now: number }) {
   const t = useT();
   const nameOf = useTargetName();
   // The nonce of the review the person has open: the count that counts is the one the server wrote under it.
@@ -73,13 +75,13 @@ function LinkRow({ link, projectTitle, now }: { link: ProjectRepoLinkRow; projec
         <span className="text-xs text-sol-text-muted" data-repo-link-running={link.move_run}>
           {link.move_run === "moving" ? t("Moving: {count, plural, one {# session} other {# sessions}} so far", { count: moved }) : t("Taking back: {count, plural, one {# session} other {# sessions}} left", { count: moved })}
         </span>
-      ) : link.move_mark ? (
+      ) : repoLinkCanUndo(link) ? (
         <button type="button" className={button} data-repo-link-undo onClick={() => { act().undoProjectRepoLinkMove(link.project_id, wire); toast(t("Taking the moved sessions back out")); }}>
-          <Undo2 className="h-3 w-3" aria-hidden />{moved > 0 ? t("Undo move of {count, plural, one {# session} other {# sessions}}", { count: moved }) : t("Undo move")}
+          <Undo2 className="h-3 w-3" aria-hidden />{t("Undo move of {count, plural, one {# session} other {# sessions}}", { count: moved })}
         </button>
-      ) : (
+      ) : takes ? (
         <button type="button" className={button} data-repo-link-move onClick={open}>{t("Move existing sessions")}</button>
-      )}
+      ) : null}
       <button type="button" className={button} aria-label={t("Unlink")} title={holds ? t("Undo the move first") : t("Unlink")} disabled={holds} data-repo-link-remove onClick={() => act().removeProjectRepoLink(link.project_id, wire)}><X className="h-3 w-3" aria-hidden /></button>
       {review && (
         <SwitchReview
@@ -116,7 +118,7 @@ export function LinkByRemote({ onLink, onCancel }: { onLink: (repoKey: string) =
   );
 }
 
-export function ProjectRepoLinks({ project }: { project: { _id: string; title: string } }) {
+export function ProjectRepoLinks({ project }: { project: { _id: string; title: string; status?: string } }) {
   const t = useT();
   const nameOf = useTargetName();
   const [open, setOpen] = useState(false);
@@ -156,7 +158,7 @@ export function ProjectRepoLinks({ project }: { project: { _id: string; title: s
         </DropdownMenu>
       </div>
       {typed !== null && <LinkByRemote onLink={(repo_key) => link({ kind: "repo", repo_key })} onCancel={() => setTyped(null)} />}
-      {mine.map((l) => <LinkRow key={l._id} link={l} projectTitle={project.title} now={now} />)}
+      {mine.map((l) => <LinkRow key={l._id} link={l} projectTitle={project.title} takes={takesLinkedSessions(project)} now={now} />)}
     </section>
   );
 }

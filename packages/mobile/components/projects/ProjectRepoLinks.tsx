@@ -13,7 +13,7 @@ import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, useTheme } from '@/constants/Theme';
 import { LinkRow, SectionLabel, objectStyles as styles } from '@/components/objects/ObjectParts';
 import { appAlert, appPrompt, showActionSheet, type SheetItem } from '@/lib/popups';
-import { candidateItems, linkRowSpec, moveConfirm } from '@/lib/projectRepoLinkView';
+import { candidateItems, firstRowAction, linkRowSpec, moveConfirm } from '@/lib/projectRepoLinkView';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCollectionRows } from '@codecast/web/hooks/useCollectionRows';
 import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
@@ -30,7 +30,7 @@ function machineNameOf(deviceId: string): string {
   return d ? deviceDisplayName(d as never) : deviceId;
 }
 
-export function ProjectRepoLinks({ project }: { project: { _id: string; title: string } }) {
+export function ProjectRepoLinks({ project }: { project: { _id: string; title: string; status?: string } }) {
   const Theme = useTheme();
   const all = useCollectionRows<ProjectRepoLinkRow>('projectRepoLinks', { sig: linkSig });
   const mine = useMemo(() => all.filter((l) => String(l.project_id) === String(project._id)), [all, project._id]);
@@ -88,10 +88,10 @@ export function ProjectRepoLinks({ project }: { project: { _id: string; title: s
       setReview({ linkKey: l.client_key, nonce, name });
       store().previewProjectRepoLinkMove(project._id, wire, nonce);
     };
-    const first: SheetItem | null = spec.running ? null
-      : spec.canUndo
-        ? { label: spec.moved > 0 ? `Undo move of ${spec.moved} ${spec.moved === 1 ? 'session' : 'sessions'}` : 'Undo move', onPress: () => store().undoProjectRepoLinkMove(project._id, wire) }
-        : { label: 'Move existing sessions', onPress: move };
+    const offer = firstRowAction(spec, project);
+    const first: SheetItem | null = offer === 'undo'
+      ? { label: `Undo move of ${spec.moved} ${spec.moved === 1 ? 'session' : 'sessions'}`, onPress: () => store().undoProjectRepoLinkMove(project._id, wire) }
+      : offer === 'move' ? { label: 'Move existing sessions', onPress: move } : null;
     showActionSheet(name, [
       ...(first ? [first] : []),
       spec.holdsMove
