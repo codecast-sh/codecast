@@ -15,7 +15,7 @@ import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryA
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
-import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType, type QueueSample } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
@@ -444,7 +444,7 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
-import { collectMachineResources, processesStartedOutside, readHostPressure, readOnBattery, reportMachine } from "./systemResources.js";
+import { collectMachineResources, sampleMemory, processesStartedOutside, readHostPressure, readOnBattery, reportMachine } from "./systemResources.js";
 import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
@@ -25610,8 +25610,6 @@ let resourceCollectionInFlight = false;
 // and the power source. Strain parking reads it (machineStrainReason), and a
 // reading that stops coming in goes stale and turns strain parking off.
 let machineStrain: MachineStrain | null = null;
-// The last resource tick's sample: the switch continue queue reads room from it.
-let lastMachineSample: QueueSample | null = null;
 
 // What a switched session's transcript says it is owed. A turn it finished
 // (no API error at the tail, the last message a completed turn) is owed
@@ -25646,7 +25644,8 @@ function switchContinues(): Promise<SwitchContinueQueue> {
     const queue = new SwitchContinueQueue({
       now: () => Date.now(),
       deviceId: () => deviceId(),
-      sample: () => lastMachineSample,
+      // Its own sample, taken when a start is due: the 30s resource tick is too slow to pace by.
+      sample: () => ["darwin", "linux"].includes(process.platform) ? sampleMemory() : Promise.resolve(null),
       parkOf: switchParkOf,
       enqueue: async (conversationId, clientId) => {
         if (!syncServiceRef) return false;
@@ -25705,7 +25704,6 @@ async function collectResourceSnapshotNow(): Promise<void> {
     machine.collectionDurationMs = Math.round(performance.now() - collectionStartedMono);
     machine.sample.governor = governor.level;
     const wasStrained = machineStrainReason(machineStrain, Date.now());
-    lastMachineSample = machine.sample;
     machineStrain = { pressure: machine.sample.pressure, onBattery: await readOnBattery(), at: Date.now() };
     const strained = machineStrainReason(machineStrain, Date.now());
     if (strained !== wasStrained) log(strainChangeLine(strained, activeConfig?.hibernate_strain_idle_ms ?? STRAIN_HIBERNATE_IDLE_MS));

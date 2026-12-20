@@ -13,13 +13,17 @@
 //     API error or mid-turn, never on a turn it finished;
 //   - a session is continued once per park: a second switch over the same park
 //     (the transcript has not moved since) adds nothing;
-//   - one continue goes out at a time, when the machine has room by the work
-//     queue's rule (roomOf: free memory, pressure, and spacing since the last
-//     start). The rest wait here, and are not dropped;
+//   - one continue goes out at a time, paced by measured room: after a start,
+//     the next waits RESUME_BURST_SPACING_MS (the provider's per-minute cap,
+//     and time for the resumed process's memory to show), then takes a fresh
+//     memory sample and goes only when the work queue's rule says the machine
+//     has room (roomOf: free memory and pressure). A roomy machine starts about
+//     three a minute; a tight one stops until memory comes back. The rest wait
+//     here, and are not dropped;
 //   - the queue is kept on disk, so a restarted daemon picks up where it was,
 //     one at a time against room, never as a burst.
 import fs from "node:fs";
-import { roomOf, QUEUE_START_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
+import { roomOf, QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { writeFileAtomic } from "./fsAtomic.js";
 
 /** What a session's transcript says about the work it is owed now. `mark` names the park: the same mark is the same park. */
@@ -39,14 +43,14 @@ type Saved = { queue: Entry[]; continued: Record<string, Continued>; lastStartAt
 
 /** A continue sent under a park the transcript still shows is the retry, for this long. */
 export const CONTINUED_HOLD_MS = 6 * 60 * 60_000;
-/** How often a non-empty queue looks for room. */
-export const SWITCH_DRAIN_INTERVAL_MS = 15_000;
+/** How often a non-empty queue checks whether the next start is due. It samples memory only when one is. */
+export const SWITCH_DRAIN_INTERVAL_MS = 5_000;
 
 export interface SwitchContinueDeps {
   now(): number;
   deviceId(): string;
-  /** This machine's latest resource sample, or null before the first. */
-  sample(): QueueSample | null | undefined;
+  /** A memory sample taken now, or null when this machine cannot read one. */
+  sample(): Promise<QueueSample | null>;
   parkOf(conversationId: string, sessionId?: string): SwitchPark;
   /** Queue the "continue" on the server; true when it was taken. */
   enqueue(conversationId: string, clientId: string): Promise<boolean>;
@@ -152,17 +156,20 @@ export class SwitchContinueQueue {
         this.deps.log(`[SWITCH-CONTINUE] ${entry.conversationId.slice(0, 12)} dropped from the queue: ${park.owed ? "already continued" : park.why}`);
         continue;
       }
-      const room = roomOf({ device_id: this.deps.deviceId(), online: true, queue_started_at: this.lastStartAt }, this.deps.sample() ?? null, now);
-      if (room.state !== "room") return sent;
+      // The last start's memory shows only in a sample taken after it has had time to load.
+      if (this.lastStartAt !== undefined && now - this.lastStartAt < RESUME_BURST_SPACING_MS) return sent;
+      const sample = await this.deps.sample();
+      if (roomOf({ device_id: this.deps.deviceId(), online: true }, sample, this.deps.now()).state !== "room") return sent;
       if (!(await this.deps.enqueue(entry.conversationId, entry.clientId))) return sent;
       this.queue.splice(this.queue.indexOf(entry), 1);
-      this.continued.set(entry.conversationId, { mark: park.mark, at: now });
-      this.lastStartAt = now;
+      const startedAt = this.deps.now();
+      this.continued.set(entry.conversationId, { mark: park.mark, at: startedAt });
+      this.lastStartAt = startedAt;
       this.lastProfile = entry.profile;
       this.save();
       sent++;
       this.deps.log(`[SWITCH-CONTINUE] continued ${entry.conversationId.slice(0, 12)} (${this.queue.length} waiting for room)`);
-      // Room is read once per start: the next waits for spacing and a fresh sample.
+      // One start per sample: the next waits for one taken after this start.
       return sent;
     }
     return sent;
