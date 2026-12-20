@@ -55,7 +55,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { createDataContext, createWorkContext, scopeByProject, explicitWorkspace } from "./data";
 import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
-import { listLiveManagedSessions } from "./lib/liveSessions";
+import { listRunningManagedSessions } from "./lib/liveSessions";
 import { requireInitiative } from "./lib/initiativeRef";
 import { projectTasks, projectTasksIn } from "./lib/projectWork";
 import { taskCommentsWithSessionInfo, type CommentSessionCache } from "./lib/commentSessionInfo";
@@ -3470,7 +3470,9 @@ export const webActiveSessions = query({
 });
 
 export async function performWebActiveSessions(ctx: { db: any }, userId: Id<"users">) {
-    const managedSessions = await listLiveManagedSessions(ctx, userId);
+    // Running sessions only: a parked one works no task, and fetching every
+    // parked row's conversation broke the read limit (lib/liveSessions.ts).
+    const managedSessions = await listRunningManagedSessions(ctx, userId);
 
     // started_by = the session owner's display name, last_message_at =
     // conv.updated_at (bumped on every message). Together the badge reads
