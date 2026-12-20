@@ -38,9 +38,11 @@ import { filterResourceSnapshot, heldProjectInfo, mergeResourceAnswers, type Loc
 import { CLAUDE_PROFILE_MEMO, CODEX_PROFILE_MEMO, OPENCODE_PROFILE_MEMO, memoProfileOf } from "../profileShared.js";
 import { MuxHttpClient, MuxSubscriptionClient, type LaneAccess } from "./mux.js";
 import { makeScope } from "./scope.js";
+import { sharedCategories } from "./share.js";
+import { shareResources } from "./shareOut.js";
 
 /** What the router needs to know about an extra server. The token is read when a service is first built, never kept here. */
-export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; /** The server's own web address, when stored. */ webUrl?: string; /** Where its HTTP calls go (site.ts), undefined when none can be told. */ site?: string; /** What it may have this machine do (store.ts StoredServer.mode): absent is full, `sync-only` runs no command but version, anything else holds its commands. */ mode?: string; token: () => string | undefined; /** Every form of the token a transcript could hold, for redaction. */ secrets?: () => string[] };
+export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; /** The server's own web address, when stored. */ webUrl?: string; /** Where its HTTP calls go (site.ts), undefined when none can be told. */ site?: string; /** What it may have this machine do (store.ts StoredServer.mode): absent is full, `sync-only` runs no command but version, anything else holds its commands. */ mode?: string; /** What it is shared of this machine (store.ts StoredServer.share, share.ts): absent is the default, the resource report alone. */ share?: readonly string[]; token: () => string | undefined; /** Every form of the token a transcript could hold, for redaction. */ secrets?: () => string[] };
 
 /** What the stored servers say right now: the rules, the lanes, and whether they can take effect. */
 export type RuleState = {
@@ -624,14 +626,16 @@ export class RoutedSync {
     return all;
   }
 
-  /** The machine's resource report: every server gets the machine's totals and only its own sessions' processes. */
+  /** The machine's resource report: every server shared `resources` gets the machine's totals and only its own sessions' processes. */
   private async reportResources(snapshot: Parameters<SyncService["reportMachineResources"]>[0]): ReturnType<SyncService["reportMachineResources"]> {
     const answers: ServerResourceAnswer[] = [];
     const ownerOf = (id: string) => this.deps.ledger.serverOf(id) ?? DEFAULT_SERVER;
     for (const name of this.serverNames()) {
       try {
+        // An extra server not shared `resources` is sent no report at all (share.ts), read from its stored entry as it is now.
+        if (name !== DEFAULT_SERVER && !sharedCategories(this.laneEntry(name)?.share).has("resources")) continue;
         const mine = filterResourceSnapshot(snapshot, ownerOf, name);
-        answers.push({ server: name, held: this.holds(name), answer: await this.service(name).reportMachineResources(mine) });
+        answers.push({ server: name, held: this.holds(name), answer: await this.service(name).reportMachineResources(name === DEFAULT_SERVER ? mine : shareResources(mine)) });
       } catch (err) {
         if (name === DEFAULT_SERVER) throw err;
         this.deps.log(`[SERVERS] resource report for ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
