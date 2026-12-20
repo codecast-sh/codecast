@@ -27,10 +27,14 @@ elsewhere=()
 cast check --help 2>/dev/null | grep -q -- "--elsewhere" && elsewhere=(--elsewhere)
 err="$(mktemp "${TMPDIR:-/tmp}/flow-check.XXXXXX")"
 trap 'rm -f "$err" "$err.out" "$err.stopped"' EXIT
-# The projects to judge (the ones asked for, else the ones the first ask said it
-# was checking), and the ones that have passed so far.
-selected=("$@")
+# The projects that have passed so far, and the ones the last ask said still
+# have no verdict, less those: cast check names them in its own "run `cast check
+# <projects>` again" hint, or in "no machine could check <projects>:". When it
+# names none (an ask the deadline stopped, a cast that does not say), the next
+# ask is the same as the first.
 passed=" "
+pending=()
+known=0
 # The machines the last finished ask tried: an ask the deadline stops has not
 # named them yet, and its tee has already emptied $err.
 tried=""
@@ -59,19 +63,22 @@ ask() {
   local named p
   named="$(grep -o 'no machine could check.*' "$err" | tail -1)"
   [ -n "$named" ] && tried="$named"
-  if [ "${#selected[@]}" -eq 0 ]; then
-    read -r -a selected <<< "$(sed -n 's/^ *checking \([^;]*\).*/\1/p' "$err" | head -1 | tr -d ',')"
-  fi
   for p in $(sed -n 's/^✓ \([A-Za-z0-9_-]*\): 0 errors.*/\1/p' "$err.out"); do
     [[ "$passed" == *" $p "* ]] || passed+="$p "
   done
+  local said
+  said="$(sed -n 's/.*run `cast check \([^`]*\)` again.*/\1/p' "$err" | tail -1)"
+  [ -n "$said" ] || said="$(sed -n 's/.*no machine could check \([A-Za-z0-9_ -]*\):.*/\1/p' "$err" | tail -1)"
+  known=0
+  pending=()
+  if [ -n "$said" ] && [[ "$said" =~ ^[A-Za-z0-9_\ -]+$ ]]; then
+    known=1
+    for p in $said; do
+      [[ "$p" == -* ]] && continue
+      [[ "$passed" == *" $p "* ]] || pending+=("$p")
+    done
+  fi
   return "$code"
-}
-# The selected projects that have no pass yet; empty when it is not known which
-# were selected, so the next ask is the same as the first.
-unjudged() {
-  local p
-  for p in "${selected[@]}"; do [[ "$passed" == *" $p "* ]] || echo "$p"; done
 }
 # No room anywhere yet: a later ask may find it. A bare 2 (projects that do not
 # resolve, an old cast that never looked elsewhere) would only say the same again.
@@ -105,14 +112,15 @@ while :; do
     exit "$code"
   fi
   tries=$((tries + 1))
-  left_over=($(unjudged))
-  if [ "${#selected[@]}" -gt 0 ] && [ "${#left_over[@]}" -eq 0 ]; then
-    echo "flow-check: every project passed across $((tries - 1)) asks (${selected[*]})" >&2
+  kept="${passed# }"
+  kept="${kept% }"
+  if [ "$known" -eq 1 ] && [ "${#pending[@]}" -eq 0 ]; then
+    echo "flow-check: every project the last ask had no verdict for passed on an earlier ask ($kept)" >&2
     exit 0
   fi
-  if [ "${#selected[@]}" -gt 0 ]; then
-    kept="${passed# }"; echo "flow-check: kept the passes of ${kept% }; asking for ${left_over[*]}" >&2
-    ask "${left_over[@]}"
+  if [ "$known" -eq 1 ]; then
+    echo "flow-check: kept the passes of ${kept:-no project}; asking for ${pending[*]}" >&2
+    ask "${pending[@]}"
   else
     ask "$@"
   fi
