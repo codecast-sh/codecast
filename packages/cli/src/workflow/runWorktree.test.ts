@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { listWatchers, statePath, watchDir, writeWatchState } from "../check.js";
 import { parseWorkflowSource } from "./parser.js";
-import { lineRunDir, runWorkflow } from "./runner.js";
+import { lineRunDir, runWorkflow, type WorkflowRunOutcome } from "./runner.js";
 import { releaseEndedRunTree, restoreRunTree, restoreRunWorktree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
 
 // Real git: what matters is git's own refusal to check out a branch whose
@@ -361,9 +362,10 @@ describe("a run that ends without landing", () => {
     ${body}
   }`);
   const done = (node_id: string, completed_at: number) => ({ node_id, status: "completed", completed_at });
-  async function drive(graph: ReturnType<typeof parseWorkflowSource>, opts: Record<string, unknown>) {
+  // `answer` is what the server says to each request; by default every report is taken.
+  async function drive(graph: ReturnType<typeof parseWorkflowSource>, opts: Record<string, unknown>, answer: (route: string, body: any) => unknown = () => ({ ok: true })) {
     const fetched = globalThis.fetch;
-    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as unknown as typeof fetch;
+    globalThis.fetch = (async (url: any, init: any) => new Response(JSON.stringify(answer(String(url).replace(/^https?:\/\/[^/]+/, ""), JSON.parse(init?.body || "{}"))), { status: 200 })) as unknown as typeof fetch;
     const log = console.log;
     console.log = () => {};
     try {
@@ -491,4 +493,48 @@ describe("a run that ends without landing", () => {
     expect(fs.readFileSync(path.join(runDir, "shipped.txt"), "utf8")).toBe("export const v = 3;\nhalf a note\n");
     expect(fs.readFileSync(path.join(runDir, "status.txt"), "utf8")).toBe("");
   }, 90_000);
+  // ct-115006: on Dec 20 a failed run's tree held 4 watchers (about 17 GB) and a run in review 6 more, each living out
+  // its 45-minute idle exit, while other runs stopped at "Not checked here" for want of the typecheck budget.
+  describe("stops the typecheck watchers rooted in its tree, on every way it ends", () => {
+    const watchers: ChildProcess[] = [];
+    afterEach(() => { for (const w of watchers.splice(0)) try { process.kill(-w.pid!, "SIGKILL"); } catch {} });
+    // Named as a real watcher is (check.ts watcherIdentity), working where its tsconfig sits, as runWatcher's tsc does.
+    async function watcherIn(root: string, project: string): Promise<ChildProcess> {
+      fs.mkdirSync(path.join(root, "server"), { recursive: true });
+      const w = spawn("perl", ["-e", `$0 = "codecast check-watch ${root} ${project} server/tsconfig.json"; sleep 120`], { cwd: path.join(root, "server"), detached: true, stdio: "ignore" });
+      watchers.push(w);
+      writeWatchState(watchDir(root, project), { pid: w.pid!, project, tsconfig: "server/tsconfig.json", root, startedAt: Date.now(), inProgress: false });
+      return w;
+    }
+    const exited = (w: ChildProcess) => new Promise<boolean>((resolve) => {
+      if (w.exitCode !== null || w.signalCode !== null) return resolve(true);
+      const t = setTimeout(() => resolve(false), 5_000);
+      w.once("exit", () => { clearTimeout(t); resolve(true); });
+    });
+    // A sibling whose name starts with the run's tree's: only a watcher inside the run's tree is the run's.
+    const sibling = () => path.join(repoRoot, ".codecast", "worktrees", `${FIX}0`);
+    const resume = { resume: { status: "running", current_node_id: "leave", node_statuses: [done("start", 1), done("build", 2)] } };
+    const cases: Array<[string, string, WorkflowRunOutcome, (route: string, body: any) => unknown]> = [
+      ["it completes (merged, or finished at Exit)", "start -> build -> leave -> exit", "completed", () => ({ ok: true })],
+      ["a station fails", `fail [shape=parallelogram, script="exit 3"]
+        start -> build -> leave -> fail
+        fail -> exit [condition="outcome = success"]`, "failed", () => ({ ok: true })],
+      ["a person cancels it on the server", "start -> build -> leave -> exit", "failed", (route, body) =>
+        route === "/cli/workflow-runs/progress" && body.node_id === "leave" && body.node_status !== "running" ? { ended: { status: "failed", reason: "Cancelled by user" } } : { ok: true }],
+    ];
+    for (const [how, body, outcome, answer] of cases) {
+      test(`when ${how}`, async () => {
+        const own = [await watcherIn(fixTree(), "cli"), await watcherIn(path.join(fixTree(), "packages", "web"), "web")];
+        const other = await watcherIn(sibling(), "cli");
+        const error = console.error;
+        console.error = () => {};
+        try { expect(await drive(graphOf(body), resume, answer)).toBe(outcome); } finally { console.error = error; }
+        for (const w of own) expect(await exited(w)).toBe(true);
+        expect(fs.existsSync(statePath(watchDir(fixTree(), "cli")))).toBe(false);
+        expect(fs.existsSync(statePath(watchDir(path.join(fixTree(), "packages", "web"), "web")))).toBe(false);
+        expect(other.exitCode === null && other.signalCode === null).toBe(true);
+        expect(listWatchers().map((w) => w.root)).toEqual([sibling()]);
+      }, 90_000);
+    }
+  });
 });
