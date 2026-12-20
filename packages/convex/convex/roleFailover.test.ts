@@ -225,6 +225,17 @@ test("moving the session anywhere but the failover's host clears the line", asyn
   expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toBeUndefined();
 });
 
+// Hobb (Dec 19): failed over to a Linux host, then moved by a migration that
+// writes owner_device_id directly, not through the reparent; the Moved line
+// stayed and its Move back named an offline Mac.
+test("a move by any path off the failover's host clears the line on the next sweep", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await failedOver(w);
+  await w.t.run((ctx: any) => ctx.db.patch(w.conv, { owner_device_id: "ashot-mac" }));
+  await sweep(w.t, w.now + 5 * MIN);
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toBeUndefined();
+});
+
 test("roleMoveBackState: only a host the viewer may use, and only once it is back", () => {
   const now = 10_000_000;
   const f = { at: 0, reason: "offline" as const, owner_user_id: "a", from: { device_id: "mac", label: "Mac", user_id: "j" }, to: { device_id: "c", label: "c", user_id: "a" } };
