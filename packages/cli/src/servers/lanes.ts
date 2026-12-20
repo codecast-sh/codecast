@@ -70,6 +70,8 @@ export function laneServerOf(config: object): string | undefined {
 // that is not worth a request.
 export const CLAIM_LEASE_MS = 120_000;
 const MAX_HELD_LANE_CLAIMS = 500;
+/** How many refused command ids a lane process remembers, so a refusal is reported once while its command stays pending. */
+export const MAX_REFUSED_COMMANDS = 500;
 const heldLaneClaims = new Map<string, { server: string; at: number }>();
 
 /** Record that a lane's command config holds the lease on `commandId`. */
@@ -160,6 +162,11 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
   const running = new Map<string, () => void>();
   const started = new Map<string, string>();
   const refused = new Set<string>();
+  /** Remember that a command was refused. The oldest memory goes first once there are MAX_REFUSED_COMMANDS, so a long-lived daemon does not grow it for ever: a command still pending then is answered again, which costs one more report. */
+  const noteRefused = (id: string): void => {
+    if (refused.size >= MAX_REFUSED_COMMANDS) refused.delete(refused.keys().next().value as string);
+    refused.add(id);
+  };
   /** The commands held for an inventory that is not collected yet, and when each was first held. */
   const waiting = new Map<string, number>();
   const sent = new Map<string, SentState>();
@@ -185,7 +192,7 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
       if (why) {
         waiting.delete(cmd.id);
         if (refused.has(cmd.id)) continue;
-        refused.add(cmd.id);
+        noteRefused(cmd.id);
         deps.log(`[SERVERS] ${name}: ${cmd.command} refused: ${why}`);
         await postCommandResult(entry.site, token, cmd.id, undefined, why).catch(() => {});
         continue;
@@ -205,7 +212,7 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
       if (unshared) {
         waiting.delete(cmd.id);
         if (refused.has(cmd.id)) continue;
-        refused.add(cmd.id);
+        noteRefused(cmd.id);
         deps.log(`[SERVERS] ${name}: ${cmd.command} refused: ${unshared}`);
         await postCommandResult(entry.site, token, cmd.id, undefined, unshared).catch(() => {});
         continue;
