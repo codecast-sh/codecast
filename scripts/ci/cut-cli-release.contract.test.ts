@@ -102,24 +102,60 @@ describe("the manifest carries the helper as part of the darwin artifacts", () =
 });
 
 describe("finalize refuses a manifest that misdescribes the helper", () => {
-  const validate = (finalize.jobs.finalize.steps as any[]).find((s) =>
-    typeof s.run === "string" && s.run.includes("artifact manifest must contain exactly five entries"),
-  );
+  const validate = (finalize.jobs.finalize.steps as any[]).find((s) => s.name === "Validate immutable release identity and source");
 
   test("a darwin entry must name a helper", () => {
-    expect(validate).toBeDefined();
-    expect(validate.run).toContain("codecast-darwin-*)");
+    expect(validate.run).toContain("for artifact in codecast-darwin-arm64 codecast-darwin-x64; do");
     expect(validate.run.replace(/\s+/g, " ")).toContain(
       `'.artifacts[$artifact].computer_helper_sha256 | type == "string" and test("^[0-9a-f]{64}$")'`,
     );
   });
 
-  test("a linux or windows entry must not", () => {
-    expect(validate.run).toContain(`'.artifacts[$artifact] | has("computer_helper_sha256") | not'`);
-  });
-
   test("one helper per release: both darwin entries must agree", () => {
     expect(validate.run).toContain("the two darwin artifacts carry different cast computer helpers");
+  });
+});
+
+describe("only darwin is built on the Mac; finalize builds the rest on Linux", () => {
+  test("the cut builds, records and stages the darwin pair alone", () => {
+    expect(step(BUILD).run).toContain('CODECAST_BUILD_TARGETS="darwin-arm64 darwin-x64" ./scripts/build-binaries.sh');
+    expect(step(MANIFEST).run).toContain("for artifact in codecast-darwin-arm64 codecast-darwin-x64; do");
+    const upload = step("Upload the staging objects to R2").run;
+    expect(upload).toContain('"$staging/codecast-darwin-arm64=codecast-darwin-arm64"');
+    expect(upload).not.toMatch(/linux|windows/);
+  });
+
+  test("finalize builds the other three with the builder's imsg pin and adds them to the manifest", () => {
+    const build = (finalize.jobs.finalize.steps as any[]).find((s) => s.name === "Build the non-macOS binaries").run as string;
+    expect(build).toContain("CODECAST_IMSG_PIN=$(jq -c '.imsg // empty' $RUNNER_TEMP/release-expected.json)");
+    expect(build).toContain("for target in linux-arm64 linux-x64 windows-x64; do");
+    expect(build).toContain("'.artifacts[$artifact] = {sha256: $sha, size: $size}'");
+  });
+
+  test("build-binaries.sh builds only the targets named, and leaves no other target's binary behind", () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync } = require("node:fs") as typeof import("node:fs");
+    const { join } = require("node:path") as typeof import("node:path");
+    const { tmpdir } = require("node:os") as typeof import("node:os");
+    const start = binaries.indexOf("all_targets=(");
+    const end = binaries.indexOf("\ndone\n", binaries.indexOf('for target in "${targets[@]}"')) + 6;
+    const root = mkdtempSync(join(tmpdir(), "build-targets-"));
+    try {
+      const out = join(root, "out");
+      mkdirSync(out);
+      writeFileSync(join(out, "codecast-linux-x64"), "stale");
+      // The compile step itself, stubbed to touch its --outfile.
+      const loop = binaries.slice(start, end).replace(/bun scripts\/build-with-native\.ts [^\n]*--outfile="\$outfile"/, ': > "$outfile"');
+      const run = (targets?: string) => Bun.spawnSync(["bash", "-c", `set -e\nOUTPUT_DIR=${out}\n${loop}`], {
+        env: { ...process.env, ...(targets === undefined ? {} : { CODECAST_BUILD_TARGETS: targets }) },
+      });
+      expect(run("darwin-arm64 darwin-x64").exitCode).toBe(0);
+      expect(readdirSync(out).sort()).toEqual(["codecast-darwin-arm64", "codecast-darwin-x64"]);
+      expect(run().exitCode).toBe(0);
+      expect(readdirSync(out).sort()).toEqual(["codecast-darwin-arm64", "codecast-darwin-x64", "codecast-linux-arm64", "codecast-linux-x64", "codecast-windows-x64.exe"]);
+      expect(run("darwin-arm64 freebsd-x64").exitCode).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -257,7 +293,7 @@ describe("the version lives on the tag (ct-112573)", () => {
   test("staging objects go under the version's own prefix, where finalize reads them", () => {
     expect(step("Upload the staging objects to R2").run).toContain('staging="cli/staging/v$RELEASE_VERSION"');
     const fin = (name: string) => finalize.jobs.finalize.steps.find((s: any) => s.name === name).run as string;
-    expect(fin("Wait for all five mutable staging objects")).toContain('--key "cli/staging/v$RELEASE_VERSION/$artifact"');
+    expect(fin("Wait for the two darwin staging objects")).toContain('--key "cli/staging/v$RELEASE_VERSION/$artifact"');
     expect(fin("Download and validate the builder artifacts")).toContain('"s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact"');
   });
 });

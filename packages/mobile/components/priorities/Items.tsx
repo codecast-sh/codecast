@@ -13,7 +13,8 @@
 // in place, each open count drawn pressed and its items in the open items'
 // column, told apart by their marks and dimmed titles. A priority's screen (`page`) folds
 // nothing: every open item, then its low-priority tasks as quiet lines, then
-// its completed items drawn as the Completed timeline (timelineParts). A
+// its completed items drawn as the Completed timeline (timelineParts), with
+// its sessions' pushes to main and where they went live (ShipLines). A
 // line's ⋯ holds its own actions (web's hover ones: a session's Snooze…,
 // Stash and Close, a task's Done, Drop and Low priority, a plan's Done and
 // Drop) and, for a session, Not this priority and Move to… for whoever may move it.
@@ -24,11 +25,12 @@ import { useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
-import { progressEntries, type PriorityProgressEvent, type PriorityRow, type ProgressEntry } from '@codecast/shared/contracts/priorities';
+import { progressEntries, type PriorityProgressEvent, type PriorityRow, type PriorityShip, type ProgressEntry } from '@codecast/shared/contracts/priorities';
 import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivity';
 import { closedFinished, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
-import { pageTimeline } from '@codecast/web/lib/priorityTimeline';
+import { pageTimeline, placeShips, type ShipGroup } from '@codecast/web/lib/priorityTimeline';
 import { ProgressHistoryEntry } from './ProgressHistoryEntry';
+import { ShipHistoryEntry, ShipLines } from './ShipLines';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
 import { ActivityLine } from '@/components/inbox/ActivityLine';
@@ -39,11 +41,16 @@ import { More, itemStore, writes, type OwnOf } from './PriorityParts';
 import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
 const NO_PROGRESS: readonly PriorityProgressEvent[] = [];
+const NO_SHIPS: readonly PriorityShip[] = [];
 
-export const ItemList = memo(function ItemList({ model, now, own, page = false, quiet = false, progress = NO_PROGRESS }: {
+export const ItemList = memo(function ItemList({ model, now, own, page = false, quiet = false, progress = NO_PROGRESS, ships = NO_SHIPS, shipsCut = false }: {
   model: PriorityModel;
   /** A screen's progress events, oldest first (its view's progress_history): its History draws each estimate and goal change. */
   progress?: readonly PriorityProgressEvent[];
+  /** A screen's pushes to main, newest first (hooks/usePriorityShips): its History draws each with where it went live. */
+  ships?: readonly PriorityShip[];
+  /** Older pushes were left out: History ends "Earlier changes not shown". */
+  shipsCut?: boolean;
   now: number;
   own: OwnOf;
   /** A priority's own screen: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
@@ -60,8 +67,8 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false, 
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const line = (item: ItemLine, dim?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet || dim || (item.kind === 'session' && !onCriticalPath(item))} dated={dated} />;
   const quietLine = (item: ItemLine) => line(item, true);
-  // A screen with only progress to show still draws its History.
-  if (fold.empty && !(page && progress.length)) {
+  // A screen with only progress or pushes to show still draws its History.
+  if (fold.empty && !(page && (progress.length || ships.length))) {
     // The list read none of a cut row's items: its screen has them. On that screen they are still loading, so it draws nothing yet.
     if ((fold.empty === 'on_page' && page) || fold.empty === 'quiet') return null;
     return fold.empty === 'on_page'
@@ -73,7 +80,7 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false, 
       <RNView testID={`priorities-items-${row.short_id}`}>
         {fold.open.map((i) => line(i))}
         {fold.low.length > 0 && <RNView testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
-        {(fold.done.length > 0 || progress.length > 0) && <DoneTimeline row={row} done={fold.done} progress={progress} now={now} line={(i) => line(i, false, true)} />}
+        {(fold.done.length > 0 || progress.length > 0 || ships.length > 0) && <DoneTimeline row={row} done={fold.done} progress={progress} ships={ships} shipsCut={shipsCut} now={now} line={(i) => line(i, false, true)} />}
       </RNView>
     );
   }
@@ -115,10 +122,13 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false, 
 const closedUnfinished = (item: ItemLine) => (item.kind === 'task' ? item.status === 'dropped' : item.kind === 'session' && sessionRowStatus(item).mark === 'killed');
 
 /** A screen's completed items as the Completed timeline draws them (timelineParts): its header, then each local day's items on the spine, newest first. */
-function DoneTimeline({ row, done, progress, now, line }: { row: PriorityRow; done: readonly ItemLine[]; progress: readonly PriorityProgressEvent[]; now: number; line: (item: ItemLine) => ReactNode }) {
+function DoneTimeline({ row, done, progress, ships, shipsCut, now, line }: { row: PriorityRow; done: readonly ItemLine[]; progress: readonly PriorityProgressEvent[]; ships: readonly PriorityShip[]; shipsCut: boolean; now: number; line: (item: ItemLine) => ReactNode }) {
   const green = useTimelineGreen();
+  const Theme = useTheme();
   const entries = useMemo(() => progressEntries(progress).map((p) => ({ ...p, at: p.event.at })), [progress]);
-  const t = useMemo(() => pageTimeline<ItemLine, never, ProgressEntry & { at: number }>(done, [], now, undefined, entries), [done, entries, now]);
+  // A session that finished on a push's day carries it under its own row; the rest are "Shipped from" entries, as on web.
+  const placed = useMemo(() => placeShips(ships, done), [ships, done]);
+  const t = useMemo(() => pageTimeline<ItemLine, never, ProgressEntry & { at: number }, ShipGroup<PriorityShip>>(done, [], now, undefined, entries, placed.groups), [done, entries, placed, now]);
   const newest = t.days.flatMap((d) => d.entries).find((e) => e.item)?.item;
   return (
     <RNView style={styles.timeline} testID={`priorities-items-done-list-${row.short_id}`}>
@@ -127,16 +137,22 @@ function DoneTimeline({ row, done, progress, now, line }: { row: PriorityRow; do
         <RNView key={day.key} testID={`priorities-items-day-${day.key}`}>
           <TimelineSpine index={i} days={t.days.length} green={green} />
           <TimelineDayLabel label={day.label} />
-          {day.entries.map(({ item, progress: p }) => p ? (
+          {day.entries.map(({ item, progress: p, shipped }) => p ? (
             <ProgressHistoryEntry key={`progress:${p.kind}:${p.at}`} entry={p} />
+          ) : shipped ? (
+            <ShipHistoryEntry key={`ship:${shipped.key}`} group={shipped} />
           ) : item && (
             <RNView key={`${item.kind}:${item.id}`} style={styles.entry}>
               <RNView style={styles.entryNode}><TimelineNode closed={closedUnfinished(item)} newest={item === newest} green={green} nodeID={`priorities-items-node-${item.short_id}`} /></RNView>
-              <RNView style={styles.entryLine}>{line(item)}</RNView>
+              <RNView style={styles.entryLine}>
+                {line(item)}
+                {placed.under.has(item.id) ? <ShipLines ships={placed.under.get(item.id)!} /> : null}
+              </RNView>
             </RNView>
           ))}
         </RNView>
       ))}
+      {shipsCut ? <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.nothing, { color: Theme.textDim }]} testID={`priorities-ships-cut-${row.short_id}`}>Earlier changes not shown</RNText> : null}
     </RNView>
   );
 }

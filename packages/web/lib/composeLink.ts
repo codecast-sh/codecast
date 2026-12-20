@@ -27,6 +27,8 @@ export type ComposeLink = {
   project?: string;
   /** A priority (`pri-…`): the session is mapped to it when created, if the priority is the viewer's (server: linkFromStart). */
   priority?: string;
+  /** The text was longer than a link carries, so the draft is its first PREFILL_MAX_LENGTH characters. */
+  cut?: true;
 };
 
 /** What a compose link starts the session in, beside its draft. */
@@ -184,10 +186,11 @@ export function parseComposeLink(params: Pick<URLSearchParams, "get" | "has">): 
   const task = id("task", TASK_SHORT_ID);
   if (!params.has("compose") && !task) return null;
   const draft = cleanDraft(params.get("compose") ?? "");
+  const cut = cleanText(params.get("compose") ?? "", Infinity).replace(LEADING_BANG, "").length > draft.length;
   const agent = knownAgent(params.get("agent"));
   const project = cleanText(params.get("project") ?? "", PROJECT_MAX_LENGTH).replace(/\s+/g, " ").trim() || undefined;
   const priority = id("priority", PRIORITY_SHORT_ID);
-  return { draft, ...(task ? { task } : {}), ...(agent ? { agent } : {}), ...(project ? { project } : {}), ...(priority ? { priority } : {}) };
+  return { draft, ...(task ? { task } : {}), ...(agent ? { agent } : {}), ...(project ? { project } : {}), ...(priority ? { priority } : {}), ...(cut ? { cut: true as const } : {}) };
 }
 
 /** The draft with the task named in it: a task-only link reads like the task
@@ -220,10 +223,10 @@ export function resolveLinkProject(
 }
 
 /** The address that opens a new session's composer with `draft` typed, and
- *  what it starts in (a task, a priority): the link parseComposeLink reads. */
-export function composeLinkHref(draft: string, start: ComposeLinkStart = {}): string {
+ *  what it starts in (a task, a priority, a folder, an agent): the link parseComposeLink reads. */
+export function composeLinkHref(draft: string, start: ComposeLinkStart & { project?: string; agent?: string } = {}): string {
   const sp = new URLSearchParams({ compose: draft });
-  for (const k of ["task", "priority"] as const) {
+  for (const k of ["task", "priority", "project", "agent"] as const) {
     const v = start[k];
     if (v) sp.set(k, v);
   }

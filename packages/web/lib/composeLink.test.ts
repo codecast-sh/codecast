@@ -24,6 +24,10 @@ describe("parseComposeLink", () => {
   test("the draft is capped at PREFILL_MAX_LENGTH", () => {
     const link = parse(`compose=${"a".repeat(PREFILL_MAX_LENGTH * 5)}`);
     expect(link?.draft.length).toBe(PREFILL_MAX_LENGTH);
+    // A cut is said, so the composer can tell the person.
+    expect(link?.cut).toBe(true);
+    expect(parse(`compose=${"a".repeat(PREFILL_MAX_LENGTH)}`)?.cut).toBeUndefined();
+    expect(parse(`compose=${encodeURIComponent(`!${"a".repeat(PREFILL_MAX_LENGTH - 1)}`)}`)?.cut).toBeUndefined();
   });
 
   test("control characters go, newlines and tabs stay, CRLF becomes LF", () => {
@@ -254,6 +258,8 @@ describe("composeLinkHref", () => {
     expect(parse(composeLinkHref("A: b").slice("/inbox?".length))).toEqual({ draft: "A: b" });
     const start = composeLinkHref("A", { priority: "pri-57" });
     expect(parse(start.slice("/inbox?".length))).toEqual({ draft: "A", priority: "pri-57" });
+    const where = composeLinkHref("A", { project: "/Users/me/src/app", agent: "codex" });
+    expect(parse(where.slice("/inbox?".length))).toEqual({ draft: "A", project: "/Users/me/src/app", agent: "codex" });
   });
 
   test("a priority carries only in its own shape; an older link's milestone and plan are not read", () => {
