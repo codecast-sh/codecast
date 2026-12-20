@@ -44,7 +44,7 @@ export async function takeMachineSlot(name: string, opts: { waitMs?: number; wha
   // One place beyond the cap is set aside for `setAside` holders, who also wait ahead of everyone else. Memory short
   // still leaves one place for all.
   const places = cap + (opts.setAside ? 1 : 0);
-  const taken = (verb: string) => `all ${cap} ${name} slots on this machine ${verb} taken`;
+  const taken = (verb: string) => `all ${cap} ${name} slots on this machine${opts.setAside ? " and the one kept for deploys" : ""} ${verb} taken`;
   let pressure = false;
   let checkedAt = -Infinity;
   const room = () => {

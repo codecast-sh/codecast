@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { acquireFileSlot } from "../lockFile.js";
+import { acquireFileSlot, listFileSlots } from "../lockFile.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { machineSlotDir } from "../machineSlot.js";
 import { machineMemoryProbe } from "../watcherMemory.js";
 import { stepCheckout } from "../deployAtCommit.js";
@@ -19,6 +20,8 @@ const read = machineMemoryProbe.read;
 // The kernel's own pressure level: the machine is short of memory, so the slot holds one maker at a time.
 const shortOfMemory = () => { machineMemoryProbe.read = () => ({ pressureLevel: 2, availableBytes: 0, swapTotalBytes: 0, swapUsedBytes: 0 } as any); };
 let held: (() => void) | null = null;
+const slots = () => listFileSlots(machineSlotDir("materialize"));
+const queued = (n: number) => pollUntil(() => slots().waiting.length === n, `${n} waiting to make`, { ms: 20_000 });
 /** Another process making a tree holds the one place memory leaves. */
 const someoneMaking = async () => { held = await acquireFileSlot(machineSlotDir("materialize"), 1, { what: "worktree someone-else" }); };
 afterEach(() => { held?.(); held = null; machineMemoryProbe.read = read; });
@@ -40,13 +43,13 @@ describe("making a tree on a machine short of memory", () => {
     shortOfMemory();
     await someoneMaking();
     const order: string[] = [];
-    const queued = materializing("worktree change-run", async () => { order.push("change run"); });
-    await Bun.sleep(1_200);
+    const changeRun = materializing("worktree change-run", async () => { order.push("change run"); });
+    await queued(1);
     const deploy = makingWithin(10_000, () => materializing("worktree deploy-cli", async () => { order.push("deploy"); }));
-    await Bun.sleep(1_200);
+    await queued(2);
     held!();
     held = null;
-    await Promise.all([queued, deploy]);
+    await Promise.all([changeRun, deploy]);
     expect(order).toEqual(["deploy", "change run"]);
   }, 30_000);
 
@@ -86,14 +89,14 @@ describe("making a deploy's tree while change runs hold every place", () => {
     await changeRunMaking();
     await changeRunMaking();
     let queuedMade = false;
-    const queued = materializing("worktree change-run-3", async () => { queuedMade = true; });
-    await Bun.sleep(1_200);
+    const changeRun = materializing("worktree change-run-3", async () => { queuedMade = true; });
+    await queued(1);
     let made = false;
     await makingWithin(2_500, () => materializing("worktree deploy-cli", async () => { made = true; }));
     expect(made).toBe(true);
     expect(queuedMade).toBe(false);
     holders.pop()!();
-    await queued;
+    await changeRun;
     expect(queuedMade).toBe(true);
   }, 30_000);
 
@@ -104,7 +107,7 @@ describe("making a deploy's tree while change runs hold every place", () => {
     let release!: () => void;
     const deployHolds = new Promise<void>((r) => { release = r; });
     const deploy = makingWithin(1_500, () => materializing("worktree deploy-cli", () => deployHolds));
-    await Bun.sleep(500);
+    await pollUntil(() => slots().holding.length === 3, "the deploy to take the third place", { ms: 20_000 });
     let made = false;
     const other = materializing("worktree change-run-3", async () => { made = true; });
     await Bun.sleep(2_000);

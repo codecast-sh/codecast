@@ -63,7 +63,9 @@ export function renderSlots(slots: ReturnType<typeof listMachineSlots>, now = Da
   const ago = (at: number) => `${Math.max(0, Math.round((now - at) / 60_000))}m`;
   const lines: string[] = [];
   for (const s of slots) {
-    lines.push(`${s.name}  ${s.running.length}/${s.cap} running${s.waiting.length ? `, ${s.waiting.length} waiting` : ""}`);
+    // A deploy may hold one place beyond the cap (machineSlot.ts setAside): shown as its own, so the cap reads whole.
+    const deploys = Math.max(0, s.running.length - s.cap);
+    lines.push(`${s.name}  ${s.running.length - deploys}/${s.cap} running${deploys ? `, +${deploys} deploy` : ""}${s.waiting.length ? `, ${s.waiting.length} waiting` : ""}`);
     for (const j of s.running) lines.push(`  ${ago(j.at)}  pid ${j.pid}  ${j.what ?? ""}`.trimEnd());
     for (const j of s.waiting) lines.push(`  waiting ${ago(j.at)}: pid ${j.pid}  ${j.what ?? ""}`.trimEnd());
   }
