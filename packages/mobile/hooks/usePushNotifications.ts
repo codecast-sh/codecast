@@ -15,6 +15,10 @@ import { openAppRoute } from '@/lib/links';
 import { mobileNotificationRoute } from '@/lib/linkRoutes';
 import { goToTab } from '@/lib/tabNavigation';
 import { setDevicePushToken } from '@/lib/devicePushToken';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from '@/lib/serverConfig';
+import { switchServer } from '@/lib/serverSwitch';
+import { pushServerTarget } from '@/lib/pushServer';
+import { stashPendingTap, takePendingTap, tapAlreadyHandled } from '@/lib/pendingPushTap';
 import {
   CALL_PUSH_ACTION_DECLINE,
   CALL_PUSH_ACTION_JOIN,
@@ -129,6 +133,30 @@ export function usePushNotifications() {
 
     const handleNotificationResponse = (response: Notifications.NotificationResponse) => {
       const data = response.notification.request.content.data;
+      // The tap a server switch already opened after its restart, delivered again.
+      if (tapAlreadyHandled(response.notification.request.identifier)) return;
+      // A push from another server the phone is signed in to: switch to it and
+      // finish the tap there once the app is back. It belongs to that server,
+      // so nothing here (catch-up record, routing) acts on it.
+      const target = pushServerTarget(
+        data?.server,
+        [
+          { url: DEFAULT_CONVEX_URL, webOrigin: null, isDefault: true },
+          ...readServerList().servers.map((s) => ({ url: s.url, webOrigin: s.webOrigin, isDefault: false })),
+        ],
+        BOOT_SERVER.convexUrl,
+      );
+      if (target.kind === 'switch') {
+        stashPendingTap({
+          id: response.notification.request.identifier,
+          server: String(data.server).toLowerCase(),
+          at: Date.now(),
+          actionIdentifier: response.actionIdentifier,
+          data: data as Record<string, unknown>,
+        });
+        void switchServer(target.isDefault ? null : target.url, target.webOrigin);
+        return;
+      }
       // A tap is proof of delivery even when the app never saw the arrival —
       // the cold-start path is exactly the case the replay must not repeat.
       recordRef.current(data);
@@ -231,6 +259,18 @@ export function usePushNotifications() {
       responseListener.current?.remove();
     };
   }, []);
+
+  // The tap a switch to this server was made for (above): finished once the
+  // app is back on the server it named and signed in to it.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const tap = takePendingTap(BOOT_SERVER.convexUrl);
+    if (!tap) return;
+    handleRef.current({
+      actionIdentifier: tap.actionIdentifier,
+      notification: { request: { identifier: tap.id, content: { data: tap.data } } },
+    } as unknown as Notifications.NotificationResponse);
+  }, [isAuthenticated]);
 
   return {
     pushToken,
