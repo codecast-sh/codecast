@@ -13,7 +13,7 @@ import { pointCodecastDir } from "../test-helpers/codecastDir.js";
 import { homeProjectsOnly } from "../cloud/mirror/runner.js";
 import { wakeCloudHost } from "../cloud/prepare.js";
 import { runDataSync } from "../dataSync/command.js";
-import { mayAnswerLocalRead } from "../repoMirror.js";
+import { mayAnswerLocalRead, type GitRunner } from "../repoMirror.js";
 import { buildStableContext, prepareLaunchStableContext, refreshStableCache } from "../stableContext.js";
 import { VaultMirror, type VaultMirrorTransport } from "../vault/vaultMirror.js";
 import { addVault, setVaultMirroring } from "../vault/vaultRegistry.js";
@@ -158,6 +158,33 @@ describe("worktree publish", () => {
     expect(sent).toEqual([]);
     await publishWorktrees(path.join(home, "repo"));
     expect(sent.length).toBeGreaterThan(0);
+  });
+
+  test("out of budget, the git read in flight is ended and nothing is sent", async () => {
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ auth_token: ME.token, convex_url: ME.url, user_id: ME.user }));
+    const repo = path.join(home, "repo");
+    // A git that answers from memory, so the read reaches the worktree's status long before any budget.
+    const git = (status: GitRunner): GitRunner => async (cwd, args, signal) => {
+      const key = args.join(" ");
+      if (key === "rev-parse --path-format=absolute --git-common-dir") return `${repo}/.git\n`;
+      if (key === "worktree list --porcelain") return `worktree ${repo}\nHEAD aaaa111\nbranch refs/heads/main\n`;
+      if (args[0] === "status") return status(cwd, args, signal);
+      throw new Error(`no answer for git ${key}`);
+    };
+    const quick = git(async () => "");
+    await publishWorktrees(repo, 5000, quick);
+    const whole = sent.length;
+    expect(whole).toBeGreaterThan(0);
+    // A read that outlasts any budget, as a patch comparison across thousands of commits does.
+    let stalled: AbortSignal | undefined;
+    await publishWorktrees(repo, 250, git((_cwd, _args, signal) => {
+      stalled = signal;
+      return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }));
+    expect(stalled?.aborted).toBe(true);
+    // The cut read sent nothing, then or later: after one more whole publish, only the two whole ones were sent.
+    await publishWorktrees(repo, 5000, quick);
+    expect(sent.length).toBe(whole * 2);
   });
 });
 

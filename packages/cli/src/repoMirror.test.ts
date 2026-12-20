@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { answerLocalRead, buildRepoMirror, LOCAL_READ_DECLINE_SPREAD_MS, refsFingerprint, repositoryKeyFor, shouldSendDecline } from "./repoMirror.js";
+import { answerLocalRead, buildRepoMirror, LOCAL_READ_DECLINE_SPREAD_MS, refsFingerprint, repositoryKeyFor, runGit, shouldSendDecline } from "./repoMirror.js";
 
 // The rows a checkout publishes must be the rows GitHub would have written:
 // same keys, same payload fields. These tests build a real repository and
@@ -49,6 +49,16 @@ describe("repositoryKeyFor", () => {
   test("another host keeps its last two segments; no remote falls back to the folder", () => {
     expect(repositoryKeyFor("/x/demo", "https://gitlab.com/group/sub/thing.git")).toBe("sub/thing");
     expect(repositoryKeyFor("/x/MyRepo", undefined)).toBe("local/myrepo");
+  });
+});
+
+describe("runGit", () => {
+  test("a read ends when its signal aborts, not when git would", async () => {
+    const stop = new AbortController();
+    // hash-object waits on a stdin nobody writes, so only the signal ends it.
+    const read = runGit(dir, ["hash-object", "--stdin"], stop.signal);
+    stop.abort();
+    await expect(read).rejects.toMatchObject({ name: "AbortError" });
   });
 });
 

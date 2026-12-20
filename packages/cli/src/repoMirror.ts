@@ -44,7 +44,8 @@ const NUL = "\x00";
 const RS = "\x1e";
 const US = "\x1f";
 
-export type GitRunner = (cwd: string, args: string[]) => Promise<string>;
+/** `signal` ends the read early; a runner that takes none simply runs to its end. */
+export type GitRunner = (cwd: string, args: string[], signal?: AbortSignal) => Promise<string>;
 
 export interface MirrorRow {
   kind: string;
@@ -80,11 +81,13 @@ export interface RepoMirror {
   commits: MirrorCommit[];
 }
 
-export async function runGit(cwd: string, args: string[]): Promise<string> {
+/** With `signal`, the read ends when it aborts: the running git is killed. */
+export async function runGit(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
     encoding: "utf-8",
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 32 * 1024 * 1024,
+    signal,
   });
   return stdout;
 }
