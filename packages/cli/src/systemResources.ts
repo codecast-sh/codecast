@@ -291,12 +291,22 @@ export async function readHostPressure(): Promise<{ load1?: number; cpuCount?: n
   return { load1: os.loadavg()[0], cpuCount: os.cpus().length, memoryPressure };
 }
 
+/** This machine's memory now, in the shape the room rule reads (roomOf): the
+ * memory half of a resource report, cheap enough to take every few seconds. */
+export async function sampleMemory(at = Date.now()) {
+  const memoryTotal = os.totalmem();
+  const memory = await readMemory(memoryTotal);
+  return {
+    at, memoryTotal, memoryAvailable: os.freemem(), memoryAvailableIsEstimate: process.platform !== "linux" || !("memoryAvailable" in memory),
+    ...memory,
+  };
+}
+
 export async function collectMachineResources(deviceId: string, snapshot: Map<number, ProcessInfo> | undefined, sessions: Map<string, number>): Promise<MachineResourceSnapshot> {
   const start = Date.now();
   // Durations come from the monotonic clock: a wall clock stepped back mid-capture made this negative, and the server refuses a negative measurement.
   const startedMono = performance.now();
-  const memoryTotal = os.totalmem();
-  const memory = await readMemory(memoryTotal);
+  const memory = await sampleMemory(start);
   const cpu = cpuPercent();
   const counters = await readIo();
   const ioAt = Date.now();
@@ -305,9 +315,9 @@ export async function collectMachineResources(deviceId: string, snapshot: Map<nu
   return {
     version: 1, deviceId, platform: process.platform,
     sample: {
-      at: start, memoryTotal, memoryAvailable: os.freemem(), memoryAvailableIsEstimate: process.platform !== "linux" || !("memoryAvailable" in memory),
+      ...memory,
       load1: os.loadavg()[0], logicalCpus: os.cpus().length, ...(snapshot ? { processCount: snapshot.size } : {}),
-      ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...memory, ...rates,
+      ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...rates,
     },
     ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), simulatorHolders())))),
     collectionDurationMs: Math.round(performance.now() - startedMono),

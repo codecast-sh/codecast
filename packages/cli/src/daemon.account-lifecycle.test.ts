@@ -64,7 +64,7 @@ function harness() {
   const switchContinues = new SwitchContinueQueue({
     now: () => state.now,
     deviceId: () => "local",
-    sample: () => ({ ...state.sample, at: state.now }),
+    sample: async () => ({ ...state.sample, at: state.now }),
     parkOf: (conversation) => state.parks.get(conversation) ?? { owed: true, mark: `limit:${conversation}` },
     enqueue: async (conversation, clientId) => { await sync.enqueueUserMessage(conversation, "continue", clientId); return true; },
     log: () => {},
