@@ -27,11 +27,14 @@
 // one server while it is not the one loaded (its sealed access headers and its
 // remembered certificate) is parked under its own origin and brought back when
 // it is loaded again, never read by another. Sign-in lives in the web app's own
-// per-origin storage and a switch never clears it; only removing a server does.
+// per-origin storage and a switch never clears it; only removing a server does,
+// and for the loaded one that happens at the next start, before any window loads
+// (serverStorage.js): its page would write the storage again until then.
 //
 // Kept free of electron so it is unit-testable (customServer.test.js); main.js
 // supplies BrowserWindow, dialog, settings and the relaunch.
 const { PROD_URL, LOCAL_DEV_URL } = require("./shellAuthority");
+const { pendingClearPatch, settlePendingClears } = require("./serverStorage");
 
 /**
  * The https origin an address names, or null. `bareHost` lets a typed
@@ -235,9 +238,10 @@ function askAddress(BrowserWindow, current) {
 
 /**
  * The menu's actions. `current` is the custom server this run loads (or null),
- * `envUrl` is CODECAST_URL, `settings` is settingsFile, `relaunch` restarts the
- * app (it may return a promise), `clearStorage(origins, keepHosts)` drops the web storage of those origins and the cookies of every host but `keepHosts`, and
- * `refresh` rebuilds the menu after a change that needs no relaunch.
+ * `envUrl` is CODECAST_URL, `settings` is settingsFile, `relaunch` restarts the app (it may return a
+ * promise), `clearStorage(origins, keepHosts)` drops the web storage of those
+ * origins and the cookies of every host but `keepHosts`, and `refresh` rebuilds
+ * the menu after a change that needs no relaunch.
  */
 function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearStorage, refresh, current, envUrl }) {
   let busy = false;
@@ -322,9 +326,7 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
 
   const forget = once(async (origin) => {
     if (await envWins()) return;
-    const stored = settings.load();
-    const patch = forgetPatch(stored, origin);
-    if (!patch) return;
+    if (!forgetPatch(settings.load(), origin)) return;
     const { response } = await dialog.showMessageBox({
       type: "warning",
       message: `Remove ${origin}?`,
@@ -334,18 +336,28 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
       cancelId: 0,
     });
     if (response !== 1) return;
-    const origins = serverOrigins(stored, origin);
-    const keepHosts = sharedHosts(stored, origin);
-    settings.update(patch);
-    try {
-      await clearStorage?.(origins, keepHosts);
-    } finally {
-      if (origin === current) relaunch();
-      else refresh?.();
+    // The dialog can stay open a long while: what it is applied to is read again, not what the menu was built from.
+    const stored = settings.load();
+    const patch = forgetPatch(stored, origin);
+    if (!patch) return;
+    const record = { origins: serverOrigins(stored, origin), keepHosts: [...sharedHosts(stored, origin)].sort() };
+    // The server leaves the list and its clear is recorded in one write: a crash after it still clears at the next start.
+    settings.update({ ...patch, ...pendingClearPatch(stored, record) });
+    // The loaded server's page keeps writing its storage until the process is gone, so its clear waits for the next start, before any window loads.
+    if (origin === current) return void (await relaunch());
+    const failed = await settlePendingClears({ settings, clearStorage, only: record });
+    if (failed) {
+      await dialog.showMessageBox({
+        type: "warning",
+        message: `Couldn't finish signing out of ${origin}`,
+        detail: `${origin} is removed from the list, but some of its stored data is still on this computer. Codecast will try again the next time it starts.`,
+        buttons: ["OK"],
+      });
     }
+    refresh?.();
   });
 
-  return { choose, use, forget, reset: use.bind(null, null) };
+  return { choose, use, forget };
 }
 
 module.exports = { normalizeServerUrl, storedServer, knownServers, switchPatch, forgetPatch, serverOrigins, sharedHosts, resolveServer, serverPromptUrl, promptAnswer, createServerSwitch };

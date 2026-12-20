@@ -96,7 +96,7 @@ const { createComputerPermissions, resolveCli, runCli } = require("./computerPer
 const { createDaemonSetup } = require("./daemonSetup");
 const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
 const { resolveServer, createServerSwitch, knownServers } = require("./customServer");
-const { clearServerStorage } = require("./serverStorage");
+const { clearServerStorage, settlePendingClears } = require("./serverStorage");
 const { createSettingsFile } = require("./settingsFile");
 const { createDeviceMute } = require("./deviceMute");
 const { createEditUndo } = require("./editUndo");
@@ -193,15 +193,33 @@ async function relaunchApp() {
 // Codecast > Server: the only way to add or pick a self-hosted server, since
 // its origin gets the bridge. Switching relaunches into the chosen server and
 // keeps every server's own sign-in; only Remove clears one server's storage.
+const clearStorage = (origins, keepHosts) => clearServerStorage(session.defaultSession, origins, keepHosts);
 const serverSwitch = createServerSwitch({
   BrowserWindow,
   dialog,
   settings: settingsFile,
   relaunch: relaunchApp,
-  clearStorage: (origins, keepHosts) => clearServerStorage(session.defaultSession, origins, keepHosts),
+  clearStorage,
   refresh: () => buildAppMenu(),
   current: CUSTOM_SERVER,
   envUrl: process.env.CODECAST_URL,
+});
+// Removing the server a run loaded leaves its clear to the next start, since its
+// page keeps writing until the process is gone (serverStorage.js). It runs once
+// the app is ready and before anything below opens a window or handles a click.
+// A clear that fails keeps its record for the start after, and one that hangs
+// does not hold the windows back past CLEAR_WAIT_MS.
+const CLEAR_WAIT_MS = 10_000;
+const serverStorageReady = app.whenReady().then(async () => {
+  let timer;
+  const wait = new Promise((resolve) => { timer = setTimeout(resolve, CLEAR_WAIT_MS); });
+  try {
+    await Promise.race([settlePendingClears({ settings: settingsFile, clearStorage }), wait]);
+  } catch (err) {
+    console.error("pending server clear failed:", err);
+  } finally {
+    clearTimeout(timer);
+  }
 });
 // Codecast > Access Headers…: the headers a self-hosted server's access proxy
 // wants, sealed in settings.json and sent to its exact origins only
@@ -3965,7 +3983,7 @@ osPermissions.listenForClicks((payload) => {
   let target = null;
   try { target = JSON.parse(payload); } catch {}
   const route = target && sanitizeTabPath(target.route);
-  if (route) app.whenReady().then(() => openNotificationTarget({ route, kind: target.kind || null }));
+  if (route) serverStorageReady.then(() => openNotificationTarget({ route, kind: target.kind || null }));
 });
 shellIpc.handle("get-os-permissions", () => osPermissions.getAll());
 shellIpc.handle("request-os-permission", (_e, kind) => osPermissions.request(String(kind)));
@@ -4243,7 +4261,7 @@ app.on("web-contents-created", (_event, contents) => {
   deviceMute.apply(contents);
 });
 
-app.whenReady().then(() => {
+serverStorageReady.then(() => {
   // Before any window loads the server, so its first request carries them.
   accessHeaders.installInjection(session.defaultSession, accessHeaders.resolveAccess({ settings: loadFullSettings(), customServer: CUSTOM_SERVER, vault: headerVault }));
 

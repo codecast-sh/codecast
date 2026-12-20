@@ -183,7 +183,7 @@ class FakeWindow {
 
 const cursorReads = { count: 0 };
 
-function fakeElectron({ packaged = false } = {}) {
+function fakeElectron({ packaged = false, profile = {} } = {}) {
   let ready;
   let resolveReady;
   ready = new Promise((resolve) => { resolveReady = resolve; });
@@ -224,6 +224,8 @@ function fakeElectron({ packaged = false } = {}) {
       order.push("relaunch");
     },
     exit(code) {
+      // The page that was loaded until now gets its last writes in before the process is gone.
+      hooks.onExit?.();
       order.push(`exit:${code}`);
     },
   };
@@ -235,9 +237,12 @@ function fakeElectron({ packaged = false } = {}) {
   const cleared = [];
   // The default session's storage as Chromium keeps it: cookies (domain, hostOnly,
   // path, name) and one row per origin and storage type, plus every clear asked.
-  const jar = [];
-  const storage = [];
+  // `profile` carries them over a restart, as the profile directory does: pass the same one to the next loadShell.
+  const jar = profile.jar ?? [];
+  const storage = profile.storage ?? [];
   const clears = [];
+  // What a test hangs on the run: `onExit` is the page writing storage just before the process ends.
+  const hooks = {};
   const beforeSend = [];
   const hostOf = (url) => new URL(url).hostname;
   const bare = (c) => c.domain.replace(/^\./, "");
@@ -320,7 +325,7 @@ function fakeElectron({ packaged = false } = {}) {
     powerMonitor: { on: noop },
     desktopCapturer: { getSources: async () => [] },
   };
-  return { electron, windows, handlers, listeners, shortcuts, focus, menus, dialogs, cleared, jar, storage, clears, beforeSend, order, resolveReady };
+  return { electron, windows, handlers, listeners, shortcuts, focus, menus, dialogs, cleared, jar, storage, clears, beforeSend, order, hooks, resolveReady };
 }
 
 /**
@@ -368,8 +373,8 @@ const harness = {
    * own "there is no window, make one" path. `packaged` is what the shell
    * reads off app.isPackaged: an installed build rather than a from-source run.
    */
-  loadShell(settings = {}, { packaged = false } = {}) {
-    const rig = fakeElectron({ packaged });
+  loadShell(settings = {}, { packaged = false, profile } = {}) {
+    const rig = fakeElectron({ packaged, profile });
     fs.writeFileSync(path.join(harness.userData, "settings.json"), JSON.stringify(settings));
     require.cache[ELECTRON] = { id: ELECTRON, filename: ELECTRON, loaded: true, exports: rig.electron };
     delete require.cache[MAIN];

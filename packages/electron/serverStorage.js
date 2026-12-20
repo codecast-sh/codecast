@@ -8,6 +8,13 @@
 // owns, host-only or set with Domain=<the host> (an access proxy's, sent to the
 // host and its subdomains), and not a parent domain's or anything of a host
 // something else still uses.
+//
+// The clear of the server a run loads cannot happen in that run: its page keeps
+// writing (a token refresh, a Dexie write, a service worker, a Set-Cookie) until
+// the process is gone. So Remove records it in settings.json as `pendingClear`
+// and relaunches, and main.js settles the records in whenReady before any window
+// loads. A record is dropped only after its clear went through, so one that
+// fails, or a crash before it runs, is tried again at the next start.
 
 // Every storage type clearStorageData knows except cookies.
 const NON_COOKIE_STORAGES = ["filesystem", "indexdb", "localstorage", "shadercache", "serviceworkers", "cachestorage"];
@@ -35,4 +42,50 @@ async function clearServerStorage(ses, origins, keepHosts = new Set()) {
   }
 }
 
-module.exports = { NON_COOKIE_STORAGES, clearServerStorage };
+const isOrigin = (value) => typeof value === "string" && URL.canParse(value) && new URL(value).protocol === "https:" && new URL(value).origin === value;
+const keyOf = (record) => JSON.stringify([record.origins, record.keepHosts]);
+
+/** The clears waiting in settings.json, well formed ones only: https origins to clear and host names whose cookies stay. */
+function pendingClears(settings) {
+  const list = Array.isArray(settings?.pendingClear) ? settings.pendingClear : [];
+  const out = [];
+  for (const record of list) {
+    if (!record || typeof record !== "object") continue;
+    const origins = Array.isArray(record.origins) ? record.origins.filter(isOrigin) : [];
+    if (!origins.length) continue;
+    const keepHosts = Array.isArray(record.keepHosts) ? record.keepHosts.filter((host) => typeof host === "string" && host) : [];
+    out.push({ origins, keepHosts });
+  }
+  return out;
+}
+
+/** The settings.json patch that adds `record` to the waiting clears: merged with them, never replacing them. */
+function pendingClearPatch(settings, record) {
+  const waiting = pendingClears(settings);
+  return { pendingClear: waiting.some((other) => keyOf(other) === keyOf(record)) ? waiting : [...waiting, record] };
+}
+
+/**
+ * Runs the waiting clears (or just `only`) one at a time and drops each record
+ * once its clear went through. Settings are read again for every drop, so a
+ * record added meanwhile stays. Never throws: a clear or a write that fails
+ * leaves its record for the next start. Resolves to how many failed.
+ */
+async function settlePendingClears({ settings, clearStorage, only, log = console.error }) {
+  if (!clearStorage) return 0;
+  let failed = 0;
+  for (const record of pendingClears(settings.load())) {
+    if (only && keyOf(only) !== keyOf(record)) continue;
+    try {
+      await clearStorage(record.origins, new Set(record.keepHosts));
+      const left = pendingClears(settings.load()).filter((other) => keyOf(other) !== keyOf(record));
+      settings.update({ pendingClear: left.length ? left : undefined });
+    } catch (err) {
+      failed++;
+      log(`could not clear the storage of ${record.origins.join(", ")}; trying again at the next start:`, err);
+    }
+  }
+  return failed;
+}
+
+module.exports = { NON_COOKIE_STORAGES, clearServerStorage, pendingClears, pendingClearPatch, settlePendingClears };

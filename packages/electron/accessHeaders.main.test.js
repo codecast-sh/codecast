@@ -11,7 +11,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 
 const MAIN = readFileSync(join(__dirname, "main.js"), "utf8");
-const READY = MAIN.indexOf("app.whenReady().then(() => {");
+const READY = MAIN.indexOf("serverStorageReady.then(() => {");
 
 test("the hook is installed in the startup block before any window is created", () => {
   assert.ok(READY > 0);

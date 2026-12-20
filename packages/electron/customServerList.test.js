@@ -122,7 +122,8 @@ test("forgetting a server drops it and what it parked, and leaves the others", (
 });
 
 // A stand-in for the dialog, the settings file and the app.
-function rig({ settings = {}, current = null, envUrl, confirm = 1 } = {}) {
+// `whileAsking` runs while a dialog is open, as something else changing the settings would; `clear` stands in for the storage clear.
+function rig({ settings = {}, current = null, envUrl, confirm = 1, whileAsking, clear } = {}) {
   const boxes = [];
   const store = { ...settings };
   const cleared = [];
@@ -130,10 +131,10 @@ function rig({ settings = {}, current = null, envUrl, confirm = 1 } = {}) {
   let refreshes = 0;
   const sw = createServerSwitch({
     BrowserWindow: class extends EventEmitter {},
-    dialog: { showMessageBox: async (opts) => { boxes.push(opts); return { response: opts.buttons.length > 1 ? confirm : 0 }; } },
+    dialog: { showMessageBox: async (opts) => { boxes.push(opts); whileAsking?.(store); return { response: opts.buttons.length > 1 ? confirm : 0 }; } },
     settings: { load: () => store, update: (patch) => Object.assign(store, patch) },
     relaunch: () => { relaunches++; },
-    clearStorage: async (origins) => { cleared.push(origins); },
+    clearStorage: async (origins, keepHosts) => { await clear?.(origins, keepHosts); cleared.push(origins); },
     refresh: () => { refreshes++; },
     current,
     envUrl,
@@ -203,7 +204,7 @@ test("with CODECAST_URL set a switch only says the variable wins", async () => {
   assert.deepEqual(r.cleared, []);
 });
 
-test("forgetting a server confirms, signs out of that server only, and relaunches only when it is the active one", async () => {
+test("forgetting a server that is not loaded confirms, signs out of that server only and keeps the app running", async () => {
   const vault = fakeVault();
   const a = { ...settingsWith(A, vault, "token-for-a"), customServerAccess: sealAccess({ origin: A, convex: CONVEX_A, headers: pairs("t"), vault }) };
   const settings = { ...a, ...switchPatch(a, B) }; // B active, A parked
@@ -215,15 +216,75 @@ test("forgetting a server confirms, signs out of that server only, and relaunche
   assert.deepEqual(r.cleared, [[A, CONVEX_A]], "A's web origin and its convex origin, and nothing of B's");
   assert.deepEqual(knownServers(r.store), [B]);
   assert.equal(r.store.customServer, B);
+  assert.equal(r.store.pendingClear, undefined, "the record is dropped once the clear went through");
   assert.equal(r.relaunches(), 0);
   assert.equal(r.refreshes(), 1, "the menu is rebuilt without it");
+});
 
-  const now = rig({ settings: r.store, current: B });
-  await now.sw.forget(B);
-  assert.deepEqual(now.cleared, [[B]]);
-  assert.equal(now.store.customServer, undefined);
-  assert.deepEqual(knownServers(now.store), []);
-  assert.equal(now.relaunches(), 1);
+test("forgetting the loaded server records the clear and relaunches: its page is still running, so nothing is cleared yet", async () => {
+  const r = rig({ settings: { customServer: A, servers: { [B]: {} } }, current: A });
+  await r.sw.forget(A);
+  assert.deepEqual(r.cleared, [], "a page that still runs could write its storage again");
+  assert.equal(r.store.customServer, undefined);
+  assert.deepEqual(knownServers(r.store), [B]);
+  assert.deepEqual(r.store.pendingClear, [{ origins: [A], keepHosts: ["b.example.com", "codecast.sh"] }]);
+  assert.equal(r.relaunches(), 1);
+});
+
+test("a removal while the loaded server's clear is waiting runs only its own record", async () => {
+  const C = "https://c.example.com";
+  const first = rig({ settings: { customServer: A, servers: { [C]: {} } }, current: A });
+  await first.sw.forget(A);
+  const second = rig({ settings: first.store, current: A });
+  await second.sw.forget(C);
+  assert.deepEqual(second.cleared, [[C]], "the loaded server's page may still be running");
+  assert.deepEqual(second.store.pendingClear.map((record) => record.origins), [[A]]);
+});
+
+test("a clear that failed earlier and a removal of the loaded server both wait for the restart", async () => {
+  const C = "https://c.example.com";
+  const fails = rig({ settings: { customServer: A, servers: { [C]: {} } }, current: A, clear: async () => { throw new Error("busy"); } });
+  await fails.sw.forget(C);
+  const loaded = rig({ settings: fails.store, current: A });
+  await loaded.sw.forget(A);
+  assert.deepEqual(loaded.store.pendingClear.map((record) => record.origins), [[C], [A]], "merged, not overwritten");
+  assert.deepEqual(loaded.cleared, []);
+  assert.equal(loaded.relaunches(), 1);
+});
+
+test("a removal reads the settings again after the confirm, so a change made meanwhile is not undone", async () => {
+  const C = "https://c.example.com";
+  const CONVEX_B = "https://api.b.example.com";
+  const r = rig({
+    settings: { customServer: A, servers: { [B]: {} } },
+    current: A,
+    whileAsking: (store) => {
+      store.servers = { ...store.servers, [C]: {} };
+      store.servers[B] = { access: { origin: B, convex: CONVEX_B, headers: [] } };
+    },
+  });
+  await r.sw.forget(B);
+  assert.deepEqual(knownServers(r.store), [C, A], "the server added while the dialog was open stays");
+  assert.deepEqual(r.cleared, [[B, CONVEX_B]], "and the Convex address saved meanwhile goes with it");
+});
+
+test("a removal of a server that went meanwhile does nothing", async () => {
+  const r = rig({ settings: { customServer: A, servers: { [B]: {} } }, current: A, whileAsking: (store) => { store.servers = {}; } });
+  await r.sw.forget(B);
+  assert.deepEqual(r.cleared, []);
+  assert.equal(r.store.pendingClear, undefined);
+});
+
+test("a clear that fails is told to the person and left to run again at the next start, not thrown", async () => {
+  const r = rig({ settings: { customServer: A, servers: { [B]: {} } }, current: A, clear: async () => { throw new Error("storage busy"); } });
+  await r.sw.forget(B);
+  assert.deepEqual(knownServers(r.store), [A], "the server has left the list");
+  assert.deepEqual(r.store.pendingClear, [{ origins: [B], keepHosts: ["a.example.com", "codecast.sh"] }], "its record stays");
+  const box = r.boxes.at(-1);
+  assert.equal(box.type, "warning");
+  assert.match(box.message, /b\.example\.com/);
+  assert.match(box.detail, /next time/i);
+  assert.equal(r.refreshes(), 1);
 });
 
 test("declining the removal clears and forgets nothing", async () => {

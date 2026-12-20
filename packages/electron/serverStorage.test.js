@@ -2,10 +2,11 @@
 //
 // What clearServerStorage asks of a session: every storage type but cookies by
 // origin, then only the removed host's own cookies by hand (host-only ones and
-// ones set with Domain=<the host>).
+// ones set with Domain=<the host>), and the pending-clear records that carry a
+// removal over a restart.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { NON_COOKIE_STORAGES, clearServerStorage } = require("./serverStorage");
+const { NON_COOKIE_STORAGES, clearServerStorage, pendingClears, pendingClearPatch, settlePendingClears } = require("./serverStorage");
 
 function session(jar) {
   const calls = [];
@@ -66,4 +67,65 @@ test("a host to spare keeps its cookies but its storage still goes", async () =>
   const ses = session([{ name: "a", domain: "a.example.com", hostOnly: true, path: "/" }]);
   await clearServerStorage(ses, ["https://a.example.com:8443"], new Set(["a.example.com"]));
   assert.deepEqual(ses.calls.map((c) => c[0]), ["clear"]);
+});
+
+const A = "https://a.example.com";
+const B = "https://b.example.com";
+const store = (initial = {}) => {
+  const settings = { ...initial };
+  return { settings, file: { load: () => settings, update: (patch) => Object.assign(settings, patch) } };
+};
+
+test("a pending clear keeps only well formed https origins and host names, whatever the file holds", () => {
+  assert.deepEqual(pendingClears({}), []);
+  assert.deepEqual(pendingClears({ pendingClear: "x" }), []);
+  assert.deepEqual(pendingClears({ pendingClear: [null, 3, { origins: "x" }, { origins: ["http://a.example.com", "nope", A], keepHosts: ["codecast.sh", 4, ""] }, { origins: [] }] }), [{ origins: [A], keepHosts: ["codecast.sh"] }]);
+});
+
+test("a new pending clear is added to the ones already waiting, and the same one twice is one", () => {
+  const first = { origins: [A], keepHosts: ["codecast.sh"] };
+  const second = { origins: [B], keepHosts: ["a.example.com"] };
+  assert.deepEqual(pendingClearPatch({}, first), { pendingClear: [first] });
+  assert.deepEqual(pendingClearPatch({ pendingClear: [first] }, second), { pendingClear: [first, second] });
+  assert.deepEqual(pendingClearPatch({ pendingClear: [first] }, { origins: [A], keepHosts: ["codecast.sh"] }), { pendingClear: [first] });
+});
+
+test("a pending clear is dropped from settings only once its clear went through", async () => {
+  const first = { origins: [A], keepHosts: ["codecast.sh"] };
+  const second = { origins: [B], keepHosts: [] };
+  const { settings, file } = store({ pendingClear: [first, second] });
+  const seen = [];
+  const failed = await settlePendingClears({ settings: file, log() {}, clearStorage: async (origins, keep) => { seen.push([origins, [...keep]]); if (origins[0] === A) throw new Error("busy"); } });
+  assert.equal(failed, 1);
+  assert.deepEqual(seen, [[[A], ["codecast.sh"]], [[B], []]], "one failing record does not stop the next");
+  assert.deepEqual(settings.pendingClear, [first], "the failed one waits for the next start");
+  assert.equal(await settlePendingClears({ settings: file, clearStorage: async () => {} }), 0);
+  assert.equal(settings.pendingClear, undefined);
+});
+
+test("settling only one record leaves the others for the next start", async () => {
+  const first = { origins: [A], keepHosts: [] };
+  const second = { origins: [B], keepHosts: [] };
+  const { settings, file } = store({ pendingClear: [first, second] });
+  const seen = [];
+  await settlePendingClears({ settings: file, only: second, clearStorage: async (origins) => { seen.push(origins); } });
+  assert.deepEqual(seen, [[B]]);
+  assert.deepEqual(settings.pendingClear, [first]);
+});
+
+test("a record added while a clear runs is not lost when the finished one is dropped", async () => {
+  const first = { origins: [A], keepHosts: [] };
+  const added = { origins: [B], keepHosts: [] };
+  const { settings, file } = store({ pendingClear: [first] });
+  await settlePendingClears({ settings: file, clearStorage: async () => { Object.assign(settings, pendingClearPatch(settings, added)); } });
+  assert.deepEqual(settings.pendingClear, [added]);
+});
+
+test("settings that cannot be written leave the record to run again, without throwing", async () => {
+  const first = { origins: [A], keepHosts: [] };
+  const settings = { pendingClear: [first] };
+  const logged = [];
+  const failed = await settlePendingClears({ settings: { load: () => settings, update: () => { throw new Error("disk full"); } }, log: (...args) => logged.push(args), clearStorage: async () => {} });
+  assert.equal(failed, 1);
+  assert.equal(logged.length, 1);
 });

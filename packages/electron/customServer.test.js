@@ -214,14 +214,14 @@ test("choosing the server this run already loads writes nothing, so its saved ac
 
 test("Use codecast.sh clears the stored server after a confirm that defaults to Cancel", async () => {
   const r = rig({ reply: "cancel", confirm: 1, current: "https://codecast.example.com", stored: { customServer: "https://codecast.example.com" } });
-  await r.sw.reset();
+  await r.sw.use(null);
   const box = r.boxes[0];
   assert.equal(box.buttons[box.defaultId], "Cancel");
   assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined, customServerCert: undefined, servers: { "https://codecast.example.com": {} } }]);
   assert.equal(r.relaunches(), 1);
 
   const none = rig({ reply: "cancel", confirm: 1, current: null });
-  await none.sw.reset();
+  await none.sw.use(null);
   assert.deepEqual(none.boxes, []);
   assert.deepEqual(none.writes, []);
 });
