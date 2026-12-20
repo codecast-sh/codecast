@@ -10,7 +10,8 @@
 
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
-import { BOOT_SERVER } from './serverConfig';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from './serverConfig';
+import { nsOf, scopedKey } from './serverList';
 import { sameServer } from './serverUrl';
 import { setServerSourceHeaders } from './serverSources';
 import {
@@ -28,9 +29,18 @@ const WRITE = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_O
 // only Authorization, so injecting access headers there could disclose them.
 const INJECT_ACCESS_HEADERS = Platform.OS === 'ios';
 
+// Each server's headers live under its own key (lib/serverList scopedKey), so
+// a header stored for one server is never read, let alone sent, for another.
+// A server not in the list yet has none.
+function headersKeyFor(serverUrl: string): string | null {
+  const ns = nsOf(readServerList(), serverUrl, DEFAULT_CONVEX_URL);
+  return ns === null ? null : scopedKey(HEADERS_KEY, ns);
+}
+
 function readHeaders(serverUrl: string): AccessHeader[] {
   try {
-    return parseStoredAccessHeaders(SecureStore.getItem(HEADERS_KEY), serverUrl, sameServer);
+    const key = headersKeyFor(serverUrl);
+    return key ? parseStoredAccessHeaders(SecureStore.getItem(key), serverUrl, sameServer) : [];
   } catch {
     return [];
   }
@@ -45,13 +55,18 @@ export function storedAccessHeaders(serverUrl: string): AccessHeader[] {
   return readHeaders(serverUrl);
 }
 
-/** Store `headers` (already validated) for `serverUrl`, or clear them with
- *  null or an empty list. Resolves after deletion; takes effect on the next launch. */
+/** Store `headers` (already validated) for `serverUrl`, which must be in the
+ *  list (storeServer adds it), or clear them with null or an empty list.
+ *  Another server's headers are never touched. Resolves after deletion; takes
+ *  effect on the next launch. The build's own server never has any. */
 export async function storeAccessHeaders(serverUrl: string | null, headers: readonly AccessHeader[] | null): Promise<void> {
-  if (serverUrl && headers && headers.length > 0) {
-    SecureStore.setItem(HEADERS_KEY, serializeAccessHeaders(serverUrl, headers), WRITE);
+  if (!serverUrl) return;
+  const key = headersKeyFor(serverUrl);
+  if (!key) return;
+  if (headers && headers.length > 0) {
+    SecureStore.setItem(key, serializeAccessHeaders(serverUrl, headers), WRITE);
   } else {
-    await SecureStore.deleteItemAsync(HEADERS_KEY);
+    await SecureStore.deleteItemAsync(key);
   }
 }
 

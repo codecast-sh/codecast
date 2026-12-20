@@ -27,6 +27,7 @@ import {
   collectReadKeys, isPurgeable, ownedKeysWhere,
 } from "./idbCacheKeys.native";
 import { readRows, readRowsSync } from "./idbCacheRead.native";
+import { cacheNamespace, pickCacheStorage } from "./cacheNamespace";
 export { _setReadSliceBytes } from "./idbCacheRead.native";
 import { batchStatements, createWriteBehind } from "./idbCacheWriteBehind.native";
 export { readPlan, readPlanSql };
@@ -48,11 +49,8 @@ let sqliteBacked = false;
 let testCacheDb: any = null;
 try {
   const kv = require("expo-sqlite/kv-store");
-  Storage = kv.default;
+  ({ storage: Storage, pending: PendingStorage } = pickCacheStorage(kv, cacheNamespace()));
   sqliteBacked = Storage != null;
-  PendingStorage = typeof kv.SQLiteStorage === "function"
-    ? new kv.SQLiteStorage("codecast-pending-input")
-    : kv.default;
 } catch {
   // Tests can't reach this require with bun's mock.module (it intercepts the
   // ESM path only), so the suite injects an AsyncStorage-compatible shim via
