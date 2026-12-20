@@ -160,6 +160,7 @@ function createAppsHost(deps) {
   let engine = null;
   let platform = null;
   let pendingUrls = [];
+  let pendingArgvs = [];
   // The web app reports Codecast's sign-in (apps.setSignedIn). Until it has,
   // the last value it reported holds, and a computer that never heard counts
   // as signed in, so a first launch does not cover every app.
@@ -478,6 +479,9 @@ function createAppsHost(deps) {
     const held = pendingUrls;
     pendingUrls = [];
     for (const url of held) handleUrl(url);
+    const launches = pendingArgvs;
+    pendingArgvs = [];
+    for (const argv of launches) handleArgv(argv);
     return api;
   }
 
@@ -505,13 +509,16 @@ function createAppsHost(deps) {
   /**
    * A launch or second instance carrying --codecast-app=<slug>: open it. True
    * when it asked for an app. A slug not installed here (a stale shortcut)
-   * brings Codecast forward instead of leaving it hidden.
+   * brings Codecast forward instead of leaving it hidden. Before start() the
+   * launch is held, like a link, since the start-up storage clear can keep the
+   * host from starting for several seconds.
    */
   function handleArgv(argv) {
     const slug = appFromArgv(argv);
     if (!slug) return false;
-    if (engine && registry.get(slug)) open(slug).catch((err) => log(`open ${slug}: ${err.message}`));
-    else if (engine) {
+    if (!engine) pendingArgvs.push(argv);
+    else if (registry.get(slug)) open(slug).catch((err) => log(`open ${slug}: ${err.message}`));
+    else {
       log(`launch for ${slug}: not installed here`);
       if (typeof deps.showCodecast === "function") deps.showCodecast();
     }

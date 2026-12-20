@@ -148,12 +148,19 @@ function sharedHosts(settings, origin) {
 /**
  * What is in use right now, for a waiting clear that was frozen earlier: the
  * origins codecast.sh, every listed server (and its Convex address) and the
- * address this run loads (`loaded`) use, and their host names.
+ * address this run loads (`loaded`) use, and their host names. `held` is the
+ * loaded origin when nothing in the settings uses it (CODECAST_URL names it): a
+ * record naming it waits for a start that does not load it.
  */
 function liveServers(settings, loaded) {
   const origins = originsInUse(settings, null);
-  if (typeof loaded === "string" && URL.canParse(loaded)) origins.add(new URL(loaded).origin);
-  return { origins, hosts: new Set([...origins].map((used) => new URL(used).hostname)) };
+  const held = new Set();
+  if (typeof loaded === "string" && URL.canParse(loaded)) {
+    const origin = new URL(loaded).origin;
+    if (!origins.has(origin)) held.add(origin);
+    origins.add(origin);
+  }
+  return { origins, held, hosts: new Set([...origins].map((used) => new URL(used).hostname)) };
 }
 
 /** Settles the waiting clears (see settlePendingClears) against the settings of now. */
@@ -279,6 +286,7 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
 
   // A clear still waiting for a server about to be loaded runs now, while that server's page is not: otherwise the next start could wipe the sign-in it is about to make.
   // Resolves to whether it is done; when it is not, the person is told and the switch does not happen.
+  // The start-up clear in main.js stops being waited on after 10 s, so it can still be running on this very record. The two runs are harmless together: a clear only removes what is there, a record is dropped by an update that re-reads the settings, and a drop of one already gone leaves the rest.
   async function settledFor(origins) {
     const naming = (record) => record.origins.some((origin) => origins.includes(origin));
     const failed = await settleClears({ settings, clearStorage, where: naming });
