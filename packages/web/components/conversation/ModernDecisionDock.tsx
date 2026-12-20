@@ -44,7 +44,7 @@ const OTHERS_SHOWN = 3;
 /** Another open ask of the same thread, as the card lists it. */
 export type DockedAsk = { key: string; position: number; question: string };
 
-export function ModernDecisionDock({ question, excerpt, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, wordsPlaceholder = WORDS_PLACEHOLDER, thread, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
+export function ModernDecisionDock({ question, excerpt, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, wordsPlaceholder = WORDS_PLACEHOLDER, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
   question: string;
   /** The ask's reasoning as plain text; its first lines show under the question. */
   excerpt?: string;
@@ -67,8 +67,6 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
   onAnswerText?: (text: string) => void;
   /** What the words box says before anything is typed, where its words do something other than answer. */
   wordsPlaceholder?: string;
-  /** The ask's comment thread as one row, which opens the whole thread. */
-  thread?: ReactNode;
   onOpen: () => void;
   /** Its options can be pressed from here. */
   answerable: boolean;
@@ -178,7 +176,6 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
           ))}
         </div>
       )}
-      {thread}
       {others.length > 0 && onPick && (
         <ul className="-mx-2 mt-3 border-t border-sol-border pt-1.5" data-decision-others>
           {rows.map((a) => (
