@@ -134,6 +134,34 @@ describe("a send its machine cannot take goes to the target's fallback workflow"
     expect((await w.dp()).dispatch).toBeUndefined();
   });
 
+  // dp-7510, Dec 20: the Main Mac claimed the send at 06:49, stopped heartbeating minutes later with nothing of the run
+  // reported, and the release waited four hours until someone cut it by hand.
+  test("a send its machine took and then went offline before its run reported anything falls back", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await w.patchDeploy({ created_at: Date.now() - 2 * ONLINE_MS });
+    await w.patchCommand({ claimed_at: Date.now() - ONLINE_MS - 1, claimed_by: "boot-1" });
+    expect(await w.sweep()).toEqual({ moved: ["dp-1 to GitHub"] });
+    expect(await w.dp()).toMatchObject({ note: "Mac - main-mac went offline after it took the send, before its run began: cutting on GitHub", dispatch: { state: "queued", workflow: "cut-cli-release.yml" } });
+    // A daemon whose claim failed open ran it with no claim: the same once its machine has been gone that long.
+    const open = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await open.patchCommand({ executed_at: Date.now() - ONLINE_MS - 1 });
+    expect(await open.sweep()).toEqual({ moved: ["dp-1 to GitHub"] });
+  });
+
+  test("the machine a send fell back from, coming back, runs none of it and its reports change nothing", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await w.patchCommand({ claimed_at: Date.now() - ONLINE_MS - 1, claimed_by: "boot-1" });
+    await w.sweep();
+    const before = await w.dp();
+    const report = (body: Record<string, unknown>) => w.t.mutation(api.deploys.report, { api_token: TOKEN, deploy: "dp-1", device_id: MAC, ...body } as any);
+    await expect(report({ status: "running", sha: sha(2), run_id: undefined })).rejects.toThrow("dp-1 was sent through GitHub");
+    await expect(report({ status: "running", entering: "send" })).rejects.toThrow("dp-1 was sent through GitHub");
+    // Its runner's exit report, once the refused step ended it, says nothing about the deploy either.
+    expect(await report({ exited: 1, output: "dp-1 was sent through GitHub" })).toMatchObject({ short_id: "dp-1", status: "requested" });
+    expect(await w.dp()).toMatchObject({ status: before.status, dispatch: before.dispatch });
+    expect((await w.dp()).entered).toBeUndefined();
+  });
+
   test("a send its machine has begun (a claim that failed open) never falls back", async () => {
     for (const begun of [{ sent_at: Date.now() }, { entered: "send" }]) {
       const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });

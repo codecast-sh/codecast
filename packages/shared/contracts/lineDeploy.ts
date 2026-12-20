@@ -73,9 +73,10 @@ export const normalizeRoleHandle = (s: string | null | undefined): string | null
 };
 
 // A line that says nothing of why a step failed: a warning, a stack frame, a caret under a quoted line, a runtime's
-// version banner, a cut marker, a frame's tail a cut left, the bare exit code, and a wrapper's line that only says what it ran failed (npm's
+// version banner, a cut marker, a frame's tail a cut left, the bare exit code, a runner's line that only repeats the last line as
+// it exited ("exited 1: ...") or only says the run failed ("==> run dp-N: failed"), and a wrapper's line that only says what it ran failed (npm's
 // lifecycle and boilerplate lines, bun's and yarn's "exited with code", make's "Error 1").
-const NOISE = /^(?:(?:npm )?warn\b|warning\b|at\s|\^+$|node\.js v\d|.*characters cut …$|exited \d+$|npm (?:err!?|error) |error:? (?:script|command) ["'`]?\S+["'`]? (?:exited|failed)\b|error command failed\b|elifecycle\b|make(?:\[\d+\])?: \*\*\*|command failed with exit code\b|<anonymous|\S+:\d+$|\S*:\d+:\d+\)$|.*\([^()\s]+:\d+:\d+\)$|[-=_*#.\s]+$)/i;
+const NOISE = /^(?:(?:npm )?warn\b|warning\b|==> run \S+: failed$|exited \d+: |at\s|\^+$|node\.js v\d|.*characters cut …$|exited \d+$|npm (?:err!?|error) |error:? (?:script|command) ["'`]?\S+["'`]? (?:exited|failed)\b|error command failed\b|elifecycle\b|make(?:\[\d+\])?: \*\*\*|command failed with exit code\b|<anonymous|\S+:\d+$|\S*:\d+:\d+\)$|.*\([^()\s]+:\d+:\d+\)$|[-=_*#.\s]+$)/i;
 const CAUSE = /\b(?:required|not found|denied|missing|unauthori[sz]ed|forbidden|permission|no such|not set|expired|already in flight|still waiting|error|failed|fatal|cannot|could not|refused)\b/i;
 const CAUSE_MAX = 240;
 
@@ -101,11 +102,32 @@ export function deployNoteHeadline(note: string | null | undefined): string | nu
   const text = (note ?? "").trim();
   if (!text) return null;
   const [first, ...rest] = text.split("\n");
-  const stop = first.match(/^(Stopped at [^.:]+)\.?$/);
+  // A stop whose named cause says nothing (a note written while a runner's "==> run dp-N: failed" read as the cause)
+  // reads its cause from the log under it again.
+  const stop = first.match(/^(Stopped at [^.:]+)(?:\.|: (.*))?$/);
   if (!stop) return deployCauseLine(first) ?? first.trim();
+  if (stop[2] && deployCauseLine(stop[2])) return first.trim();
   const cause = deployCauseLine(rest.join("\n"));
   return cause ? `${stop[1]}: ${cause}` : `${stop[1]}.`;
 }
+
+/**
+ * How far a line's deploy target is behind main (ct-114502): the sha production runs, as its live reader (a health or
+ * version endpoint) last read it or else its last live deploy, the commits on main after it that touch the target,
+ * and the deploys that failed since it went live, the newest first with the line that says why.
+ */
+export type DeployTargetBehind = {
+  target: string;
+  repository: string;
+  live_sha: string | null;
+  /** When the live reader read live_sha; null when it came from the last live deploy. */
+  read_at: number | null;
+  /** Commits on main after live_sha that touch the target; null when live_sha is not a commit codecast has read on main. */
+  behind: number | null;
+  head_sha: string | null;
+  failed: number;
+  failures: Array<{ short_id: string; sha: string | null; at: number; reason: string | null }>;
+};
 
 /** The steps of a deploy that push a commit out. Gate reads a verdict and Live a health check; neither pushes. */
 export const PUSHING_STEPS: ReadonlySet<string> = new Set(["send", "rollout"]);
