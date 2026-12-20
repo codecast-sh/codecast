@@ -10,6 +10,8 @@ const dom = installModernDom();
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../store/inboxStore");
+const { tickCoarseClocks } = await import("../../hooks/useCoarseNow");
+const { RUN_STALE_MS } = await import("@codecast/shared/contracts/projectRepoLink");
 const { LinkByRemote, ProjectRepoLinks } = await import("./ProjectRepoLinks");
 type Root = ReturnType<typeof createRoot>;
 
@@ -108,13 +110,44 @@ describe("ProjectRepoLinks", () => {
   });
 
   test("while a run goes the row says how far it is and offers neither move nor undo", async () => {
-    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", move_mark: "move:5", moved_count: 40 }) } } as any);
+    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: Date.now(), move_mark: "move:5", moved_count: 40 }) } } as any);
     await mount(<ProjectRepoLinks project={PROJECT} />);
     expect(body().querySelector("[data-repo-link-running=moving]")?.textContent).toContain("40 sessions so far");
     expect(body().querySelector("[data-repo-link-move]")).toBeNull();
     expect(body().querySelector("[data-repo-link-undo]")).toBeNull();
-    await act(async () => { useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "undoing", move_mark: "move:5", moved_count: 12 }) } } as any); });
+    await act(async () => { useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "undoing", run_at: Date.now(), move_mark: "move:5", moved_count: 12 }) } } as any); });
     expect(body().querySelector("[data-repo-link-running=undoing]")?.textContent).toContain("12 sessions left");
+  });
+
+  test("a run whose last page is long past is dead: the row offers Undo again in place of the progress", async () => {
+    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: Date.now() - RUN_STALE_MS - 1000, move_mark: "move:5", moved_count: 40 }) } } as any);
+    await mount(<ProjectRepoLinks project={PROJECT} />);
+    expect(body().querySelector("[data-repo-link-running]")).toBeNull();
+    expect(body().textContent).toContain("Undo move of 40 sessions");
+    await click(body().querySelector("[data-repo-link-undo]"));
+    expect(dispatches.map((d) => d.action)).toEqual(["undoProjectRepoLinkMove"]);
+  });
+
+  test("a dead run with no marker offers the move again and can be unlinked, a live one cannot", async () => {
+    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: Date.now() - RUN_STALE_MS - 1000 }) } } as any);
+    await mount(<ProjectRepoLinks project={PROJECT} />);
+    expect(body().querySelector("[data-repo-link-running]")).toBeNull();
+    expect(body().querySelector("[data-repo-link-move]")).not.toBeNull();
+    const remove = body().querySelector("[data-repo-link-remove]") as HTMLButtonElement;
+    expect(remove.disabled).toBe(false);
+    await act(async () => { useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: Date.now() }) } } as any); });
+    expect((body().querySelector("[data-repo-link-remove]") as HTMLButtonElement).disabled).toBe(true);
+    expect(body().querySelector("[data-repo-link-running=moving]")).not.toBeNull();
+  });
+
+  test("a run that was live when the row drew goes dead as the clock passes, with no data change", async () => {
+    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: Date.now() - RUN_STALE_MS + 40, move_mark: "move:5", moved_count: 2 }) } } as any);
+    await mount(<ProjectRepoLinks project={PROJECT} />);
+    expect(body().querySelector("[data-repo-link-running=moving]")).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 80));
+    await act(async () => { tickCoarseClocks(); });
+    expect(body().querySelector("[data-repo-link-running]")).toBeNull();
+    expect(body().querySelector("[data-repo-link-undo]")).not.toBeNull();
   });
 
   test("a link whose move can be undone cannot be unlinked until it is", async () => {
@@ -134,6 +167,22 @@ describe("ProjectRepoLinks", () => {
     expect(body().textContent).toContain("Undo move of 3 sessions");
     await click(body().querySelector("[data-repo-link-undo]"));
     expect(dispatches.map((d) => d.action)).toEqual(["undoProjectRepoLinkMove"]);
+  });
+
+  test("a done project offers no move, and still offers the undo of one made before", async () => {
+    await mount(<ProjectRepoLinks project={{ ...PROJECT, status: "done" }} />);
+    expect(body().querySelector("[data-repo-link-move]")).toBeNull();
+    expect((body().querySelector("[data-repo-link-remove]") as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => { useInboxStore.setState({ projectRepoLinks: { l1: link({ move_mark: "move:5", moved_count: 3 }) } } as any); });
+    expect(body().textContent).toContain("Undo move of 3 sessions");
+  });
+
+  test("a move that died before moving anything leaves no Undo: the row offers the move again and can be unlinked", async () => {
+    useInboxStore.setState({ projectRepoLinks: { l1: link({ move_run: "moving", run_at: Date.now() - RUN_STALE_MS - 1000, move_mark: "move:5" }) } } as any);
+    await mount(<ProjectRepoLinks project={PROJECT} />);
+    expect(body().querySelector("[data-repo-link-undo]")).toBeNull();
+    expect(body().querySelector("[data-repo-link-move]")).not.toBeNull();
+    expect((body().querySelector("[data-repo-link-remove]") as HTMLButtonElement).disabled).toBe(false);
   });
 
   test("unlinking is one press and dispatches the removal", async () => {

@@ -16,13 +16,17 @@ import { deviceDisplayName } from "@codecast/shared/contracts";
 import {
   repoLinkCandidates,
   repoLinkCountText,
+  repoLinkCanUndo,
   repoLinkHoldsMove,
+  repoLinkRunLive,
   repoLinkTargetKey,
+  takesLinkedSessions,
   targetOfLink,
   type ProjectRepoLinkRow,
   type RepoLinkTarget,
 } from "@codecast/shared/contracts/projectRepoLink";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
+import { useNowWhen } from "../../hooks/useCoarseNow";
 import { useT } from "../../hooks/useI18n";
 import { useInboxStore } from "../../store/inboxStore";
 import { wireTargetOf } from "../../store/projectRepoLinksSlice";
@@ -30,7 +34,7 @@ import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { repoLinkMoveLedger } from "../consequential/repoLinkMoveLedger";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 
-const linkSig = (r: ProjectRepoLinkRow) => `${r.project_id}|${r.repo_key ?? ""}|${r.device_id ?? ""}|${r.folder_path ?? ""}|${r.move_mark ?? ""}|${r.moved_count ?? 0}|${r.move_run ?? ""}|${r.preview ? `${r.preview.nonce}:${r.preview.count}:${r.preview.done}` : ""}`;
+const linkSig = (r: ProjectRepoLinkRow) => `${r.project_id}|${r.repo_key ?? ""}|${r.device_id ?? ""}|${r.folder_path ?? ""}|${r.move_mark ?? ""}|${r.moved_count ?? 0}|${r.move_run ?? ""}|${r.run_at ?? 0}|${r.preview ? `${r.preview.nonce}:${r.preview.count}:${r.preview.done}` : ""}`;
 const button = "inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-cyan focus-visible:outline focus-visible:outline-sol-cyan";
 
 /** What names a link on screen: the repo key, or the folder's path with its machine (named from the roster as it stands). */
@@ -42,7 +46,7 @@ function useTargetName() {
   };
 }
 
-function LinkRow({ link, projectTitle }: { link: ProjectRepoLinkRow; projectTitle: string }) {
+function LinkRow({ link, projectTitle, takes, now }: { link: ProjectRepoLinkRow; projectTitle: string; takes: boolean; now: number }) {
   const t = useT();
   const nameOf = useTargetName();
   // The nonce of the review the person has open: the count that counts is the one the server wrote under it.
@@ -53,7 +57,8 @@ function LinkRow({ link, projectTitle }: { link: ProjectRepoLinkRow; projectTitl
   const wire = wireTargetOf(target);
   const moved = link.moved_count ?? 0;
   const act = useInboxStore.getState;
-  const holds = repoLinkHoldsMove(link);
+  const live = repoLinkRunLive(link, now);
+  const holds = repoLinkHoldsMove(link, now);
   const preview = review && link.preview?.nonce === review ? link.preview : null;
   const counted = preview?.done ? preview : null;
   const open = () => {
@@ -66,17 +71,17 @@ function LinkRow({ link, projectTitle }: { link: ProjectRepoLinkRow; projectTitl
       <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" aria-hidden />
       <span className="min-w-0 truncate font-mono text-xs text-sol-text" title={shown.name}>{shown.name}</span>
       {shown.where && <span className="text-xs text-sol-text-muted">{shown.where}</span>}
-      {link.move_run ? (
+      {live ? (
         <span className="text-xs text-sol-text-muted" data-repo-link-running={link.move_run}>
           {link.move_run === "moving" ? t("Moving: {count, plural, one {# session} other {# sessions}} so far", { count: moved }) : t("Taking back: {count, plural, one {# session} other {# sessions}} left", { count: moved })}
         </span>
-      ) : link.move_mark ? (
+      ) : repoLinkCanUndo(link) ? (
         <button type="button" className={button} data-repo-link-undo onClick={() => { act().undoProjectRepoLinkMove(link.project_id, wire); toast(t("Taking the moved sessions back out")); }}>
-          <Undo2 className="h-3 w-3" aria-hidden />{moved > 0 ? t("Undo move of {count, plural, one {# session} other {# sessions}}", { count: moved }) : t("Undo move")}
+          <Undo2 className="h-3 w-3" aria-hidden />{t("Undo move of {count, plural, one {# session} other {# sessions}}", { count: moved })}
         </button>
-      ) : (
+      ) : takes ? (
         <button type="button" className={button} data-repo-link-move onClick={open}>{t("Move existing sessions")}</button>
-      )}
+      ) : null}
       <button type="button" className={button} aria-label={t("Unlink")} title={holds ? t("Undo the move first") : t("Unlink")} disabled={holds} data-repo-link-remove onClick={() => act().removeProjectRepoLink(link.project_id, wire)}><X className="h-3 w-3" aria-hidden /></button>
       {review && (
         <SwitchReview
@@ -113,7 +118,7 @@ export function LinkByRemote({ onLink, onCancel }: { onLink: (repoKey: string) =
   );
 }
 
-export function ProjectRepoLinks({ project }: { project: { _id: string; title: string } }) {
+export function ProjectRepoLinks({ project }: { project: { _id: string; title: string; status?: string } }) {
   const t = useT();
   const nameOf = useTargetName();
   const [open, setOpen] = useState(false);
@@ -121,7 +126,9 @@ export function ProjectRepoLinks({ project }: { project: { _id: string; title: s
   const all = useCollectionRows<ProjectRepoLinkRow>("projectRepoLinks", { sig: linkSig });
   const mine = useMemo(() => all.filter((l) => String(l.project_id) === String(project._id)), [all, project._id]);
   const heldBy = useMemo(() => new Map(all.map((l) => { const x = targetOfLink(l); return [x ? repoLinkTargetKey(x) : "", String(l.project_id)] as const; })), [all]);
-  const pinned = useMemo(() => new Set(all.filter(repoLinkHoldsMove).map((l) => { const x = targetOfLink(l); return x ? repoLinkTargetKey(x) : ""; })), [all]);
+  // A run's end is a time, not a data change: the clock wakes the rows when a live run goes dead (RUN_STALE_MS, shared).
+  const now = useNowWhen((at) => all.map((l) => (repoLinkRunLive(l, at) ? "1" : "0")).join(""), 15_000);
+  const pinned = useMemo(() => new Set(all.filter((l) => repoLinkHoldsMove(l, now)).map((l) => { const x = targetOfLink(l); return x ? repoLinkTargetKey(x) : ""; })), [all, now]);
   const projects = useInboxStore((s) => s.projects) as Record<string, { title?: string }>;
   const candidates = useCandidates(open);
   const link = (target: RepoLinkTarget) => { useInboxStore.getState().setProjectRepoLink(project._id, wireTargetOf(target)); setTyped(null); };
@@ -151,7 +158,7 @@ export function ProjectRepoLinks({ project }: { project: { _id: string; title: s
         </DropdownMenu>
       </div>
       {typed !== null && <LinkByRemote onLink={(repo_key) => link({ kind: "repo", repo_key })} onCancel={() => setTyped(null)} />}
-      {mine.map((l) => <LinkRow key={l._id} link={l} projectTitle={project.title} />)}
+      {mine.map((l) => <LinkRow key={l._id} link={l} projectTitle={project.title} takes={takesLinkedSessions(project)} now={now} />)}
     </section>
   );
 }

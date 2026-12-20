@@ -1,7 +1,7 @@
 // Placing a new session by its owner's repo link (session-projects.md SP7). A leaf of its own so the entries that place
 // (conversations.ts, dispatch) load only this and lib/access, never the move's scan (entryClosure.test.ts budgets).
 import type { Id } from "../_generated/dataModel";
-import { LINK_MARK_NEW, repoLinkTargetOf, type RepoLinkSession, type RepoLinkTarget } from "@codecast/shared/contracts/projectRepoLink";
+import { LINK_MARK_NEW, repoLinkTargetOf, takesLinkedSessions, type RepoLinkSession, type RepoLinkTarget } from "@codecast/shared/contracts/projectRepoLink";
 import { canAccessProject } from "./access";
 
 type Db = { db: any };
@@ -26,7 +26,7 @@ export async function linkedProjectFor(ctx: Db, userId: Id<"users">, session: Re
   const target = repoLinkTargetOf(session);
   const row = target ? await linkFor(ctx, userId, target) : null;
   const project = row ? await ctx.db.get(row.project_id) : null;
-  return project && project.status !== "done" && (await canAccessProject(ctx as any, userId, project)) ? project._id : null;
+  return project && takesLinkedSessions(project) && (await canAccessProject(ctx as any, userId, project)) ? project._id : null;
 }
 
 /** The fields that place a new session by its link, or `{}`. `conv` is the row as it stands (or is about to be born).

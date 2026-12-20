@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { runPage } from "./lib/projectRepoLinks";
-import { SCAN_JUMPS, SCAN_ROWS } from "./lib/repoLinkScan";
+import { SCAN_JUMPS, SCAN_ROWS, scanPage } from "./lib/repoLinkScan";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { effectiveSessionProjectId } from "./sessionProjects";
@@ -335,6 +335,27 @@ describe("the one-time move, and its undo", () => {
     expect((await marked(w)).length).toBe(262);
   });
 
+  test("more other remotes than one page may step over, sorted before the repo's own, are crossed by the hand-on position", async () => {
+    const { w } = await seeded();
+    const others = SCAN_JUMPS + 30;
+    // "git@github.com:aaa" sorts before every spelling the repo has here: all of these sit ahead of them in the remote index.
+    await w.t.run(async (ctx) => {
+      for (let i = 0; i < others; i++) await ctx.db.insert("conversations", { user_id: w.me, is_private: false, agent_type: "claude_code", session_id: `a-${i}`, started_at: 1, updated_at: 1, message_count: 1, status: "completed", git_remote_url: `git@github.com:aaa/r${String(i).padStart(4, "0")}.git` } as any);
+    });
+    const target = { kind: "repo" as const, repo_key: REPO };
+    const first = await w.t.run((ctx) => scanPage(ctx as any, w.me, target, null));
+    // The first page spends its whole jump budget on other repos and hands on where it stopped, with no spelling of the repo's yet.
+    expect(first).toMatchObject({ rows: [], read: SCAN_JUMPS });
+    expect(JSON.parse(first.next!)).toEqual({ r: `git@github.com:aaa/r${String(SCAN_JUMPS - 1).padStart(4, "0")}.git` });
+    // The next page starts from that position, not from the top: it crosses the rest and reaches the repo's own sessions.
+    const second = await w.t.run((ctx) => scanPage(ctx as any, w.me, target, first.next));
+    expect(second.read).toBeLessThan(SCAN_JUMPS + 10);
+    expect(second.rows.length).toBeGreaterThan(0);
+    expect((await previewOf(w)).count).toBe(2);
+    await moveAll(w);
+    expect((await marked(w)).length).toBe(2);
+  });
+
   test("undo returns what the move placed, keeps what a person moved since, and clears the link's mark", async () => {
     const { w, mine, respelled } = await seeded();
     await moveAll(w);
@@ -382,6 +403,76 @@ describe("the one-time move, and its undo", () => {
     await w.as(w.me).mutation(api.projects.moveSessionsToRepoLink, ref(w));
     await until(w, (l) => !l.move_run);
     expect((await linkRow(w)).moved_count).toBe(2);
+  });
+
+  test("a client is told when a run last ran, so it can tell a dead run from a live one", async () => {
+    const { w } = await seeded();
+    const link = await linkRow(w);
+    expect((await w.as(w.me).query(api.projects.listRepoLinks, {}))[0].run_at).toBeUndefined();
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "moving", run_at: 12345 }));
+    expect((await w.as(w.me).query(api.projects.listRepoLinks, {}))[0]).toMatchObject({ move_run: "moving", run_at: 12345 });
+  });
+
+  test("a dead run holds nothing: its link can be unlinked, handed on, counted again and undone, a live one cannot", async () => {
+    const { w } = await seeded();
+    const link = await linkRow(w);
+    const stale = Date.now() - 11 * 60 * 1000;
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "moving", run_at: Date.now() }));
+    await expect(w.as(w.me).mutation(api.projects.removeRepoLink, ref(w))).rejects.toThrow("Undo the move");
+    await expect(w.link(w.mine2)).rejects.toThrow("Undo the move");
+    await w.t.run((ctx) => ctx.db.patch(link._id, { run_at: stale }));
+    expect((await w.link(w.mine2)).replaced_project_id).toBe(String(w.mine));
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "undoing", run_at: Date.now() }));
+    await expect(w.as(w.me).mutation(api.projects.previewRepoLinkMove, { project_id: w.mine2, repo_key: REPO, nonce: "n" } as any)).resolves.toEqual({ started: false });
+    await w.t.run((ctx) => ctx.db.patch(link._id, { run_at: stale }));
+    expect((await w.as(w.me).mutation(api.projects.removeRepoLink, { project_id: w.mine2, repo_key: REPO } as any)).removed).toBe(true);
+  });
+
+  test("a dead run that left its marker can be undone again from the client's Undo", async () => {
+    const { w } = await seeded();
+    await moveAll(w);
+    const link = await linkRow(w);
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "moving", run_at: Date.now() - 11 * 60 * 1000 }));
+    await w.as(w.me).mutation(api.projects.undoRepoLinkMove, ref(w));
+    await until(w, (l) => !l.move_run && !l.move_mark);
+    expect(await marked(w)).toHaveLength(0);
+  });
+
+  test("a done project refuses the count and the move up front, and still lets a move made before be undone", async () => {
+    const { w } = await seeded();
+    await moveAll(w);
+    await w.t.run((ctx) => ctx.db.patch(w.mine, { status: "done" } as any));
+    await expect(w.as(w.me).mutation(api.projects.previewRepoLinkMove, { ...ref(w), nonce: "n" })).rejects.toThrow("This project is done");
+    await expect(w.as(w.me).mutation(api.projects.moveSessionsToRepoLink, ref(w))).rejects.toThrow("This project is done");
+    const link = await linkRow(w);
+    expect(link.preview).toBeUndefined();
+    expect(link.move_run).toBeUndefined();
+    await w.as(w.me).mutation(api.projects.undoRepoLinkMove, ref(w));
+    await until(w, (l) => !l.move_run && !l.move_mark);
+    expect(await marked(w)).toHaveLength(0);
+  });
+
+  test("a project finished while its move runs takes nothing more, and a marker with nothing under it goes", async () => {
+    const { w, mine } = await seeded();
+    const link = await linkRow(w);
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "moving", run_at: Date.now(), move_mark: "move:7" }));
+    await w.t.run((ctx) => ctx.db.patch(w.mine, { status: "done" } as any));
+    expect(await w.t.run((ctx) => runPage(ctx as any, link._id, "move", null, undefined))).toBeNull();
+    expect(await marked(w)).toHaveLength(0);
+    expect(String((await w.row(mine)).project_id ?? "")).toBe("");
+    const after = await linkRow(w);
+    expect([after.project_id, after.move_run, after.move_mark, after.moved_count]).toEqual([w.mine, undefined, undefined, undefined]);
+    // The same link moves once the project is open again.
+    await w.t.run((ctx) => ctx.db.patch(w.mine, { status: "active" } as any));
+    await moveAll(w);
+    expect((await linkRow(w)).moved_count).toBe(2);
+  });
+
+  test("a move that died before moving anything holds nothing: its link can be unlinked", async () => {
+    const { w } = await seeded();
+    const link = await linkRow(w);
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "moving", run_at: Date.now() - 11 * 60 * 1000, move_mark: "move:7" }));
+    expect((await w.as(w.me).mutation(api.projects.removeRepoLink, ref(w))).removed).toBe(true);
   });
 
   test("a link holding a move can be neither unlinked nor handed to another project, until it is undone", async () => {

@@ -27,7 +27,8 @@ export const projectRepoLinkTables = {
     // The count behind the move's review, a run of the same pages that only
     // reads: `nonce` is the client's own, so it can tell this count from an
     // older one; `done` is false while pages are still counting; `capped` says
-    // the count stopped at its cap ("500+").
+    // the count stopped at its cap
+    // (COUNT_CAP in lib/repoLinkScan, shown as "N+").
     preview: v.optional(v.object({ nonce: v.string(), count: v.number(), done: v.boolean(), capped: v.boolean() })),
     updated_at: v.number(),
   })

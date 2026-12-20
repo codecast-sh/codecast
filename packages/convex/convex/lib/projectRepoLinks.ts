@@ -16,7 +16,10 @@ import {
   checkedRepoLinkTarget,
   moveMarkOf,
   repoLinkClientKey,
+  repoLinkHoldsMove,
+  repoLinkRunLive,
   repoLinkTargetOf,
+  takesLinkedSessions,
   targetOfLink,
   type ProjectRepoLinkRow,
   type RepoLinkTarget,
@@ -27,9 +30,6 @@ import { linkFor } from "./repoLinkPlacement";
 
 // Placement lives in a leaf so conversations.ts, which places a new session, does not load the scan (entryClosure budget).
 export { NEW_SESSION_MS, linkedProjectFor, placement } from "./repoLinkPlacement";
-
-/** A run whose last page is older than this is dead (a page failed), and may be started again. */
-export const RUN_STALE_MS = 10 * 60 * 1000;
 
 type Db = { db: any };
 
@@ -46,6 +46,7 @@ export function toWire(row: any): ProjectRepoLinkRow {
     ...(row.move_mark ? { move_mark: row.move_mark } : {}),
     ...(row.moved_count ? { moved_count: row.moved_count } : {}),
     ...(row.move_run ? { move_run: row.move_run } : {}),
+    ...(row.run_at ? { run_at: row.run_at } : {}),
     ...(row.preview ? { preview: row.preview } : {}),
     updated_at: row.updated_at,
   };
@@ -57,9 +58,8 @@ export async function ownLinks(ctx: Db, userId: Id<"users">): Promise<ProjectRep
   return rows.map(toWire);
 }
 
-/** A link in a run, or holding a move that can still be undone, stays as it is: unlinking or handing it on would lose the
- *  marker the moved sessions carry, and with it the undo. */
-const holdsMove = (row: any): boolean => !!(row.move_mark || row.move_run);
+// A link in a live run, or holding a move that can still be undone (repoLinkHoldsMove), stays as it is: unlinking or handing it
+// on would lose the marker the moved sessions carry, and with it the undo.
 const HOLDS_MOVE = "Undo the move of this repo's sessions first";
 
 /** Link a repo (or a remote-less folder on one machine) to a project the person can read. One link per person and target: a
@@ -79,7 +79,7 @@ export async function setLink(
   if (held) {
     const replaced = String(held.project_id) === String(projectId) ? null : String(held.project_id);
     if (!replaced) return { link: toWire(held), replaced_project_id: null };
-    if (holdsMove(held)) throw new Error(HOLDS_MOVE);
+    if (repoLinkHoldsMove(held, now)) throw new Error(HOLDS_MOVE);
     const next = { project_id: projectId, preview: undefined, updated_at: now };
     await ctx.db.patch(held._id, next);
     return { link: toWire({ ...held, ...next }), replaced_project_id: replaced };
@@ -107,7 +107,7 @@ async function ownLink(ctx: Db, userId: Id<"users">, ref: LinkRef): Promise<any 
 export async function removeLink(ctx: Db, userId: Id<"users">, ref: LinkRef): Promise<{ removed: boolean }> {
   const row = await ownLink(ctx, userId, ref);
   if (!row) return { removed: false };
-  if (holdsMove(row)) throw new Error(HOLDS_MOVE);
+  if (repoLinkHoldsMove(row, Date.now())) throw new Error(HOLDS_MOVE);
   await ctx.db.delete(row._id);
   return { removed: true };
 }
@@ -115,11 +115,20 @@ export async function removeLink(ctx: Db, userId: Id<"users">, ref: LinkRef): Pr
 
 export type RunKind = "count" | "move" | "undo";
 
+// A done project takes no sessions by the move, as it takes none by placement (takesLinkedSessions): the count and the move are
+// refused up front, so nobody confirms a move that would take nothing.
+const DONE_PROJECT = "This project is done, so it takes no sessions";
+async function refuseDoneProject(ctx: Db, link: any): Promise<void> {
+  const project = await ctx.db.get(link.project_id);
+  if (project && !takesLinkedSessions(project)) throw new Error(DONE_PROJECT);
+}
+
 /** Start the count behind the move's review: the link row carries `preview` (with the client's nonce) as pages fill it in. */
 export async function startCount(ctx: Db, userId: Id<"users">, ref: LinkRef, nonce: string, now = Date.now()): Promise<{ started: boolean; link: any }> {
   const link = await ownLink(ctx, userId, ref);
   if (!link) throw new Error("Link not found");
-  if (link.move_run && (link.run_at ?? 0) > now - RUN_STALE_MS) return { started: false, link };
+  if (repoLinkRunLive(link, now)) return { started: false, link };
+  await refuseDoneProject(ctx, link);
   await ctx.db.patch(link._id, { preview: { nonce, count: 0, done: false, capped: false }, updated_at: now });
   return { started: true, link };
 }
@@ -128,7 +137,7 @@ export async function startCount(ctx: Db, userId: Id<"users">, ref: LinkRef, non
 export async function startRun(ctx: Db, userId: Id<"users">, ref: LinkRef, kind: "move" | "undo", now = Date.now()): Promise<{ started: boolean; link: any }> {
   const link = await ownLink(ctx, userId, ref);
   if (!link) throw new Error("Link not found");
-  if (link.move_run && (link.run_at ?? 0) > now - RUN_STALE_MS) throw new Error("A move is already running");
+  if (repoLinkRunLive(link, now)) throw new Error("A move is already running");
   if (kind === "undo") {
     if (!link.move_mark) return { started: false, link };
     await ctx.db.patch(link._id, { move_run: "undoing", run_at: now, updated_at: now });
@@ -136,6 +145,7 @@ export async function startRun(ctx: Db, userId: Id<"users">, ref: LinkRef, kind:
   }
   const project = await ctx.db.get(link.project_id);
   if (!project || !(await canAccessProject(ctx as any, userId, project))) throw new Error("Project not found");
+  if (!takesLinkedSessions(project)) throw new Error(DONE_PROJECT);
   // A second move before an undo joins the first run's marker, so one undo takes both back.
   await ctx.db.patch(link._id, { move_run: "moving", run_at: now, move_mark: link.move_mark ?? moveMarkOf(now), preview: undefined, updated_at: now });
   return { started: true, link };
@@ -177,8 +187,10 @@ export async function runPage(ctx: Db, linkId: Id<"project_repo_links">, kind: R
   }
   const target = targetOfLink(link);
   const project = await ctx.db.get(link.project_id);
-  if (!target || !project || !(await canAccessProject(ctx as any, link.user_id, project))) {
-    await ctx.db.patch(link._id, { move_run: undefined, run_at: undefined, updated_at: now });
+  // The move takes sessions into the project by the rule placement uses: a project it could not place a session in (finished, or
+  // no longer readable) takes none. The run ends, and a marker with nothing moved under it goes too, so no Undo is offered for nothing.
+  if (!target || !project || !takesLinkedSessions(project) || !(await canAccessProject(ctx as any, link.user_id, project))) {
+    await ctx.db.patch(link._id, { move_run: undefined, run_at: undefined, move_mark: link.moved_count ? link.move_mark : undefined, updated_at: now });
     return null;
   }
   const { rows, next } = await scanPage(ctx, link.user_id, target, position);
