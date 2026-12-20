@@ -55,7 +55,7 @@ export function serversHarness(prefix = "servers-"): ServersHarness {
     logs: [] as string[],
     answers: (_o: string, p: string) => (p === "conversations:createConversation" ? `conv-${h.seen.length}` : null),
     store: (over = {}) => ({
-      servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user }, lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, user_id: LAB.user } },
+      servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, site_url: WORK.url, token_site: WORK.url, user_id: WORK.user }, lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, site_url: LAB.url, token_site: LAB.url, user_id: LAB.user } },
       rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/l", server: "lab" }],
       ...over,
     }),

@@ -58,7 +58,7 @@ describe("a daemon that reads servers.json again when it changes", () => {
   });
 
   test("lanes follow it: an added server's starts, a removed one's stops, a changed sign-in restarts", async () => {
-    h.boot(h.store({ servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user } }, rules: [] }));
+    h.boot(h.store({ servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, site_url: WORK.url, token_site: WORK.url, user_id: WORK.user } }, rules: [] }));
     const routed = routedSync()!;
     const subscribed: string[] = [];
     const unsubscribed: string[] = [];
@@ -74,7 +74,7 @@ describe("a daemon that reads servers.json again when it changes", () => {
       routed.laneNames();
       await Bun.sleep(20);
       expect(subscribed.sort()).toEqual(["lab", "work"]);
-      writeServerStore({ servers: { lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, user_id: LAB.user } }, rules: [] }, h.dir);
+      writeServerStore({ servers: { lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, site_url: LAB.url, token_site: LAB.url, user_id: LAB.user } }, rules: [] }, h.dir);
       routed.laneNames();
       expect(unsubscribed).toEqual(["work"]);
       writeServerStore({ servers: { lab: { url: LAB.url, auth_token: "tok-lab-2", token_origin: LAB.url, user_id: LAB.user } }, rules: [] }, h.dir);

@@ -61,7 +61,7 @@ function blocks(): Block[] {
 const names = (v: readonly string[] | undefined): string[] => [...(v ?? [])];
 const listed = (command: string): Set<string> => {
   const e = COMMAND_ARGS[command] ?? {};
-  return new Set([...names(e.own), ...names(e.other), ...names(e.keyed), ...names(e.folders), ...names(e.place), ...names(e.panes), ...names(e.either)]);
+  return new Set([...names(e.own), ...names(e.other), ...names(e.keyed), ...names(e.folders), ...names(e.place), ...names(e.panes), ...names(e.either), ...names(e.argv)]);
 };
 
 /** The argument names a handler reads straight off its parsed arguments. */

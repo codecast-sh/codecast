@@ -6620,7 +6620,7 @@ async function runApprovedCast(decisionId: string, argv: string[], cwd: string |
     syncServiceRef?.reportCommandRun({ decision_id: decisionId, state, ...extra }).catch((err: Error) => log(`[RUN] report ${state} for ${decisionId} failed: ${err.message}`));
   await report("running");
   // A person's shell, so the CLI sends no from_session and the act is theirs.
-  const env = personEnv();
+  const env = (await import("./servers/boot.js")).routedEnv(personEnv());
   if (cwd) env.CODECAST_CWD = cwd;
   log(`[RUN] ${decisionId}: cast ${argv.join(" ").slice(0, 200)}`);
   const res = await runCastCommand(argv, { env, cwd, timeoutMs: RUN_TIMEOUT_MS, inheritEnv: false });

@@ -356,6 +356,16 @@ export async function admitCommands<T extends LaneCommand>(cmds: T[], config: Co
   return ok;
 }
 
+/**
+ * The environment a `cast` child the daemon runs for the default server's `run_cast` gets: it talks to the
+ * default server whatever folder it runs in (the CLI's own choice by folder rule would otherwise send it to
+ * the server whose rule covers that folder), and admission has already refused a `--server` of its own.
+ * Untouched on a single-server machine.
+ */
+export function routedEnv(env: Record<string, string>): Record<string, string> {
+  return router.current ? { ...env, CODECAST_SERVER: DEFAULT_SERVER } : env;
+}
+
 /** The config a command's handlers read settings from: a lane's own (it names that server), else the daemon's live one, as it always was. */
 export function commandConfig<T extends object>(config: T, active: T | null): T {
   return isLaneConfig(config) ? config : active ?? config;

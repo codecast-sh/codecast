@@ -19,6 +19,10 @@ describe("daemon call sites", () => {
     expect(source).toContain('const fresh = (await (await import("./servers/boot.js")).admitCommands(cmds, config, log)).filter(');
   });
 
+  test("a run_cast child is told the default server by the environment, which the CLI's own folder choice does not override", () => {
+    expect(source).toContain('const env = (await import("./servers/boot.js")).routedEnv(personEnv());');
+  });
+
   test("a started session reads its stable context with the config the command was delivered with, unless it is a lane's", () => {
     expect(source).toContain('const stableConfig = (await import("./servers/boot.js")).commandConfig(config, activeConfig);');
     expect(source).toContain("stableLaunchOptions(stableConfig, cwd, stablePrefs, conversationId)");

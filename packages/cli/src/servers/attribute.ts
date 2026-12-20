@@ -13,7 +13,10 @@
 // daemon's command switch and requires every command to be listed, so a new
 // command cannot name a folder or a session without saying so here.
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
+import { takeServerFlag } from "./choose.js";
 import type { ServerLedger } from "./ledger.js";
 import { DEFAULT_SERVER, canonicalFolder, folderIsRuled, resolveServerForFolder, type ServerRule } from "./rules.js";
 
@@ -33,6 +36,8 @@ type Spec = {
   folders?: readonly string[];
   /** The folder a session is placed in (a start, a resume, a backend switch): the rules place a new session, and a session already placed stays in the folder it was placed in. */
   place?: readonly string[];
+  /** A `cast` argv it runs: its `--server` is the sender's or none, and each token that is a path on this machine is a folder it reads or writes (the folders entry names the cwd it runs in). */
+  argv?: readonly string[];
   /** tmux panes it streams or types into. */
   panes?: readonly string[];
   /** A string that is a session id when the ledger knows it, else a tmux session name. */
@@ -68,7 +73,7 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   config_create: { folders: ["dir_path"] },
   line_profile_edit: { folders: ["root"] }, line_graph_edit: { folders: ["root"] }, line_try: { folders: ["root"] }, line_deploy: { folders: ["root"] },
   line_fixloop: { folders: ["roots"] }, line_trial_reask: { folders: ["project_path"] }, run_reask: { folders: ["project_path"] },
-  run_cast: { folders: ["cwd"] }, org_template_bind: { folders: ["dir"] },
+  run_cast: { folders: ["cwd"], argv: ["argv"] }, org_template_bind: { folders: ["dir"] },
 };
 
 /** A command this daemon does not list (a newer server's): read by what its arguments are called. */
@@ -101,6 +106,24 @@ export function ownIds(cmd: CommandLike): { conversation?: string; session?: str
   const conversation = typeof args.conversation_id === "string" && args.conversation_id ? args.conversation_id : undefined;
   const session = typeof args.session_id === "string" && args.session_id ? args.session_id : undefined;
   return { conversation, session };
+}
+
+/** The values every `--server` and `--server=` in a `cast` argv gives, wherever it stands (a missing value is ""). */
+export function argvServers(argv: readonly string[]): string[] {
+  return argv.flatMap((t, i) => (t === "--server" ? [argv[i + 1] ?? ""] : t.startsWith("--server=") ? [t.slice("--server=".length)] : []));
+}
+
+/** The tokens of a `cast` argv that name something on this machine (a path, or `--flag=path`), relative to `cwd` and with ~ for home, as the child resolves them. */
+export function argvPaths(argv: readonly string[], cwd: string | undefined, home: string): string[] {
+  const found = new Set<string>();
+  for (const token of argv) {
+    const eq = token.startsWith("-") ? token.indexOf("=") : -1;
+    const value = eq >= 0 ? token.slice(eq + 1) : token;
+    if (!value || (eq < 0 && value.startsWith("-"))) continue;
+    const abs = path.resolve(cwd && fs.existsSync(cwd) ? cwd : process.cwd(), value === "~" ? home : value.startsWith("~/") ? path.join(home, value.slice(2)) : value);
+    try { if (fs.existsSync(abs)) found.add(abs); } catch { /* unreadable: not a path it can read either */ }
+  }
+  return [...found];
 }
 
 /** What a command names, by kind. `lookup` is what `either` leaves for tmux to say: the values that attribute nothing else about the command. */
@@ -195,6 +218,19 @@ export function placementRefusal(ctx: AttributionContext, server: string, folder
   return ctx.recorded?.some((r) => sameFolder(r, folder, ctx.home)) ? null : folderRefusal(ctx, server, folder, cmd);
 }
 
+/** Why a `cast` argv may not run for `server`: it talks to another server, runs `decide`, or names a file or folder under a rule that gives it to another. */
+function castRefusal(ctx: AttributionContext, server: string, cmd: CommandLike, argv: readonly string[], cwd: string | undefined): string | null {
+  for (const named of argvServers(argv)) {
+    if (named !== server) return `${cmd.command} runs for ${who(server)}, so --server ${named} is not taken: the command would talk to a server that did not send it`;
+  }
+  if (takeServerFlag(["", "", ...argv]).command === "decide") return `${cmd.command} does not run cast decide`;
+  for (const target of argvPaths(argv, cwd, ctx.home)) {
+    const why = folderRefusal(ctx, server, target, cmd);
+    if (why) return why;
+  }
+  return null;
+}
+
 /**
  * Why `server` may not run `cmd`, or null when it may. A session or
  * conversation another server owns, a parent session another server owns, a
@@ -207,6 +243,12 @@ export function placementRefusal(ctx: AttributionContext, server: string, folder
  */
 export function attributionRefusal(ctx: AttributionContext, server: string, cmd: CommandLike): string | null {
   const named = namedBy(cmd);
+  const castArgv = COMMAND_ARGS[cmd.command]?.argv;
+  if (castArgv) {
+    const args = argsOf(cmd);
+    const why = castRefusal(ctx, server, cmd, pick(args, castArgv), typeof args.cwd === "string" ? args.cwd : undefined);
+    if (why) return why;
+  }
   for (const id of named.ids) {
     const owner = ctx.ledger.serverOf(id);
     if (owner && owner !== server) return `session ${id.slice(0, 12)} syncs to ${who(owner)}, not ${server}: one session, one server`;
