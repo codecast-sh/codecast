@@ -16,6 +16,7 @@
 // pushed session still reads at work, the run's words say what it waits on.
 import { execFileAsync } from "../proc.js";
 import { trustedAgentStatus } from "@codecast/shared/contracts";
+import { taskWaiting } from "./parkedClock.js";
 
 export type SubjectTurnRow = { work_state?: string; agent_status?: string | null; message_count?: number; ts?: number; updated_at?: string };
 
@@ -33,6 +34,8 @@ const HEAD_READ_MS = 60_000;
 const TURN_READ_MS = 60_000;
 const CLOCK_SKEW_MS = 2_000;
 const SAY_EVERY_MS = 5 * 60_000;
+/** How often a station held on its task's wait reads the task again to see whether the wait has cleared. */
+export const TASK_WAIT_READ_MS = 60_000;
 
 /** The branch's head on origin: its sha, null when origin has no such branch, undefined when it could not be read. */
 type HeadRead = (cwd: string, branch: string) => Promise<string | null | undefined>;
@@ -65,10 +68,12 @@ export class SubjectTurn {
   private briefAt: number | null = null;
   /** The pin a hold on the run's task waits under, and the transcript length it was read at (holdsOn). */
   private held: { at: unknown; count: number } | null = null;
+  /** When a hold on the run's task last read the task (taskWaitCleared): null until the hold first asks. */
+  private taskReadAt: number | null = null;
   private readonly now: () => number;
   private readonly read: HeadRead;
 
-  constructor(private readonly o: { cwd: string; branch: string | null; shortId: string; say: (words: string) => unknown; now?: () => number; readHead?: HeadRead; conversationId?: string; call?: Call }) {
+  constructor(private readonly o: { cwd: string; branch: string | null; shortId: string; say: (words: string) => unknown; now?: () => number; readHead?: HeadRead; conversationId?: string; call?: Call; taskWaitReadMs?: number }) {
     this.now = o.now ?? Date.now;
     this.read = o.readHead ?? originHead;
     this.movedAt = this.now();
@@ -127,6 +132,23 @@ export class SubjectTurn {
     if (this.held && this.held.at === pinAt) return count === this.held.count;
     this.held = { at: pinAt, count };
     return true;
+  }
+
+  /** Whether the wait a hold on the run's task stood on (runner.ts onTaskWait) has cleared, read again at most once a
+   *  TASK_WAIT_READ_MS: the session's dormant pin from after the brief then answers the station. A hold on a pin that
+   *  named the run, not the blocker, as its wake had nothing to wake it: ct-114154's Fix findings held on ct-114099,
+   *  which went done at 13:54, while jx752cc waited on the run, and sat until the session cancelled it at 14:11. */
+  async taskWaitCleared(taskId: string | undefined): Promise<boolean> {
+    const { call } = this.o;
+    if (!call || !taskId) return false;
+    if (this.taskReadAt === null || this.now() - this.taskReadAt < (this.o.taskWaitReadMs ?? TASK_WAIT_READ_MS)) {
+      this.taskReadAt ??= this.now();
+      return false;
+    }
+    this.taskReadAt = this.now();
+    const waiting = await taskWaiting(call, taskId).catch(() => "unread");
+    if (waiting === null) console.log(`  ${taskId} no longer waits on anything: ${this.o.shortId}'s dormant pin answers the station`);
+    return waiting === null;
   }
 
   /** The agent's status as the server trusts it. */

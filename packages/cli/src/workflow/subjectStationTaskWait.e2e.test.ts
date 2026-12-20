@@ -121,4 +121,39 @@ describe("a subject that pins dormant while its task waits: the run holds for it
     expect(s.calls.filter((c) => c.route === "/cli/workflow-runs/progress" && /^Waiting on ct-8;/.test(c.body.waiting_on_session?.note ?? ""))).not.toHaveLength(0);
     expect(git(root, "show", "codecast/change-ct-9:a.txt")).toBe("good");
   }, 60_000);
+
+  // ct-114154 (th724mgva): blocked by ct-114099, then in review. jx752cc fixed the change with the brief and pinned
+  // dormant naming the run as its wake, not the blocker. The station held on ct-114099, which went done at 13:54, and
+  // nothing woke either side: the session waited on the run and the run on the session's next turn, for 52 minutes
+  // until the session cancelled it (ct-115163). Once the wait clears, the dormant pin from after the brief answers.
+  test("a hold on the task's wait ends when the wait clears, though the session takes no further turn", async () => {
+    const { root, edit } = world("bad\n");
+    let briefed = false;
+    let pinnedAt = 0;
+    let blockerReads = 0;
+    const startedAt = Date.now();
+    const s = server(() => { briefed = true; edit("good\n"); }, { row: (b) => (b ? { work_state: "dormant", agent_status: "dormant" } : {}) });
+    const serve = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      const route = String(url).replace(/^https?:\/\/[^/]+/, "");
+      const body = JSON.parse(init?.body || "{}");
+      if (route === "/cli/work/get") {
+        s.calls.push({ route, body });
+        if (body.short_id === "ct-8") return json({ short_id: "ct-8", status: ++blockerReads > 2 ? "done" : "in_review" });
+        return json({ short_id: "ct-9", title: "Make a.txt good", status: "in_progress", blocked_by: ["ct-8"] });
+      }
+      // Bounded: a run still held well after the wait cleared is ended, so the test fails on its outcome, not its timeout.
+      if (route === "/cli/workflow-runs/poll-gate" && Date.now() - startedAt > 15_000) return json({ status: "failed" });
+      if (route !== "/cli/sessions/state/get" || !briefed) return serve(url, init);
+      s.calls.push({ route, body });
+      pinnedAt ||= Date.now();
+      return json({ state: "Review fix made; the change flow re-checks it now", status: "dormant", at: pinnedAt });
+    }) as typeof fetch;
+    const { outcome } = await start(root, undefined, { run: { taskWaitReadMs: 50 } });
+    expect(outcome).toBe("completed");
+    expect(briefs(s)).toHaveLength(1);
+    expect(blockerReads).toBeGreaterThan(2);
+    expect(s.calls.some((c) => c.route === "/cli/workflow-runs/progress" && /^Waiting on ct-8;/.test(c.body.waiting_on_session?.note ?? ""))).toBe(true);
+    expect(git(root, "show", "codecast/change-ct-9:a.txt")).toBe("good");
+  }, 60_000);
 });

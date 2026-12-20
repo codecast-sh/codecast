@@ -162,15 +162,17 @@ export function readPlacedChange(runDir: string): FrozenChange | null {
 }
 
 /** How the run takes the subject's fix back, as the briefs say it ($change_return): its edits, or the branch it names. */
-export function changeReturnWords(change: Partial<FrozenChange>): string {
+export function changeReturnWords(change: Partial<FrozenChange>, checkout?: string): string {
   // A placed run (cast flow run --device) cannot read the subject's checkout: the subject freezes its edits again itself,
   // onto the run's branch without touching the shared tree, its index or HEAD, and pushes it for the run to fetch.
   if (change.pushed && change.source === "session") return `This run works on another machine, so it cannot read your edits: when the fix is in place, run \`cast flow refreeze ${change.run ?? "<run id>"}\` in this checkout (it commits your edits to the run's branch ${change.branch} without switching or touching this tree, and pushes it), then end your turn; the run fetches the branch again`;
   if (change.pushed && change.source !== "pr") return `This run works on another machine: commit the fix to branch ${change.branch} in a checkout where that branch is checked out (its own worktree, never by switching a shared tree) and push it (git push origin ${change.branch}); when you end your turn the run fetches that branch again`;
   if (change.source === "pr") return `Push the fix to the pull request's branch ${change.branch}; when you end your turn the run fetches that branch again`;
   if (change.source === "branch" || change.source === "task") return `Commit the fix to branch ${change.branch} and push it (with --force-with-lease if you rebased it), since the run may be on another machine and read the branch from origin; when you end your turn the run reads that branch again`;
-  if (change.source === "checkout") return "When you end your turn the run freezes the shared checkout's change again, your edits included";
-  return "When you end your turn the run freezes this session's edits again";
+  // The checkout the change was frozen from, which a session running in another checkout would not guess (ct-115163).
+  const at = checkout ? ` in ${checkout}` : "";
+  if (change.source === "checkout") return `When you end your turn the run freezes the shared checkout's change${at} again, your edits included`;
+  return `When you end your turn the run freezes this session's edits${at} again`;
 }
 
 /** One line on a change left behind upstream, or null when it sits on upstream. */
@@ -183,8 +185,9 @@ export function behindWords(change: Pick<FrozenChange, "behind">): string | null
     : `the change could not be replayed onto ${at} (${b.reason}), so it runs on this checkout's HEAD`;
 }
 
-/** The variables a run starts with when a change was frozen for it: every station works on that change. */
-export function frozenChangeContext(runDir: string | undefined): Record<string, string> {
+/** The variables a run starts with when a change was frozen for it: every station works on that change. `checkout` is
+ *  the checkout the run works from, where a change of uncommitted edits was frozen and is frozen again. */
+export function frozenChangeContext(runDir: string | undefined, checkout?: string): Record<string, string> {
   if (!runDir) return {};
   try {
     const change = JSON.parse(fs.readFileSync(path.join(runDir, CHANGE_FILE), "utf-8")) as Partial<FrozenChange>;
@@ -198,10 +201,10 @@ export function frozenChangeContext(runDir: string | undefined): Record<string, 
       ...(change.paths?.length ? { change_files: [...new Set([...change.paths, ...(change.carried ?? [])])].join(" ") } : {}),
       // Where a reviewer's diff starts: a session's change sits on the upstream it was cut onto, which the local default branch may lag.
       ...((change.source === "session" || change.source === "checkout") && change.base ? { diff_base: change.base } : {}),
-      change_return: changeReturnWords(change),
+      change_return: changeReturnWords(change, checkout),
       // A change of uncommitted edits is frozen from the edits alone, so a fix the session commits is gone from them.
       // Only the personal flow's briefs read it ($change_keep); empty for a change on a branch.
-      ...(change.source === "session" || change.source === "checkout" ? { change_keep: "Leave the fix as uncommitted edits in this checkout, and do not commit or push it: the run commits it itself, and a fix you commit is one it cannot take." } : {}),
+      ...(change.source === "session" || change.source === "checkout" ? { change_keep: `Leave the fix as uncommitted edits in ${checkout ?? "this checkout"}, and do not commit or push it: the run commits it itself, and a fix you commit is one it cannot take.` } : {}),
     };
   } catch {
     return {};

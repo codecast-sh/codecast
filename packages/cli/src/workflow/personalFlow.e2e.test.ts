@@ -304,7 +304,7 @@ describe("the shipped personal flow", () => {
     const w = world({ find: FOUND, review: [SHIP, SHIP], own: true, content: "bad\n" });
     w.fix = (brief) => {
       // The brief tells it to leave the fix uncommitted; this one commits anyway, as a global rule might tell it to.
-      expect(brief).toContain("Leave the fix as uncommitted edits in this checkout, and do not commit or push it");
+      expect(brief).toContain(`Leave the fix as uncommitted edits in ${w.root}, and do not commit or push it`);
       w.edit("a.txt", "good\n");
       git(w.root, "commit", "-qam", "fix locally");
     };
