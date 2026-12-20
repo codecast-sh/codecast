@@ -638,8 +638,15 @@ inputs `source_commit: ""` and `deploy: dp-N`, noted `<machine> is offline:
 cutting on GitHub`. The run builds main's head, which holds the deploy's
 commit; naming an older commit would reuse the tag of main's newest version
 bump (dp-7302). A deploy asked for with no commit takes main's head as
-codecast has read it, and one its machine has begun (a run, a step entered,
-a send that ran) never falls back. A send its machine took but never began
+codecast has read it, and one whose send command ran never falls back. A send
+its machine stopped before the command ran, for want of room (device busy,
+short of memory, a worktree it could not make or set up), that no standby took
+falls back at once from the machine's failed report (`deploys.report`,
+`moveStoppedSend`), noted `<machine> stopped the send (<cause>): cutting on
+GitHub`; failed, it would wait for the next automatic send, which goes to the
+same busy machine (dp-7593, dp-7597 and dp-7600 on Dec 20, 74 minutes). Short
+of that, one its machine has begun (a run, a step entered) stays its machine's.
+A send its machine took but never began
 falls back once that machine has been offline longer than ten minutes since it
 took it, noted `<machine> went offline after it took the send, before its run
 began` (dp-7510 waited four hours on Dec 20 for a Mac that claimed it and went

@@ -19,7 +19,8 @@
 #   machine   the device id (`cast machines`) of the one machine that runs a here
 #             target; a publish from any other checkout leaves it where it is
 #   fallback_workflow  the GitHub workflow the server dispatches instead when that machine is
-#             offline or has not picked the send up in 4 minutes; it builds main's head
+#             offline, has not picked the send up in 4 minutes, took it and went offline, or
+#             stopped it for want of room before the command ran; it builds main's head
 #   live      how codecast reads what runs there: marker (the deploy path records
 #             it), github-status:<context>, or json:<url>#<sha field>[,<version field>]
 #   rollback  the command that puts the previous version back
