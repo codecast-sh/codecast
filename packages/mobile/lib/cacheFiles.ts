@@ -8,6 +8,7 @@
 
 import { pickCacheStorage } from '@codecast/web/store/cacheNamespace';
 import { isPurgeable } from '@codecast/web/store/idbCacheKeys.native';
+import { optionalNative } from './optionalNative';
 
 type Kv = Parameters<typeof pickCacheStorage>[0];
 type Store = {
@@ -17,8 +18,12 @@ type Store = {
   close?: () => Promise<void>;
 };
 
+// A binary without the module has no cache files to empty (the store ran in
+// memory on it), so there is nothing to do and nothing to throw.
 function loadKv(): Kv {
-  return require('expo-sqlite/kv-store') as Kv;
+  const kv = optionalNative('ExpoSQLite', () => require('expo-sqlite/kv-store') as Kv);
+  if (!kv) throw new Error('no expo-sqlite in this binary');
+  return kv;
 }
 
 /** Empties the cache and pending-input files of namespace `ns`. The legacy ns
