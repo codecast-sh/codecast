@@ -2,6 +2,7 @@ import type { ConvoMessage } from '@platform/evals';
 import { UsageError } from '@platform/evals/cli';
 
 import {
+  askTime,
   askAnswerRequest,
   askTerms,
   askTermsRequest,
@@ -189,7 +190,8 @@ const impl: SurfaceImpl = {
     // The judge's view: the question, then the lines the question's own words
     // select (the answer's selection also used the terms call's words).
     const terms = questionTerms(snap.question);
-    const lines = snap.rows.map((r, i) => ({ id: r._id, ...toAskLine(asMessage(r), i + 1, terms) }));
+    // Each line carries its send time, as the answer's excerpts do, so a time claim can be checked.
+    const lines = snap.rows.map((r, i) => ({ id: r._id, at: r.timestamp, ...toAskLine(asMessage(r), i + 1, terms) }));
     const context = selectAskContext(lines, { budget: JUDGE_CONTEXT_CHARS, termCount: terms.length });
     const at = snap.rows.length ? snap.rows[snap.rows.length - 1]!.timestamp : 0;
     const msg = (n: number, direction: ConvoMessage['direction'], text: string): ConvoMessage => ({
@@ -203,7 +205,7 @@ const impl: SurfaceImpl = {
       text,
     });
     return [
-      msg(1, 'in', `Question about the session "${snap.title}" (${snap.rows.length} messages): ${snap.question}`),
+      msg(1, 'in', `Question about the session "${snap.title}" (${snap.rows.length} messages), asked at ${askTime(at)} UTC: ${snap.question}`),
       msg(2, 'system', `Excerpts of that session, with gaps marked:\n${context.text}`),
     ];
   },
