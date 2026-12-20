@@ -87,7 +87,7 @@ def pct(xs, p):
 END_RULES = [
     (r"Cancelled by user", "Cancelled by a person"),
     (r"No runner started it", "No runner picked it up"),
-    (r"could not run the project's check", "Check could not run (machine)"),
+    (r"could not run the project's check|No machine could run the project's check", "Check could not run (machine)"),
     (r"sent the change back \d+ times", "Fix-round cap hit"),
     (r"max_visits=\d+ exceeded on land__retest", "Retest cap hit (main kept moving)"),
     (r"max_visits=\d+ exceeded on land__rebase", "Rebase cap hit (main kept moving)"),
