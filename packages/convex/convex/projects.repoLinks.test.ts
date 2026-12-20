@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { runPage } from "./lib/projectRepoLinks";
-import { SCAN_JUMPS, SCAN_ROWS } from "./lib/repoLinkScan";
+import { SCAN_JUMPS, SCAN_ROWS, scanPage } from "./lib/repoLinkScan";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { effectiveSessionProjectId } from "./sessionProjects";
@@ -333,6 +333,27 @@ describe("the one-time move, and its undo", () => {
     expect((await linkRow(w)).preview).toMatchObject({ nonce: "n3", count: 262, done: true });
     await moveAll(w);
     expect((await marked(w)).length).toBe(262);
+  });
+
+  test("more other remotes than one page may step over, sorted before the repo's own, are crossed by the hand-on position", async () => {
+    const { w } = await seeded();
+    const others = SCAN_JUMPS + 30;
+    // "git@github.com:aaa" sorts before every spelling the repo has here: all of these sit ahead of them in the remote index.
+    await w.t.run(async (ctx) => {
+      for (let i = 0; i < others; i++) await ctx.db.insert("conversations", { user_id: w.me, is_private: false, agent_type: "claude_code", session_id: `a-${i}`, started_at: 1, updated_at: 1, message_count: 1, status: "completed", git_remote_url: `git@github.com:aaa/r${String(i).padStart(4, "0")}.git` } as any);
+    });
+    const target = { kind: "repo" as const, repo_key: REPO };
+    const first = await w.t.run((ctx) => scanPage(ctx as any, w.me, target, null));
+    // The first page spends its whole jump budget on other repos and hands on where it stopped, with no spelling of the repo's yet.
+    expect(first).toMatchObject({ rows: [], read: SCAN_JUMPS });
+    expect(JSON.parse(first.next!)).toEqual({ r: `git@github.com:aaa/r${String(SCAN_JUMPS - 1).padStart(4, "0")}.git` });
+    // The next page starts from that position, not from the top: it crosses the rest and reaches the repo's own sessions.
+    const second = await w.t.run((ctx) => scanPage(ctx as any, w.me, target, first.next));
+    expect(second.read).toBeLessThan(SCAN_JUMPS + 10);
+    expect(second.rows.length).toBeGreaterThan(0);
+    expect((await previewOf(w)).count).toBe(2);
+    await moveAll(w);
+    expect((await marked(w)).length).toBe(2);
   });
 
   test("undo returns what the move placed, keeps what a person moved since, and clears the link's mark", async () => {
