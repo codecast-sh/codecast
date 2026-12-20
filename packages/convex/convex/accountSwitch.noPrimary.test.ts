@@ -7,10 +7,11 @@ afterEach(() => setSystemTime());
 // 2026-12-20: Ashot's Main Mac went offline at about 06:30Z and every
 // `cast accounts use <profile> --continue` failed with "No online daemon on a
 // primary (non-remote) device" for the rest of the day. The second Mac was
-// online but reserved, so it is never the primary, and the line hosts that
-// owned the parked sessions keep their own fleet store and could have switched
-// themselves. With no primary, each online owner switches its own sessions;
-// nothing is reclaimed from the offline laptop onto another machine.
+// online but reserved, and the line hosts that owned the parked sessions keep
+// their own fleet store and could have switched themselves. A reserved Mac
+// signed in to an account now runs the switch as the primary without
+// reclaiming the laptop's sessions; with no local Mac online at all, each
+// online owner switches its own sessions.
 function fixture() {
   const now = Date.parse("2026-12-20T13:00:00.000Z");
   setSystemTime(new Date(now));
@@ -77,12 +78,14 @@ describe("a switch while no primary daemon is online", () => {
 
   test("never moves a line host onto a personal account it does not hold", async () => {
     const f = fixture();
+    f.tables.devices.find((d) => d.device_id === "second-mac").last_seen = Date.now() - 6 * 3_600_000;
     await expect(f.request({ email: "ashot@example.com" })).rejects.toThrow(/No online device has the account.*missing on union-line-1.*Ashot Main Mac stay parked/);
     expect(f.tables.daemon_commands).toHaveLength(0);
   });
 
   test("when only the offline laptop owns parked sessions, the error names it rather than an unsaved account", async () => {
     const f = fixture();
+    f.tables.devices.find((d) => d.device_id === "second-mac").last_seen = Date.now() - 6 * 3_600_000;
     f.tables.conversations.splice(0, 1);
     await expect(f.request({ email: "ashot@example.com" })).rejects.toThrow(
       /No online machine can run this switch: parked sessions on Ashot Main Mac stay parked while it is offline\. No primary machine is online.*run the switch again once one is back/,
@@ -92,6 +95,7 @@ describe("a switch while no primary daemon is online", () => {
 
   test("a host on the laptop's pushed login is named as waiting for the primary, not as missing the account", async () => {
     const f = fixture();
+    f.tables.devices.find((d) => d.device_id === "second-mac").last_seen = Date.now() - 6 * 3_600_000;
     f.tables.conversations.splice(0, 2, {
       ...f.tables.conversations[0], _id: "conversations_cloud", owner_device_id: "cloud-1",
     });
@@ -102,6 +106,15 @@ describe("a switch while no primary daemon is online", () => {
     expect(err.message).toMatch(/No online machine can run this switch: cloud-1 runs on the primary's pushed login/);
     expect(err.message).not.toMatch(/cast accounts save/);
     expect(f.tables.daemon_commands).toHaveLength(0);
+  });
+
+  test("the reserved second Mac runs the switch and the offline laptop's sessions stay parked", async () => {
+    const f = fixture();
+    const res = await f.request({ email: "ashot@example.com" });
+    expect(res.devices).toBe(1);
+    const commands = f.commands();
+    expect(commands.map((c) => c.device)).toEqual(["second-mac"]);
+    expect(commands[0].conversation_ids).toEqual([]);
   });
 
   test("a switch pinned to an offline device is still refused", async () => {
