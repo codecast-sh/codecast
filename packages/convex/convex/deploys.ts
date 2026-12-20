@@ -43,7 +43,7 @@ import { devPushedOver, targetBehind, targetRows } from "./deployTargetsState";
 import { activePauseOf } from "./deployPause";
 import { sendsThroughGithub } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { exitFromMachineLeft, machineStoppedSend, moveSend, sentThroughGithub } from "./deploySenders";
+import { exitFromMachineLeft, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -638,9 +638,9 @@ export const report = mutation({
       if (await exitFromMachineLeft(ctx, d, args)) return { short_id: d.short_id, status: d.status };
       return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
     }
-    // A Send its machine stopped before the command ran goes to the target's next machine instead of failing.
+    // A Send its machine stopped before the command ran goes to the target's next machine, or GitHub, instead of failing.
     const stopped = args.status === "failed" && OPEN.has(d.status) ? machineStoppedSend(args.note) : null;
-    const movedTo = stopped ? await moveSend(ctx, d, stopped) : null;
+    const movedTo = stopped ? await moveStoppedSend(ctx, d, stopped) : null;
     if (movedTo) return { short_id: d.short_id, status: "requested" as const, moved_to: movedTo };
     const now = Date.now();
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
