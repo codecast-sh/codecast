@@ -397,6 +397,22 @@ test("an uninstall link that arrives before the host starts waits for it", async
   r.done();
 });
 
+test("a launch for an app that arrives before the host starts waits for it", async () => {
+  let shown = 0;
+  const r = rig({ start: false, extra: { showCodecast: () => shown++ } });
+  r.registry.add({ slug: "k3j2h4ab", name: "Vitals", gate: {}, facts: INFO });
+  assert.equal(r.host.handleArgv(["x", "--codecast-app=k3j2h4ab"]), true);
+  assert.equal(r.host.handleArgv(["x", "--codecast-app=gone1234"]), true);
+  await flush();
+  assert.equal(r.open.has("k3j2h4ab"), false);
+  assert.equal(shown, 0);
+  r.host.start();
+  await flush();
+  assert.ok(r.open.has("k3j2h4ab"), "the app a launch asked for opens once the host is up");
+  assert.equal(shown, 1, "and a stale shortcut still brings Codecast forward");
+  r.done();
+});
+
 test("a launch for an app that is not installed here brings Codecast forward", async () => {
   let shown = 0;
   const r = rig({ extra: { showCodecast: () => shown++ } });
