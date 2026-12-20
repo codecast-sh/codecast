@@ -20,7 +20,7 @@
  *     nothing to duplicate. Other filesystems fall back to a plain copy.
  */
 
-import { execSync } from "../proc.js";
+import { execSync, spawnSync } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { WorkspaceManifest } from "./types.js";
@@ -100,6 +100,29 @@ export function copyFiles(
   }
 
   return result;
+}
+
+/**
+ * Fill a host's main checkout with the setup.copy files a staged input snapshot holds and the checkout lacks.
+ *
+ * Why: a cloud host gets a team's env files only as the input snapshot of each workspace
+ * (.codecast/workspaces/<name>/inputs), copied into that worktree. Tools that run from the host's main checkout and
+ * borrow its env (Union's mainTree.ts, the land gate's card-approves) found none there, so the approval check failed
+ * on a missing ANTHROPIC_API_KEY (ct-114953). The snapshot stays the one source: a file the checkout already has is
+ * never overwritten (a shared placement refreshes the root with `cast ws root`), and only a path git ignores in the
+ * checkout is written, so seeding can never dirty its tracked tree.
+ */
+export function seedRootFromInputs(manifest: WorkspaceManifest, inputRoot: string, repoRoot: string, opts: Pick<CopyOptions, "log" | "platform"> = {}): string[] {
+  if (path.resolve(inputRoot) === path.resolve(repoRoot)) return [];
+  const missing = manifest.setup.copy.filter((rel) => fs.existsSync(path.join(inputRoot, rel)) && !fs.existsSync(path.join(repoRoot, rel)));
+  if (!missing.length) return [];
+  const ignored = spawnSync("git", ["-C", repoRoot, "check-ignore", "--stdin"], { input: missing.join("\n") + "\n", encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"] });
+  // 0: some are ignored; 1: none are; anything else (not a repository, git missing) seeds nothing.
+  if (ignored.status !== 0) return [];
+  const seed = new Set(String(ignored.stdout).split("\n").map((l) => l.trim()).filter(Boolean));
+  const copy = missing.filter((rel) => seed.has(rel));
+  if (!copy.length) return [];
+  return copyFiles({ ...manifest, setup: { ...manifest.setup, copy } }, inputRoot, repoRoot, opts).copied;
 }
 
 /**
