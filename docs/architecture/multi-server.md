@@ -449,8 +449,8 @@ What it cannot do, in every way a server reaches a session:
   (the ids the ledger pins to it), and its park request is dropped, since that
   sweeps every idle session on the machine. Only the default's park request is
   the machine's, and its lists keep the ids no other server owns. So a full-mode
-  extra server can no longer request an idle park, which it could before multi-server
-  support. `accepted` is taken from any server, held ones included, because it
+  extra server can no longer request an idle park, which it could before this
+  change. `accepted` is taken from any server, held ones included, because it
   only decides whether the ranks file is rewritten (`reportMachine`,
   `systemResources.ts`), and the ranks themselves come from live servers and
   only for the ids they own. The worst a held server's `accepted` does is
