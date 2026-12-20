@@ -20,9 +20,8 @@ import { bootMark } from './bootProfile';
 import { STORE_SHOTS } from './storeShots/flag';
 import { setCatchUpToken } from './foregroundResume';
 import { unlockVerdict } from './biometricLock';
-import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from './serverConfig';
+import { BOOT_SERVER, otherServerSignedIn } from './serverConfig';
 import { scopedKey } from './serverList';
-import { otherSignedInServers } from './serverSessions';
 
 const BIOMETRIC_ENABLED_KEY = 'biometric_enabled';
 // The last principal this device verified with the server — the owner of the
@@ -56,17 +55,6 @@ export interface AuthContextType {
   // fail). True when the app may open; see lib/biometricLock for the phone
   // that has nothing to check against.
   authenticateWithBiometric: () => Promise<boolean>;
-}
-
-// Whether signing out here leaves a session on another server this phone knows.
-function otherServerSignedIn(): boolean {
-  try {
-    const list = readServerList();
-    const urls = [DEFAULT_CONVEX_URL, ...list.servers.map((s) => s.url)];
-    return otherSignedInServers(list, urls, BOOT_SERVER.convexUrl, DEFAULT_CONVEX_URL, (key) => SecureStore.getItem(key)).length > 0;
-  } catch {
-    return false;
-  }
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);

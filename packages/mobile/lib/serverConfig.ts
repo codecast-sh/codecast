@@ -9,7 +9,7 @@
 // reloads once the keychain opens (BOOT_SERVER.readFailed).
 
 import * as SecureStore from 'expo-secure-store';
-import { dropCollidingLegacyAuth } from './serverSessions';
+import { dropCollidingLegacyAuth, otherSignedInServers } from './serverSessions';
 import { normalizeWebOrigin, resolveConvexUrl, resolveWebOrigin, sameServer } from './serverUrl';
 import {
   type ServerList,
@@ -59,6 +59,18 @@ export function readStoredServer(): { value: string | null; ok: boolean } {
 export function readServerList(): ServerList {
   const active = read(SERVER_KEY).value;
   return resolveServerList(read(LIST_KEY).value, active, read(WEB_ORIGIN_KEY).value, DEFAULT_CONVEX_URL);
+}
+
+/** Whether a server other than the one this run is on holds a session, so a
+ *  push or a sign-out has to tell servers apart. A keychain that cannot be read says no. */
+export function otherServerSignedIn(): boolean {
+  try {
+    const list = readServerList();
+    const urls = [DEFAULT_CONVEX_URL, ...list.servers.map((s) => s.url)];
+    return otherSignedInServers(list, urls, BOOT_SERVER.convexUrl, DEFAULT_CONVEX_URL, (key) => SecureStore.getItem(key)).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function bootServer() {

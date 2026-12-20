@@ -15,7 +15,7 @@ import { openAppRoute } from '@/lib/links';
 import { mobileNotificationRoute } from '@/lib/linkRoutes';
 import { goToTab } from '@/lib/tabNavigation';
 import { setDevicePushToken } from '@/lib/devicePushToken';
-import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from '@/lib/serverConfig';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, otherServerSignedIn, readServerList } from '@/lib/serverConfig';
 import { refreshServerStamps, switchServer } from '@/lib/serverSwitch';
 import { activeStamp, knownServers, pushServerTarget, stampsUnreported, type PushServerTarget } from '@/lib/pushServer';
 import { showNotice } from '@/lib/undoBar';
@@ -83,7 +83,7 @@ if (__DEV__) {
 /** Which server a push belongs to, against the servers this phone knows now. */
 function serverOf(data: unknown): PushServerTarget {
   const stamp = (data as { server?: unknown } | null | undefined)?.server;
-  return pushServerTarget(stamp, knownServers(readServerList(), DEFAULT_CONVEX_URL), BOOT_SERVER.convexUrl);
+  return pushServerTarget(stamp, knownServers(readServerList(), DEFAULT_CONVEX_URL), BOOT_SERVER.convexUrl, otherServerSignedIn());
 }
 
 export function usePushNotifications() {
@@ -156,6 +156,11 @@ export function usePushNotifications() {
         }
         // Its ids mean nothing on the server the app is on: open nothing.
         showNotice(`That notification is from ${target.host}, which this phone does not know`);
+        return;
+      }
+      if (target.kind === 'unstamped') {
+        // An older server sends no stamp, and another server holds a session too: its ids may be either's.
+        showNotice('That notification does not say which server it is from');
         return;
       }
       if (target.kind === 'ambiguous') {

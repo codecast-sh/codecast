@@ -6,7 +6,9 @@
 // own info answer (lib/serverList), and only falls back to the typed host for
 // an entry that never reported one. A tap on a push from another known server
 // switches to it (restart, nothing signed out) and opens the screen there. A
-// push with no stamp (an older server) opens on the current server, as before.
+// push with no stamp (an older server) opens on the current server while no
+// other server holds a session, and nothing otherwise: whose ids it carries
+// cannot be told then.
 // A stamped push no known server owns opens nothing: it names a server this
 // phone cannot answer for, and its ids mean nothing on this one.
 
@@ -27,7 +29,9 @@ export type PushServerTarget =
   | { kind: 'switch'; url: string; webOrigin: string | null; isDefault: boolean }
   | { kind: 'unknown'; host: string }
   /** More than one known server goes by this stamp: whose ids they are cannot be told. */
-  | { kind: 'ambiguous'; host: string };
+  | { kind: 'ambiguous'; host: string }
+  /** No stamp (an older server) while another server holds a session: whose it is cannot be told. */
+  | { kind: 'unstamped' };
 
 /** Every server the phone knows, the build's own first, with the stamp each reported. */
 export function knownServers(list: ServerList, defaultUrl: string): KnownServer[] {
@@ -51,8 +55,11 @@ function claimOf(server: KnownServer, known: readonly KnownServer[]): string | n
   return known.some((s) => s !== server && s.stamp === host) ? null : host;
 }
 
-export function pushServerTarget(stamp: unknown, known: readonly KnownServer[], activeUrl: string): PushServerTarget {
-  if (typeof stamp !== 'string' || !stamp.trim()) return { kind: 'here' };
+/** `otherSignedIn`: whether a server other than the active one holds a session
+ *  (lib/serverSessions otherSignedInServers). Only then does a push with no
+ *  stamp stop being the active server's. */
+export function pushServerTarget(stamp: unknown, known: readonly KnownServer[], activeUrl: string, otherSignedIn = false): PushServerTarget {
+  if (typeof stamp !== 'string' || !stamp.trim()) return otherSignedIn ? { kind: 'unstamped' } : { kind: 'here' };
   const host = stamp.trim().toLowerCase();
   // A server was refused this stamp because another went by it first: both
   // report it, so whose ids the push carries cannot be told.

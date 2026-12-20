@@ -19,6 +19,18 @@ test('a push from the server the app is on, or with no stamp, opens here', () =>
   expect(pushServerTarget(42, known, OWN)).toEqual({ kind: 'here' });
 });
 
+// codecast.sh plus an older self-hosted server that sends no stamp: the push
+// cannot be told apart, and its ids acted on the wrong server are worse than a tap that opens nothing.
+test('an unstamped push is the current server\'s only while no other server holds a session', () => {
+  expect(pushServerTarget(undefined, known, OWN, false)).toEqual({ kind: 'here' });
+  expect(pushServerTarget(undefined, known, OWN, true)).toEqual({ kind: 'unstamped' });
+  expect(pushServerTarget('', known, DEFAULT, true)).toEqual({ kind: 'unstamped' });
+  expect(pushServerTarget(42, known, DEFAULT, true)).toEqual({ kind: 'unstamped' });
+  // A stamped push is matched as before, whoever else is signed in.
+  expect(pushServerTarget('convex.example.com', known, OWN, true)).toEqual({ kind: 'here' });
+  expect(pushServerTarget('convex.example.com', known, DEFAULT, true)).toMatchObject({ kind: 'switch', url: OWN });
+});
+
 test('a push from another known server switches to it', () => {
   expect(pushServerTarget('Convex.Example.com', known, DEFAULT)).toEqual({ kind: 'switch', url: OWN, webOrigin: 'https://app.example.com', isDefault: false });
   expect(pushServerTarget('convex.codecast.sh', known, OWN)).toEqual({ kind: 'switch', url: DEFAULT, webOrigin: null, isDefault: true });
