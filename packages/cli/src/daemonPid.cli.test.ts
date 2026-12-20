@@ -4,7 +4,10 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { version } from "../package.json";
+import { getVersion } from "./cliVersion";
+
+// What the CLI under test reports as its own version: a current daemon is one that wrote the same.
+const version = getVersion();
 
 const roots: string[] = [];
 const cli = fileURLToPath(new URL("./main.ts", import.meta.url));
