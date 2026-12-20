@@ -42,8 +42,9 @@ describe("profileGate", () => {
     expect(await profileGate("conv-w", "claude", "claude-go")).toContain("profiles are not shared with server work");
     expect(await profileGate("conv-l", "claude", "claude-go")).toContain("server lab");
     writeServerStore(store(["profiles"]), h.dir);
-    // The collectors hold no profile in this test, so none is in the shared inventory.
-    expect(await profileGate("conv-w", "codex", "work")).toContain("not among the codex profiles this machine shares with server work");
+    // The machine holds no profile (explicit sources: the real collectors keep what another test file collected), so none is in the shared inventory.
+    const none: ShareSources = { models: () => undefined, profiles: async () => ({ codex: { collected_at: 1, profiles: [] } }), capabilities: () => undefined, settings: () => undefined };
+    expect(await profileGate("conv-w", "codex", "work", none)).toContain("not among the codex profiles this machine shares with server work");
   });
 
   test("assertProfileShared throws a terminal refusal, and the launch resolution of each agent asks it before it looks at the disk", async () => {
