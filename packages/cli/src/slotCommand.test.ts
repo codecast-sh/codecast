@@ -87,3 +87,9 @@ test("ls shows each slot's load against its cap, its holders and its waiters", (
   expect(text).toContain("3m  pid 4  Local CI of ct-7");
   expect(text).toContain("waiting 2m: pid 5  bun scripts/ci/local.ts");
 });
+
+test("ls shows a deploy in the place kept beyond the cap as its own, not as the cap overrun", () => {
+  const running = [1, 2, 3].map((pid) => ({ pid, at: 0, what: `worktree ${pid}` }));
+  const text = renderSlots([{ name: "materialize", cap: 2, running, waiting: [] }], 60_000);
+  expect(text).toContain("materialize  2/2 running, +1 deploy");
+});
