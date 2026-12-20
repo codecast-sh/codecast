@@ -152,7 +152,7 @@ and every call is logged without its arguments or its answer.`,
     token: "server",
     description: `Your servers, their folder rules, and what a self-hosted server's access proxy wants
 
-  cast server ls|add|login|rule|which|rm       Extra servers and their folders (cast server <verb> -h)
+  cast server ls|add|login|mode|rule|which|rm  Extra servers and their folders (cast server <verb> -h)
   cast server headers ls                       Each server with headers set and their names, never a value
   cast server headers set <name> [--server u]  The value comes from a hidden prompt or stdin, never an argument
   cast server headers rm <name> [--server u]
