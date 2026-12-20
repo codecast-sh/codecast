@@ -5,7 +5,8 @@
 // a native dialog names the origin and says it gets the desktop app's native
 // access, with Cancel as the default. No deep link, page IPC or query string
 // can set it, because the origin it names gets the whole bridge.
-// Codecast > Use codecast.sh clears it.
+// Codecast > Server lists every server the person has confirmed this way, next
+// to codecast.sh, and switches between them without signing out of any.
 //
 // The choice is `customServer` in settings.json, an https origin, and it takes
 // effect on a relaunch: the shell's origin list, the preload's flag and every
@@ -18,6 +19,15 @@
 // base URL that shellAuthority.shellOrigins adds to the list, exactly as
 // CODECAST_URL's does, so it gets what codecast.sh gets and no other origin
 // gains anything. Main passes it to the preload as CUSTOM_SERVER_FLAG.
+//
+// Several servers: `servers` in settings.json is the book of confirmed ones,
+// keyed by origin. A server enters it only through the confirmed add flow below,
+// so a switch can only name an origin the person already confirmed, and the
+// origin list and the bridge rules stay what startup made them. What belongs to
+// one server while it is not the one loaded (its sealed access headers and its
+// remembered certificate) is parked under its own origin and brought back when
+// it is loaded again, never read by another. Sign-in lives in the web app's own
+// per-origin storage and a switch never clears it; only removing a server does.
 //
 // Kept free of electron so it is unit-testable (customServer.test.js); main.js
 // supplies BrowserWindow, dialog, settings and the relaunch.
@@ -42,6 +52,68 @@ function normalizeServerUrl(input, { bareHost = false } = {}) {
 function storedServer(value) {
   const origin = normalizeServerUrl(value);
   return origin && origin !== PROD_URL ? origin : null;
+}
+
+/** The confirmed custom servers: the book's keys in the order they were added, then the active one if it is not there, valid https origins only. */
+function knownServers(settings) {
+  const book = settings?.servers && typeof settings.servers === "object" && !Array.isArray(settings.servers) ? settings.servers : {};
+  const out = new Set();
+  for (const key of [...Object.keys(book), settings?.customServer]) {
+    const origin = storedServer(key);
+    if (origin) out.add(origin);
+  }
+  return [...out];
+}
+
+const sealedFor = (record, origin) => (record && typeof record === "object" && record.origin === origin ? record : undefined);
+
+/** The book as it stands, with a parked record kept only for the origin it names. */
+function bookOf(settings) {
+  const book = {};
+  for (const origin of knownServers(settings)) {
+    const row = settings?.servers?.[origin];
+    const access = sealedFor(row?.access, origin);
+    const cert = sealedFor(row?.cert, origin);
+    book[origin] = { ...(access ? { access } : {}), ...(cert ? { cert } : {}) };
+  }
+  return book;
+}
+
+/**
+ * The settings.json patch that makes `target` (an origin in the book, or null
+ * for codecast.sh) the server of the next run. The leaving server's headers and
+ * certificate move into the book under its origin, and the target's move out
+ * of it into the active slots the rest of the shell reads: a record is in one
+ * place, and one that names another origin is dropped.
+ */
+function switchPatch(settings, target) {
+  const current = storedServer(settings?.customServer);
+  const servers = bookOf(settings);
+  if (current) {
+    const access = sealedFor(settings.customServerAccess, current);
+    const cert = sealedFor(settings.customServerCert, current);
+    servers[current] = { ...(access ? { access } : {}), ...(cert ? { cert } : {}) };
+  }
+  const parked = target ? servers[target] : undefined;
+  if (target) servers[target] = {};
+  return { customServer: target ?? undefined, customServerAccess: parked?.access, customServerCert: parked?.cert, servers };
+}
+
+/** The origins a server's session lives on: its web app, and the Convex address saved with its access headers. */
+function serverOrigins(settings, origin) {
+  const access = settings?.customServer === origin ? settings.customServerAccess : settings?.servers?.[origin]?.access;
+  const convex = typeof access?.convex === "string" && URL.canParse(access.convex) ? new URL(access.convex).origin : null;
+  return [origin, ...(convex && convex !== origin ? [convex] : [])];
+}
+
+/** The patch that removes a server and everything parked for it, or null when the book does not hold it. */
+function forgetPatch(settings, origin) {
+  if (!knownServers(settings).includes(origin)) return null;
+  const active = storedServer(settings?.customServer) === origin;
+  const base = active ? { ...switchPatch(settings, null) } : {};
+  const servers = active ? base.servers : bookOf(settings);
+  delete servers[origin];
+  return { ...base, servers };
 }
 
 /** The URL this run loads, and the custom server when that is what it loads. */
@@ -131,32 +203,37 @@ function askAddress(BrowserWindow, current) {
 }
 
 /**
- * The menu's two actions. `current` is the custom server this run loads (or
- * null), `envUrl` is CODECAST_URL, `settings` is settingsFile, `relaunch`
- * restarts the app.
+ * The menu's actions. `current` is the custom server this run loads (or null),
+ * `envUrl` is CODECAST_URL, `settings` is settingsFile, `relaunch` restarts the
+ * app, `clearStorage(origins)` drops the web storage of those origins, and
+ * `refresh` rebuilds the menu after a change that needs no relaunch.
  */
-function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, current, envUrl }) {
+function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearStorage, refresh, current, envUrl }) {
   let busy = false;
-  const once = (fn) => async () => {
+  const once = (fn) => async (...args) => {
     if (busy) return;
     busy = true;
     try {
-      await fn();
+      await fn(...args);
     } finally {
       busy = false;
     }
   };
 
+  // CODECAST_URL wins over any stored choice, so no menu action can take effect under it.
+  async function envWins() {
+    if (!envUrl) return false;
+    await dialog.showMessageBox({
+      type: "info",
+      message: "CODECAST_URL is set",
+      detail: `This run loads ${envUrl} from the CODECAST_URL environment variable, which wins over a server chosen here. Start Codecast without it to use another server.`,
+      buttons: ["OK"],
+    });
+    return true;
+  }
+
   const choose = once(async () => {
-    if (envUrl) {
-      await dialog.showMessageBox({
-        type: "info",
-        message: "CODECAST_URL is set",
-        detail: `This run loads ${envUrl} from the CODECAST_URL environment variable, which wins over a server chosen here. Start Codecast without it to use another server.`,
-        buttons: ["OK"],
-      });
-      return;
-    }
+    if (await envWins()) return;
     const typed = await askAddress(BrowserWindow, current);
     if (typed === null) return;
     const origin = normalizeServerUrl(typed, { bareHost: true });
@@ -169,38 +246,71 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, current
       });
       return;
     }
-    if (origin === PROD_URL) return void (await resetNow());
+    if (origin === PROD_URL) return void (await switchTo(null));
     if (origin === current) return;
     const { response } = await dialog.showMessageBox({
       type: "warning",
       message: `Use ${origin} as your Codecast server?`,
-      detail: `Codecast will load its app from ${origin} and give that site the same native access codecast.sh has: notifications, shortcuts, screen sharing, the microphone and camera, and the rest of the desktop bridge. Continue only if you run or trust this server.\n\nCodecast restarts to switch.`,
+      detail: `Codecast will load its app from ${origin} and give that site the same native access codecast.sh has: notifications, shortcuts, screen sharing, the microphone and camera, and the rest of the desktop bridge. Continue only if you run or trust this server.\n\nYou stay signed in to the server you leave, and Codecast restarts to switch.`,
       buttons: ["Cancel", "Use This Server"],
       defaultId: 0,
       cancelId: 0,
     });
     if (response !== 1) return;
-    // A header sealed for the old server, and the certificate chosen for it, are not carried to the new one.
-    settings.update({ customServer: origin, customServerAccess: undefined, customServerCert: undefined });
+    // The old server's header and certificate are parked under its own origin, not carried to the new one.
+    settings.update(switchPatch(settings.load(), origin));
     relaunch();
   });
 
-  async function resetNow() {
-    if (!current) return;
+  // A switch to codecast.sh, or to a server the book already holds.
+  async function switchTo(origin) {
+    if ((origin ?? null) === (current ?? null)) return;
+    const name = origin ?? "codecast.sh";
     const { response } = await dialog.showMessageBox({
       type: "question",
-      message: "Switch back to codecast.sh?",
-      detail: `Codecast stops using ${current} and restarts.`,
+      message: `Switch to ${name}?`,
+      detail: `Codecast restarts on ${name}. You stay signed in to ${current ?? "codecast.sh"}, and signing in again is not needed when you come back.`,
       buttons: ["Cancel", "Switch"],
       defaultId: 0,
       cancelId: 0,
     });
     if (response !== 1) return;
-    settings.update({ customServer: undefined, customServerAccess: undefined, customServerCert: undefined });
+    settings.update(switchPatch(settings.load(), origin));
     relaunch();
   }
 
-  return { choose, reset: once(resetNow) };
+  // Only an origin the book holds can be named here: a new one goes through `choose`, which confirms it.
+  const use = once(async (origin) => {
+    if (await envWins()) return;
+    if (origin !== null && !knownServers(settings.load()).includes(origin)) return;
+    await switchTo(origin);
+  });
+
+  const forget = once(async (origin) => {
+    if (await envWins()) return;
+    const stored = settings.load();
+    const patch = forgetPatch(stored, origin);
+    if (!patch) return;
+    const { response } = await dialog.showMessageBox({
+      type: "warning",
+      message: `Remove ${origin}?`,
+      detail: `This signs you out of ${origin} on this computer and forgets its access headers and certificate. Your other servers stay signed in.${origin === current ? "\n\nCodecast switches to codecast.sh and restarts." : ""}`,
+      buttons: ["Cancel", "Remove"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return;
+    const origins = serverOrigins(stored, origin);
+    settings.update(patch);
+    try {
+      await clearStorage?.(origins);
+    } finally {
+      if (origin === current) relaunch();
+      else refresh?.();
+    }
+  });
+
+  return { choose, use, forget, reset: use.bind(null, null) };
 }
 
-module.exports = { normalizeServerUrl, storedServer, resolveServer, serverPromptUrl, promptAnswer, createServerSwitch };
+module.exports = { normalizeServerUrl, storedServer, knownServers, switchPatch, forgetPatch, serverOrigins, resolveServer, serverPromptUrl, promptAnswer, createServerSwitch };

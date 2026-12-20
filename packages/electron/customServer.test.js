@@ -119,7 +119,7 @@ function promptWindow(reply) {
   return { Win, made };
 }
 
-function rig({ reply, confirm = 0, current = null, envUrl }) {
+function rig({ reply, confirm = 0, current = null, envUrl, stored = {} }) {
   const { Win, made } = promptWindow(reply);
   const boxes = [];
   const writes = [];
@@ -127,7 +127,7 @@ function rig({ reply, confirm = 0, current = null, envUrl }) {
   const sw = createServerSwitch({
     BrowserWindow: Win,
     dialog: { showMessageBox: async (opts) => { boxes.push(opts); return { response: opts.buttons.length > 1 ? confirm : 0 }; } },
-    settings: { update: (patch) => writes.push(patch) },
+    settings: { load: () => stored, update: (patch) => writes.push(patch) },
     relaunch: () => { relaunches++; },
     current,
     envUrl,
@@ -157,8 +157,24 @@ test("a confirmed server is stored as its origin and the app relaunches", async 
   assert.match(confirm.detail, /native access/);
   assert.equal(confirm.buttons[confirm.defaultId], "Cancel", "Cancel is the default");
   assert.equal(confirm.cancelId, confirm.defaultId);
-  assert.deepEqual(r.writes, [{ customServer: "https://codecast.example.com", customServerAccess: undefined, customServerCert: undefined }]);
+  assert.deepEqual(r.writes, [{ customServer: "https://codecast.example.com", customServerAccess: undefined, customServerCert: undefined, servers: { "https://codecast.example.com": {} } }]);
   assert.equal(r.relaunches(), 1);
+});
+
+test("adding a second server parks the first one's header and certificate instead of dropping them", async () => {
+  const first = "https://codecast.example.com";
+  const access = { origin: first, headers: [{ name: "X-Token", sealed: "c2VhbGVk" }] };
+  const cert = { origin: first, identities: {} };
+  const stored = { customServer: first, customServerAccess: access, customServerCert: cert };
+  const r = rig({ reply: `set:${encodeURIComponent("https://second.example.com")}`, confirm: 1, current: first, stored });
+  await r.sw.choose();
+  assert.deepEqual(r.writes, [{
+    customServer: "https://second.example.com",
+    customServerAccess: undefined,
+    customServerCert: undefined,
+    servers: { [first]: { access, cert }, "https://second.example.com": {} },
+  }]);
+  assert.match(r.boxes.at(-1).detail, /stay signed in/);
 });
 
 test("declining the confirm, cancelling or closing the window changes nothing", async () => {
@@ -197,11 +213,11 @@ test("choosing the server this run already loads writes nothing, so its saved ac
 });
 
 test("Use codecast.sh clears the stored server after a confirm that defaults to Cancel", async () => {
-  const r = rig({ reply: "cancel", confirm: 1, current: "https://codecast.example.com" });
+  const r = rig({ reply: "cancel", confirm: 1, current: "https://codecast.example.com", stored: { customServer: "https://codecast.example.com" } });
   await r.sw.reset();
   const box = r.boxes[0];
   assert.equal(box.buttons[box.defaultId], "Cancel");
-  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined, customServerCert: undefined }]);
+  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined, customServerCert: undefined, servers: { "https://codecast.example.com": {} } }]);
   assert.equal(r.relaunches(), 1);
 
   const none = rig({ reply: "cancel", confirm: 1, current: null });
@@ -211,9 +227,9 @@ test("Use codecast.sh clears the stored server after a confirm that defaults to 
 });
 
 test("typing codecast.sh on a custom server goes back to codecast.sh", async () => {
-  const r = rig({ reply: `set:${encodeURIComponent("codecast.sh")}`, confirm: 1, current: "https://codecast.example.com" });
+  const r = rig({ reply: `set:${encodeURIComponent("codecast.sh")}`, confirm: 1, current: "https://codecast.example.com", stored: { customServer: "https://codecast.example.com" } });
   await r.sw.choose();
-  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined, customServerCert: undefined }]);
+  assert.deepEqual(r.writes, [{ customServer: undefined, customServerAccess: undefined, customServerCert: undefined, servers: { "https://codecast.example.com": {} } }]);
 });
 
 test("a second press while the window is open opens no second window", async () => {

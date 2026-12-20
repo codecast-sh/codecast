@@ -1,0 +1,236 @@
+// Run: node --test packages/electron/customServerList.test.js
+//
+// Several self-hosted servers in one app: the list of confirmed servers, the
+// switch between them, and what stays with each server while it is not the one
+// this run loads (its sealed access headers and remembered certificate).
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { knownServers, switchPatch, forgetPatch, createServerSwitch } = require("./customServer");
+const { createVault, sealAccess, resolveAccess } = require("./accessHeaders");
+const { rememberedIdentities } = require("./clientCertificate");
+
+const A = "https://a.example.com";
+const B = "https://b.example.com";
+const CONVEX_A = "https://api.a.example.com";
+
+// A stand-in for Electron's safeStorage: not a real cipher, only a sealed form that is not the typed value.
+function fakeVault() {
+  return createVault({
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => "keychain",
+    encryptString: (s) => Buffer.from(`sealed:${s}`),
+    decryptString: (b) => b.toString().replace(/^sealed:/, ""),
+  });
+}
+const pairs = (token) => [{ name: "X-Access-Token", value: token }];
+const cert = (origin) => ({ origin, identities: { [origin]: { fingerprint: "sha256/abc", subject: "me", issuer: "ca" } } });
+
+function settingsWith(customServer, vault, token) {
+  return {
+    customServer,
+    customServerAccess: sealAccess({ origin: customServer, headers: pairs(token), vault }),
+    customServerCert: cert(customServer),
+  };
+}
+
+test("the list holds the active server and every server settings.json remembers, and only valid https origins", () => {
+  assert.deepEqual(knownServers({}), []);
+  assert.deepEqual(knownServers({ customServer: A }), [A]);
+  assert.deepEqual(knownServers({ customServer: A, servers: { [B]: {}, [A]: {} } }), [B, A]);
+  assert.deepEqual(knownServers({ customServer: A, servers: { [B]: {} } }), [B, A]);
+  const junk = { "http://c.example.com": {}, "not a url": {}, "https://codecast.sh": {}, "https://user:pw@d.example.com": {}, "https://local.codecast.sh": {} };
+  assert.deepEqual(knownServers({ servers: { ...junk, [B]: {} } }), [B]);
+  assert.deepEqual(knownServers({ servers: [A] }), []);
+  assert.deepEqual(knownServers({ servers: "x" }), []);
+});
+
+test("switching parks the leaving server's headers and certificate under its origin and brings the target's back", () => {
+  const vault = fakeVault();
+  let settings = settingsWith(A, vault, "token-for-a");
+  // First visit to B: nothing of A's is carried over.
+  settings = { ...settings, ...switchPatch(settings, B) };
+  assert.equal(settings.customServer, B);
+  assert.equal(settings.customServerAccess, undefined);
+  assert.equal(settings.customServerCert, undefined);
+  assert.equal(resolveAccess({ settings, customServer: B, vault }).origins.size, 0);
+  assert.deepEqual(knownServers(settings), [A, B]);
+  // B gets its own, then back to A.
+  settings = { ...settings, customServerAccess: sealAccess({ origin: B, headers: pairs("token-for-b"), vault }) };
+  settings = { ...settings, ...switchPatch(settings, A) };
+  assert.equal(settings.customServer, A);
+  const a = resolveAccess({ settings, customServer: A, vault });
+  assert.deepEqual([...a.origins.keys()], [A]);
+  assert.equal(a.origins.get(A)[0].value, "token-for-a");
+  assert.deepEqual([...rememberedIdentities({ settings, customServer: A }).keys()], [A]);
+  // and B's are parked again, never the active record of A.
+  assert.equal(resolveAccess({ settings, customServer: B, vault }).origins.size, 0);
+  settings = { ...settings, ...switchPatch(settings, B) };
+  assert.equal(resolveAccess({ settings, customServer: B, vault }).origins.get(B)[0].value, "token-for-b");
+});
+
+test("a header or certificate record moves, it is never in two places", () => {
+  const vault = fakeVault();
+  const a = settingsWith(A, vault, "token-for-a");
+  const parked = { ...a, ...switchPatch(a, B) };
+  assert.ok(parked.servers[A].access && parked.servers[A].cert);
+  assert.deepEqual(parked.servers[B], {});
+  const back = { ...parked, ...switchPatch(parked, A) };
+  assert.deepEqual(back.servers[A], {});
+  assert.ok(back.customServerAccess && back.customServerCert);
+});
+
+test("a parked record that names another origin is dropped, not carried to the server asking for it", () => {
+  const vault = fakeVault();
+  const settings = { customServer: A, servers: { [B]: { access: sealAccess({ origin: A, headers: pairs("token-for-a"), vault }), cert: cert(A) } } };
+  const patch = switchPatch(settings, B);
+  assert.equal(patch.customServerAccess, undefined);
+  assert.equal(patch.customServerCert, undefined);
+});
+
+test("going to codecast.sh parks the server and leaves no active record", () => {
+  const vault = fakeVault();
+  const a = settingsWith(A, vault, "token-for-a");
+  const patch = switchPatch(a, null);
+  assert.equal(patch.customServer, undefined);
+  assert.equal(patch.customServerAccess, undefined);
+  assert.equal(patch.customServerCert, undefined);
+  assert.ok(patch.servers[A].access);
+  assert.deepEqual(knownServers({ ...a, ...patch }), [A], "codecast.sh does not forget it");
+});
+
+test("a server's convex origin parks with it", () => {
+  const vault = fakeVault();
+  const a = { customServer: A, customServerAccess: sealAccess({ origin: A, convex: CONVEX_A, headers: pairs("t"), vault }) };
+  const away = { ...a, ...switchPatch(a, B) };
+  const back = { ...away, ...switchPatch(away, A) };
+  assert.deepEqual([...resolveAccess({ settings: back, customServer: A, vault }).origins.keys()].sort(), [A, CONVEX_A].sort());
+});
+
+test("forgetting a server drops it and what it parked, and leaves the others", () => {
+  const vault = fakeVault();
+  const a = settingsWith(A, vault, "token-for-a");
+  const both = { ...a, ...switchPatch(a, B) }; // A parked, B active
+  const patch = forgetPatch(both, A);
+  assert.deepEqual(Object.keys(patch.servers), [B]);
+  assert.equal("customServer" in patch, false, "the active server is untouched");
+  const active = forgetPatch(both, B);
+  assert.equal(active.customServer, undefined);
+  assert.deepEqual(Object.keys(active.servers), [A], "the other server stays, with its parked record");
+  assert.ok(active.servers[A].access);
+  assert.deepEqual(forgetPatch(both, "https://never.example.com"), null, "an unknown server changes nothing");
+});
+
+// A stand-in for the dialog, the settings file and the app.
+function rig({ settings = {}, current = null, envUrl, confirm = 1 } = {}) {
+  const boxes = [];
+  const store = { ...settings };
+  const cleared = [];
+  let relaunches = 0;
+  let refreshes = 0;
+  const sw = createServerSwitch({
+    BrowserWindow: class extends EventEmitter {},
+    dialog: { showMessageBox: async (opts) => { boxes.push(opts); return { response: opts.buttons.length > 1 ? confirm : 0 }; } },
+    settings: { load: () => store, update: (patch) => Object.assign(store, patch) },
+    relaunch: () => { relaunches++; },
+    clearStorage: async (origins) => { cleared.push(origins); },
+    refresh: () => { refreshes++; },
+    current,
+    envUrl,
+  });
+  return { sw, boxes, store, cleared, relaunches: () => relaunches, refreshes: () => refreshes };
+}
+
+test("switching to a server already confirmed asks once, defaults to Cancel, relaunches and signs nobody out", async () => {
+  const vault = fakeVault();
+  const settings = { ...settingsWith(A, vault, "token-for-a"), servers: { [B]: {} } };
+  const r = rig({ settings, current: A });
+  await r.sw.use(B);
+  const box = r.boxes[0];
+  assert.match(box.message, /b\.example\.com/);
+  assert.equal(box.buttons[box.defaultId], "Cancel");
+  assert.equal(box.cancelId, box.defaultId);
+  assert.equal(r.store.customServer, B);
+  assert.ok(r.store.servers[A].access, "A keeps its headers");
+  assert.equal(r.relaunches(), 1);
+  assert.deepEqual(r.cleared, [], "no stored session is cleared by a switch");
+});
+
+test("declining the switch changes nothing", async () => {
+  const r = rig({ settings: { customServer: A, servers: { [B]: {} } }, current: A, confirm: 0 });
+  await r.sw.use(B);
+  assert.equal(r.store.customServer, A);
+  assert.equal(r.relaunches(), 0);
+});
+
+test("a server that was never confirmed cannot be switched to, so a new origin always goes through the add flow", async () => {
+  const r = rig({ settings: { customServer: A }, current: A });
+  await r.sw.use("https://new.example.com");
+  await r.sw.use("http://a.example.com");
+  await r.sw.use(`${"https"}://u:p@${"b.example.com"}`);
+  assert.deepEqual(r.boxes, []);
+  assert.equal(r.store.customServer, A);
+  assert.equal(r.relaunches(), 0);
+});
+
+test("switching to codecast.sh keeps the server in the list and its session untouched", async () => {
+  const vault = fakeVault();
+  const r = rig({ settings: settingsWith(A, vault, "token-for-a"), current: A });
+  await r.sw.use(null);
+  assert.equal(r.store.customServer, undefined);
+  assert.deepEqual(knownServers(r.store), [A]);
+  assert.deepEqual(r.cleared, []);
+  assert.equal(r.relaunches(), 1);
+  const none = rig({ current: null });
+  await none.sw.use(null);
+  assert.deepEqual(none.boxes, []);
+});
+
+test("the server this run already loads is not switched to", async () => {
+  const r = rig({ settings: { customServer: A }, current: A });
+  await r.sw.use(A);
+  assert.deepEqual(r.boxes, []);
+  assert.equal(r.relaunches(), 0);
+});
+
+test("with CODECAST_URL set a switch only says the variable wins", async () => {
+  const r = rig({ settings: { servers: { [B]: {} } }, envUrl: "https://dev.example.com" });
+  await r.sw.use(B);
+  await r.sw.forget(B);
+  assert.equal(r.boxes.length, 2);
+  for (const box of r.boxes) assert.match(box.detail, /CODECAST_URL/);
+  assert.equal(r.relaunches(), 0);
+  assert.deepEqual(r.cleared, []);
+});
+
+test("forgetting a server confirms, signs out of that server only, and relaunches only when it is the active one", async () => {
+  const vault = fakeVault();
+  const a = { ...settingsWith(A, vault, "token-for-a"), customServerAccess: sealAccess({ origin: A, convex: CONVEX_A, headers: pairs("t"), vault }) };
+  const settings = { ...a, ...switchPatch(a, B) }; // B active, A parked
+  const r = rig({ settings, current: B });
+  await r.sw.forget(A);
+  const box = r.boxes[0];
+  assert.equal(box.buttons[box.defaultId], "Cancel");
+  assert.match(box.detail, /signs you out/i);
+  assert.deepEqual(r.cleared, [[A, CONVEX_A]], "A's web origin and its convex origin, and nothing of B's");
+  assert.deepEqual(knownServers(r.store), [B]);
+  assert.equal(r.store.customServer, B);
+  assert.equal(r.relaunches(), 0);
+  assert.equal(r.refreshes(), 1, "the menu is rebuilt without it");
+
+  const now = rig({ settings: r.store, current: B });
+  await now.sw.forget(B);
+  assert.deepEqual(now.cleared, [[B]]);
+  assert.equal(now.store.customServer, undefined);
+  assert.deepEqual(knownServers(now.store), []);
+  assert.equal(now.relaunches(), 1);
+});
+
+test("declining the removal clears and forgets nothing", async () => {
+  const r = rig({ settings: { customServer: A, servers: { [B]: {} } }, current: A, confirm: 0 });
+  await r.sw.forget(B);
+  assert.deepEqual(r.cleared, []);
+  assert.deepEqual(knownServers(r.store), [B, A]);
+  await r.sw.forget("https://never.example.com");
+  assert.equal(r.boxes.length, 1, "an unknown server asks nothing");
+});
