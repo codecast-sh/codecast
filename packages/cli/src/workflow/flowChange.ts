@@ -35,7 +35,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
-import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, restoreHeld, setHeldAside, type FrozenChange } from "./flowChangeFile.js";
+import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, setHeldAside, type FrozenChange } from "./flowChangeFile.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originSupersedes, originTip } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
@@ -731,13 +731,14 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
     writeFrozenChange(runDir, back.change);
     return { ...back, held: [] };
   }
-  const local = () => git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${before.branch}`]).catch(() => before.tip);
+  // The branch where it is now; one gone with its worktree's directory is NO_BRANCH, which a move then creates.
+  const branchAt = async () => (await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${before.branch}`])) ?? NO_BRANCH;
   for (let reads = 1; ; reads++) {
     // The branch as the refreeze found it, read before the worktree: every move the refreeze makes is from where it
     // last left it, so a commit made in the run's worktree in between refuses rather than being written over.
-    const branchWas = rebuilt ? await local() : "";
+    const branchWas = rebuilt ? await branchAt() : "";
     const { seen, carry } = worktreePath ? await treeCarry(worktreePath, runDir, before) : { seen: null, carry: null };
-    const head = carry?.head ?? (worktreePath ? await git(worktreePath, ["rev-parse", "HEAD"]) : rebuilt ? before.tip : await local());
+    const head = carry?.head ?? (worktreePath ? await git(worktreePath, ["rev-parse", "HEAD"]) : rebuilt ? before.tip : await branchAt().then((at) => (at === NO_BRANCH ? before.tip : at)));
     const top = carry?.commit ?? head;
     let change: FrozenChange;
     // Where this refreeze leaves the branch. A named branch's refreeze moves nothing.
@@ -752,7 +753,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       const own = under === before.tip ? top : top === under ? before.tip : await replayCarry(root, under, top, before.tip, "the change as last frozen");
       change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since);
       // The freeze moved the branch to its tip, or left it (a change that came back landed): anywhere else, something committed.
-      left = await local();
+      left = await branchAt();
       if (left !== change.tip && left !== branchWas) throw committedOn(before.branch, left, change.tip);
       // The branch goes back where the refreeze found it when the carry cannot go on top.
       const frozen = change;

@@ -297,6 +297,16 @@ describe("edits left in the run's worktree", () => {
     }, 180_000);
   }
 
+  test("a run whose worktree and branch are both gone freezes the change again onto a new branch", async () => {
+    const { root, runDir, tree, branch } = await carryWorld("carx");
+    fs.rmSync(tree, { recursive: true, force: true });
+    git(root, "worktree", "prune");
+    git(root, "branch", "-D", branch);
+    const { change } = await refreezeSessionChange(root, runDir, null);
+    expect(git(root, "rev-parse", branch)).toBe(change.tip);
+    expect(git(root, "show", `${branch}:a.txt`)).toBe("a.txt 1");
+  }, 180_000);
+
   test("a reset of the worktree that fails while the session commits there leaves its commit on the branch", async () => {
     const { root, runDir, tree, branch } = await carryWorld("carw");
     await snapshotRunTree(tree, runDir);

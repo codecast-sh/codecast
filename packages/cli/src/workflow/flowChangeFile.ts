@@ -64,6 +64,9 @@ export const BRIEF_TREE = "brief-tree";
 /** Where files the session left in the run's worktree that the change holds out are kept, so the next stage checks the change alone. */
 export const heldDir = (runDir: string) => path.join(runDir, "held");
 
+/** git's old value for a branch that must not exist yet: the run's branch can be gone with its worktree's directory. */
+export const NO_BRANCH = "0".repeat(40);
+
 /** Put held files back in the run's worktree from the run's directory, when the reset that followed setHeldAside failed. */
 export function restoreHeld(tree: string, runDir: string, held: FrozenChange["held"]): void {
   for (const { path: p } of held) {
