@@ -183,6 +183,7 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
     for (const cmd of cmds) {
       const why = commandRefusal(deps, name, cmd, undefined, await recordedFor(deps.routed.ledger, cmd, deps.home()));
       if (why) {
+        waiting.delete(cmd.id);
         if (refused.has(cmd.id)) continue;
         refused.add(cmd.id);
         deps.log(`[SERVERS] ${name}: ${cmd.command} refused: ${why}`);
@@ -202,6 +203,7 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
         unshared = `${cmd.command} is not run: ${inventoryUnreadable(name, err.agent)}`;
       }
       if (unshared) {
+        waiting.delete(cmd.id);
         if (refused.has(cmd.id)) continue;
         refused.add(cmd.id);
         deps.log(`[SERVERS] ${name}: ${cmd.command} refused: ${unshared}`);
