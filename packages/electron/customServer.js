@@ -147,6 +147,8 @@ function forgetPatch(settings, origin) {
   if (!knownServers(settings).includes(origin)) return null;
   const active = storedServer(settings?.customServer) === origin;
   const base = active ? { ...switchPatch(settings, null) } : {};
+  // Only a switch leaves the local dev site: removing a server does not relaunch, so the next start must still load it.
+  delete base.env;
   const servers = active ? base.servers : bookOf(settings);
   delete servers[origin];
   return { ...base, servers };

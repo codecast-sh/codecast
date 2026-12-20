@@ -362,3 +362,16 @@ test("removing a server passes the hosts to spare along with the origins", async
   await sw.forget(B);
   assert.deepEqual(seen, [[[B], ["a.example.com", "codecast.sh"]]]);
 });
+
+test("removing the stored server from the local dev site keeps the saved choice of the local site", async () => {
+  const patch = forgetPatch({ env: "local", customServer: A, servers: {} }, A);
+  assert.equal("env" in patch, false, "the next start still loads the local site");
+  const r = rig({ settings: { env: "local", customServer: A, servers: {} }, current: null, local: true });
+  await r.sw.forget(A);
+  assert.equal(r.store.env, "local");
+  assert.equal(r.store.customServer, undefined);
+  assert.equal(r.relaunches(), 0);
+  const to = rig({ settings: { env: "local", customServer: A, servers: {} }, current: null, local: true });
+  await to.sw.use(null);
+  assert.equal(to.store.env, undefined, "a switch still leaves it");
+});
