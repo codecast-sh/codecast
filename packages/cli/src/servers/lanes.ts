@@ -30,7 +30,7 @@ import type { Config } from "../config/types.js";
 import type { RoutedSync } from "./routedSync.js";
 import { attributionRefusal, namedBy, ownIds, STARTS, type PaneFacts } from "./attribute.js";
 import { recordedFor } from "./place.js";
-import { DEFAULT_SERVER } from "./rules.js";
+import { DEFAULT_SERVER, drivesMachine } from "./rules.js";
 import { noSiteMessage } from "./site.js";
 import { SYNC_ONLY, updateStoredServer } from "./store.js";
 
@@ -123,8 +123,10 @@ export type LaneDeps = {
 /** Why `server` may not run `cmd`, or null when it may. `panes` is what tmux said about the panes it names (attribute.ts paneTargets). */
 export function commandRefusal(deps: Pick<LaneDeps, "routed" | "rules" | "home">, server: string, cmd: LaneCommand, panes?: ReadonlyMap<string, readonly PaneFacts[]>, recorded?: readonly string[]): string | null {
   if (server !== DEFAULT_SERVER && !LANE_COMMANDS.has(cmd.command)) return `${cmd.command} acts on the whole machine, which only the default server runs: it is not available from server ${server}`;
-  const mode = server === DEFAULT_SERVER ? undefined : deps.routed.laneEntry(server)?.mode;
-  if (mode !== undefined && mode !== "full" && cmd.command !== "version") {
+  const entry = server === DEFAULT_SERVER ? undefined : deps.routed.laneEntry(server);
+  if (server !== DEFAULT_SERVER && !entry) return `${cmd.command} is not run: server ${server} is not stored on this machine or cannot take effect (cast server ls)`;
+  const mode = entry?.mode;
+  if (!drivesMachine(mode) && cmd.command !== "version") {
     return mode === SYNC_ONLY
       ? `${cmd.command} is not run: server ${server} is sync-only on this machine, so it syncs its sessions and does not drive them`
       : `${cmd.command} is held: server ${server} has a mode this machine does not know, so none of its commands run`;

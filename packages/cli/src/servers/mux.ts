@@ -16,7 +16,7 @@
 // default server.
 
 import { isAuthError } from "../syncRefusals.js";
-import { DEFAULT_SERVER } from "./rules.js";
+import { DEFAULT_SERVER, drivesMachine } from "./rules.js";
 
 /** The queries every server is asked, each with its own token. */
 export const FEED_QUERIES = new Set(["pendingMessages:getPendingMessagesForDaemon", "permissions:getAllRespondedPermissions"]);
@@ -34,6 +34,8 @@ export type LaneAccess = {
   /** The server a call's arguments belong to (ledger, then default). Throws when they span two. */
   serverFor: (values: unknown[], what: string) => string;
   remember: (id: string, server: string) => void;
+  /** The mode a server's stored entry carries (absent is full), undefined when it is not stored. Read on every feed update, so a switch applies with no restart. */
+  mode: (name: string) => string | undefined;
   /** The server a conversation is pinned to, or undefined when none is. */
   owner: (conversationId: string) => string | undefined;
   isRejected: (name: string) => boolean;
@@ -55,6 +57,7 @@ export function argsFor(access: LaneAccess, server: string, args: any): any {
   return out;
 }
 
+// A server name once (its feeds held), then `server:id` once per stray row.
 const droppedRows = new Set<string>();
 
 /**
@@ -66,8 +69,21 @@ const droppedRows = new Set<string>();
  * The ids of the rows kept are remembered against the server that sent them
  * (a message, a file) so the answer goes back to it. A conversation id is never
  * remembered: only a pin says where a conversation's own calls go.
+ *
+ * Nothing a server that may not drive this machine sends passes (a sync-only
+ * server or a mode this build does not know): its typed messages and its
+ * permission answers would type into sessions and approve tool calls. Its rows
+ * are dropped whole, remembered against nothing, by the mode as it is now.
  */
 function note(access: LaneAccess, server: string, rows: unknown): unknown {
+  if (server !== DEFAULT_SERVER && !drivesMachine(access.mode(server))) {
+    if (!droppedRows.has(server)) {
+      droppedRows.add(server);
+      access.log(`[SERVERS] ${server}: its feeds are not read: it is not in full mode on this machine, so what it sends cannot type into or approve for a session`);
+    }
+    return [];
+  }
+  droppedRows.delete(server);
   if (!Array.isArray(rows)) return rows;
   const kept: unknown[] = [];
   for (const row of rows) {

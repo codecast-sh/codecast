@@ -151,7 +151,7 @@ export function runMode(name: string, mode: string, deps: ServersCliDeps): void 
     deps.log(mode === SYNC_ONLY
       ? `Server ${name} is sync-only. It still syncs its folders' sessions, and its commands (start, resume, fork, send keys, stop and the rest) are refused with that reason, except version. Nothing already synced changes.`
       : `Server ${name} is full. Its commands run again, each checked against its own sessions and folders.`);
-    deps.log("A running daemon applies this at the next command that server sends.");
+    deps.log("A running daemon applies this within about a second, with no restart.");
   });
 }
 

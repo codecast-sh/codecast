@@ -33,7 +33,7 @@
 
 import type { SyncService, CreateConversationParams } from "../syncService.js";
 import { type ServerLedger } from "./ledger.js";
-import { DEFAULT_SERVER, ServerConfigError, type ServerRule, folderIsRuled, matchServerRule } from "./rules.js";
+import { DEFAULT_SERVER, ServerConfigError, type ServerRule, drivesMachine, folderIsRuled, matchServerRule } from "./rules.js";
 import { filterResourceSnapshot, mergeResourceAnswers } from "./filters.js";
 import { MuxHttpClient, MuxSubscriptionClient, type LaneAccess } from "./mux.js";
 import { makeScope } from "./scope.js";
@@ -115,6 +115,20 @@ export const FREE_TEXT_ARG: Record<string, readonly number[]> = {
   reportCloudPlacementFailure: [1, 2],
   updateTaskStatus: [0, 1],
   getPlanSnippet: [0],
+};
+
+/**
+ * What a call about one session answers, in place of its server, when that
+ * server may not drive this machine (rules.ts drivesMachine): the daemon acts on
+ * these answers (it pastes a claimed message, it presses a key for a decision, it
+ * lets a rule approve a call, it waits on a card), so a sync-only server's are
+ * never asked for. The feeds are held in mux.ts.
+ */
+const WHEN_HELD: Record<string, (server: string) => unknown> = {
+  claimPendingMessageForDelivery: () => null,
+  getPermissionDecision: () => null,
+  checkPermission: () => ({ action: "ask" }),
+  createPermissionRequest: (server) => Promise.reject(new ServerConfigError(`server ${server} is sync-only (or in a mode this build does not know) on this machine, so nobody there can answer a permission card: the prompt stays in the terminal`)),
 };
 
 /** A field of an argument object that holds an id: `conversationId`, `session_id`, `_id`, `messageIds`, `storageId`. */
@@ -405,6 +419,7 @@ export class RoutedSync {
       userId: (name) => (name === DEFAULT_SERVER ? this.deps.defaultIdentity.userId : this.laneEntry(name)?.userId),
       serverFor: (values, what) => { const named = namedBy(what, values); return this.serverFor(named.ids, what, undefined, named.paths); },
       remember: (id, name) => this.deps.ledger.remember(id, name),
+      mode: (name) => this.laneEntry(name)?.mode,
       owner: (conversationId) => this.deps.ledger.serverOf(conversationId),
       isRejected: (name) => this.isRejected(name),
       noteRejected: (name) => this.noteRejected(name),
@@ -418,8 +433,27 @@ export class RoutedSync {
     };
   }
 
+  /**
+   * The server a call goes to when it may not drive this machine (sync-only, or
+   * a mode this build does not know), else undefined. What such a server hands
+   * back about a session (a message waiting to be typed, a permission answer, a
+   * rule that allows a call) never acts on one: the feeds are held in mux.ts,
+   * and these are the calls the daemon makes about one session on its own.
+   */
+  private heldServer(method: string, args: any[]): string | undefined {
+    try {
+      const named = namedBy(method, args);
+      const name = this.serverFor(named.ids, method, undefined, named.paths);
+      return name !== DEFAULT_SERVER && !drivesMachine(this.laneEntry(name)?.mode) ? name : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private keyed(method: string, args: any[]): unknown {
     try {
+      const held = WHEN_HELD[method] && this.heldServer(method, args);
+      if (held) return Promise.resolve(WHEN_HELD[method](held));
       const named = namedBy(method, args);
       const name = this.serverFor(named.ids, method, PATH_ARG[method]?.(args), named.paths);
       const svc = this.service(name);

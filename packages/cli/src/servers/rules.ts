@@ -21,6 +21,11 @@ import { matchDirectoryMapping } from "@codecast/shared/team/directoryRules";
 /** The server config.json's convex_url names. Its token is config.json's own auth_token. */
 export const DEFAULT_SERVER = "default";
 
+/** Whether a stored mode lets a server drive this machine (store.ts StoredServer.mode): absent and `full` do. `sync-only` and any mode this build does not know do not. */
+export function drivesMachine(mode: string | undefined): boolean {
+  return mode === undefined || mode === "full";
+}
+
 export type ServerRule = { path_prefix: string; server: string };
 
 /** A refusal whose message is safe to print: it never holds a token. */
