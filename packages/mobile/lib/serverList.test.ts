@@ -151,7 +151,33 @@ test('a stamp another entry, or the build\'s own server, already goes by is neve
   expect(findServer(withServer(empty, OTHER, null, DEFAULT, 'Convex.CodeCast.sh'), OTHER)?.stamp).toBeUndefined();
   // Nor the host an entry that never reported is known by.
   const typed = withServer(empty, OWN, null, DEFAULT);
-  expect(withStamp(withServer(typed, OTHER, null, DEFAULT), OTHER, 'convex.example.com', DEFAULT)).toEqual(withServer(typed, OTHER, null, DEFAULT));
+  expect(findServer(withStamp(withServer(typed, OTHER, null, DEFAULT), OTHER, 'convex.example.com', DEFAULT), OTHER)?.stamp).toBeUndefined();
   // The build's own server is refused a stamp an added server reported.
-  expect(withStamp(list, null, '127.0.0.1:3210', DEFAULT)).toBe(list);
+  expect(withStamp(list, null, '127.0.0.1:3210', DEFAULT).defaultStamp).toBeUndefined();
+});
+
+test('a stamp refused because another entry holds it is kept aside, and taken once nobody else does', () => {
+  const empty = resolveServerList(null, null, null, DEFAULT);
+  let list = withServer(empty, OWN, null, DEFAULT, '127.0.0.1:3210');
+  list = withServer(list, OTHER, null, DEFAULT, '127.0.0.1:3210');
+  expect(findServer(list, OTHER)?.refusedStamp).toBe('127.0.0.1:3210');
+  expect(withStamp(list, OTHER, '127.0.0.1:3210', DEFAULT)).toBe(list);
+  expect(resolveServerList(serializeServerList(list), null, null, DEFAULT)).toEqual(list);
+  // The holder reporting it again changes nothing for the other one.
+  expect(findServer(withStamp(list, OWN, '127.0.0.1:3210', DEFAULT), OTHER)?.refusedStamp).toBe('127.0.0.1:3210');
+  // With the holder gone, the next report is kept and the refusal forgotten.
+  const alone = withStamp(withoutServer(list, OWN), OTHER, '127.0.0.1:3210', DEFAULT);
+  expect(findServer(alone, OTHER)).toMatchObject({ stamp: '127.0.0.1:3210' });
+  expect(findServer(alone, OTHER)?.refusedStamp).toBeUndefined();
+  // The build's own server refused a stamp an added server went by first keeps it aside too.
+  const own = withStamp(list, null, '127.0.0.1:3210', DEFAULT);
+  expect(own.defaultRefusedStamp).toBe('127.0.0.1:3210');
+  expect(resolveServerList(serializeServerList(own), null, null, DEFAULT)).toEqual(own);
+  const taken = withStamp(withoutServer(own, OWN), null, '127.0.0.1:3210', DEFAULT);
+  expect(taken).toMatchObject({ defaultStamp: '127.0.0.1:3210' });
+  expect(taken.defaultRefusedStamp).toBeUndefined();
+  // An added server claiming the build's own identity is refused and nothing is kept aside.
+  const claimed = withStamp(withStamp(list, null, 'convex.codecast.sh', DEFAULT), OTHER, 'convex.codecast.sh', DEFAULT);
+  expect(findServer(claimed, OTHER)?.refusedStamp).toBe('127.0.0.1:3210');
+  expect(findServer(withServer(empty, OTHER, null, DEFAULT, 'convex.codecast.sh'), OTHER)?.refusedStamp).toBeUndefined();
 });

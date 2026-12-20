@@ -30,12 +30,17 @@ export type SavedServer = {
   /** The identity the server stamps on its pushes and calls (its own idea of
    *  its host, which need not be the address typed here). Unset until it said. */
   stamp?: string;
+  /** A stamp it reported that another entry already went by (stampRefusal).
+   *  Two servers then answer to it, so a push under it is nobody's here. */
+  refusedStamp?: string;
 };
 export type ServerList = {
   /** The ns of the build's own server: "" until a legacy custom server owns that. */
   defaultNs: string;
   /** The build's own server's stamp, once it said. */
   defaultStamp?: string;
+  /** A stamp the build's own server reported that an added server held first. */
+  defaultRefusedStamp?: string;
   servers: SavedServer[];
 };
 
@@ -98,6 +103,8 @@ function parseServerList(raw: string | null | undefined, fallbackUrl: string): S
     const list: ServerList = { defaultNs: value.defaultNs, servers: [] };
     const defaultStamp = cleanStamp((value as { defaultStamp?: unknown }).defaultStamp);
     if (defaultStamp) list.defaultStamp = defaultStamp;
+    const defaultRefused = cleanStamp((value as { defaultRefusedStamp?: unknown }).defaultRefusedStamp);
+    if (defaultRefused) list.defaultRefusedStamp = defaultRefused;
     const taken = new Set<string>([list.defaultNs]);
     for (const item of value.servers as Array<Record<string, unknown>>) {
       const check = typeof item?.url === 'string' ? normalizeServerUrl(item.url) : null;
@@ -107,7 +114,8 @@ function parseServerList(raw: string | null | undefined, fallbackUrl: string): S
       if (ns === null || taken.has(ns)) return null;
       taken.add(ns);
       const stamp = cleanStamp(item.stamp);
-      list.servers.push({ url: check.url, webOrigin: normalizeWebOrigin(item.webOrigin), ns, ...(stamp ? { stamp } : {}) });
+      const refusedStamp = cleanStamp(item.refusedStamp);
+      list.servers.push({ url: check.url, webOrigin: normalizeWebOrigin(item.webOrigin), ns, ...(stamp ? { stamp } : {}), ...(refusedStamp ? { refusedStamp } : {}) });
     }
     return list;
   } catch {
@@ -116,7 +124,8 @@ function parseServerList(raw: string | null | undefined, fallbackUrl: string): S
 }
 
 export function serializeServerList(list: ServerList): string {
-  return JSON.stringify({ v: 1, defaultNs: list.defaultNs, ...(list.defaultStamp ? { defaultStamp: list.defaultStamp } : {}), servers: list.servers });
+  const { defaultNs, defaultStamp, defaultRefusedStamp, servers } = list;
+  return JSON.stringify({ v: 1, defaultNs, ...(defaultStamp ? { defaultStamp } : {}), ...(defaultRefusedStamp ? { defaultRefusedStamp } : {}), servers });
 }
 
 /** A server stamp as the list keeps it: a lowercase host[:port], or null. */
@@ -145,26 +154,48 @@ export function withServer(list: ServerList, url: string, webOrigin: string | nu
   const check = normalizeServerUrl(url);
   if (!check.ok || sameServer(check.url, fallbackUrl)) return list;
   const known = findServer(list, check.url);
-  const newStamp = stampRefusal(list, check.url, stamp, fallbackUrl) ? null : cleanStamp(stamp);
   if (known) {
     const origin = normalizeWebOrigin(webOrigin) ?? known.webOrigin;
-    const nextStamp = newStamp ?? known.stamp;
-    if (origin === known.webOrigin && nextStamp === known.stamp) return list;
-    return { ...list, servers: list.servers.map((s) => (s === known ? { ...s, webOrigin: origin, ...(nextStamp ? { stamp: nextStamp } : {}) } : s)) };
+    const next = stampedEntry(known, list, check.url, stamp, fallbackUrl);
+    if (origin === known.webOrigin && next === known) return list;
+    return { ...list, servers: list.servers.map((s) => (s === known ? { ...next, webOrigin: origin } : s)) };
   }
   if (serverAddRefusal(list, check.url, fallbackUrl)) return list;
-  const ns = freshNs(check.url, takenNs(list));
-  return { ...list, servers: [...list.servers, { url: check.url, webOrigin: normalizeWebOrigin(webOrigin), ns, ...(newStamp ? { stamp: newStamp } : {}) }] };
+  const entry: SavedServer = { url: check.url, webOrigin: normalizeWebOrigin(webOrigin), ns: freshNs(check.url, takenNs(list)) };
+  return { ...list, servers: [...list.servers, stampedEntry(entry, list, check.url, stamp, fallbackUrl)] };
 }
 
 /** The list with the stamp `url` reported (null url: the build's own server). */
 export function withStamp(list: ServerList, url: string | null, stamp: string | null, fallbackUrl: string): ServerList {
-  const next = cleanStamp(stamp);
-  if (!next || stampRefusal(list, url, next, fallbackUrl)) return list;
-  if (!url || sameServer(url, fallbackUrl)) return list.defaultStamp === next ? list : { ...list, defaultStamp: next };
+  if (!url || sameServer(url, fallbackUrl)) {
+    const next = cleanStamp(stamp);
+    if (!next) return list;
+    if (stampRefusal(list, null, next, fallbackUrl)) return list.defaultRefusedStamp === next ? list : { ...list, defaultRefusedStamp: next };
+    if (list.defaultStamp === next && !list.defaultRefusedStamp) return list;
+    const { defaultRefusedStamp: _dropped, ...rest } = list;
+    return { ...rest, defaultStamp: next };
+  }
   const known = findServer(list, url);
-  if (!known || known.stamp === next) return list;
-  return { ...list, servers: list.servers.map((s) => (s === known ? { ...s, stamp: next } : s)) };
+  if (!known) return list;
+  const next = stampedEntry(known, list, url, stamp, fallbackUrl);
+  return next === known ? list : { ...list, servers: list.servers.map((s) => (s === known ? next : s)) };
+}
+
+/** `entry` with the stamp it reported: kept when no other entry goes by it,
+ *  else kept aside as refused, so a push under it is ambiguous rather than the
+ *  other entry's (lib/pushServer). A clash with the build's own server is not
+ *  kept aside: no added server shares codecast.sh's identity for real, and one
+ *  that claims it must not make codecast.sh's pushes unroutable. */
+function stampedEntry(entry: SavedServer, list: ServerList, url: string, stamp: string | null, fallbackUrl: string): SavedServer {
+  const next = cleanStamp(stamp);
+  if (!next) return entry;
+  if (stampRefusal(list, url, next, fallbackUrl)) {
+    if (next === hostOf(fallbackUrl) || next === list.defaultStamp || entry.refusedStamp === next) return entry;
+    return { ...entry, refusedStamp: next };
+  }
+  if (entry.stamp === next && !entry.refusedStamp) return entry;
+  const { refusedStamp: _dropped, ...rest } = entry;
+  return { ...rest, stamp: next };
 }
 
 /** Why the stamp `url` reported (null url: the build's own server) is not

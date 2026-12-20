@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { PENDING_TAP_TTL_MS, parsePendingTap, pushServerTarget, stampsUnreported, tapIsForServer, type KnownServer } from './pushServer';
+import { PENDING_TAP_TTL_MS, knownServers, parsePendingTap, pushServerTarget, stampIsHere, stampsUnreported, tapIsForServer, type KnownServer } from './pushServer';
+import { resolveServerList, withServer, withStamp } from './serverList';
 
 const DEFAULT = 'https://convex.codecast.sh';
 const OWN = 'https://convex.example.com';
@@ -104,4 +105,17 @@ test('a typed host never claims the build\'s own host or another entry\'s stamp'
   // Two entries typed as one host are not told apart either.
   const twice: KnownServer[] = [typed[0], { url: 'https://x.example.com/a', webOrigin: null, isDefault: false, stamp: null }, { url: 'https://x.example.com/b', webOrigin: null, isDefault: false, stamp: null }];
   expect(pushServerTarget('x.example.com', twice, 'https://x.example.com/a')).toEqual({ kind: 'ambiguous', host: 'x.example.com' });
+});
+
+test('two servers that both report one stamp never route its pushes to either', () => {
+  // The second is refused the stamp, so before this the first took every push under it.
+  const twin = 'https://twin.example.com';
+  let list = withServer(resolveServerList(null, null, null, DEFAULT), OWN, null, DEFAULT, '127.0.0.1:3210');
+  list = withServer(list, twin, null, DEFAULT, '127.0.0.1:3210');
+  expect(pushServerTarget('127.0.0.1:3210', knownServers(list, DEFAULT), DEFAULT)).toEqual({ kind: 'ambiguous', host: '127.0.0.1:3210' });
+  expect(stampIsHere('127.0.0.1:3210', list, DEFAULT, OWN)).toBe(false);
+  expect(stampIsHere('127.0.0.1:3210', list, DEFAULT, twin)).toBe(false);
+  // The build's own server refused a stamp an added one held: codecast.sh's pushes are not the added one's.
+  const spoofed = withStamp(withServer(resolveServerList(null, null, null, DEFAULT), OWN, null, DEFAULT, 'codecast.sh'), null, 'codecast.sh', DEFAULT);
+  expect(pushServerTarget('codecast.sh', knownServers(spoofed, DEFAULT), DEFAULT)).toEqual({ kind: 'ambiguous', host: 'codecast.sh' });
 });

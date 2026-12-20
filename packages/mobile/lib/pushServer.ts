@@ -13,7 +13,14 @@
 import { type ServerList, stampOf } from './serverList';
 import { hostOf, sameServer } from './serverUrl';
 
-export type KnownServer = { url: string; webOrigin: string | null; isDefault: boolean; stamp: string | null };
+export type KnownServer = {
+  url: string;
+  webOrigin: string | null;
+  isDefault: boolean;
+  stamp: string | null;
+  /** A stamp it reported that another server held first (lib/serverList stampRefusal). */
+  refusedStamp?: string | null;
+};
 
 export type PushServerTarget =
   | { kind: 'here' }
@@ -25,8 +32,8 @@ export type PushServerTarget =
 /** Every server the phone knows, the build's own first, with the stamp each reported. */
 export function knownServers(list: ServerList, defaultUrl: string): KnownServer[] {
   return [
-    { url: defaultUrl, webOrigin: null, isDefault: true, stamp: list.defaultStamp ?? null },
-    ...list.servers.map((s) => ({ url: s.url, webOrigin: s.webOrigin, isDefault: false, stamp: s.stamp ?? null })),
+    { url: defaultUrl, webOrigin: null, isDefault: true, stamp: list.defaultStamp ?? null, refusedStamp: list.defaultRefusedStamp ?? null },
+    ...list.servers.map((s) => ({ url: s.url, webOrigin: s.webOrigin, isDefault: false, stamp: s.stamp ?? null, refusedStamp: s.refusedStamp ?? null })),
   ];
 }
 
@@ -47,6 +54,9 @@ function claimOf(server: KnownServer, known: readonly KnownServer[]): string | n
 export function pushServerTarget(stamp: unknown, known: readonly KnownServer[], activeUrl: string): PushServerTarget {
   if (typeof stamp !== 'string' || !stamp.trim()) return { kind: 'here' };
   const host = stamp.trim().toLowerCase();
+  // A server was refused this stamp because another went by it first: both
+  // report it, so whose ids the push carries cannot be told.
+  if (known.some((s) => s.refusedStamp === host)) return { kind: 'ambiguous', host };
   const matches = known.filter((s) => claimOf(s, known) === host);
   if (matches.length === 0) return { kind: 'unknown', host };
   // Two servers answering to one stamp (two self-hosted origins both reporting
