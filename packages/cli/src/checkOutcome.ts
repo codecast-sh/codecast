@@ -172,6 +172,15 @@ function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[
 }
 
 /**
+ * Every project the run gave no verdict: a failure of any kind (no room, a dead watcher, a wait that ran out), or
+ * errors that are all phantom. The one hint names only the worst kind, so this is what a caller asking again for
+ * the rest reads (flow-check.sh, as the `cast: unjudged:` line).
+ */
+export function unjudgedOf(outcomes: ProjectOutcome[]): string[] {
+  return outcomes.filter((o) => "failure" in o || (o.errors > 0 && Math.min(o.phantom ?? 0, o.errors) === o.errors)).map((o) => o.project);
+}
+
+/**
  * The exit code and the one hint for a run. Real type errors make it 1, since
  * that verdict holds whatever else failed. Otherwise the most severe failure
  * names the code. A project whose every error is phantom has no verdict, so it

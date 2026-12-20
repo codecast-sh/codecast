@@ -27,11 +27,11 @@ elsewhere=()
 cast check --help 2>/dev/null | grep -q -- "--elsewhere" && elsewhere=(--elsewhere)
 err="$(mktemp "${TMPDIR:-/tmp}/flow-check.XXXXXX")"
 trap 'rm -f "$err" "$err.out" "$err.stopped"' EXIT
-# The projects that have passed so far, and the ones the last ask said still
-# have no verdict, less those: cast check names them in its own "run `cast check
-# <projects>` again" hint, or in "no machine could check <projects>:". When it
-# names none (an ask the deadline stopped, a cast that does not say), the next
-# ask is the same as the first.
+# The projects that have passed so far, and the ones the last ask gave no
+# verdict, less those: cast check names every one of them on its `cast:
+# unjudged:` line (its hint names only the worst kind, so it is never read for
+# this). When an ask has no such line (one the deadline stopped, a cast from
+# before the line), the next ask is the same as the first.
 passed=" "
 pending=()
 known=0
@@ -67,14 +67,12 @@ ask() {
     [[ "$passed" == *" $p "* ]] || passed+="$p "
   done
   local said
-  said="$(sed -n 's/.*run `cast check \([^`]*\)` again.*/\1/p' "$err" | tail -1)"
-  [ -n "$said" ] || said="$(sed -n 's/.*no machine could check \([A-Za-z0-9_ -]*\):.*/\1/p' "$err" | tail -1)"
+  said="$(sed -n 's/^cast: unjudged: //p' "$err" | tail -1)"
   known=0
   pending=()
   if [ -n "$said" ] && [[ "$said" =~ ^[A-Za-z0-9_\ -]+$ ]]; then
     known=1
     for p in $said; do
-      [[ "$p" == -* ]] && continue
       [[ "$passed" == *" $p "* ]] || pending+=("$p")
     done
   fi

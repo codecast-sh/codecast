@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { CheckFailure, deathKind, exportsName, phantomErrors, summarize } from "./checkOutcome.js";
+import { CheckFailure, deathKind, exportsName, phantomErrors, summarize, unjudgedOf } from "./checkOutcome.js";
 import { EVICTED_LINE } from "./check.js";
 import { heapDeath } from "./checkHeap.js";
 import { memoryDeath } from "./repoNeed.js";
@@ -117,5 +117,20 @@ describe("a run's exit code and hint", () => {
 
   test("a project checked by the tsc on PATH says how to get the tree's own", () => {
     expect(summarize([{ project: "app", errors: 40, globalTsc: true }])).toEqual({ exit: 1, hint: expect.stringContaining("install this tree's dependencies, then run `cast check --fresh app`") });
+  });
+});
+
+// ct-114982: the hint names the worst failure kind's projects only. A script asking again for the rest reads this.
+describe("unjudgedOf", () => {
+  test("names every project without a verdict, whatever its failure kind, and no project that has one", () => {
+    const out = unjudgedOf([
+      { project: "cli", errors: 0 },
+      { project: "mobile", failure: new CheckFailure("still waiting", "wait-elapsed") },
+      { project: "evals", failure: new CheckFailure("queue stayed full", "busy") },
+      { project: "web", failure: new CheckFailure("watcher died", "died") },
+      { project: "sim", errors: 2, phantom: 2 },
+      { project: "convex", errors: 3, phantom: 1 },
+    ]);
+    expect(out).toEqual(["mobile", "evals", "web", "sim"]);
   });
 });
