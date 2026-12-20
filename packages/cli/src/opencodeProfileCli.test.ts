@@ -219,25 +219,22 @@ posix("cast opencode profile add", () => {
     expect(modeOf(opencodeProfileDirs("work").config)).toBe(0o700);
   });
 
-  test("two runs adding one id: the one whose login fails does not remove the tree the other finished", async () => {
-    // The first login to start signs in slowly and writes its key file into the profile's data dir. The second
-    // exits at once with a failure. Without an exclusive claim both runs think they made the tree, and the failure
-    // removes it from under the slow one, whose write then has no directory to land in.
+  test("two runs adding one id at once: exactly one claims the tree, the other signs in to it as existing", async () => {
+    // Both start together and both logins succeed, so no run's role depends on which process wins a race. Without an
+    // exclusive claim both runs think they made the tree, and a failed login would remove it from under the other
+    // (a profile that was there before is kept when its login fails: the test above).
     fs.writeFileSync(path.join(stub, "opencode"), [
       "#!/bin/sh",
-      'dir="$(dirname "$0")"',
       'if [ "$1" = "--version" ]; then echo "opencode v2.5.1"; exit 0; fi',
-      'if mkdir "$dir/first" 2>/dev/null; then sleep 0.4; printf x > "$XDG_DATA_HOME/opencode/auth.bin" || exit 7; exit 0; fi',
-      "exit 3",
+      'sleep 0.2; printf x > "$XDG_DATA_HOME/opencode/auth.bin" || exit 7',
       "",
     ].join("\n"), { mode: 0o755 });
-    const slow = capture();
-    const fast = capture();
-    const first = addOpencodeProfile("work", slow.io, noProcesses);
-    const second = addOpencodeProfile("work", fast.io, noProcesses);
-    expect([await first, await second]).toEqual([0, 1]);
+    const runs = [capture(), capture()];
+    expect(await Promise.all(runs.map((r) => addOpencodeProfile("work", r.io, noProcesses)))).toEqual([0, 0]);
+    const said = runs.map((r) => r.out.join("\n"));
+    expect(said.filter((s) => s.includes('Signing in to OpenCode for profile "work"'))).toHaveLength(1);
+    expect(said.filter((s) => s.includes('Profile "work" exists. Signing in to OpenCode again.'))).toHaveLength(1);
     expect(fs.readFileSync(path.join(profileDir("work"), "data/opencode/auth.bin"), "utf8")).toBe("x");
-    expect(fast.err.join("\n")).not.toContain("Nothing was kept");
   });
 
   test("a bad id is refused before anything is made", async () => {
