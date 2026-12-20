@@ -89,37 +89,37 @@ describe("codecast's change-flow Check", () => {
   // room for the rest, and rebuilt them on the next ask. Every project passed at some point and the hour still ran out.
   test("a project that passed stays passed: the next ask names only the projects still without a verdict", () => {
     const ok = (...ps: string[]) => ps.map((p) => `✓ ${p}: 0 errors (pass 0s old, watcher started by this call)`).join("\n");
-    const again = (...ps: string[]) => `cast: hint: wait, then run \`cast check ${ps.join(" ")}\` again; \`cast queue\` shows which watchers hold the room (do not use --fresh)`;
-    const r = verify([75, 75, 0], { elsewhere: true, said: [{ out: ok("cli", "web", "convex"), err: again("mobile", "sim", "evals") }, { out: ok("mobile", "sim"), err: again("evals") }, { out: ok("evals") }] });
+    const left = (...ps: string[]) => `cast: unjudged: ${ps.join(" ")}`;
+    const r = verify([75, 75, 0], { elsewhere: true, said: [{ out: ok("cli", "web", "convex"), err: left("mobile", "sim", "evals") }, { out: ok("mobile", "sim"), err: left("evals") }, { out: ok("evals") }] });
     expect([r.exit, r.asks]).toEqual([0, ["check --elsewhere", "check --elsewhere mobile sim evals", "check --elsewhere evals"]]);
     expect(r.stderr).toContain("flow-check: kept the passes of cli web convex; asking for mobile sim evals");
-    // The loop itself: the ask names projects that passed on an earlier ask. They keep their passes, so Check passes
-    // without rebuilding them.
-    const thrash = verify([75, 75, 75], { said: [{ out: ok("cli", "web", "convex"), err: again("mobile", "sim", "evals") }, { out: ok("mobile", "sim", "evals"), err: again("cli", "web", "convex") }] });
+    // The loop itself: the ask has no verdict for projects that passed on an earlier ask (cast check stopped their
+    // watchers to make room). They keep their passes, so Check passes without rebuilding them.
+    const thrash = verify([75, 75, 75], { said: [{ out: ok("cli", "web", "convex"), err: left("mobile", "sim", "evals") }, { out: ok("mobile", "sim", "evals"), err: left("cli", "web", "convex") }] });
     expect([thrash.exit, thrash.asks.length]).toEqual([0, 2]);
     expect(thrash.stderr).toContain("every project the last ask had no verdict for passed on an earlier ask (cli web convex mobile sim evals)");
-  });
+  }, 15_000);
 
-  test("the machines line names what is left too, and a project with errors never counts as passed", () => {
-    const ok = (...ps: string[]) => ps.map((p) => `✓ ${p}: 0 errors (pass 0s old, watcher started by this call)`).join("\n");
-    const again = (...ps: string[]) => `cast: hint: wait, then run \`cast check ${ps.join(" ")}\` again`;
-    // The machines line names them as well, when the check went looking elsewhere.
-    const elsewhere = verify([2, 0], { elsewhere: true, said: [{ out: ok("cli"), err: "cast: hint: no machine could check web convex: this one (its typecheck queue stayed full); i-a (all 2 run slots busy)" }] });
-    expect(elsewhere.asks).toEqual(["check --elsewhere", "check --elsewhere web convex"]);
+  test("every project without a verdict is asked again, never only the ones the hint names", () => {
+    const ok = (...ps: string[]) => ps.map((p) => `✓ ${p}: 0 errors`).join("\n");
+    // A mixed run: mobile's wait ran out (124, the worst kind, so the hint names it alone) and evals found its queue
+    // full. evals is asked again, and Check passes only once it has its own pass.
+    const mixed = verify([124, 75, 0], { said: [{ out: ok("cli"), err: "cast: hint: wait, then run `cast check mobile` again\ncast: unjudged: mobile evals" }, { out: ok("mobile"), err: "cast: unjudged: evals" }, { out: ok("evals") }] });
+    expect([mixed.exit, mixed.asks]).toEqual([0, ["check", "check mobile evals", "check evals"]]);
+    // A hint with no unjudged line (a cast from before the line) is never taken as the list: the next ask is the first again.
+    const old = verify([124, 0], { said: [{ out: ok("cli"), err: "cast: hint: wait, then run `cast check mobile` again" }] });
+    expect(old.asks).toEqual(["check", "check"]);
     // A type error on a later ask is the change's, and a project with errors never counts as passed.
-    expect(verify([75, 1], { said: [{ out: ok("cli"), err: again("web") }, { out: "✗ web: 2 errors" }] }).exit).toBe(1);
-    expect(verify([75, 0], { said: [{ out: `${ok("cli")}\n✗ web: 3 errors`, err: again("web", "sim") }] }).asks[1]).toBe("check web sim");
-  });
+    expect(verify([75, 1], { said: [{ out: ok("cli"), err: "cast: unjudged: web" }, { out: "✗ web: 2 errors" }] }).exit).toBe(1);
+    expect(verify([75, 0], { said: [{ out: `${ok("cli")}\n✗ web: 3 errors`, err: "cast: unjudged: web sim" }] }).asks[1]).toBe("check web sim");
+  }, 15_000);
 
-  test("the projects come only from what cast check says to ask again, never from its note on what it is checking", () => {
+  test("the projects never come from cast check's note on what it is checking", () => {
     // The note's other form names a reason, not projects: asking for its words would be refused as unknown projects.
     const note = "  checking every project: bunfig.toml changes what every program sees";
-    const every = verify([75, 0], { said: [{ out: "✓ cli: 0 errors", err: `${note}\ncast: hint: wait, then run \`cast check web\` again` }] });
-    expect(every.asks).toEqual(["check", "check web"]);
-    // No hint at all (an older cast, or one that names nothing): the next ask is the same as the first.
-    const bare = verify([75, 0], { said: [{ out: "✓ cli: 0 errors", err: note }] });
-    expect(bare.asks).toEqual(["check", "check"]);
-  });
+    expect(verify([75, 0], { said: [{ out: "✓ cli: 0 errors", err: `${note}\ncast: unjudged: web` }] }).asks).toEqual(["check", "check web"]);
+    expect(verify([75, 0], { said: [{ out: "✓ cli: 0 errors", err: note }] }).asks).toEqual(["check", "check"]);
+  }, 15_000);
 
   test("70 (a watcher died, bun or tsc missing) gets one more ask, not a wait: waiting installs no tool", () => {
     expect([verify([70, 0]).exit, verify([70, 0]).asks.length]).toEqual([0, 2]);

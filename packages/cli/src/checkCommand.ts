@@ -47,7 +47,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     console.error(`${fmt.error("✗")} ${(err as Error).message}`);
     process.exit(2);
   }
-  const { CheckFailure, summarize } = await import("./checkOutcome.js");
+  const { CheckFailure, summarize, unjudgedOf } = await import("./checkOutcome.js");
   const { printHint } = await import("./infraExit.js");
   const results = [];
   const outcomes: import("./checkOutcome.js").ProjectOutcome[] = [];
@@ -98,5 +98,9 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // No machine gave a verdict: its one hint names every machine tried, and its exit says whether asking again could help.
   const said = nowhere?.words ?? hint;
   if (said) printHint(said);
-  process.exit(nowhere?.exit ?? exit);
+  const code = nowhere?.exit ?? exit;
+  // With no verdict, every project still without one, on a line a script can read: the hint names one kind only.
+  const unjudged = code !== 0 && code !== 1 ? unjudgedOf(outcomes) : [];
+  if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
+  process.exit(code);
 }
