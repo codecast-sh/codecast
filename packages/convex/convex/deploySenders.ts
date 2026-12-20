@@ -135,6 +135,28 @@ export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"depl
 }
 
 /**
+ * A Send its machine stopped before the command ran, for want of room (machineStoppedSend), that no standby took:
+ * on a target with a `fallback_workflow` it is cut on GitHub at once instead of failing. Failed, it would wait for the
+ * next automatic send, which goes to the same busy machine: dp-7593, dp-7597 and dp-7600 each stopped so on Dec 20,
+ * and the CLI commits behind them waited 74 minutes until a person sent one by hand. Returns whether it went.
+ */
+export async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<boolean> {
+  if (d.sent_at || (d.action ?? "deploy") !== "deploy" || !d.repository || !d.send_command || sentThroughGithub(d)) return false;
+  const t: Doc<"deploy_targets"> | undefined = (await ctx.db
+    .query("deploy_targets")
+    .withIndex("by_workspace_repository", (q: any) => q.eq("workspace", d.workspace).eq("repository", d.repository))
+    .take(200)).find((r: Doc<"deploy_targets">) => r.name === d.target && !r.retired_at);
+  const command: Doc<"daemon_commands"> | null = await ctx.db.get(d.send_command);
+  if (!t?.fallback_workflow || !command) return false;
+  const name = d.device_id ? nameOf(command.user_id ? await ownDevice(ctx, command.user_id, d.device_id) : null, d.device_id) : "its machine";
+  // Back to requested with no run, as a moved send is: GitHub's dispatch sends only a requested deploy.
+  const requested = { status: "requested" as const, run_id: undefined, finished_at: undefined, entered: undefined };
+  await ctx.db.patch(d._id, requested);
+  await fallBackToGithub(ctx, { ...d, ...requested }, t, command, `${name} stopped the send (${why})`, now);
+  return true;
+}
+
+/**
  * Whether a daemon took a command: it claimed it, or ran it after a claim that failed open (requestCommandClaim gives
  * up on a slow backend and runs the command anyway), which leaves executed_at set and claimed_at not. A command the
  * heartbeat expired was never taken.
