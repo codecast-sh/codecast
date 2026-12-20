@@ -126,13 +126,22 @@ export function homeFile(spec: string, home: string): string {
   return path.resolve(home, hash > 0 ? spec.slice(0, hash) : spec);
 }
 
-/** The tokens of a `cast` argv that name something on this machine (a path, or `--flag=path`), relative to `cwd` and with ~ for home, as the child resolves them. */
+/**
+ * The values a `cast` argv token may name a path by: the token, what follows `=`, what a short flag has glued
+ * to it (`-C/dir`, as commander reads it) and the file an `@file` argument reads (flowEdit's argText).
+ */
+function pathValues(token: string): string[] {
+  const eq = token.startsWith("-") ? token.indexOf("=") : -1;
+  const values = [eq >= 0 ? token.slice(eq + 1) : token];
+  if (/^-[A-Za-z]./.test(token)) values.push(token.slice(2));
+  if (token.startsWith("@")) values.push(token.slice(1));
+  return values.filter((v) => v && (eq >= 0 || !v.startsWith("-")));
+}
+
+/** The tokens of a `cast` argv that name something on this machine (a path, `--flag=path`, `-Cpath` or `@path`), relative to `cwd` and with ~ for home, as the child resolves them. */
 export function argvPaths(argv: readonly string[], cwd: string | undefined, home: string): string[] {
   const found = new Set<string>();
-  for (const token of argv) {
-    const eq = token.startsWith("-") ? token.indexOf("=") : -1;
-    const value = eq >= 0 ? token.slice(eq + 1) : token;
-    if (!value || (eq < 0 && value.startsWith("-"))) continue;
+  for (const value of argv.flatMap(pathValues)) {
     const abs = path.resolve(cwd && fs.existsSync(cwd) ? cwd : process.cwd(), value === "~" ? home : value.startsWith("~/") ? path.join(home, value.slice(2)) : value);
     try { if (fs.existsSync(abs)) found.add(abs); } catch { /* unreadable: not a path it can read either */ }
   }

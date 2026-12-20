@@ -457,6 +457,9 @@ never writes its token or address into `config.json`.
   a path it computes or finds itself (a glob, a file named in a config) is not
   seen. `cast server ...` run through `run_cast` edits `servers.json` as the
   person would.
+- **`exec` and `agent` prompts are free text.** A path written inside a prompt
+  is not a path argument: only a token that is a path itself (`--dir=p`, `-Cp`,
+  `@p`) is read. What the agent does with the prompt is out of reach.
 - **`cast` commands cannot run against a server whose site is stored.** See the
   site address rule above: its sessions sync through the daemon.
 - **The daemon runs no command for such a server either.** Its command executor
