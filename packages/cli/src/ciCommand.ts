@@ -178,12 +178,14 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
     .option("--landing <branch>", "A landing candidate: test the branch merged onto the pool's branch")
     .option("--again", "Run a finished commit again")
     .option("--os <os>", "The lane: linux or darwin (default linux)")
+    .option("--run <id>", "The flow run asking for a landing run (default: $run_id, which a station has): the pool serves the repository lease holder's run first")
     .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
     .option("--json", "Machine-readable output")
     .action(async (sha, opts) => {
       try {
+        const run = opts.landing ? (opts.run || process.env.run_id || "") : "";
         const r = await apiPost(deps, "/cli/ci/request", {
-          repository: repositoryOf(opts.repo), sha, ...(opts.os ? { lane: opts.os } : {}), ...(opts.landing ? { landing: opts.landing } : {}), ...(opts.again ? { again: true } : {}),
+          repository: repositoryOf(opts.repo), sha, ...(opts.os ? { lane: opts.os } : {}), ...(opts.landing ? { landing: opts.landing } : {}), ...(opts.again ? { again: true } : {}), ...(run ? { run_id: run } : {}),
         }, { exitOnError: false });
         const kind = r.lease.landing ? `landing run of ${r.lease.landing}` : "main run";
         console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.requested ? "Requested" : "Already asked for"}: ${kind} of ${r.lease.sha.slice(0, 12)} on ${r.lease.lane}, ${r.status}${r.conclusion ? ` (${r.conclusion})` : ""}${r.lease.host ? ` on ${r.lease.host}` : ""}`);

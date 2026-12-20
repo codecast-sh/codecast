@@ -102,8 +102,8 @@ async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l
  * left main at: when it carries its `before` (main fast-forwarded to it: a forced push, or a head a watcher sees first,
  * comes without one), its main run takes its passed landing run's verdict (adoptLanding) rather than queueing.
  */
-async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string } = {}): Promise<number> {
-  const { landing } = opts;
+async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string } = {}): Promise<number> {
+  const { landing, askedRunId } = opts;
   const now = Date.now();
   let added = 0;
   for (const c of commits) {
@@ -118,7 +118,7 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     }
     const id = await ctx.db.insert("ci_leases", {
       workspace: teamKey(team), team_id: team, repository, sha, lane: l, event: ev,
-      ...(landing ? { landing } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
+      ...(landing ? { landing } : {}), ...(askedRunId ? { asked_run_id: askedRunId } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
       status: "queued", attempts: 0, queued_at: now, updated_at: now,
     });
     await postLeaseStatus(ctx, id);
@@ -209,7 +209,7 @@ async function postLeaseStatus(ctx: any, lease: Id<"ci_leases">): Promise<void> 
 export const leaseExpired = (row: Pick<Doc<"ci_leases">, "status" | "heartbeat_at">, now: number) => row.status === "running" && (row.heartbeat_at ?? 0) < now - LEASE_TTL_MS;
 
 const view = (r: Doc<"ci_leases">, now: number) => ({
-  id: r._id, repository: r.repository, sha: r.sha, lane: r.lane, event: r.event, landing: r.landing ?? null, before: r.before ?? null,
+  id: r._id, repository: r.repository, sha: r.sha, lane: r.lane, event: r.event, landing: r.landing ?? null, asked_run_id: r.asked_run_id ?? null, before: r.before ?? null,
   status: r.status, host: r.host ?? null, run_id: r.run_id ?? null, attempts: r.attempts, heartbeat_at: r.heartbeat_at ?? null,
   expired: leaseExpired(r, now), conclusion: r.conclusion ?? null, queued_at: r.queued_at, taken_from: r.taken_from ?? null,
 });
@@ -235,10 +235,12 @@ export const enqueue = mutation({
  * tested merged onto the pool's branch), or a main commit asked for by hand. Only a member of the team GitHub routes
  * the repository to may ask, unlike a pull request's head, which only GitHub's webhook queues because a fork's author
  * can open one. Idempotent: a sha already queued, running or finished stands as it is, unless `again` queues a
- * finished one afresh; a running one stays with its holder either way.
+ * finished one afresh; a running one stays with its holder either way. `run_id` is the flow run asking: a landing run
+ * is that run's (the last to ask, when another run's queued row is asked for again), so the repository lease holder's
+ * runs are served first (pending).
  */
 export const request = mutation({
-  args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), landing: v.optional(v.string()), again: v.optional(v.boolean()) },
+  args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), landing: v.optional(v.string()), again: v.optional(v.boolean()), run_id: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const { team, repository } = await teamOf(ctx, args);
     const sha = sha40(args.sha);
@@ -248,14 +250,17 @@ export const request = mutation({
     const now = Date.now();
     const row = await leaseAt(ctx, team, repository, sha, l, ev);
     let requested = false;
-    if (!row) requested = (await enqueueCommits(ctx, team, repository, l, ev, [{ sha }], { landing: args.landing })) > 0;
+    const asked = ev === "pull_request" && args.run_id ? { asked_run_id: args.run_id } : {};
+    if (!row) requested = (await enqueueCommits(ctx, team, repository, l, ev, [{ sha }], { landing: args.landing, askedRunId: asked.asked_run_id })) > 0;
     else if (args.again && requestStatus(row, now).status === "completed") {
       await ctx.db.patch(row._id, {
         status: "queued", attempts: 0, conclusion: undefined, host: undefined, run_id: undefined, heartbeat_at: undefined, taken_from: undefined,
-        queued_at: now, updated_at: now, ...(args.landing ? { landing: args.landing } : {}),
+        queued_at: now, updated_at: now, ...(args.landing ? { landing: args.landing } : {}), ...asked,
       });
       await postLeaseStatus(ctx, row._id);
       requested = true;
+    } else if (asked.asked_run_id && row.status !== "done" && row.asked_run_id !== asked.asked_run_id) {
+      await ctx.db.patch(row._id, { ...asked, updated_at: now });
     }
     const lease = (await leaseAt(ctx, team, repository, sha, l, ev))!;
     return { requested, ...requestStatus(lease, now), lease: view(lease, now) };
@@ -464,9 +469,12 @@ export const requeueHostLeases = internalMutation({
 });
 
 /**
- * What waits for a host on a lane: queued shas, and running ones whose holder stopped heartbeating, landing runs
- * first, each kind oldest first. A landing run holds the repository's lease while it waits (landingCi.ts), so every
- * landing behind it waits too; each kind is read from its own index, so a long main queue cannot hide a landing.
+ * What waits for a host on a lane: queued shas, and running ones whose holder stopped heartbeating. First the landing
+ * runs the repository lease holder's flow run asked for (its landing commit, a batch's probes), then every other
+ * landing, then main runs, each oldest first. The holder's CI is what every run in the lease line waits on, while a
+ * waiter's pre-lease CI waits on nothing yet: served oldest first among landings, waiters' requests took the hosts and
+ * Union's holder waited 16 min for one on 2026-12-20, with five runs behind it. Each kind is read from its own index,
+ * so a long main queue cannot hide a landing.
  */
 export const pending = query({
   args: { ...auth, repository: v.string(), lane, limit: v.optional(v.number()) },
@@ -480,13 +488,28 @@ export const pending = query({
     const live = running.filter((r) => mine(r) && !leaseExpired(r, now));
     const dead = running.filter((r) => mine(r) && leaseExpired(r, now));
     const oldest = (rows: Doc<"ci_leases">[]) => rows.sort((a, b) => a.queued_at - b.queued_at);
-    const landings = oldest([...(await queuedOf("pull_request")).filter(mine), ...dead.filter((r) => r.event === "pull_request")]);
+    // The holder's own requests are read from their own index too, so a long line of older landings cannot hide them.
+    const holderRun = await leaseHolderRun(ctx, repository, now);
+    const held: Doc<"ci_leases">[] = holderRun
+      ? (await ctx.db.query("ci_leases").withIndex("by_asked_run_status", (q: any) => q.eq("asked_run_id", holderRun).eq("status", "queued")).take(50))
+        .filter((r) => mine(r) && r.repository === repository && r.lane === args.lane && r.event === "pull_request")
+      : [];
+    const others = (await queuedOf("pull_request")).filter((r) => mine(r) && !held.some((h) => h._id === r._id));
+    const dying = dead.filter((r) => r.event === "pull_request");
+    const isHeld = (r: Doc<"ci_leases">) => !!holderRun && r.asked_run_id === holderRun;
+    const landings = [...oldest([...held, ...dying.filter(isHeld)]), ...oldest([...others, ...dying.filter((r) => !isHeld(r))])];
     // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
     const pushes = oldest([...queueHeads((await queuedOf("push")).filter(mine), live), ...dead.filter((r) => r.event !== "pull_request")]);
     const rows = [...landings, ...pushes].slice(0, limit);
     return { repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
   },
 });
+
+/** The flow run holding the repository's lease now (repoLeases.ts), if a run holds it. */
+async function leaseHolderRun(ctx: any, repository: string, now: number): Promise<string | null> {
+  const row = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
+  return row?.token && row.expires_at > now && row.holder_run_id ? row.holder_run_id : null;
+}
 
 /**
  * The CI pools' demand, for the pool controller (a Convex cron, ct-103162): per pool and lane, how many shas wait for a

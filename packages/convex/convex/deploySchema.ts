@@ -165,6 +165,10 @@ export const deployTables = {
     // push: a commit on main; pull_request: a landing candidate (its branch in `landing`).
     event: v.union(v.literal("push"), v.literal("pull_request")),
     landing: v.optional(v.string()),
+    // The flow run that asked for a landing run (`cast ci request`, its station's run_id): the last to ask, when two did.
+    // The pool serves the repository lease holder's run first (ciLeases.pending), matched by this against
+    // repo_leases.holder_run_id, so its CI never waits behind landings of runs still waiting for the lease.
+    asked_run_id: v.optional(v.string()),
     // A push's previous head, so the run diffs what GitHub's push event would. A run that stands in for queued main
     // commits below it diffs from below them, and `parent` keeps its commit's own first parent (ciLeases widenBelow).
     before: v.optional(v.string()),
@@ -187,8 +191,10 @@ export const deployTables = {
   })
     .index("by_repository_sha_lane", ["repository", "sha", "lane"])
     .index("by_repository_lane_status", ["repository", "lane", "status", "queued_at"])
-    // Landing runs before main runs (ciLeases.pending): a landing holds the repository's lease while it waits.
-    .index("by_repository_lane_status_event", ["repository", "lane", "status", "event", "queued_at"]),
+    // Landing runs before main runs (ciLeases.pending): the repository lease holder's landings first.
+    .index("by_repository_lane_status_event", ["repository", "lane", "status", "event", "queued_at"])
+    // The repository lease holder's queued landing runs (ciLeases.pending), however many older landings wait.
+    .index("by_asked_run_status", ["asked_run_id", "status", "queued_at"]),
 
   // A repository's CI pool as codecast knows it (ct-103161): which branch it watches and which lanes (linux, darwin)
   // its hosts run. Each pool host's daemon tick registers it hourly; GitHub's push and pull_request webhooks queue
