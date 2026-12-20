@@ -12,8 +12,8 @@ import { useTheme } from '@/constants/Theme';
 import { CONVEX_URL } from '@/lib/convex';
 import { normalizeServerUrl, sameServer, type ServerProbe } from '@/lib/serverUrl';
 import { addRefusal, checkServer, switchServer } from '@/lib/serverSwitch';
-import { type AccessHeader, headersFromRows, sameAccessHeaders, validateAccessHeaders } from '@/lib/accessHeaders';
-import { BOOT_ACCESS_HEADERS } from '@/lib/accessHeadersConfig';
+import { type AccessHeader, headersForAdd, headersFromRows, sameAccessHeaders, validateAccessHeaders } from '@/lib/accessHeaders';
+import { BOOT_ACCESS_HEADERS, storedAccessHeaders } from '@/lib/accessHeadersConfig';
 import { AccessHeadersField, type HeaderRow } from '@/components/auth/AccessHeadersField';
 import { styles } from './serverStyles';
 
@@ -37,8 +37,10 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
   const check = async () => {
     const target = normalizeServerUrl(input);
     const keepSaved = !!start.savedFor && target.ok && sameServer(target.url, start.savedFor);
-    const headers = validateAccessHeaders(headersFromRows(rows, keepSaved));
-    if (!headers.ok) return setError(headers.error);
+    const typed = validateAccessHeaders(headersFromRows(rows, keepSaved));
+    if (!typed.ok) return setError(typed.error);
+    // An add shows no saved rows: a server already listed keeps its headers unless new ones are typed.
+    const headers = { headers: start.savedFor || !target.ok ? typed.headers : headersForAdd(typed.headers, storedAccessHeaders(target.url)) };
     setChecking(true);
     setError(null);
     const probe = await checkServer(input, headers.headers);
