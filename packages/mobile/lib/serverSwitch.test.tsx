@@ -16,6 +16,26 @@ mock.module('react-native', () => ({
   Platform: { OS: 'ios' },
 }));
 
+// Every server answers its info query with a stamp of its own. The app's fetch
+// is captured when lib/accessHeadersConfig loads, so this stands before any import.
+const asked: string[] = [];
+globalThis.fetch = (async (input: unknown) => {
+  const url = String(input);
+  asked.push(url);
+  const stamp = url.startsWith('https://one.example.com') ? 'internal.one.test' : 'internal.other.test';
+  return new Response(JSON.stringify({ status: 'success', value: { apiLevel: 1, webOrigin: null, serverStamp: stamp } }), { headers: { 'content-type': 'application/json' } });
+}) as typeof fetch;
+
+// The notification extension's side of push prefetch (modules/codecast-push-prefetch).
+const prefetch = { tokens: [] as Array<string | null>, saved: [] as string[], taken: 0 };
+mock.module('@/modules/codecast-push-prefetch', () => ({
+  pushPrefetchNative: {
+    setToken: (token: string | null) => void prefetch.tokens.push(token),
+    writeState: () => true,
+    takeAll: () => { prefetch.taken++; return prefetch.saved.splice(0); },
+  },
+}));
+
 let updateReloads = 0;
 mock.module('expo-updates', () => ({ reloadAsync: async () => { updateReloads++; } }));
 
@@ -51,12 +71,14 @@ mock.module('@/lib/undoBar', () => ({ showNotice: () => {} }));
 
 let TestRenderer: typeof import('react-test-renderer');
 let switchServer: typeof import('./serverSwitch').switchServer;
+let removeServer: typeof import('./serverSwitch').removeServer;
+let refreshServerStamps: typeof import('./serverSwitch').refreshServerStamps;
 let useServerBootRecovery: typeof import('./serverSwitch').useServerBootRecovery;
 let BOOT_SERVER: typeof import('./serverConfig').BOOT_SERVER;
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   TestRenderer = await import('react-test-renderer');
-  ({ switchServer, useServerBootRecovery } = await import('./serverSwitch'));
+  ({ switchServer, removeServer, refreshServerStamps, useServerBootRecovery } = await import('./serverSwitch'));
   ({ BOOT_SERVER } = await import('./serverConfig'));
 });
 
@@ -70,6 +92,9 @@ beforeEach(() => {
   updateReloads = 0;
   devReloads = 0;
   BOOT_SERVER.readFailed = false;
+  prefetch.tokens.length = 0;
+  prefetch.saved.length = 0;
+  prefetch.taken = 0;
 });
 
 async function flush() {
@@ -180,4 +205,73 @@ test('a still-locked read waits for active recovery', async () => {
   expect(updateReloads).toBe(1);
   expect(appStateListeners.size).toBe(0);
   await TestRenderer.act(async () => { renderer.unmount(); });
+});
+
+test('removing a server takes its access headers out of the keychain with it', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  await switchServer('https://two.example.com', null, [{ name: 'CF-Access-Client-Id', value: 'header-value' }]);
+  const list = JSON.parse(values.get('codecast.servers')!);
+  const ns = list.servers.find((s: { url: string }) => s.url === 'https://two.example.com').ns;
+  const headersKey = `codecast.server_access_headers.${ns}`;
+  expect(values.has(headersKey)).toBe(true);
+  // Back on the first server; the second is signed out and forgotten.
+  await removeServer('https://two.example.com');
+  expect(values.has(headersKey)).toBe(false);
+  expect([...values.keys()].filter((k) => k.startsWith('codecast.server_access_headers'))).toEqual([]);
+  expect(JSON.parse(values.get('codecast.servers')!).servers.map((s: { url: string }) => s.url)).toEqual(['https://one.example.com']);
+});
+
+test('a server that does not delete its headers stays on the list, so they are not orphaned', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  await switchServer('https://two.example.com', null, [{ name: 'CF-Access-Client-Id', value: 'header-value' }]);
+  deferDeletes = true;
+  const removing = removeServer('https://two.example.com');
+  await flush();
+  const pending = [...deletions.entries()].find(([k]) => k.startsWith('codecast.server_access_headers'))!;
+  pending[1].reject(new Error('keychain unavailable'));
+  await removing;
+  expect(alerts).toEqual(["Couldn't remove the server"]);
+  expect(JSON.parse(values.get('codecast.servers')!).servers.map((s: { url: string }) => s.url)).toEqual(['https://one.example.com', 'https://two.example.com']);
+});
+
+test('an address that reads as codecast.sh to the app is never made the server', async () => {
+  for (const url of ['https://convex-codecast.sh', 'https://convexco.de/castsh']) {
+    await switchServer(url, null);
+    expect(alerts).toEqual(["Can't use that server"]);
+    alerts.length = 0;
+    expect(values.has('codecast.server_url')).toBe(false);
+    expect(values.has('codecast.servers')).toBe(false);
+  }
+  expect(updateReloads + devReloads).toBe(0);
+});
+
+test('switching to another server stops the extension and drops what it saved for the old one', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  prefetch.saved.push('{"conversation_id":"jx7abc","messages":[{"from":"the old server"}]}');
+  await switchServer('https://two.example.com', null);
+  expect(prefetch.tokens).toEqual([null]);
+  expect(prefetch.saved).toEqual([]);
+  expect(prefetch.taken).toBe(1);
+  expect(updateReloads).toBe(1);
+});
+
+test('saving the same server again keeps the extension\'s rows for it', async () => {
+  values.set('codecast.server_url', BOOT_SERVER.convexUrl);
+  prefetch.saved.push('{"conversation_id":"jx7abc","messages":[{"from":"this server"}]}');
+  await switchServer(BOOT_SERVER.convexUrl === 'https://convex.codecast.sh' ? null : BOOT_SERVER.convexUrl, null);
+  expect(prefetch.tokens).toEqual([]);
+  expect(prefetch.saved.length).toBe(1);
+});
+
+test('the stamp a server reports is kept on its list entry, and a server added before stamps is asked once', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  await switchServer('https://two.example.com', null, undefined, 'internal.two.test:3210');
+  expect(JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === 'https://two.example.com').stamp).toBe('internal.two.test:3210');
+  // The first server never reported one: the next launch asks it.
+  asked.length = 0;
+  await refreshServerStamps();
+  // The boot server (the build's own here) and the added server with no stamp are asked; the stamped one is not.
+  expect(asked.some((u) => u.startsWith('https://one.example.com'))).toBe(true);
+  expect(asked.some((u) => u.startsWith('https://two.example.com'))).toBe(false);
+  expect(JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === 'https://one.example.com').stamp).toBe('internal.one.test');
 });

@@ -9,15 +9,17 @@ import { useEffect } from 'react';
 import { AppState, DevSettings } from 'react-native';
 import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
-import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheWebOrigin, forgetServer, readStoredServer, storeServer } from '@/lib/serverConfig';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheServerStamp, cacheWebOrigin, forgetServer, readServerList, readStoredServer, storeServer } from '@/lib/serverConfig';
+import { serverAddRefusal } from '@/lib/serverList';
+import { pushPrefetchNative } from '@/modules/codecast-push-prefetch';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
 import { SERVER_INFO_FUNCTION, accessProxyError, hostOf, probeServer, sameServer, type ServerProbe } from '@/lib/serverUrl';
-import { BOOT_ACCESS_HEADERS, fetchWithHeaders, onProxyDenied, storeAccessHeaders } from '@/lib/accessHeadersConfig';
+import { BOOT_ACCESS_HEADERS, fetchWithHeaders, onProxyDenied, storeAccessHeaders, storedAccessHeaders } from '@/lib/accessHeadersConfig';
 import type { AccessHeader } from '@/lib/accessHeaders';
 import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 
-const serverInfo = makeFunctionReference<'query', Record<string, never>, { apiLevel: number; webOrigin: string | null } | null>(SERVER_INFO_FUNCTION);
+const serverInfo = makeFunctionReference<'query', Record<string, never>, { apiLevel: number; webOrigin: string | null; serverStamp?: string | null } | null>(SERVER_INFO_FUNCTION);
 
 const PROBE_TIMEOUT_MS = 10_000;
 
@@ -59,32 +61,84 @@ export function reloadApp(): void {
     });
 }
 
+/** Why an address may not be added as a server (null when it may): the
+ *  Check step shows it and switchServer refuses on it. */
+export function addRefusal(url: string): string | null {
+  return sameServer(url, DEFAULT_CONVEX_URL) ? null : serverAddRefusal(readServerList(), url, DEFAULT_CONVEX_URL);
+}
+
+// The extension's saved rows belong to the server it read them from, and its
+// cache has no server on it. Switching leaves them to the next server's merge,
+// which would put the old server's rows into the new one's store. So a switch
+// takes the extension's access token away (no further fetch for the old server
+// can land) and drops whatever it saved; the next sign-in shares its own token.
+function dropPushPrefetch(): void {
+  try {
+    pushPrefetchNative?.setToken(null);
+    pushPrefetchNative?.takeAll();
+  } catch {}
+}
+
 /** Makes `url` (null: the build's own) the active server and restarts on it.
  *  Nothing is signed out: each server keeps its own tokens, cache and access
  *  headers, so a server signed in before comes back signed in with a warm cache.
  *  `headers` replaces the server's stored access headers; leave it out to keep
- *  them. The build's own server never gets access headers. */
-export async function switchServer(url: string | null, webOrigin: string | null, headers?: readonly AccessHeader[]): Promise<void> {
+ *  them. The build's own server never gets access headers. `stamp` is the
+ *  identity the server reported (pushes and calls are matched on it). */
+export async function switchServer(url: string | null, webOrigin: string | null, headers?: readonly AccessHeader[], stamp: string | null = null): Promise<void> {
   const target = url && !sameServer(url, DEFAULT_CONVEX_URL) ? url : null;
+  const refusal = target ? addRefusal(target) : null;
+  if (refusal) {
+    appAlert("Can't use that server", refusal);
+    return;
+  }
   try {
     // The list entry first: the headers are stored under the entry's own key.
-    await storeServer(target, webOrigin);
+    await storeServer(target, webOrigin, stamp);
     if (headers) await storeAccessHeaders(target, headers);
   } catch {
     appAlert("Couldn't switch server", 'The phone could not save the address. Try again.');
     return;
   }
+  if (!sameServer(target ?? DEFAULT_CONVEX_URL, BOOT_SERVER.convexUrl)) dropPushPrefetch();
   reloadApp();
 }
 
-/** Takes a server that is not the active one off the list. */
-export function removeServer(url: string): void {
+/** Takes a server that is not the active one off the list. Its access headers
+ *  go first: they are stored under the list entry's key, which is gone after. */
+export async function removeServer(url: string): Promise<void> {
   try {
+    await storeAccessHeaders(url, null);
     forgetServer(url);
-    void storeAccessHeaders(url, null).catch(() => {});
   } catch {
     appAlert("Couldn't remove the server", 'The phone could not save the list. Try again.');
   }
+}
+
+let stampRefresh: Promise<void> | null = null;
+
+/** Asks the servers whose stamp matters who they are, and keeps the answer on
+ *  their list entries: the one this launch is on (always, it may have changed)
+ *  and any added server that never reported one (an install from before the
+ *  stamp existed). The build's own server is asked only when the app is on it.
+ *  Pushes and calls are matched on these. */
+export function refreshServerStamps(): Promise<void> {
+  stampRefresh ??= (async () => {
+    const list = readServerList();
+    const targets: Array<{ url: string; listUrl: string | null; headers: readonly AccessHeader[] }> = [
+      { url: BOOT_SERVER.convexUrl, listUrl: BOOT_SERVER.custom ? BOOT_SERVER.convexUrl : null, headers: BOOT_ACCESS_HEADERS },
+      ...list.servers
+        .filter((s) => !s.stamp && !sameServer(s.url, BOOT_SERVER.convexUrl))
+        .map((s) => ({ url: s.url, listUrl: s.url, headers: storedAccessHeaders(s.url) })),
+    ];
+    await Promise.all(targets.map(async (t) => {
+      try {
+        const probe = await checkServer(t.url, t.headers);
+        if (probe.ok && probe.info?.serverStamp) cacheServerStamp(t.listUrl, probe.info.serverStamp);
+      } catch {}
+    }));
+  })().finally(() => { stampRefresh = null; });
+  return stampRefresh;
 }
 
 /**
@@ -122,6 +176,11 @@ export function useServerBootRecovery(): void {
  * ten minutes, and never signs the person out.
  */
 export function useServerHealth(isAuthenticated: boolean): void {
+  // Signed in is when the phone can be pushed to: keep the stamps current.
+  useEffect(() => {
+    if (isAuthenticated) void refreshServerStamps();
+  }, [isAuthenticated]);
+
   useEffect(() => {
     if (!BOOT_SERVER.custom) return;
     let lastNoticeAt = 0;

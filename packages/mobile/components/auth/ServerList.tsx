@@ -31,7 +31,7 @@ export function ServerList({ rows, refresh, onEdit, onSignOut }: {
   const forget = (row: ServerRow) =>
     appAlert(`Remove ${row.host}?`, 'It leaves the list. Add it again to use it.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: () => { removeServer(row.url); refresh(); } },
+      { text: 'Remove', style: 'destructive', onPress: () => { void removeServer(row.url).then(refresh); } },
     ]);
 
   return (

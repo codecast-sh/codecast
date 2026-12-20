@@ -1,13 +1,14 @@
 import { expect, test } from 'bun:test';
-import { PENDING_TAP_TTL_MS, parsePendingTap, pushServerTarget, tapIsForServer, type KnownServer } from './pushServer';
+import { PENDING_TAP_TTL_MS, parsePendingTap, pushServerTarget, stampsUnreported, tapIsForServer, type KnownServer } from './pushServer';
 
 const DEFAULT = 'https://convex.codecast.sh';
 const OWN = 'https://convex.example.com';
 const PORTED = 'https://corp.example.com:3210';
+// Servers that reported nothing yet are matched on the host they were typed as.
 const known: KnownServer[] = [
-  { url: DEFAULT, webOrigin: null, isDefault: true },
-  { url: OWN, webOrigin: 'https://app.example.com', isDefault: false },
-  { url: PORTED, webOrigin: null, isDefault: false },
+  { url: DEFAULT, webOrigin: null, isDefault: true, stamp: null },
+  { url: OWN, webOrigin: 'https://app.example.com', isDefault: false, stamp: null },
+  { url: PORTED, webOrigin: null, isDefault: false, stamp: null },
 ];
 
 test('a push from the server the app is on, or with no stamp, opens here', () => {
@@ -23,8 +24,39 @@ test('a push from another known server switches to it', () => {
   expect(pushServerTarget('corp.example.com:3210', known, OWN)).toMatchObject({ kind: 'switch', url: PORTED });
 });
 
-test('a push from a server the phone does not know never moves the app', () => {
-  expect(pushServerTarget('stranger.example.org', known, OWN)).toEqual({ kind: 'here' });
+test('a stamped push no known server owns opens nothing, here or anywhere', () => {
+  expect(pushServerTarget('stranger.example.org', known, OWN)).toEqual({ kind: 'unknown', host: 'stranger.example.org' });
+});
+
+// The server's stamp is its own idea of its address: behind a proxy or an alias
+// it is not what the person typed, and it is what the push carries.
+const proxied: KnownServer[] = [
+  { url: DEFAULT, webOrigin: null, isDefault: true, stamp: 'convex.codecast.sh' },
+  { url: 'https://phone-proxy.example.com', webOrigin: null, isDefault: false, stamp: '127.0.0.1:3210' },
+  { url: 'https://alias.example.com', webOrigin: null, isDefault: false, stamp: 'internal.example.net' },
+];
+
+test('a push is matched on the stamp the server reported, not on the typed address', () => {
+  expect(pushServerTarget('internal.example.net', proxied, 'https://phone-proxy.example.com')).toMatchObject({ kind: 'switch', url: 'https://alias.example.com' });
+  expect(pushServerTarget('127.0.0.1:3210', proxied, 'https://phone-proxy.example.com')).toEqual({ kind: 'here' });
+});
+
+test('a push from A is never taken for B because B was typed as the host A stamps', () => {
+  // The old rule matched A's stamp against B's typed host and opened A's ids on B.
+  const typedAsA: KnownServer[] = [
+    { url: 'https://convex.a.test', webOrigin: null, isDefault: false, stamp: 'convex.a.test' },
+    { url: 'https://b.example.com', webOrigin: null, isDefault: false, stamp: 'internal.b.test' },
+  ];
+  expect(pushServerTarget('convex.a.test', typedAsA, 'https://b.example.com')).toMatchObject({ kind: 'switch', url: 'https://convex.a.test' });
+  expect(pushServerTarget('b.example.com', typedAsA, 'https://b.example.com')).toEqual({ kind: 'unknown', host: 'b.example.com' });
+});
+
+test('a server that has not reported a stamp is worth asking before a push is turned away', () => {
+  expect(stampsUnreported(known, OWN)).toBe(true);
+  expect(stampsUnreported(proxied, OWN)).toBe(false);
+  // The build's own server only counts while the app is on it.
+  expect(stampsUnreported([{ url: DEFAULT, webOrigin: null, isDefault: true, stamp: null }], OWN)).toBe(false);
+  expect(stampsUnreported([{ url: DEFAULT, webOrigin: null, isDefault: true, stamp: null }], DEFAULT)).toBe(true);
 });
 
 test('a pending tap is fresh for a while, and belongs to one server', () => {
@@ -34,6 +66,6 @@ test('a pending tap is fresh for a while, and belongs to one server', () => {
   expect(parsePendingTap(raw, 1_001 + PENDING_TAP_TTL_MS)).toBeNull();
   expect(parsePendingTap('{"id":1}', 1_000)).toBeNull();
   expect(parsePendingTap(null, 1_000)).toBeNull();
-  expect(tapIsForServer(tap, OWN)).toBe(true);
-  expect(tapIsForServer(tap, DEFAULT)).toBe(false);
+  expect(tapIsForServer(tap, 'convex.example.com')).toBe(true);
+  expect(tapIsForServer(tap, 'convex.codecast.sh')).toBe(false);
 });

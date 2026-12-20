@@ -11,7 +11,7 @@ import { Text, TextInput } from '@/components/Themed';
 import { useTheme } from '@/constants/Theme';
 import { CONVEX_URL } from '@/lib/convex';
 import { normalizeServerUrl, sameServer, type ServerProbe } from '@/lib/serverUrl';
-import { checkServer, switchServer } from '@/lib/serverSwitch';
+import { addRefusal, checkServer, switchServer } from '@/lib/serverSwitch';
 import { type AccessHeader, headersFromRows, sameAccessHeaders, validateAccessHeaders } from '@/lib/accessHeaders';
 import { BOOT_ACCESS_HEADERS } from '@/lib/accessHeadersConfig';
 import { AccessHeadersField, type HeaderRow } from '@/components/auth/AccessHeadersField';
@@ -43,14 +43,17 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
     setError(null);
     const probe = await checkServer(input, headers.headers);
     setChecking(false);
-    if (probe.ok) setChecked({ ...probe, headers: headers.headers });
+    // A lookalike of a server whose sign-in it could read is refused here, before Connect.
+    const refusal = probe.ok ? addRefusal(probe.url) : null;
+    if (refusal) setError(refusal);
+    else if (probe.ok) setChecked({ ...probe, headers: headers.headers });
     else setError(probe.error);
   };
 
   const connect = () => {
     if (!checked) return;
     if (sameServer(checked.url, CONVEX_URL) && sameAccessHeaders(checked.headers, BOOT_ACCESS_HEADERS)) return onClose();
-    void switchServer(checked.url, checked.info?.webOrigin ?? null, checked.headers);
+    void switchServer(checked.url, checked.info?.webOrigin ?? null, checked.headers, checked.info?.serverStamp ?? null);
   };
 
   if (checked) {

@@ -28,10 +28,13 @@ mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
 mock.module('@/lib/accessHeadersConfig', () => ({ BOOT_ACCESS_HEADERS: [], storedAccessHeaders: () => [] }));
 mock.module('@expo/vector-icons', () => ({ Ionicons: host('Ionicons') }));
 const switched: unknown[][] = [];
+let probe: unknown = null;
+let refusal: string | null = null;
 mock.module('@/lib/serverSwitch', () => ({
-  checkServer: async () => { throw new Error('not used'); },
+  checkServer: async () => { if (!probe) throw new Error('not used'); return probe; },
   switchServer: async (...args: unknown[]) => { switched.push(args); },
-  removeServer: () => {},
+  removeServer: async () => {},
+  addRefusal: () => refusal,
 }));
 const keychain = new Map<string, string>();
 mock.module('expo-secure-store', () => ({
@@ -58,6 +61,8 @@ beforeEach(() => {
   setPendingServerLink(null);
   keychain.clear();
   switched.length = 0;
+  probe = null;
+  refusal = null;
 });
 
 async function mount() {
@@ -106,5 +111,35 @@ test('the sign-in screen lists the known servers and a tap switches without sign
   expect(text).toContain('Signed out');
   await TestRenderer.act(async () => { rows[1].props.onPress(); });
   expect(switched).toEqual([['https://convex.example.com', null]]);
+  await unmount(renderer);
+});
+
+async function checkAndConnect(url: string) {
+  const { ServerForm } = await import('./ServerForm');
+  let renderer!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => {
+    renderer = TestRenderer.create(<ServerForm start={{ input: url, rows: [], savedFor: null }} onClose={() => {}} />);
+  });
+  const textOf = (n: import('react-test-renderer').ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
+  const pressing = (label: string) => renderer.root.findAll((n) => n.type === ('TouchableOpacity' as never) && textOf(n) === label)[0];
+  await TestRenderer.act(async () => { await pressing('Check').props.onPress(); });
+  return { renderer, pressing };
+}
+
+test('Connect hands the switch the stamp the server reported, not the address that was typed', async () => {
+  probe = { ok: true, url: 'https://phone-proxy.example.com', host: 'phone-proxy.example.com', compat: 'ok', info: { apiLevel: 1, webOrigin: null, serverStamp: '127.0.0.1:3210' } };
+  const { renderer, pressing } = await checkAndConnect('https://phone-proxy.example.com');
+  await TestRenderer.act(async () => { pressing('Connect').props.onPress(); });
+  expect(switched).toEqual([['https://phone-proxy.example.com', null, [], '127.0.0.1:3210']]);
+  await unmount(renderer);
+});
+
+test('Check refuses an address that reads as another server to the app, so there is no Connect', async () => {
+  probe = { ok: true, url: 'https://convex-codecast.sh', host: 'convex-codecast.sh', compat: 'ok', info: null };
+  refusal = 'That address looks like convex.codecast.sh to the app and could read its sign-in';
+  const { renderer, pressing } = await checkAndConnect('https://convex-codecast.sh');
+  expect(JSON.stringify(renderer.toJSON())).toContain('could read its sign-in');
+  expect(pressing('Connect')).toBeUndefined();
+  expect(switched).toEqual([]);
   await unmount(renderer);
 });

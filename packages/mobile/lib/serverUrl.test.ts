@@ -147,8 +147,10 @@ describe('parseServerLink', () => {
 
 describe('server info and compatibility', () => {
   test('parseServerInfo reads a valid answer and normalizes its origin', () => {
-    expect(parseServerInfo({ apiLevel: 1, webOrigin: 'https://codecast.example.com/' })).toEqual({ apiLevel: 1, webOrigin: 'https://codecast.example.com' });
-    expect(parseServerInfo({ apiLevel: 3, webOrigin: null })).toEqual({ apiLevel: 3, webOrigin: null });
+    expect(parseServerInfo({ apiLevel: 1, webOrigin: 'https://codecast.example.com/' })).toEqual({ apiLevel: 1, webOrigin: 'https://codecast.example.com', serverStamp: null });
+    expect(parseServerInfo({ apiLevel: 3, webOrigin: null })).toEqual({ apiLevel: 3, webOrigin: null, serverStamp: null });
+    expect(parseServerInfo({ apiLevel: 3, webOrigin: null, serverStamp: ' Internal.Example.NET:3210 ' })?.serverStamp).toBe('internal.example.net:3210');
+    expect(parseServerInfo({ apiLevel: 3, webOrigin: null, serverStamp: 'not a host' })?.serverStamp).toBeNull();
   });
 
   test('parseServerInfo rejects other shapes', () => {
@@ -158,9 +160,9 @@ describe('server info and compatibility', () => {
   });
 
   test('serverCompat compares against the app minimum', () => {
-    expect(serverCompat({ apiLevel: APP_MIN_SERVER_API_LEVEL, webOrigin: null })).toBe('ok');
-    expect(serverCompat({ apiLevel: APP_MIN_SERVER_API_LEVEL + 1, webOrigin: null })).toBe('ok');
-    expect(serverCompat({ apiLevel: APP_MIN_SERVER_API_LEVEL - 1, webOrigin: null })).toBe('outdated');
+    expect(serverCompat({ apiLevel: APP_MIN_SERVER_API_LEVEL, webOrigin: null, serverStamp: null })).toBe('ok');
+    expect(serverCompat({ apiLevel: APP_MIN_SERVER_API_LEVEL + 1, webOrigin: null, serverStamp: null })).toBe('ok');
+    expect(serverCompat({ apiLevel: APP_MIN_SERVER_API_LEVEL - 1, webOrigin: null, serverStamp: null })).toBe('outdated');
     expect(serverCompat(null)).toBe('unknown');
   });
 
@@ -183,7 +185,7 @@ describe('probeServer', () => {
       ok: true,
       url: 'https://convex.example.com',
       host: 'convex.example.com',
-      info: { apiLevel: 1, webOrigin: 'https://codecast.example.com' },
+      info: { apiLevel: 1, webOrigin: 'https://codecast.example.com', serverStamp: null },
       compat: 'ok',
     });
   });

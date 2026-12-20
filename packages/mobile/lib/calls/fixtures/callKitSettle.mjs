@@ -50,6 +50,14 @@ mock.module("expo-callkit-telecom", () => {
 });
 mock.module("../../optionalNative", () => ({ nativeModulePresent: () => true }));
 mock.module("../../analytics", () => ({ captureError: () => {} }));
+// The bridge asks which server a ring is for (lib/calls/callServer): these
+// rings carry no stamp, so they are the current server's.
+mock.module("../../serverConfig", () => ({
+  BOOT_SERVER: { convexUrl: "https://convex.codecast.sh", custom: false },
+  DEFAULT_CONVEX_URL: "https://convex.codecast.sh",
+  readServerList: () => ({ defaultNs: "", servers: [] }),
+}));
+mock.module("../../undoBar", () => ({ showNotice: () => {} }));
 mock.module("../callManager", () => ({
   acceptInvite: async () => {},
   declineInvite: async () => {},

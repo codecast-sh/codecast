@@ -16,8 +16,9 @@ import { mobileNotificationRoute } from '@/lib/linkRoutes';
 import { goToTab } from '@/lib/tabNavigation';
 import { setDevicePushToken } from '@/lib/devicePushToken';
 import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from '@/lib/serverConfig';
-import { switchServer } from '@/lib/serverSwitch';
-import { pushServerTarget } from '@/lib/pushServer';
+import { refreshServerStamps, switchServer } from '@/lib/serverSwitch';
+import { activeStamp, knownServers, pushServerTarget, stampsUnreported, type PushServerTarget } from '@/lib/pushServer';
+import { showNotice } from '@/lib/undoBar';
 import { stashPendingTap, takePendingTap, tapAlreadyHandled } from '@/lib/pendingPushTap';
 import {
   CALL_PUSH_ACTION_DECLINE,
@@ -79,6 +80,12 @@ if (__DEV__) {
   };
 }
 
+/** Which server a push belongs to, against the servers this phone knows now. */
+function serverOf(data: unknown): PushServerTarget {
+  const stamp = (data as { server?: unknown } | null | undefined)?.server;
+  return pushServerTarget(stamp, knownServers(readServerList(), DEFAULT_CONVEX_URL), BOOT_SERVER.convexUrl);
+}
+
 export function usePushNotifications() {
   const [pushToken, setPushToken] = useState<string | null>(null);
   const [notification, setNotification] = useState<Notifications.Notification | null>(null);
@@ -101,7 +108,7 @@ export function usePushNotifications() {
   const authedRef = useRef(isAuthenticated);
   authedRef.current = isAuthenticated;
   const pendingHuddle = useRef<Notifications.NotificationResponse | null>(null);
-  const handleRef = useRef<(r: Notifications.NotificationResponse) => void>(() => {});
+  const handleRef = useRef<(r: Notifications.NotificationResponse, opts?: { retried?: boolean; finishing?: boolean }) => void>(() => {});
   useEffect(() => {
     if (isAuthenticated && pendingHuddle.current) {
       const r = pendingHuddle.current;
@@ -131,21 +138,26 @@ export function usePushNotifications() {
       })
       .catch((error) => console.error('Failed to get push token:', error));
 
-    const handleNotificationResponse = (response: Notifications.NotificationResponse) => {
+    const handleNotificationResponse = (response: Notifications.NotificationResponse, opts: { retried?: boolean; finishing?: boolean } = {}) => {
       const data = response.notification.request.content.data;
-      // The tap a server switch already opened after its restart, delivered again.
-      if (tapAlreadyHandled(response.notification.request.identifier)) return;
+      // The tap a server switch already opened after its restart, delivered
+      // again. The one that opens it (`finishing`) is the stashed tap itself,
+      // which takePendingTap has just marked as handled.
+      if (!opts.finishing && tapAlreadyHandled(response.notification.request.identifier)) return;
       // A push from another server the phone is signed in to: switch to it and
       // finish the tap there once the app is back. It belongs to that server,
       // so nothing here (catch-up record, routing) acts on it.
-      const target = pushServerTarget(
-        data?.server,
-        [
-          { url: DEFAULT_CONVEX_URL, webOrigin: null, isDefault: true },
-          ...readServerList().servers.map((s) => ({ url: s.url, webOrigin: s.webOrigin, isDefault: false })),
-        ],
-        BOOT_SERVER.convexUrl,
-      );
+      const target = serverOf(data);
+      if (target.kind === 'unknown') {
+        // A server that has not said who it is yet may own it: ask once and decide again.
+        if (!opts.retried && stampsUnreported(knownServers(readServerList(), DEFAULT_CONVEX_URL), BOOT_SERVER.convexUrl)) {
+          void refreshServerStamps().then(() => handleNotificationResponse(response, { ...opts, retried: true }));
+          return;
+        }
+        // Its ids mean nothing on the server the app is on: open nothing.
+        showNotice(`That notification is from ${target.host}, which this phone does not know`);
+        return;
+      }
       if (target.kind === 'switch') {
         stashPendingTap({
           id: response.notification.request.identifier,
@@ -247,10 +259,13 @@ export function usePushNotifications() {
 
     notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
       setNotification(notification);
+      // Another server's push is not in this server's catch-up ring: counting
+      // it would move this server's watermark past rows it never delivered.
+      if (serverOf(notification.request.content.data).kind !== 'here') return;
       recordRef.current(notification.request.content.data);
     });
 
-    responseListener.current = Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
+    responseListener.current = Notifications.addNotificationResponseReceivedListener((r) => handleNotificationResponse(r));
 
     return () => {
       // Subscription.remove() is the whole API now; the old module-level
@@ -264,12 +279,12 @@ export function usePushNotifications() {
   // app is back on the server it named and signed in to it.
   useEffect(() => {
     if (!isAuthenticated) return;
-    const tap = takePendingTap(BOOT_SERVER.convexUrl);
+    const tap = takePendingTap(activeStamp(readServerList(), DEFAULT_CONVEX_URL, BOOT_SERVER.convexUrl));
     if (!tap) return;
     handleRef.current({
       actionIdentifier: tap.actionIdentifier,
       notification: { request: { identifier: tap.id, content: { data: tap.data } } },
-    } as unknown as Notifications.NotificationResponse);
+    } as unknown as Notifications.NotificationResponse, { finishing: true });
   }, [isAuthenticated]);
 
   return {

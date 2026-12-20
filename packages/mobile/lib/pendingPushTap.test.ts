@@ -10,9 +10,10 @@ mock.module('expo-secure-store', () => ({
 
 const { stashPendingTap, takePendingTap, tapAlreadyHandled } = await import('./pendingPushTap');
 
-const A = 'https://convex.a-server.test';
-const B = 'https://convex.b-server.test';
-const tap = { id: 'n-1', server: 'convex.b-server.test', at: 10_000, actionIdentifier: 'default', data: { conversationId: 'jx7' } };
+// The stamps the servers push under (not the addresses typed for them).
+const A = 'convex.a-server.test';
+const B = 'internal.b-server.test:3210';
+const tap = { id: 'n-1', server: B, at: 10_000, actionIdentifier: 'default', data: { conversationId: 'jx7' } };
 
 beforeEach(() => keychain.clear());
 

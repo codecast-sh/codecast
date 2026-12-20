@@ -15,10 +15,10 @@ export function stashPendingTap(tap: PendingTap): void {
   } catch {}
 }
 
-/** The stashed tap if it is fresh and names `activeUrl`'s server. It is
+/** The stashed tap if it is fresh and names the server whose stamp is `active`. It is
  *  consumed: removed, and its notification id remembered so the same response,
  *  delivered again by the system after the restart, is not opened twice. */
-export function takePendingTap(activeUrl: string, now = Date.now()): PendingTap | null {
+export function takePendingTap(active: string, now = Date.now()): PendingTap | null {
   let raw: string | null = null;
   try {
     raw = SecureStore.getItem(TAP_KEY);
@@ -30,7 +30,7 @@ export function takePendingTap(activeUrl: string, now = Date.now()): PendingTap 
     if (raw) void SecureStore.deleteItemAsync(TAP_KEY).catch(() => {});
     return null;
   }
-  if (!tapIsForServer(tap, activeUrl)) return null;
+  if (!tapIsForServer(tap, active)) return null;
   try {
     SecureStore.setItem(HANDLED_KEY, tap.id, WRITE);
   } catch {}

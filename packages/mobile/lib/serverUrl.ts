@@ -16,7 +16,10 @@ export const APP_MIN_SERVER_API_LEVEL = 1;
 /** The public query a server answers with its API level and web origin. */
 export const SERVER_INFO_FUNCTION = 'systemConfig:getServerInfo';
 
-export type ServerInfo = { apiLevel: number; webOrigin: string | null };
+/** `serverStamp` is the identity the server puts on its pushes and calls
+ *  (convex lib/expoPushMessage serverStamp): its own idea of its host, which
+ *  can differ from the address typed here. Null from a server that predates it. */
+export type ServerInfo = { apiLevel: number; webOrigin: string | null; serverStamp: string | null };
 
 export type ServerUrlCheck = { ok: true; url: string; host: string } | { ok: false; error: string };
 
@@ -121,9 +124,10 @@ export function parseServerLink(link: string): string | null {
 /** A getServerInfo answer, or null when it is not one. */
 export function parseServerInfo(value: unknown): ServerInfo | null {
   if (!value || typeof value !== 'object') return null;
-  const { apiLevel, webOrigin } = value as Record<string, unknown>;
+  const { apiLevel, webOrigin, serverStamp } = value as Record<string, unknown>;
   if (typeof apiLevel !== 'number' || !Number.isInteger(apiLevel) || apiLevel < 0) return null;
-  return { apiLevel, webOrigin: normalizeWebOrigin(webOrigin) };
+  const stamp = typeof serverStamp === 'string' ? serverStamp.trim().toLowerCase() : '';
+  return { apiLevel, webOrigin: normalizeWebOrigin(webOrigin), serverStamp: /^[a-z0-9.:[\]-]{1,260}$/.test(stamp) ? stamp : null };
 }
 
 /** ok: the server serves what this app needs. outdated: it says it is older.
