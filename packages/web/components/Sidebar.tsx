@@ -10,8 +10,7 @@ import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { AvatarImg } from "../lib/avatarCache";
 import { useConvex } from "convex/react";
 import { useAuthToken } from "@convex-dev/auth/react";
-import { aroundWindowArgs, primeAroundWindow } from "../hooks/inboxWarm";
-import { httpQuery } from "../lib/httpQuery";
+import { primeJumpWindow } from "../lib/primeJumpWindow";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { cleanTitle } from "../lib/conversationProcessor";
@@ -216,14 +215,13 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   // Fetch the window the conversation view opens on click, plus the header
   // meta, so opening a bookmark jumps to the message with no load spinner.
   // The window goes over HTTP into the primed-window cache the jump reads
-  // (primeAroundWindow), the path the message navigator uses too, because the
+  // (primeJumpWindow), the path the message navigator uses too, because the
   // socket answers behind every live subscription, many seconds on a busy
   // account. A hover after the cached window expires fetches it again.
   const token = useAuthToken();
   const prefetchBookmark = useCallback((bm: any) => {
     if (!bm?.message_timestamp) return;
-    primeAroundWindow(bm.conversation_id, bm.message_timestamp, () =>
-      httpQuery(api.conversations.getMessagesAroundTimestamp, aroundWindowArgs(bm.conversation_id, bm.message_timestamp), token));
+    primeJumpWindow(bm.conversation_id, bm.message_timestamp, token);
     if (prefetchedBookmarksRef.current.has(bm._id)) return;
     prefetchedBookmarksRef.current.add(bm._id);
     convex.query(api.conversations.getConversationWithMeta, { conversation_id: bm.conversation_id }).catch(() => prefetchedBookmarksRef.current.delete(bm._id));

@@ -185,10 +185,22 @@ export async function fetchOlderMessages(
   });
 }
 
+/** The args of a window around `center`. The 50/50 default is the window a
+ *  message jump subscribes to (useConversationMessages' target mode), and a
+ *  primed window (primeAroundWindow) is built the same way, so the two match
+ *  key for key. */
+export function aroundWindowArgs(conversationId: string, center: number, limitBefore = 50, limitAfter = 50) {
+  return {
+    conversation_id: conversationId as Id<"conversations">,
+    center_timestamp: center,
+    limit_before: limitBefore,
+    limit_after: limitAfter,
+    ...shareTokenArg(conversationId),
+  };
+}
+
 /** One-shot around-window. Jump-to-start / jump-to-timestamp use this instead
- *  of useQuery so a 50-row window is not a live subscription. Bookmark hover
- *  already prefetches the same args, so a cached click still resolves from
- *  memory. */
+ *  of useQuery so a window is not a live subscription. */
 export async function fetchMessagesAround(
   convex: ConvexClient,
   conversationId: string,
@@ -196,26 +208,7 @@ export async function fetchMessagesAround(
   limitBefore: number,
   limitAfter: number,
 ): Promise<any> {
-  return convex.query(api.conversations.getMessagesAroundTimestamp, {
-    conversation_id: conversationId as Id<"conversations">,
-    center_timestamp: center,
-    limit_before: limitBefore,
-    limit_after: limitAfter,
-    ...shareTokenArg(conversationId),
-  });
-}
-
-/** The window a message jump subscribes to (useConversationMessages' target
- *  mode). Convex keys a subscription by its args, key order included, so a
- *  prefetch built here and the jump share one query. */
-export function aroundWindowArgs(conversationId: string, center: number) {
-  return {
-    conversation_id: conversationId as Id<"conversations">,
-    center_timestamp: center,
-    limit_before: 50,
-    limit_after: 50,
-    ...shareTokenArg(conversationId),
-  };
+  return convex.query(api.conversations.getMessagesAroundTimestamp, aroundWindowArgs(conversationId, center, limitBefore, limitAfter));
 }
 
 // Jump windows fetched ahead of the jump (a navigator row pointed at or
@@ -229,14 +222,17 @@ const PRIMED_MAX = 30;
 const primedWindows = new Map<string, { at: number; result: Promise<any> }>();
 
 /** Start (or reuse) a jump window fetch. `fetchWindow` runs only when no
- *  fresh entry exists; a failed fetch leaves no entry behind. */
+ *  fresh entry exists. A fetch that fails, or answers null (the server's
+ *  answer when the reader may not see the conversation, as before sign-in
+ *  finishes), leaves no entry behind, so the next prime fetches again. */
 export function primeAroundWindow(conversationId: string, center: number, fetchWindow: () => Promise<any>): void {
   const key = `${conversationId}:${center}`;
   const held = primedWindows.get(key);
   if (held && Date.now() - held.at < PRIMED_TTL_MS) return;
   const result = fetchWindow();
   primedWindows.set(key, { at: Date.now(), result });
-  result.catch(() => { if (primedWindows.get(key)?.result === result) primedWindows.delete(key); });
+  const drop = () => { if (primedWindows.get(key)?.result === result) primedWindows.delete(key); };
+  result.then((data) => { if (!data) drop(); }, drop);
   while (primedWindows.size > PRIMED_MAX) primedWindows.delete(primedWindows.keys().next().value!);
 }
 
