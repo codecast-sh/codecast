@@ -163,7 +163,27 @@ created lazily.
   - **A key names a session when the ledger knows it.** `stream_browser`'s
     `sim:<session id>` key is that session; any other key is looked up in tmux only
     when `session_uuid` and `tmux_session` do not already attribute the command.
-  - **`export_session` of a session nobody pinned** is held to its transcript's cwd.
+  - **`export_session` of a session nobody pinned** is held to its transcript's cwd,
+    and so is a start, resume, fork or backend switch whose own session nobody
+    pinned: a lane cannot resume a session that lives in a default folder (the
+    transcript's cwd) and pin it to itself by naming one of its own folders.
+  - **`run_cast` runs for the server that sent it.** The argv is read like the
+    cwd: a `--server` of any other server (either spelling, anywhere in argv) is
+    refused, `decide` is refused behind a leading `--server` as well as first, and
+    every token that is a path on this machine (absolute, `~/`, relative to the
+    cwd, or the value after `--flag=`) is a folder the sender must own. The
+    child's environment names the default server (`CODECAST_SERVER=default`: the
+    daemon's own removal of that variable, in `main.ts` and for agent spawns, does
+    not touch this child), so the CLI's folder rule cannot send it to the server
+    whose rule covers the cwd. A single-server machine's env is
+    untouched.
+  - **A file a command names is a folder.** `cap_publish`'s `instructions`
+    (`<file>#<heading>`) is read relative to home, as `kitPublish` reads it, and
+    checked as that file. `cloud_browser_sync` names a conversation, which another
+    server may not hold. `attribution.args.test.ts` keeps a table of the modules a
+    handler hands its arguments to (`DELEGATES`) with each argument they read and
+    whether it names a session, a folder or a file, so a new read cannot go
+    unlisted.
 - **Sessions are pinned when the daemon's conversation cache is saved**
   (`pinCachedSessions`, called from `saveConversationCache`). That is where an
   agent switch and a fork record their new session, so each gets the server its
@@ -183,6 +203,26 @@ created lazily.
   recorded it), is sent nowhere: the server counts as signed out, and `cast server
   ls` and the daemon say to run `cast server login <name>`. An extra server must
   use `https://`, except on loopback.
+- **The site address is derived from `<name>.convex.cloud` and from nothing
+  else** (`servers/site.ts`). A deployment serves its functions at
+  `<name>.convex.cloud` and its HTTP actions at `<name>.convex.site`; the heartbeat,
+  command answers, lease releases, sign-in and the daemon's per-conversation calls
+  go to the second. For an extra server the site is derived only when the parsed
+  hostname ends in `.convex.cloud`. Any other address (a self-hosted deployment,
+  `acme.cloudfront.net`, `convex.cloud.acme.io`) needs its site stored with it:
+  `cast server add <name> <url> --site-url <https address>`. A server with neither
+  has no site: `cast server add` refuses it, `cast server ls` lists it as a
+  problem, its lane sends nothing and logs why, a conversation on it is refused
+  with the same message, and a `cast` run against it errors. A text replace of the
+  first `.cloud` would send the token of `https://acme.cloudfront.net` to
+  `acme.sitefront.net`. The token is pinned to the site as well:
+  `cast server login` records `token_site` beside `token_origin` when a site is
+  stored, and a token whose site was edited since is sent nowhere. The default
+  server keeps the derivation it has on main. A `cast` command run with
+  `--server` or by a rule derives its site from the address itself (about a
+  hundred call sites), so a server whose stored site is not what that gives
+  (an explicit `--site-url`, or `.cloud` earlier in the hostname) is refused for
+  commands and still syncs through the daemon.
 - **A lane's `web_url` is the lane's own.** The default's web address is never
   put in a lane's config.
 - **Images follow the conversation.** A storage id is good only on the server
@@ -400,6 +440,26 @@ never writes its token or address into `config.json`.
   to the rule for that path. The conversation is pinned to the default the first
   time the default delivers a command for it.
 
+## Known limits
+
+- **A clone or fetched folder left behind.** A start that clones or fetches a
+  folder resolves it after admission and checks it again (`placeRefusal`) before
+  anything runs there. If that last check refuses, the clone or fetched folder is
+  already on disk: nothing runs in it and nothing syncs from it, but it is not
+  removed.
+- **Codex sessions without a transcript cwd cannot be resumed after a rule moves
+  their folder.** The recorded folder of a session is the one stored with its pin,
+  else the cwd its Claude transcript records. A Codex session that has neither is
+  held to the rules like a new session, so a rule that gave its folder to another
+  server refuses its resume.
+- **`run_cast` reads its argv, not what the child does.** The child is held to the
+  default server and to the paths the argv names. A command that reads a file by
+  a path it computes or finds itself (a glob, a file named in a config) is not
+  seen. `cast server ...` run through `run_cast` edits `servers.json` as the
+  person would.
+- **`cast` commands cannot run against a server whose site is stored.** See the
+  site address rule above: its sessions sync through the daemon.
+
 ## Tests
 
 `packages/cli/src/servers/*.test.ts`. The router tests run real `SyncService`s
@@ -419,7 +479,8 @@ same for the review's later findings.
 ruled folder's work never appears in what the default receives, with a control
 that a folder of the default still does. `scope.test.ts` covers the helper and
 `daemonWiring.test.ts` pins the daemon call sites that feed it.
-`attribution.test.ts` and `placement.test.ts` cover what a command names (the
+`castRun.test.ts` covers `run_cast`'s argv and the files other commands name,
+`site.test.ts` the site address rule. `attribution.test.ts` and `placement.test.ts` cover what a command names (the
 folder a session lives in, mapped paths, folders resolved after admission, due
 tasks and workflow runs, `stream_browser` keys, `export_session`), and
 `attribution.args.test.ts` scans the daemon's command handlers for the ids and
