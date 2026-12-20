@@ -169,6 +169,13 @@ export function headersFromRows(rows: readonly { name: string; value: string; sa
   return rows.map((r) => ({ name: r.name, value: r.value.trim() ? r.value : keepSaved ? (r.saved ?? '') : '' }));
 }
 
+/** What adding a server sends: the pairs typed, else the ones already saved for
+ *  that address. An add shows no saved rows (an edit does), so nothing typed
+ *  means "keep what the list holds", not "none". */
+export function headersForAdd(typed: readonly AccessHeader[], saved: readonly AccessHeader[]): AccessHeader[] {
+  return typed.length > 0 ? [...typed] : [...saved];
+}
+
 /** The same pairs in the same order. */
 export function sameAccessHeaders(a: readonly AccessHeader[], b: readonly AccessHeader[]): boolean {
   return a.length === b.length && a.every((h, i) => h.name === b[i].name && h.value === b[i].value);

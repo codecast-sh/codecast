@@ -5,7 +5,7 @@ import { currentMembershipVisibility } from "./teamVisibility";
 import { heartbeatTailnetPatch, tailnetValidator } from "./lib/heartbeatTailnet";
 import { distributionValidator, selfUpdateBeatPatch, updateRequestFor, updateStatusValidator } from "./lib/deviceUpdate";
 import { getUserOrToken } from "./lib/auth";
-import { highestFloor } from "./systemConfig";
+import { highestFloor } from "./lib/systemConfigRead";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { mutation, query, internalMutation, internalQuery } from "./functions";
 import { liveActivityEnabled, scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";

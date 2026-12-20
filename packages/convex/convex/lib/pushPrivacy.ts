@@ -78,6 +78,9 @@ export const ROUTING_KEYS = [
   "channelId", "messageId", "threadRootId",
   "room_key", "invite_id", "recordingId",
   "notificationSeq", "notificationEpoch", "notificationKey",
+  // Which server sent the push (lib/expoPushMessage serverStamp): a phone signed
+  // in to several servers opens a tap on the one it came from. An address, not content.
+  "server",
 ] as const;
 
 export type PushContent = { title: string; subtitle?: string; body: string; data?: Record<string, any> };

@@ -25,11 +25,23 @@ const auth = { isAuthenticated: false, isLoading: false };
 mock.module('@/lib/auth', () => ({ useAuth: () => auth }));
 mock.module('@/lib/convex', () => ({ CONVEX_URL: 'https://convex.codecast.sh', IS_CUSTOM_SERVER: false }));
 mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
-mock.module('@/lib/accessHeadersConfig', () => ({ BOOT_ACCESS_HEADERS: [], storedAccessHeaders: () => [] }));
+const savedHeaders = new Map<string, Array<{ name: string; value: string }>>();
+mock.module('@/lib/accessHeadersConfig', () => ({ BOOT_ACCESS_HEADERS: [], storedAccessHeaders: (url: string) => savedHeaders.get(url) ?? [] }));
 mock.module('@expo/vector-icons', () => ({ Ionicons: host('Ionicons') }));
+const switched: unknown[][] = [];
+const checked: unknown[][] = [];
+let probe: unknown = null;
+let refusal: string | null = null;
 mock.module('@/lib/serverSwitch', () => ({
-  checkServer: async () => { throw new Error('not used'); },
-  switchServer: async () => {},
+  checkServer: async (...args: unknown[]) => { checked.push(args); if (!probe) throw new Error('not used'); return probe; },
+  switchServer: async (...args: unknown[]) => { switched.push(args); },
+  removeServer: async () => {},
+  addRefusal: () => refusal,
+}));
+const keychain = new Map<string, string>();
+mock.module('expo-secure-store', () => ({
+  AFTER_FIRST_UNLOCK: 1, AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 2,
+  getItem: (key: string) => keychain.get(key) ?? null, setItem: () => {}, deleteItemAsync: async () => {},
 }));
 
 let TestRenderer: typeof import('react-test-renderer');
@@ -49,6 +61,12 @@ beforeEach(() => {
   auth.isAuthenticated = false;
   auth.isLoading = false;
   setPendingServerLink(null);
+  keychain.clear();
+  switched.length = 0;
+  checked.length = 0;
+  savedHeaders.clear();
+  probe = null;
+  refusal = null;
 });
 
 async function mount() {
@@ -82,4 +100,83 @@ test('authenticated and loading login mounts leave the pending link for the sign
   expect(getPendingServerLink()).toBeNull();
   expect(renderer.root.findByType('TextInput' as never).props.value).toBe(url);
   await unmount(renderer);
+});
+
+test('the sign-in screen lists the known servers and a tap switches without signing anything out', async () => {
+  keychain.set('codecast.servers', JSON.stringify({
+    v: 1, defaultNs: '', servers: [{ url: 'https://convex.example.com', webOrigin: null, ns: 'convexexamplecom' }],
+  }));
+  keychain.set('__convexAuthRefreshToken_httpsconvexcodecastsh', 'token');
+  const renderer = await mount();
+  const rows = renderer.root.findAll((n) => n.props.accessibilityRole === 'button' && typeof n.props.accessibilityLabel === 'string' && /Switch to|current server/.test(n.props.accessibilityLabel));
+  expect(rows.map((r) => r.props.accessibilityLabel)).toEqual(['convex.codecast.sh, current server', 'Switch to convex.example.com']);
+  const text = JSON.stringify(renderer.toJSON());
+  expect(text).toContain('Signed in');
+  expect(text).toContain('Signed out');
+  await TestRenderer.act(async () => { rows[1].props.onPress(); });
+  expect(switched).toEqual([['https://convex.example.com', null]]);
+  await unmount(renderer);
+});
+
+async function checkAndConnect(url: string, rows: Array<{ name: string; value: string; saved?: string }> = []) {
+  const { ServerForm } = await import('./ServerForm');
+  let renderer!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => {
+    renderer = TestRenderer.create(<ServerForm start={{ input: url, rows: rows as never, savedFor: null }} onClose={() => {}} />);
+  });
+  const textOf = (n: import('react-test-renderer').ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
+  const pressing = (label: string) => renderer.root.findAll((n) => n.type === ('TouchableOpacity' as never) && textOf(n) === label)[0];
+  await TestRenderer.act(async () => { await pressing('Check').props.onPress(); });
+  return { renderer, pressing };
+}
+
+test('Connect hands the switch the stamp the server reported, not the address that was typed', async () => {
+  probe = { ok: true, url: 'https://phone-proxy.example.com', host: 'phone-proxy.example.com', compat: 'ok', info: { apiLevel: 1, webOrigin: null, serverStamp: '127.0.0.1:3210' } };
+  const { renderer, pressing } = await checkAndConnect('https://phone-proxy.example.com');
+  await TestRenderer.act(async () => { pressing('Connect').props.onPress(); });
+  expect(switched).toEqual([['https://phone-proxy.example.com', null, [], '127.0.0.1:3210']]);
+  await unmount(renderer);
+});
+
+test('Check refuses an address that reads as another server to the app, so there is no Connect', async () => {
+  probe = { ok: true, url: 'https://convex-codecast.sh', host: 'convex-codecast.sh', compat: 'ok', info: null };
+  refusal = 'That address looks like convex.codecast.sh to the app and could read its sign-in';
+  const { renderer, pressing } = await checkAndConnect('https://convex-codecast.sh');
+  expect(JSON.stringify(renderer.toJSON())).toContain('could read its sign-in');
+  expect(pressing('Connect')).toBeUndefined();
+  expect(switched).toEqual([]);
+  await unmount(renderer);
+});
+
+// Adding a server that is already listed (typed again, or from a codecast://server
+// link) shows no saved rows, so nothing typed must not read as "no headers".
+const LISTED = 'https://convex.example.com';
+const PROXY_HEADER = { name: 'CF-Access-Client-Id', value: 'saved-value' };
+
+test('adding a listed server again, with no headers typed, keeps the access headers saved for it', async () => {
+  savedHeaders.set(LISTED, [PROXY_HEADER]);
+  probe = { ok: true, url: LISTED, host: 'convex.example.com', compat: 'ok', info: null };
+  const { renderer, pressing } = await checkAndConnect(LISTED);
+  // The proxy that needs them is asked with them too.
+  expect(checked[0][1]).toEqual([PROXY_HEADER]);
+  await TestRenderer.act(async () => { pressing('Connect').props.onPress(); });
+  expect(switched).toEqual([[LISTED, null, [PROXY_HEADER], null]]);
+  await unmount(renderer);
+});
+
+test('headers typed for a listed server replace its saved ones, and an unlisted address gets none', async () => {
+  savedHeaders.set(LISTED, [PROXY_HEADER]);
+  probe = { ok: true, url: LISTED, host: 'convex.example.com', compat: 'ok', info: null };
+  const typed = { name: 'X-Gate', value: 'typed-value' };
+  const first = await checkAndConnect(LISTED, [typed]);
+  await TestRenderer.act(async () => { first.pressing('Connect').props.onPress(); });
+  expect(switched).toEqual([[LISTED, null, [typed], null]]);
+  await unmount(first.renderer);
+
+  switched.length = 0;
+  probe = { ok: true, url: 'https://new.example.com', host: 'new.example.com', compat: 'ok', info: null };
+  const second = await checkAndConnect('https://new.example.com');
+  await TestRenderer.act(async () => { second.pressing('Connect').props.onPress(); });
+  expect(switched).toEqual([['https://new.example.com', null, [], null]]);
+  await unmount(second.renderer);
 });

@@ -887,6 +887,22 @@ describe("readMissedSince", () => {
     expect(missed.entries.map((e) => e.title)).toEqual(["a", "b"]);
   });
 
+  test("every entry names the server it came from, so a replayed copy routes like the live push", async () => {
+    freezeTime(NOW);
+    const was = process.env.CONVEX_CLOUD_ORIGIN;
+    process.env.CONVEX_CLOUD_ORIGIN = "https://Convex.Example.com";
+    try {
+      const ctx = createCtx({ users: [RING_USER] });
+      await recordRoutedPush(ctx as any, ringUser(ctx), { title: "a", body: "1", data: { conversationId: "c1" } });
+      const missed = await readMissedSince(ctx as any, "users_1", { seq: 0 });
+      expect(missed.entries.map((e) => e.server)).toEqual(["convex.example.com"]);
+      expect(missed.entries[0].data).toEqual({ conversationId: "c1" });
+    } finally {
+      if (was === undefined) delete process.env.CONVEX_CLOUD_ORIGIN;
+      else process.env.CONVEX_CLOUD_ORIGIN = was;
+    }
+  });
+
   test("a row stamped to another workspace is not readable, however it was indexed", async () => {
     freezeTime(NOW);
     const ctx = createCtx({ users: [RING_USER] });

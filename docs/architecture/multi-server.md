@@ -8,8 +8,8 @@ every cost of a daemon (processes, watchers, ports) and splits one machine into
 two that do not know about each other. This design puts one daemon in front of
 several servers and keeps what each server sees to its own work.
 
-This is the daemon and CLI half. The phone app and the desktop app still show
-one server (the default one) and are separate changes.
+This is the daemon and CLI half. The phone app has its own section below. The
+desktop app still shows one server (the default one) and is a separate change.
 
 ## Rules
 
@@ -403,6 +403,150 @@ never writes its token or address into `config.json`.
   never run the selection, and `CODECAST_SERVER` is stripped from the environment
   the daemon hands to workers and agents, so a `cast --server` call cannot leak
   its choice into them and an unknown value cannot end them silently.
+
+## Phone
+
+The phone app (`packages/mobile`) signs in to several servers and shows one at a
+time. It is bound to one server per JS run: `lib/serverConfig` reads the stored
+selection at boot, `lib/convex` builds its client for it, and switching restarts
+the JS on another one. Nothing is signed out by a switch, because everything a
+server owns is keyed by that server.
+
+### The server list
+
+`lib/serverList.ts` holds the list, kept in the keychain as `codecast.servers`.
+The build's own server (codecast.sh) is implicit and always listed. Each added
+server has its address, the web origin it reported, a short `ns` and the `stamp`
+it reported (below). An install from before the list has at most one custom
+server: it keeps `ns` `""`, the legacy keys and the legacy cache file, and the
+build's own server moves to a new `ns`, so nobody loses a warm cache or an unsent
+message and nobody is asked to do anything.
+
+A stored list this build cannot read (a repeated `ns`, a version from a newer
+build after an OTA rollback) is not read as absent: it may say that a legacy
+server owns `""`. While it stands, the active server and the build's own server
+each get an `ns` of their own (`unreadable...`, the same on every launch), and the
+stored list is never rewritten, so the build that wrote it reads it again. A
+server taken off the list has its cache and pending-input files deleted
+(`lib/cacheFiles.ts`), and adding a listed server again keeps its access headers
+unless new ones are typed.
+
+### Namespaces
+
+`ns` keys the store's cache file, the last verified principal and the access
+headers (`lib/cacheNamespace.ts`, `lib/accessHeadersConfig.ts`).
+
+The sign-in tokens have their own namespace, `authNamespaceOf` in
+`lib/serverList.ts`. `@convex-dev/auth` stores a token under
+`<key>_<namespace without punctuation>`, and its default namespace is the server
+URL. Two servers can share that: `https://convex-codecast.sh` and
+`https://convexco.de/castsh` both become `httpsconvexcodecastsh`, the key of
+`https://convex.codecast.sh`. The library would read codecast.sh's token and
+refresh token and send them to the lookalike. So `ConvexAuthProvider` is given a
+`storageNamespace` (`BOOT_SERVER.authNamespace`, `app/_layout.tsx`) and every
+reader derives its keys from the same function:
+
+- The build's own server and the legacy entry keep the library's URL namespace,
+  so the sign-ins that exist keep working with no migration.
+- Every other server gets `srv<ns>`: letters and digits only, never starting
+  with `https`, unique per list, so no URL can produce it.
+- A legacy entry whose URL namespace equals the build's own gets `legacysrv` and
+  starts signed out. A server the list does not hold gets `unlistedsrv`. The
+  tokens that legacy entry left under the shared keys are deleted once, when it
+  is first resolved (before the list is stored, `dropCollidingLegacyAuth`), so
+  switching to codecast.sh starts signed out rather than sending that server's
+  tokens there.
+- An address whose URL namespace equals that of an entry still on URL keys is
+  refused: `withServer` does not add it, `serverAddRefusal` names the entry, the
+  Check step of the add form shows it and `switchServer` refuses to connect.
+
+`hasSession` (the list's "Signed in"), the cache owner read, the dev sign-in
+helper and sign-out all use that namespace. Sign-out is the library's: it removes
+exactly the current server's items.
+
+### Caches
+
+One cache file per `ns`, one last verified principal per `ns`, one set of access
+headers per `ns`. Removing a server clears its access headers first (they are
+stored under the list entry's key) and then the entry. A server that is not the
+current one is never signed out from here.
+
+### Push
+
+Every Expo push carries `data.server`, the stamp of the server that sent it
+(`serverStamp` in `lib/expoPushMessage.ts`, the host of `CONVEX_CLOUD_ORIGIN`).
+It is the server's own idea of its address, which is often not the address a
+person typed (a proxy, an alias, `127.0.0.1:3210`). So the server's info query
+(`systemConfig:getServerInfo`) returns the same stamp, the add form stores it on
+the entry when the server is added, and the app asks again once per launch after
+sign-in (`refreshServerStamps`): for the server it is on, and for any added
+server that never reported one. The build's own server is asked only while the
+app is on it. A push is matched on the stored stamp (`lib/pushServer.ts`), and
+an entry that has not reported one is matched on its typed host.
+
+- No stamp (an older server): opens on the current server while no other server
+  holds a session, and nothing otherwise (whose ids it carries cannot be told).
+- The current server's stamp: opens here.
+- Another known server's stamp: the tap is stashed with the stamp
+  (`lib/pendingPushTap.ts`), the app switches and the tap is opened on that server
+  once it is signed in there.
+- A stamp no known server owns: opens nothing and says whose it was. If a server
+  has not reported its stamp, the app asks once and decides again first.
+- A stamp more than one known server goes by: opens nothing and says so (the ids
+  may belong to either). The list prevents most of these: a stamp another entry
+  or the build's own server already goes by (reported, or the host that entry was
+  typed as) is never stored for a second one (`stampRefusal`, logged), and a
+  typed host never claims codecast.sh's host or another entry's stamp.
+
+A copy of a missed push that catch-up shows again carries the stamp too: the
+server adds its own to each entry it replays (`readMissedSince`), because the
+ring keeps the payload from before the stamp goes on, and an older server's
+entries get the stamp of the server the app is on (`replayedData`). So a tap on a
+replayed banner after a switch goes back to the server it came from. A push that
+arrives in the foreground for another server is not counted in the
+current server's catch-up watermark. The notification service extension's cache
+has no server on it, so a switch takes the extension's token away and drops what
+it saved (`dropPushPrefetch`), and the next sign-in shares its own.
+
+### VoIP calls
+
+A server that rings sends the phone's VoIP token to Apple itself, so every server
+the phone is signed in to can ring it. The ring payload carries the same stamp
+(`metadata.server`, `buildVoipRingPayload` in `apnsVoip.ts`). `lib/calls/callKit.ts`
+checks it before the ring watch (`calls.ringLive`) or the answer runs
+(`lib/calls/callServer.ts`):
+
+- No stamp, or this server's: as before. Unlike a push, a ring with no stamp
+  still counts as this server's while another server is signed in: rings skip
+  the push relay (`lib/pushRelay.ts`), so only a server holding the app's own
+  VoIP key can ring, today codecast.sh, which stamps its rings. Refusing them
+  would drop real calls while that server's deploy is behind the app. Revisit
+  this if a second server ever holds the key.
+- Another server's, one nobody owns, or one several servers go by: the ring is
+  ended (reported unanswered) and a notice names the server. Nothing is sent to any server.
+- A stamp that matches nobody while a server has not reported its stamp: the ring
+  waits, the servers are asked, and an answer waits for that too.
+
+The app does not switch for the person mid-ring. The restart drops the JS that
+holds the answer, CallKit gives an answer 30 seconds, and a call would move the
+app between servers without anybody asking. The server's Expo ring push is stamped
+like any other, so tapping it switches to that server and joins there.
+
+### Known limits
+
+- **A switch is a reload.** The app restarts on the other server; a server's
+  socket is not kept open in the background.
+- **A server you never switched to has no push token.** The token is stored by
+  the session that is signed in, so a server only pushes (and rings) once the app
+  has been on it, signed in, after the stamp work shipped.
+- **Sign-out is of the current server only.** Another server's session is left,
+  and the list shows it as signed in.
+- **A lookalike address is refused, not merged.** A server whose address differs
+  from codecast.sh only in punctuation cannot be added. A legacy entry in that
+  position starts signed out.
+- **An entry with no stamp is matched on its typed host** until it has been asked.
+  A push from a server that stamps differently and has never been asked is turned
+  away after one ask that fails (offline).
 
 ## Tradeoffs
 

@@ -32,6 +32,9 @@ import { parseCallRingPush } from "@codecast/shared/contracts";
 import { captureError } from "../analytics";
 import { nativeModulePresent } from "../optionalNative";
 import { nudgeSocket } from "../socketNudge";
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from "../serverConfig";
+import { showNotice } from "../undoBar";
+import { callServerVerdict, foreignCallNotice, type CallServerVerdict } from "./callServer";
 import {
   acceptInvite,
   declineInvite,
@@ -107,7 +110,11 @@ const ANSWER_AUTH_WAIT_MS = 20_000;
 // CallKit's id ↔ our invite + room. One at a time — a second CallKit call
 // while one is up is the OS's "hold/end & accept" flow, which we map to
 // end-old + accept-new (huddles have no hold).
-type Active = { ckId: string; inviteId: string; roomKey: string; answered: boolean };
+//
+// `server` is whether the ring is this server's. A ring whose stamp no known
+// server owns yet waits as "checking" while the servers are asked who they are:
+// nothing (the settle watch, the answer) touches the server until it is "ok".
+type Active = { ckId: string; inviteId: string; roomKey: string; answered: boolean; server: "ok" | "checking" };
 let active: Active | null = null;
 let started = false;
 
@@ -120,7 +127,7 @@ function setActive(next: Active | null): void {
     stopRingWatch = null;
   }
   active = next;
-  if (next && !next.answered && !stopRingWatch) watchRing(next);
+  if (next && !next.answered && next.server === "ok" && !stopRingWatch) watchRing(next);
 }
 
 // Watch whether this ring's invite is still ringing, from the moment the ring
@@ -192,6 +199,43 @@ async function endCallKitCall(reason: "local" | "remoteEnded" | "failed"): Promi
 
 // ── inbound: CallKit → our state ──────────────────────────────────────────
 
+const RING_VERIFY_MS = 8_000;
+
+function ringVerdict(stamp: unknown): CallServerVerdict {
+  return callServerVerdict(stamp, readServerList(), DEFAULT_CONVEX_URL, BOOT_SERVER.convexUrl);
+}
+
+/** Ends a ring that is another server's before anything of ours touches it. */
+async function refuseForeignRing(ckId: string, host: string): Promise<void> {
+  if (active?.ckId === ckId) setActive(null);
+  if (__DEV__) (global as any).__ckEvents?.push({ name: "bridge:foreignRing", e: { ckId, host } });
+  showNotice(foreignCallNotice(host));
+  try {
+    await getCallKit()?.reportCallEnded(ckId, "unanswered");
+  } catch {}
+}
+
+// The servers this phone knows are asked who they are (one of them may be the
+// ring's); a stamp still nobody owns after that is another server's.
+async function settleRingServer(ring: Active, stamp: unknown, host: string): Promise<boolean> {
+  let verdict: CallServerVerdict = { kind: "foreign", host };
+  try {
+    const { refreshServerStamps } = await import("../serverSwitch");
+    await Promise.race([refreshServerStamps(), new Promise<void>((r) => setTimeout(r, RING_VERIFY_MS))]);
+    verdict = ringVerdict(stamp);
+  } catch {}
+  if (active?.ckId !== ring.ckId) return false;
+  if (verdict.kind !== "here") {
+    await refuseForeignRing(ring.ckId, verdict.host);
+    return false;
+  }
+  setActive({ ...ring, server: "ok" });
+  return true;
+}
+
+// The pending check of each ring that waits on it, for the answer to wait on.
+const ringChecks = new Map<string, Promise<boolean>>();
+
 function onSessionAdded(session: any) {
   // Only incoming sessions concern us (we never startOutgoingCall — a huddle
   // starts in-app, no CallKit outgoing UI needed).
@@ -203,12 +247,31 @@ function onSessionAdded(session: any) {
   if (!inviteId || !roomKey) return;
   // The cold-start read and the listener can both report the same session.
   if (active?.ckId === session.id) return;
-  setActive({ ckId: session.id, inviteId, roomKey, answered: false });
+  const stamp = ev?.metadata?.server;
+  const verdict = ringVerdict(stamp);
+  if (verdict.kind === "foreign") {
+    void refuseForeignRing(session.id, verdict.host);
+    return;
+  }
+  if (verdict.kind === "here") {
+    setActive({ ckId: session.id, inviteId, roomKey, answered: false, server: "ok" });
+    return;
+  }
+  const ring: Active = { ckId: session.id, inviteId, roomKey, answered: false, server: "checking" };
+  setActive(ring);
+  const check = settleRingServer(ring, stamp, verdict.host).finally(() => ringChecks.delete(ring.ckId));
+  ringChecks.set(ring.ckId, check);
 }
 
 async function onAnswered(ev: { id: string; requestId: string }) {
   const k = getCallKit();
   if (!k || !active || active.ckId !== ev.id) return;
+  // A ring still waiting to learn whose it is: nothing is answered before that.
+  if (active.server === "checking" && !(await ringChecks.get(ev.id))) {
+    await k.failIncomingCallConnected(ev.id, ev.requestId).catch(() => {});
+    return;
+  }
+  if (!active || active.ckId !== ev.id) return;
   active.answered = true;
   // Answered here: nothing elsewhere can settle this ring any more.
   stopRingWatch?.();

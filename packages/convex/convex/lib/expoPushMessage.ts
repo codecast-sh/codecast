@@ -19,7 +19,23 @@ export type ExpoPushArgs = ExpoPushContent & {
   ttl?: number;
 };
 
-export function buildExpoPushMessage(args: ExpoPushArgs, content: ExpoPushContent = args): Record<string, any> {
+/**
+ * The host (and port) of this deployment's own address, the identity every push
+ * it sends carries as `data.server`. A phone signed in to several servers
+ * matches it against the addresses it knows and opens the tap on that one.
+ * Null when the deployment does not know its address (an old self-hosted env).
+ */
+export function serverStamp(env: Record<string, string | undefined> = process.env): string | null {
+  const url = (env.CONVEX_CLOUD_ORIGIN || env.CONVEX_CLOUD_URL || "").trim();
+  const m = /^https?:\/\/([^/?#\s@]+)/i.exec(url);
+  return m ? m[1].toLowerCase() : null;
+}
+
+export function buildExpoPushMessage(args: ExpoPushArgs, content: ExpoPushContent = args, env: Record<string, string | undefined> = process.env): Record<string, any> {
+  const server = serverStamp(env);
+  // The stamp goes on after privacy stripping, so a regulated recipient's push
+  // carries it too: it names the server, never what was said.
+  const data = server ? { ...(content.data || {}), server } : content.data || {};
   return {
     to: args.push_token,
     sound: args.sound ?? "default",
@@ -28,7 +44,7 @@ export function buildExpoPushMessage(args: ExpoPushArgs, content: ExpoPushConten
     title: content.title,
     ...(content.subtitle ? { subtitle: content.subtitle } : {}),
     body: content.body,
-    data: content.data || {},
+    data,
     priority: "high",
     ...(args.channel_id ? { channelId: args.channel_id } : {}),
     ...(args.interruption_level ? { interruptionLevel: args.interruption_level } : {}),
