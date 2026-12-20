@@ -55,6 +55,24 @@ describe("the folder a pinned session is placed in", () => {
     }
   });
 
+  test("a lane cannot resume or switch a session nobody pinned that lives in a folder the default owns, whatever folder the command names", async () => {
+    const routed = boot();
+    h.transcript(S_NEW, "/elsewhere/app");
+    for (const command of ["resume_session", "switch_claude_backend", "fork_session", "start_session"]) {
+      const c = cmd(command, { conversation_id: "conv-new", session_id: S_NEW, project_path: "/w/proj" });
+      const recorded = await recordedFor(routed.ledger, c, h.home);
+      expect(recorded, command).toEqual(["/elsewhere/app"]);
+      expect(commandRefusal(deps(routed), "work", c, undefined, recorded), command).toContain("/elsewhere/app is set to the default server");
+      expect(routed.ledger.serverOfSession(S_NEW), command).toBeUndefined();
+    }
+    // A session that lives in the lane's own folder is resumed there, and a new session has no transcript to object.
+    h.transcript("eeeeeeee-0000-4000-8000-000000000005", "/w/old");
+    const own = cmd("resume_session", { conversation_id: "conv-old", session_id: "eeeeeeee-0000-4000-8000-000000000005", project_path: "/w/proj" });
+    expect(commandRefusal(deps(routed), "work", own, undefined, await recordedFor(routed.ledger, own, h.home))).toBeNull();
+    const fresh = cmd("start_session", { conversation_id: "conv-fresh", session_id: "ffffffff-0000-4000-8000-000000000006", project_path: "/w/proj" });
+    expect(commandRefusal(deps(routed), "work", fresh, undefined, await recordedFor(routed.ledger, fresh, h.home))).toBeNull();
+  });
+
   test("the recorded folder of a session is the one its pin stored, else its transcript's cwd, else none", async () => {
     const routed = boot();
     routed.ledger.pin(S_NEW, "conv-new", "default", "/Users/m/proj");

@@ -44,7 +44,7 @@ type Spec = {
   panes?: readonly string[];
   /** A string that is a session id when the ledger knows it, else a tmux session name. */
   either?: readonly string[];
-  /** Reads the folder its own session lives in (its transcript's cwd): checked against the rules when the session is not pinned. */
+  /** Reads the folder its own session lives in (its transcript's cwd): checked against the rules when the session is not pinned, whatever folder the command places it in (a lane cannot resume an unpinned session out of a default folder and pin it to itself). */
   recorded?: true;
 };
 
@@ -63,15 +63,16 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   // Carries this laptop's browser login into a cloud host for one conversation.
   cloud_browser_sync: { other: ["conversation_id"] },
   stream_pane: { panes: ["target"] },
+  // `key` is a session id or a tmux name, but `tmux_session` is what the stream reads: with a session_uuid the relay streams by that uuid (watchRelay), so the key's tmux name is never looked up and needs no pane check.
   stream_browser: { other: ["session_uuid"], panes: ["tmux_session"], either: ["key"] },
   export_folder: { folders: ["path"] },
   export_session: { own: OWN, recorded: true },
-  start_session: { own: OWN, place: ["project_path"] },
-  resume_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"] },
-  fork_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"] },
+  start_session: { own: OWN, place: ["project_path"], recorded: true },
+  resume_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"], recorded: true },
+  fork_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"], recorded: true },
   escape: OWNED, rewind: OWNED, send_keys: OWNED, set_permission_mode: OWNED, kill_session: OWNED, retire_on_live: OWNED, hibernate_session: OWNED,
   quiesce_session: OWNED, release_session: OWNED, rewind_files: OWNED, move_to_device: OWNED, cloud_spawn: OWNED, cloud_agent_action: OWNED,
-  switch_claude_backend: { own: OWN, place: ["project_path"] },
+  switch_claude_backend: { own: OWN, place: ["project_path"], recorded: true },
   cloud_live_sync: { own: OWN, folders: ["local_root"] },
   merge_back: { own: OWN, folders: ["worktree_path", "target_path"] },
   switch_account: { other: ["conversation_ids", "follow_ids"], keyed: ["session_ids", "client_ids"] },
