@@ -33,8 +33,8 @@ import { attributeFingerprint } from "./ccMintIdentity.js";
 export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint };
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
-export { fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
+import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
+export { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
 import {
   ccCredentialFile,
   ccKeychainWriteItem,
@@ -1730,10 +1730,6 @@ export function describeFleetWrite(state: FleetState): string {
   return `fleet store on "${state.profile}" via ${state.via}, good until ${new Date(state.expires_at).toISOString()}`;
 }
 
-/** The live gate's account for a pane on the fleet store: it holds no
- *  refreshable grant, so it is neither the keychain's holder nor a profile's.
- *  Not a valid profile name, so it can never collide with one. */
-export const FLEET_GATE_ACCOUNT = "+fleet";
 
 export { STORE_OUTRANKING_ENV };
 

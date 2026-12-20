@@ -10,6 +10,11 @@ export function fleetStatePath(): string {
   return path.join(fleetStoreDir(), "state.json");
 }
 
+/** The live gate's account for a pane on the fleet store: it holds no
+ *  refreshable grant, so it is neither the keychain's holder nor a profile's.
+ *  Not a valid profile name, so it can never collide with one. */
+export const FLEET_GATE_ACCOUNT = "+fleet";
+
 export interface FleetState {
   profile: string;
   via: "token" | "login";
@@ -40,4 +45,11 @@ export function readFleetState(): FleetState | null {
 export function launchedOnCurrentFleet(launchedAt: number | undefined, state: FleetState | null): boolean {
   if (state?.profile_since === undefined) return true;
   return launchedAt !== undefined && launchedAt >= state.profile_since;
+}
+
+/** Whether a live pane runs on the account the fleet store carries now: it
+ *  launched on the store (the live gate's account for it) since the store last
+ *  changed account. A pane the gate has no record of may hold any account. */
+export function paneOnCurrentFleet(pane: { account?: string; since?: number } | undefined, state: FleetState | null): boolean {
+  return pane?.account === FLEET_GATE_ACCOUNT && launchedOnCurrentFleet(pane.since, state);
 }

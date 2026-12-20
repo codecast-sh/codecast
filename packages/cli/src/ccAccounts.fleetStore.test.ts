@@ -27,7 +27,7 @@ import {
   getAccountsHeartbeatPayload,
   switchFleetTo,
 } from "./ccAccounts.js";
-import { launchedOnCurrentFleet } from "./ccFleetState.js";
+import { launchedOnCurrentFleet, paneOnCurrentFleet } from "./ccFleetState.js";
 import { removePoolProfile } from "./ccPool.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
@@ -164,6 +164,23 @@ describe("fleet store (sandboxed $HOME)", () => {
     expect(launchedOnCurrentFleet(undefined, readFleetState())).toBe(false);
     // A state written before the field existed proves no change.
     expect(launchedOnCurrentFleet(undefined, { profile: "tok", via: "token", expires_at: now, written_at: now })).toBe(true);
+  });
+
+  // switch_account keeps a live follower only when it runs on the store's
+  // account now; every other live pane restarts so its continue lands there.
+  it("after a move, only a store pane launched since the move still follows it", async () => {
+    await putFleetOn("live", now);
+    await putFleetOn("tok", now + 120_000);
+    const state = readFleetState();
+    expect(paneOnCurrentFleet({ account: FLEET_GATE_ACCOUNT, since: now + 30_000 }, state)).toBe(false);
+    expect(paneOnCurrentFleet({ account: FLEET_GATE_ACCOUNT, since: now + 180_000 }, state)).toBe(true);
+    // Launched on the store, launch time unknown (adopted from tmux).
+    expect(paneOnCurrentFleet({ account: FLEET_GATE_ACCOUNT }, state)).toBe(false);
+    // Pinned to a profile, or on the keychain login, however recent.
+    expect(paneOnCurrentFleet({ account: "live", since: now + 180_000 }, state)).toBe(false);
+    expect(paneOnCurrentFleet({ since: now + 180_000 }, state)).toBe(false);
+    // A live process the gate has no record of.
+    expect(paneOnCurrentFleet(undefined, state)).toBe(false);
   });
 
   it("a cloud host drops a launch account of its own and launches on the pushed login", () => {

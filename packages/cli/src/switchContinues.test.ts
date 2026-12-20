@@ -149,15 +149,6 @@ test("short memory holds the queue until room comes back", async () => {
   expect(await q.drain()).toBe(1);
 });
 
-test("a follower's continue waits out its store re-read", async () => {
-  const h = host();
-  const q = h.make();
-  q.offer([{ conversationId: "f", clientId: "c-f", waitMs: 40_000 }]);
-  expect(await q.drain()).toBe(0);
-  h.state.now += 40_000;
-  expect(await q.drain()).toBe(1);
-});
-
 // The daemon's reader for a switched session (daemon.ts switchParkOf), run on real transcripts.
 test("a switched session is owed a continue on a limit banner or an open turn, and nothing once it answered", async () => {
   const { readFileSync } = await import("node:fs");

@@ -149,7 +149,7 @@ import {
   unstampedClaudeHolders,
   type LiveClaudeSession,
 } from "./ccLiveGate.js";
-import { launchedOnCurrentFleet, readFleetState } from "./ccFleetState.js";
+import { paneOnCurrentFleet, readFleetState } from "./ccFleetState.js";
 import {
   startAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
@@ -5408,9 +5408,6 @@ async function watchMintFlow(profile: string, email: string | undefined, gen: nu
 // rotated instead (ccLiveGate.ts, resnapshotIfActiveFresher).
 const CC_TOKEN_MAINT_INTERVAL_MS = 10 * 60 * 1000;
 const CC_FLEET_TICK_MS = 60 * 1000;
-// Claude Code re-reads its credential store about every 30s (measured on
-// 2.1.286), so a session on the fleet store is on the new account by then.
-const FLEET_REREAD_WAIT_MS = 40 * 1000;
 const CC_TOKEN_REFRESH_THRESHOLD_MS = 30 * 60 * 1000;
 let ccTokenMaintInFlight = false;
 
@@ -6870,11 +6867,15 @@ export async function killLocalPanesForConversation(
  *  account), null when no live pane is known (a continue then resumes it, and
  *  the resume lands on the store). */
 function paneFollowsFleet(conversationId: string): boolean | null {
+  const pane = liveClaudePaneOf(conversationId);
+  return pane ? paneOnCurrentFleet(pane, readFleetState()) : null;
+}
+
+/** The live gate's record of a conversation's Claude pane, if it has one. */
+function liveClaudePaneOf(conversationId: string): LiveClaudeSession | undefined {
   const sessionId = buildReverseConversationCache(readConversationCache())[conversationId];
   const names = new Set([startedSessionTmux.get(conversationId)?.tmuxSession, sessionId ? resumeSessionCache.get(sessionId) : undefined].filter(Boolean));
-  const pane = liveClaudeSessions().find((s) => names.has(s.id));
-  if (!pane) return null;
-  return pane.account === FLEET_GATE_ACCOUNT && launchedOnCurrentFleet(pane.since, readFleetState());
+  return liveClaudeSessions().find((s) => names.has(s.id));
 }
 
 async function killConversationBackends(
@@ -8611,8 +8612,8 @@ async function executeRemoteCommand(
         const parsed = commandArgs ? JSON.parse(commandArgs) : {};
         const profile: string | undefined = typeof parsed.profile === "string" && parsed.profile ? parsed.profile : undefined;
         const conversationIds: string[] = Array.isArray(parsed.conversation_ids) ? parsed.conversation_ids : [];
-        // Parked sessions on the fleet store: the switch moves them with the
-        // store, so they get only the continue, once Claude Code has re-read it.
+        // Parked sessions on the fleet store get only the continue, unless a
+        // live pane still holds the store's previous account (restarted below).
         const followIds: string[] = Array.isArray(parsed.follow_ids) ? parsed.follow_ids : [];
         const sessionIds: Record<string, string> =
           parsed.session_ids && typeof parsed.session_ids === "object" ? parsed.session_ids : {};
@@ -8798,7 +8799,7 @@ async function executeRemoteCommand(
               fleetMoved = switchResult.mode === "fleet";
               log(
                 switchResult.mode === "fleet"
-                  ? `[ACCOUNTS] Fleet store moved to "${profile}"${switchResult.toEmail ? ` (${switchResult.toEmail})` : ""}${switchResult.from ? ` from "${switchResult.from}"` : ""}; running sessions follow without a restart`
+                  ? `[ACCOUNTS] Fleet store moved to "${profile}"${switchResult.toEmail ? ` (${switchResult.toEmail})` : ""}${switchResult.from ? ` from "${switchResult.from}"` : ""}; sessions running before the move restart onto it, the rest resume on it`
                   : switchResult.mode === "token"
                   ? `[ACCOUNTS] Switched fleet to "${profile}"${switchResult.toEmail ? ` (${switchResult.toEmail})` : ""} on its setup-token; the keychain login stays`
                   : `[ACCOUNTS] ${switchResult.keptLive ? "Already on" : "Switched CC account to"} "${profile}"${switchResult.toEmail ? ` (${switchResult.toEmail})` : ""}${switchResult.from ? `, re-saved outgoing as "${switchResult.from}"` : ""}${switchResult.keptLive ? ", kept the live login" : ""}`,
@@ -8827,20 +8828,25 @@ async function executeRemoteCommand(
           // `claude` started by hand reads the keychain, not the store, and a
           // pane launched on the store before it moved keeps the credential it
           // started with (Claude Code 2.1.353 still answered on the old
-          // account 16 minutes after a move, 2026-12-20). Restart both.
+          // account 16 minutes after a move, 2026-12-20). Restart both, and a
+          // live process the gate has no launch record of. A follower left has
+          // no live process, so its continue launches on the store as it is now.
           if (fleetMoved && followIds.length > 0) {
             const reverse = buildReverseConversationCache(readConversationCache());
             const storeDir = fleetStoreDir();
+            const fleetState = readFleetState();
             for (const convId of [...followIds]) {
               const sessionId = reverse[convId];
               const proc = sessionId ? await findSessionProcess(sessionId, "claude") : null;
               if (!proc) continue;
               const offStore = followsCredentialStore(proc.pid, storeDir) === false;
-              if (!offStore && paneFollowsFleet(convId) !== false) continue;
+              const pane = liveClaudePaneOf(convId);
+              if (!offStore && paneOnCurrentFleet(pane, fleetState)) continue;
               followIds.splice(followIds.indexOf(convId), 1);
               conversationIds.push(convId);
               sessionIds[convId] = sessionId;
-              log(`[ACCOUNTS] ${shortId(sessionId)} (pid ${proc.pid}) ${offStore ? "is not on the fleet store" : "launched before the store moved"}; restarting it instead of following`);
+              const why = offStore ? "is not on the fleet store" : pane ? "launched before the store moved" : "has no launch record";
+              log(`[ACCOUNTS] ${shortId(sessionId)} (pid ${proc.pid}) ${why}; restarting it instead of following`);
             }
           }
 
@@ -8873,13 +8879,9 @@ async function executeRemoteCommand(
             // client_id keyed by command id: re-running the command can't
             // double-queue.
             const clientIdOf = (convId: string) => continueClientIds[convId] || `acct-switch-${commandId}-${convId}`;
-            // A follower still holds the old account's credential until Claude
-            // Code re-reads the store, so its continue waits that out.
-            const followWaitMs = followIds.length > 0 && switched ? FLEET_REREAD_WAIT_MS : 0;
-            offered = continues.offer([
-              ...conversationIds.map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
-              ...followIds.map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId), waitMs: followWaitMs })),
-            ]);
+            offered = continues.offer(
+              [...conversationIds, ...followIds].map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
+            );
             continued = await continues.drain();
           }
           // admission: the server's backup continue (enqueueSwitchContinue) leaves these to this queue.
@@ -34584,8 +34586,9 @@ async function main(): Promise<void> {
           continue;
         }
 
-        // A recovery continue into a pane that holds its own credential (one
-        // launched before the fleet store, or pinned) would retry the account it
+        // A recovery continue into a pane that holds a credential other than
+        // the store's current one (launched before the fleet store, pinned, or
+        // launched on the store's previous account) would retry the account it
         // parked on. Restart it first: the continue then resumes it onto the store.
         if (isRecoveryContinueClientId(msg.client_id) && fleetStoreLaunches() && paneFollowsFleet(msg.conversation_id) === false) {
           logDelivery(`[CC-FLEET] conv=${msg.conversation_id.slice(0, 12)} parked on a credential of its own; restarting it onto the fleet store before the continue`);

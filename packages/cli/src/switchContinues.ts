@@ -38,11 +38,9 @@ export type SwitchContinueOffer = {
   conversationId: string;
   sessionId?: string;
   clientId: string;
-  /** Wait this long first (a fleet-store follower waits for Claude Code to re-read the store). */
-  waitMs?: number;
 };
 
-type Entry = Omit<SwitchContinueOffer, "waitMs"> & { offeredAt: number; notBefore?: number };
+type Entry = SwitchContinueOffer & { offeredAt: number };
 type Continued = { mark: string; at: number };
 type Saved = { queue: Entry[]; continued: Record<string, Continued>; lastStartAt?: number };
 
@@ -104,16 +102,12 @@ export class SwitchContinueQueue {
         continue;
       }
       const now = this.deps.now();
-      const notBefore = offer.waitMs ? now + offer.waitMs : undefined;
       const queued = this.queue.find((e) => e.conversationId === offer.conversationId);
       if (queued || this.sentFor(offer.conversationId, park.mark)) {
-        // A later switch's wait for the store re-read still applies to it.
-        if (queued && notBefore && (queued.notBefore ?? 0) < notBefore) queued.notBefore = notBefore;
         out.already++;
         continue;
       }
-      const { waitMs: _wait, ...entry } = offer;
-      this.queue.push({ ...entry, offeredAt: now, ...(notBefore ? { notBefore } : {}) });
+      this.queue.push({ ...offer, offeredAt: now });
       out.queued++;
     }
     this.save();
@@ -149,7 +143,6 @@ export class SwitchContinueQueue {
         this.deps.log(`[SWITCH-CONTINUE] ${entry.conversationId.slice(0, 12)} dropped from the queue: waited past ${QUEUE_ENTRY_MAX_AGE_MS / 3_600_000}h`);
         continue;
       }
-      if ((entry.notBefore ?? 0) > now) { i++; continue; }
       // Read again: the session may have been answered, or continued by hand, while it waited.
       const park = this.deps.parkOf(entry.conversationId, entry.sessionId);
       if (!park.owed || this.sentFor(entry.conversationId, park.mark)) {

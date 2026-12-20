@@ -5,6 +5,8 @@ import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
+import { FLEET_GATE_ACCOUNT, paneOnCurrentFleet, type FleetState } from "./ccFleetState.js";
+import type { LiveClaudeSession } from "./ccLiveGate.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
@@ -33,6 +35,11 @@ function harness() {
     // A session's transcript: parked on a limit (owed) unless the test says it finished.
     parks: new Map<string, SwitchPark>(),
     sample: { at: now, memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal" } as QueueSample,
+    // How a profile switch lands ("fleet": the store moved), and the fleet store's view of live panes.
+    switchMode: "keychain" as "keychain" | "fleet",
+    fleet: null as FleetState | null,
+    procs: new Map<string, { pid: number; onStore: boolean }>(),
+    panes: new Map<string, LiveClaudeSession>(),
   };
   const hooks = {
     launch: (async () => true) as Resume,
@@ -73,7 +80,7 @@ function harness() {
     switchContinues: async () => switchContinues,
     accountLifecycleGate: gate, resumeInFlight, resumeInFlightStarted, resumeSessionCache,
     hibernationInFlight, expectedHibernationExits, lastResumeAt: new Map<string, number>(),
-    RESUME_IN_FLIGHT_TIMEOUT_MS: 60_000, FLEET_REREAD_WAIT_MS: 40_000,
+    RESUME_IN_FLIGHT_TIMEOUT_MS: 60_000,
     swapHeld: (id: string) => state.swapping.has(id),
     backendSwitchHeld: () => false,
     claudeSdkBackend: null, resumedAs: (id: string) => id,
@@ -93,8 +100,20 @@ function harness() {
       hooks.swap(profile);
       state.account = profile;
       events.push(`swap:${profile}`);
-      return { to: profile, mode: "keychain" };
+      return { to: profile, mode: state.switchMode };
     },
+    buildReverseConversationCache: (cache: Record<string, string>) => cache,
+    readConversationCache: () => Object.fromEntries([...state.procs.keys()].map((conv) => [conv, `session-${conv}`])),
+    fleetStoreDir: () => "/fleet",
+    readFleetState: () => state.fleet,
+    findSessionProcess: async (sessionId: string) => {
+      const proc = state.procs.get(sessionId.replace(/^session-/, ""));
+      return proc ? { pid: proc.pid } : null;
+    },
+    followsCredentialStore: (pid: number) => [...state.procs.values()].find((p) => p.pid === pid)?.onStore ?? null,
+    liveClaudePaneOf: (conv: string) => state.panes.get(conv),
+    paneOnCurrentFleet,
+    shortId: (id: string) => id.slice(0, 8),
     killConversationBackends: async (conv: string, session?: string) => {
       events.push(`kill:${conv}`);
       await hooks.kill(conv, session);
@@ -150,6 +169,28 @@ test("a resume of a session a herdr take is swapping starts nothing, and goes ah
   h.state.swapping.delete("taken");
   expect(await h.resume("taken", "", {}, undefined, "conv", "claude")).toBe(true);
   expect(launches).toBe(1);
+});
+
+// A running Claude Code keeps the credential it launched with, so after the
+// fleet store moves only a pane launched since the move is on the new account.
+test("a fleet move restarts followers whose pane launched before it, and leaves the rest following", async () => {
+  const h = harness();
+  const moved = h.state.now;
+  h.state.switchMode = "fleet";
+  h.state.fleet = { profile: "new", via: "login", expires_at: moved + 3_600_000, written_at: moved, profile_since: moved };
+  const live = (conv: string, pid: number, pane?: LiveClaudeSession, onStore = true) => {
+    h.state.procs.set(conv, { pid, onStore });
+    if (pane) h.state.panes.set(conv, pane);
+  };
+  live("before", 1, { id: "before", account: FLEET_GATE_ACCOUNT, since: moved - 60_000 });
+  live("after", 2, { id: "after", account: FLEET_GATE_ACCOUNT, since: moved + 1_000 });
+  live("adopted", 3, { id: "adopted", account: FLEET_GATE_ACCOUNT });
+  live("unknown", 4);
+  live("by-hand", 5, { id: "by-hand", account: FLEET_GATE_ACCOUNT, since: moved + 1_000 }, false);
+  const follow_ids = ["before", "after", "adopted", "unknown", "by-hand", "no-process"];
+  const out = await h.switchAccount({ profile: "new", follow_ids, continue_blocked: false });
+  expect(out.error).toBeUndefined();
+  expect(h.events.filter((e) => e.startsWith("kill:")).sort()).toEqual(["kill:adopted", "kill:before", "kill:by-hand", "kill:unknown"]);
 });
 
 test("credentials never change until an in-flight launch reports ready", async () => {
