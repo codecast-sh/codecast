@@ -95,7 +95,8 @@ const { createOsPermissions, loadNotificationsAddon } = require("./osPermissions
 const { createComputerPermissions, resolveCli, runCli } = require("./computerPermissions");
 const { createDaemonSetup } = require("./daemonSetup");
 const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
-const { resolveServer, createServerSwitch } = require("./customServer");
+const { resolveServer, createServerSwitch, knownServers, settleClears } = require("./customServer");
+const { clearServerStorage } = require("./serverStorage");
 const { createSettingsFile } = require("./settingsFile");
 const { createDeviceMute } = require("./deviceMute");
 const { createEditUndo } = require("./editUndo");
@@ -175,15 +176,63 @@ const { baseUrl: BASE_URL, customServer: CUSTOM_SERVER } = resolveServer({
 });
 if (CUSTOM_SERVER) process.env[CUSTOM_SERVER_FLAG] = CUSTOM_SERVER;
 else delete process.env[CUSTOM_SERVER_FLAG];
-// Codecast > Use Another Server… and Use codecast.sh: the only way to set a
-// self-hosted server, since its origin gets the bridge.
+// Every relaunch below goes through here. app.exit skips before-quit, so flush
+// what Chromium holds lazily first: a token refreshed just before a switch or a
+// restart would otherwise be lost. (Electron 44's flushStorageData returns void.)
+// The cookie store flushes on its own schedule too, so it is asked as well; the
+// app restarts even when either flush throws, and it does not wait on the
+// cookie store for longer than COOKIE_FLUSH_WAIT_MS: a flush that never
+// answers would otherwise leave the app running with the menu locked.
+const COOKIE_FLUSH_WAIT_MS = 2000;
+async function relaunchApp() {
+  let timer;
+  try {
+    session.defaultSession.flushStorageData();
+    const wait = new Promise((resolve) => { timer = setTimeout(resolve, COOKIE_FLUSH_WAIT_MS); });
+    await Promise.race([session.defaultSession.cookies.flushStore(), wait]);
+  } finally {
+    clearTimeout(timer);
+    app.relaunch();
+    app.exit(0);
+  }
+}
+// Codecast > Server: the only way to add or pick a self-hosted server, since
+// its origin gets the bridge. Switching relaunches into the chosen server and
+// keeps every server's own sign-in; only Remove clears one server's storage.
+const clearStorage = (origins, keepHosts) => clearServerStorage(session.defaultSession, origins, keepHosts);
 const serverSwitch = createServerSwitch({
   BrowserWindow,
   dialog,
   settings: settingsFile,
-  relaunch: () => { app.relaunch(); app.exit(0); },
+  relaunch: relaunchApp,
+  clearStorage,
+  refresh: () => buildAppMenu(),
   current: CUSTOM_SERVER,
+  local: !process.env.CODECAST_URL && BASE_URL === LOCAL_DEV_URL,
   envUrl: process.env.CODECAST_URL,
+});
+// Removing the server a run loaded leaves its clear to the next start, since its
+// page keeps writing until the process is gone (serverStorage.js). It runs once
+// the app is ready and before anything below opens a window or handles a click.
+// A clear that fails keeps its record for the start after, and one that hangs
+// does not hold the windows back past CLEAR_WAIT_MS. The record is checked
+// against the settings of this start (customServer.js settleClears), and the
+// address this run loads counts as in use. Until it is done a dock click opens
+// no window: the start-up below opens the one.
+const CLEAR_WAIT_MS = 10_000;
+let settlingStorage = false;
+const serverStorageReady = app.whenReady().then(async () => {
+  settlingStorage = true;
+  let timer;
+  const wait = new Promise((resolve) => { timer = setTimeout(resolve, CLEAR_WAIT_MS); });
+  try {
+    await Promise.race([settleClears({ settings: settingsFile, clearStorage, loaded: BASE_URL }), wait]);
+  } catch (err) {
+    console.error("pending server clear failed:", err);
+  } finally {
+    settlingStorage = false;
+    clearTimeout(timer);
+  }
 });
 // Codecast > Access Headers…: the headers a self-hosted server's access proxy
 // wants, sealed in settings.json and sent to its exact origins only
@@ -194,7 +243,7 @@ const headersEditor = require("./accessHeadersWindow").createHeadersEditor({
   BrowserWindow,
   dialog,
   settings: settingsFile,
-  relaunch: () => { app.relaunch(); app.exit(0); },
+  relaunch: relaunchApp,
   vault: headerVault,
   customServer: CUSTOM_SERVER,
 });
@@ -206,7 +255,7 @@ const certEditor = require("./clientCertificateMain").installClientCertificates(
   dialog,
   session,
   settings: settingsFile,
-  relaunch: () => { app.relaunch(); app.exit(0); },
+  relaunch: relaunchApp,
   customServer: CUSTOM_SERVER,
 });
 const SHELL_ORIGINS = shellOrigins({ localDev: LOCAL_DEV_ALLOWED, baseUrl: BASE_URL });
@@ -3303,8 +3352,7 @@ function navigateMain(navPath) {
 function requestEnvironmentSwitch(path) {
   if (LOCAL_DEV_ALLOWED) return toggleEnvironment(path);
   updateSettings({ localDev: true, env: "local" });
-  app.relaunch();
-  app.exit(0);
+  relaunchApp();
 }
 
 // `path` keeps the page the person was on (a same-app path only).
@@ -3448,6 +3496,24 @@ async function confirmQuit() {
   }
 }
 
+// Codecast > Server: codecast.sh and each confirmed server as a radio group,
+// Add Server… for a new origin (which asks for its own confirmation), and
+// Remove Server for signing out of one and forgetting it.
+function serverMenu() {
+  const known = knownServers(loadFullSettings());
+  const envUrl = process.env.CODECAST_URL;
+  const local = !envUrl && BASE_URL === LOCAL_DEV_URL;
+  return [
+    { label: "codecast.sh", type: "radio", checked: !CUSTOM_SERVER && !envUrl && !local, click: () => serverSwitch.use(null) },
+    // What this run loads when it is not one of the above: shown ticked and not pickable, since nothing here can change CODECAST_URL, and the local site has its own switch.
+    ...(envUrl || local ? [{ label: envUrl || LOCAL_DEV_URL, type: "radio", checked: true, enabled: false }] : []),
+    ...known.map((origin) => ({ label: origin, type: "radio", checked: origin === CUSTOM_SERVER, click: () => serverSwitch.use(origin) })),
+    { type: "separator" },
+    { label: "Add Server…", click: () => serverSwitch.choose() },
+    ...(known.length ? [{ label: "Remove Server", submenu: known.map((origin) => ({ label: origin, click: () => serverSwitch.forget(origin) })) }] : []),
+  ];
+}
+
 function buildAppMenu() {
   const template = [
     {
@@ -3458,8 +3524,7 @@ function buildAppMenu() {
         { label: "Check for Updates…", click: () => checkForDesktopUpdate({ manual: true }) },
         { type: "separator" },
         { label: "Settings…", accelerator: menuKeys.accelerator("ui.openSettings", "CommandOrControl+,"), click: () => navigateMain("/settings") },
-        { label: "Use Another Server…", click: () => serverSwitch.choose() },
-        ...(CUSTOM_SERVER ? [{ label: "Use codecast.sh", click: () => serverSwitch.reset() }] : []),
+        { label: "Server", submenu: serverMenu() },
         ...(CUSTOM_SERVER ? [{ label: "Access Headers…", click: () => headersEditor.edit() }] : []),
         ...(CUSTOM_SERVER ? [{ label: "Client Certificate…", click: () => certEditor.edit() }] : []),
         { type: "separator" },
@@ -3935,7 +4000,7 @@ osPermissions.listenForClicks((payload) => {
   let target = null;
   try { target = JSON.parse(payload); } catch {}
   const route = target && sanitizeTabPath(target.route);
-  if (route) app.whenReady().then(() => openNotificationTarget({ route, kind: target.kind || null }));
+  if (route) serverStorageReady.then(() => openNotificationTarget({ route, kind: target.kind || null }));
 });
 shellIpc.handle("get-os-permissions", () => osPermissions.getAll());
 shellIpc.handle("request-os-permission", (_e, kind) => osPermissions.request(String(kind)));
@@ -4213,7 +4278,7 @@ app.on("web-contents-created", (_event, contents) => {
   deviceMute.apply(contents);
 });
 
-app.whenReady().then(() => {
+serverStorageReady.then(() => {
   // Before any window loads the server, so its first request carries them.
   accessHeaders.installInjection(session.defaultSession, accessHeaders.resolveAccess({ settings: loadFullSettings(), customServer: CUSTOM_SERVER, vault: headerVault }));
 
@@ -4353,6 +4418,7 @@ app.whenReady().then(() => {
 });
 
 app.on("activate", () => {
+  if (settlingStorage) return;
   if (!mainWindow) createWindow();
   else mainWindow.show();
 });

@@ -9,7 +9,9 @@ two that do not know about each other. This design puts one daemon in front of
 several servers and keeps what each server sees to its own work.
 
 This is the daemon and CLI half. The phone app has its own section below. The
-desktop app still shows one server (the default one) and is a separate change.
+desktop app switches between servers through Codecast > Server (a relaunch into
+the chosen server, each server keeping its own sign-in, see
+`docs/SELF-HOSTING.md`).
 
 ## Rules
 
