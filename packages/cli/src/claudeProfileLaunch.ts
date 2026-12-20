@@ -12,7 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import { atomicWriteFile } from "./atomicWrite.js";
-import { CLAUDE_PROFILE_MEMO, createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileShared.js";
+import { CLAUDE_PROFILE_MEMO, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileServer } from "./profileShared.js";
 import { FLEET_GATE_ACCOUNT } from "./ccAccounts.js";
 import { claudeProjectsDirs } from "./claudeConfigDirs.js";
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
@@ -38,7 +38,7 @@ export type ClaudeProfileLaunch = ClaudeProfileChoice & {
 };
 
 /** The conversation row fields a profile is read from. */
-export type ClaudeProfileRow = { claude_profile?: string | null; claude_profile_model?: string | null };
+export type ClaudeProfileRow = { claude_profile?: string | null; claude_profile_model?: string | null; profile_unknown?: string[] };
 
 /** The server calls this needs, as SyncService has them. */
 export type ClaudeProfileServer = ProfileServer<ClaudeProfileRow>;
@@ -74,7 +74,7 @@ const INHERITED_ACCOUNT_ENV = [...STORE_OUTRANKING_ENV, "CLAUDE_SECURESTORAGE_CO
 // or from the profile a start_session or resume carries, goes through recordAnswer.
 const answers = createProfileAnswers<ClaudeProfileRow>({
   memoFile: CLAUDE_PROFILE_MEMO,
-  fromRow: (row) => row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null,
+  fromRow: (row) => profileUnknownIn(row, "claude") ? undefined : row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null,
   lookupError: () => new ClaudeProfileLookupError(),
 });
 const recordAnswer = answers.record;

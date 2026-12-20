@@ -9,13 +9,13 @@
 
 import { isCodexModelId, isCodexProfileId } from "@codecast/shared/contracts/codexProfile";
 import { collectCodexProfileHomes } from "./codexProfileInventory.js";
-import { CODEX_PROFILE_MEMO, createProfileAnswers, type ProfileChoice, type ProfileHomeKind, type ProfileServer } from "./profileShared.js";
+import { CODEX_PROFILE_MEMO, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileHomeKind, type ProfileServer } from "./profileShared.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
 export type CodexProfileChoice = ProfileChoice;
 
 /** The conversation row fields a profile is read from. */
-export type CodexProfileRow = { codex_profile?: string | null; codex_profile_model?: string | null };
+export type CodexProfileRow = { codex_profile?: string | null; codex_profile_model?: string | null; profile_unknown?: string[] };
 
 export type CodexProfileServer = ProfileServer<CodexProfileRow>;
 
@@ -41,7 +41,7 @@ export class CodexProfileLookupError extends Error {
 
 const answers = createProfileAnswers<CodexProfileRow>({
   memoFile: CODEX_PROFILE_MEMO,
-  fromRow: (row) => row.codex_profile ? { id: row.codex_profile, model: row.codex_profile_model ?? undefined } : null,
+  fromRow: (row) => profileUnknownIn(row, "codex") ? undefined : row.codex_profile ? { id: row.codex_profile, model: row.codex_profile_model ?? undefined } : null,
   lookupError: () => new CodexProfileLookupError(),
 });
 

@@ -82,6 +82,11 @@ export function memoProfileOf(memoFile: string, conversationId: string): Profile
   return choiceOf(readMemoFile(memoFile).entries[conversationId]);
 }
 
+/** What a held (sync-only) server's row carries for a client this machine holds no record of: the row may not
+ *  name a profile for this machine, and "none" would start the resume on the machine's own login. */
+export const profileUnknownIn = (row: { profile_unknown?: unknown }, client: "claude" | "codex" | "opencode"): boolean =>
+  Array.isArray(row.profile_unknown) && row.profile_unknown.includes(client);
+
 export interface ProfileAnswers<Row> {
   /** Every answer, from a row read or from the profile a start_session or
    *  resume carries, goes through here. */
@@ -100,8 +105,8 @@ export interface ProfileAnswers<Row> {
 
 export function createProfileAnswers<Row>(opts: {
   memoFile: string;
-  /** The profile a server row holds, or null for none. */
-  fromRow(row: Row): ProfileChoice | null;
+  /** The profile a server row holds, null for none, or undefined when the row cannot say (profileUnknownIn). */
+  fromRow(row: Row): ProfileChoice | null | undefined;
   /** Thrown when the server cannot be read and this machine has no record. */
   lookupError(): Error;
 }): ProfileAnswers<Row> {
@@ -165,14 +170,16 @@ export function createProfileAnswers<Row>(opts: {
         failed = true;
       }
     }
-    if (!row) {
-      if (!failed) return memo ?? null;
+    const answer = row ? opts.fromRow(row) : null;
+    // A row that cannot say (a held server's row for a conversation this machine has no record of) is as good as a
+    // failed read: it never becomes "none", and it writes nothing.
+    if (!row || answer === undefined) {
+      if (!row && !failed) return memo ?? null;
       if (server && unprofiled.get(server)?.has(conversationId)) return null;
       if (memo !== undefined) return memo;
       if (recorded === null) return null; // a thread that predates profiles started on the machine's login
       throw opts.lookupError();
     }
-    const answer = opts.fromRow(row);
     record(server, conversationId, answer);
     return answer;
   };

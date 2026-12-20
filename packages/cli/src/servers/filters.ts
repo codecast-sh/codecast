@@ -114,8 +114,10 @@ export type LocalRecord = {
  * none of them, so:
  * - the remote is never named, so nothing is added, repointed, cloned or pushed;
  * - the profiles and their models are what this machine launched the conversation with
- *   (a Codex thread lives in its profile's home, so they cannot simply go), and none when
- *   it holds no record;
+ *   (a Codex thread lives in its profile's home, so they cannot simply go). Where it holds
+ *   no record the client is named in `profile_unknown`, which the launch reads as a row that
+ *   cannot say (profileShared.ts), so the resume refuses instead of starting on the machine's
+ *   login; a record of none stays none;
  * - the folder is kept only when this machine put the session there, and the git root
  *   only when it holds that folder.
  * What stays is the row's effort (a flag word the session's own CLI takes, with no account, model or folder in it) and its execution protocol state.
@@ -128,8 +130,10 @@ export function heldProjectInfo<T extends Record<string, any>>(answer: T | null 
   const opencode = local.profile("opencode");
   const folder = typeof answer.project_path === "string" && local.folderIsTheirs(answer.project_path) ? answer.project_path : null;
   const root = folder && typeof answer.git_root === "string" && (path.resolve(folder) === path.resolve(answer.git_root) || path.resolve(folder).startsWith(path.resolve(answer.git_root) + path.sep)) ? answer.git_root : null;
+  const unknown = (["claude", "codex", "opencode"] as const).filter((client) => local.profile(client) === undefined);
   return {
     ...rest,
+    ...(unknown.length > 0 ? { profile_unknown: unknown } : {}),
     cc_account: null,
     git_remote_url: null,
     project_path: folder,

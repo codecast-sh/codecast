@@ -451,12 +451,21 @@ What it cannot do, in every way a server reaches a session:
   pushed on its word. Its other fields that could steer the same things are
   answered from this machine, too (`heldProjectInfo`, `servers/filters.ts`): the
   Claude, Codex and OpenCode profiles and their models are what the profile memo
-  holds for the conversation (what this machine launched it with, none when it
-  holds nothing, since a Codex thread lives in its profile's home), the
+  holds for the conversation (what this machine launched it with, since a Codex
+  thread lives in its profile's home), the
   `project_path` is kept only when the ledger recorded that folder for the
   session or a folder rule of the person's gives it to that server, and the
   `git_root` only when it holds that folder. The row's `effort` stands: it is
   one word for the session's own CLI and names no account, model or folder.
+  A held conversation this machine has no profile record for (never recorded,
+  past the memo's 90 days or 500 entries) is not read as "none": the row names
+  the client in `profile_unknown`, the launch reads that as a row it cannot
+  read, and the resume refuses with the client's lookup error and writes no
+  memo entry, rather than starting on the machine's own login. A memo of "none"
+  stays none, and a Codex thread record is consulted first, as everywhere. A
+  store-owned resume (Cursor, OpenCode) of a held session whose folder is
+  neither in the ledger nor under a rule of that server starts with no folder,
+  so in the home directory.
 
 The trade-off: this machine's own revives also travel through the server's
 pending messages (`queueRevive` -> `sendMessageToSession`), so for a session on a

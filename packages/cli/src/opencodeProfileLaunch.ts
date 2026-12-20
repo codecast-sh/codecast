@@ -23,14 +23,14 @@ import { opencodeMajorVersion } from "./opencodeProfileCli.js";
 import { noteProfileLaunch, waitForProbeMarker } from "./opencodeProfileProbeMarker.js";
 import { opencodeProfileDbPath } from "./opencodeProfileStores.js";
 import { opencodeDbPath, opencodeStoreProfileId, registeredOpencodeStores, removedOpencodeProfileOfSession, sessionExistsInOpencodeDb } from "./opencodeStorage.js";
-import { OPENCODE_PROFILE_MEMO, createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileShared.js";
+import { OPENCODE_PROFILE_MEMO, createProfileAnswers, profileUnknownIn, type ProfileChoice, type ProfileServer } from "./profileShared.js";
 import { execFileAsync, whichBin } from "./proc.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
 export type OpencodeProfileChoice = ProfileChoice;
 
 /** The conversation row fields a profile is read from. */
-export type OpencodeProfileRow = { opencode_profile?: string | null; opencode_profile_model?: string | null };
+export type OpencodeProfileRow = { opencode_profile?: string | null; opencode_profile_model?: string | null; profile_unknown?: string[] };
 
 export type OpencodeProfileServer = ProfileServer<OpencodeProfileRow>;
 
@@ -66,7 +66,7 @@ const MEMO_FILE = OPENCODE_PROFILE_MEMO;
 
 const answers = createProfileAnswers<OpencodeProfileRow>({
   memoFile: MEMO_FILE,
-  fromRow: (row) => row.opencode_profile ? { id: row.opencode_profile, model: row.opencode_profile_model ?? undefined } : null,
+  fromRow: (row) => profileUnknownIn(row, "opencode") ? undefined : row.opencode_profile ? { id: row.opencode_profile, model: row.opencode_profile_model ?? undefined } : null,
   lookupError: () => new OpencodeProfileLookupError(),
 });
 

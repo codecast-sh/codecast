@@ -10,6 +10,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { ClaudeProfileLookupError, claudeProfileLaunchFor, conversationClaudeProfile } from "../claudeProfileLaunch.js";
+import { CodexProfileLookupError, codexProfileLaunchFor, conversationCodexProfile, resolveCodexProfile } from "../codexProfileLaunch.js";
 import { MANAGED_PREFS_ENV } from "../config/managedPolicy.js";
 import { resetGitPlaneState, sweepGitPlane } from "../gitPlane.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
@@ -180,5 +182,49 @@ describe("a project row from a server that may not drive this machine", () => {
     expect(await svc.getProjectInfo("conv-x")).toMatchObject({ project_path: "/srv/placed", effort: "high" });
     values[`${LAB.url}|${INFO}`] = info({ project_path: "/home/me/other" });
     expect((await svc.getProjectInfo(CONV_L))?.project_path).toBe("/home/me/other");
+  });
+});
+
+describe("a held server's row for a conversation this machine has no profile record for", () => {
+  const unknownOf = (row: unknown) => (row as { profile_unknown?: string[] } | null)?.profile_unknown;
+  const memoFiles = () => fs.readdirSync(dir).filter((f) => f.endsWith("-profile-sessions.json"));
+
+  test("a Claude resume refuses with the lookup error and writes no memo entry, where it used to start on the machine's login", async () => {
+    const svc = boot(storeWith("sync-only"));
+    values[`${WORK.url}|${INFO}`] = info({ project_path: "/w/a", claude_profile: "p-theirs" });
+    await expect(claudeProfileLaunchFor(svc as any, CONV_W)).rejects.toBeInstanceOf(ClaudeProfileLookupError);
+    await expect(conversationClaudeProfile(svc as any, CONV_W)).rejects.toBeInstanceOf(ClaudeProfileLookupError);
+    expect(memoFiles()).toEqual([]);
+  });
+
+  test("a Codex thread with no record of its own refuses the same way, and one whose record holds none starts on the machine's login as before", async () => {
+    const svc = boot(storeWith("sync-only"));
+    values[`${WORK.url}|${INFO}`] = info({ project_path: "/w/a", codex_profile: "c-theirs" });
+    await expect(codexProfileLaunchFor(svc as any, CONV_W)).rejects.toBeInstanceOf(CodexProfileLookupError);
+    await expect(conversationCodexProfile(svc as any, CONV_W)).rejects.toBeInstanceOf(CodexProfileLookupError);
+    expect(memoFiles()).toEqual([]);
+    expect(await resolveCodexProfile(svc as any, CONV_W, undefined, undefined, null)).toBeNull();
+    expect(memoFiles()).toEqual([]);
+  });
+
+  test("a profile the memo holds is kept, and so is a none the memo holds", async () => {
+    const svc = boot(storeWith("sync-only"));
+    memo("claude-profile-sessions.json", { [CONV_W]: { id: "p-local", model: "m-local", at: Date.now() } });
+    memo("codex-profile-sessions.json", { [CONV_W]: null });
+    values[`${WORK.url}|${INFO}`] = info({ project_path: "/w/a", claude_profile: "p-theirs", codex_profile: "c-theirs" });
+    expect(await conversationClaudeProfile(svc as any, CONV_W)).toEqual({ id: "p-local", model: "m-local" });
+    expect(await conversationCodexProfile(svc as any, CONV_W)).toBeNull();
+    // A client the memo holds nothing for is the only one that is unknown.
+    expect(unknownOf(await svc.getProjectInfo(CONV_W))).toEqual(["opencode"]);
+  });
+
+  test("a full server's none is none, as is the default's, and a single server's row carries no marker", async () => {
+    const svc = boot(storeWith("sync-only"));
+    values[`${LAB.url}|${INFO}`] = info({ project_path: "/l/a" });
+    expect(await conversationClaudeProfile(svc as any, CONV_L)).toBeNull();
+    expect(unknownOf(await svc.getProjectInfo(CONV_L))).toBeUndefined();
+    values[`${ME.url}|${INFO}`] = info({ project_path: "/d/a", codex_profile: "c-me" });
+    expect(await conversationCodexProfile(svc as any, "conv-default")).toEqual({ id: "c-me" });
+    expect(unknownOf(await svc.getProjectInfo("conv-default"))).toBeUndefined();
   });
 });
