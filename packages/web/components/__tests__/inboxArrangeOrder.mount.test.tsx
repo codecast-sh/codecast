@@ -265,6 +265,48 @@ test("the Sort menu offers Newest/Oldest first except under Status + Recent and 
   expect(await offered("bucket", "recent")).toBe(2);
 });
 
+// The Project view: a, b and c are filed under a project, d and e share one
+// folder, f g and h another, i a third. By folder those are three groups by
+// size; together they are one "other" group. The Group menu picks between them
+// and the panel keeps drawing what Ctrl+J/K walks.
+test("Project view: the Group menu files sessions with no project by folder or together, and the walk follows", async () => {
+  const w = dom.window as any;
+  seed("project", "recent", false);
+  const folders: Record<string, string> = { d: "/src/one", e: "/src/one", f: "/src/two", g: "/src/two", h: "/src/two", i: "/src/three" };
+  useInboxStore.setState((st: any) => ({
+    projects: { pj1: { _id: "pj1", title: "Launch app" } },
+    sessions: Object.fromEntries(Object.entries(st.sessions as Record<string, any>).map(([k, r]) => {
+      const tag = String(r.session_id).slice(2);
+      return [k, folders[tag] ? { ...r, project_path: folders[tag], git_root: folders[tag] } : { ...r, project_id: "pj1" }];
+    })),
+  }));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(<MemoryRouter initialEntries={["/inbox"]}><SessionListPanel activeSessionId={null} /></MemoryRouter>));
+  const drawn = () => [...host.querySelectorAll("[data-session-id]")].map((el) => tagOf(el.getAttribute("data-session-id")!));
+  const walked = () => computeVisualOrder(useInboxStore.getState() as any).map((x) => tagOf(x._id));
+  const byFolder = drawn();
+  expect(byFolder.slice(0, 3).sort()).toEqual(["a", "b", "c"]);
+  expect(byFolder.slice(3).sort()).toEqual(["d", "e", "f", "g", "h", "i"]);
+  expect(byFolder.slice(3, 6).sort()).toEqual(["f", "g", "h"]);
+  expect(byFolder).toEqual(walked());
+
+  const open = async () => { await act(async () => { host.querySelector<HTMLElement>("[data-sv-group-menu]")!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }); };
+  await open();
+  const options = [...document.querySelectorAll("[data-no-project-option]")].map((el) => el.getAttribute("data-no-project-option"));
+  expect(options).toEqual(["folder", "together"]);
+  await act(async () => { document.querySelector<HTMLElement>('[data-no-project-option="together"]')!.dispatchEvent(new w.MouseEvent("click", { bubbles: true })); });
+  expect(useInboxStore.getState().clientState.ui?.inbox_no_project).toBe("together");
+  const together = drawn();
+  // Six sessions in one other group outweigh the three filed ones, so it leads.
+  expect(together.slice(0, 6).sort()).toEqual(["d", "e", "f", "g", "h", "i"]);
+  expect(together.slice(6).sort()).toEqual(["a", "b", "c"]);
+  expect(together).toEqual(walked());
+  await act(async () => root.unmount());
+  host.remove();
+});
+
 // Authored decisions on a, c and i, asked in an order unlike their activity:
 // the queue numbers them i, c, a while placement files them a, c, i.
 function seedDecisions() {
