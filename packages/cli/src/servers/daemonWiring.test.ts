@@ -19,12 +19,14 @@ describe("daemon call sites", () => {
     expect(source).toContain('const fresh = (await (await import("./servers/boot.js")).admitCommands(cmds, config, log)).filter(');
   });
 
-  test("run_cast's own decide guard, which runs with no router too, finds the subcommand past flags and a --server value", () => {
-    const guard = source.match(/argv\.find\(\(a, i\) => [^\n]*?\) === "decide"/)?.[0];
+  test("run_cast's own guard, which runs with no router too, finds the decide or server subcommand past flags and a --server value", () => {
+    const guard = source.match(/\["decide", "server"\]\.includes\(argv\.find\([^\n]*?\) \?\? ""\)/)?.[0];
     expect(guard).toBeDefined();
-    const isDecide = new Function("argv", `return ${guard};`) as (argv: string[]) => boolean;
-    for (const argv of [["decide"], ["--server", "default", "decide"], ["--server=default", "decide", "--run"], ["--", "decide"]]) expect(isDecide(argv)).toBe(true);
-    expect(isDecide(["task", "decide"])).toBe(false);
+    const refused = new Function("argv", `return ${guard};`) as (argv: string[]) => boolean;
+    for (const argv of [["decide"], ["--server", "default", "decide"], ["--server=default", "decide", "--run"], ["--", "decide"], ["server", "rm", "work"], ["--server", "default", "server", "add"], ["--", "server"]]) expect(refused(argv), argv.join(" ")).toBe(true);
+    expect(refused(["task", "decide"])).toBe(false);
+    expect(refused(["task", "server"])).toBe(false);
+    expect(refused(["--server", "server", "task"])).toBe(false);
   });
 
   test("a run_cast child is told the default server by the environment, which the CLI's own folder choice does not override", () => {

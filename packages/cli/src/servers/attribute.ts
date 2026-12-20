@@ -240,12 +240,13 @@ export function placementRefusal(ctx: AttributionContext, server: string, folder
   return ctx.recorded?.some((r) => sameFolder(r, folder, ctx.home)) ? null : folderRefusal(ctx, server, folder, cmd);
 }
 
-/** Why a `cast` argv may not run for `server`: it talks to another server, runs `decide`, or names a file or folder under a rule that gives it to another. */
+/** Why a `cast` argv may not run for `server`: it talks to another server, runs `decide` or `server`, or names a file or folder under a rule that gives it to another. */
 function castRefusal(ctx: AttributionContext, server: string, cmd: CommandLike, argv: readonly string[], cwd: string | undefined): string | null {
   for (const named of argvServers(argv)) {
     if (named !== server) return `${cmd.command} runs for ${who(server)}, so --server ${named} is not taken: the command would talk to a server that did not send it`;
   }
-  if (takeServerFlag(["", "", ...argv]).command === "decide") return `${cmd.command} does not run cast decide`;
+  const sub = takeServerFlag(["", "", ...argv]).command;
+  if (sub === "decide" || sub === "server") return `${cmd.command} does not run cast ${sub}`;
   for (const target of argvPaths(argv, cwd, ctx.home)) {
     const why = folderRefusal(ctx, server, target, cmd);
     if (why) return why;

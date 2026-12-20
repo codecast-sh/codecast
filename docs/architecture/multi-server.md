@@ -169,9 +169,11 @@ created lazily.
     transcript's cwd) and pin it to itself by naming one of its own folders.
   - **`run_cast` runs for the server that sent it.** The argv is read like the
     cwd: a `--server` of any other server (either spelling, anywhere in argv) is
-    refused, `decide` is refused behind a leading `--server` as well as first, and
+    refused, `decide` and `server` are refused behind a leading `--server` as well
+    as first (the daemon's own guard refuses them with no router running too), and
     every token that is a path on this machine (absolute, `~/`, relative to the
-    cwd, or the value after `--flag=`) is a folder the sender must own. The
+    cwd, the value after `--flag=`, glued to a short flag as `-Cdir`, or after
+    `@`) is a folder the sender must own. The
     child's environment names the default server (`CODECAST_SERVER=default`: the
     daemon's own removal of that variable, in `main.ts` and for agent spawns, does
     not touch this child), so the CLI's folder rule cannot send it to the server
@@ -455,8 +457,8 @@ never writes its token or address into `config.json`.
 - **`run_cast` reads its argv, not what the child does.** The child is held to the
   default server and to the paths the argv names. A command that reads a file by
   a path it computes or finds itself (a glob, a file named in a config) is not
-  seen. `cast server ...` run through `run_cast` edits `servers.json` as the
-  person would.
+  seen. `cast server ...` is refused under `run_cast`: adding or removing a
+  server stays at the machine.
 - **`exec` and `agent` prompts are free text.** A path written inside a prompt
   is not a path argument: only a token that is a path itself (`--dir=p`, `-Cp`,
   `@p`) is read. What the agent does with the prompt is out of reach.

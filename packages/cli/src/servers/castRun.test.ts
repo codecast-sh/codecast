@@ -55,6 +55,16 @@ describe("run_cast's argv", () => {
     expect(await admitted(run("d4", ["task", "decide"], open))).toBe(true);
   });
 
+  test("cast server is not run for a sender either: adding or removing a server stays at the machine", async () => {
+    const { open } = tree();
+    expect(await admitted(run("v1", ["server", "add", "lab", "https://lab.example"], open))).toBe(false);
+    expect(await admitted(run("v2", ["--server", "default", "server", "rm", "work"], open))).toBe(false);
+    expect(await admitted(run("v3", ["--server=default", "server", "ls"], open))).toBe(false);
+    expect(h.logs.join("\n")).toContain("does not run cast server");
+    // A word that is only an argument of another command is not the subcommand.
+    expect(await admitted(run("v4", ["task", "server"], open))).toBe(true);
+  });
+
   test("a path the argv names is a folder the rules check: absolute, with ~, relative to the cwd, or after =", async () => {
     const { b, open } = tree();
     const refused: Array<[string[], string | undefined]> = [
