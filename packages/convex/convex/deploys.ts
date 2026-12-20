@@ -39,11 +39,11 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
-import { devPushedOver, targetRows } from "./deployTargetsState";
+import { devPushedOver, targetBehind, targetRows } from "./deployTargetsState";
 import { activePauseOf } from "./deployPause";
 import { sendsThroughGithub } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { exitFromMachineLeft, machineStoppedSend, moveSend } from "./deploySenders";
+import { exitFromMachineLeft, machineStoppedSend, moveSend, sentThroughGithub } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -413,6 +413,7 @@ export const stage = query({
       waiting: waiting.map((m) => ({ ...m, task_short_id: tasks.get(m.task_id)?.short_id ?? null, task_title: tasks.get(m.task_id)?.title ?? null })),
       open: open ? await shapeView(ctx, open) : null,
       auto: await deployAutoOf(ctx, project, now),
+      production: await targetBehind(ctx, workspace, profile?.deploy?.target),
     };
   },
 });
@@ -451,7 +452,7 @@ async function askForDeploy(
   const now = opts.now ?? Date.now();
   const { waiting, open } = await waitingFor(ctx, project, workspace, now);
   if (open) throw new Error(`${open.short_id} is already going out (${open.status}); wait for it to finish`);
-  if (!waiting.length) throw new Error("Nothing is waiting to go out: every shipped fix is live");
+  if (!waiting.length) throw new Error("No shipped fix is waiting to go out (cast line deploy shows how far production is behind main)");
   if (!opts.here && (!profile.device_id || !profile.root)) throw new Error("No machine publishes this flow's profile, so nothing can run its deploy path");
 
   const shortId = await nextShortId(ctx.db, DEPLOY_SHORT_ID_PREFIX);
@@ -626,6 +627,11 @@ export const report = mutation({
       if (other && !deployCannotPush({ status: other.status, steps: await deployRunSteps(ctx, other) })) {
         throw new Error(`${d.short_id} waits for ${other.short_id}, which is still going out, and this machine's cast does not wait for it: update cast there (cast update), then roll back again`);
       }
+    }
+    // A send gone to GitHub is not its machine's: that runner, back late, is refused and its exit changes nothing (dp-7510).
+    if (sentThroughGithub(d)) {
+      if (args.status === undefined) return { short_id: d.short_id, status: d.status };
+      throw new Error(`${d.short_id} was sent through GitHub; this machine does not run it`);
     }
     if (args.status === undefined) {
       // The runner on a machine the Send moved off says nothing about the deploy now.

@@ -14,6 +14,7 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { ownDevice } from "./lib/ownDevice";
 import { canAccessConversation } from "./lib/access";
 import { sessionPriorityReader, type SessionPriority } from "./lib/sessionPriority";
+import { deployNoteHeadline, type DeployTargetBehind } from "@codecast/shared/contracts/lineDeploy";
 
 const DAY = 86_400_000;
 /** Commits on main read for one target's queue. */
@@ -478,4 +479,32 @@ export async function targetRows(ctx: any, workspace: string, repository?: strin
     .withIndex("by_workspace_repository", (q: any) => (repository ? q.eq("workspace", workspace).eq("repository", repository) : q.eq("workspace", workspace)))
     .take(200);
   return rows.filter((r) => !r.retired_at);
+}
+
+/**
+ * How far a line's deploy target is behind main, for `cast line deploy` (ct-114502). A stage that lists only the
+ * shipped fixes no live deploy carried says nothing is waiting while production sits commits behind main and every
+ * deploy fails at its gate: 29 did over ten hours on Dec 18-19 while the stage said every fix was live. The sha
+ * production runs is its live reader's last read (a health or version endpoint), else its last live deploy's.
+ */
+export async function targetBehind(ctx: any, workspace: string, target: string | null | undefined): Promise<DeployTargetBehind | null> {
+  const name = target?.trim().toLowerCase();
+  const t = name ? (await targetRows(ctx, workspace)).find((r) => r.name === name) : undefined;
+  if (!t) return null;
+  const deploys = (await targetDeploys(ctx, workspace, t.name)).filter((d) => !d.repository || d.repository === t.repository);
+  const live = liveDeployOf(deploys) ?? null;
+  const read = t.last_read?.sha ? t.last_read : null;
+  const sha = read?.sha ?? live?.sha ?? null;
+  const after = await mainCommitsAfter(ctx, t.repository, sha);
+  const failed = deploys.filter((d) => d.status === "failed" && d.created_at > (live?.created_at ?? 0));
+  return {
+    target: t.name,
+    repository: t.repository,
+    live_sha: sha,
+    read_at: read?.at ?? null,
+    behind: after.known ? after.commits.filter((c) => commitTouchesTarget(t, commitRowFiles(c))).length : null,
+    head_sha: after.commits.at(-1)?.sha ?? sha,
+    failed: failed.length,
+    failures: failed.slice(0, 5).map((d) => ({ short_id: d.short_id, sha: d.sha ?? null, at: d.finished_at ?? d.updated_at, reason: deployNoteHeadline(d.note) })),
+  };
 }

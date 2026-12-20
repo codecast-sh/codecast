@@ -206,6 +206,39 @@ describe("the line's deploy stage (DP2)", () => {
     expect(narrower.waiting.map((w: any) => w.task_short_id)).toEqual(["ct-1"]);
   });
 
+  // ct-114502: production ran 149e059b78 for ten hours with 58 commits waiting on main while 29 deploys failed at Gate,
+  // and the stage, holding no waiting fix, said every shipped fix was live.
+  test("the stage reads the sha production runs against main and names the deploys that failed since it went live", async () => {
+    const sha = (c: string) => c.repeat(40);
+    const gateNote = [
+      "Stopped at Gate: ==> run dp-3: failed",
+      "ci-verdict: success, evals: failure",
+      "[config] GOOGLE_CALENDAR_CLIENT_ID not set — calendar OAuth (booking, sync) will not work",
+      "Deploy row 1066dc03: failed",
+      "Run dp-3 ended: failed (ci=success evals=failure deploy=skipped)",
+      "==> run dp-3: failed",
+      "exited 1: ==> run dp-3: failed",
+    ].join("\n");
+    const commit = (c: string, at: number, file: string) => ({ _id: `c_${c}`, sha: sha(c), repository: "acme/app", main_at: at, files: [{ filename: file }] });
+    const t = await seed({
+      deploy_targets: [{ _id: "tgt", workspace: WS, team_id: TEAM, repository: "acme/app", name: "production", runs: "here", paths: ["api/**"], last_read: { sha: sha("1").slice(0, 9), at: NOW - 60_000 } }],
+      commits: [commit("1", NOW - 3 * DAY, "api/a.ts"), commit("2", NOW - 2 * DAY, "api/b.ts"), commit("3", NOW - DAY, "web/c.ts"), commit("4", NOW - 3_600_000, "api/d.ts")],
+      deploys: [
+        { _id: "d1", short_id: "dp-1", workspace: WS, team_id: TEAM, target: "production", repository: "acme/app", status: "live", sha: sha("1"), live_at: NOW - 3 * DAY, created_at: NOW - 3 * DAY, updated_at: NOW - 3 * DAY, carries: [{ task_id: "task_a", run_id: "run_a", how: "sent" }, { task_id: "task_b", run_id: "run_b", how: "sent" }], event_ids: [], source: "codecast", trigger: "schedule" },
+        { _id: "d2", short_id: "dp-2", workspace: WS, team_id: TEAM, target: "production", repository: "acme/app", status: "failed", sha: sha("2"), note: gateNote.replaceAll("dp-3", "dp-2"), created_at: NOW - 2 * DAY, updated_at: NOW - 2 * DAY, finished_at: NOW - 2 * DAY, carries: [], event_ids: [], source: "codecast", trigger: "schedule" },
+        { _id: "d3", short_id: "dp-3", workspace: WS, team_id: TEAM, target: "production", repository: "acme/app", status: "failed", sha: sha("4"), note: gateNote, created_at: NOW - 3_000_000, updated_at: NOW - 2_000_000, finished_at: NOW - 2_000_000, carries: [], event_ids: [], source: "codecast", trigger: "schedule" },
+      ],
+    });
+    const s = await (stage as any)._handler(ctxFor(t), { project_id: "pj-1", api_token: TOKEN });
+    expect(s.production).toEqual({
+      target: "production", repository: "acme/app", live_sha: sha("1").slice(0, 9), read_at: NOW - 60_000, behind: 2, head_sha: sha("4"), failed: 2,
+      failures: [
+        { short_id: "dp-3", sha: sha("4"), at: NOW - 2_000_000, reason: "Stopped at Gate: Run dp-3 ended: failed (ci=success evals=failure deploy=skipped)" },
+        { short_id: "dp-2", sha: sha("2"), at: NOW - 2 * DAY, reason: "Stopped at Gate: Run dp-2 ended: failed (ci=success evals=failure deploy=skipped)" },
+      ],
+    });
+  });
+
   test("with no deploy path in the profile, nothing is asked for", async () => {
     const t = await seed();
     t.projects[0].line_profile.deploy = { command: null, target: null, trigger: "person" };

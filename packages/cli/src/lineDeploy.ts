@@ -12,11 +12,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
-import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, SEND_CI_RED, SEND_NOTHING_SENT, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
 import { waitForDeployEnd } from "./lineDeployWait.js";
+import { formatBehind, productionCurrent } from "./lineDeployBehind.js";
 import { groupQueueBySession, splitQueue, targetFromLineDeploy, type DeployTarget, type QueueCommit, type TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 
 export type DeployStageReply = {
@@ -28,6 +29,8 @@ export type DeployStageReply = {
   open: { short_id: string; status: string; target: string; created_at: number; steps?: Array<{ id: string; status: string }> } | null;
   /** The role trigger (DP4): the role, whether it may deploy now, why not, today's count. */
   auto?: { role: string; allowed: boolean; reason: string | null; used: number; limit: number | null } | null;
+  /** The target against main; absent from a backend older than ct-114502. */
+  production?: DeployTargetBehind | null;
 };
 
 export type Post = (path: string, body: Record<string, unknown>) => Promise<any>;
@@ -87,7 +90,8 @@ export function formatStage(s: DeployStageReply): string {
   else out.push(`${name}: deploys to ${s.deploy.target ?? "(no target named)"} with: ${s.deploy.command}`);
   if (s.auto) out.push(`@${s.auto.role} sends what waits${s.auto.limit !== null ? ` (${s.auto.used} of ${s.auto.limit} today)` : ""}${s.auto.allowed ? "." : `, but waits: ${s.auto.reason}.`}`);
   if (s.open) out.push(`${s.open.short_id} is ${s.open.status === "requested" ? "waiting for its machine" : "going out"} to ${s.open.target}.${s.open.steps?.length ? ` ${formatSteps(s.open.steps)}` : ""}`);
-  if (!s.waiting.length) out.push("Nothing is waiting to go out: every shipped fix is live.");
+  out.push(...formatBehind(s.production));
+  if (!s.waiting.length) out.push(productionCurrent(s.production) ? "Nothing is waiting to go out: every shipped fix is live." : "No shipped fix is waiting to go out.");
   else {
     out.push(`${s.waiting.length} shipped fix${s.waiting.length === 1 ? "" : "es"} waiting to go out:`);
     for (const w of s.waiting) out.push(`  ${w.task_short_id ?? w.task_id}  ${w.sha.slice(0, 10)}  ${w.task_title ?? ""}`);

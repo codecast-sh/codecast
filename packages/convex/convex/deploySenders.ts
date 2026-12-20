@@ -144,6 +144,23 @@ export function pickedUp(command: Doc<"daemon_commands"> | null): boolean {
 }
 
 /**
+ * Whether a daemon took the command longer ago than a machine counts as online: a machine that took a send and has
+ * been silent since, with nothing of the deploy's run reported (dp-7510: four hours on Dec 20), never begins it.
+ */
+function tookLongAgo(command: Doc<"daemon_commands">, now: number): boolean {
+  const took = command.claimed_at ?? command.executed_at;
+  return took != null && now - took > ONLINE_MS;
+}
+
+/**
+ * Whether a deploy's send went to GitHub from the machine it was asked of (fallBackToGithub): only that sets the
+ * workflow on its dispatch. That machine's runner, coming back, must run none of it.
+ */
+export function sentThroughGithub(d: Pick<Doc<"deploys">, "dispatch">): boolean {
+  return !!d.dispatch?.workflow;
+}
+
+/**
  * Whether a runner's exit report comes from a machine the deploy moved off. The runner there stops once its Send is
  * given away, exits non-zero (an older cast does) and reports it, and that report must not fail a deploy the standby
  * is about to send. The reporting machine is the one the report names, else the one its token is bound to. A report
@@ -161,8 +178,9 @@ export async function exitFromMachineLeft(ctx: any, d: Doc<"deploys">, reporter:
 
 /**
  * The sweep: a requested deploy whose command no daemon has picked up goes elsewhere. A target with a
- * `fallback_workflow` sends it on GitHub once its machine is offline or FALLBACK_MS have passed; a target with standby
- * machines moves it to the next one after UNCLAIMED_MS. A target with neither waits for its machine as before.
+ * `fallback_workflow` sends it on GitHub once its machine is offline or FALLBACK_MS have passed, and also when its
+ * machine took the send and then went offline before its run began; a target with standby machines moves an untaken
+ * one to the next machine after UNCLAIMED_MS. A target with neither waits for its machine as before.
  */
 export const sweepUnclaimedSends = internalMutation({
   args: {},
@@ -180,13 +198,17 @@ export const sweepUnclaimedSends = internalMutation({
         if (d.status !== "requested" || d.repository !== t.repository || !d.send_command || d.dispatch) continue;
         const command = await ctx.db.get(d.send_command);
         const asked = d.moves?.at(-1)?.at ?? d.created_at;
-        if (!command || pickedUp(command)) continue;
+        if (!command) continue;
+        const begun = !!(d.run_id || d.sent_at || d.entered);
         // Only a deploy goes this way: the fallback cuts main's head, which is no rollback. A deploy its machine has begun
         // (a daemon whose claim failed open runs it with no claim recorded) is that machine's: a second cut would race it.
-        if (t.fallback_workflow && (d.action ?? "deploy") === "deploy" && !d.run_id && !d.sent_at && !d.entered) {
+        if (t.fallback_workflow && (d.action ?? "deploy") === "deploy" && !begun) {
           const device = d.device_id ? await ownDevice(ctx, command.user_id, d.device_id) : null;
           const name = d.device_id ? nameOf(device, d.device_id) : "its machine";
-          const why = !device || now - (device.last_seen ?? 0) > ONLINE_MS ? `${name} is offline`
+          const offline = !device || now - (device.last_seen ?? 0) > ONLINE_MS;
+          const why = pickedUp(command)
+            ? (offline && tookLongAgo(command, now) ? `${name} went offline after it took the send, before its run began` : null)
+            : offline ? `${name} is offline`
             : now - asked >= FALLBACK_MS ? `${name} did not pick the send up in ${FALLBACK_MS / 60_000} minutes` : null;
           if (why) {
             await fallBackToGithub(ctx, d, t, command, why, now);
@@ -194,7 +216,7 @@ export const sweepUnclaimedSends = internalMutation({
             continue;
           }
         }
-        if (!t.standby?.some((s) => s.device_id) || now - asked < UNCLAIMED_MS) continue;
+        if (pickedUp(command) || !t.standby?.some((s) => s.device_id) || now - asked < UNCLAIMED_MS) continue;
         const to = await moveSend(ctx, d, `its machine did not pick the send up in ${UNCLAIMED_MS / 60_000} minutes`, now);
         if (to) moved.push(`${d.short_id} to ${to}`);
       }
