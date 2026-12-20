@@ -6,20 +6,20 @@
 //   1. Cut, on the signing Mac, at once: the deploy's commit (--deploy-sha, which the server sends when it lands on main,
 //      before its CI has a verdict), else --source, else main's tip. The version is allocated first (scripts/
 //      cli-release-version.ts), under this Mac's release lock, which a second release waits on and which is held only
-//      through the cut. cut-cli-release.yml with .codecast/release/cut.toml builds all five
-//      binaries, signs and verifies the darwin ones and the helper, writes the manifest and uploads the staging objects.
+//      through the cut. cut-cli-release.yml with .codecast/release/cut.toml builds the two darwin
+//      binaries, signs and verifies them and the helper, writes the manifest and uploads the staging objects.
 //      The workflow is main's tip's, the source checked out by its own step, as GitHub ran it.
 //   2. Wait for the source commit's codecast CI verdict, or a green one on a later main commit holding it, as the pool
 //      runs only a queued chain's newest commit (release-ci-verdict.ts chainVerdict; the runnerOrFallback rule). Red
 //      stops the release with nothing published.
 //   3. Finalize on a Linux host: finalize-cli-release.yml with .codecast/release/finalize.toml and the verdict as
-//      ci_verdict, its gate. It checks identity, byte-identical rebuilds, staging bytes and immutable objects, tags the
+//      ci_verdict, its gate. It builds the linux and windows binaries, checks identity, the darwin staging bytes and immutable objects, tags the
 //      source commit, publishes the GitHub release, and publishes latest.json only over an older release (a lower
 //      version, from a commit the source holds): a newer release that finished first supersedes it, and the server
 //      closes its deploy as carried by that one.
 //
-// --dry-run builds, signs and verifies all five binaries (the cut's dry run) and has finalize rebuild the non-macOS
-// three against the manifest and check the verdict, uploading, tagging and publishing nothing. Each phase's time is
+// --dry-run builds, signs and verifies the darwin binaries (the cut's dry run) and has finalize build the non-macOS
+// three and check the verdict, uploading, tagging and publishing nothing. Each phase's time is
 // printed and written to <out>/timings.json.
 //
 // Where each half runs: --mac and --linux take `local` (this machine), `host:<id>` (a codecast cloud host, reached with
