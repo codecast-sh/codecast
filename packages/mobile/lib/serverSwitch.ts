@@ -10,7 +10,8 @@ import { AppState, DevSettings } from 'react-native';
 import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
 import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheServerStamp, cacheWebOrigin, forgetServer, readServerList, readStoredServer, storeServer } from '@/lib/serverConfig';
-import { serverAddRefusal } from '@/lib/serverList';
+import { UNLISTED_CACHE_NS, nsOf, serverAddRefusal } from '@/lib/serverList';
+import { deleteCacheFiles } from '@/lib/cacheFiles';
 import { pushPrefetchNative } from '@/modules/codecast-push-prefetch';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
 import { SERVER_INFO_FUNCTION, accessProxyError, hostOf, probeServer, sameServer, type ServerProbe } from '@/lib/serverUrl';
@@ -105,14 +106,20 @@ export async function switchServer(url: string | null, webOrigin: string | null,
 }
 
 /** Takes a server that is not the active one off the list. Its access headers
- *  go first: they are stored under the list entry's key, which is gone after. */
+ *  go first: they are stored under the list entry's key, which is gone after.
+ *  Then its cache and pending-input files go (best effort: disk left behind
+ *  never keeps a server listed), found by the ns the entry held. */
 export async function removeServer(url: string): Promise<void> {
+  const ns = nsOf(readServerList(), url, DEFAULT_CONVEX_URL);
   try {
     await storeAccessHeaders(url, null);
     forgetServer(url);
   } catch {
     appAlert("Couldn't remove the server", 'The phone could not save the list. Try again.');
+    return;
   }
+  // The files this run has open are its own server's, and a stand-in ns names none.
+  if (ns !== null && ns !== BOOT_SERVER.ns && ns !== UNLISTED_CACHE_NS) await deleteCacheFiles(ns);
 }
 
 let stampRefresh: Promise<void> | null = null;

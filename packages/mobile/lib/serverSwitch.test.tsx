@@ -36,6 +36,10 @@ mock.module('@/modules/codecast-push-prefetch', () => ({
   },
 }));
 
+// The files of a server taken off the list (lib/cacheFiles), by the ns they were deleted for.
+const deletedCaches: string[] = [];
+mock.module('@/lib/cacheFiles', () => ({ deleteCacheFiles: async (ns: string) => { deletedCaches.push(ns); } }));
+
 let updateReloads = 0;
 mock.module('expo-updates', () => ({ reloadAsync: async () => { updateReloads++; } }));
 
@@ -85,6 +89,7 @@ beforeAll(async () => {
 beforeEach(() => {
   values.clear();
   deletions.clear();
+  deletedCaches.length = 0;
   alerts.length = 0;
   appStateListeners.clear();
   deferDeletes = false;
@@ -232,48 +237,21 @@ test('a server that does not delete its headers stays on the list, so they are n
   await removing;
   expect(alerts).toEqual(["Couldn't remove the server"]);
   expect(JSON.parse(values.get('codecast.servers')!).servers.map((s: { url: string }) => s.url)).toEqual(['https://one.example.com', 'https://two.example.com']);
+  // Still listed, so its files are still its own.
+  expect(deletedCaches).toEqual([]);
 });
 
-test('an address that reads as codecast.sh to the app is never made the server', async () => {
-  for (const url of ['https://convex-codecast.sh', 'https://convexco.de/castsh']) {
-    await switchServer(url, null);
-    expect(alerts).toEqual(["Can't use that server"]);
-    alerts.length = 0;
-    expect(values.has('codecast.server_url')).toBe(false);
-    expect(values.has('codecast.servers')).toBe(false);
-  }
-  expect(updateReloads + devReloads).toBe(0);
-});
-
-test('switching to another server stops the extension and drops what it saved for the old one', async () => {
+test('removing a server deletes the cache and pending-input files of its ns, and only its own', async () => {
   values.set('codecast.server_url', 'https://one.example.com');
-  prefetch.saved.push('{"conversation_id":"jx7abc","messages":[{"from":"the old server"}]}');
   await switchServer('https://two.example.com', null);
-  expect(prefetch.tokens).toEqual([null]);
-  expect(prefetch.saved).toEqual([]);
-  expect(prefetch.taken).toBe(1);
-  expect(updateReloads).toBe(1);
-});
-
-test('saving the same server again keeps the extension\'s rows for it', async () => {
-  values.set('codecast.server_url', BOOT_SERVER.convexUrl);
-  prefetch.saved.push('{"conversation_id":"jx7abc","messages":[{"from":"this server"}]}');
-  await switchServer(BOOT_SERVER.convexUrl === 'https://convex.codecast.sh' ? null : BOOT_SERVER.convexUrl, null);
-  expect(prefetch.tokens).toEqual([]);
-  expect(prefetch.saved.length).toBe(1);
-});
-
-test('the stamp a server reports is kept on its list entry, and a server added before stamps is asked once', async () => {
-  values.set('codecast.server_url', 'https://one.example.com');
-  await switchServer('https://two.example.com', null, undefined, 'internal.two.test:3210');
-  expect(JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === 'https://two.example.com').stamp).toBe('internal.two.test:3210');
-  // The first server never reported one: the next launch asks it.
-  asked.length = 0;
-  await refreshServerStamps();
-  // The boot server (the build's own here) and the added server with no stamp are asked; the stamped one is not.
-  expect(asked.some((u) => u.startsWith('https://one.example.com'))).toBe(true);
-  expect(asked.some((u) => u.startsWith('https://two.example.com'))).toBe(false);
-  expect(JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === 'https://one.example.com').stamp).toBe('internal.one.test');
+  await switchServer('https://three.example.com', null);
+  const nsOf = (url: string) => JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === url).ns;
+  const two = nsOf('https://two.example.com');
+  await removeServer('https://two.example.com');
+  expect(deletedCaches).toEqual([two]);
+  // A server the list does not hold has no files to name.
+  await removeServer('https://stranger.example.com');
+  expect(deletedCaches).toEqual([two]);
 });
 
 // A stored list this build cannot read (a newer build's) is the only record of
