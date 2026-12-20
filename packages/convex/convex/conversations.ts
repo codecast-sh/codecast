@@ -186,6 +186,7 @@ import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
 import { stashedAtWithRide } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
+import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -10144,7 +10145,7 @@ export async function computeInboxSessions(
     // Decisions FIRST: a parent already asking through a pending `cast decide`
     // never spends child message probes (see buildAskingParents).
     const pendingDecisionIds = await loadPendingDecisionConvIds(ctx, userId);
-    const { asking: askingParents } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds);
+    const { asking: askingParents } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds, undefined, truncated);
     for (const r of enrichedRows) {
       const cid = r.conv._id.toString();
       const asking = rowAsks(r.conv, ownAsk(r.row, r.conv), pendingDecisionIds.has(cid), askingParents.has(cid));
@@ -10520,18 +10521,22 @@ export function deriveProducingParents(
   return parents;
 }
 
-// The candidate pool plus every live conversation the windows missed (a live
-// child of a parent outside the window still keeps that parent working).
-// The candidate pool the child rollups read: the scan's rows, every LIVE
-// conversation (a producing child keeps its settled parent working), and every
-// row holding a pending `cast decide` (a spawned worker's decision lifts its
-// parent whether or not the worker is still live).
-async function hydrateLivePool(ctx: any, conversations: any[], maps: InboxSessionMaps, extraIds: Iterable<string> = []): Promise<any[]> {
+// The candidate pool the child rollups read: the scan's rows, the LIVE
+// conversations the windows missed (a producing child keeps its settled parent
+// working), and every row holding a pending `cast decide` (a spawned worker's
+// decision lifts its parent whether or not it is live). Past
+// LIVE_POOL_HYDRATE_BUDGET only the top-ranked ones join (lib/livePoolBudget.ts).
+async function hydrateLivePool(ctx: any, conversations: any[], maps: InboxSessionMaps, extraIds: Iterable<string> = [], truncated?: Set<InboxTruncation>): Promise<any[]> {
   const seen = new Set<string>(conversations.map((c: any) => c._id.toString()));
   const pool = [...conversations];
-  const missingLiveIds = [...new Set([...maps.liveConvIds, ...extraIds])].filter((cid) => !seen.has(cid));
+  const extra = new Set(extraIds);
+  const missingLiveIds = [...new Set([...maps.liveConvIds, ...extra])].filter((cid) => !seen.has(cid));
+  if (missingLiveIds.length > LIVE_POOL_HYDRATE_BUDGET) truncated?.add("live_pool");
+  const hydrateIds = missingLiveIds.length > LIVE_POOL_HYDRATE_BUDGET
+    ? prioritizeLivePoolIds(missingLiveIds, maps, extra).slice(0, LIVE_POOL_HYDRATE_BUDGET)
+    : missingLiveIds;
   const hydratedLive = await Promise.all(
-    missingLiveIds.map((cid) => Promise.resolve(ctx.db.get(cid as Id<"conversations">)).catch(() => null))
+    hydrateIds.map((cid) => Promise.resolve(ctx.db.get(cid as Id<"conversations">)).catch(() => null))
   );
   for (const c of hydratedLive) if (c) pool.push(c);
   return pool;
@@ -10627,6 +10632,7 @@ export async function buildAskingParents(
   // child the scan did not return joins the pool only while it is live
   // (hydrateLivePool), so its ask leaves with its heartbeat.
   pooledAt: (cid: string, t: number) => boolean = () => true,
+  truncated?: Set<InboxTruncation>,
 ): Promise<{
   asking: Set<string>;
   probedAuqOpen: Map<string, boolean>;
@@ -10634,7 +10640,7 @@ export async function buildAskingParents(
 }> {
   const asking = new Set<string>();
   const probedAuqOpen = new Map<string, boolean>();
-  const probes: Array<{ pid: string; cid: string; convId: Id<"conversations">; key: string }> = [];
+  const probes: Array<{ pid: string; cid: string; convId: Id<"conversations">; key: string; at: number }> = [];
   const probeKey = (c: any) => `${c._id.toString()}:${c.message_count ?? 0}`;
   // What a child's status says about its ask at instant t: a permission
   // prompt, a status under which an AskUserQuestion poll may be open, or none.
@@ -10668,14 +10674,18 @@ export async function buildAskingParents(
           probedAuqOpen.set(cid, hit);
           if (hit) { asking.add(pid); break; }
         } else {
-          probes.push({ pid, cid, convId: c._id, key });
+          probes.push({ pid, cid, convId: c._id, key, at: c.updated_at ?? 0 });
         }
       }
     }
   }
-  // `undefined` marks a probe skipped because its parent resolved first — a
-  // skipped probe is never cached (its answer was never read).
-  const results = await Promise.all(probes.map((p) => asking.has(p.pid) ? undefined : newestMessage(ctx, p.convId)));
+  // Probes of parents not yet asking compete for the budget, most recently
+  // updated child first. `undefined` marks a probe skipped because its parent
+  // resolved first or the budget ran out: it is never cached (never read).
+  const unanswered = probes.map((_, i) => i).filter((i) => !asking.has(probes[i].pid));
+  if (unanswered.length > CHILD_AUQ_PROBE_BUDGET) truncated?.add("child_probe");
+  const probed = new Set(unanswered.sort((a, b) => probes[b].at - probes[a].at).slice(0, CHILD_AUQ_PROBE_BUDGET));
+  const results = await Promise.all(probes.map((p, i) => probed.has(i) ? newestMessage(ctx, p.convId) : undefined));
   probes.forEach((p, i) => {
     const msg = results[i];
     if (msg === undefined) return;
@@ -11115,11 +11125,11 @@ export async function computeSessionsLiveness(
   // never spends child message probes (see buildAskingParents), and a child
   // holding one joins the pool so its parent is lifted.
   const pendingDecisionIds = await loadPendingDecisionConvIds(ctx, userId);
-  const pool = await hydrateLivePool(ctx, conversations, maps, pendingDecisionIds);
+  const pool = await hydrateLivePool(ctx, conversations, maps, pendingDecisionIds, truncated);
   const childrenByParent = groupPoolChildren(pool);
   const scannedIds = new Set(conversations.map((c: any) => c._id.toString()));
   const pooledAt = (cid: string, t: number) => scannedIds.has(cid) || pendingDecisionIds.has(cid) || isLiveAt(maps, cid, t);
-  const { asking: askingParents, probedAuqOpen, liftUntil } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds, pooledAt);
+  const { asking: askingParents, probedAuqOpen, liftUntil } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds, pooledAt, truncated);
   const uid = userId.toString();
   const shownConvs = conversations.filter((conv) => shouldShowInInbox(conv));
 
