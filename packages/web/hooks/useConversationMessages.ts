@@ -623,8 +623,9 @@ export function useConversationMessages(
     }
   }
 
-  // Bookmark / deep-link only: subscribe so a Sidebar prefetch of the same
-  // 50/50 window paints from the Convex cache on the first frame. Jump-to-start
+  // Bookmark / deep-link only: the live 50/50 window the jump settles on. The
+  // window primed over HTTP (the primed-window effect below, which a Sidebar
+  // bookmark or a navigator row fills) usually paints first. Jump-to-start
   // and jump-to-timestamp are one-shots (jumpToStart / jumpToTimestamp) — a live
   // subscription on a long session re-runs the whole window on every heartbeat.
   const aroundData = useQueryNoThrow(

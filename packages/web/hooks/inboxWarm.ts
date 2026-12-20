@@ -1,6 +1,7 @@
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore, isConvexId, ensureHydrated, visualOrderViewSig, inboxMemberRows, placeInboxRows, sessionRowFromConversation, sessionStructuralSig, pendingSendIdsOf, type InboxSession } from "../store/inboxStore";
+import { authPrincipal } from "../lib/authPrincipal";
 import { makeCollectionSig } from "../store/wakeSig";
 import { whenInputQuiet } from "../lib/inputQuiet";
 import { windowDrawsTranscripts } from "../lib/windowRole";
@@ -217,16 +218,26 @@ export async function fetchMessagesAround(
 // a busy account is many seconds; a window primed here over a separate path
 // lands first and the jump paints from it. Entries are short-lived: a window
 // is only a starting point, and newer pages load through the usual paths.
+// They hold one account's messages, so each is keyed by the principal it was
+// fetched for and the whole map goes at an account boundary
+// (clearPrimedWindows, from principalBoundary.ts): another account's jump
+// never reads one, even in the moment before the boundary fires.
 const PRIMED_TTL_MS = 60_000;
 const PRIMED_MAX = 30;
 const primedWindows = new Map<string, { at: number; result: Promise<any> }>();
+const primedKey = (conversationId: string, center: number) => `${authPrincipal.current() ?? ""}:${conversationId}:${center}`;
+
+/** Drop every primed window: they were fetched for the account being left. */
+export function clearPrimedWindows(): void {
+  primedWindows.clear();
+}
 
 /** Start (or reuse) a jump window fetch. `fetchWindow` runs only when no
  *  fresh entry exists. A fetch that fails, or answers null (the server's
  *  answer when the reader may not see the conversation, as before sign-in
  *  finishes), leaves no entry behind, so the next prime fetches again. */
 export function primeAroundWindow(conversationId: string, center: number, fetchWindow: () => Promise<any>): void {
-  const key = `${conversationId}:${center}`;
+  const key = primedKey(conversationId, center);
   const held = primedWindows.get(key);
   if (held && Date.now() - held.at < PRIMED_TTL_MS) return;
   const result = fetchWindow();
@@ -238,7 +249,7 @@ export function primeAroundWindow(conversationId: string, center: number, fetchW
 
 /** The primed window for this jump, if one was started and is still fresh. */
 export function primedAroundWindow(conversationId: string, center: number): Promise<any> | undefined {
-  const held = primedWindows.get(`${conversationId}:${center}`);
+  const held = primedWindows.get(primedKey(conversationId, center));
   return held && Date.now() - held.at < PRIMED_TTL_MS ? held.result : undefined;
 }
 

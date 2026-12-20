@@ -9,6 +9,7 @@ import { AUTH_JWT_STORAGE_KEY } from "../lib/localAuth";
 import { purgeLocalCache } from "./idbCache";
 import { clearProtectedInboxMemory, rebootPersistence } from "./inboxStore";
 import { stopSyncReplication } from "./syncReplication";
+import { clearPrimedWindows } from "../hooks/inboxWarm";
 
 export function onAuthPrincipalChange({ previous, next }: AuthPrincipalChange): void {
   // The old account's channel and lock go first: a follower must not accept
@@ -19,6 +20,8 @@ export function onAuthPrincipalChange({ previous, next }: AuthPrincipalChange): 
   // the way in from no account: whatever a signed-out window held is not the
   // next account's.
   clearProtectedInboxMemory();
+  // Jump windows fetched ahead for the old account (hooks/inboxWarm.ts).
+  clearPrimedWindows();
   if (previous !== null) void purgeAfterLeaving(previous);
   // The next account's persistence: write-through and outbox rebound, then
   // hydration, which serves the disk cache only if that account owns it.

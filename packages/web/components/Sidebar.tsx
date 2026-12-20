@@ -226,14 +226,14 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
     prefetchedBookmarksRef.current.add(bm._id);
     convex.query(api.conversations.getConversationWithMeta, { conversation_id: bm.conversation_id }).catch(() => prefetchedBookmarksRef.current.delete(bm._id));
   }, [convex, token]);
-  // Precache the visible bookmarks up front (not just on hover) so the very
-  // first click — or keyboard activation — opens straight to the message
-  // window with no spinner. A window fetched in the last minute is reused, so list
-  // churn re-runs fetch nothing new.
+  // Precache the first bookmarks up front (not just on hover) so the very
+  // first click, or keyboard activation, opens straight to the message window
+  // with no spinner. Only the first 8, shown or not: they fit the primed cache
+  // with room for the navigator's, so a rerun (list churn, a token refresh)
+  // reuses what it fetched in the last minute. Hover primes the rest.
   useWatchEffect(() => {
-    const visible = showAllBookmarks ? bookmarks : bookmarks.slice(0, 8);
-    for (const bm of visible) prefetchBookmark(bm);
-  }, [bookmarks, showAllBookmarks, prefetchBookmark]);
+    for (const bm of bookmarks.slice(0, 8)) prefetchBookmark(bm);
+  }, [bookmarks, prefetchBookmark]);
   const toggleBookmark = useInboxStore((s) => s.toggleBookmark);
   const openConversationId = useInboxStore((s) => s.currentSessionId);
   // Saved views live on the server now, so a shared one shows up here for every
