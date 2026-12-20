@@ -74,4 +74,9 @@ describe("gateResponseOf", () => {
     expect(gateResponseOf("R", "tighten the copy", "[R] Revise", true)).toBe("R: tighten the copy");
     expect(gateResponseOf(undefined, undefined, "Leave it", true)).toBe("Leave it");
   });
+  test("a note beside a picked option that names no edge is the person's own words, never a key", () => {
+    const reply = gateResponseOf("", "A few concerns", "Let the agent handle it", true);
+    expect(ownWordsOf(reply)).toBe("A few concerns");
+    expect(matchGateChoice(reply, approve)).toBeUndefined();
+  });
 });
