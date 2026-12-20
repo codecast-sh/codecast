@@ -4054,7 +4054,7 @@ async function executeCommandBatch(
     return conversationId ? [{ conversationId, commandId: cmd.id }] : [];
   });
   for (const { conversationId, commandId } of starts) pendingSessionStarts.set(conversationId, commandId);
-  const siteUrl = config.convex_url?.replace(".cloud", ".site");
+  const siteUrl = config.site_url ?? config.convex_url?.replace(".cloud", ".site");
   if (siteUrl && config.auth_token) primeCommandClaims(fresh.map((c) => c.id), siteUrl, config.auth_token);
   try {
     for (const cmd of fresh) {
@@ -7170,7 +7170,7 @@ async function executeRemoteCommand(
   config: Config,
   commandArgs?: string
 ): Promise<void> {
-  const siteUrl = config.convex_url?.replace(".cloud", ".site");
+  const siteUrl = config.site_url ?? config.convex_url?.replace(".cloud", ".site");
   if (!siteUrl || !config.auth_token) return;
 
   let result: string | undefined;
@@ -9075,7 +9075,7 @@ async function executeRemoteCommand(
             let switched = false;
             if (config?.convex_url && config?.auth_token && mayReconstituteResumeTranscript(targetAgent)) {
               try {
-                const siteUrl = config.convex_url.replace(".cloud", ".site");
+                const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
                 const exportData = await fetchExport(siteUrl, config.auth_token, conversationId);
                 if (hasResumableMessages(exportData)) {
                   const tailMessages = chooseClaudeAutoTrim(exportData);
@@ -9480,7 +9480,7 @@ async function executeRemoteCommand(
           // the fresh spawn below.
           if (config?.convex_url && config?.auth_token && mayReconstituteResumeTranscript(resumeAgentType)) {
             try {
-              const siteUrl = config.convex_url.replace(".cloud", ".site");
+              const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
               const exportData = await fetchExport(siteUrl, config.auth_token!, conversationId);
               if (exportData.messages.length > 0) {
                 const reconAgent = resumeAgentType || "claude";
@@ -10183,7 +10183,7 @@ async function executeRemoteCommand(
         const parsed = commandArgs ? JSON.parse(commandArgs) : {};
         const decisionId: string | undefined = typeof parsed.decision_id === "string" ? parsed.decision_id : undefined;
         const argv: string[] | null = Array.isArray(parsed.argv) && parsed.argv.every((a: unknown) => typeof a === "string") ? parsed.argv : null;
-        if (!decisionId || !argv?.length || argv.find((a, i) => !a.startsWith("-") && argv[i - 1] !== "--server") === "decide") {
+        if (!decisionId || !argv?.length || ["decide", "server"].includes(argv.find((a, i) => !a.startsWith("-") && argv[i - 1] !== "--server") ?? "")) {
           error = "run_cast: missing decision_id or argv";
           break;
         }

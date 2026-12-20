@@ -31,7 +31,7 @@ import type { RoutedSync } from "./routedSync.js";
 import { attributionRefusal, namedBy, ownIds, STARTS, type PaneFacts } from "./attribute.js";
 import { recordedFor } from "./place.js";
 import { DEFAULT_SERVER } from "./rules.js";
-import { executorSiteMismatch, noSiteMessage } from "./site.js";
+import { noSiteMessage } from "./site.js";
 import { updateStoredServer } from "./store.js";
 
 export const LANE_BEAT_MS = 30_000;
@@ -146,7 +146,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
     const entry = deps.routed.laneEntry(name)!;
     const { web_url: _defaults, ...rest } = deps.defaultConfig() ?? ({} as Config);
     // The default's own web address is not this server's: a lane has its own, or none.
-    const config: Config = { ...rest, convex_url: entry.url, auth_token: token, user_id: entry.userId, team_id: entry.teamId, ...(entry.webUrl ? { web_url: entry.webUrl } : {}) };
+    const config: Config = { ...rest, convex_url: entry.url, site_url: entry.site, auth_token: token, user_id: entry.userId, team_id: entry.teamId, ...(entry.webUrl ? { web_url: entry.webUrl } : {}) };
     laneConfigs.set(config, name);
     return config;
   };
@@ -156,11 +156,8 @@ export function startServerLanes(deps: LaneDeps): () => void {
     const token = entry?.token();
     if (!entry?.site || !token || !Array.isArray(cmds) || cmds.length === 0) return;
     const ok: LaneCommand[] = [];
-    // The command executor builds its site from convex_url the old way (`.cloud` to `.site`), so a server whose
-    // site that does not reach gets no command run: its token would go to another host. Its sessions still sync.
-    const mismatch = executorSiteMismatch(name, entry.url, entry.site);
     for (const cmd of cmds) {
-      const why = mismatch ?? commandRefusal(deps, name, cmd, undefined, await recordedFor(deps.routed.ledger, cmd, deps.home()));
+      const why = commandRefusal(deps, name, cmd, undefined, await recordedFor(deps.routed.ledger, cmd, deps.home()));
       if (why) {
         if (refused.has(cmd.id)) continue;
         refused.add(cmd.id);

@@ -82,6 +82,14 @@ describe("stable context", () => {
     expect(sent.every((s) => s.url.startsWith("https://work.example"))).toBe(true);
   });
 
+  test("a lane config with a stored site reads from that site, not from the address with .cloud replaced", async () => {
+    const ACME = { url: "https://acme.cloudfront.net", site: "https://api.acme.example", token: "tok-acme" };
+    writeServerStore({ servers: { acme: { url: ACME.url, auth_token: ACME.token, token_origin: ACME.url, site_url: ACME.site, token_site: ACME.site, user_id: "u-acme" } }, rules: [{ path_prefix: ruled, server: "acme" }] }, dir);
+    await buildStableContext({ auth_token: ACME.token, convex_url: ACME.url, site_url: ACME.site }, opts(path.join(ruled, "app")));
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.every((s) => s.url.startsWith(ACME.site))).toBe(true);
+  });
+
   test("a folder of the default still reads from the default, and a lane config refuses it", async () => {
     withWork();
     await buildStableContext(defaultConfig, opts(path.join(home, "app")));

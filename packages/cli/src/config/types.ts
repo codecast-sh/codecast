@@ -46,6 +46,8 @@ export interface Config extends CloudSessionSyncSettings {
   user_id?: string;
   team_id?: string;
   convex_url?: string;
+  /** A lane's config only: its server's site. */
+  site_url?: string;
   web_url?: string;
 
   // --- Working-tree snapshots (daemon.ts sweepWipSnapshots) ---

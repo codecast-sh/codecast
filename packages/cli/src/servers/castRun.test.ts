@@ -55,6 +55,16 @@ describe("run_cast's argv", () => {
     expect(await admitted(run("d4", ["task", "decide"], open))).toBe(true);
   });
 
+  test("cast server is not run for a sender either: adding or removing a server stays at the machine", async () => {
+    const { open } = tree();
+    expect(await admitted(run("v1", ["server", "add", "lab", "https://lab.example"], open))).toBe(false);
+    expect(await admitted(run("v2", ["--server", "default", "server", "rm", "work"], open))).toBe(false);
+    expect(await admitted(run("v3", ["--server=default", "server", "ls"], open))).toBe(false);
+    expect(h.logs.join("\n")).toContain("does not run cast server");
+    // A word that is only an argument of another command is not the subcommand.
+    expect(await admitted(run("v4", ["task", "server"], open))).toBe(true);
+  });
+
   test("a path the argv names is a folder the rules check: absolute, with ~, relative to the cwd, or after =", async () => {
     const { b, open } = tree();
     const refused: Array<[string[], string | undefined]> = [
@@ -70,6 +80,23 @@ describe("run_cast's argv", () => {
     expect(await admitted(run("q2", ["publish", "NOTES.md"], open))).toBe(true);
     // A token that is no path on this machine names nothing.
     expect(await admitted(run("q3", ["publish", "~/b/proj/missing.md"], open))).toBe(true);
+  });
+
+  test("a path glued to a short flag (-C/dir) or read from a file (@file) is a folder the rules check as well", async () => {
+    const { b, open } = tree();
+    const refused: Array<[string[], string | undefined]> = [
+      [["exec", "-C" + b, "go"], open],
+      [["exec", "-C~/b/proj", "go"], open],
+      [["exec", "-C../b/proj", "go"], open],
+      [["flow", "edit", "ship", "@" + path.join(b, "NOTES.md")], open],
+      [["flow", "edit", "ship", "@../b/proj/NOTES.md"], open],
+      [["flow", "edit", "ship", "@~/b/proj/NOTES.md"], open],
+    ];
+    for (const [i, [argv, cwd]] of refused.entries()) expect(await admitted(run(`g${i}`, argv, cwd)), argv.join(" ")).toBe(false);
+    expect(await admitted(run("g-ok1", ["exec", "-C" + open, "go"], open))).toBe(true);
+    expect(await admitted(run("g-ok2", ["flow", "edit", "ship", "@NOTES.md"], open))).toBe(true);
+    // A glued value that is no path on this machine names nothing.
+    expect(await admitted(run("g-ok3", ["exec", "-n3", "@nothing"], open))).toBe(true);
   });
 
   test("the child talks to the default server whatever folder it runs in, and a single-server machine's env is untouched", () => {

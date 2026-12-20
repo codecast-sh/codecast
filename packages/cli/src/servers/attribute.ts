@@ -126,13 +126,22 @@ export function homeFile(spec: string, home: string): string {
   return path.resolve(home, hash > 0 ? spec.slice(0, hash) : spec);
 }
 
-/** The tokens of a `cast` argv that name something on this machine (a path, or `--flag=path`), relative to `cwd` and with ~ for home, as the child resolves them. */
+/**
+ * The values a `cast` argv token may name a path by: the token, what follows `=`, what a short flag has glued
+ * to it (`-C/dir`, as commander reads it) and the file an `@file` argument reads (flowEdit's argText).
+ */
+function pathValues(token: string): string[] {
+  const eq = token.startsWith("-") ? token.indexOf("=") : -1;
+  const values = [eq >= 0 ? token.slice(eq + 1) : token];
+  if (/^-[A-Za-z]./.test(token)) values.push(token.slice(2));
+  if (token.startsWith("@")) values.push(token.slice(1));
+  return values.filter((v) => v && (eq >= 0 || !v.startsWith("-")));
+}
+
+/** The tokens of a `cast` argv that name something on this machine (a path, `--flag=path`, `-Cpath` or `@path`), relative to `cwd` and with ~ for home, as the child resolves them. */
 export function argvPaths(argv: readonly string[], cwd: string | undefined, home: string): string[] {
   const found = new Set<string>();
-  for (const token of argv) {
-    const eq = token.startsWith("-") ? token.indexOf("=") : -1;
-    const value = eq >= 0 ? token.slice(eq + 1) : token;
-    if (!value || (eq < 0 && value.startsWith("-"))) continue;
+  for (const value of argv.flatMap(pathValues)) {
     const abs = path.resolve(cwd && fs.existsSync(cwd) ? cwd : process.cwd(), value === "~" ? home : value.startsWith("~/") ? path.join(home, value.slice(2)) : value);
     try { if (fs.existsSync(abs)) found.add(abs); } catch { /* unreadable: not a path it can read either */ }
   }
@@ -231,12 +240,13 @@ export function placementRefusal(ctx: AttributionContext, server: string, folder
   return ctx.recorded?.some((r) => sameFolder(r, folder, ctx.home)) ? null : folderRefusal(ctx, server, folder, cmd);
 }
 
-/** Why a `cast` argv may not run for `server`: it talks to another server, runs `decide`, or names a file or folder under a rule that gives it to another. */
+/** Why a `cast` argv may not run for `server`: it talks to another server, runs `decide` or `server`, or names a file or folder under a rule that gives it to another. */
 function castRefusal(ctx: AttributionContext, server: string, cmd: CommandLike, argv: readonly string[], cwd: string | undefined): string | null {
   for (const named of argvServers(argv)) {
     if (named !== server) return `${cmd.command} runs for ${who(server)}, so --server ${named} is not taken: the command would talk to a server that did not send it`;
   }
-  if (takeServerFlag(["", "", ...argv]).command === "decide") return `${cmd.command} does not run cast decide`;
+  const sub = takeServerFlag(["", "", ...argv]).command;
+  if (sub === "decide" || sub === "server") return `${cmd.command} does not run cast ${sub}`;
   for (const target of argvPaths(argv, cwd, ctx.home)) {
     const why = folderRefusal(ctx, server, target, cmd);
     if (why) return why;

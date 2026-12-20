@@ -153,7 +153,7 @@ describe("a lane's heartbeat and commands", () => {
     await settle();
     expect(executed.length).toBe(1);
     expect(executed[0].cmds.map((c) => c.id)).toEqual(["ok-1"]);
-    expect(executed[0].config).toMatchObject({ convex_url: WORK.url, auth_token: WORK.token, user_id: WORK.user });
+    expect(executed[0].config).toMatchObject({ convex_url: WORK.url, site_url: WORK.url, auth_token: WORK.token, user_id: WORK.user });
     expect(isLaneConfig(executed[0].config)).toBe(true);
     expect(isLaneConfig({ convex_url: ME.url })).toBe(false);
     const results = sent.filter((s) => s.path === "/cli/command-result");
@@ -162,8 +162,8 @@ describe("a lane's heartbeat and commands", () => {
   });
 });
 
-describe("a lane whose site the command executor would not reach", () => {
-  test("its commands are refused at its own site, never run, so its token goes to no derived host", async () => {
+describe("a lane whose site is not what `.cloud` to `.site` gives", () => {
+  test("its commands run with the stored site on the config, so the executor answers there and no derived host is reached", async () => {
     const ACME = { url: "https://acme.cloudfront.net", site: "https://api.acme.example", token: "tok-acme" };
     writeServerStore({
       servers: { acme: { url: ACME.url, auth_token: ACME.token, token_origin: ACME.url, site_url: ACME.site, token_site: ACME.site, user_id: "u-acme" } },
@@ -174,17 +174,18 @@ describe("a lane whose site the command executor would not reach", () => {
     routed.ledger.pin("sess-acme", "conv-acme", "acme");
     (routed as any).service = () => ({ getSubscriptionClient: () => ({ onUpdate: () => () => {} }) });
     commandsFor[ACME.site] = [cmd("a-1", "send_keys", { conversation_id: "conv-acme" })];
-    const executed: LaneCommand[][] = [];
+    const executed: Array<{ cmds: LaneCommand[]; config: Config }> = [];
     stop = startServerLanes({
-      routed, machine: async () => ({ device_id: "dev-1", boot_id: "boot-1" }), defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token } as Config),
-      execute: async (cmds) => { executed.push(cmds); }, rules: () => routed.rules(), home: () => "/home/x", defaultUrl: () => ME.url, log: (l) => logs.push(l),
+      routed, machine: async () => ({ device_id: "dev-1", boot_id: "boot-1" }), defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token, site_url: "https://stray.example" } as Config),
+      execute: async (cmds, config) => { executed.push({ cmds, config }); }, rules: () => routed.rules(), home: () => "/home/x", defaultUrl: () => ME.url, log: (l) => logs.push(l),
     });
     for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
-    expect(executed).toEqual([]);
-    const results = sent.filter((s) => s.path === "/cli/command-result");
-    expect(results.map((r) => [r.origin, r.body.command_id])).toEqual([[ACME.site, "a-1"]]);
-    expect(results[0].body.error).toContain("https://acme.sitefront.net");
+    expect(executed.map((e) => e.cmds.map((c) => c.id))).toEqual([["a-1"]]);
+    // The site is the lane's own, whatever the default's config carries.
+    expect(executed[0].config).toMatchObject({ convex_url: ACME.url, auth_token: ACME.token, site_url: ACME.site });
+    expect(sent.filter((s) => s.path === "/cli/command-result")).toEqual([]);
     expect(sent.every((s) => s.origin === ACME.site || s.origin === ME.url)).toBe(true);
+    expect(logs.join("\n")).not.toContain("refused");
   });
 });
 
