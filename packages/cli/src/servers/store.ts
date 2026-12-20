@@ -29,6 +29,9 @@ import { explicitSiteOf } from "./site.js";
 
 export const SERVERS_FILE = "servers.json";
 
+/** The mode of a server whose sessions sync and whose commands do not run, but `version` (cast server mode). The other known mode is "full". */
+export const SYNC_ONLY = "sync-only";
+
 export type StoredServer = {
   url: string;
   /** Encrypted for this machine (storedFromBearer). Absent until `cast server login`. */
@@ -42,6 +45,12 @@ export type StoredServer = {
   site_url?: string;
   /** The site address the token was issued through, recorded with `site_url`: a site_url edited since is another address, and the token is not sent there. */
   token_site?: string;
+  /**
+   * What this server may have the machine do. `sync-only` keeps its folders' sessions syncing and runs none of its commands but `version`;
+   * `full` (and no field at all) runs the commands a lane admits. Any other value holds the server's commands rather than running them.
+   * Only `cast server mode` writes it, at this machine: nothing the daemon does with a server's answers does (updateStoredServer).
+   */
+  mode?: string;
 };
 
 export type ServerStore = {
@@ -83,7 +92,7 @@ export function serversPath(configDir: string = defaultConfigDir()): string {
 const EMPTY = (): ServerStore => ({ servers: {}, rules: [] });
 
 const TOP_KEYS = new Set(["version", "servers", "rules"]);
-const SERVER_KEYS = new Set(["url", "auth_token", "token_origin", "user_id", "team_id", "web_url", "site_url", "token_site"]);
+const SERVER_KEYS = new Set(["url", "auth_token", "token_origin", "user_id", "team_id", "web_url", "site_url", "token_site", "mode"]);
 const RULE_KEYS = new Set(["path_prefix", "server"]);
 
 /** A key the format does not have is a typo ("Rules") that would otherwise read as no rules at all and send every folder to the default. */
@@ -103,7 +112,7 @@ function parse(text: string): ServerStore {
       if (!entry || typeof entry !== "object" || typeof entry.url !== "string") throw new Error(`server ${name} has no url`);
       onlyKeys(entry, SERVER_KEYS, `server ${name}`);
       const s: StoredServer = { url: entry.url };
-      for (const key of ["auth_token", "token_origin", "user_id", "team_id", "web_url", "site_url", "token_site"] as const) {
+      for (const key of ["auth_token", "token_origin", "user_id", "team_id", "web_url", "site_url", "token_site", "mode"] as const) {
         if (entry[key] === undefined) continue;
         if (typeof entry[key] !== "string") throw new Error(`server ${name}: ${key} is not text`);
         s[key] = entry[key] as string;
@@ -228,13 +237,17 @@ export function withServersLock<T>(configDir: string, fn: () => T): T {
   return withFileLockSync(path.join(configDir, `${SERVERS_FILE}.lock`), fn);
 }
 
-/** Change one stored server's fields, rewriting the file whole, under the lock. Returns false when the server is not stored. */
-export function updateStoredServer(name: string, fields: Partial<StoredServer>, configDir: string = defaultConfigDir(), defaultUrl?: string): boolean {
+/**
+ * Change one stored server's fields, rewriting the file whole, under the lock. Returns false when the server is not stored.
+ * Never the mode: this is what the daemon calls with what a server answered, and a server cannot change its own mode.
+ */
+export function updateStoredServer(name: string, fields: Partial<Omit<StoredServer, "mode">>, configDir: string = defaultConfigDir(), defaultUrl?: string): boolean {
   return withServersLock(configDir, () => {
     const store = readServerStore(configDir, defaultUrl);
     const entry = store.servers[name];
     if (!entry || store.problems.length > 0) return false;
-    store.servers[name] = { ...entry, ...fields };
+    const { mode: _kept, ...safe } = fields as Partial<StoredServer>;
+    store.servers[name] = { ...entry, ...safe };
     writeServerStore(store, configDir, defaultUrl);
     return true;
   });
