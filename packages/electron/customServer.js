@@ -1,6 +1,6 @@
 // A self-hosted Codecast in place of codecast.sh.
 //
-// The person picks it in the app menu (Codecast > Use Another Server…) and
+// The person picks it in the app menu (Codecast > Server > Add Server…) and
 // nowhere else: they type the web app's address in a small local window, then
 // a native dialog names the origin and says it gets the desktop app's native
 // access, with Cancel as the default. No deep link, page IPC or query string
@@ -131,7 +131,7 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 // which main reads off page-title-updated; the native confirm comes after.
 // Not the fragment: Chromium refuses a page's own navigation of a data: URL.
 function serverPromptUrl(current) {
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Use Another Server</title>
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Add Server</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>
   html, body { margin: 0; background: #002b36; color: #93a1a1; font: 13px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; }
@@ -178,7 +178,7 @@ function askAddress(BrowserWindow, current) {
       minimizable: false,
       maximizable: false,
       fullscreenable: false,
-      title: "Use Another Server",
+      title: "Add Server",
       backgroundColor: "#002b36",
       show: false,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },

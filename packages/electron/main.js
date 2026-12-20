@@ -95,7 +95,7 @@ const { createOsPermissions, loadNotificationsAddon } = require("./osPermissions
 const { createComputerPermissions, resolveCli, runCli } = require("./computerPermissions");
 const { createDaemonSetup } = require("./daemonSetup");
 const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
-const { resolveServer, createServerSwitch } = require("./customServer");
+const { resolveServer, createServerSwitch, knownServers } = require("./customServer");
 const { createSettingsFile } = require("./settingsFile");
 const { createDeviceMute } = require("./deviceMute");
 const { createEditUndo } = require("./editUndo");
@@ -175,13 +175,18 @@ const { baseUrl: BASE_URL, customServer: CUSTOM_SERVER } = resolveServer({
 });
 if (CUSTOM_SERVER) process.env[CUSTOM_SERVER_FLAG] = CUSTOM_SERVER;
 else delete process.env[CUSTOM_SERVER_FLAG];
-// Codecast > Use Another Server… and Use codecast.sh: the only way to set a
-// self-hosted server, since its origin gets the bridge.
+// Codecast > Server: the only way to add or pick a self-hosted server, since
+// its origin gets the bridge. Switching relaunches into the chosen server and
+// keeps every server's own sign-in; only Remove clears one server's storage.
 const serverSwitch = createServerSwitch({
   BrowserWindow,
   dialog,
   settings: settingsFile,
   relaunch: () => { app.relaunch(); app.exit(0); },
+  clearStorage: async (origins) => {
+    for (const origin of origins) await session.defaultSession.clearStorageData({ origin });
+  },
+  refresh: () => buildAppMenu(),
   current: CUSTOM_SERVER,
   envUrl: process.env.CODECAST_URL,
 });
@@ -3448,6 +3453,20 @@ async function confirmQuit() {
   }
 }
 
+// Codecast > Server: codecast.sh and each confirmed server as a radio group,
+// Add Server… for a new origin (which asks for its own confirmation), and
+// Remove Server for signing out of one and forgetting it.
+function serverMenu() {
+  const known = knownServers(loadFullSettings());
+  return [
+    { label: "codecast.sh", type: "radio", checked: !CUSTOM_SERVER && !process.env.CODECAST_URL, click: () => serverSwitch.use(null) },
+    ...known.map((origin) => ({ label: origin, type: "radio", checked: origin === CUSTOM_SERVER, click: () => serverSwitch.use(origin) })),
+    { type: "separator" },
+    { label: "Add Server…", click: () => serverSwitch.choose() },
+    ...(known.length ? [{ label: "Remove Server", submenu: known.map((origin) => ({ label: origin, click: () => serverSwitch.forget(origin) })) }] : []),
+  ];
+}
+
 function buildAppMenu() {
   const template = [
     {
@@ -3458,8 +3477,7 @@ function buildAppMenu() {
         { label: "Check for Updates…", click: () => checkForDesktopUpdate({ manual: true }) },
         { type: "separator" },
         { label: "Settings…", accelerator: menuKeys.accelerator("ui.openSettings", "CommandOrControl+,"), click: () => navigateMain("/settings") },
-        { label: "Use Another Server…", click: () => serverSwitch.choose() },
-        ...(CUSTOM_SERVER ? [{ label: "Use codecast.sh", click: () => serverSwitch.reset() }] : []),
+        { label: "Server", submenu: serverMenu() },
         ...(CUSTOM_SERVER ? [{ label: "Access Headers…", click: () => headersEditor.edit() }] : []),
         ...(CUSTOM_SERVER ? [{ label: "Client Certificate…", click: () => certEditor.edit() }] : []),
         { type: "separator" },

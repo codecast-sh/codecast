@@ -212,7 +212,18 @@ function fakeElectron({ packaged = false } = {}) {
       this.hides += 1;
     },
     focus: () => {},
+    relaunches: 0,
+    relaunch() {
+      this.relaunches += 1;
+    },
+    exit() {},
   };
+  // What the shell asked of the app menu and of the native dialogs: each
+  // built menu template, each box shown (answered with `dialogs.answer`, the
+  // index of the button pressed), and each origin whose storage was cleared.
+  const menus = [];
+  const dialogs = { boxes: [], answer: 0 };
+  const cleared = [];
   const BrowserWindow = class extends FakeWindow {
     constructor(options) {
       super(options);
@@ -232,7 +243,8 @@ function fakeElectron({ packaged = false } = {}) {
   const electron = {
     app,
     BrowserWindow,
-    Menu: { buildFromTemplate: () => ({}), setApplicationMenu: noop },
+    Menu: { buildFromTemplate: (template) => { menus.push(template); return {}; }, setApplicationMenu: noop },
+    dialog: { showMessageBox: async (opts) => { dialogs.boxes.push(opts); return { response: dialogs.answer }; } },
     Tray: class {
       setToolTip() {}
       setContextMenu() {}
@@ -267,11 +279,11 @@ function fakeElectron({ packaged = false } = {}) {
         return false;
       }
     },
-    session: { defaultSession: { setPermissionRequestHandler: noop, webRequest: { onHeadersReceived: noop }, flushStorageData() { this.flushes = (this.flushes ?? 0) + 1; } } },
+    session: { defaultSession: { setPermissionRequestHandler: noop, webRequest: { onHeadersReceived: noop }, clearStorageData: async (opts) => { cleared.push(opts.origin); }, flushStorageData() { this.flushes = (this.flushes ?? 0) + 1; } } },
     powerMonitor: { on: noop },
     desktopCapturer: { getSources: async () => [] },
   };
-  return { electron, windows, handlers, listeners, shortcuts, focus };
+  return { electron, windows, handlers, listeners, shortcuts, focus, menus, dialogs, cleared };
 }
 
 /**
