@@ -27,7 +27,7 @@ import { isCam } from "./changeApprovalRows";
 import { withdrawCore } from "../sessionDecisions";
 import { emitNotification } from "../notificationRouter";
 import { escalateIfWaitedOn } from "./cardWaiters";
-import { holdsPauseAuthority } from "@codecast/shared/contracts/deployPause";
+import { releaseCaptainOf } from "./releaseCaptain";
 
 export type CardReason = "judged" | "mechanism" | "review" | "unreadable" | "held";
 /** `also`: others asked the same card beside the holder (a workspace's admins, when no one person owns the area). */
@@ -149,11 +149,8 @@ const OWN_SESSION_SCAN = 50;
 async function mergeAnchorOf(ctx: { db: any }, teamId: Id<"teams">): Promise<any | null> {
   const anchors: any[] = (await ctx.db.query("anchors").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect())
     .filter((a: any) => a.status === "active" && a.conversation_id);
-  const now = Date.now();
-  for (const a of anchors) {
-    if (a.org_role_id && holdsPauseAuthority(await ctx.db.get(a.org_role_id), now)) return a;
-  }
-  return anchors.find((a) => !a.org_role_id) ?? null;
+  const captain = await releaseCaptainOf(ctx, teamId);
+  return (captain && anchors.find((a) => String(a.org_role_id ?? "") === String(captain._id))) ?? anchors.find((a) => !a.org_role_id) ?? null;
 }
 
 /**

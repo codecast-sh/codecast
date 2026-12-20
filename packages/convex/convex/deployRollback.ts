@@ -20,15 +20,8 @@ import { createTaskAs } from "./tasks";
 import { tellRole } from "./pendingMessages";
 import { emitNotification } from "./notificationRouter";
 import { teamTimezone } from "./lib/teamDay";
-import { PAUSE_AUTHORITY_ID, PAUSE_REMIND_MS, inWorkingHours, rollbackEnding } from "@codecast/shared/contracts/deployPause";
-
-/** The team's Release Captain: an active role holding the pause authority, `@release` first. */
-async function releaseCaptainOf(ctx: any, teamId: Id<"teams">): Promise<Doc<"org_roles"> | null> {
-  const now = Date.now();
-  const roles: Doc<"org_roles">[] = (await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).take(200))
-    .filter((r: Doc<"org_roles">) => r.status === "active" && (r.authority ?? []).some((a) => a.id === PAUSE_AUTHORITY_ID && (a.expires_at === undefined || a.expires_at > now)));
-  return roles.find((r) => r.handle === "release") ?? roles[0] ?? null;
-}
+import { releaseCaptainOf } from "./lib/releaseCaptain";
+import { PAUSE_REMIND_MS, inWorkingHours, rollbackEnding } from "@codecast/shared/contracts/deployPause";
 
 export type RollbackResult = {
   deploy: string;

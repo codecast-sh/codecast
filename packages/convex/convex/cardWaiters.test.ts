@@ -263,8 +263,10 @@ describe("a card with no session of its own is asked where merges are answered",
         await ctx.db.insert("anchors", { scope_type: "team", team_id: ids.team, bot_user_id: ids.me, host_user_id: ids.me, conversation_id: conv, name, status: "active", org_role_id: role, created_at: T0 });
         return conv;
       };
-      // Head of People is seated first, so it is the team's first anchor.
+      // Head of People is seated first, so it is the team's first anchor; Ops also holds the pause and sorts before the
+      // captain, but rollbacks go to `@release`, so the card does too.
       await seat("Head of People", "head-of-people", undefined);
+      await seat("Ops", "ops", [{ id: "production-pause", kind: "write", label: "Pause", granted_by: ids.me, granted_at: T0 }]);
       const captainConv = await seat("Release Captain", "release", [{ id: "production-pause", kind: "write", label: "Pause", granted_by: ids.me, granted_at: T0 }]);
       const wf = await ctx.db.insert("workflows", { user_id: ids.me, name: "change", slug: "change", label: "Change", ...GRAPH, created_at: T0, updated_at: T0 });
       // A run with no session of its own, and no pull request row to find a shepherd on.
