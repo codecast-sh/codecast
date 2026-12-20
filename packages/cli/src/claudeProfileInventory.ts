@@ -143,6 +143,9 @@ export const ensureClaudeProfileInventoryFresh = (): Promise<void> => reporter.e
  *  once the server has not been sent it for the resend floor. */
 export const pendingClaudeProfileInventoryPayload = (): DeviceClaudeProfileInventory | undefined => reporter.pending();
 
+/** The last report collected, sent or not: what an extra server shared `profiles` is told (servers/shareOut.ts). */
+export const currentClaudeProfileInventory = (): DeviceClaudeProfileInventory | undefined => reporter.current();
+
 export const markClaudeProfileInventorySent = (hash: string): void => reporter.markSent(hash);
 
 /** Tests only: forget both the collected report and its delivery marker. */

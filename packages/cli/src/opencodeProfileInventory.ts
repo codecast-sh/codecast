@@ -165,6 +165,7 @@ export const pendingOpencodeProfileInventoryPayload = (): DeviceOpencodeProfileI
   const pending = reporter.pending();
   return pending && pending.profiles.length === 0 && sentProfileCount === 0 ? undefined : pending;
 };
+export const currentOpencodeProfileInventory = (): DeviceOpencodeProfileInventory | undefined => reporter.current();
 export const markOpencodeProfileInventorySent = (sent: DeviceOpencodeProfileInventory): void => {
   sentProfileCount = sent.profiles.length;
   reporter.markSent(sent.hash);

@@ -21,6 +21,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { UndeliverableMessageError } from "./terminalHold.js";
 
 /** Which of a machine's two Codex homes a profile's threads live in: the
  *  machine's own (the profile is the account signed in there) or the
@@ -40,6 +41,23 @@ export type ProfileServer<Row> = {
   getProjectInfo?: (conversationId: string, opts?: { strict?: boolean }) => Promise<Row | null>;
   setSessionError?: (conversationId: string, error?: string) => Promise<void>;
 } | null | undefined;
+
+/** A profile a conversation's extra server may not use: it was not shared (cast server share). Terminal for a message being delivered, since a retry meets the same share list. */
+export class ProfileNotSharedError extends UndeliverableMessageError {}
+
+/**
+ * Before a profile launches for a conversation that syncs to an extra server: throws unless that server was shared
+ * this profile. The command's own arguments are checked at admission (servers/lanes.ts); this is the same rule for
+ * the profile a resume or a delivered message reads from the server's own row. Nothing on a single-server machine,
+ * and nothing for a conversation of the default server.
+ */
+export async function assertProfileShared(conversationId: string | undefined, agent: "claude" | "codex" | "opencode", profileId: string): Promise<void> {
+  if (!conversationId) return;
+  // Both loaded only now: the daemon's static graph holds neither (servers/router.ts is a leaf, boot.ts the router's own).
+  if (!(await import("./servers/router.js")).router.current) return;
+  const why = await (await import("./servers/boot.js")).profileGate(conversationId, agent, profileId);
+  if (why) throw new ProfileNotSharedError(`Not launched: ${why}`);
+}
 
 /** The memo keeps the newest of this many answers (what Claude's memo always kept)... */
 const MEMO_LIMIT = 500;
@@ -209,6 +227,8 @@ export interface InventoryReporter<T extends { hash: string }> {
   /** The report to attach to this beat: a changed one, or the last one again
    *  once the server has not been sent it for the resend floor. */
   pending(): T | undefined;
+  /** The last report collected whether or not it was sent, for a server that keeps its own record of what it was sent. */
+  current(): T | undefined;
   markSent(hash: string): void;
   /** Tests only: forget both the collected report and its delivery marker. */
   reset(): void;
@@ -240,6 +260,7 @@ export function createInventoryReporter<T extends { hash: string }>(collect: () 
       if (!cached) return undefined;
       return cached.hash !== lastSentHash || Date.now() - lastSentAt >= RESEND_MS ? cached : undefined;
     },
+    current: () => cached ?? undefined,
     markSent(hash) {
       lastSentHash = hash;
       lastSentAt = Date.now();

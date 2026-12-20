@@ -102,6 +102,11 @@ export function pendingModelInventoryPayload(): DeviceModelInventory | undefined
   return cached && cached.hash !== lastSentHash ? cached : undefined;
 }
 
+/** The last inventory collected, sent or not: what an extra server shared `models` is told (servers/shareOut.ts). */
+export function currentModelInventory(): DeviceModelInventory | undefined {
+  return cached ?? undefined;
+}
+
 /** Record a successful heartbeat delivery so the payload stops riding the beat. */
 export function markModelInventorySent(hash: string): void {
   lastSentHash = hash;

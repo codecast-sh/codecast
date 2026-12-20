@@ -30,6 +30,7 @@ import { extraSecrets, rebuildKnownValues } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
 import { credsFor, router } from "./router.js";
 import { siteOfServer } from "./site.js";
+import { profileRefusal, type ProfileAgent, type ShareSources } from "./shareOut.js";
 
 export { isLaneConfig };
 import { hasTmux, tmuxRunAsync } from "../tmux.js";
@@ -61,7 +62,7 @@ function laneSecrets(entry: StoredServer): string[] {
 }
 
 export function laneEntries(servers: Record<string, StoredServer>): Map<string, LaneEntry> {
-  return new Map(Object.entries(servers).map(([name, s]) => [name, { name, url: s.url, userId: s.user_id, teamId: s.team_id, webUrl: s.web_url, site: siteOfServer(s), mode: s.mode, token: () => laneToken(s), secrets: () => laneSecrets(s) }]));
+  return new Map(Object.entries(servers).map(([name, s]) => [name, { name, url: s.url, userId: s.user_id, teamId: s.team_id, webUrl: s.web_url, site: siteOfServer(s), mode: s.mode, share: s.share, token: () => laneToken(s), secrets: () => laneSecrets(s) }]));
 }
 
 export const POLICY_LOCK_PROBLEM = "your organization's policy sets the server, so extra servers are off";
@@ -384,6 +385,56 @@ export async function releaseHeldLaneClaims(budgetMs?: number): Promise<number> 
   return router.current ? releaseLaneClaims(router.current, { deviceId: deviceId(), bootId: claimBootId }, budgetMs) : 0;
 }
 
+/** The wait a lane's beat gives a collector that has not collected yet: presence never waits longer than this on the first profile scan. */
+const FIRST_COLLECTION_MS = 3_000;
+
+/**
+ * The collectors' own state as the lane's share allowlists read it (shareOut.ts): the inventories the default
+ * server's heartbeat carries, refreshed in the background by the same functions, read whether or not the default has
+ * been acked them. Each module is loaded when a category is first shared, never before.
+ */
+export function collectorSources(config: () => Config | null): ShareSources {
+  return {
+    models: async () => {
+      const m = await import("../modelInventory.js");
+      m.ensureModelInventoryFresh();
+      return m.currentModelInventory();
+    },
+    profiles: async () => {
+      const [claude, codex, opencode] = await Promise.all([import("../claudeProfileInventory.js"), import("../codexProfileInventory.js"), import("../opencodeProfileInventory.js")]);
+      const timeout = new Promise<void>((resolve) => { const t = setTimeout(resolve, FIRST_COLLECTION_MS); t.unref?.(); });
+      await Promise.race([Promise.all([claude.ensureClaudeProfileInventoryFresh(), codex.ensureCodexProfileInventoryFresh(), opencode.ensureOpencodeProfileInventoryFresh()]), timeout]);
+      return { claude: claude.currentClaudeProfileInventory(), codex: codex.currentCodexProfileInventory(), opencode: opencode.currentOpencodeProfileInventory() };
+    },
+    capabilities: async () => {
+      const c = await import("../capabilities/heartbeat.js");
+      c.ensureCapabilityInventoryFresh();
+      return c.currentCapabilityPayload();
+    },
+    settings: async () => {
+      const cfg = config();
+      if (!cfg) return undefined;
+      const { machineSettingValues, normalizeSubagentCaps } = await import("@codecast/shared/contracts");
+      return { ...machineSettingValues(cfg as unknown as Record<string, unknown>), subagents_per_machine: normalizeSubagentCaps(cfg.subagents).per_machine };
+    },
+  };
+}
+
+/**
+ * Why the conversation's server may not launch the `id` profile of `agent` here, or null: the profile was not shared with
+ * it (`profiles` off, or not among the shared ones). A launch reads its profile from the server's row as well as from a
+ * command's arguments, so this is asked where the profile is resolved (profileShared.ts assertProfileShared). Null for
+ * the default server's conversations and on a single-server machine.
+ */
+export async function profileGate(conversationId: string, agent: ProfileAgent, id: string): Promise<string | null> {
+  const routed = router.current;
+  if (!routed) return null;
+  const server = routed.ledger.serverOf(conversationId) ?? DEFAULT_SERVER;
+  if (server === DEFAULT_SERVER) return null;
+  const entry = routed.laneEntry(server);
+  return entry ? profileRefusal(server, entry.share, collectorSources(() => null), agent, id) : null;
+}
+
 /** Start each extra server's heartbeat and command loops. Nothing starts on a single-server machine. */
 export function startLanes(opts: {
   log: (line: string) => void;
@@ -405,6 +456,7 @@ export function startLanes(opts: {
     rules: () => routed.rules(),
     home: () => process.env.HOME || "",
     defaultUrl: () => opts.defaultConfig()?.convex_url,
+    share: collectorSources(opts.defaultConfig),
     machine: async (server) => ({
       version: opts.version, platform: process.platform, pid: process.pid, has_tmux: hasTmux(), device_id: deviceId(), device_label: deviceLabel(),
       boot_id: opts.bootId, device_hostname: await stableHostnameAsync(), ...(await opts.health(owns(server))),

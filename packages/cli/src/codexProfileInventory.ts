@@ -117,5 +117,6 @@ const reporter = createInventoryReporter(collectCodexProfileInventory);
 
 export const ensureCodexProfileInventoryFresh = (): Promise<void> => reporter.ensureFresh();
 export const pendingCodexProfileInventoryPayload = (): DeviceCodexProfileInventory | undefined => reporter.pending();
+export const currentCodexProfileInventory = (): DeviceCodexProfileInventory | undefined => reporter.current();
 export const markCodexProfileInventorySent = (hash: string): void => reporter.markSent(hash);
 export const resetCodexProfileInventoryForTests = (): void => reporter.reset();
