@@ -1601,7 +1601,8 @@ export async function putFleetOn(name: string, now = Date.now()): Promise<FleetS
   }
   if ((await readFleetStoreBlob()) !== bearer.blob) await writeFleetStoreBlob(bearer.blob);
   const before = readFleetState();
-  const profileSince = before?.profile === name ? before.profile_since : now;
+  // After the write: a pane launched before it holds the old account.
+  const profileSince = before?.profile === name ? before.profile_since : Math.max(now, Date.now());
   const state: FleetState = {
     profile: name, via: bearer.via, expires_at: bearer.expires_at, written_at: now,
     ...(profileSince !== undefined ? { profile_since: profileSince } : {}),
@@ -2188,8 +2189,8 @@ export function poolCopyForAccount(name: string): string | null {
   }) ?? null;
 }
 
-/** Switch the fleet: on the fleet store the store is rewritten and every
- *  running session follows it (putFleetOn), the keychain login untouched;
+/** Switch the fleet: on the fleet store the store is rewritten (putFleetOn),
+ *  sessions launched before it restart onto it, the keychain login untouched;
  *  otherwise switchProfile. The one entry point for the daemon and the CLI.
  *  On a pool host, a profile with no share id lands on its pool copy. */
 export async function switchFleetTo(name: string, now = Date.now()): Promise<SwitchResult & { mode: SwitchMode }> {

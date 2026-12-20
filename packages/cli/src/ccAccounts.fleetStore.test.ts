@@ -27,7 +27,7 @@ import {
   getAccountsHeartbeatPayload,
   switchFleetTo,
 } from "./ccAccounts.js";
-import { launchedOnCurrentFleet, paneOnCurrentFleet } from "./ccFleetState.js";
+import { launchedOnCurrentFleet, paneOnCurrentFleet } from "./ccLiveGate.js";
 import { removePoolProfile } from "./ccPool.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
@@ -149,10 +149,11 @@ describe("fleet store (sandboxed $HOME)", () => {
   // account, and a pane counts as following it only when launched since.
   it("records when the store changed account, and a pane launched before then does not follow it", async () => {
     await putFleetOn("live", now);
-    expect(readFleetState()?.profile_since).toBe(now);
+    const onLive = readFleetState()!.profile_since!;
+    expect(onLive).toBeGreaterThanOrEqual(now);
     // Rewriting the same account (a refreshed bearer) is not a change.
     await putFleetOn("live", now + 60_000);
-    expect(readFleetState()?.profile_since).toBe(now);
+    expect(readFleetState()?.profile_since).toBe(onLive);
     const paneOnLive = now + 30_000;
     expect(launchedOnCurrentFleet(paneOnLive, readFleetState())).toBe(true);
 
@@ -164,6 +165,17 @@ describe("fleet store (sandboxed $HOME)", () => {
     expect(launchedOnCurrentFleet(undefined, readFleetState())).toBe(false);
     // A state written before the field existed proves no change.
     expect(launchedOnCurrentFleet(undefined, { profile: "tok", via: "token", expires_at: now, written_at: now })).toBe(true);
+  });
+
+  // The call's `now` is taken before the store is written, and a pane can
+  // launch on the old blob in between (a keychain read, a token refresh).
+  it("stamps the account change after the store is written, not at the call's start", async () => {
+    await putFleetOn("live", now);
+    const callStart = Date.now() - 5_000;
+    const launchedDuringCall = callStart + 1_000;
+    await putFleetOn("tok", callStart);
+    expect(readFleetState()!.profile_since!).toBeGreaterThan(launchedDuringCall);
+    expect(launchedOnCurrentFleet(launchedDuringCall, readFleetState())).toBe(false);
   });
 
   // switch_account keeps a live follower only when it runs on the store's

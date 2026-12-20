@@ -5,8 +5,8 @@ import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
-import { FLEET_GATE_ACCOUNT, paneOnCurrentFleet, type FleetState } from "./ccFleetState.js";
-import type { LiveClaudeSession } from "./ccLiveGate.js";
+import { FLEET_GATE_ACCOUNT, type FleetState } from "./ccFleetState.js";
+import { paneOnCurrentFleet, type LiveClaudeSession } from "./ccLiveGate.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 

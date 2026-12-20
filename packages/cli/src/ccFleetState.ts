@@ -20,9 +20,7 @@ export interface FleetState {
   via: "token" | "login";
   expires_at: number;
   written_at: number;
-  /** When the store last changed account. A claude launched before this still
-   *  holds the previous account's credential (paneHoldsCurrentFleet). Absent
-   *  on a state written before the field existed: unknown. */
+  /** When the store last changed account (ccLiveGate.ts). */
   profile_since?: number;
   /** A copy of the keychain login (fleetStoreLaunches). */
   keychain?: true;
@@ -34,22 +32,4 @@ export function readFleetState(): FleetState | null {
     if (typeof parsed?.profile === "string" && typeof parsed?.expires_at === "number") return parsed;
   } catch {}
   return null;
-}
-
-/** Whether a claude launched on the fleet store at `launchedAt` runs on the
- *  account the store carries now. A running Claude Code keeps the credential it
- *  started with, so a pane launched before the store last changed account still
- *  spends the old one: a continue into it retries the account it parked on. An
- *  unknown launch time counts as before the change; an unknown change time
- *  (an older state file) as no change. */
-export function launchedOnCurrentFleet(launchedAt: number | undefined, state: FleetState | null): boolean {
-  if (state?.profile_since === undefined) return true;
-  return launchedAt !== undefined && launchedAt >= state.profile_since;
-}
-
-/** Whether a live pane runs on the account the fleet store carries now: it
- *  launched on the store (the live gate's account for it) since the store last
- *  changed account. A pane the gate has no record of may hold any account. */
-export function paneOnCurrentFleet(pane: { account?: string; since?: number } | undefined, state: FleetState | null): boolean {
-  return pane?.account === FLEET_GATE_ACCOUNT && launchedOnCurrentFleet(pane.since, state);
 }

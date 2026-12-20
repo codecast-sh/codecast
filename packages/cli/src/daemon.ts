@@ -147,9 +147,10 @@ import {
   seedLiveClaudeSessions,
   setActiveProfileResolver,
   unstampedClaudeHolders,
+  paneOnCurrentFleet,
   type LiveClaudeSession,
 } from "./ccLiveGate.js";
-import { paneOnCurrentFleet, readFleetState } from "./ccFleetState.js";
+import { readFleetState } from "./ccFleetState.js";
 import {
   startAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
