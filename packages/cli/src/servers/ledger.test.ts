@@ -73,8 +73,12 @@ describe("ServerLedger", () => {
   test("ids a server's feed handed out are remembered for this process only", () => {
     const l = new ServerLedger(file);
     l.remember("msg1", "lab");
-    expect(l.serverOf("msg1")).toBe("lab");
-    expect(new ServerLedger(file).serverOf("msg1")).toBeUndefined();
+    expect(l.serverOfFeed("msg1")).toBe("lab");
+    // A feed record is not a pin: it never says where a conversation's own calls go.
+    expect(l.serverOf("msg1")).toBeUndefined();
+    l.remember("conv9", "lab");
+    expect(l.serverOf("conv9")).toBeUndefined();
+    expect(new ServerLedger(file).serverOfFeed("msg1")).toBeUndefined();
   });
 
   test("pinAll writes one line per new entry and leaves earlier pins alone", () => {

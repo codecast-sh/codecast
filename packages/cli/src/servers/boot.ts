@@ -156,6 +156,18 @@ export function createDaemonSync(opts: {
   return routed.asSyncService();
 }
 
+/**
+ * Pin every session the daemon's conversation cache names that no ledger line does, each time the daemon saves
+ * the cache: a session an agent switch or a fork just made belongs to its conversation's server (the default's
+ * when the conversation is not pinned), so the calls that name only the session (counts, browser tabs, resource
+ * reports) go there at once and not to the default until the next restart. Nothing on a single-server machine,
+ * and nothing while the ledger cannot be read.
+ */
+export function pinCachedSessions(cache: Record<string, string>): void {
+  const routed = router.current;
+  if (routed && !routed.ledger.unreadable) routed.ledger.pinMissing(cache, DEFAULT_SERVER);
+}
+
 /** The address and token of the server a conversation syncs to, for a call made through a client of its own (one built from config.json would be the default's). Undefined for a default session. */
 function targetFor(conversationId: string): { convexUrl: string; token: string } | undefined {
   const name = router.current?.ledger.serverOf(conversationId);

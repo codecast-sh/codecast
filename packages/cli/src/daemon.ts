@@ -10653,7 +10653,7 @@ function saveConversationCache(cache: ConversationCache): void {
   fs.writeFileSync(cacheFile, JSON.stringify(cache, null, 2));
   try {
     const stat = fs.statSync(cacheFile);
-    conversationCacheMemo = { data: cache, mtimeMs: stat.mtimeMs, size: stat.size };
+    conversationCacheMemo = { data: cache, mtimeMs: stat.mtimeMs, size: stat.size }; void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {});
   } catch {
     conversationCacheMemo = null;
   }

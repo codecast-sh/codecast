@@ -6,7 +6,7 @@ import { MuxSubscriptionClient, type LaneAccess } from "./mux.js";
 
 type Sub = { server: string; name: string; args: any; cb: (v: any) => void; onError?: (e: unknown) => void; closed: boolean };
 
-function setup(rejected: string[] = []) {
+function setup(rejected: string[] = [], pins: Map<string, string> = new Map([["c2", "work"]])) {
   const subs: Sub[] = [];
   const remembered = new Map<string, string>();
   const logs: string[] = [];
@@ -28,6 +28,7 @@ function setup(rejected: string[] = []) {
     userId: (n) => (n === "default" ? "u-d" : "u-w"),
     serverFor: () => "default",
     remember: (id, server) => remembered.set(id, server),
+    owner: (conversationId) => pins.get(conversationId),
     isRejected: (n) => rejected.includes(n),
     noteRejected: (n) => noted.push(n),
     log: (l) => logs.push(l),
@@ -47,7 +48,8 @@ describe("the feed subscriptions", () => {
     subs[1].cb([{ _id: "m2", conversation_id: "c2" }]);
     expect((seen.at(-1) as any[]).map((r) => r._id)).toEqual(["m1", "m2"]);
     expect(remembered.get("m2")).toBe("work");
-    expect(remembered.get("c1")).toBe("default");
+    // Only a pin says where a conversation's calls go: a row naming one remembers the row, never the conversation.
+    expect(remembered.has("c1") || remembered.has("c2")).toBe(false);
   });
 
   test("a query that is not a feed is the default server's alone", () => {

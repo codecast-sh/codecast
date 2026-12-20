@@ -318,7 +318,7 @@ export class RoutedSync {
   serverFor(ids: readonly string[], method: string, folder?: string, paths: readonly string[] = []): string {
     const found = new Set<string>();
     for (const v of ids) {
-      const hit = this.deps.ledger.serverOf(v);
+      const hit = this.deps.ledger.serverOf(v) ?? this.deps.ledger.serverOfFeed(v);
       if (hit) found.add(hit);
     }
     for (const v of paths) {
@@ -349,7 +349,7 @@ export class RoutedSync {
 
   /** The server an image's storage id is fetched from: its conversation's, else the server that handed the id out. Unknown is refused, never the default's. */
   serverForImage(storageId: string, conversationId?: string): string {
-    const owner = (conversationId ? this.deps.ledger.serverOf(conversationId) : undefined) ?? this.deps.ledger.serverOf(storageId);
+    const owner = (conversationId ? this.deps.ledger.serverOf(conversationId) : undefined) ?? this.deps.ledger.serverOfFeed(storageId);
     if (owner) return owner;
     if (conversationId) return DEFAULT_SERVER;
     throw new ServerConfigError("this file's server is not known (no conversation was named and no server handed out its id since this daemon started), so it is not asked of any server");
@@ -402,6 +402,7 @@ export class RoutedSync {
       userId: (name) => (name === DEFAULT_SERVER ? this.deps.defaultIdentity.userId : this.laneEntry(name)?.userId),
       serverFor: (values, what) => { const named = namedBy(what, values); return this.serverFor(named.ids, what, undefined, named.paths); },
       remember: (id, name) => this.deps.ledger.remember(id, name),
+      owner: (conversationId) => this.deps.ledger.serverOf(conversationId),
       isRejected: (name) => this.isRejected(name),
       noteRejected: (name) => this.noteRejected(name),
       log: this.deps.log,

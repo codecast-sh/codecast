@@ -42,6 +42,17 @@ describe("daemon call sites", () => {
     expect(source).toContain('await releaseHeldCommandClaims(shutdownConfig) + await (await import("./servers/boot.js")).releaseHeldLaneClaims()');
   });
 
+  test("every save of the conversation cache pins the sessions it names, which is where an agent switch and a fork write theirs", () => {
+    const save = source.slice(source.indexOf("function saveConversationCache("), source.indexOf("let projectMapCache"));
+    expect(save).toContain('import("./servers/boot.js").then((m) => m.pinCachedSessions(cache))');
+    // The agent switch and the fork paths write their new session into the cache and save it: no path of its own to pin.
+    for (const write of ["cache[newSessionId] = conversationId;", "cache[realForkId] = conversationId;", "cache[nativeId] = conversationId;"]) {
+      const at = source.indexOf(write);
+      expect(at, write).toBeGreaterThan(0);
+      expect(source.slice(at, at + 120), write).toContain("saveConversationCache(cache);");
+    }
+  });
+
   test("herd titles are asked only about the default's sessions, and repository reads for another server's folders are not answered", () => {
     expect(source).toContain('herdTitles.refresh((await import("./servers/boot.js")).defaultIds(');
     expect(source).toContain("if (!(await mayAnswerLocalRead(request))) continue;");

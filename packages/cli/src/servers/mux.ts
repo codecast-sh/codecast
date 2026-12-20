@@ -34,6 +34,8 @@ export type LaneAccess = {
   /** The server a call's arguments belong to (ledger, then default). Throws when they span two. */
   serverFor: (values: unknown[], what: string) => string;
   remember: (id: string, server: string) => void;
+  /** The server a conversation is pinned to, or undefined when none is. */
+  owner: (conversationId: string) => string | undefined;
   isRejected: (name: string) => boolean;
   noteRejected: (name: string) => void;
   log: (line: string) => void;
@@ -53,19 +55,43 @@ export function argsFor(access: LaneAccess, server: string, args: any): any {
   return out;
 }
 
+const droppedRows = new Set<string>();
+
+/**
+ * What a server's feed may hand the daemon. A row for a conversation is for
+ * that conversation's server only: one pinned to another server is dropped,
+ * and so is one from an extra server for a conversation nobody has pinned to
+ * it, so a server cannot type into a session it does not own by naming it.
+ * The ids of the rows kept are remembered against the server that sent them
+ * (a message, a file) so the answer goes back to it. A conversation id is never
+ * remembered: only a pin says where a conversation's own calls go.
+ */
 function note(access: LaneAccess, server: string, rows: unknown): unknown {
   if (!Array.isArray(rows)) return rows;
-  return rows.map((row) => {
-    if (!row || typeof row !== "object") return row;
+  const kept: unknown[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") { kept.push(row); continue; }
     const r = row as Record<string, unknown>;
+    if (typeof r.conversation_id === "string") {
+      const owner = access.owner(r.conversation_id);
+      if (owner ? owner !== server : server !== DEFAULT_SERVER) {
+        const key = `${server}:${r.conversation_id}`;
+        if (!droppedRows.has(key)) {
+          if (droppedRows.size > 1_000) droppedRows.clear();
+          droppedRows.add(key);
+          access.log(`[SERVERS] ${server}: a feed row for conversation ${r.conversation_id.slice(0, 12)} is dropped: it syncs to ${owner ?? "no server this machine pinned it to"}, not ${server}`);
+        }
+        continue;
+      }
+    }
     if (typeof r._id === "string") access.remember(r._id, server);
-    if (typeof r.conversation_id === "string") access.remember(r.conversation_id, server);
     // A storage id is only good on the server that holds the file.
     for (const id of [r.image_storage_id, ...(Array.isArray(r.image_storage_ids) ? r.image_storage_ids : [])]) if (typeof id === "string") access.remember(id, server);
-    if (server === DEFAULT_SERVER) return row;
+    if (server === DEFAULT_SERVER) { kept.push(row); continue; }
     const { spread_next: _next, ...rest } = r;
-    return rest;
-  });
+    kept.push(rest);
+  }
+  return kept;
 }
 
 export class MuxHttpClient {

@@ -81,9 +81,18 @@ export class ServerLedger {
     return this.conversations.get(conversationId);
   }
 
-  /** The server an id belongs to: a session, a conversation or a feed id, exactly as given. Never a lookup inside free text. */
+  /**
+   * The server a conversation or session is pinned to, exactly as given: only what a pin says, never a lookup
+   * inside free text and never a feed record, which only says who handed an id out and must not decide where a
+   * conversation's own calls go.
+   */
   serverOf(value: string): string | undefined {
-    return this.conversations.get(value) ?? this.sessions.get(value) ?? this.feed.get(value);
+    return this.conversations.get(value) ?? this.sessions.get(value);
+  }
+
+  /** The server that handed out an id of its own (a pending message, a permission, a command, a stored file) since this process started. */
+  serverOfFeed(value: string): string | undefined {
+    return this.feed.get(value);
   }
 
   /** The server of the session whose id a file path holds (a transcript is named by its session). For a value known to be a path, never for text. */
@@ -162,6 +171,22 @@ export class ServerLedger {
   pinAll(pairs: ReadonlyArray<readonly [string, string]>, server: string): void {
     const rows: object[] = [];
     for (const [sessionId, conversationId] of pairs) {
+      const settled = this.sessions.get(sessionId) ?? (conversationId ? this.conversations.get(conversationId) : undefined) ?? server;
+      if (!this.sessions.has(sessionId)) { this.sessions.set(sessionId, settled); rows.push({ session: sessionId, server: settled }); }
+      if (conversationId && !this.conversations.has(conversationId)) { this.conversations.set(conversationId, settled); rows.push({ conversation: conversationId, server: settled }); }
+    }
+    if (rows.length > 0) { this.version++; this.append(rows); }
+  }
+
+  /**
+   * Pin every session of `cache` (session id to conversation id) that no line names yet: to its conversation's
+   * server when that is pinned, else to `server`. Nothing already pinned moves. One append, and none when nothing is new.
+   */
+  pinMissing(cache: Readonly<Record<string, string>>, server: string): void {
+    const rows: object[] = [];
+    for (const sessionId in cache) {
+      const conversationId = cache[sessionId];
+      if (this.sessions.has(sessionId) && (!conversationId || this.conversations.has(conversationId))) continue;
       const settled = this.sessions.get(sessionId) ?? (conversationId ? this.conversations.get(conversationId) : undefined) ?? server;
       if (!this.sessions.has(sessionId)) { this.sessions.set(sessionId, settled); rows.push({ session: sessionId, server: settled }); }
       if (conversationId && !this.conversations.has(conversationId)) { this.conversations.set(conversationId, settled); rows.push({ conversation: conversationId, server: settled }); }

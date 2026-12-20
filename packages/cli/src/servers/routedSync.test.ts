@@ -192,8 +192,10 @@ describe("tokens stay with their own server", () => {
   });
 
   test("the feeds are read from every server, each with its own token, and the answer goes back to the server that sent the message", async () => {
-    answers = (o, p) => (p === "pendingMessages:getPendingMessagesForDaemon" ? [{ _id: `msg-${o}`, conversation_id: "c", content: "x", spread_next: "s" }] : null);
+    answers = (o, p) => (p === "pendingMessages:getPendingMessagesForDaemon" ? [{ _id: `msg-${o}`, conversation_id: `c-${o}`, content: "x", spread_next: "s" }] : null);
     const svc = boot();
+    routedSync()!.ledger.pin(undefined, `c-${WORK.url}`, "work");
+    routedSync()!.ledger.pin(undefined, `c-${LAB.url}`, "lab");
     const rows = (await svc.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, { api_token: ME.token, device_id: "d1", spread_after: "cursor" })) as any[];
     expect(rows.map((r) => r._id).sort()).toEqual([`msg-${LAB.url}`, `msg-${ME.url}`, `msg-${WORK.url}`].sort());
     expect(rows.filter((r) => r.spread_next).map((r) => r._id)).toEqual([`msg-${ME.url}`]);
@@ -207,6 +209,7 @@ describe("tokens stay with their own server", () => {
   test("an image a lane's message carries is fetched from that lane, and an upload for its conversation goes there too", async () => {
     answers = (o, p) => (p === "pendingMessages:getPendingMessagesForDaemon" && o === LAB.url ? [{ _id: "m-lab", conversation_id: "conv-lab", content: "x", image_storage_ids: ["st-lab"] }] : null);
     const svc = boot();
+    routedSync()!.ledger.pin(undefined, "conv-lab", "lab");
     await svc.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, { api_token: ME.token, device_id: "d1" });
     seen.length = 0;
     await svc.getImageUrl("st-lab");
