@@ -7,7 +7,7 @@ import { verifyApiToken } from "./apiTokens";
 import { matchHandle } from "@codecast/shared/chat";
 import { decisionSuperseded, newLineMemo } from "./lib/superseded";
 import { userMayRead } from "./lib/decisionAccess";
-import { classifyStaleCards, type CardFacts, type StaleCard } from "@codecast/shared/contracts/staleCards";
+import { classifyStaleCards, isTypedWords, type CardFacts, type StaleCard } from "@codecast/shared/contracts/staleCards";
 
 type Ctx = { db: any };
 
@@ -46,18 +46,28 @@ async function closedAt(ctx: Ctx, taskId: Id<"tasks">, memo: Map<string, Promise
   return memo.get(key)!;
 }
 
-/** When a session-asked card's session went on working: its first assistant message after a new prompt that came after
- *  the ask and before `before`. Undefined for a run's or codecast's card, whose session is not the asker. */
-async function movedOnAt(ctx: Ctx, d: Doc<"session_decisions">, before: number): Promise<number | undefined> {
-  if (d.workflow_run_id || d.approval_card) return undefined;
-  const prompt = await ctx.db.query("messages")
-    .withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", d.conversation_id).eq("nav_prompt", true).gt("timestamp", d.created_at).lt("timestamp", before))
-    .first();
-  if (!prompt) return undefined;
-  const reply = await ctx.db.query("messages")
-    .withIndex("by_conversation_role_timestamp", (q: any) => q.eq("conversation_id", d.conversation_id).eq("role", "assistant").gt("timestamp", prompt.timestamp).lt("timestamp", before))
-    .first();
-  return reply?.timestamp;
+const PROMPT_SCAN = 500;
+
+/** When the person's own words about a card first reached the record between its ask and `before`: a prompt they typed
+ *  into its asking session (not a run's or codecast's card, whose session is not the asker), or a comment they left
+ *  on its page, delivered to the session or not (sd-7325's answer never was). */
+async function personSaidAt(ctx: Ctx, d: Doc<"session_decisions">, personId: Id<"users">, before: number): Promise<number | undefined> {
+  const at: number[] = [];
+  if (!d.workflow_run_id && !d.approval_card) {
+    // A lead's thread can take hundreds of worker reports while a card waits; past PROMPT_SCAN the read stops short.
+    const prompts: Doc<"messages">[] = await ctx.db.query("messages")
+      .withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", d.conversation_id).eq("nav_prompt", true).gt("timestamp", d.created_at).lt("timestamp", before))
+      .take(PROMPT_SCAN);
+    const typed = prompts.find((m) => isTypedWords(m.content));
+    if (typed) at.push(typed.timestamp);
+  }
+  const page = d.report_slug ? await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", d.report_slug)).first() : null;
+  if (page) {
+    const said = (await ctx.db.query("artifact_comments").withIndex("by_artifact", (q: any) => q.eq("artifact_id", page._id).gt("created_at", d.created_at).lt("created_at", before)).collect())
+      .find((c: Doc<"artifact_comments">) => c.author_user_id === personId);
+    if (said) at.push(said.created_at);
+  }
+  return at.length ? Math.min(...at) : undefined;
 }
 
 function factsOf(d: Doc<"session_decisions">): CardFacts {
@@ -106,7 +116,7 @@ export async function staleCardsOf(ctx: Ctx, personId: Id<"users">, from: number
   for (const d of rows) {
     const f = factsOf(d);
     if (d.task_id) f.task_closed_at = await closedAt(ctx, d.task_id, closedMemo);
-    if (d.status === "dismissed" && f.resolved_by_person && d.resolved_at) f.moved_on_at = await movedOnAt(ctx, d, d.resolved_at);
+    if (d.status === "dismissed" && f.resolved_by_person && d.resolved_at) f.person_said_at = await personSaidAt(ctx, d, personId, d.resolved_at);
     if (d.status === "pending" && d.workflow_run_id) {
       const run: Doc<"workflow_runs"> | null = await ctx.db.get(d.workflow_run_id);
       const waits = run?.status === "paused" && (!d.gate_node_id || run.gate_node_id === d.gate_node_id);
