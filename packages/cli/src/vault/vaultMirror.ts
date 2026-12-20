@@ -257,6 +257,14 @@ export class VaultMirror {
     return registeredVaults(this.opts.configDir).filter((v) => v.mirror === true);
   }
 
+  /** Whether this machine's server may be told about a vault's folder: set at the start of each cycle (servers/scope.ts). */
+  private mayTell: (folder: string) => boolean = () => true;
+
+  /** The mirrored vaults this server may be told about. A vault under a folder another server's rule owns is neither scanned, watched nor pushed here, and its existing copy is left as it is. */
+  private pushableVaults(): VaultInfo[] {
+    return this.mirroredVaults().filter((v) => this.mayTell(v.root));
+  }
+
   /** Start the periodic full scan. Nothing is pushed for a vault whose mirror
    *  is off, so this is a no-op on a machine that never opted in. */
   start(): void {
@@ -282,7 +290,7 @@ export class VaultMirror {
     if (this.timers.has(vaultId)) return;
     const timer = setTimeout(() => {
       this.timers.delete(vaultId);
-      const vault = this.mirroredVaults().find((v) => v.id === vaultId);
+      const vault = this.pushableVaults().find((v) => v.id === vaultId);
       if (vault) void this.syncVault(vault, { full: false });
     }, this.eventDebounceMs);
     timer.unref?.();
@@ -290,8 +298,9 @@ export class VaultMirror {
   }
 
   async syncAll(): Promise<void> {
+    this.mayTell = (await import("../servers/scope.js")).diskScope(this.opts.configDir).folder;
     await this.reconcileDisabled();
-    const mirrored = this.mirroredVaults();
+    const mirrored = this.pushableVaults();
     this.reconcileWatches(mirrored);
     for (const vault of mirrored) {
       await this.syncVault(vault, { full: true });

@@ -303,6 +303,8 @@ export function registerCloudCommand(program: Command): void {
     .option("--leave-out <paths>", "Comma-separated home-relative paths to add to cloud_mirror_exclude first (the answer to a context over the cap)")
     .action((conversationId: string, opts: { device?: string; host?: string; workspace?: string; from?: string; leaveOut?: string }) => reportContextTooLarge(async () => {
       if (opts.leaveOut) addCloudMirrorExcludes(opts.leaveOut.split(","));
+      const refused = (await import("../servers/resolve.js")).refusalForOtherServer({ conversationId }, "cloud hosts");
+      if (refused) { console.error(refused); process.exit(1); }
       const { client, token, api } = await convexClient();
       const target = await client.query(api.cloud.placementTarget, { api_token: token, conversation_id: conversationId });
       if (!target) {

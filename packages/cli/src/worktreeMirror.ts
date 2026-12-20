@@ -228,6 +228,8 @@ export async function publishWorktrees(cwd: string): Promise<void> {
     const config = readAuthConfig(defaultConfigDir());
     const root = await mainRootFor(cwd);
     if (!config?.auth_token || !config.convex_url || !root) return;
+    // A checkout under a folder another server's rule owns is not published to this one (servers/scope.ts).
+    if (!(await import("./servers/scope.js")).diskScope(defaultConfigDir()).folder(root)) return;
     const sessions = readLocalConversationMap();
     const mirror = await buildWorktreeMirror(root, { device_id: deviceId(), device_label: deviceLabel(), resolveSession: (id) => sessions[id] });
     if (!mirror) return;

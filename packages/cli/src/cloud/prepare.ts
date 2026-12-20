@@ -631,6 +631,10 @@ export interface PrepareCloudHostOptions {
  */
 export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<PreparedHost> {
   const log = opts.onProgress ?? (() => {});
+  // A cloud host belongs to the default server's account: a folder another server's rule owns is refused here, never sent to it.
+  const { refusalForOtherServer } = await import("../servers/resolve.js");
+  const refused = refusalForOtherServer({ folder: opts.repoRoot }, "cloud hosts") ?? refusalForOtherServer({ folder: opts.seedCwd }, "cloud hosts");
+  if (refused) throw new Error(refused);
   cloudCopyFiles(opts.seedCwd);
   const cloud = opts.hostArg ? resolveCloudHost(opts.hostArg) : await defaultCloudHost();
   opts.onStep?.("wake");

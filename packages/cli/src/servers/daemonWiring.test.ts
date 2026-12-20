@@ -1,0 +1,90 @@
+// The daemon's own call sites that feed the per-server filters. daemon.ts is
+// too large to boot in a test, so these read its source the way the other
+// daemon.*.test.ts guards do: each line below is where a ruled folder's work
+// would reach the default server (or a lane's lease would be dropped) if it
+// went back to the plain call.
+
+import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const source = fs.readFileSync(path.join(import.meta.dir, "..", "daemon.ts"), "utf8");
+const lineWith = (needle: string) => source.split("\n").filter((l) => l.includes(needle));
+
+// What each line below does is tested where it lives, against the real modules
+// (admit.test.ts, boot.test.ts, routing.test.ts, reload.test.ts, hold.test.ts):
+// these only keep daemon.ts calling them, since it is too large to boot here.
+describe("daemon call sites", () => {
+  test("every delivered command, the default's too, goes through the admission check before it runs", () => {
+    expect(source).toContain('const fresh = (await (await import("./servers/boot.js")).admitCommands(cmds, config, log)).filter(');
+  });
+
+  test("run_cast's own decide guard, which runs with no router too, finds the subcommand past flags and a --server value", () => {
+    const guard = source.match(/argv\.find\(\(a, i\) => [^\n]*?\) === "decide"/)?.[0];
+    expect(guard).toBeDefined();
+    const isDecide = new Function("argv", `return ${guard};`) as (argv: string[]) => boolean;
+    for (const argv of [["decide"], ["--server", "default", "decide"], ["--server=default", "decide", "--run"], ["--", "decide"]]) expect(isDecide(argv)).toBe(true);
+    expect(isDecide(["task", "decide"])).toBe(false);
+  });
+
+  test("a run_cast child is told the default server by the environment, which the CLI's own folder choice does not override", () => {
+    expect(source).toContain('const env = (await import("./servers/boot.js")).routedEnv(personEnv());');
+  });
+
+  test("a started session reads its stable context with the config the command was delivered with, unless it is a lane's", () => {
+    expect(source).toContain('const stableConfig = (await import("./servers/boot.js")).commandConfig(config, activeConfig);');
+    expect(source).toContain("stableLaunchOptions(stableConfig, cwd, stablePrefs, conversationId)");
+  });
+
+  test("a log line goes out with its metadata, and a files fetch names the conversation it belongs to", () => {
+    expect(source).toContain("logBelongsToDefault(message, metadata)");
+    expect(source).toContain("svc.getImageUrl(storageId, conversationId)");
+    expect(source).toContain("syncService.getImageUrl(storageId, conversationId)");
+    expect(source).toContain("downloadImage(storageId, syncService, msg.conversation_id)");
+    expect(source).toContain("syncService.getImageUrl(id, msg.conversation_id)");
+    expect(source).toContain("syncService.getImageUrl(id, conversationId)");
+  });
+
+  test("a daemon that booted with one server restarts when servers.json appears", () => {
+    expect(source).toContain(`conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared") });`);
+  });
+
+  test("a lease taken from a lane is recorded for that lane, and every lane's is handed back on a graceful stop", () => {
+    expect(source).toContain('(await import("./servers/boot.js")).holdClaim(config, commandId, holdClaim)');
+    expect(source).toContain('await releaseHeldCommandClaims(shutdownConfig) + await (await import("./servers/boot.js")).releaseHeldLaneClaims()');
+  });
+
+  test("every save of the conversation cache pins the sessions it names, which is where an agent switch and a fork write theirs", () => {
+    const save = source.slice(source.indexOf("function saveConversationCache("), source.indexOf("let projectMapCache"));
+    // On a line of its own after the memo assignment (the daemon's static graph is at its file ceiling, so no leaf can be imported for it), not joined onto it.
+    expect(save).toContain('size: stat.size };\n    // Sessions the cache gains belong to their conversation\'s server: pinned now, nothing on a single-server machine (servers/boot.ts).\n    void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {});\n');
+    // The agent switch and the fork paths write their new session into the cache and save it: no path of its own to pin.
+    for (const write of ["cache[newSessionId] = conversationId;", "cache[realForkId] = conversationId;", "cache[nativeId] = conversationId;"]) {
+      const at = source.indexOf(write);
+      expect(at, write).toBeGreaterThan(0);
+      expect(source.slice(at, at + 120), write).toContain("saveConversationCache(cache);");
+    }
+  });
+
+  test("herd titles are asked only about the default's sessions, and repository reads for another server's folders are not answered", () => {
+    expect(source).toContain('herdTitles.refresh((await import("./servers/boot.js")).defaultIds(');
+    expect(source).toContain("if (!(await mayAnswerLocalRead(request))) continue;");
+  });
+});
+
+describe("command call sites", () => {
+  const read = (rel: string) => fs.readFileSync(path.join(import.meta.dir, "..", rel), "utf8");
+
+  test("cast repair and health --reconcile ask the server only about its own sessions and folders", () => {
+    const index = read("index.ts");
+    expect(index).toContain("fixes.filter((f) => inScope(f.sessionId, f.actualPath))");
+    expect(index.match(/\(await import\("\.\/servers\/scope\.js"\)\)\.diskFilter\(\)/g)).toHaveLength(2);
+  });
+
+  test("cast cloud start refuses a conversation that syncs to another server before it opens a client", () => {
+    const cloud = read("cloud/cli.ts");
+    const refusal = cloud.indexOf('refusalForOtherServer({ conversationId }, "cloud hosts")');
+    expect(refusal).toBeGreaterThan(0);
+    expect(refusal).toBeLessThan(cloud.indexOf("await convexClient()", refusal));
+  });
+});

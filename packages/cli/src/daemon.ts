@@ -131,7 +131,7 @@ import { hashPath } from "./hash.js";
 import { GIT_PLANE_REPORT_CAP, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
-import { answerLocalRead, buildRepoMirror, refsFingerprint, repositoryKeyFor, shouldSendDecline, type LocalReadRequest } from "./repoMirror.js";
+import { answerLocalRead, buildRepoMirror, mayAnswerLocalRead, refsFingerprint, repositoryKeyFor, shouldSendDecline, type LocalReadRequest } from "./repoMirror.js";
 import { GitActivityPass, GitActivityTailer } from "./gitActivity.js";
 import { deviceGitPubkey, ensureDeviceGitKey, gitEnvFor } from "./gitIdentity.js";
 import {
@@ -727,9 +727,9 @@ async function resolveResumeCwdOrRefuse(opts: {
         }
       : undefined,
   });
-  if (local) return resumableIn(conversationId, local) ? local : null;
+  if (local) return resumableIn(conversationId, local) && !(await (await import("./servers/boot.js")).placeRefusal(conversationId, local, "resume_session", log)) ? local : null;
   const recorded = opts.cwdOverride || opts.recordedCwd;
-  return conversationId && recorded ? fetchFolderFromPeers(conversationId, recorded) : null;
+  return conversationId && recorded ? fetchFolderFromPeers(conversationId, recorded).then(async (dir) => dir && await (await import("./servers/boot.js")).placeRefusal(conversationId, dir, "resume_session", log) ? null : dir) : null;
 }
 
 // A session this machine owns whose folder is only on another of the owner's
@@ -839,7 +839,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
           .catch((e) => log(`[FOLDER] peer link not recorded: ${e instanceof Error ? e.message : String(e)}`));
       },
       download: async (storageId, signal) => {
-        const url = await svc.getImageUrl(storageId);
+        const url = await svc.getImageUrl(storageId, conversationId);
         if (!url) return null;
         const timeout = AbortSignal.timeout(5 * 60_000);
         const res = await fetch(url, { signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
@@ -1829,7 +1829,7 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
   const run: any = await fetch(`${siteUrl}/cli/workflow-runs/get`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: apiToken, run_id: runId }) })
     .then((resp) => resp.json() as any).then((data) => data?.run ?? null).catch(() => null);
   const way = await clearWayForAttempt(runId, runAttempt(run));
-  if (way.heldBy) return { error: `run ${runId} is already driven by pid ${way.heldBy}` };
+  if (way.heldBy || !(await import("./servers/boot.js")).defaultOwnsRun(run?.session_id, run?.project_path)) return { error: way.heldBy ? `run ${runId} is already driven by pid ${way.heldBy}` : `run ${runId} belongs to another server's folder or session, so this machine does not run it for the default server` };
   if (way.stopped) log(`[WORKFLOW] ${runId}: stopped pid ${way.stopped}, its runner from an attempt that ended, to start the attempt it is on now`);
   if (!hasTmux()) return { error: "tmux is not installed" };
   const tmuxSession = runPaneName(runId);
@@ -1958,7 +1958,7 @@ async function flushRemoteLogsViaHttp(): Promise<void> {
   const token = remoteLogToken();
   if (!siteUrl || !token) return;
 
-  const logsToSend = remoteLogQueue.splice(0, 100);
+  const logsToSend = (await import("./servers/boot.js")).uploadableLogs(remoteLogQueue.splice(0, 100));
   const logsWithMeta = logsToSend.map(l => ({
     ...l,
     daemon_version: daemonVersion,
@@ -1987,7 +1987,7 @@ function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog
   const token = remoteLogToken();
   if (!siteUrl || !token) return;
 
-  fetch(`${siteUrl}/cli/log`, {
+  void import("./servers/boot.js").then(({ logBelongsToDefault }) => logBelongsToDefault(message, metadata) ? fetch(`${siteUrl}/cli/log`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1999,7 +1999,7 @@ function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog
       platform,
     }),
     signal: AbortSignal.timeout(10_000),
-  }).catch(() => {});
+  }) : undefined).catch(() => {});
 }
 
 const IDLE_DEBOUNCE_MS = 5_000;
@@ -4039,7 +4039,7 @@ async function executeCommandBatch(
   config: Config,
   source: string,
 ): Promise<void> {
-  const fresh = cmds.filter((c) => !processedCommandIds.has(c.id) && !processedPollCommandIds.has(c.id));
+  const fresh = (await (await import("./servers/boot.js")).admitCommands(cmds, config, log)).filter((c) => !processedCommandIds.has(c.id) && !processedPollCommandIds.has(c.id));
   if (fresh.length === 0) return;
   for (const cmd of fresh) {
     processedCommandIds.add(cmd.id);
@@ -4281,7 +4281,7 @@ export function freezeBeatFields(freeze: LoopFreezeSummary): {
   };
 }
 
-async function syncHealthFields(): Promise<{
+async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
   pending_sync_count: number;
   oldest_pending_ms: number;
   pending_sync_messages: number;
@@ -4299,7 +4299,7 @@ async function syncHealthFields(): Promise<{
   boot_pacing_reason: string;
 }> {
   const { readStuckSyncs } = await import("./syncHealth.js");
-  const health = retryQueueRef?.getHealth(readStuckSyncs());
+  const health = retryQueueRef?.getHealth(readStuckSyncs(), owns ?? (await import("./servers/boot.js")).defaultOwns());
   return {
     pending_sync_count: health?.pending ?? 0,
     oldest_pending_ms: health?.oldestPendingMs ?? 0,
@@ -5980,7 +5980,7 @@ async function sendHeartbeat(): Promise<void> {
     // the fetch aborted before the first byte left, the outage clock read
     // "backend down", and self-heal restarted a healthy daemon every half
     // hour (2026-09-15). The timer bounds the network round trip only.
-    const body = JSON.stringify({
+    const body = JSON.stringify((await import("./servers/boot.js")).defaultBeat({
         api_token: config.auth_token,
         version: daemonVersion || "unknown",
         platform,
@@ -6068,7 +6068,7 @@ async function sendHeartbeat(): Promise<void> {
         // This machine's place on its tailnet (peer-transport.md); null when it is on none.
         tailnet,
         ...await syncHealthFields(),
-    });
+    }));
     // Bound the request: an untimed fetch here can hang indefinitely (observed
     // on a long-running daemon), starving device presence. Fail fast + retry.
     const response = await fetch(`${siteUrl}/cli/heartbeat`, {
@@ -6620,7 +6620,7 @@ async function runApprovedCast(decisionId: string, argv: string[], cwd: string |
     syncServiceRef?.reportCommandRun({ decision_id: decisionId, state, ...extra }).catch((err: Error) => log(`[RUN] report ${state} for ${decisionId} failed: ${err.message}`));
   await report("running");
   // A person's shell, so the CLI sends no from_session and the act is theirs.
-  const env = personEnv();
+  const env = (await import("./servers/boot.js")).routedEnv(personEnv());
   if (cwd) env.CODECAST_CWD = cwd;
   log(`[RUN] ${decisionId}: cast ${argv.join(" ").slice(0, 200)}`);
   const res = await runCastCommand(argv, { env, cwd, timeoutMs: RUN_TIMEOUT_MS, inheritEnv: false });
@@ -7260,7 +7260,7 @@ async function executeRemoteCommand(
   }
   // Held from here until the result is reported, so a graceful stop in between
   // gives the command back instead of stranding it for the grace window.
-  if (claim?.claimed) holdClaim(commandId);
+  if (claim?.claimed) (await import("./servers/boot.js")).holdClaim(config, commandId, holdClaim);
 
   try {
     switch (command) {
@@ -7730,11 +7730,12 @@ async function executeRemoteCommand(
           // The session's SessionStart hook renders its stable context from the
           // cache with no network wait; read it now so this session's own org
           // read and a fresh feed are there by the time the hook runs.
-          const stableOpts = stableLaunchOptions(activeConfig ?? config, cwd, stablePrefs, conversationId);
+          const stableConfig = (await import("./servers/boot.js")).commandConfig(config, activeConfig);
+          const stableOpts = stableLaunchOptions(stableConfig, cwd, stablePrefs, conversationId);
           if (stableOpts) {
             void (agentType === "claude"
-              ? prepareLaunchStableContext(activeConfig ?? config, { ...stableOpts, session: conversationId })
-              : refreshStableCache(activeConfig ?? config, stableOpts)).catch(() => {});
+              ? prepareLaunchStableContext(stableConfig, { ...stableOpts, session: conversationId })
+              : refreshStableCache(stableConfig, stableOpts)).catch(() => {});
           }
           const claim = await syncServiceRef.claimConversationForStart(conversationId);
           startSteps.mark("claim");
@@ -7746,18 +7747,18 @@ async function executeRemoteCommand(
           // its transcript syncs even outside their selected folders. A folder
           // they excluded outright never uploads: say so on the session rather
           // than run an agent whose replies would never arrive.
-          let scopeRefusal = launchScopeRefusal(cwd, activeConfig ?? config);
+          let scopeRefusal = await (await import("./servers/boot.js")).launchRefusal(conversationId, cwd, log, launchScopeRefusal(cwd, activeConfig ?? config));
           // The folder may have been synced moments ago (the banner's Sync
           // folder): read the person's lists fresh before refusing on them.
           if (scopeRefusal && !scopeRefusal.startsWith("excluded path")) {
             const fresh = await syncServiceRef.getSyncSettings().catch(() => null);
             if (fresh) {
               applyServerSyncSettings(fresh);
-              scopeRefusal = launchScopeRefusal(cwd, activeConfig ?? config);
+              scopeRefusal = await (await import("./servers/boot.js")).launchRefusal(conversationId, cwd, log, launchScopeRefusal(cwd, activeConfig ?? config));
             }
           }
           if (scopeRefusal) {
-            error = excludedFolderStartError(cwd, scopeRefusal.startsWith("excluded path"));
+            error = (await import("./servers/boot.js")).startError(scopeRefusal, excludedFolderStartError(cwd, scopeRefusal.startsWith("excluded path")));
             log(`[REMOTE] start_session refused: ${scopeRefusal}`);
             syncServiceRef.setSessionError(conversationId, error).catch(() => {});
             break;
@@ -10235,7 +10236,7 @@ async function executeRemoteCommand(
         const parsed = commandArgs ? JSON.parse(commandArgs) : {};
         const decisionId: string | undefined = typeof parsed.decision_id === "string" ? parsed.decision_id : undefined;
         const argv: string[] | null = Array.isArray(parsed.argv) && parsed.argv.every((a: unknown) => typeof a === "string") ? parsed.argv : null;
-        if (!decisionId || !argv?.length || argv[0] === "decide") {
+        if (!decisionId || !argv?.length || argv.find((a, i) => !a.startsWith("-") && argv[i - 1] !== "--server") === "decide") {
           error = "run_cast: missing decision_id or argv";
           break;
         }
@@ -10653,6 +10654,8 @@ function saveConversationCache(cache: ConversationCache): void {
   try {
     const stat = fs.statSync(cacheFile);
     conversationCacheMemo = { data: cache, mtimeMs: stat.mtimeMs, size: stat.size };
+    // Sessions the cache gains belong to their conversation's server: pinned now, nothing on a single-server machine (servers/boot.ts).
+    void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {});
   } catch {
     conversationCacheMemo = null;
   }
@@ -11112,7 +11115,7 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
       (m) => Array.isArray(m.images) && m.images.some((i: any) => i?.data && !i?.storageId),
     );
     if (hasInlineImage) {
-      await deps.syncService.offloadImages(params.messages as any);
+      await deps.syncService.offloadImages(params.messages as any, params.conversationId);
       deps.retryQueue.persistNow();
     }
     await deps.syncService.addMessages({ ...params, reconcileRemoteExisting: true });
@@ -11591,7 +11594,7 @@ async function syncMessagesBatch(
     catch (err) { dispatchRefused = true; throw err; }
   } : undefined;
   const prepared = messages.map(prepMessageForSync);
-  await syncService.offloadImages(prepared);
+  await syncService.offloadImages(prepared, conversationId);
   guard?.();
   if (retryQueue.hasPendingConversation(conversationId)) {
     log(`Conversation ${conversationId.slice(0, 12)} already has retry backlog; buffering ${messages.length} new msgs into retry queue`);
@@ -28050,7 +28053,7 @@ function imageExtForContentType(contentType: string | null): string {
   return "png";
 }
 
-async function downloadImage(storageId: string, syncService: SyncService): Promise<string | null> {
+async function downloadImage(storageId: string, syncService: SyncService, conversationId?: string): Promise<string | null> {
   const dir = "/tmp/codecast/images";
   // A prior materialization may have used any extension — reuse it if present.
   for (const ext of ["jpg", "png", "webp", "jpeg", "gif", "heic"]) {
@@ -28058,7 +28061,7 @@ async function downloadImage(storageId: string, syncService: SyncService): Promi
     if (fs.existsSync(cached)) return readableImage(cached, `${dir}/${storageId}`);
   }
 
-  const imageUrl = await syncService.getImageUrl(storageId);
+  const imageUrl = await syncService.getImageUrl(storageId, conversationId);
   if (!imageUrl) {
     log(`downloadImage: no URL for storage id ${storageId} (auth rejected or file missing)`);
     return null;
@@ -31515,7 +31518,7 @@ async function tickHerd(titleCache: TitleCache): Promise<void> {
     }
     const panes = await listCodecastPanesAsync();
     herdTitles ??= serverTitles(readConfig());
-    await herdTitles.refresh(panes.flatMap((p) => p.sessionId ?? []));
+    await herdTitles.refresh((await import("./servers/boot.js")).defaultIds(panes.flatMap((p) => p.sessionId ?? [])));
     const members = herdMembers(panes, {
       status: currentAgentStatus,
       title: (sessionId) => herdTitles?.get(sessionId) ?? titleCache[sessionId],
@@ -31782,11 +31785,7 @@ async function main(): Promise<void> {
     log(`Excluded paths: ${config.excluded_paths}`);
   }
 
-  const syncService = new SyncService({
-    convexUrl,
-    authToken: config.auth_token,
-    userId: config.user_id,
-  });
+  const syncService = (await import("./servers/boot.js")).createDaemonSync({ convexUrl, config, log, conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared") });
   syncServiceRef = syncService;
   // Before any transcript is read: redactSecrets replaces this machine's real
   // secret values from here on (knownValueRedaction.ts).
@@ -31826,6 +31825,7 @@ async function main(): Promise<void> {
   syncService.setDeliveryEchoes(deliveryEchoLedger());
   // Every refusal counts, from any loop; once rejected, no call leaves this client until a heartbeat lands or `cast auth`.
   syncService.setTokenRejectionHooks({ rejected: handleAuthFailure, blocked: tokenRejected });
+  void import("./servers/boot.js").then(({ startLanes }) => startLanes({ log, execute: executeCommandBatch, defaultConfig: readConfig, version: daemonVersion || "unknown", bootId: BOOT_ID, health: syncHealthFields }));
   // The last beat's answer, until this boot's first beat: a session resumed
   // at boot launches before it. Known and accepted: if the feature was turned
   // off while the daemon was down, the sessions launched before that first
@@ -32436,7 +32436,7 @@ async function main(): Promise<void> {
   }): Promise<void> {
     const siteUrl = (config.convex_url || "").replace(".cloud", ".site");
     const token = config.auth_token;
-    if (!siteUrl || !token) return;
+    if (!siteUrl || !token || !(await import("./servers/boot.js")).defaultOwnsRun(payload.session_id, payload.project_path)) return;
     // With the run's script as a graph until the server holds it (flows used in sessions); lazy: it stays off the boot graph.
     const { resp, respText, ok } = await (await import("./workflowRunGraph.js")).postWorkflowIngest(`${siteUrl}/cli/workflow-runs/ingest`, token, hostDir, payload);
     log(`Workflow snapshot ${ok ? "synced" : `FAILED(${resp.status}) ${respText.slice(0, 120)}`}: ${payload.external_run_id} (${payload.agents.length} agents, ${payload.status})`);
@@ -34222,8 +34222,8 @@ async function main(): Promise<void> {
           }
           return registry;
         })(),
-        resolveImage: (storageId) => downloadImage(storageId, syncService),
-        resolveFile: (ref) => downloadAttachedFile(ref, (id) => syncService.getImageUrl(id), log),
+        resolveImage: (storageId, conversationId) => downloadImage(storageId, syncService, conversationId),
+        resolveFile: (ref, conversationId) => downloadAttachedFile(ref, (id) => syncService.getImageUrl(id, conversationId), log),
         onLog: log,
       })
     : null;
@@ -34509,7 +34509,7 @@ async function main(): Promise<void> {
           let fetchError: string | null = null;
           for (const storageId of imageIds) {
             try {
-              const imagePath = await downloadImage(storageId, syncService);
+              const imagePath = await downloadImage(storageId, syncService, msg.conversation_id);
               if (imagePath) {
                 imagePaths.push(imagePath);
                 log(`Downloaded image to ${imagePath}`);
@@ -34535,7 +34535,7 @@ async function main(): Promise<void> {
         // Files attached in the web composer: each tag becomes the path the
         // file was saved to here. A failed fetch re-pends, as for images.
         try {
-          messageContent = await materializeFileTags(messageContent, (ref) => downloadAttachedFile(ref, (id) => syncService.getImageUrl(id), log));
+          messageContent = await materializeFileTags(messageContent, (ref) => downloadAttachedFile(ref, (id) => syncService.getImageUrl(id, msg.conversation_id), log));
         } catch (err) {
           logDelivery(`File fetch failed for msg=${msg._id.slice(0, 8)} (${err instanceof Error ? err.message : String(err)}); re-pending instead of delivering without it`);
           releaseInFlight();
@@ -34551,7 +34551,7 @@ async function main(): Promise<void> {
           // Never awaited: the frames are cut in the background and the row
           // waits as a hold (retry count untouched), so every other session's
           // delivery goes on meanwhile.
-          const out = screenRecordingForDelivery(msg._id, messageContent, msg.created_at ?? Date.now(), { conversationId: String(msg.conversation_id), senderUserId: String(msg.from_user_id ?? "") }, { siteUrl: getSiteUrl(), apiToken: getAuthToken() }, (line) => logDelivery(`${tag} ${line}`));
+          const out = screenRecordingForDelivery(msg._id, messageContent, msg.created_at ?? Date.now(), { conversationId: String(msg.conversation_id), senderUserId: String(msg.from_user_id ?? "") }, await (await import("./servers/boot.js")).credsFor(String(msg.conversation_id), { siteUrl: getSiteUrl(), apiToken: getAuthToken() }), (line) => logDelivery(`${tag} ${line}`));
           if (out.wait) {
             logDelivery(`HELD: ${tag} cutting frames or waiting on its words`);
             releaseInFlight();
@@ -35042,7 +35042,7 @@ async function main(): Promise<void> {
     if (requests.length === 0) return;
     for (const request of requests as LocalReadRequest[]) {
       if (!request?._id || localReadsInFlight.has(request._id)) continue;
-      if (!fs.existsSync(request.root)) continue;
+      if (!(await mayAnswerLocalRead(request))) continue;
       localReadsInFlight.add(request._id);
       (async () => {
         const answer = await answerLocalRead(request);
@@ -35225,7 +35225,7 @@ async function main(): Promise<void> {
     try {
       const shutdownConfig = readConfig();
       if (shutdownConfig) {
-        const released = await releaseHeldCommandClaims(shutdownConfig);
+        const released = await releaseHeldCommandClaims(shutdownConfig) + await (await import("./servers/boot.js")).releaseHeldLaneClaims();
         if (released > 0) log(`Released ${released} command claim(s)`);
       }
     } catch (err) {

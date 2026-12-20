@@ -279,6 +279,7 @@ async function fetchJsonWithRetry<T>(
 }
 
 export async function fetchExport(siteUrl: string, apiToken: string, conversationId: string): Promise<ExportResult> {
+  ({ siteUrl, apiToken } = await (await import("./servers/router.js")).credsFor(conversationId, { siteUrl, apiToken }));
   const allMessages: ExportedMessage[] = [];
   let conversation: ExportedConversation | null = null;
   let cursor: string | undefined;

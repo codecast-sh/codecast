@@ -482,7 +482,7 @@ export class SyncService {
 
   /** Storage URL for an uploaded image, authed via api_token (the daemon's
    * client has no cookie session — unauthenticated callers get null). */
-  async getImageUrl(storageId: string): Promise<string | null> {
+  async getImageUrl(storageId: string, _conversationId?: string): Promise<string | null> {
     return await this.client.query("images:getImageUrl" as any, {
       storageId,
       api_token: this.apiToken,
@@ -973,6 +973,7 @@ export class SyncService {
   // images that already carry a storageId are left untouched.
   async offloadImages(
     messages: Array<{ images?: Array<{ mediaType: string; data?: string; localPath?: string; storageId?: string; toolUseId?: string }> }>,
+    _conversationId?: string,
   ): Promise<void> {
     type Img = { mediaType: string; data?: string; localPath?: string; storageId?: string; toolUseId?: string };
 

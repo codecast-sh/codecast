@@ -168,4 +168,32 @@ describe("reconciliation leaves refused sessions alone", () => {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
   });
+
+  test("a session the caller's server may not be asked about is never queried", async () => {
+    const realHome = process.env.HOME;
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cc-reconcile-server-"));
+    const dirOf = (name: string) => path.join(tmpHome, ".claude", "projects", name);
+    const uuid = (n: string) => `${n}1111111-2222-4333-8444-555555555555`;
+    const homeSid = uuid("a");
+    const otherSid = uuid("b");
+    const line = JSON.stringify({ type: "user", cwd: "/srv/work/app", message: { role: "user", content: "hi" } }) + "\n";
+    fs.mkdirSync(dirOf("-home-app"), { recursive: true });
+    fs.mkdirSync(dirOf("-srv-work-app"), { recursive: true });
+    fs.writeFileSync(path.join(dirOf("-home-app"), `${homeSid}.jsonl`), line.replace("/srv/work/app", "/home/app"));
+    fs.writeFileSync(path.join(dirOf("-srv-work-app"), `${otherSid}.jsonl`), line);
+    let queried: string[] = [];
+    const fake = { async getMessageCountsForReconciliation(ids: string[]) { queried = ids; return []; } } as any;
+    try {
+      process.env.HOME = tmpHome;
+      const everything = await performReconciliation(fake, () => {}, {}, 50);
+      expect(queried.sort()).toEqual([homeSid, otherSid].sort());
+      expect(everything.discrepancies.length).toBe(2);
+      const result = await performReconciliation(fake, () => {}, {}, 50, undefined, (_sessionId, cwd) => !cwd?.startsWith("/srv/work"));
+      expect(queried).toEqual([homeSid]);
+      expect(result.discrepancies.map((d) => d.sessionId)).toEqual([homeSid]);
+    } finally {
+      process.env.HOME = realHome;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
 });

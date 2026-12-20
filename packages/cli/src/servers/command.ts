@@ -1,0 +1,209 @@
+// `cast server add|ls|rm|login|which` and `cast server rule add|ls|rm`: the
+// extra servers this machine syncs to and the folder rules that pick one
+// (store.ts, rules.ts), beside `cast server headers|cert` in the same group.
+//
+// Every command names the server it acts on. Nothing here prints a token. A
+// running daemon reads servers.json when it starts, so a change says so.
+// An organization policy that sets the server turns extra servers off, and
+// these commands refuse then rather than write what cannot take effect.
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { Command } from "commander";
+import { mintDeviceId, storedFromBearer } from "../bearerToken.js";
+import { defaultConfigDir } from "../config/configDir.js";
+import { applyManagedPolicy, effectivePolicy } from "../config/managedPolicy.js";
+import { readConfigFile, sharedConfigFile } from "../config/sharedConfig.js";
+import { ServerLedger, LEDGER_FILE } from "./ledger.js";
+import { noSiteMessage, explicitSiteOf, siteOfServer } from "./site.js";
+import { LoginError, loginWithBrowser, loginWithSetupToken, type LoginIo } from "./login.js";
+import { originOf } from "@codecast/shared/contracts/accessHeaders";
+import { canonicalFolder, DEFAULT_SERVER, matchServerRule, ServerConfigError, serverNameError } from "./rules.js";
+import { readServerStore, storedToken, withServersLock, writeServerStore, type ServerStore } from "./store.js";
+
+export interface ServersCliDeps {
+  configDir: () => string;
+  /** The default server: config.json's convex_url with the managed policy laid over it, and whether the policy sets it. */
+  defaultServer: () => { url?: string; locked: boolean };
+  cwd: () => string;
+  log: (line: string) => void;
+  login: () => LoginIo;
+  readStdin: () => string;
+}
+
+const APPLY = "A running daemon picks this up within a few seconds: new sessions follow it, and sessions already synced keep their server.";
+
+function defaultLogin(): LoginIo {
+  return {
+    fetch: (url, init) => fetch(url, init),
+    deviceId: () => mintDeviceId(),
+    browser: async (opts) => (await import("./browserLogin.js")).browserSignIn(opts),
+  };
+}
+
+export const defaultServersDeps: ServersCliDeps = {
+  configDir: defaultConfigDir,
+  defaultServer: () => {
+    const config = applyManagedPolicy(readConfigFile(sharedConfigFile(defaultConfigDir())) ?? {});
+    return { url: config.convex_url, locked: !!effectivePolicy(config).values.convex_url };
+  },
+  cwd: () => process.env.CODECAST_CWD || process.cwd(),
+  log: (line) => console.log(line),
+  login: defaultLogin,
+  readStdin: () => fs.readFileSync(0, "utf-8"),
+};
+
+function load(deps: ServersCliDeps): { store: ServerStore; dir: string; defaultUrl?: string } {
+  const dir = deps.configDir();
+  const { url: defaultUrl, locked } = deps.defaultServer();
+  if (locked) throw new ServerConfigError("your organization's policy sets the server, so extra servers are off and cannot be changed here");
+  const read = readServerStore(dir, defaultUrl);
+  // A store that cannot take effect is not edited around: the problems are shown, and fixed by removing what they name.
+  if (read.problems.length > 0) throw new ServerConfigError(`${path.join(dir, "servers.json")} has problems, so nothing can be added to it until they are fixed:\n  ${read.problems.join("\n  ")}`);
+  return { store: { servers: read.servers, rules: read.rules }, dir, defaultUrl };
+}
+
+/** Read, change and write servers.json under its lock, so a change made by the daemon or another `cast server` meanwhile is read, not overwritten. */
+function edit<T>(deps: ServersCliDeps, change: (loaded: { store: ServerStore; dir: string; defaultUrl?: string }) => T): T {
+  return withServersLock(deps.configDir(), () => change(load(deps)));
+}
+
+const pinned = (dir: string, name: string): number => new ServerLedger(path.join(dir, LEDGER_FILE)).countOn(name);
+
+export function runAdd(name: string, url: string, opts: { webUrl?: string; siteUrl?: string }, deps: ServersCliDeps): void {
+  const bad = serverNameError(name);
+  if (bad) throw new ServerConfigError(bad);
+  const cleanUrl = url.replace(/\/+$/, "");
+  const siteUrl = opts.siteUrl?.replace(/\/+$/, "");
+  if (siteUrl !== undefined && explicitSiteOf(siteUrl) === undefined) throw new ServerConfigError(`--site-url ${siteUrl} is not an https address (http is for this machine only)`);
+  if (!siteOfServer({ url: cleanUrl, ...(siteUrl ? { site_url: siteUrl } : {}) })) throw new ServerConfigError(noSiteMessage(name, cleanUrl));
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    if (store.servers[name]) throw new ServerConfigError(`server ${name} is already stored (${store.servers[name].url}). Remove it first: cast server rm ${name}`);
+    store.servers[name] = { url: cleanUrl, ...(siteUrl ? { site_url: explicitSiteOf(siteUrl)! } : {}), ...(opts.webUrl ? { web_url: opts.webUrl.replace(/\/+$/, "") } : {}) };
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(`Added server ${name} (${store.servers[name].url}). It has no sign-in yet: cast server login ${name}`);
+    deps.log(`Then send a folder to it: cast server rule add <folder> ${name}`);
+  });
+}
+
+export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
+  const dir = deps.configDir();
+  const { url: defaultUrl } = deps.defaultServer();
+  const read = readServerStore(dir, defaultUrl);
+  const ledger = new ServerLedger(path.join(dir, LEDGER_FILE));
+  const rows = [
+    { name: DEFAULT_SERVER, url: defaultUrl ?? null, signed_in: !!readConfigFile(sharedConfigFile(dir))?.auth_token, sessions: ledger.countOn(DEFAULT_SERVER) },
+    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: storedToken(s) !== undefined, sessions: ledger.countOn(name) })),
+  ];
+  if (opts.json) return deps.log(JSON.stringify({ servers: rows, rules: read.rules, problems: read.problems }, null, 2));
+  for (const r of rows) deps.log(`${r.name}  ${r.url ?? "(no address set)"}  ${r.signed_in ? "signed in" : "not signed in"}${r.sessions ? `  ${r.sessions} pinned` : ""}`);
+  deps.log(read.rules.length === 0 ? "No folder rules: every folder syncs to the default server." : "Folder rules (longest match wins, anything else goes to default):");
+  for (const rule of read.rules) deps.log(`  ${rule.path_prefix} -> ${rule.server}`);
+  for (const p of read.problems) deps.log(`PROBLEM: ${p}`);
+  for (const [name, s] of Object.entries(read.servers)) if (!siteOfServer(s)) deps.log(`PROBLEM: ${noSiteMessage(name, s.url)}`);
+  for (const [name, s] of Object.entries(read.servers)) if (s.auth_token && s.token_origin === undefined) deps.log(`Server ${name} has a stored token with no origin recorded, so it is not sent anywhere: cast server login ${name}`);
+  if (read.problems.length > 0) deps.log("Until this is fixed, no extra server takes effect and folders under a rule are held back.");
+}
+
+export function runRm(name: string, opts: { force?: boolean }, deps: ServersCliDeps): void {
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    if (!store.servers[name]) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
+    const rules = store.rules.filter((r) => r.server === name);
+    const count = pinned(dir, name);
+    if ((rules.length > 0 || count > 0) && !opts.force) {
+      throw new ServerConfigError(`server ${name} still has ${rules.length} folder rule(s) and ${count} session(s) synced to it. Sessions never move between servers, so removing it leaves them without a server to sync to. Remove it anyway with --force (its rules go too)`);
+    }
+    delete store.servers[name];
+    store.rules = store.rules.filter((r) => r.server !== name);
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(`Removed server ${name} and its sign-in from this machine.${rules.length > 0 ? ` Dropped ${rules.length} rule(s).` : ""}${count > 0 ? ` ${count} session(s) stay pinned to it and are not sent to any other server.` : ""}`);
+    deps.log(APPLY);
+  });
+}
+
+export async function runLogin(name: string, token: string | undefined, deps: ServersCliDeps): Promise<void> {
+  const { store } = load(deps);
+  const server = store.servers[name];
+  if (!server) throw new ServerConfigError(`no server named ${name}. Add it first: cast server add ${name} <url>`);
+  const io = deps.login();
+  const setup = token === "-" ? deps.readStdin().trim() : token;
+  const creds = setup ? await loginWithSetupToken({ name, ...server }, setup, io) : await loginWithBrowser({ name, ...server }, io);
+  // The sign-in took a while: merge into the file as it is now, under the lock, not into what was read before it.
+  edit(deps, ({ store: now, dir: where, defaultUrl: url }) => {
+    const current = now.servers[name];
+    if (!current) throw new ServerConfigError(`server ${name} was removed while signing in to it`);
+    now.servers[name] = { ...current, auth_token: storedFromBearer(creds.auth_token), ...(originOf(server.url) ? { token_origin: originOf(server.url)! } : {}), ...(server.site_url !== undefined && explicitSiteOf(server.site_url) ? { token_site: explicitSiteOf(server.site_url)! } : {}), ...(creds.user_id ? { user_id: creds.user_id } : {}), ...(creds.team_id ? { team_id: creds.team_id } : {}) };
+    writeServerStore(now, where, url);
+    deps.log(`Signed in to server ${name} (${server.url}).${creds.user_id ? ` User ${creds.user_id}.` : ""}`);
+    deps.log(APPLY);
+  });
+}
+
+export function runRuleAdd(folder: string, server: string, deps: ServersCliDeps): void {
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    if (server !== DEFAULT_SERVER && !store.servers[server]) throw new ServerConfigError(`no server named ${server}. Add it first: cast server add ${server} <url>`);
+    store.rules.push({ path_prefix: folder, server });
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(`${canonicalFolder(folder)} -> ${server}. New sessions in that folder sync to ${server === DEFAULT_SERVER ? "the default server" : `server ${server}`}; sessions already synced keep the server they started on.`);
+    deps.log(APPLY);
+  });
+}
+
+export function runRuleRm(folder: string, deps: ServersCliDeps): void {
+  edit(deps, ({ store, dir, defaultUrl }) => {
+    const key = canonicalFolder(folder);
+    const left = store.rules.filter((r) => canonicalFolder(r.path_prefix) !== key);
+    if (left.length === store.rules.length) throw new ServerConfigError(`no rule for ${key}. See them with: cast server ls`);
+    store.rules = left;
+    writeServerStore(store, dir, defaultUrl);
+    deps.log(`Removed the rule for ${key}. New sessions there go by the next rule up, or to the default server; sessions already synced keep their server.`);
+    deps.log(APPLY);
+  });
+}
+
+export function runWhich(folder: string | undefined, deps: ServersCliDeps): void {
+  const dir = deps.configDir();
+  const read = readServerStore(dir, deps.defaultServer().url);
+  const target = canonicalFolder(folder ?? deps.cwd());
+  if (read.problems.length > 0) return deps.log(`${target}: unknown, the server rules cannot be applied (${read.problems[0]})`);
+  const rule = matchServerRule(read.rules, target);
+  const name = rule?.server ?? DEFAULT_SERVER;
+  const url = name === DEFAULT_SERVER ? deps.defaultServer().url : read.servers[name]?.url;
+  deps.log(`${target} -> ${name} (${url ?? "no address set"})${rule ? `, by the rule for ${rule.path_prefix}` : ", no rule covers it"}`);
+}
+
+/** Add the extra-server commands to the `server` group, beside headers and cert. */
+export function mountServerCommands(server: Command, deps: ServersCliDeps = defaultServersDeps): void {
+  // A refusal prints its one line, which names the server, and ends the command with a failure.
+  const run = (fn: () => Promise<void>) => async () => {
+    try {
+      await fn();
+    } catch (err) {
+      if (!(err instanceof ServerConfigError || err instanceof LoginError)) throw err;
+      console.error(err.message);
+      process.exitCode = 1;
+    }
+  };
+  server.command("ls").description("The default server and each extra server, whether this machine is signed in, and the folder rules")
+    .option("--json", "machine-readable").allowExcessArguments(false)
+    .action((o: { json?: boolean }) => run(async () => runLs(o, deps))());
+  server.command("add <name> <url>").description("Store an extra server (its Convex address). Sign in with cast server login, then send folders to it with cast server rule add")
+    .option("--web-url <url>", "the server's web app, for signing in through the browser")
+    .option("--site-url <url>", "the server's HTTP-actions address, for an address that is not <name>.convex.cloud (that one is derived)").allowExcessArguments(false)
+    .action((name: string, url: string, o: { webUrl?: string; siteUrl?: string }) => run(async () => runAdd(name, url, o, deps))());
+  server.command("rm <name>").description("Remove an extra server and its sign-in from this machine (sessions already synced to it stay there)")
+    .option("--force", "remove it though sessions are synced to it or rules name it").allowExcessArguments(false)
+    .action((name: string, o: { force?: boolean }) => run(async () => runRm(name, o, deps))());
+  server.command("login <name> [token]").description("Sign this machine in to an extra server: through its web app in a browser, or with a setup token (- reads it from stdin)")
+    .allowExcessArguments(false)
+    .action((name: string, token: string | undefined) => run(() => runLogin(name, token, deps))());
+  server.command("which [folder]").description("The server a folder's sessions sync to (default: the current folder)").allowExcessArguments(false)
+    .action((folder: string | undefined) => run(async () => runWhich(folder, deps))());
+  const rule = server.command("rule").description("Folder rules: which server a folder's new sessions sync to (longest match wins, the rest go to the default)");
+  rule.command("add <folder> <server>").description("Send new sessions under a folder to a server (a folder has one rule)").allowExcessArguments(false)
+    .action((folder: string, name: string) => run(async () => runRuleAdd(folder, name, deps))());
+  rule.command("ls", { isDefault: true }).description("The folder rules").option("--json", "machine-readable").allowExcessArguments(false)
+    .action((o: { json?: boolean }) => run(async () => runLs(o, deps))());
+  rule.command("rm <folder>").description("Remove a folder's rule").allowExcessArguments(false)
+    .action((folder: string) => run(async () => runRuleRm(folder, deps))());
+}

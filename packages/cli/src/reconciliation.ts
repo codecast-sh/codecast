@@ -130,6 +130,7 @@ export async function performReconciliation(
   conversationCache: Record<string, string> = {},
   maxFiles: number = 50,
   config?: Config,
+  inScope: (id: string, cwd?: string | null) => boolean = () => true,
 ): Promise<ReconciliationResult> {
   const result: ReconciliationResult = {
     timestamp: Date.now(),
@@ -161,6 +162,7 @@ export async function performReconciliation(
       (f) => {
         if (now - f.stat.mtimeMs >= maxAgeMs) return;
         if (!isTranscriptFileInSyncScope(f.path, config, f.cwd)) return;
+        if (!inScope(extractSessionIdFromPath(f.path), f.cwd)) return;
         recentFiles.push({ path: f.path, mtime: f.stat.mtimeMs });
       },
     );

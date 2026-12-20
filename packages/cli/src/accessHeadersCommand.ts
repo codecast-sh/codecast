@@ -16,6 +16,7 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { applyManagedPolicy } from "./config/managedPolicy.js";
 import { readConfigFile, sharedConfigFile } from "./config/sharedConfig.js";
 import { mountCertCommands } from "./clientCertCommand.js";
+import { mountServerCommands } from "./servers/command.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { accessHeadersPath, isSendableOrigin, readAccessHeaders, serializeAccessHeaders } from "./accessHeadersStore.js";
 
@@ -153,4 +154,5 @@ export function mountServerCommand(program: Command, deps: HeadersCliDeps): void
     .option("--server <url>", "the server the header is for (default: your configured convex_url)").allowExcessArguments(false)
     .action((name: string, o: { server?: string }) => run(() => runHeadersRm(name, o, deps))());
   mountCertCommands(server, deps, { serverOrigin, Refusal: AccessHeadersError }, run);
+  mountServerCommands(server);
 }

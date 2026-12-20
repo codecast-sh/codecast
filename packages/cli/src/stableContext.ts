@@ -45,6 +45,8 @@ export interface StableContextConfig {
   stable_global?: boolean;
 }
 
+const servesFolder = async (c: StableContextConfig, o: BuildStableContextOptions) => !o.cwd || (await import("./servers/resolve.js")).addressServesFolder(c.convex_url, o.cwd);
+
 export interface BuildStableContextOptions {
   mode: StableFeedMode;
   global: boolean;
@@ -206,7 +208,7 @@ async function liveStableReads(
  * is about to start, and by the daemon's warmer.
  */
 export async function refreshStableCache(config: StableContextConfig | null, opts: BuildStableContextOptions): Promise<StableReads | null> {
-  if (!config?.auth_token || !config?.convex_url) return null;
+  if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return null;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
   const scope = stableScope(auth, opts);
   const live = await liveStableReads(auth, opts);
@@ -356,7 +358,7 @@ const LAUNCH_ORG_BUDGET_MS = 3_000;
  * when it is not, the hook builds the block itself.
  */
 export async function prepareLaunchStableContext(config: StableContextConfig | null, opts: BuildStableContextOptions & { session: string }): Promise<void> {
-  if (!config?.auth_token || !config?.convex_url) return;
+  if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return;
   const file = renderedStableFile(opts.session, opts.cacheDir);
   if (!file) return;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
@@ -400,7 +402,7 @@ export async function buildStableContext(
   config: StableContextConfig | null,
   opts: BuildStableContextOptions,
 ): Promise<BuiltStableContext | undefined> {
-  if (!config?.auth_token || !config?.convex_url) return undefined;
+  if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return undefined;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
   const scope = stableScope(auth, opts);
   const { projectPath } = scope;
