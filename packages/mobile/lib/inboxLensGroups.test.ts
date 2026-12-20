@@ -44,6 +44,29 @@ describe('lensGroups', () => {
     expect(groups.map((g) => [g.key, ids(g.items)])).toEqual([['trigger_t1', ['b']], ['triggerproj_billing', ['a', 'c']]]);
   });
 
+  describe('project lens, sessions with no project', () => {
+    const filed = row('f', { git_root: '/src/billing', project_id: 'pj1', started_at: NOW - 5_000, updated_at: NOW - 50 });
+    const rows = [filed, a, b, c];
+    const org = { tasks: {}, plans: {}, initiatives: {}, roles: [], people: [], meId: null, projects: { pj1: { _id: 'pj1', title: 'Billing app' } }, sessions: Object.fromEntries(rows.map((r) => [r._id, r])) } as never;
+    const input = { mode: 'project' as const, rows, arrange: recent, org };
+
+    test('by folder is the default: the folder tier follows the projects', () => {
+      const groups = lensGroups(input)!;
+      expect(groups.map((g) => [g.key, g.tone, ids(g.items)])).toEqual([['project_project:pj1', 'lens', ['f']], ['projectproj_billing', 'label', ['a', 'b', 'c']]]);
+      expect(lensGroups({ ...input, noProject: 'folder' })).toEqual(groups);
+    });
+
+    test('together makes one other group, muted, ordered among the projects and in the chosen sort', () => {
+      const groups = lensGroups({ ...input, noProject: 'together' })!;
+      expect(groups.map((g) => [g.key, g.label, g.tone, ids(g.items)])).toEqual([['project_other', 'other', 'other', ['a', 'b', 'c']], ['project_project:pj1', 'Billing app', 'lens', ['f']]]);
+      expect(ids(lensGroups({ ...input, noProject: 'together', arrange: created })![0].items)).toEqual(['c', 'a', 'b']);
+    });
+
+    test('the pref is the Project view only', () => {
+      expect(lensGroups({ ...input, mode: 'goal', noProject: 'together' })!.map((g) => g.key)).toEqual(lensGroups({ ...input, mode: 'goal' })!.map((g) => g.key));
+    });
+  });
+
   test('not a lens: null', () => {
     expect(lensGroups({ mode: 'grouped', rows: [a], arrange: recent })).toBeNull();
     expect(lensGroups({ mode: 'recent', rows: [a], arrange: recent })).toBeNull();

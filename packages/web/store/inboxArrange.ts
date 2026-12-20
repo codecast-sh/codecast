@@ -4,7 +4,7 @@
 // written only the legacy ui.inbox_view_mode reads as the pair it meant. A
 // leaf (no store imports) so the panel, keyboard order and the phone share it.
 import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
-import type { InboxGroup, InboxSort, InboxViewMode } from "./clientPrefsTypes";
+import type { InboxGroup, InboxSort, InboxViewMode, NoProjectGrouping } from "./clientPrefsTypes";
 import { inboxViewModes } from "./inboxViewModes";
 import { sortByPriority, type PriorityStanding } from "./priorityOrder";
 
@@ -99,6 +99,13 @@ export function resolveInboxViewMode(s: InboxArrangeSource): InboxViewMode {
 export function resolveInboxOldestFirst(ui: NonNullable<InboxArrangeSource["clientState"]>["ui"]): boolean {
   if (!ui?.inbox_group && !ui?.inbox_sort && storedInboxArrange(ui).group !== "none") return false;
   return ui?.inbox_sort_oldest_first ?? false;
+}
+
+/** How the Project view files sessions with no project (ui.inbox_no_project):
+ *  by repo folder unless a person chose to gather them. Unset, or a value a
+ *  newer client wrote that this bundle does not know, reads as by folder. */
+export function resolveNoProjectGrouping(ui: { inbox_no_project?: NoProjectGrouping } | undefined): NoProjectGrouping {
+  return ui?.inbox_no_project === "together" ? "together" : "folder";
 }
 
 /** What the Group by and Sort by menus offer, under inboxViewModes' availability

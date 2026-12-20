@@ -93,6 +93,10 @@ export type InboxViewMode = "grouped" | "priorities" | "recent" | "time" | "buck
 // sort orders the sessions inside each one ("bucket" groups by label).
 export type InboxGroup = "none" | "status" | "bucket" | "plan" | "project" | "goal" | "reports" | "trigger" | "machine" | "browser";
 export type InboxSort = "recent" | "created" | "priority";
+// The Project view's sessions with no project: split by repo folder (the
+// default) or gathered in one "other" group (ui.inbox_no_project, read
+// through resolveNoProjectGrouping in store/inboxArrange).
+export type NoProjectGrouping = "folder" | "together";
 
 export type ClientLayouts = {
   dashboard?: { sidebar: number; main: number };

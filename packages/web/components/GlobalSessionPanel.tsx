@@ -90,7 +90,7 @@ import { railRowSelector } from "../lib/subagentRows";
 import { blockedInboxSessions, sectionWindow, staleInboxSessions, useCardSubagents } from "../hooks/useCardSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
-import { arrangeHasDirection, arrangeRows, groupsOfModes, resolveInboxArrange } from "../store/inboxArrange";
+import { arrangeHasDirection, arrangeRows, groupsOfModes, resolveInboxArrange, resolveNoProjectGrouping } from "../store/inboxArrange";
 import type { InboxSort } from "../store/clientPrefsTypes";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
 import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
@@ -1772,7 +1772,7 @@ function SessionListPanelImpl({
     // priority chip, the Priorities view's sort and the filter's Top N read them.
     s => priorityOrderSig(s),
     // The Group and Sort on screen: a Priority sort reads as Recent while the workspace has the feature off.
-    s => { const a = resolveInboxArrange(s); return `${a.group}|${a.sort}|${a.oldestFirst}`; },
+    s => { const a = resolveInboxArrange(s); return `${a.group}|${a.sort}|${a.oldestFirst}|${resolveNoProjectGrouping(s.clientState.ui)}`; },
     // Open browser tabs per session (the Browser view): changes only when a daemon reports.
     s => s.browserTabs,
   ]);
@@ -2511,10 +2511,11 @@ function SessionListPanelImpl({
   // Shared with the store's visualOrder so Ctrl+J/K walks this layout.
   const lensSig = orgLensWakeSig(s);
   const lensSources = useMemo(() => orgLensSourcesOf(s), [lensSig, s.sessions]);
+  const noProject = resolveNoProjectGrouping(s.clientState.ui);
   const orgLensViewOf = useCallback((mode: OrgLensMode, rows: InboxSession[]) => {
-    const { groups, projectGroups, ...rest } = groupSessionsForOrgLens(mode, rows, lensSources);
+    const { groups, projectGroups, ...rest } = groupSessionsForOrgLens(mode, rows, lensSources, noProject);
     return { mode, ...rest, groups: arrangeGroups(groups, (g) => (g.lead ? LEAD_FIRST : PINS_LEAD)), projectGroups: arrangeGroups(projectGroups) };
-  }, [lensSources, arrangeGroups]);
+  }, [lensSources, arrangeGroups, noProject]);
   const orgLensView = useMemo(() => (isOrgLensMode(viewMode) ? orgLensViewOf(viewMode, lensRows) : null), [viewMode, lensRows, orgLensViewOf]);
   const orgLenses = useMemo(
     () => ORG_LENS_MODES.filter((m) => orgLensAvailable(m, activeSessions, lensSources)),
@@ -3293,7 +3294,7 @@ function SessionListPanelImpl({
           showOld={showAllSessions}
           onShowOld={(on) => s.setShowOldSessions(on)}
         />
-        {showViewTabs && <InboxGroupMenu value={arrangeGroup} groups={groupOptions} onChange={s.setInboxGroup} />}
+        {showViewTabs && <InboxGroupMenu value={arrangeGroup} groups={groupOptions} onChange={s.setInboxGroup} noProject={noProject} onNoProject={s.setInboxNoProject} />}
         {showViewTabs && <InboxSortMenu value={arrangeSort} sorts={sortOptions} direction={arrangeHasDirection({ group: arrangeGroup, sort: arrangeSort })} oldestFirst={arrangeOldestFirst} onChange={s.setInboxSort} onOldestFirst={s.setInboxOldestFirst} />}
         {/* The rail header's tools: the blocked-fleet alert when there is
             one, then one menu for how the list is shown (team scope,
@@ -3549,7 +3550,7 @@ function SessionListPanelImpl({
           const role = roleId ? rolesById.get(roleId) : undefined;
           return (
             <div key={key}>
-              {renderSection(label, items, role || userId ? "text-sol-text" : orgLensView.mode === "goal" && key.startsWith("goal:") ? "text-sol-violet" : "text-teal-400", undefined, undefined, {
+              {renderSection(orgLensView.mode === "project" && key === "other" ? projectHeading(label) : label, items, role || userId ? "text-sol-text" : orgLensView.mode === "project" && key === "other" ? "text-sol-text-dim" : orgLensView.mode === "goal" && key.startsWith("goal:") ? "text-sol-violet" : "text-teal-400", undefined, undefined, {
                 key: `${orgLensView.mode}_${key}`,
                 monoLabel: true,
                 icon: role ? <RoleFace role={role} size={14} className="shrink-0" /> : userId ? <OwnerAvatar name={label} image={image} size="w-3.5 h-3.5" /> : key.startsWith("project:") ? <ProjectGroupMark id={key.slice(8)} /> : undefined,

@@ -27,6 +27,7 @@ export function useInboxLenses(o: {
   showFavorites: boolean;
   viewMode: InboxViewMode;
   arrange: Pick<InboxArrange, 'sort' | 'oldestFirst'>;
+  noProject: LensInput['noProject'];
   sortPlaceOf: LensInput['placeOf'];
   arranged: (rows: InboxSession[]) => InboxSession[];
   chipMatches: (s: InboxSession) => boolean;
@@ -43,7 +44,7 @@ export function useInboxLenses(o: {
   lensRows: InboxSession[][];
   hidden: InboxSession[][];
 }) {
-  const { showFavorites, viewMode, arrange, sortPlaceOf, arranged, chipMatches, sessionsSig, coarseNow, buckets, bucketByConv, planRows, placed, triggerRows, activeSessions } = o;
+  const { showFavorites, viewMode, arrange, noProject, sortPlaceOf, arranged, chipMatches, sessionsSig, coarseNow, buckets, bucketByConv, planRows, placed, triggerRows, activeSessions } = o;
   // The org lenses' sources (goals fed here; tasks, plans, projects and the
   // org tree are fed app-wide), the named machines, the browser tabs.
   useSyncInitiatives();
@@ -74,13 +75,14 @@ export function useInboxLenses(o: {
       bucketByConv,
       plan: { plans: (planRows ?? undefined) as never, placements: placed.placements, sessions: useInboxStore.getState().sessions, now: coarseNow },
       org: lensSources,
+      noProject,
       namedMachine: (deviceId) => machines.has(deviceId),
       machineName: (deviceId) => axisName(machineChipKey(deviceId)),
       triggerRows,
       hidden,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- axisName reads the roster machines already in deps; arrange by its fields
-  }, [showFavorites, viewMode, lensRows, arrange.sort, arrange.oldestFirst, sortPlaceOf, buckets, bucketByConv, planRows, placed, coarseNow, lensSources, machines, triggerRows, hidden]);
+  }, [showFavorites, viewMode, lensRows, arrange.sort, arrange.oldestFirst, noProject, sortPlaceOf, buckets, bucketByConv, planRows, placed, coarseNow, lensSources, machines, triggerRows, hidden]);
 
   // Browser: every cached session with a tab open, most recently driven
   // first (or in the chosen sort), whatever its state, the filter narrowing it.

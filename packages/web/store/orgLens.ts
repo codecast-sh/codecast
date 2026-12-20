@@ -2,6 +2,7 @@
 // store's rows; inboxStore re-exports every name here.
 import type { InboxSession, InboxViewMode, PlanItem, ProjectItem, TaskItem } from "./inboxStore";
 import { byPinThenActivity, groupSessionsBy, resolveInboxViewMode } from "./inboxStore";
+import type { NoProjectGrouping } from "./clientPrefsTypes";
 import { makeCollectionSig } from "./wakeSig";
 import { windowOrgTree } from "./orgSlice";
 import { workProjectOfRow } from "./workProjects";
@@ -155,10 +156,25 @@ function reportRootResolver(src: Pick<OrgLensSources, "roles" | "people" | "meId
 
 const bySizeThenLabel = (a: OrgLensGroup, b: OrgLensGroup) => b.items.length - a.items.length || a.label.localeCompare(b.label);
 
+// The Project view's one rule for sessions filed under no project. By folder
+// (the default) leaves the repo-folder tier as built. Together gathers every
+// such session into one group named "other" that takes its place among the
+// project groups by the same order (size, then label), so the phone and the
+// desktop cannot disagree. Only the Project view reads it.
+function gatherUnfiled(
+  groups: OrgLensGroup[],
+  projectGroups: Array<{ name: string; items: InboxSession[] }>,
+): { groups: OrgLensGroup[]; projectGroups: Array<{ name: string; items: InboxSession[] }> } {
+  if (!projectGroups.length) return { groups, projectGroups };
+  const other: OrgLensGroup = { key: "other", label: "other", items: projectGroups.flatMap((g) => g.items).sort(byPinThenActivity) };
+  return { groups: [...groups, other].sort(bySizeThenLabel), projectGroups: [] };
+}
+
 export function groupSessionsForOrgLens(
   mode: OrgLensMode,
   items: InboxSession[],
   src: OrgLensSources,
+  noProject: NoProjectGrouping = "folder",
 ): { groups: OrgLensGroup[]; projectGroups: Array<{ name: string; items: InboxSession[] }> } {
   if (mode === "reports") {
     const { ofRole, ofPerson } = reportRootResolver(src);
@@ -213,7 +229,7 @@ export function groupSessionsForOrgLens(
       return groups.sort((a, b) => rankOf(a) - rankOf(b) || bySizeThenLabel(a, b));
     },
   );
-  return { groups: primaryGroups, projectGroups };
+  return mode === "project" && noProject === "together" ? gatherUnfiled(primaryGroups, projectGroups) : { groups: primaryGroups, projectGroups };
 }
 
 // What the org lenses read, as a wake signature: the panel re-renders when a

@@ -9,6 +9,7 @@ import {
 } from '@codecast/web/store/inboxStore';
 import type { OrgLensSources } from '@codecast/web/store/orgLens';
 import { arrangeRows, type InboxArrange } from '@codecast/web/store/inboxArrange';
+import type { NoProjectGrouping } from '@codecast/web/store/clientPrefsTypes';
 import type { PriorityStanding } from '@codecast/web/store/priorityOrder';
 import { groupSessionsByTrigger, taskDisplayTitle, type TriggerRow } from '@codecast/web/components/triggerTasks';
 
@@ -27,6 +28,8 @@ export type LensGroupInputs = {
   bucketByConv?: Record<string, string | undefined>;
   plan?: Parameters<typeof groupSessionsByPlan>[1] & { plans?: Record<string, PlanItem> };
   org?: OrgLensSources;
+  /** The Project view's sessions with no project (ui.inbox_no_project): by folder unless 'together'. */
+  noProject?: NoProjectGrouping;
   namedMachine?: (deviceId: string) => boolean;
   machineName?: (deviceId: string) => string;
   triggerRows?: TriggerRow[];
@@ -67,11 +70,11 @@ export function lensGroups(input: LensGroupInputs): LensGroup[] | null {
   }
   if (isOrgLensMode(mode)) {
     if (!input.org) return [];
-    const { groups, projectGroups } = groupSessionsForOrgLens(mode, rows, input.org);
+    const { groups, projectGroups } = groupSessionsForOrgLens(mode, rows, input.org, input.noProject);
     const leads = new Set(groups.filter((g) => g.lead).map((g) => `${mode}_${g.key}`));
     return [
       ...arranged(
-        groups.map((g): LensGroup => ({ key: `${mode}_${g.key}`, label: g.label, items: g.items, tone: mode === 'goal' && g.key.startsWith('goal:') ? 'goal' : 'lens' })),
+        groups.map((g): LensGroup => ({ key: `${mode}_${g.key}`, label: g.label, items: g.items, tone: mode === 'goal' && g.key.startsWith('goal:') ? 'goal' : mode === 'project' && g.key === 'other' ? 'other' : 'lens' })),
         (g) => leads.has(g.key),
       ),
       ...arranged(folderGroups(`${mode}proj`, projectGroups)),

@@ -2,8 +2,8 @@
 // (store/inboxArrange). Group decides the sections, Sort orders the sessions
 // inside each one; Newest/Oldest first applies where the pair runs either way.
 import { forwardRef } from "react";
-import { ArrowDownWideNarrow, ArrowUpDown, ArrowUpNarrowWide, CalendarPlus, Check, ChevronDown, Flag, FolderKanban, Globe, History, Laptop, Layers, List, Map as MapIcon, Network, Square, Tag, Target, Zap, type LucideIcon } from "lucide-react";
-import type { InboxGroup, InboxSort } from "../store/clientPrefsTypes";
+import { ArrowDownWideNarrow, ArrowUpDown, ArrowUpNarrowWide, CalendarPlus, Check, ChevronDown, Flag, Folder, FolderKanban, Globe, History, Laptop, Layers, List, Map as MapIcon, Network, Square, Tag, Target, Zap, type LucideIcon } from "lucide-react";
+import type { InboxGroup, InboxSort, NoProjectGrouping } from "../store/clientPrefsTypes";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
@@ -63,8 +63,16 @@ function Row({ icon: Icon, label, on, onSelect, ...data }: { icon: LucideIcon; l
   );
 }
 
-/** Group by: None, then the groupings this workspace offers (inboxArrangeOptions). */
-export function InboxGroupMenu({ value, groups, onChange }: { value: InboxGroup; groups: readonly InboxGroup[]; onChange: (g: InboxGroup) => void }) {
+/** Group by: None, then the groupings this workspace offers (inboxArrangeOptions).
+ *  Under Project, `noProject` picks how sessions with no project are filed:
+ *  by repo folder or together in one group. */
+export function InboxGroupMenu({ value, groups, onChange, noProject = "folder", onNoProject }: {
+  value: InboxGroup;
+  groups: readonly InboxGroup[];
+  onChange: (g: InboxGroup) => void;
+  noProject?: NoProjectGrouping;
+  onNoProject?: (grouping: NoProjectGrouping) => void;
+}) {
   return (
     <DropdownMenu>
       <ShortcutTooltip label={`Group by: ${value === "none" ? "No groups" : GROUPS[value].label}`} action="inbox.toggleFlatView" hint="cycles" side="bottom">
@@ -79,6 +87,14 @@ export function InboxGroupMenu({ value, groups, onChange }: { value: InboxGroup;
         {groups.filter((g) => g !== "none").map((g) => (
           <Row key={g} data-group-option={g} icon={GROUPS[g].icon} label={GROUPS[g].label} on={g === value} onSelect={() => onChange(g)} />
         ))}
+        {value === "project" && onNoProject && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className={HEAD}>No project</DropdownMenuLabel>
+            <Row data-no-project-option="folder" icon={Folder} label="By folder" on={noProject === "folder"} onSelect={() => onNoProject("folder")} />
+            <Row data-no-project-option="together" icon={Layers} label="Together" on={noProject === "together"} onSelect={() => onNoProject("together")} />
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
