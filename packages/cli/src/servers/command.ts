@@ -14,12 +14,13 @@ import { mintDeviceId, storedFromBearer } from "../bearerToken.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { applyManagedPolicy, effectivePolicy } from "../config/managedPolicy.js";
 import { readConfigFile, sharedConfigFile } from "../config/sharedConfig.js";
-import { ServerLedger, LEDGER_FILE } from "./ledger.js";
+import { ServerLedger, LEDGER_FILE, serverOfEnvironment } from "./ledger.js";
 import { noSiteMessage, explicitSiteOf, siteOfServer } from "./site.js";
 import { LoginError, loginWithBrowser, loginWithSetupToken, type LoginIo } from "./login.js";
 import { originOf } from "@codecast/shared/contracts/accessHeaders";
 import { canonicalFolder, DEFAULT_SERVER, matchServerRule, ServerConfigError, serverNameError } from "./rules.js";
-import { isShareCategory, SHARE_CATEGORIES, SHARE_NONE, storedShare } from "./share.js";
+import { isShareCategory, sharedCategories, SHARE_CATEGORIES, SHARE_NONE, storedShare } from "./share.js";
+import { shownProfiles, type ProfileAgent, type ShownProfiles } from "./shareOut.js";
 import { readServerStore, storedToken, SYNC_ONLY, withServersLock, writeServerStore, type ServerStore } from "./store.js";
 
 export interface ServersCliDeps {
@@ -30,6 +31,10 @@ export interface ServersCliDeps {
   log: (line: string) => void;
   login: () => LoginIo;
   readStdin: () => string;
+  /** The environment this process runs in (tests set it); the process's own by default. */
+  env?: () => Record<string, string | undefined>;
+  /** The raw profile inventories this machine holds, as the daemon's collectors do (tests seed them). */
+  profiles?: () => Promise<{ claude?: unknown; codex?: unknown; opencode?: unknown }>;
 }
 
 const APPLY = "A running daemon picks this up within a few seconds: new sessions follow it, and sessions already synced keep their server.";
@@ -52,6 +57,7 @@ export const defaultServersDeps: ServersCliDeps = {
   log: (line) => console.log(line),
   login: defaultLogin,
   readStdin: () => fs.readFileSync(0, "utf-8"),
+  profiles: async () => (await import("./boot.js")).collectorSources(() => null).profiles(),
 };
 
 function load(deps: ServersCliDeps): { store: ServerStore; dir: string; defaultUrl?: string } {
@@ -87,17 +93,18 @@ export function runAdd(name: string, url: string, opts: { webUrl?: string; siteU
   });
 }
 
-export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
+export function runLs(opts: { json?: boolean }, deps: ServersCliDeps, shown?: ShownProfiles): void {
   const dir = deps.configDir();
   const { url: defaultUrl } = deps.defaultServer();
   const read = readServerStore(dir, defaultUrl);
   const ledger = new ServerLedger(path.join(dir, LEDGER_FILE));
   const rows = [
     { name: DEFAULT_SERVER, url: defaultUrl ?? null, signed_in: !!readConfigFile(sharedConfigFile(dir))?.auth_token, sessions: ledger.countOn(DEFAULT_SERVER) },
-    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: storedToken(s) !== undefined, sessions: ledger.countOn(name), mode: s.mode ?? "full", share: [...storedShare(s.share)] })),
+    ...Object.entries(read.servers).map(([name, s]) => ({ name, url: s.url, signed_in: storedToken(s) !== undefined, sessions: ledger.countOn(name), mode: s.mode ?? "full", share: [...storedShare(s.share)], ...(shown && sharedCategories(s.share).has("profiles") ? { profile_ids: shown } : {}) })),
   ];
   if (opts.json) return deps.log(JSON.stringify({ servers: rows, rules: read.rules, problems: read.problems }, null, 2));
   for (const r of rows) deps.log(`${r.name}  ${r.url ?? "(no address set)"}  ${r.signed_in ? "signed in" : "not signed in"}${"mode" in r ? `  ${r.mode === "full" || r.mode === SYNC_ONLY ? r.mode : "unknown mode, its commands are held"}` : ""}${"share" in r ? `  shares ${r.share.length ? r.share.join(",") : "nothing"}${r.share.some((c) => !isShareCategory(c)) ? ` (${r.share.filter((c) => !isShareCategory(c)).join(",")} unknown here, never sent)` : ""}` : ""}${r.sessions ? `  ${r.sessions} pinned` : ""}`);
+  for (const r of rows) if ("profile_ids" in r && r.profile_ids) for (const line of profileLines(r.profile_ids)) deps.log(`  ${r.name} sends ${line}`);
   deps.log(read.rules.length === 0 ? "No folder rules: every folder syncs to the default server." : "Folder rules (longest match wins, anything else goes to default):");
   for (const rule of read.rules) deps.log(`  ${rule.path_prefix} -> ${rule.server}`);
   for (const p of read.problems) deps.log(`PROBLEM: ${p}`);
@@ -142,6 +149,7 @@ export async function runLogin(name: string, token: string | undefined, deps: Se
 
 /** `cast server mode <name> sync-only|full`: what the server may have this machine do. Only here, at the machine, is a mode written. */
 export function runMode(name: string, mode: string, deps: ServersCliDeps): void {
+  refuseInsideServerSession("mode", deps);
   if (name === DEFAULT_SERVER) throw new ServerConfigError("the default server has no mode: it is this machine's own server and always runs its commands. Only an extra server can be sync-only");
   if (mode !== SYNC_ONLY && mode !== "full") throw new ServerConfigError(`mode must be sync-only or full, not ${mode}`);
   edit(deps, ({ store, dir, defaultUrl }) => {
@@ -156,8 +164,44 @@ export function runMode(name: string, mode: string, deps: ServersCliDeps): void 
   });
 }
 
+/** What each agent's profile ids are, one line per agent: `codex: alice, bob`, and what was left out. */
+function profileLines(shown: ShownProfiles): string[] {
+  return (Object.keys(shown) as ProfileAgent[]).map((agent) => `${agent} profiles: ${shown[agent].ids.length ? shown[agent].ids.join(", ") : "none"}${shown[agent].withheld ? ` (${shown[agent].withheld} left out, its id has an @)` : ""}`);
+}
+
+/** The ids each agent's server is sent when `profiles` is shared with any extra server, as this machine holds them now, else undefined. A machine that cannot read them shows none. */
+export async function sharedProfileIds(deps: ServersCliDeps, only?: string): Promise<ShownProfiles | undefined> {
+  const store = readServerStore(deps.configDir(), deps.defaultServer().url);
+  const wanted = Object.entries(store.servers).filter(([name, s]) => (only === undefined || name === only) && sharedCategories(s.share).has("profiles"));
+  if (wanted.length === 0) return undefined;
+  try {
+    return shownProfiles(await (deps.profiles ?? (async () => ({})))());
+  } catch {
+    return shownProfiles({});
+  }
+}
+
+/** After `cast server share`: the exact profile ids the server is sent, before they leave, and what an id is. */
+export async function showSentProfiles(name: string, deps: ServersCliDeps): Promise<void> {
+  const shown = await sharedProfileIds(deps, name);
+  if (!shown) return;
+  deps.log(`Profile ids sent to ${name} (a profile's id is its name on this machine, with its models' ids):`);
+  for (const line of profileLines(shown)) deps.log(`  ${line}`);
+  deps.log(`A saved Codex account is named for the part of its email before the @ unless you named it yourself, and a Claude provider profile for its config directory, so an id can spell part of an address or a name. (Saved Claude logins are never sent.) cast has no command that renames a saved account, so the ids above are what leave this machine. To send none, drop profiles from the list: cast server share ${name} <the other categories>.`);
+}
+
+/** `cast server share` and `mode` are for a person at this machine. Refused inside a session of an extra server (or with CODECAST_SERVER naming one): an agent a server started could otherwise widen what that server sees. This is a guard, not a boundary (a full server's agent has a shell as this user): only sync-only stops a server driving this machine. */
+function refuseInsideServerSession(verb: string, deps: ServersCliDeps): void {
+  const env = deps.env?.() ?? process.env;
+  const pinned = serverOfEnvironment(env, path.join(deps.configDir(), LEDGER_FILE));
+  const named = env.CODECAST_SERVER && env.CODECAST_SERVER !== DEFAULT_SERVER ? env.CODECAST_SERVER : undefined;
+  const server = pinned && pinned !== DEFAULT_SERVER ? pinned : named;
+  if (server) throw new ServerConfigError(`cast server ${verb} is for a person at this machine and is refused inside a session of server ${server}`);
+}
+
 /** `cast server share <name> [categories...]`: what the server is shared of this machine, set exactly. Only here, at the machine, is it written. */
 export function runShare(name: string, categories: string[], deps: ServersCliDeps): void {
+  refuseInsideServerSession("share", deps);
   if (name === DEFAULT_SERVER) throw new ServerConfigError("the default server is shared everything: it is this machine's own server. Only an extra server has a share list");
   const names = [...new Set(categories)];
   const unknown = names.filter((c) => c !== SHARE_NONE && !isShareCategory(c));
@@ -229,7 +273,7 @@ export function mountServerCommands(server: Command, deps: ServersCliDeps = defa
   };
   server.command("ls").description("The default server and each extra server, whether this machine is signed in, and the folder rules")
     .option("--json", "machine-readable").allowExcessArguments(false)
-    .action((o: { json?: boolean }) => run(async () => runLs(o, deps))());
+    .action((o: { json?: boolean }) => run(async () => runLs(o, deps, await sharedProfileIds(deps)))());
   server.command("add <name> <url>").description("Store an extra server (its Convex address). Sign in with cast server login, then send folders to it with cast server rule add")
     .option("--web-url <url>", "the server's web app, for signing in through the browser")
     .option("--site-url <url>", "the server's HTTP-actions address, for an address that is not <name>.convex.cloud (that one is derived)").allowExcessArguments(false)
@@ -245,7 +289,7 @@ export function mountServerCommands(server: Command, deps: ServersCliDeps = defa
     .action((name: string, mode: string) => run(async () => runMode(name, mode, deps))());
   server.command("share <name> [categories...]").description(`What an extra server is shared of this machine besides its own sessions: ${SHARE_CATEGORIES.join(", ")} (${SHARE_NONE} for nothing; resources by default). Sets the list exactly; with no category it shows it`)
     .allowExcessArguments(false)
-    .action((name: string, categories: string[]) => run(async () => runShare(name, categories, deps))());
+    .action((name: string, categories: string[]) => run(async () => { runShare(name, categories, deps); await showSentProfiles(name, deps); })());
   server.command("which [folder]").description("The server a folder's sessions sync to (default: the current folder)").allowExcessArguments(false)
     .action((folder: string | undefined) => run(async () => runWhich(folder, deps))());
   const rule = server.command("rule").description("Folder rules: which server a folder's new sessions sync to (longest match wins, the rest go to the default)");
