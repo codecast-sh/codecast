@@ -12,7 +12,7 @@ import {
   useInboxStore, chipBucketFilters, chipProjectFilters, sortLabels, priorityRankOfFromState, cardPriorityRankOf, resolveSubagentRows,
   type InboxSession,
 } from '@codecast/web/store/inboxStore';
-import { arrangeHasDirection, resolveInboxArrange } from '@codecast/web/store/inboxArrange';
+import { arrangeHasDirection, resolveInboxArrange, resolveNoProjectGrouping } from '@codecast/web/store/inboxArrange';
 import type { InboxGroup, InboxSort } from '@codecast/web/store/clientPrefsTypes';
 import { projectAxisLabel, projectAxisNoun, workspaceChipName, workspaceRefOfChipKey } from '@codecast/web/store/workProjects';
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
@@ -255,6 +255,7 @@ export function InboxControls({ groups, sorts, countRows, bucketByConv, subsByPa
   const group = useInboxStore((s) => resolveInboxArrange(s).group);
   const sort = useInboxStore((s) => resolveInboxArrange(s).sort);
   const oldestFirst = useInboxStore((s) => resolveInboxArrange(s).oldestFirst);
+  const noProject = useInboxStore((s) => resolveNoProjectGrouping(s.clientState?.ui));
   const filtered = useInboxStore((s) => filterOn(s as never));
   const showFavorites = useInboxStore((s) => s.showFavorites);
   const subagentRows = useInboxStore((s) => resolveSubagentRows(s.clientState?.ui));
@@ -310,6 +311,11 @@ export function InboxControls({ groups, sorts, countRows, bucketByConv, subsByPa
         <Heading>Group by</Heading>
         {groups.map((g) => (
           <Row key={g} mark={muted(GROUP[g].glyph)} name={GROUP[g].label} check={group === g} onPress={() => pick(() => store().setInboxGroup(g))} />
+        ))}
+        {group === 'project' && <View style={styles.sep} />}
+        {group === 'project' && <Heading>No project</Heading>}
+        {group === 'project' && ([['folder', 'By folder', 'folder'], ['together', 'Together', 'layers']] as const).map(([v, l, g]) => (
+          <Row key={v} mark={muted(g)} name={l} check={noProject === v} onPress={() => pick(() => store().setInboxNoProject(v))} />
         ))}
       </Dropdown>
 

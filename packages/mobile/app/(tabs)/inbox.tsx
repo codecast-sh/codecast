@@ -21,7 +21,7 @@ import {
   groupSessionsForLabelView, sortLabels,
   sessionUnreadMap, sessionUnreadWakeSig, sectionHeaderCount,
 } from '@codecast/web/store/inboxStore';
-import { arrangeRows, resolveInboxArrange } from '@codecast/web/store/inboxArrange';
+import { arrangeRows, resolveInboxArrange, resolveNoProjectGrouping } from '@codecast/web/store/inboxArrange';
 import { priorityOrderSig } from '@codecast/web/store/priorityOrder';
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { hiddenBucketTree, killAllIds } from '@codecast/web/store/hiddenBucketTree';
@@ -200,6 +200,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const viewMode = useInboxStore((s) => resolveInboxViewMode(s));
   const arrangeSort = useInboxStore((s) => resolveInboxArrange(s).sort);
   const oldestFirst = useInboxStore((s) => resolveInboxArrange(s).oldestFirst);
+  const noProject = useInboxStore((s) => resolveNoProjectGrouping(s.clientState?.ui));
   const showFavorites = useInboxStore((s) => s.showFavorites);
   // How cards show their subagents and which ones, and each card's line.
   const { subagentFilter, showSubagents, lines: subagentLinesByParent, sectionCounts } = useSubagentLines(placed, coarseNow, viewMode === 'recent' || viewMode === 'time', currentSessionId, held);
@@ -558,7 +559,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // The lens groups, the Browser list, the Favorites shelf and what Group by
   // and Sort by offer (hooks/useInboxLenses).
   const { lensView, browserView, allFavorites, arrangeOptions } = useInboxLenses({
-    showFavorites, viewMode, arrange: { sort: arrangeSort, oldestFirst }, sortPlaceOf, arranged, chipMatches,
+    showFavorites, viewMode, arrange: { sort: arrangeSort, oldestFirst }, noProject, sortPlaceOf, arranged, chipMatches,
     sessionsSig, coarseNow, buckets, bucketByConv, planRows, placed, triggerRows: schedulePartition.rows, activeSessions,
     lensRows: [filteredPinned, filteredNew, filteredQuestions, filteredNeedsInput, filteredDone, filteredDormant, filteredWorking],
     hidden: [filteredStashed, filteredKilled],
