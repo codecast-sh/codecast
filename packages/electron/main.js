@@ -180,12 +180,18 @@ else delete process.env[CUSTOM_SERVER_FLAG];
 // what Chromium holds lazily first: a token refreshed just before a switch or a
 // restart would otherwise be lost. (Electron 44's flushStorageData returns void.)
 // The cookie store flushes on its own schedule too, so it is asked as well; the
-// app restarts even when either flush throws.
+// app restarts even when either flush throws, and it does not wait on the
+// cookie store for longer than COOKIE_FLUSH_WAIT_MS: a flush that never
+// answers would otherwise leave the app running with the menu locked.
+const COOKIE_FLUSH_WAIT_MS = 2000;
 async function relaunchApp() {
+  let timer;
   try {
     session.defaultSession.flushStorageData();
-    await session.defaultSession.cookies.flushStore();
+    const wait = new Promise((resolve) => { timer = setTimeout(resolve, COOKIE_FLUSH_WAIT_MS); });
+    await Promise.race([session.defaultSession.cookies.flushStore(), wait]);
   } finally {
+    clearTimeout(timer);
     app.relaunch();
     app.exit(0);
   }
