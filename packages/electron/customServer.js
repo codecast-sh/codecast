@@ -286,6 +286,7 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
 
   // A clear still waiting for a server about to be loaded runs now, while that server's page is not: otherwise the next start could wipe the sign-in it is about to make.
   // Resolves to whether it is done; when it is not, the person is told and the switch does not happen.
+  // The start-up clear in main.js stops being waited on after 10 s, so it can still be running on this very record. The two runs are harmless together: a clear only removes what is there, a record is dropped by an update that re-reads the settings, and a drop of one already gone leaves the rest.
   async function settledFor(origins) {
     const naming = (record) => record.origins.some((origin) => origins.includes(origin));
     const failed = await settleClears({ settings, clearStorage, where: naming });
