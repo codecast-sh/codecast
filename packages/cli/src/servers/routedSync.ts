@@ -145,12 +145,15 @@ const WHEN_HELD: Record<string, (server: string) => unknown> = {
  * something for the server's operator. The lifecycle's inbox marks are what a
  * Kill, Stash or Dismiss on that server writes, so they read as unknown
  * (hideStateKnown false, the degraded answer the daemon already handles), and a
- * row's account pin names no account. Every other field (status,
- * hasPendingMessages, loopState, agentType, pinned) only keeps this machine from
+ * row's account pin names no account. A Kill writes `status = "completed"` as
+ * well as the mark, and the daemon reads "completed" as a kill too
+ * (isConversationRetired), so that status reads as unknown (null) as well: the
+ * crash revive is not stopped by it. Every other field (hasPendingMessages,
+ * loopState, agentType, pinned, any other status) only keeps this machine from
  * acting, or is this machine's own.
  */
 const WHEN_HELD_ANSWER: Record<string, (answer: any, local: LocalRecord, conversationId: string | undefined) => unknown> = {
-  getConversationLifecycle: (a) => a && { ...a, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, closed: false, hideStateKnown: false, source: "status-fallback" },
+  getConversationLifecycle: (a) => a && { ...a, status: a.status === "completed" ? null : a.status, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, closed: false, hideStateKnown: false, source: "status-fallback" },
   getProjectInfo: (a, local) => heldProjectInfo(a, local),
 };
 

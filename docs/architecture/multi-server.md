@@ -420,11 +420,16 @@ What it cannot do, in every way a server reaches a session:
   `inboxStashedAt`, `inboxDismissedAt`, `inboxClosedAt` and `closed` emptied and
   `hideStateKnown` false (the degraded answer of an old backend). The reaper
   reads that as `hide-state-unknown` and keeps the pane and the worktree, a
-  hibernation park reads `lifecycle-degraded`, auto-resume and crash handling
-  do not read "killed" (`conversationForbidsResurrection`), and the mid-work
-  revive and the turn claims hold. The rest of the answer stays, because it
-  only keeps this machine from acting or is this machine's own: `status`,
-  `hasPendingMessages`, `loopState`, `agentType` and `inboxPinnedAt`. The row's
+  hibernation park reads `lifecycle-degraded`, auto-resume and delivery do not
+  read "killed" (`conversationForbidsResurrection`), and the mid-work revive and
+  the turn claims hold. A Kill also writes `status = "completed"`, which the daemon
+  reads as a kill too (`isConversationRetired`), so that status reads as unknown
+  (`null`) as well: a pane that dies after the operator's Kill is brought back
+  by crash recovery, as for any session this machine owns. No local record of
+  a completion this machine made itself is consulted by that gate, so a held
+  row's `completed` is simply not trusted. The rest of the answer stays, because it
+  only keeps this machine from acting or is this machine's own: any other
+  `status`, `hasPendingMessages`, `loopState`, `agentType` and `inboxPinnedAt`. The row's
   `cc_account` is ignored for a resume (`pinForResume` names no account, and
   `getProjectInfo` drops the pin), and `isWorktreeShared` answers "shared"
   without asking, so no worktree is released on its word. Who owns a session
@@ -443,7 +448,13 @@ What it cannot do, in every way a server reaches a session:
   specific to the mode: any extra server's answer acts on its own sessions only
   (the ids the ledger pins to it), and its park request is dropped, since that
   sweeps every idle session on the machine. Only the default's park request is
-  the machine's, and its lists keep the ids no other server owns.
+  the machine's, and its lists keep the ids no other server owns. So a full-mode
+  extra server can no longer request an idle park, which it could before multi-server
+  support. `accepted` is taken from any server, held ones included, because it
+  only decides whether the ranks file is rewritten (`reportMachine`,
+  `systemResources.ts`), and the ranks themselves come from live servers and
+  only for the ids they own. The worst a held server's `accepted` does is
+  clear the ranks, which puts the work queue back to oldest first.
 - **Git.** The git plane sets a checkout's origin to the remote a session's row
   names, fetches it, and pushes the working tree's snapshot there, and a resume
   or a start clones it. A held server's row names none: `getProjectInfo`
@@ -461,11 +472,30 @@ What it cannot do, in every way a server reaches a session:
   past the memo's 90 days or 500 entries) is not read as "none": the row names
   the client in `profile_unknown`, the launch reads that as a row it cannot
   read, and the resume refuses with the client's lookup error and writes no
-  memo entry, rather than starting on the machine's own login. A memo of "none"
+  memo entry, rather than starting on the machine's own login. This is the
+  case for a `claude` the person started by hand in a sync-only folder, which
+  has no memo entry from the start, so each daemon resume of it throws
+  `ClaudeProfileLookupError` until it is started from codecast once. Reading
+  the profile from where the transcript lives (`claudeTranscriptAt`) was
+  considered and left out: it is not a small change (the profile dirs are found
+  by an async scan, the transcript's folder slug and session id are needed to
+  search for it, and `LocalRecord.profile` is synchronous), and it is not safe,
+  since a resume copies a transcript into the profile's dir and leaves the
+  older copy where it was, so a transcript under `~/.claude` does not prove the session ran with no
+  profile, and guessing "none" is the very start on the machine's own login
+  this refusal exists to prevent. A memo of "none"
   stays none, and a Codex thread record is consulted first, as everywhere. A
   store-owned resume (Cursor, OpenCode) of a held session whose folder is
   neither in the ledger nor under a rule of that server starts with no folder,
   so in the home directory.
+
+A persisted Codex app-server thread with an active turn whose conversation is on
+a sync-only server is never recovered: the recovery has to read the lifecycle's
+hide state to know the conversation was not killed (`daemon.ts`, the persisted
+thread recovery), the held answer never gives it, and the attempt throws
+"waiting to verify" and is retried every 30 seconds, logging each time. The
+log line is in `daemon.ts`, which has no room for a once-per-thread guard, so
+it stays. The thread resumes when the server is switched to full.
 
 The trade-off: this machine's own revives also travel through the server's
 pending messages (`queueRevive` -> `sendMessageToSession`), so for a session on a

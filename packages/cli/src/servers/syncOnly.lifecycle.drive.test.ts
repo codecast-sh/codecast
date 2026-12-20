@@ -72,7 +72,8 @@ const asked = (origin: string) => sent.filter((s) => s.origin === origin).map((s
 const row = (over: Record<string, unknown>) => ({ status: "active", inbox_killed_at: null, inbox_stashed_at: null, inbox_dismissed_at: null, inbox_closed_at: null, inbox_pinned_at: null, closed: false, has_pending_messages: false, agent_type: "claude_code", loop_state: null, ...over });
 // Every one of the server's inbox gestures, written on both servers' rows alike.
 const GESTURES: Array<[string, Record<string, unknown>]> = [
-  ["Kill", { inbox_killed_at: 1_700_000_000_000 }],
+  // A real Kill writes both (convex cleanup.ts): the mark and status completed.
+  ["Kill", { inbox_killed_at: 1_700_000_000_000, status: "completed" }],
   ["Stash", { inbox_stashed_at: 1_700_000_000_000 }],
   ["Dismiss", { inbox_dismissed_at: 1_700_000_000_000 }],
   ["Close", { inbox_dismissed_at: 1_700_000_000_000, inbox_closed_at: 1_700_000_000_000, closed: true }],
@@ -87,7 +88,7 @@ describe("a gesture a sync-only server wrote on a session's row", () => {
       values[`${WORK.url}|${LIFECYCLE}`] = row(fields);
       values[`${LAB.url}|${LIFECYCLE}`] = row(fields);
       const held = await svc.getConversationLifecycle(CONV_W, "sess-w");
-      expect(held).toMatchObject({ hideStateKnown: false, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, closed: false, status: "active", hasPendingMessages: false });
+      expect(held).toMatchObject({ hideStateKnown: false, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, closed: false, status: fields.status === "completed" ? null : "active", hasPendingMessages: false });
       expect(reapPaneEligibility("stamped", held, IDLE)).toEqual({ eligible: false, reason: "hide-state-unknown" });
       // The control: the same row on a full server is the reaper's to act on, as before.
       const full = await svc.getConversationLifecycle(CONV_L, "sess-l");
@@ -122,10 +123,24 @@ describe("a gesture a sync-only server wrote on a session's row", () => {
     expect(await refusal(CONV_L, "sess-l")).toBeNull();
   });
 
-  test("the answer is the server's own row less those marks: what it sent about status, messages, loop and agent is kept, and the call went to that server", async () => {
+  test("a crash recovers a session whose pane died after a Kill on a sync-only server, and a full server's Kill row still stops it", async () => {
+    const svc = boot(storeWith("sync-only"));
+    const kill = row({ inbox_killed_at: 1_700_000_000_000, status: "completed" });
+    values[`${WORK.url}|${LIFECYCLE}`] = kill;
+    values[`${LAB.url}|${LIFECYCLE}`] = kill;
+    // handleDeadSession's own call: the heartbeat-health gate, which trusts the status.
+    const crash = (conv: string, session: string) => conversationForbidsResurrection(conv, session, "HEARTBEAT-HEALTH", { trustStatusFallback: true }, (c, s) => svc.getConversationLifecycle(c, s));
+    expect(await crash(CONV_W, "sess-w")).toBe(false);
+    expect(await crash(CONV_L, "sess-l")).toBe(true);
+    // A completed status alone on the held row (no mark) is the same unknown.
+    values[`${WORK.url}|${LIFECYCLE}`] = row({ status: "completed" });
+    expect(await crash(CONV_W, "sess-w")).toBe(false);
+  });
+
+  test("the answer is the server's own row less those marks: what it sent about messages, loop and agent is kept, a completed status reads as unknown, and the call went to that server", async () => {
     const svc = boot(storeWith("sync-only"));
     values[`${WORK.url}|${LIFECYCLE}`] = row({ status: "completed", has_pending_messages: true, agent_type: "codex", inbox_pinned_at: 5, loop_state: { armed: true }, inbox_killed_at: 9 });
-    expect(await svc.getConversationLifecycle(CONV_W, "sess-w")).toEqual({ status: "completed", closed: false, hasPendingMessages: true, agentType: "codex", inboxPinnedAt: 5, loopState: { armed: true }, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, hideStateKnown: false, source: "status-fallback" } as any);
+    expect(await svc.getConversationLifecycle(CONV_W, "sess-w")).toEqual({ status: null, closed: false, hasPendingMessages: true, agentType: "codex", inboxPinnedAt: 5, loopState: { armed: true }, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, hideStateKnown: false, source: "status-fallback" } as any);
     expect(asked(WORK.url)).toEqual([LIFECYCLE]);
     expect(asked(ME.url)).toEqual([]);
     // A missing conversation stays missing, not an invented row.
