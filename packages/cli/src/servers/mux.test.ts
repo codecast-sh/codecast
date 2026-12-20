@@ -102,6 +102,7 @@ describe("the feed subscriptions follow the stored servers", () => {
       userId: () => "u",
       serverFor: () => "default",
       remember: () => {},
+      owner: () => undefined,
       isRejected: (n) => rejected.has(n),
       noteRejected: (n) => rejected.add(n),
       log: () => {},
