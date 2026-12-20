@@ -69,3 +69,39 @@ test('a pending tap is fresh for a while, and belongs to one server', () => {
   expect(tapIsForServer(tap, 'convex.example.com')).toBe(true);
   expect(tapIsForServer(tap, 'convex.codecast.sh')).toBe(false);
 });
+
+// Two servers can answer to one stamp: two self-hosted origins both say
+// 127.0.0.1:3210, or an added server reports the build's own stamp. The ids of a
+// push they cannot tell apart must never open on whichever is active.
+const dup = (a: string | null, b: string | null): KnownServer[] => [
+  { url: DEFAULT, webOrigin: null, isDefault: true, stamp: 'convex.codecast.sh' },
+  { url: 'https://one.example.com', webOrigin: null, isDefault: false, stamp: a },
+  { url: 'https://two.example.com', webOrigin: null, isDefault: false, stamp: b },
+];
+
+test('a stamp more than one server goes by is ambiguous, whichever is active', () => {
+  const both = dup('127.0.0.1:3210', '127.0.0.1:3210');
+  expect(pushServerTarget('127.0.0.1:3210', both, 'https://one.example.com')).toEqual({ kind: 'ambiguous', host: '127.0.0.1:3210' });
+  expect(pushServerTarget('127.0.0.1:3210', both, 'https://two.example.com')).toEqual({ kind: 'ambiguous', host: '127.0.0.1:3210' });
+  // The build's own server too: an entry that stored its stamp holds it no more.
+  const spoofed = dup('convex.codecast.sh', null);
+  expect(pushServerTarget('convex.codecast.sh', spoofed, 'https://one.example.com')).toEqual({ kind: 'ambiguous', host: 'convex.codecast.sh' });
+  expect(pushServerTarget('convex.codecast.sh', spoofed, DEFAULT)).toEqual({ kind: 'ambiguous', host: 'convex.codecast.sh' });
+});
+
+test('a typed host never claims the build\'s own host or another entry\'s stamp', () => {
+  const typed: KnownServer[] = [
+    { url: DEFAULT, webOrigin: null, isDefault: true, stamp: null },
+    { url: 'http://convex.codecast.sh:8080', webOrigin: null, isDefault: false, stamp: null },
+    { url: 'https://internal.a.test', webOrigin: null, isDefault: false, stamp: null },
+    { url: 'https://a.example.com', webOrigin: null, isDefault: false, stamp: 'internal.a.test' },
+  ];
+  // The lookalike typed as codecast.sh's host does not take codecast.sh's pushes.
+  expect(pushServerTarget('convex.codecast.sh', typed, 'http://convex.codecast.sh:8080')).toMatchObject({ kind: 'switch', isDefault: true });
+  expect(pushServerTarget('convex.codecast.sh:8080', typed, DEFAULT)).toMatchObject({ kind: 'switch', url: 'http://convex.codecast.sh:8080' });
+  // A server typed as the host another entry reported is not that entry.
+  expect(pushServerTarget('internal.a.test', typed, 'https://internal.a.test')).toMatchObject({ kind: 'switch', url: 'https://a.example.com' });
+  // Two entries typed as one host are not told apart either.
+  const twice: KnownServer[] = [typed[0], { url: 'https://x.example.com/a', webOrigin: null, isDefault: false, stamp: null }, { url: 'https://x.example.com/b', webOrigin: null, isDefault: false, stamp: null }];
+  expect(pushServerTarget('x.example.com', twice, 'https://x.example.com/a')).toEqual({ kind: 'ambiguous', host: 'x.example.com' });
+});

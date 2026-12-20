@@ -9,11 +9,14 @@
 // reloads once the keychain opens (BOOT_SERVER.readFailed).
 
 import * as SecureStore from 'expo-secure-store';
+import { dropCollidingLegacyAuth } from './serverSessions';
 import { normalizeWebOrigin, resolveConvexUrl, resolveWebOrigin, sameServer } from './serverUrl';
 import {
   type ServerList,
   authNamespaceOf,
   findServer,
+  isStoredServerList,
+  stampRefusal,
   nsOf,
   serverAddRefusal,
   withStamp,
@@ -94,6 +97,27 @@ function writeList(list: ServerList): void {
   SecureStore.setItem(LIST_KEY, serializeServerList(list), WRITE);
 }
 
+// A legacy custom server that shares the build's own server's auth keys starts
+// signed out; the tokens it left under those keys are deleted once, and the list
+// is written after, so the keys are never cleared again once codecast.sh owns
+// them (lib/serverSessions dropCollidingLegacyAuth). A switch waits for it.
+function settleCollidingLegacy(): Promise<void> {
+  const raw = read(LIST_KEY);
+  if (!raw.ok || !read(SERVER_KEY).ok) return Promise.resolve();
+  const list = readServerList();
+  return dropCollidingLegacyAuth(list, isStoredServerList(raw.value, DEFAULT_CONVEX_URL), DEFAULT_CONVEX_URL, (key) => SecureStore.deleteItemAsync(key))
+    .then((dropped) => {
+      if (dropped) writeList(list);
+    })
+    .catch(() => {});
+}
+const collidingLegacySettled = settleCollidingLegacy();
+
+function logStampRefusal(list: ServerList, url: string | null, stamp: string | null): void {
+  const why = stampRefusal(list, url, stamp, DEFAULT_CONVEX_URL);
+  if (why) console.warn(`Ignoring the stamp ${url ?? 'the build\'s own server'} reported: ${why}`);
+}
+
 /** Make `url` (already validated; null: the build's own) the active server,
  *  adding it to the list first, with the web origin it reported. Resolves only
  *  after every write finishes; the caller reloads after that. Nothing of any
@@ -101,7 +125,9 @@ function writeList(list: ServerList): void {
 export async function storeServer(url: string | null, webOrigin: string | null = null, stamp: string | null = null): Promise<void> {
   // The list is written before the selection moves, so a phone from before the
   // list (a legacy custom server) never loses the ns its cache lives under.
+  await collidingLegacySettled;
   let list = readServerList();
+  logStampRefusal(list, url, stamp);
   if (url) {
     list = withServer(list, url, webOrigin, DEFAULT_CONVEX_URL, stamp);
     // A refused address never becomes the selection.
@@ -132,6 +158,7 @@ export function forgetServer(url: string): void {
  *  entry, so pushes and calls are matched on it. */
 export function cacheServerStamp(url: string | null, stamp: string | null): void {
   const list = readServerList();
+  logStampRefusal(list, url, stamp);
   const next = withStamp(list, url, stamp, DEFAULT_CONVEX_URL);
   if (next !== list) writeList(next);
 }

@@ -83,6 +83,12 @@ export function resolveServerList(
   return { defaultNs: DEFAULT_NS_WHEN_TAKEN, servers: [{ url, webOrigin: normalizeWebOrigin(legacyWebOrigin), ns: '' }] };
 }
 
+/** Whether `raw` is a list this module wrote: false while a single-server
+ *  install's old keys are all there is (resolveServerList then derives the list). */
+export function isStoredServerList(raw: string | null | undefined, fallbackUrl: string): boolean {
+  return parseServerList(raw, fallbackUrl) !== null;
+}
+
 function parseServerList(raw: string | null | undefined, fallbackUrl: string): ServerList | null {
   if (!raw) return null;
   try {
@@ -139,7 +145,7 @@ export function withServer(list: ServerList, url: string, webOrigin: string | nu
   const check = normalizeServerUrl(url);
   if (!check.ok || sameServer(check.url, fallbackUrl)) return list;
   const known = findServer(list, check.url);
-  const newStamp = cleanStamp(stamp);
+  const newStamp = stampRefusal(list, check.url, stamp, fallbackUrl) ? null : cleanStamp(stamp);
   if (known) {
     const origin = normalizeWebOrigin(webOrigin) ?? known.webOrigin;
     const nextStamp = newStamp ?? known.stamp;
@@ -154,11 +160,30 @@ export function withServer(list: ServerList, url: string, webOrigin: string | nu
 /** The list with the stamp `url` reported (null url: the build's own server). */
 export function withStamp(list: ServerList, url: string | null, stamp: string | null, fallbackUrl: string): ServerList {
   const next = cleanStamp(stamp);
-  if (!next) return list;
+  if (!next || stampRefusal(list, url, next, fallbackUrl)) return list;
   if (!url || sameServer(url, fallbackUrl)) return list.defaultStamp === next ? list : { ...list, defaultStamp: next };
   const known = findServer(list, url);
   if (!known || known.stamp === next) return list;
   return { ...list, servers: list.servers.map((s) => (s === known ? { ...s, stamp: next } : s)) };
+}
+
+/** Why the stamp `url` reported (null url: the build's own server) is not
+ *  kept, or null when it is: another entry already goes by it. A stamp is what
+ *  routes a push's ids, so two servers must never share one, and a server must
+ *  never take the one codecast.sh (the build's own) or another added server
+ *  goes by, whether it reported it or it is the host that entry was typed as.
+ *  An entry that is refused keeps none, and is then matched on its typed host
+ *  only while no other entry goes by that too (lib/pushServer). */
+export function stampRefusal(list: ServerList, url: string | null, stamp: string | null, fallbackUrl: string): string | null {
+  const next = cleanStamp(stamp);
+  if (!next) return null;
+  const own = !url || sameServer(url, fallbackUrl);
+  if (!own && (next === hostOf(fallbackUrl) || next === list.defaultStamp)) return `${next} is the build's own server`;
+  for (const s of list.servers) {
+    if (!own && sameServer(s.url, url)) continue;
+    if ((own ? s.stamp : s.stamp ?? hostOf(s.url)) === next) return `${next} is already ${hostOf(s.url)}'s`;
+  }
+  return null;
 }
 
 /** The stamp the server at `url` pushes under: the one it reported, else the
@@ -219,4 +244,11 @@ export function serverAddRefusal(list: ServerList, url: string, fallbackUrl: str
   if (key === urlNamespace(fallbackUrl)) return `That address looks like ${hostOf(fallbackUrl)} to the app and could read its sign-in`;
   const legacy = list.servers.find((s) => s.ns === '' && !sameServer(s.url, url) && urlNamespace(s.url) === key);
   return legacy ? `That address looks like ${hostOf(legacy.url)} to the app and could read its sign-in` : null;
+}
+
+/** Whether a legacy entry (ns "", URL-derived keys) shares the build's own
+ *  server's auth keys: authNamespaceOf isolates it, so it starts signed out,
+ *  but whatever it signed in with is still under the build's own server's keys. */
+export function collidesWithDefault(list: ServerList, fallbackUrl: string): boolean {
+  return list.servers.some((s) => s.ns === '' && authNamespaceOf(list, s.url, fallbackUrl) === COLLIDING_NS);
 }

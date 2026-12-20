@@ -5,6 +5,7 @@
 // The fixture runs in its own process: it mocks react-native and the bridge.
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
+import { withStamp } from "../serverList";
 import { callServerVerdict, foreignCallNotice } from "./callServer";
 
 const DEFAULT = "https://convex.codecast.sh";
@@ -32,6 +33,20 @@ test("a stamp no server owns waits for the servers that have not reported, and o
   expect(callServerVerdict("who.example.org", list, DEFAULT, A)).toEqual({ kind: "unverified", host: "who.example.org" });
   const reported = { ...list, servers: list.servers.map((s) => ({ ...s, stamp: s.stamp ?? "internal.c.test" })) };
   expect(callServerVerdict("who.example.org", reported, DEFAULT, A)).toEqual({ kind: "foreign", host: "who.example.org" });
+});
+
+test("a ring whose stamp two servers go by is ended as foreign, never answered here", () => {
+  const twin = { ...list, servers: [
+    { url: A, webOrigin: null, ns: "a", stamp: "127.0.0.1:3210" },
+    { url: "https://b.example.com", webOrigin: null, ns: "b", stamp: "127.0.0.1:3210" },
+  ] };
+  expect(callServerVerdict("127.0.0.1:3210", twin, DEFAULT, A)).toEqual({ kind: "foreign", host: "127.0.0.1:3210" });
+  // An added server that holds the build's own stamp does not make codecast.sh's ring its own.
+  const spoof = { ...list, servers: [{ url: A, webOrigin: null, ns: "a", stamp: "convex.codecast.sh" }] };
+  expect(callServerVerdict("convex.codecast.sh", spoof, DEFAULT, A)).toEqual({ kind: "foreign", host: "convex.codecast.sh" });
+  // ...and one that reports it now is refused it, so codecast.sh's ring is foreign here as well.
+  const refused = withStamp({ defaultNs: "default", defaultStamp: "convex.codecast.sh", servers: [{ url: A, webOrigin: null, ns: "a" }] }, A, "convex.codecast.sh", DEFAULT);
+  expect(callServerVerdict("convex.codecast.sh", refused, DEFAULT, A)).toEqual({ kind: "foreign", host: "convex.codecast.sh" });
 });
 
 test("the bridge ends another server's ring before any server hears of it", async () => {

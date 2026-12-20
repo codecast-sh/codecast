@@ -27,6 +27,8 @@ export function callServerVerdict(stamp: unknown, list: ServerList, defaultUrl: 
   const target = pushServerTarget(stamp, known, activeUrl);
   if (target.kind === 'here') return { kind: 'here' };
   if (target.kind === 'switch') return { kind: 'foreign', host: hostOf(target.url) };
+  // Several servers go by this stamp: whose ring it is cannot be told, so it is never answered here.
+  if (target.kind === 'ambiguous') return { kind: 'foreign', host: target.host };
   return stampsUnreported(known, activeUrl) ? { kind: 'unverified', host: target.host } : { kind: 'foreign', host: target.host };
 }
 

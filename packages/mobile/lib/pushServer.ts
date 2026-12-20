@@ -18,7 +18,9 @@ export type KnownServer = { url: string; webOrigin: string | null; isDefault: bo
 export type PushServerTarget =
   | { kind: 'here' }
   | { kind: 'switch'; url: string; webOrigin: string | null; isDefault: boolean }
-  | { kind: 'unknown'; host: string };
+  | { kind: 'unknown'; host: string }
+  /** More than one known server goes by this stamp: whose ids they are cannot be told. */
+  | { kind: 'ambiguous'; host: string };
 
 /** Every server the phone knows, the build's own first, with the stamp each reported. */
 export function knownServers(list: ServerList, defaultUrl: string): KnownServer[] {
@@ -28,18 +30,30 @@ export function knownServers(list: ServerList, defaultUrl: string): KnownServer[
   ];
 }
 
-/** The stamp a push from `server` is matched on: the one it reported, else its typed host. */
-function stampOfKnown(server: KnownServer): string {
-  return server.stamp ?? hostOf(server.url);
+/** The stamp a push from `server` is matched on: the one it reported, else its
+ *  typed host. A typed host is only a guess, so it never claims what the build's
+ *  own server or another entry goes by (a server cannot take codecast.sh's, or
+ *  another's, pushes by being typed as its host), and an entry with no claim is
+ *  matched by nothing. */
+function claimOf(server: KnownServer, known: readonly KnownServer[]): string | null {
+  if (server.stamp) return server.stamp;
+  const host = hostOf(server.url);
+  if (server.isDefault) return host;
+  const own = known.find((s) => s.isDefault);
+  if (own && (host === hostOf(own.url) || host === own.stamp)) return null;
+  return known.some((s) => s !== server && s.stamp === host) ? null : host;
 }
 
 export function pushServerTarget(stamp: unknown, known: readonly KnownServer[], activeUrl: string): PushServerTarget {
   if (typeof stamp !== 'string' || !stamp.trim()) return { kind: 'here' };
   const host = stamp.trim().toLowerCase();
-  const matches = known.filter((s) => stampOfKnown(s) === host);
+  const matches = known.filter((s) => claimOf(s, known) === host);
   if (matches.length === 0) return { kind: 'unknown', host };
-  if (matches.some((s) => sameServer(s.url, activeUrl))) return { kind: 'here' };
+  // Two servers answering to one stamp (two self-hosted origins both reporting
+  // 127.0.0.1:3210): whichever is active must not take the other's ids.
+  if (matches.length > 1) return { kind: 'ambiguous', host };
   const match = matches[0];
+  if (sameServer(match.url, activeUrl)) return { kind: 'here' };
   return { kind: 'switch', url: match.url, webOrigin: match.webOrigin, isDefault: match.isDefault };
 }
 

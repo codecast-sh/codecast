@@ -442,7 +442,11 @@ reader derives its keys from the same function:
 - Every other server gets `srv<ns>`: letters and digits only, never starting
   with `https`, unique per list, so no URL can produce it.
 - A legacy entry whose URL namespace equals the build's own gets `legacysrv` and
-  starts signed out. A server the list does not hold gets `unlistedsrv`.
+  starts signed out. A server the list does not hold gets `unlistedsrv`. The
+  tokens that legacy entry left under the shared keys are deleted once, when it
+  is first resolved (before the list is stored, `dropCollidingLegacyAuth`), so
+  switching to codecast.sh starts signed out rather than sending that server's
+  tokens there.
 - An address whose URL namespace equals that of an entry still on URL keys is
   refused: `withServer` does not add it, `serverAddRefusal` names the entry, the
   Check step of the add form shows it and `switchServer` refuses to connect.
@@ -478,6 +482,11 @@ an entry that has not reported one is matched on its typed host.
   once it is signed in there.
 - A stamp no known server owns: opens nothing and says whose it was. If a server
   has not reported its stamp, the app asks once and decides again first.
+- A stamp more than one known server goes by: opens nothing and says so (the ids
+  may belong to either). The list prevents most of these: a stamp another entry
+  or the build's own server already goes by (reported, or the host that entry was
+  typed as) is never stored for a second one (`stampRefusal`, logged), and a
+  typed host never claims codecast.sh's host or another entry's stamp.
 
 A push that arrives in the foreground for another server is not counted in the
 current server's catch-up watermark. The notification service extension's cache
@@ -493,8 +502,8 @@ checks it before the ring watch (`calls.ringLive`) or the answer runs
 (`lib/calls/callServer.ts`):
 
 - No stamp, or this server's: as before.
-- Another server's, or one nobody owns: the ring is ended (reported unanswered)
-  and a notice names the server. Nothing is sent to any server.
+- Another server's, one nobody owns, or one several servers go by: the ring is
+  ended (reported unanswered) and a notice names the server. Nothing is sent to any server.
 - A stamp that matches nobody while a server has not reported its stamp: the ring
   waits, the servers are asked, and an answer waits for that too.
 

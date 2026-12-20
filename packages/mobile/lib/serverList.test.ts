@@ -9,6 +9,7 @@ import {
   serializeServerList,
   serverAddRefusal,
   stampOf,
+  stampRefusal,
   withServer,
   withStamp,
   withoutServer,
@@ -129,4 +130,28 @@ test('a server remembers the stamp it reported, and the list keeps it through a 
   // One that never reported is known by the host it was typed as.
   expect(stampOf(withServer(list, OTHER, null, DEFAULT), OTHER, DEFAULT)).toBe('codecast.corp.test');
   expect(withStamp(list, OWN, 'not a host!', DEFAULT)).toBe(list);
+});
+
+test('a stamp another entry, or the build\'s own server, already goes by is never stored', () => {
+  const empty = resolveServerList(null, null, null, DEFAULT);
+  // Two servers both reporting the self-hosted default origin: the second keeps none.
+  let list = withServer(empty, OWN, null, DEFAULT, '127.0.0.1:3210');
+  list = withServer(list, OTHER, null, DEFAULT, '127.0.0.1:3210');
+  expect(findServer(list, OTHER)).not.toBeNull();
+  expect(findServer(list, OTHER)?.stamp).toBeUndefined();
+  expect(findServer(list, OWN)?.stamp).toBe('127.0.0.1:3210');
+  expect(withStamp(list, OTHER, '127.0.0.1:3210', DEFAULT)).toBe(list);
+  expect(stampRefusal(list, OTHER, '127.0.0.1:3210', DEFAULT)).toContain('convex.example.com');
+  // Reporting its own stamp again is no clash.
+  expect(stampRefusal(list, OWN, '127.0.0.1:3210', DEFAULT)).toBeNull();
+  // The build's own stamp, reported or just its host, cannot be taken by an added server.
+  const own = withStamp(list, null, 'convex.codecast.sh', DEFAULT);
+  expect(withStamp(own, OTHER, 'convex.codecast.sh', DEFAULT)).toBe(own);
+  expect(withStamp(list, OTHER, 'convex.codecast.sh', DEFAULT)).toBe(list);
+  expect(findServer(withServer(empty, OTHER, null, DEFAULT, 'Convex.CodeCast.sh'), OTHER)?.stamp).toBeUndefined();
+  // Nor the host an entry that never reported is known by.
+  const typed = withServer(empty, OWN, null, DEFAULT);
+  expect(withStamp(withServer(typed, OTHER, null, DEFAULT), OTHER, 'convex.example.com', DEFAULT)).toEqual(withServer(typed, OTHER, null, DEFAULT));
+  // The build's own server is refused a stamp an added server reported.
+  expect(withStamp(list, null, '127.0.0.1:3210', DEFAULT)).toBe(list);
 });

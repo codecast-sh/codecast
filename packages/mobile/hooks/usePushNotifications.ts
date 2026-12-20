@@ -158,6 +158,11 @@ export function usePushNotifications() {
         showNotice(`That notification is from ${target.host}, which this phone does not know`);
         return;
       }
+      if (target.kind === 'ambiguous') {
+        // Two servers go by this stamp: its ids may belong to either, so open nothing.
+        showNotice(`That notification could be from more than one server (${target.host})`);
+        return;
+      }
       if (target.kind === 'switch') {
         stashPendingTap({
           id: response.notification.request.identifier,
