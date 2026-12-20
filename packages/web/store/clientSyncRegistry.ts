@@ -490,6 +490,16 @@ export const CLIENT_SYNC_REGISTRY = {
     // A detail's items are their priority's home only while a feeder holds its answer live (hooks/usePriorityDetail), and none is at boot.
     hydrateRow: ({ items: _items, ...row }: any) => row,
   },
+  // A priority's pushes to main and the deploys that carried them
+  // (priorityShips.forPriority), keyed by the priority's _id: its page's
+  // History alone reads them (hooks/usePriorityShips). Delta: each page feeds
+  // its own; capped like the detail collections (lib/detailRows).
+  priorityShips: {
+    persistence: { kind: "collection", key: "priorityShips" },
+    hydration: { phase: "deferred" },
+    sync: { isDelta: true, deepFields: ["ships"] },
+    feeds: ["priorityShips.forPriority"],
+  },
   // "Handled without you": decisions a role answered under a grant in the
   // last 14 days, with the role and grant for disagree / reopen. Snapshot.
   handledDecisions: {
@@ -2569,6 +2579,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   priorities: "shared",
   priorityRanks: "shared",
   priorityDetails: "local",
+  priorityShips: "local",
   signals: "shared",
   lineLabels: "shared",
   stationInputs: "shared",
