@@ -71,9 +71,9 @@ test("the card links to the session that asked, and the click opens it at the as
   expect(link).not.toBeNull();
   expect(link.getAttribute("href")).toBe("/conversation/c1");
   expect(link.textContent).toBe("Open Fix the cart");
-  // No thread or comment box on the card.
+  // No comment thread on the card; its only text box is the free answer, which goes to the agent.
   expect(container.querySelector("[data-comment-thread]")).toBeNull();
-  expect(container.querySelector("textarea")).toBeNull();
+  expect([...container.querySelectorAll("textarea")].map((t) => t.getAttribute("placeholder"))).toEqual(["Answer in your own words; this goes to the agent as a message."]);
   await act(async () => { link.click(); });
   expect(jumps).toEqual([["c1", "d1", "Ship the cart fix?"]]);
   await unmount();
