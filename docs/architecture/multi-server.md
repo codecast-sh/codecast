@@ -68,7 +68,7 @@ only default pins runs the plain `SyncService`.
 | Piece | File | Notes |
 | --- | --- | --- |
 | Default server | `config.json` | Unchanged. No migration. |
-| Extra servers, rules | `servers.json` (0600) | Each entry has its own `url`, `auth_token`, `user_id`, `team_id`, `web_url`. |
+| Extra servers, rules | `servers.json` (0600) | Each entry has its own `url`, `auth_token`, `user_id`, `team_id`, `web_url`, and `mode` (absent is `full`). |
 | Session ledger | `session-servers.jsonl` | Append-only, first line per session or conversation wins. |
 
 `servers.json` is a separate file on purpose. A machine with no `servers.json`
@@ -363,9 +363,62 @@ sent to the default:
 
 Routing these to the server that owns the work is a later item.
 
+### Sync-only servers
+
+A server's operator controls what lands in its command queue. A person who
+wants a server's view of their sessions without letting it drive agents on the
+machine sets that server to `sync-only`:
+
+    cast server mode work sync-only
+    cast server mode work full
+
+The mode is the `mode` field of the server's entry in `servers.json`. It is
+`full` when the field is absent, and `full` keeps everything above as it is.
+`cast server ls` shows each extra server's mode. The default server has no mode
+(`cast server mode default ...` is refused): it is the machine's own server.
+
+What a sync-only server keeps: its beat (the machine stays registered there with
+that server's token), its command subscription, and every session of its
+folders, synced exactly as before. A session started on this machine in one of its
+folders still syncs to it, because the routing rules are unchanged.
+
+What it refuses: every command it sends except `version`. That covers what
+starts, resumes, forks or types into a session (`start_session`,
+`resume_session`, `fork_session`, `send_keys`) and every other command that acts
+on one (`kill_session`, `escape`, `rewind`, `rewind_files`, `hibernate_session`,
+`set_permission_mode`, `switch_claude_backend`, `quiesce_session`,
+`release_session`, `retire_on_live`), and the machine-wide commands a lane
+never ran anyway. Each refusal is answered at that server's site with the
+reason ("... server work is sync-only on this machine ..."), once per command
+id, and logged as `[SERVERS] work: <command> refused: ...`. Nothing runs, and
+nothing is pinned for a refused command.
+
+How it is set and read. The mode lives next to the server's address and
+sign-in and is read with the rest of `servers.json`, so it reloads the way rules
+and servers do, with no daemon restart. The lane reads the entry on each
+command: a switch to `sync-only` applies to the next command that server sends,
+and a switch back to `full` the same way. The lane itself is not restarted by a
+mode change. A mode the build does not know (a typo, a newer value) holds the
+server's commands the same way, with a reason that says so, and never runs them.
+
+It changes nothing already synced. Sessions, their pins in
+`session-servers.jsonl`, what the server already holds and the folder rules are
+untouched; commands the server sent earlier and this machine already ran are not
+undone. It controls only which commands run from now on.
+
+Only a person at the machine changes it. `cast server mode` is the one writer,
+and `cast server` is refused under `run_cast` in every argv shape, in admission
+(`servers/attribute.ts`) and in the daemon's own guard, so an approved command
+card cannot change it either. No command a server sends and no answer it gives
+writes the field: the daemon's writer of the one thing a heartbeat can update
+(`updateStoredServer`, for the team id) takes no mode and drops one if handed it.
+`servers/mode.test.ts` covers the lane, the switch, the unknown mode and the
+single writer, `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
+`daemonWiring.test.ts` the refusal under `run_cast`.
+
 ## The CLI
 
-`cast server add|ls|rm|login|which` and `cast server rule add|ls|rm` manage
+`cast server add|ls|rm|login|mode|which` and `cast server rule add|ls|rm` manage
 `servers.json` (`servers/command.ts`), beside `cast server headers` and
 `cast server cert`. `login` takes a setup token (the argument, or `-` for
 stdin) or opens the server's web sign-in in a browser. Nothing prints a token.
