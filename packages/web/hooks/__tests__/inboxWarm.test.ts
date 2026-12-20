@@ -6,6 +6,8 @@ import {
   WARM_DEEP_ROWS,
   WARM_TAIL_ROWS,
   planWarm,
+  primeAroundWindow,
+  primedAroundWindow,
   readForward,
   rereadAnchor,
   warmDepthForRank,
@@ -257,5 +259,34 @@ describe("startWarmLoop", () => {
       stop();
       useInboxStore.setState({ sessions: {}, messages: {}, pagination: {}, clientState: {} as any });
     }
+  });
+});
+
+describe("primeAroundWindow", () => {
+  const CONV = "k57primedwindowtestconversation01";
+  it("keeps a window that arrived and reuses it instead of fetching again", async () => {
+    let calls = 0;
+    const win = { messages: [{ _id: "m1" }] };
+    primeAroundWindow(CONV, 100, async () => { calls++; return win; });
+    primeAroundWindow(CONV, 100, async () => { calls++; return win; });
+    expect(calls).toBe(1);
+    expect(await primedAroundWindow(CONV, 100)).toBe(win);
+  });
+  it("drops a null answer (read before sign-in finished), so the next prime fetches again", async () => {
+    let calls = 0;
+    primeAroundWindow(CONV, 200, async () => { calls++; return null; });
+    await primedAroundWindow(CONV, 200);
+    await Promise.resolve();
+    expect(primedAroundWindow(CONV, 200)).toBeUndefined();
+    const win = { messages: [] };
+    primeAroundWindow(CONV, 200, async () => { calls++; return win; });
+    expect(calls).toBe(2);
+    expect(await primedAroundWindow(CONV, 200)).toBe(win);
+  });
+  it("drops a failed fetch", async () => {
+    primeAroundWindow(CONV, 300, async () => { throw new Error("offline"); });
+    await primedAroundWindow(CONV, 300)!.catch(() => {});
+    await Promise.resolve();
+    expect(primedAroundWindow(CONV, 300)).toBeUndefined();
   });
 });

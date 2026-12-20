@@ -8,8 +8,7 @@ import { MessagePromptPreview } from "./MessagePromptPreview";
 import { MachineKindIcon, MachineSourceLabel, AuthorFace, AuthorTag, HoverPreview } from "./MessageNavPreview";
 import { AvatarImg } from "../lib/avatarCache";
 import { useAuthToken } from "@convex-dev/auth/react";
-import { aroundWindowArgs, primeAroundWindow } from "../hooks/inboxWarm";
-import { httpQuery } from "../lib/httpQuery";
+import { primeJumpWindow } from "../lib/primeJumpWindow";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
@@ -136,15 +135,14 @@ function NavDropdown({
   // The row carries its message's timestamp, so a jump to a message outside
   // the loaded window asks the server for one thing (the window around it)
   // instead of first looking the timestamp up. Resting on a row (the preview's
-  // 250 ms) fetches that window over HTTP (lib/httpQuery), so the click usually
-  // finds it in hand. A row the feed already holds jumps locally and fetches
-  // nothing; a pointer sweeping down the list fetches nothing either.
+  // 250 ms) fetches that window over HTTP (lib/primeJumpWindow), so the click
+  // usually finds it in hand. A row the feed already holds jumps locally and
+  // fetches nothing; a pointer sweeping down the list fetches nothing either.
   const token = useAuthToken();
   const prefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefetchWindow = useCallback((m: NavigatorRow) => {
-    if (!isConvexId(conversationId) || !isConvexId(m._id) || loadedIds.has(m._id)) return;
-    primeAroundWindow(conversationId, m.timestamp, () =>
-      httpQuery(api.conversations.getMessagesAroundTimestamp, aroundWindowArgs(conversationId, m.timestamp), token));
+    if (!isConvexId(m._id) || loadedIds.has(m._id)) return;
+    primeJumpWindow(conversationId, m.timestamp, token);
   }, [conversationId, token, loadedIds]);
   const navigateToMessage = useCallback((m: NavigatorRow) => {
     prefetchWindow(m);
