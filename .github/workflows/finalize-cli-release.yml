@@ -7,8 +7,13 @@ run-name: Finalize CLI release ${{ inputs.version }} ${{ inputs.deploy }}
 # .codecast/release/finalize.toml). There the CI gate is codecast's own verdict
 # on the source commit (commit_ci, kind runner), which the driver reads and
 # hands in as ci_verdict, instead of GitHub's verify job. A dry run checks the
-# identity, rebuilds the non-macOS binaries against the builder's manifest and
-# checks the verdict, and writes nothing anywhere.
+# identity, builds the non-macOS binaries and checks the verdict, and writes
+# nothing anywhere.
+#
+# The builder (the cut, on a Mac) builds, signs and stages only the two darwin
+# binaries, the only ones that need the Mac and its certificate. This job builds
+# linux-arm64, linux-x64 and windows-x64 itself, from the source commit, and
+# those bytes are the release's.
 #
 # The version lives on its tag, an annotated vX on the source commit itself:
 # nothing is committed to main. latest.json moves only forward: a release that
@@ -40,7 +45,7 @@ on:
         default: "180"
         type: string
       dry_run:
-        description: Validate, rebuild and check CI only; stage, tag and publish nothing
+        description: Validate, build and check CI only; stage, tag and publish nothing
         required: false
         default: false
         type: boolean
@@ -150,11 +155,9 @@ jobs:
              (.built | type == "string" and length > 0) and
              (.artifacts | type == "object")' \
             $RUNNER_TEMP/release-expected.json >/dev/null
-          if [[ "$(jq -r '.artifacts | keys | length' $RUNNER_TEMP/release-expected.json)" != "5" ]]; then
-            echo "::error::artifact manifest must contain exactly five entries"
-            exit 1
-          fi
-          for artifact in "${artifacts[@]}"; do
+          # The builder's entries are the darwin pair. A builder from before finalize built the other three also lists
+          # them; their names are checked below and their entries dropped, as this job builds those itself.
+          for artifact in codecast-darwin-arm64 codecast-darwin-x64; do
             jq -e \
               --arg artifact "$artifact" \
               '.artifacts[$artifact].sha256 |
@@ -168,23 +171,12 @@ jobs:
             # The cast computer helper is a separately signed app bundle inside
             # the darwin binaries, so it is part of what a darwin artifact IS.
             # A darwin entry without it means the builder shipped a macOS CLI
-            # that cannot drive the Mac; a non-darwin entry with it means the
-            # helper leaked into a build that can never run it. (ct-49524)
-            case "$artifact" in
-              codecast-darwin-*)
-                jq -e \
-                  --arg artifact "$artifact" \
-                  '.artifacts[$artifact].computer_helper_sha256 |
-                   type == "string" and test("^[0-9a-f]{64}$")' \
-                  $RUNNER_TEMP/release-expected.json >/dev/null
-                ;;
-              *)
-                jq -e \
-                  --arg artifact "$artifact" \
-                  '.artifacts[$artifact] | has("computer_helper_sha256") | not' \
-                  $RUNNER_TEMP/release-expected.json >/dev/null
-                ;;
-            esac
+            # that cannot drive the Mac. (ct-49524)
+            jq -e \
+              --arg artifact "$artifact" \
+              '.artifacts[$artifact].computer_helper_sha256 |
+               type == "string" and test("^[0-9a-f]{64}$")' \
+              "$RUNNER_TEMP/release-expected.json" >/dev/null
           done
           # One helper per release: the builder compiles and signs it once and
           # embeds the same bytes in both darwin binaries. Two hashes here would
@@ -195,15 +187,20 @@ jobs:
             echo "::error::the two darwin artifacts carry different cast computer helpers"
             exit 1
           fi
-          expected_keys=$(jq -r '.artifacts | keys[]' $RUNNER_TEMP/release-expected.json)
-          actual_keys=$(printf '%s\n' "${artifacts[@]}" | sort)
-          if [[ "$(sort <<<"$expected_keys")" != "$actual_keys" ]]; then
-            echo "::error::artifact manifest contains an unexpected filename"
-            exit 1
-          fi
+          # Every name must be a release artifact; then only the darwin pair is kept.
+          while IFS= read -r key; do
+            if ! printf '%s\n' "${artifacts[@]}" | grep -Fxq -- "$key"; then
+              echo "::error::artifact manifest contains an unexpected filename"
+              exit 1
+            fi
+          done < <(jq -r '.artifacts | keys[]' $RUNNER_TEMP/release-expected.json)
+          jq -S '.artifacts |= with_entries(select(.key | startswith("codecast-darwin-")))' \
+            $RUNNER_TEMP/release-expected.json > $RUNNER_TEMP/release-expected.darwin.json
+          mv $RUNNER_TEMP/release-expected.darwin.json $RUNNER_TEMP/release-expected.json
 
           # The release is the build it made: latest.json names SOURCE_COMMIT and the
-          # binaries are checked against that commit's manifest, CI and fallback build.
+          # binaries are the darwin pair checked against that commit's manifest and the
+          # rest built here from it, gated on its CI.
           # CLI commits that landed on main after it are not carried; they go out with
           # the next release, cut at the new head (ct-102056).
 
@@ -218,21 +215,25 @@ jobs:
             exit 1
           fi
 
-      - name: Build exact non-macOS fallbacks while signed artifacts upload
+      # The release's linux and windows binaries: built here from the source commit, the way build-binaries.sh builds
+      # them, with the imsg pin the builder baked into the darwin pair. Their hashes join the builder's manifest.
+      - name: Build the non-macOS binaries
         shell: bash
         run: |
           set -euo pipefail
-          build_root=$RUNNER_TEMP/cli-fallback-build
-          output_root=$RUNNER_TEMP/cli-fallback
+          build_root=$RUNNER_TEMP/cli-build
+          output_root=$RUNNER_TEMP/cli-build-output
           git worktree add --detach "$build_root" "$SOURCE_COMMIT"
           jq --arg version "$RELEASE_VERSION" '.version = $version' \
-            "$build_root/packages/cli/package.json" > $RUNNER_TEMP/fallback-cli-package.json
-          mv $RUNNER_TEMP/fallback-cli-package.json "$build_root/packages/cli/package.json"
+            "$build_root/packages/cli/package.json" > $RUNNER_TEMP/build-cli-package.json
+          mv $RUNNER_TEMP/build-cli-package.json "$build_root/packages/cli/package.json"
           (
             cd "$build_root"
             bun install --frozen-lockfile
           )
           mkdir -p "$output_root"
+          CODECAST_IMSG_PIN=$(jq -c '.imsg // empty' $RUNNER_TEMP/release-expected.json)
+          export CODECAST_IMSG_PIN
           (
             cd "$build_root/packages/cli"
             bash scripts/guard-no-src-shadow.sh
@@ -253,46 +254,20 @@ jobs:
             bun "$GITHUB_WORKSPACE/packages/cli/scripts/verify-no-autoload.ts" "$output_root/codecast-linux-x64"
           )
 
-          : > $RUNNER_TEMP/cli-fallback-ready
           for artifact in \
             codecast-linux-arm64 \
             codecast-linux-x64 \
             codecast-windows-x64.exe; do
-            expected_sha=$(jq -r \
-              --arg artifact "$artifact" \
-              '.artifacts[$artifact].sha256' \
-              $RUNNER_TEMP/release-expected.json)
-            expected_bytes=$(jq -r \
-              --arg artifact "$artifact" \
-              '.artifacts[$artifact].size' \
-              $RUNNER_TEMP/release-expected.json)
-            actual_sha=$(sha256sum "$output_root/$artifact" | awk '{print $1}')
-            actual_bytes=$(stat -c %s "$output_root/$artifact")
-            if [[ "$actual_sha" == "$expected_sha" && "$actual_bytes" == "$expected_bytes" ]]; then
-              echo "$artifact" >> $RUNNER_TEMP/cli-fallback-ready
-              echo "$artifact reproduced byte-for-byte on the release runner"
-            else
-              echo "::warning::$artifact was not byte-identical; waiting for the builder upload"
-            fi
+            sha=$(sha256sum "$output_root/$artifact" | awk '{print $1}')
+            size=$(stat -c %s "$output_root/$artifact")
+            jq -S --arg artifact "$artifact" --arg sha "$sha" --argjson size "$size" \
+              '.artifacts[$artifact] = {sha256: $sha, size: $size}' \
+              $RUNNER_TEMP/release-expected.json > $RUNNER_TEMP/release-expected.next.json
+            mv $RUNNER_TEMP/release-expected.next.json $RUNNER_TEMP/release-expected.json
+            echo "$artifact: $sha ($size bytes)"
           done
 
-      # A dry run uploads nothing. Whether the non-macOS binaries rebuild here
-      # byte-for-byte is reported, not required: a release ships the builder's
-      # bytes, checked against its manifest, whenever they do not.
-      - name: Report the non-macOS rebuilds
-        if: ${{ inputs.dry_run }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          for artifact in codecast-linux-arm64 codecast-linux-x64 codecast-windows-x64.exe; do
-            if grep -Fxq "$artifact" $RUNNER_TEMP/cli-fallback-ready; then
-              echo "$artifact: rebuilt byte-for-byte; a release would take these bytes"
-            else
-              echo "::notice::$artifact: not byte-identical here; a release would ship the builder's upload"
-            fi
-          done
-
-      - name: Wait for all five mutable staging objects
+      - name: Wait for the two darwin staging objects
         if: ${{ !inputs.dry_run }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -302,13 +277,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          artifacts=(
-            codecast-darwin-arm64
-            codecast-darwin-x64
-            codecast-linux-arm64
-            codecast-linux-x64
-            codecast-windows-x64.exe
-          )
           aws s3api head-object \
             --bucket "$R2_BUCKET" \
             --key latest.json \
@@ -322,20 +290,7 @@ jobs:
             all_ready=true
             : > $RUNNER_TEMP/cli-object-state.txt
             : > $RUNNER_TEMP/cli-object-snapshot.tsv
-            for artifact in "${artifacts[@]}"; do
-              if grep -Fxq "$artifact" $RUNNER_TEMP/cli-fallback-ready; then
-                expected_bytes=$(jq -r \
-                  --arg artifact "$artifact" \
-                  '.artifacts[$artifact].size' \
-                  $RUNNER_TEMP/release-expected.json)
-                printf '%s ready from byte-identical runner build bytes=%s\n' \
-                  "$artifact" "$expected_bytes" \
-                  >> $RUNNER_TEMP/cli-object-state.txt
-                printf '%s\tfallback\tfallback\tfallback\t%s\n' \
-                  "$artifact" "$expected_bytes" \
-                  >> $RUNNER_TEMP/cli-object-snapshot.tsv
-                continue
-              fi
+            for artifact in codecast-darwin-arm64 codecast-darwin-x64; do
               metadata=$(aws s3api head-object \
                 --bucket "$R2_BUCKET" \
                 --key "cli/staging/v$RELEASE_VERSION/$artifact" \
@@ -392,13 +347,16 @@ jobs:
           )
           mkdir -p $RUNNER_TEMP/cli-release
           for artifact in "${artifacts[@]}"; do
-            if grep -Fxq "$artifact" $RUNNER_TEMP/cli-fallback-ready; then
-              cp "$RUNNER_TEMP/cli-fallback/$artifact" "$RUNNER_TEMP/cli-release/$artifact"
-            else
-              aws s3 cp "s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact" "$RUNNER_TEMP/cli-release/$artifact" \
-                --endpoint-url "$R2_ENDPOINT" \
-                --no-progress
-            fi
+            case "$artifact" in
+              codecast-darwin-*)
+                aws s3 cp "s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact" "$RUNNER_TEMP/cli-release/$artifact" \
+                  --endpoint-url "$R2_ENDPOINT" \
+                  --no-progress
+                ;;
+              *)
+                cp "$RUNNER_TEMP/cli-build-output/$artifact" "$RUNNER_TEMP/cli-release/$artifact"
+                ;;
+            esac
             expected_sha=$(jq -r \
               --arg artifact "$artifact" \
               '.artifacts[$artifact].sha256' \
@@ -453,7 +411,6 @@ jobs:
           fi
 
           while IFS=$'\t' read -r artifact source expected_etag expected_modified expected_bytes; do
-            [[ "$source" == "fallback" ]] && continue
             metadata=$(aws s3api head-object \
               --bucket "$R2_BUCKET" \
               --key "cli/staging/v$RELEASE_VERSION/$artifact" \

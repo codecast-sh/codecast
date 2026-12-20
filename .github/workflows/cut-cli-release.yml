@@ -3,9 +3,10 @@ name: Cut signed CLI release
 run-name: Cut signed CLI release ${{ inputs.deploy }}
 
 # The CI builder for CLI releases. It replaces the laptop half of a release:
-# build all five binaries on a macOS runner, sign the two darwin ones with the
+# build the two darwin binaries on a macOS runner, sign them with the
 # Developer ID identity held in repo secrets, upload the staging objects to R2,
-# then dispatch "Finalize pre-uploaded CLI release", which validates, publishes
+# then dispatch "Finalize pre-uploaded CLI release", which builds the linux and
+# windows binaries itself (only darwin needs the Mac), validates, publishes
 # the immutable objects, tags the source commit, and creates the GitHub release. Nobody needs the signing certificate in a personal keychain. The
 # version lives on the release's tag alone: main's package.json is never bumped.
 #
@@ -230,7 +231,9 @@ jobs:
             packages/cli/package.json > /tmp/cli-package.json
           mv /tmp/cli-package.json packages/cli/package.json
           cd packages/cli
-          ./scripts/build-binaries.sh
+          # Only darwin needs this Mac: finalize builds linux and windows on Linux, which on the signing Mac saves
+          # three compiles and most of the staging upload.
+          CODECAST_BUILD_TARGETS="darwin-arm64 darwin-x64" ./scripts/build-binaries.sh
 
       - name: Remove the signing keychain
         if: always()
@@ -276,8 +279,7 @@ jobs:
         # re-runs the same script with the facts only CI knows — that the bundle
         # inside the shipped binaries is signed by the certificate held in the
         # repo secrets, under this release's version. It also proves the darwin
-        # binaries can read the embedded tar back and that the linux and windows
-        # ones carry no macOS helper. (ct-49524)
+        # binaries can read the embedded tar back. (ct-49524)
         shell: bash
         run: |
           set -euo pipefail
@@ -392,12 +394,7 @@ jobs:
           set -euo pipefail
           cd packages/web/binaries
           manifest='{}'
-          for artifact in \
-            codecast-darwin-arm64 \
-            codecast-darwin-x64 \
-            codecast-linux-arm64 \
-            codecast-linux-x64 \
-            codecast-windows-x64.exe; do
+          for artifact in codecast-darwin-arm64 codecast-darwin-x64; do
             sha=$(shasum -a 256 "$artifact" | awk '{print $1}')
             size=$(stat -f%z "$artifact")
             # The cast computer helper is part of a darwin artifact's identity:
@@ -481,10 +478,7 @@ jobs:
           cd packages/web/binaries
           bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" \
             "$staging/codecast-darwin-arm64=codecast-darwin-arm64" \
-            "$staging/codecast-darwin-x64=codecast-darwin-x64" \
-            "$staging/codecast-linux-arm64=codecast-linux-arm64" \
-            "$staging/codecast-linux-x64=codecast-linux-x64" \
-            "$staging/codecast-windows-x64.exe=codecast-windows-x64.exe"
+            "$staging/codecast-darwin-x64=codecast-darwin-x64"
           cd ../../cli
           # imsg/<sha256>/imsg, skipped when that key already exists; nothing
           # points at it until finalize publishes the binaries carrying the hash.

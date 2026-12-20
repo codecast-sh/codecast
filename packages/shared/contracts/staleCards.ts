@@ -2,13 +2,19 @@
 // reads the facts from the tables, and `cast decide stale` buckets the spans into per-day counts (staleDays).
 //
 // A card is stale when the work had already settled it while it sat in the person's queue:
-// - reasked: it asks again a question the person approved earlier on the same task (else run, else session);
-// - dismissed_moved_on: the person dismissed it after its own session had started a new turn and worked on;
+// - reasked: it asks again a question the person approved earlier on the same task (else run, else session), and names
+//   no new reason: a finding that sent the change back, or a gated path the approved change did not touch (ct-115264);
+// - dismissed_settled: the person dismissed it a while after their own words had already answered it elsewhere, in its
+//   asking session or on its page (ct-102629's case). A dismissal with no such words, or in the same sitting as them, is
+//   the person declining the card, which is not stale;
 // - pending_on_closed_task: it waited while its task was done or dropped, from the close or from its ask when it was
 //   asked onto finished work (sd-6718, asked minutes after ct-110815 was done, is the plan's own example);
 // - hidden_waiting: it waits now, its run still parked at its gate, yet every queue hides it (lib/superseded.ts).
 
-export const STALE_KINDS = ["reasked", "dismissed_moved_on", "pending_on_closed_task", "hidden_waiting"] as const;
+import { parseDecisionAnswer } from "./decisionAnswers";
+import { stripInjectionNoise } from "./machineMessages";
+
+export const STALE_KINDS = ["reasked", "dismissed_settled", "pending_on_closed_task", "hidden_waiting"] as const;
 export type StaleKind = (typeof STALE_KINDS)[number];
 
 export type CardFacts = {
@@ -27,8 +33,9 @@ export type CardFacts = {
   resolved_by_person: boolean;
   /** When its task last became done or dropped, while it still is. */
   task_closed_at?: number;
-  /** When its asking session started work on a new turn after the ask (session-asked cards only). */
-  moved_on_at?: number;
+  /** When the person's own words first reached the record after the ask and before it closed: a prompt they typed into
+   *  its asking session (session-asked cards only), or a comment they left on its page. */
+  person_said_at?: number;
   /** Pending now, its run paused at its gate, and judged superseded so every queue hides it. */
   hidden_now?: boolean;
 };
@@ -45,6 +52,48 @@ const REASK_HEAD = /^\*\*Asked again\.\*\*[^\n]*?\bon (sd-\d+)/;
 
 /** Shorter than this between the work settling and the card closing is the system closing it, not a person seeing it. */
 export const SETTLE_GRACE_MS = 60_000;
+
+/** A dismissal this soon after the person's own words is one sitting: they answered in words instead of an option and
+ *  cleared the card, as sd-6217 (16 s) and sd-7342 (28 s) were. Past it the card sat answered, as sd-7325 did (17 min). */
+export const SITTING_MS = 5 * 60_000;
+
+/** A prompt a person typed: not a wire frame another session or the harness injected (`<session-message>`,
+ *  `<scheduled-task>`, …) and not their answer to some card, which is that card's business. */
+export function isTypedWords(content: string | undefined): boolean {
+  const t = stripInjectionNoise(content ?? "").trim();
+  return !!t && !t.startsWith("<") && !parseDecisionAnswer(t);
+}
+
+/** The lines a re-asked card lists under its "Asked again" head: what sent the run back since the answer (convex
+ *  lib/gateReask.ts reaskNote). */
+export function reaskSinceLines(contextMd: string | undefined): string[] {
+  const block = contextMd?.match(/^\*\*Asked again\.\*\*[^\n]*\n((?:- [^\n]*(?:\n|$))*)/)?.[1] ?? "";
+  return block.split("\n").map((l) => l.replace(/^- /, "").trim()).filter(Boolean);
+}
+
+// What a check or a reviewer found in the change: a real reason to ask again (since ct-110217 the card lists it). A conflict, a rebase, a wait in line or an
+// empty "found something:" (its only detail was a link) is not one.
+const FINDING = /^(?:CI or a review found something:\s*\S|The reviewer (?:asked for changes|rejected the change)|The check or the reviewer found work|The project's check failed on the change|The evals scored the change worse)/;
+const GATED = /^A person decides at the approval card: it (?:changes|edits) /;
+
+/** The paths a gate line names in its parentheses, less any the card's cut ended mid-way. */
+function gatedPaths(line: string): string[] {
+  if (!GATED.test(line)) return [];
+  return [...line.matchAll(/\(([^)]*)\)?/g)].flatMap((m) => m[1].split(",")).map((p) => p.trim()).filter((p) => p && !p.includes("…") && !p.includes("..."));
+}
+
+/**
+ * Whether a re-asked card names a reason the approval it follows did not cover: a finding, or a gated path that the
+ * approved card did not already name. A gate the approved card never mentioned is not shown to be new (the paths may
+ * have been there all along, as on sd-6694, whose whole change was the broker's prompts), so it does not count.
+ */
+export function reaskHasNewReason(c: Pick<CardFacts, "context_md">, approved: Pick<CardFacts, "context_md">): boolean {
+  const since = reaskSinceLines(c.context_md);
+  if (since.some((l) => FINDING.test(l))) return true;
+  const before = reaskSinceLines(approved.context_md).flatMap(gatedPaths);
+  if (!before.length) return false;
+  return since.flatMap(gatedPaths).some((p) => !(approved.context_md ?? "").includes(p));
+}
 
 const approvedBefore = (p: CardFacts, c: CardFacts) => p.id !== c.id && p.status === "answered" && isApproval(p.answer_label) && p.resolved_at !== undefined && p.resolved_at <= c.created_at;
 
@@ -64,10 +113,10 @@ export function classifyStaleCards(cards: readonly CardFacts[], now: number): St
     const prev = named && approvedBefore(named, c)
       ? named
       : (byGroup.get(c.group) ?? []).find((p) => approvedBefore(p, c) && norm(p.question) === norm(c.question));
-    if (prev) push("reasked", c.created_at, prev.short_id ?? prev.id);
+    if (prev && !reaskHasNewReason(c, prev)) push("reasked", c.created_at, prev.short_id ?? prev.id);
 
-    if (c.status === "dismissed" && c.resolved_by_person && c.moved_on_at !== undefined && c.resolved_at !== undefined && c.moved_on_at < c.resolved_at) {
-      push("dismissed_moved_on", c.moved_on_at);
+    if (c.status === "dismissed" && c.resolved_by_person && c.person_said_at !== undefined && c.resolved_at !== undefined && c.resolved_at - c.person_said_at > SITTING_MS) {
+      push("dismissed_settled", c.person_said_at);
     }
 
     if (c.task_closed_at !== undefined && (c.status === "pending" || c.resolved_at !== undefined)) {
@@ -99,7 +148,7 @@ export function staleDays(stale: readonly StaleCard[], since: number, now: numbe
   const start = new Date(since);
   start.setHours(0, 0, 0, 0);
   for (const d = start; d.getTime() <= now; d.setDate(d.getDate() + 1)) {
-    const row: StaleDay = { day: dayKey(d.getTime()), total: 0, kinds: { reasked: [], dismissed_moved_on: [], pending_on_closed_task: [], hidden_waiting: [] } };
+    const row: StaleDay = { day: dayKey(d.getTime()), total: 0, kinds: { reasked: [], dismissed_settled: [], pending_on_closed_task: [], hidden_waiting: [] } };
     days.push(row);
     byKey.set(row.day, row);
   }

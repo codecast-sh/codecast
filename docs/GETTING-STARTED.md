@@ -349,7 +349,7 @@ TMUX / TMUX_PANE                    # tmux session/pane detection
 
 ## CLI Binary Distribution
 
-Releases go out by themselves: once CI on `main` is green on a commit that touches the CLI, the server sends the `cli` target, which runs `scripts/cut-cli-release.sh --runner codecast`. That cuts on Codecast's own machines with no GitHub Actions in it: the build and the darwin signing run on Ashot's Main Mac, whose login keychain holds the Developer ID certificate (`Developer ID Application: Ashot Petrosian (WRG9THCK9Q)`), and finalize runs on the codecast Linux host with the vault's R2 and `latest.json` signing keys. So an automatic release waits until that Mac is on. A release is live once `https://dl.codecast.sh/latest.json` names its commit.
+Releases go out by themselves: when a commit that touches the CLI lands on `main`, the server sends the `cli` target, which runs `scripts/cut-cli-release.sh --runner codecast` while that commit's CI still runs, and publishes only once CI is green. That cuts on Codecast's own machines with no GitHub Actions in it: the darwin build and signing run on Ashot's Main Mac, whose login keychain holds the Developer ID certificate (`Developer ID Application: Ashot Petrosian (WRG9THCK9Q)`), and finalize runs on the codecast Linux host, which builds the linux and windows binaries and publishes with the vault's R2 and `latest.json` signing keys. So an automatic release waits until that Mac is on. A release is live once `https://dl.codecast.sh/latest.json` names its commit.
 
 ### Cut a release from CI (no local certificate)
 
@@ -359,10 +359,11 @@ When the automatic path is stuck (the Main Mac is off, say), cut one on GitHub A
 gh workflow run cut-cli-release.yml -R codecast-sh/codecast
 ```
 
-The workflow builds all five binaries on a macOS runner, signs the two darwin
-binaries, uploads the staging objects to R2, and dispatches "Finalize
-pre-uploaded CLI release". Finalize waits for a green CI verdict on the commit,
-validates everything, tags the source commit, creates the GitHub release and
+The workflow builds and signs the two darwin binaries on a macOS runner,
+uploads them to R2's staging prefix, and dispatches "Finalize pre-uploaded CLI
+release". Finalize builds the linux and windows binaries itself, waits for a
+green CI verdict on the commit, checks the darwin pair against the cut's
+manifest, tags the source commit, creates the GitHub release and
 publishes the immutable R2 objects and `latest.json` (only over an older
 release whose commit the source holds). Its version is one past the highest v* tag and `latest.json`. Pass
 `-f dry_run=true` to build and sign without publishing anything.
