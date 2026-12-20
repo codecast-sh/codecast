@@ -45,11 +45,11 @@ describe("one machine, one server, then two", () => {
   });
 
   test("add, rule and which work from the real entry, and the server file is private", () => {
-    expect(cast(["server", "add", "work", "https://work.example", "--web-url", "https://web.work.example"]).code).toBe(0);
+    expect(cast(["server", "add", "work", "https://work.convex.cloud", "--web-url", "https://web.work.example"]).code).toBe(0);
     const rule = cast(["server", "rule", "add", path.join(home, "work"), "work"]);
     expect(rule.code).toBe(0);
     expect(fs.statSync(path.join(home, ".codecast", "servers.json")).mode & 0o777).toBe(0o600);
-    expect(cast(["server", "which"], work).out).toContain(`-> work (https://work.example), by the rule for ${path.join(home, "work")}`);
+    expect(cast(["server", "which"], work).out).toContain(`-> work (https://work.convex.cloud), by the rule for ${path.join(home, "work")}`);
     expect(cast(["server", "which"], home).out).toContain("-> default (https://me.example), no rule covers it");
     const dup = cast(["server", "rule", "add", path.join(home, "work"), "default"]);
     expect(dup.code).toBe(1);
@@ -65,7 +65,7 @@ describe("one machine, one server, then two", () => {
 
   test("--server default runs the command against the default server whatever the folder, and help names the server", () => {
     const help = cast(["feed", "--help"], work);
-    expect(help.out).toContain("Server: work (https://work.example), chosen by the rule for");
+    expect(help.out).toContain("Server: work (https://work.convex.cloud), chosen by the rule for");
     const other = cast(["feed", "--help"], home);
     expect(other.out).toContain("Server: default (https://me.example)");
     expect(cast(["feed", "--server", "default", "--help"], work).out).toContain("Server: default");
@@ -115,7 +115,7 @@ describe("a command run inside a session", () => {
     const inWork = cast(["feed", "--help"], work, { CODECAST_CONVERSATION_ID: "conv-default" });
     expect(inWork.out).toContain("Server: default (https://me.example), chosen by the session's server (default)");
     const elsewhere = cast(["feed", "--help"], home, { CODECAST_CONVERSATION_ID: "conv-work" });
-    expect(elsewhere.out).toContain("Server: work (https://work.example), chosen by the session's server (work)");
+    expect(elsewhere.out).toContain("Server: work (https://work.convex.cloud), chosen by the session's server (work)");
     const bySession = cast(["feed", "--help"], home, { CODECAST_SESSION_ID: "s-conv-work" });
     expect(bySession.out).toContain("chosen by the session's server (work)");
     expect(cast(["feed", "--help"], home).out).toContain("Server: default");

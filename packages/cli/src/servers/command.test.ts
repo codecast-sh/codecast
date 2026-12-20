@@ -55,12 +55,12 @@ const read = () => readServerStore(dir, "https://me.example");
 
 describe("add, login and rules", () => {
   test("a server is stored without a sign-in, then signed in with a setup token that goes to its own address only", async () => {
-    runAdd("work", "https://work.example/", { webUrl: "https://web.work.example" }, deps());
-    expect(read().servers.work).toEqual({ url: "https://work.example", web_url: "https://web.work.example" });
+    runAdd("work", "https://work.convex.cloud/", { webUrl: "https://web.work.example" }, deps());
+    expect(read().servers.work).toEqual({ url: "https://work.convex.cloud", web_url: "https://web.work.example" });
     await runLogin("work", "setup-1", deps());
-    expect(calls).toEqual([{ url: "https://work.example/cli/exchange-token", body: { token: "setup-1", device_id: "dev-1" } }]);
+    expect(calls).toEqual([{ url: "https://work.convex.site/cli/exchange-token", body: { token: "setup-1", device_id: "dev-1" } }]);
     const entry = read().servers.work;
-    expect(entry).toMatchObject({ user_id: "u-work", team_id: "t-work", token_origin: "https://work.example" });
+    expect(entry).toMatchObject({ user_id: "u-work", team_id: "t-work", token_origin: "https://work.convex.cloud" });
     expect(entry.auth_token).not.toContain("bearer-work");
     expect(bearerFromStored(entry.auth_token!)).toBe("bearer-work");
     expect((fs.statSync(serversPath(dir)).mode & 0o777).toString(8)).toBe("600");
@@ -68,7 +68,7 @@ describe("add, login and rules", () => {
   });
 
   test("a token read from stdin, and the browser when none is given", async () => {
-    runAdd("work", "https://work.example", { webUrl: "https://web.work.example" }, deps());
+    runAdd("work", "https://work.convex.cloud", { webUrl: "https://web.work.example" }, deps());
     await runLogin("work", "-", deps());
     expect(calls[0].body.token).toBe("setup-from-stdin");
     await runLogin("work", undefined, deps());
@@ -76,28 +76,28 @@ describe("add, login and rules", () => {
   });
 
   test("the browser needs the server's web address, and a refused setup token names the server", async () => {
-    runAdd("lab", "https://lab.example", {}, deps());
+    runAdd("lab", "https://lab.convex.cloud", {}, deps());
     await expect(runLogin("lab", undefined, deps())).rejects.toThrow(/server lab.*web address/);
     exchange = { status: 401, body: {} };
-    await expect(runLogin("lab", "bad", deps())).rejects.toThrow(/server lab \(https:\/\/lab\.example\) did not accept/);
+    await expect(runLogin("lab", "bad", deps())).rejects.toThrow(/server lab \(https:\/\/lab\.convex\.cloud\) did not accept/);
     expect(await runLogin("lab", "bad", deps()).catch((e) => e)).toBeInstanceOf(LoginError);
     expect(read().servers.lab.auth_token).toBeUndefined();
   });
 
   test("a rule is refused for an unknown server, a duplicate folder, and a server that shares the default's address", () => {
-    runAdd("work", "https://work.example", {}, deps());
+    runAdd("work", "https://work.convex.cloud", {}, deps());
     expect(() => runRuleAdd("/srv/w", "nope", deps())).toThrow(/no server named nope/);
     runRuleAdd("/srv/w", "work", deps());
     expect(() => runRuleAdd("/srv/w/", "default", deps())).toThrow(ServerConfigError);
     expect(() => runRuleAdd("/srv/w", "work", deps())).toThrow(/two rules for \/srv\/w/);
-    expect(() => runAdd("same", "https://me.example", {}, deps())).toThrow(/one origin is one server/);
+    expect(() => runAdd("same", "https://me.example", { siteUrl: "https://me.example" }, deps())).toThrow(/one origin is one server/);
     expect(() => runRuleAdd("/", "work", deps())).toThrow(/every folder/);
     expect(() => runRuleAdd("relative/dir", "work", deps())).toThrow(/absolute/);
     expect(read().rules).toEqual([{ path_prefix: "/srv/w", server: "work" }]);
   });
 
   test("which says where a folder goes and why, longest rule first", () => {
-    runAdd("work", "https://work.example", {}, deps());
+    runAdd("work", "https://work.convex.cloud", {}, deps());
     runRuleAdd("/srv/w", "work", deps());
     runRuleAdd("/srv/w/public", "default", deps());
     out = [];
@@ -105,14 +105,14 @@ describe("add, login and rules", () => {
     runWhich("/srv/w/public/x", deps());
     runWhich("/elsewhere", deps());
     expect(out).toEqual([
-      "/srv/w/app -> work (https://work.example), by the rule for /srv/w",
+      "/srv/w/app -> work (https://work.convex.cloud), by the rule for /srv/w",
       "/srv/w/public/x -> default (https://me.example), by the rule for /srv/w/public",
       "/elsewhere -> default (https://me.example), no rule covers it",
     ]);
   });
 
   test("a rule removal says sessions already synced keep their server", () => {
-    runAdd("work", "https://work.example", {}, deps());
+    runAdd("work", "https://work.convex.cloud", {}, deps());
     runRuleAdd("/srv/w", "work", deps());
     runRuleRm("/srv/w", deps());
     expect(read().rules).toEqual([]);
@@ -123,7 +123,7 @@ describe("add, login and rules", () => {
 
 describe("rm and ls", () => {
   test("a server with rules or synced sessions is not removed without --force, and sessions are never moved", () => {
-    runAdd("work", "https://work.example", {}, deps());
+    runAdd("work", "https://work.convex.cloud", {}, deps());
     runRuleAdd("/srv/w", "work", deps());
     expect(() => runRm("work", {}, deps())).toThrow(/Sessions never move between servers/);
     new ServerLedger(path.join(dir, LEDGER_FILE)).pin("sess-1", "conv-1", "work");
@@ -134,13 +134,13 @@ describe("rm and ls", () => {
   });
 
   test("ls lists the default and each extra server, and never a token", async () => {
-    runAdd("work", "https://work.example", {}, deps());
+    runAdd("work", "https://work.convex.cloud", {}, deps());
     await runLogin("work", "setup-1", deps());
     runRuleAdd("/srv/w", "work", deps());
     out = [];
     runLs({}, deps());
     expect(out[0]).toBe("default  https://me.example  not signed in");
-    expect(out[1]).toBe("work  https://work.example  signed in");
+    expect(out[1]).toBe("work  https://work.convex.cloud  signed in");
     expect(out.join("\n")).toContain("/srv/w -> work");
     expect(out.join("\n")).not.toContain("bearer-work");
     out = [];
@@ -154,13 +154,13 @@ describe("rm and ls", () => {
 describe("what is refused", () => {
   test("a policy that sets the server turns every change off", () => {
     locked = true;
-    expect(() => runAdd("work", "https://work.example", {}, deps())).toThrow(/policy sets the server/);
+    expect(() => runAdd("work", "https://work.convex.cloud", {}, deps())).toThrow(/policy sets the server/);
     expect(fs.existsSync(serversPath(dir))).toBe(false);
   });
 
   test("a store with problems is shown, not edited around", () => {
-    fs.writeFileSync(serversPath(dir), JSON.stringify({ version: 1, servers: { work: { url: "https://work.example" } }, rules: [{ path_prefix: "/a", server: "work" }, { path_prefix: "/a", server: "work" }] }));
-    expect(() => runAdd("lab", "https://lab.example", {}, deps())).toThrow(/two rules for \/a/);
+    fs.writeFileSync(serversPath(dir), JSON.stringify({ version: 1, servers: { work: { url: "https://work.convex.cloud" } }, rules: [{ path_prefix: "/a", server: "work" }, { path_prefix: "/a", server: "work" }] }));
+    expect(() => runAdd("lab", "https://lab.convex.cloud", {}, deps())).toThrow(/two rules for \/a/);
     runLs({}, deps());
     expect(out.join("\n")).toContain("PROBLEM: two rules for /a");
   });
@@ -168,5 +168,26 @@ describe("what is refused", () => {
   test("a name that is the default's, or malformed, is refused", () => {
     expect(() => runAdd("default", "https://x.example", {}, deps())).toThrow(/config\.json's convex_url/);
     expect(() => runAdd("Bad Name", "https://x.example", {}, deps())).toThrow(/1 to 32 letters/);
+  });
+});
+
+describe("a server whose address has no site", () => {
+  test("is stored only with --site-url, and signs in through that address and records it", async () => {
+    expect(() => runAdd("acme", "https://acme.cloudfront.net", {}, deps())).toThrow(/has no site address.*--site-url/);
+    expect(() => runAdd("acme", "https://acme.cloudfront.net", { siteUrl: "http://acme.example" }, deps())).toThrow(/not an https address/);
+    runAdd("acme", "https://acme.cloudfront.net", { siteUrl: "https://http.acme.example/" }, deps());
+    expect(read().servers.acme).toEqual({ url: "https://acme.cloudfront.net", site_url: "https://http.acme.example" });
+    await runLogin("acme", "setup-1", deps());
+    expect(calls.map((c) => c.url)).toEqual(["https://http.acme.example/cli/exchange-token"]);
+    expect(read().servers.acme).toMatchObject({ token_origin: "https://acme.cloudfront.net", token_site: "https://http.acme.example" });
+  });
+
+  test("a hand-written one is listed as a problem, and cannot sign in", async () => {
+    fs.writeFileSync(serversPath(dir), JSON.stringify({ version: 1, servers: { acme: { url: "https://acme.cloudfront.net" } }, rules: [] }));
+    const out: string[] = [];
+    runLs({}, { ...deps(), log: (l) => out.push(l) });
+    expect(out.join("\n")).toContain("PROBLEM: server acme (https://acme.cloudfront.net) has no site address");
+    await expect(runLogin("acme", "setup-1", deps())).rejects.toThrow(/has no site address/);
+    expect(calls).toEqual([]);
   });
 });

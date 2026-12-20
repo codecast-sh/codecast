@@ -29,6 +29,7 @@ import { makeScope, type Scope } from "./scope.js";
 import { extraSecrets, rebuildKnownValues } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
 import { credsFor, router } from "./router.js";
+import { siteOfServer } from "./site.js";
 
 export { isLaneConfig };
 import { hasTmux, tmuxRunAsync } from "../tmux.js";
@@ -60,7 +61,7 @@ function laneSecrets(entry: StoredServer): string[] {
 }
 
 export function laneEntries(servers: Record<string, StoredServer>): Map<string, LaneEntry> {
-  return new Map(Object.entries(servers).map(([name, s]) => [name, { name, url: s.url, userId: s.user_id, teamId: s.team_id, webUrl: s.web_url, token: () => laneToken(s), secrets: () => laneSecrets(s) }]));
+  return new Map(Object.entries(servers).map(([name, s]) => [name, { name, url: s.url, userId: s.user_id, teamId: s.team_id, webUrl: s.web_url, site: siteOfServer(s), token: () => laneToken(s), secrets: () => laneSecrets(s) }]));
 }
 
 export const POLICY_LOCK_PROBLEM = "your organization's policy sets the server, so extra servers are off";

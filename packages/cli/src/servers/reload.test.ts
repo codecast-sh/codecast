@@ -122,7 +122,7 @@ describe("servers.json written by several processes at once", () => {
   });
 
   test("an edit made while a sign-in is waiting on the server is kept, and the sign-in lands beside it", async () => {
-    writeServerStore({ servers: { work: { url: WORK.url } }, rules: [] }, h.dir, ME.url);
+    writeServerStore({ servers: { work: { url: WORK.url, site_url: WORK.url } }, rules: [] }, h.dir, ME.url);
     const { runLogin } = await import("./command.js");
     const out: string[] = [];
     await runLogin("work", "setup-token", {

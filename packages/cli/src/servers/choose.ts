@@ -21,6 +21,7 @@ import { originOf } from "@codecast/shared/contracts/accessHeaders";
 import { DEFAULT_SERVER, folderIsRuled, matchServerRule } from "./rules.js";
 import type { ReadStore } from "./store.js";
 import type { SelectedServer } from "./select.js";
+import { noSiteMessage, siteOfServer } from "./site.js";
 
 /** Commands that run on the machine or own a sign-in: the default server, whatever folder they run in. */
 export const DEFAULT_SERVER_ONLY = new Set([
@@ -141,6 +142,9 @@ export function chooseServer(input: ChooseInput): Choice {
 function pick(input: ChooseInput, store: ReadStore, name: string, via: string, argv: string[], help: boolean): Choice {
   const entry = store.servers[name];
   if (!entry) return { kind: "error", argv, message: `server ${name} (chosen by ${via}) is not stored on this machine, and what syncs to it is never sent to another server. See them with: cast server ls` };
+  // Every command derives its HTTP address from the address by replacing ".cloud" with ".site": a server whose site is not what that gives would be sent its token at another address.
+  const site = siteOfServer(entry);
+  if (!help && (!site || originOf(entry.url.replace(".cloud", ".site")) !== site)) return { kind: "error", argv, message: site ? `server ${name} (chosen by ${via}) has its site at ${site}, which cast commands do not derive from ${entry.url} yet, so they cannot run against it. Its sessions still sync through the daemon` : noSiteMessage(name, entry.url) };
   const token = entry ? (input.tokenOf(name) ?? (help ? "" : undefined)) : undefined;
   if (!entry || token === undefined) return { kind: "error", argv, message: `this machine is not signed in to server ${name} (chosen by ${via}). Run: cast server login ${name}` };
   return { kind: "select", argv, server: { name, url: entry.url, token, userId: entry.user_id, teamId: entry.team_id, webUrl: entry.web_url, via } };

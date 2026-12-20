@@ -3,6 +3,7 @@
 // closure test keeps the daemon's sync, auth and token-healing modules out of it, which servers/boot.ts imports.
 import type { RoutedSync } from "./routedSync.js";
 import { DEFAULT_SERVER, ServerConfigError } from "./rules.js";
+import { noSiteMessage } from "./site.js";
 
 export const router: { current: RoutedSync | null } = { current: null };
 
@@ -14,5 +15,6 @@ export async function credsFor<T extends { siteUrl: string | null; apiToken: str
   const lane = current.laneEntry(name);
   const token = lane?.token();
   if (!lane || !token) throw new ServerConfigError(`this machine is not signed in to server ${name}, which holds this session: run cast server login ${name}`);
-  return { ...fallback, siteUrl: lane.url.replace(".cloud", ".site"), apiToken: token };
+  if (!lane.site) throw new ServerConfigError(noSiteMessage(name, lane.url));
+  return { ...fallback, siteUrl: lane.site, apiToken: token };
 }

@@ -6,7 +6,7 @@ import { chooseServer, takeServerFlag, type ChooseInput } from "./choose.js";
 import type { ReadStore } from "./store.js";
 
 const store = (over: Partial<ReadStore> = {}): ReadStore => ({
-  servers: { work: { url: "https://work.example", auth_token: "enc", user_id: "u-w", team_id: "t-w", web_url: "https://web.work.example" }, lab: { url: "https://lab.example", auth_token: "enc" } },
+  servers: { work: { url: "https://work.convex.cloud", auth_token: "enc", user_id: "u-w", team_id: "t-w", web_url: "https://web.work.example" }, lab: { url: "https://lab.convex.cloud", auth_token: "enc" } },
   rules: [{ path_prefix: "/srv/work", server: "work" }, { path_prefix: "/srv/lab", server: "lab" }, { path_prefix: "/srv/work/public", server: "default" }],
   problems: [],
   ...over,
@@ -41,7 +41,7 @@ describe("the folder rule picks the server", () => {
   test("a folder under a rule uses that server's address, token and identity, and the longest rule wins", () => {
     const c = chooseServer(input(["feed"], { cwd: "/srv/work/app" }));
     expect(c.kind).toBe("select");
-    if (c.kind === "select") expect(c.server).toMatchObject({ name: "work", url: "https://work.example", token: "bearer-work", userId: "u-w", teamId: "t-w", via: "the rule for /srv/work" });
+    if (c.kind === "select") expect(c.server).toMatchObject({ name: "work", url: "https://work.convex.cloud", token: "bearer-work", userId: "u-w", teamId: "t-w", via: "the rule for /srv/work" });
     expect(chooseServer(input(["feed"], { cwd: "/srv/work/public/site" })).kind).toBe("none");
     expect(chooseServer(input(["feed"], { cwd: "/srv/lab" })).kind).toBe("select");
   });
@@ -98,7 +98,7 @@ describe("--server overrides the folder rule", () => {
   test("by name or by address, and `default` goes back to the default", () => {
     const byName = chooseServer(input(["feed", "--server", "lab"], { cwd: "/srv/work/app" }));
     expect(byName.kind === "select" && byName.server.name).toBe("lab");
-    const byUrl = chooseServer(input(["feed", "--server", "https://work.example/"]));
+    const byUrl = chooseServer(input(["feed", "--server", "https://work.convex.cloud/"]));
     expect(byUrl.kind === "select" && byUrl.server.name).toBe("work");
     expect(chooseServer(input(["feed", "--server", "default"], { cwd: "/srv/work/app" })).kind).toBe("none");
     expect(chooseServer(input(["feed", "--server", "https://me.example"], { cwd: "/srv/work/app" })).kind).toBe("none");

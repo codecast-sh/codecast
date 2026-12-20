@@ -15,6 +15,7 @@ import { defaultConfigDir } from "../config/configDir.js";
 import { applyManagedPolicy, effectivePolicy } from "../config/managedPolicy.js";
 import { readConfigFile, sharedConfigFile } from "../config/sharedConfig.js";
 import { ServerLedger, LEDGER_FILE } from "./ledger.js";
+import { noSiteMessage, explicitSiteOf, siteOfServer } from "./site.js";
 import { LoginError, loginWithBrowser, loginWithSetupToken, type LoginIo } from "./login.js";
 import { originOf } from "@codecast/shared/contracts/accessHeaders";
 import { canonicalFolder, DEFAULT_SERVER, matchServerRule, ServerConfigError, serverNameError } from "./rules.js";
@@ -69,12 +70,16 @@ function edit<T>(deps: ServersCliDeps, change: (loaded: { store: ServerStore; di
 
 const pinned = (dir: string, name: string): number => new ServerLedger(path.join(dir, LEDGER_FILE)).countOn(name);
 
-export function runAdd(name: string, url: string, opts: { webUrl?: string }, deps: ServersCliDeps): void {
+export function runAdd(name: string, url: string, opts: { webUrl?: string; siteUrl?: string }, deps: ServersCliDeps): void {
   const bad = serverNameError(name);
   if (bad) throw new ServerConfigError(bad);
+  const cleanUrl = url.replace(/\/+$/, "");
+  const siteUrl = opts.siteUrl?.replace(/\/+$/, "");
+  if (siteUrl !== undefined && explicitSiteOf(siteUrl) === undefined) throw new ServerConfigError(`--site-url ${siteUrl} is not an https address (http is for this machine only)`);
+  if (!siteOfServer({ url: cleanUrl, ...(siteUrl ? { site_url: siteUrl } : {}) })) throw new ServerConfigError(noSiteMessage(name, cleanUrl));
   edit(deps, ({ store, dir, defaultUrl }) => {
     if (store.servers[name]) throw new ServerConfigError(`server ${name} is already stored (${store.servers[name].url}). Remove it first: cast server rm ${name}`);
-    store.servers[name] = { url: url.replace(/\/+$/, ""), ...(opts.webUrl ? { web_url: opts.webUrl.replace(/\/+$/, "") } : {}) };
+    store.servers[name] = { url: cleanUrl, ...(siteUrl ? { site_url: explicitSiteOf(siteUrl)! } : {}), ...(opts.webUrl ? { web_url: opts.webUrl.replace(/\/+$/, "") } : {}) };
     writeServerStore(store, dir, defaultUrl);
     deps.log(`Added server ${name} (${store.servers[name].url}). It has no sign-in yet: cast server login ${name}`);
     deps.log(`Then send a folder to it: cast server rule add <folder> ${name}`);
@@ -95,6 +100,7 @@ export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
   deps.log(read.rules.length === 0 ? "No folder rules: every folder syncs to the default server." : "Folder rules (longest match wins, anything else goes to default):");
   for (const rule of read.rules) deps.log(`  ${rule.path_prefix} -> ${rule.server}`);
   for (const p of read.problems) deps.log(`PROBLEM: ${p}`);
+  for (const [name, s] of Object.entries(read.servers)) if (!siteOfServer(s)) deps.log(`PROBLEM: ${noSiteMessage(name, s.url)}`);
   for (const [name, s] of Object.entries(read.servers)) if (s.auth_token && s.token_origin === undefined) deps.log(`Server ${name} has a stored token with no origin recorded, so it is not sent anywhere: cast server login ${name}`);
   if (read.problems.length > 0) deps.log("Until this is fixed, no extra server takes effect and folders under a rule are held back.");
 }
@@ -126,7 +132,7 @@ export async function runLogin(name: string, token: string | undefined, deps: Se
   edit(deps, ({ store: now, dir: where, defaultUrl: url }) => {
     const current = now.servers[name];
     if (!current) throw new ServerConfigError(`server ${name} was removed while signing in to it`);
-    now.servers[name] = { ...current, auth_token: storedFromBearer(creds.auth_token), ...(originOf(server.url) ? { token_origin: originOf(server.url)! } : {}), ...(creds.user_id ? { user_id: creds.user_id } : {}), ...(creds.team_id ? { team_id: creds.team_id } : {}) };
+    now.servers[name] = { ...current, auth_token: storedFromBearer(creds.auth_token), ...(originOf(server.url) ? { token_origin: originOf(server.url)! } : {}), ...(server.site_url !== undefined && explicitSiteOf(server.site_url) ? { token_site: explicitSiteOf(server.site_url)! } : {}), ...(creds.user_id ? { user_id: creds.user_id } : {}), ...(creds.team_id ? { team_id: creds.team_id } : {}) };
     writeServerStore(now, where, url);
     deps.log(`Signed in to server ${name} (${server.url}).${creds.user_id ? ` User ${creds.user_id}.` : ""}`);
     deps.log(APPLY);
@@ -182,8 +188,9 @@ export function mountServerCommands(server: Command, deps: ServersCliDeps = defa
     .option("--json", "machine-readable").allowExcessArguments(false)
     .action((o: { json?: boolean }) => run(async () => runLs(o, deps))());
   server.command("add <name> <url>").description("Store an extra server (its Convex address). Sign in with cast server login, then send folders to it with cast server rule add")
-    .option("--web-url <url>", "the server's web app, for signing in through the browser").allowExcessArguments(false)
-    .action((name: string, url: string, o: { webUrl?: string }) => run(async () => runAdd(name, url, o, deps))());
+    .option("--web-url <url>", "the server's web app, for signing in through the browser")
+    .option("--site-url <url>", "the server's HTTP-actions address, for an address that is not <name>.convex.cloud (that one is derived)").allowExcessArguments(false)
+    .action((name: string, url: string, o: { webUrl?: string; siteUrl?: string }) => run(async () => runAdd(name, url, o, deps))());
   server.command("rm <name>").description("Remove an extra server and its sign-in from this machine (sessions already synced to it stay there)")
     .option("--force", "remove it though sessions are synced to it or rules name it").allowExcessArguments(false)
     .action((name: string, o: { force?: boolean }) => run(async () => runRm(name, o, deps))());

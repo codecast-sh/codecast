@@ -7,7 +7,7 @@
 // The network and the browser are parameters, so tests drive both without a
 // server or a socket.
 
-import { siteUrlOf } from "./site.js";
+import { noSiteMessage, siteOfServer } from "./site.js";
 
 export type Credentials = { auth_token: string; user_id?: string; team_id?: string };
 
@@ -20,11 +20,20 @@ export type LoginIo = {
 
 export class LoginError extends Error {}
 
+type ServerFields = { name: string; url: string; web_url?: string; site_url?: string };
+
+/** The site a sign-in goes to: the server's own, never a guess. */
+function siteOf(server: ServerFields): string {
+  const site = siteOfServer(server);
+  if (!site) throw new LoginError(noSiteMessage(server.name, server.url));
+  return site;
+}
+
 /** Exchange a setup token (from the server's web app, settings/cli) for this machine's own token. */
-export async function loginWithSetupToken(server: { name: string; url: string; web_url?: string }, setupToken: string, io: LoginIo): Promise<Credentials> {
+export async function loginWithSetupToken(server: ServerFields, setupToken: string, io: LoginIo): Promise<Credentials> {
   const token = setupToken.trim();
   if (!token) throw new LoginError("the setup token is empty");
-  const res = await io.fetch(`${siteUrlOf(server.url)}/cli/exchange-token`, {
+  const res = await io.fetch(`${siteOf(server)}/cli/exchange-token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, device_id: io.deviceId() }),
@@ -40,9 +49,9 @@ export async function loginWithSetupToken(server: { name: string; url: string; w
 }
 
 /** Sign in through the server's web app in a browser. Needs the server's web address. */
-export async function loginWithBrowser(server: { name: string; url: string; web_url?: string }, io: LoginIo): Promise<Credentials> {
+export async function loginWithBrowser(server: ServerFields, io: LoginIo): Promise<Credentials> {
   if (!server.web_url) throw new LoginError(`server ${server.name} has no web address to sign in through. Add one with: cast server add ${server.name} ${server.url} --web-url <url>, or sign in with a setup token: cast server login ${server.name} -`);
-  const result = await io.browser({ webUrl: server.web_url, siteUrl: siteUrlOf(server.url) });
+  const result = await io.browser({ webUrl: server.web_url, siteUrl: siteOf(server) });
   if (!result?.apiToken) throw new LoginError(`signing in to server ${server.name} (${server.url}) failed or timed out`);
   return { auth_token: result.apiToken, user_id: result.userId };
 }

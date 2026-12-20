@@ -31,6 +31,7 @@ import type { RoutedSync } from "./routedSync.js";
 import { attributionRefusal, namedBy, ownIds, STARTS, type PaneFacts } from "./attribute.js";
 import { recordedFor } from "./place.js";
 import { DEFAULT_SERVER } from "./rules.js";
+import { noSiteMessage } from "./site.js";
 import { updateStoredServer } from "./store.js";
 
 export const LANE_BEAT_MS = 30_000;
@@ -87,9 +88,9 @@ export async function releaseLaneClaims(routed: Pick<RoutedSync, "laneEntry">, w
   const released = await Promise.all(live.map(async ([commandId, held]) => {
     const entry = routed.laneEntry(held.server);
     const token = entry?.token();
-    if (!entry || !token) return false;
+    if (!entry?.site || !token) return false;
     try {
-      const response = await fetch(`${siteOf(entry.url)}/cli/command-claim`, {
+      const response = await fetch(`${entry.site}/cli/command-claim`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: AbortSignal.timeout(budgetMs),
@@ -118,8 +119,6 @@ export type LaneDeps = {
   defaultUrl: () => string | undefined;
   log: (line: string) => void;
 };
-
-const siteOf = (url: string): string => url.replace(".cloud", ".site");
 
 /** Why `server` may not run `cmd`, or null when it may. `panes` is what tmux said about the panes it names (attribute.ts paneTargets). */
 export function commandRefusal(deps: Pick<LaneDeps, "routed" | "rules" | "home">, server: string, cmd: LaneCommand, panes?: ReadonlyMap<string, readonly PaneFacts[]>, recorded?: readonly string[]): string | null {
@@ -155,7 +154,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
   const run = async (name: string, cmds: LaneCommand[], source: string): Promise<void> => {
     const entry = deps.routed.laneEntry(name);
     const token = entry?.token();
-    if (!entry || !token || !Array.isArray(cmds) || cmds.length === 0) return;
+    if (!entry?.site || !token || !Array.isArray(cmds) || cmds.length === 0) return;
     const ok: LaneCommand[] = [];
     for (const cmd of cmds) {
       const why = commandRefusal(deps, name, cmd, undefined, await recordedFor(deps.routed.ledger, cmd, deps.home()));
@@ -163,7 +162,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
         if (refused.has(cmd.id)) continue;
         refused.add(cmd.id);
         deps.log(`[SERVERS] ${name}: ${cmd.command} refused: ${why}`);
-        await postCommandResult(siteOf(entry.url), token, cmd.id, undefined, why).catch(() => {});
+        await postCommandResult(entry.site, token, cmd.id, undefined, why).catch(() => {});
         continue;
       }
       pinCommand(deps.routed, name, cmd);
@@ -180,9 +179,13 @@ export function startServerLanes(deps: LaneDeps): () => void {
       if (!warned.has(name)) { warned.add(name); deps.log(`[SERVERS] ${name}: not signed in, so this machine is not registered there. Run: cast server login ${name}`); }
       return;
     }
+    if (!entry.site) {
+      if (!warned.has(name)) { warned.add(name); deps.log(`[SERVERS] ${noSiteMessage(name, entry.url)}`); }
+      return;
+    }
     try {
       const body = JSON.stringify({ api_token: token, ...(await deps.machine(name)) });
-      const response = await fetch(`${siteOf(entry.url)}/cli/heartbeat`, { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15_000), body });
+      const response = await fetch(`${entry.site}/cli/heartbeat`, { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15_000), body });
       if (response.status === 401) { deps.routed.noteRejected(name); return; }
       if (!response.ok) { deps.log(`[SERVERS] ${name}: heartbeat failed: ${response.status}`); return; }
       deps.routed.noteAccepted(name);
@@ -242,7 +245,7 @@ export function startServerLanes(deps: LaneDeps): () => void {
 
   const fingerprint = (name: string): string => {
     const entry = deps.routed.laneEntry(name);
-    return entry ? `${entry.url}\0${entry.token() ?? ""}\0${entry.userId ?? ""}` : "";
+    return entry ? `${entry.url}\0${entry.site ?? ""}\0${entry.token() ?? ""}\0${entry.userId ?? ""}` : "";
   };
 
   /** Make the lanes in motion the ones the stored servers name now: start an added server's, stop a removed one's, restart one whose address or sign-in changed. */

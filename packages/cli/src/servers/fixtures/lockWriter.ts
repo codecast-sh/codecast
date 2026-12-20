@@ -8,7 +8,7 @@ import { updateStoredServer } from "../store.js";
 
 const [dir, verb, name, value] = process.argv.slice(2);
 if (verb === "add") {
-  runAdd(name, `https://${name}.example`, {}, { configDir: () => dir, defaultServer: () => ({ url: "https://me.example", locked: false }), cwd: () => "/", log: () => {}, login: () => { throw new Error("no sign-in here"); }, readStdin: () => "" });
+  runAdd(name, `https://${name}.convex.cloud`, {}, { configDir: () => dir, defaultServer: () => ({ url: "https://me.example", locked: false }), cwd: () => "/", log: () => {}, login: () => { throw new Error("no sign-in here"); }, readStdin: () => "" });
 } else if (verb === "team") {
   if (!updateStoredServer(name, { team_id: value }, dir, "https://me.example")) process.exit(3);
 } else {

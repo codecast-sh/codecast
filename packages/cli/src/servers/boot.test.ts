@@ -21,7 +21,7 @@ const LAB_TOKEN = ["lab", "secret", "9876543210"].join("-");
 const bearer = (token: string): string => ["Bear", "er"].join("") + " " + token;
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
-const WORK = { url: "https://work.example", token: "tok-work", user: "u-work" };
+const WORK = { url: "https://work.convex.cloud", token: "tok-work", user: "u-work" };
 const SESSION_W = "aaaaaaaa-0000-4000-8000-000000000001";
 const SESSION_M = "cccccccc-0000-4000-8000-000000000003";
 
@@ -106,7 +106,7 @@ describe("a machine with an extra server", () => {
     boot();
     routedSync()!.ledger.pin(SESSION_W, "conv-w", "work");
     const fallback = { siteUrl: "https://me.site", apiToken: ME.token };
-    expect(await credsFor("conv-w", fallback)).toEqual({ siteUrl: WORK.url, apiToken: WORK.token });
+    expect(await credsFor("conv-w", fallback)).toEqual({ siteUrl: "https://work.convex.site", apiToken: WORK.token });
     expect(await credsFor("conv-other", fallback)).toBe(fallback);
   });
 
@@ -208,7 +208,7 @@ describe("the extra servers' tokens while servers.json has a problem", () => {
 
   test("a store that cannot take effect (two rules for one folder) still has its tokens redacted", () => {
     const stored = storedFromBearer(WORK_TOKEN);
-    fs.writeFileSync(path.join(dir, "servers.json"), JSON.stringify({ servers: { work: { ...entry(stored), url: WORK.url }, lab: { ...entry("enc:lab-token"), url: "https://lab.example" } }, rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/w/", server: "lab" }] }));
+    fs.writeFileSync(path.join(dir, "servers.json"), JSON.stringify({ servers: { work: { ...entry(stored), url: WORK.url }, lab: { ...entry("enc:lab-token"), url: "https://lab.convex.cloud" } }, rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/w/", server: "lab" }] }));
     boot();
     expect(routedSync()!.laneNames()).toEqual([]);
     expect(tokens()).toEqual(expect.arrayContaining([stored, WORK_TOKEN, "enc:lab-token"]));
@@ -229,7 +229,7 @@ describe("the extra servers' tokens while servers.json has a problem", () => {
     startKnownValueRedaction({ home: dir, configDir: path.join(dir, "nothing"), env: () => ({}) });
     try {
       expect(redactKnownValues(bearer(LAB_TOKEN))).toContain(LAB_TOKEN);
-      writeServerStore({ servers: { work: { url: WORK.url, auth_token: first, token_origin: WORK.url }, lab: { url: "https://lab.example", auth_token: second, token_origin: "https://lab.example" } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
+      writeServerStore({ servers: { work: { url: WORK.url, auth_token: first, token_origin: WORK.url }, lab: { url: "https://lab.convex.cloud", auth_token: second, token_origin: "https://lab.convex.cloud" } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
       routedSync()!.laneNames();
       expect(redactKnownValues(bearer(LAB_TOKEN))).not.toContain(LAB_TOKEN);
     } finally {

@@ -25,6 +25,7 @@ import { bearerFromStored } from "../bearerToken.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { withFileLockSync } from "../lockFile.js";
 import { ServerConfigError, type ServerRule, prefixError, validateServerRules } from "./rules.js";
+import { explicitSiteOf } from "./site.js";
 
 export const SERVERS_FILE = "servers.json";
 
@@ -37,6 +38,10 @@ export type StoredServer = {
   user_id?: string;
   team_id?: string;
   web_url?: string;
+  /** The server's HTTP-actions address, for one whose url is not `<name>.convex.cloud` (site.ts): the only place its token may be sent besides the derived one. */
+  site_url?: string;
+  /** The site address the token was issued through, recorded with `site_url`: a site_url edited since is another address, and the token is not sent there. */
+  token_site?: string;
 };
 
 export type ServerStore = {
@@ -67,6 +72,7 @@ export type ReadStore = ServerStore & {
 export function storedToken(entry: StoredServer): string | undefined {
   if (!entry.auth_token) return undefined;
   if (entry.token_origin === undefined || entry.token_origin !== originOf(entry.url)) return undefined;
+  if (entry.site_url !== undefined && (entry.token_site === undefined || entry.token_site !== explicitSiteOf(entry.site_url))) return undefined;
   try { return bearerFromStored(entry.auth_token); } catch { return undefined; }
 }
 
@@ -77,7 +83,7 @@ export function serversPath(configDir: string = defaultConfigDir()): string {
 const EMPTY = (): ServerStore => ({ servers: {}, rules: [] });
 
 const TOP_KEYS = new Set(["version", "servers", "rules"]);
-const SERVER_KEYS = new Set(["url", "auth_token", "token_origin", "user_id", "team_id", "web_url"]);
+const SERVER_KEYS = new Set(["url", "auth_token", "token_origin", "user_id", "team_id", "web_url", "site_url", "token_site"]);
 const RULE_KEYS = new Set(["path_prefix", "server"]);
 
 /** A key the format does not have is a typo ("Rules") that would otherwise read as no rules at all and send every folder to the default. */
@@ -97,7 +103,7 @@ function parse(text: string): ServerStore {
       if (!entry || typeof entry !== "object" || typeof entry.url !== "string") throw new Error(`server ${name} has no url`);
       onlyKeys(entry, SERVER_KEYS, `server ${name}`);
       const s: StoredServer = { url: entry.url };
-      for (const key of ["auth_token", "token_origin", "user_id", "team_id", "web_url"] as const) {
+      for (const key of ["auth_token", "token_origin", "user_id", "team_id", "web_url", "site_url", "token_site"] as const) {
         if (entry[key] === undefined) continue;
         if (typeof entry[key] !== "string") throw new Error(`server ${name}: ${key} is not text`);
         s[key] = entry[key] as string;
@@ -118,7 +124,8 @@ function parse(text: string): ServerStore {
 
 /** The problems a store has against the default server's URL (config.json's convex_url). */
 export function storeProblems(store: ServerStore, defaultUrl?: string): string[] {
-  return validateServerRules(new Map(Object.entries(store.servers).map(([n, s]) => [n, s.url])), store.rules, defaultUrl);
+  const sites = Object.entries(store.servers).flatMap(([n, s]) => (s.site_url !== undefined && explicitSiteOf(s.site_url) === undefined ? [`server ${n}: site_url ${s.site_url} is not an https address (http is for this machine only)`] : []));
+  return [...validateServerRules(new Map(Object.entries(store.servers).map(([n, s]) => [n, s.url])), store.rules, defaultUrl), ...sites];
 }
 
 type Parsed = { store: ServerStore } | { problem: string };
