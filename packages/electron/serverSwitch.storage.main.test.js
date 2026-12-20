@@ -144,19 +144,19 @@ test("codecast.sh's own cookies survive removing a server that shares its parent
 
 // Every path that restarts the app flushes first: app.exit skips before-quit, and Chromium writes web storage lazily.
 const settingsA = () => ({ customServer: HOST, customServerAccess: { origin: HOST, convex: "https://convex.example.com", headers: [] }, customServerCert: { origin: HOST, identities: { [HOST]: { fingerprint: "sha256/a", subject: "a", issuer: "ca" } } }, servers: { [STAGING]: {} } });
-const relaunchOrder = (rig) => rig.order.filter((step) => step === "flush" || step === "relaunch" || step.startsWith("exit"));
+const relaunchOrder = (rig) => rig.order.filter((step) => step === "flush" || step === "flushCookies" || step === "relaunch" || step.startsWith("exit"));
 
 test("switching servers flushes storage before it exits", async () => {
   const rig = harness.loadShell(settingsA(), { packaged: true });
   rig.dialogs.answer = 1;
   await serverMenu(rig).find((item) => item.label === STAGING).click();
-  assert.deepEqual(relaunchOrder(rig), ["flush", "relaunch", "exit:0"]);
+  assert.deepEqual(relaunchOrder(rig), ["flush", "flushCookies", "relaunch", "exit:0"]);
 });
 
 test("removing the loaded server flushes storage before it exits", async () => {
   const rig = harness.loadShell(settingsA(), { packaged: true });
   await remove(rig, HOST);
-  assert.deepEqual(relaunchOrder(rig), ["flush", "relaunch", "exit:0"]);
+  assert.deepEqual(relaunchOrder(rig), ["flush", "flushCookies", "relaunch", "exit:0"]);
 });
 
 test("saving access headers flushes storage before it exits", async () => {
@@ -167,13 +167,21 @@ test("saving access headers flushes storage before it exits", async () => {
   const form = encodeURIComponent(JSON.stringify({ rows: [], convex: "" }));
   win.webContents.emit("will-navigate", { preventDefault() {} }, `${require("./accessHeadersWindow").ANSWER_SCHEME}headers:${form}`);
   await edit;
-  assert.deepEqual(relaunchOrder(rig), ["flush", "relaunch", "exit:0"]);
+  assert.deepEqual(relaunchOrder(rig), ["flush", "flushCookies", "relaunch", "exit:0"]);
 });
 
 test("choosing a client certificate again flushes storage before it exits", async () => {
   const rig = harness.loadShell(settingsA(), { packaged: true });
   rig.dialogs.answer = 1;
   await menuOf(rig).find((item) => item.label === "Client Certificate…").click();
+  assert.deepEqual(relaunchOrder(rig), ["flush", "flushCookies", "relaunch", "exit:0"]);
+});
+
+test("a cookie store that cannot flush still restarts the app", async () => {
+  const rig = harness.loadShell(settingsA(), { packaged: true });
+  rig.electron.session.defaultSession.cookies.flushStore = async () => { throw new Error("no cookies"); };
+  rig.dialogs.answer = 1;
+  await assert.rejects(serverMenu(rig).find((item) => item.label === STAGING).click(), /no cookies/);
   assert.deepEqual(relaunchOrder(rig), ["flush", "relaunch", "exit:0"]);
 });
 

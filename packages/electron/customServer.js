@@ -236,7 +236,7 @@ function askAddress(BrowserWindow, current) {
 /**
  * The menu's actions. `current` is the custom server this run loads (or null),
  * `envUrl` is CODECAST_URL, `settings` is settingsFile, `relaunch` restarts the
- * app, `clearStorage(origins, keepHosts)` drops the web storage of those origins and the cookies of every host but `keepHosts`, and
+ * app (it may return a promise), `clearStorage(origins, keepHosts)` drops the web storage of those origins and the cookies of every host but `keepHosts`, and
  * `refresh` rebuilds the menu after a change that needs no relaunch.
  */
 function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearStorage, refresh, current, envUrl }) {
@@ -290,7 +290,7 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
     if (response !== 1) return;
     // The old server's header and certificate are parked under its own origin, not carried to the new one.
     settings.update(switchPatch(settings.load(), origin));
-    relaunch();
+    await relaunch();
   });
 
   // A switch to codecast.sh, or to a server the book already holds.
@@ -308,7 +308,7 @@ function createServerSwitch({ BrowserWindow, dialog, settings, relaunch, clearSt
     });
     if (response !== 1) return false;
     settings.update(switchPatch(settings.load(), origin));
-    relaunch();
+    await relaunch();
     return true;
   }
 

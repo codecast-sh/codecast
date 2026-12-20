@@ -250,6 +250,7 @@ function fakeElectron({ packaged = false } = {}) {
     // As Chromium does: a url finds every cookie that would be sent to it, the parent domain's included.
     get: async (filter) => jar.filter((c) => (!filter.url || (sentTo(c, hostOf(filter.url)) && new URL(filter.url).pathname.startsWith(c.path))) && (!filter.domain || bare(c) === filter.domain || bare(c).endsWith(`.${filter.domain}`)) && (!filter.name || c.name === filter.name)).map((c) => ({ ...c })),
     remove: async (url, name) => dropCookies((c) => c.name === name && sentTo(c, hostOf(url)) && new URL(url).pathname.startsWith(c.path)),
+    flushStore: async () => { order.push("flushCookies"); },
   };
   const BrowserWindow = class extends FakeWindow {
     constructor(options) {

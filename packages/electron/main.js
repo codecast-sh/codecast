@@ -179,9 +179,12 @@ else delete process.env[CUSTOM_SERVER_FLAG];
 // Every relaunch below goes through here. app.exit skips before-quit, so flush
 // what Chromium holds lazily first: a token refreshed just before a switch or a
 // restart would otherwise be lost. (Electron 44's flushStorageData returns void.)
-function relaunchApp() {
+// The cookie store flushes on its own schedule too, so it is asked as well; the
+// app restarts even when either flush throws.
+async function relaunchApp() {
   try {
     session.defaultSession.flushStorageData();
+    await session.defaultSession.cookies.flushStore();
   } finally {
     app.relaunch();
     app.exit(0);
