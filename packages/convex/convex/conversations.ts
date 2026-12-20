@@ -12491,7 +12491,8 @@ export const cliRenameSession = mutation({
         `No session found for "${args.session}" (you can rename your own sessions and sessions shared with your team)`
       );
     }
-    const shortId = conv.short_id ?? conv._id.toString().slice(0, 7);
+    // The name the session reads back for itself, so it never hands a twin's short id on (ct-86756).
+    const shortId = await distinctShortRef(ctx, conv);
     const previous = conv.title ?? null;
     await ctx.db.patch(conv._id, { title, title_is_custom: true });
     return { ok: true as const, short_id: shortId, title, previous_title: previous };
@@ -12562,7 +12563,8 @@ export const setThreadState = mutation({
       );
     }
 
-    const shortId = conv.short_id ?? conv._id.toString().slice(0, 7);
+    // The name the session reads back for itself, so it never hands a twin's short id on (ct-86756).
+    const shortId = await distinctShortRef(ctx, conv);
     const previous = conv.thread_state ?? null;
     const text = normalizeThreadState(args.text ?? "");
 
