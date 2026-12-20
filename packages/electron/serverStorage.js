@@ -36,7 +36,8 @@ async function clearServerStorage(ses, origins, keepHosts = new Set()) {
       const url = `${origin}${cookie.path || "/"}`;
       // remove(url, name) takes every cookie of that name the URL would send, a parent domain's included: a name both share stays.
       const sent = await ses.cookies.get({ url, name: cookie.name });
-      if (sent.some((other) => !owns(other))) continue;
+      // Nor when it also takes a Domain= cookie a kept subdomain is sent (the check above skipped that one by itself).
+      if (sent.some((other) => !owns(other) || (!other.hostOnly && keepsDomain))) continue;
       await ses.cookies.remove(url, cookie.name);
     }
   }

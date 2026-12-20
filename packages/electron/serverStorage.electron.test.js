@@ -113,6 +113,20 @@ const SCENARIOS = [
     keep: [],
     after: ["sid@.example.com", "sid@app.example.com host-only"],
   },
+  {
+    name: "a Domain=host cookie that shares its name with a parent domain's is left",
+    cookies: [domain("sid", "app.example.com"), domain("sid", "example.com"), hostOnly("gone", "app.example.com", "/api")],
+    remove: APP,
+    keep: [],
+    after: ["sid@.app.example.com", "sid@.example.com"],
+  },
+  {
+    name: "a host-only cookie that shares its name with the Domain=host one is left while a subdomain stays",
+    cookies: [hostOnly("sid"), domain("sid", "app.example.com"), hostOnly("gone", "app.example.com", "/api")],
+    remove: APP,
+    keep: ["api.app.example.com"],
+    after: ["sid@.app.example.com", "sid@app.example.com host-only"],
+  },
 ];
 
 test("clearServerStorage against Electron's own cookie jar", async () => {

@@ -63,6 +63,17 @@ test("a Domain= cookie shares its name with a parent domain's, so it is left", a
   assert.deepEqual(ses.calls.filter((c) => c[0] === "remove"), []);
 });
 
+test("a host-only cookie that shares its name with a Domain= one is left when a subdomain stays", async () => {
+  // remove(url, "sid") takes both: the Domain= one reaches api.a.example.com, which stays.
+  const ses = session([
+    { name: "sid", domain: "a.example.com", hostOnly: true, path: "/" },
+    { name: "sid", domain: ".a.example.com", hostOnly: false, path: "/" },
+    { name: "gone", domain: "a.example.com", hostOnly: true, path: "/" },
+  ]);
+  await clearServerStorage(ses, ["https://a.example.com"], new Set(["api.a.example.com"]));
+  assert.deepEqual(ses.calls.filter((c) => c[0] === "remove"), [["remove", "https://a.example.com/", "gone"]]);
+});
+
 test("a host to spare keeps its cookies but its storage still goes", async () => {
   const ses = session([{ name: "a", domain: "a.example.com", hostOnly: true, path: "/" }]);
   await clearServerStorage(ses, ["https://a.example.com:8443"], new Set(["a.example.com"]));

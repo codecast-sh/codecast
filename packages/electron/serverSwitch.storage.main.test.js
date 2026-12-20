@@ -53,6 +53,14 @@ test("removing a server keeps the cookies another server shares through the pare
   assert.deepEqual(rows(rig), [`${CODECAST} localstorage`]);
 });
 
+test("a host-only cookie that shares its name with the Domain= one stays while a subdomain server stays", async () => {
+  const API = "https://api.host.example.com";
+  const rig = harness.loadShell({ customServer: API, servers: { [HOST]: {} } }, { packaged: true });
+  rig.jar.push(cookie("sid", "host.example.com", true), cookie("sid", ".host.example.com", false), cookie("gone", "host.example.com", true));
+  await remove(rig, HOST);
+  assert.deepEqual(rig.jar.map((c) => `${c.name}${c.hostOnly ? " host-only" : " domain"}`).sort(), ["sid domain", "sid host-only"], "remove(url, name) would take the Domain= one the subdomain is sent");
+});
+
 test("removing a server never asks Chromium's origin filter to take cookies", async () => {
   const rig = harness.loadShell({ customServer: CODECAST, servers: { [STAGING]: {} } }, { packaged: true });
   await remove(rig, STAGING);
