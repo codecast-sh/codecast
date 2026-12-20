@@ -850,8 +850,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       }
       // An edit cannot set these and once dropped them in silence; `pass` moves who answers and keeps the card's place.
       if (sub === "edit" && options.to?.length) fail("cast decide edit cannot change who answers. Hand the open card to one person with cast decide pass <sd-N> --to <person>; it keeps its place in the queue.");
-      const askOnly = sub === "edit" ? [options.proposal ? "--proposal" : "", options.line ? "--line" : ""].filter(Boolean) : [];
-      if (askOnly.length) fail(`cast decide edit cannot change ${askOnly.join(", ")}: only a new ask sets ${askOnly.length > 1 ? "them" : "it"}. Cancel the card (cast decide cancel <sd-N> --note "<why>") and ask again with ${askOnly.join(" and ")}.`);
+      if (sub === "edit" && options.proposal) fail('cast decide edit cannot change --proposal: only a new ask sets it. Cancel the card (cast decide cancel <sd-N> --note "<why>") and ask again with --proposal.');
       let optionList: DecideOption[] | undefined = runLine !== undefined ? RUN_OPTIONS.map((o) => ({ ...o })) : rawOptions.length > 0 ? rawOptions.map(parseDecideOption) : spec?.options ?? (card && !sub ? CARD_DECISION_OPTIONS.map((o) => ({ ...o })) : undefined);
       // An advisory card proceeds with what the card recommends unless --default names another.
       if (card && options.advisory && !options.default && optionList) {
@@ -1033,8 +1032,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           fail("--option-page needs the option list: pass every -o (or --spec) with it, pages attach by option number.");
         }
         if (contextMd !== undefined) changes.context_md = contextMd;
-        if (options.kind ?? spec?.kind) changes.kind = options.kind ?? spec?.kind;
-        if (spec?.form) changes.form = spec.form;
+        if (options.kind ?? spec?.kind ?? lineForm) changes.kind = kind;
+        if (lineForm ?? spec?.form) changes.form = lineForm ?? spec?.form;
         if (options.doc ?? spec?.doc_md) changes.doc_md = options.doc ? bodyFromArg(options.doc, "--doc") : spec?.doc_md;
         if (typeof options.task === "string" || spec?.task) changes.task = typeof options.task === "string" ? options.task : spec?.task;
         if (options.station ?? spec?.station) changes.station = options.station ?? spec?.station;

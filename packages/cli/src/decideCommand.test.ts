@@ -504,6 +504,7 @@ describe("cast decide pass --to and escalate on the wire", () => {
 describe("cast decide --category outside the vocabulary", () => {
   const SITE = "https://x.test";
   const calls: string[] = [];
+  const bodies: any[] = [];
   const realFetch = globalThis.fetch;
   const realError = console.error;
   const realExit = process.exit;
@@ -513,8 +514,10 @@ describe("cast decide --category outside the vocabulary", () => {
   beforeEach(() => {
     calls.length = 0;
     errors = [];
-    globalThis.fetch = (async (url: string | URL | Request) => {
+    bodies.length = 0;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
       calls.push(String(url).slice(SITE.length));
+      if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
       return new Response(JSON.stringify({ decisions: [] }), { status: 200 });
     }) as typeof fetch;
     console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
@@ -555,12 +558,16 @@ describe("cast decide --category outside the vocabulary", () => {
     expect(errors.join("\n")).toContain("cast decide pass <sd-N> --to <person>");
   });
 
-  it("an edit with --line or --proposal is refused too", async () => {
-    await expect(run("edit", "sd-7", "--line", "Your email")).rejects.toThrow("exit 1");
-    expect(errors.join("\n")).toContain("cannot change --line");
+  it("an edit with --proposal is refused too", async () => {
     await expect(run("edit", "sd-7", "--proposal", "xp-3", "--question", "Apply?")).rejects.toThrow("exit 1");
     expect(errors.join("\n")).toContain("cannot change --proposal");
     expect(calls).toEqual([]);
+  });
+
+  it("an edit with --line reshapes the card into a one-line answer in place", async () => {
+    await run("edit", "sd-7", "--line", "Your email");
+    const edit = bodies.find((b) => b.action === "edit");
+    expect(edit).toMatchObject({ decision_id: "sd-7", kind: "form", form: { fields: [{ key: "answer", label: "Your email", type: "text" }] } });
   });
 });
 
