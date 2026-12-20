@@ -18,6 +18,7 @@ import { isStaleMigration, planMigration, STALE_MIGRATION_MS, summarizeBatch } f
 import { canDaemonSeePendingMessage } from "./pendingMessages";
 import { templateMoveRefusal } from "./lib/templateHost";
 import { performReassignToDevice } from "./devices";
+import { performResumeWithoutSource } from "./sessionMigrationResume";
 
 // The bulk-migration rail, end to end on the fake db: planning, the fence,
 // the quiesce target, the one-transaction flip, and the reaper. Transfers
@@ -481,6 +482,57 @@ describe("finishSession — the flip", () => {
     const r = await performFinishSession({ db }, ME as any, { migration_id: rows[0].migration_id as any, project_path: "/x" }, NOW);
     expect(r).toEqual({ ok: false, reason: "row is queued" });
     expect(conv(db, "c1").owner_device_id).toBe(LAPTOP);
+  });
+});
+
+describe("resumeWithoutSource — a host that cannot wake", () => {
+  const WHY = "Linux box cannot wake (An error occurred (Blocked) when calling the StartInstances operation)";
+  async function backFromBox(db: any) {
+    const back = await performCreateBatch({ db }, ME as any, { conversation_ids: ["c3"], to_device_id: LAPTOP }, NOW);
+    const id = back.rows[0].migration_id as any;
+    await performBeginSession({ db }, ME as any, { migration_id: id, device_id: LAPTOP }, NOW);
+    return id;
+  }
+
+  test("a move back to a laptop resumes the synced conversation there, lifts the fence and waits for the resume", async () => {
+    const db = fixtures();
+    const id = await backFromBox(db);
+    expect(conv(db, "c3").migration).toBeDefined();
+    const before = commands(db).length;
+    const r = await performResumeWithoutSource({ db }, ME as any, { migration_id: id, reason: WHY }, NOW + 5);
+    expect(r.ok).toBe(true);
+    const c = conv(db, "c3");
+    expect(c.owner_device_id).toBe(LAPTOP);
+    expect(c.migration).toBeUndefined();
+    const resume = commands(db).slice(before).find((x) => x.command === "resume_session");
+    expect(resume).toMatchObject({ target_device_id: LAPTOP });
+    const row = rowsOf(db).find((x) => x._id === id);
+    expect(row).toMatchObject({ status: "resuming", resume_command_id: resume._id, updated_at: NOW + 5 });
+    expect(row.verification).toContain("(Blocked)");
+    expect(row.verification).toContain("files on the host were not brought");
+    expect(r.ok && r.resume_command_id).toBe(resume._id);
+  });
+
+  test("refuses another user's row, a row that is not in flight, and a move up to a cloud host, changing nothing", async () => {
+    const db = fixtures();
+    const id = await backFromBox(db);
+    const stranger = await performResumeWithoutSource({ db }, OTHER as any, { migration_id: id, reason: WHY }, NOW);
+    expect(stranger).toEqual({ ok: false, reason: "no such migration" });
+    expect(conv(db, "c3")).toMatchObject({ owner_device_id: BOX });
+    expect(conv(db, "c3").migration).toBeDefined();
+
+    rowsOf(db).find((x) => x._id === id).status = "done";
+    expect(await performResumeWithoutSource({ db }, ME as any, { migration_id: id, reason: WHY }, NOW)).toEqual({ ok: false, reason: "row is done" });
+    expect(conv(db, "c3").owner_device_id).toBe(BOX);
+
+    const up = fixtures();
+    const { rows } = await startedBatch(up, ["c1"]);
+    await performBeginSession({ db: up }, ME as any, { migration_id: rows[0].migration_id as any, device_id: LAPTOP }, NOW);
+    const refused = await performResumeWithoutSource({ db: up }, ME as any, { migration_id: rows[0].migration_id as any, reason: WHY }, NOW);
+    expect(refused).toEqual({ ok: false, reason: "only a move back from a cloud host can go on without it" });
+    expect(conv(up, "c1").owner_device_id).toBe(LAPTOP);
+    expect(conv(up, "c1").migration).toBeDefined();
+    expect(commands(up).some((x) => x.command === "resume_session")).toBe(false);
   });
 });
 

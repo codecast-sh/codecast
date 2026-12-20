@@ -203,7 +203,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
     enqueueQuiesce: (migrationId, mode) => mutate(api.sessionMigrations.enqueueQuiesce, { api_token: token, migration_id: migrationId, mode }),
     commandStatus: (commandId) => client.query(api.sessionMigrations.commandStatus, { api_token: token, command_id: commandId }),
     finish: (migrationId, args) => mutate(api.sessionMigrations.finishSession, { api_token: token, migration_id: migrationId, ...args }),
-    resumeWithoutSource: (migrationId, reason) => mutate(api.sessionMigrations.resumeWithoutSource, { api_token: token, migration_id: migrationId, reason }),
+    resumeWithoutSource: (migrationId, reason) => mutate(api.sessionMigrationResume.resumeWithoutSource, { api_token: token, migration_id: migrationId, reason }),
     confirm: async (migrationId, ok, detail) => {
       await mutate(api.sessionMigrations.confirmSession, { api_token: token, migration_id: migrationId, ok, ...(detail ?? {}) });
     },

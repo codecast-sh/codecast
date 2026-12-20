@@ -1074,6 +1074,7 @@ import type * as sessionIndex from "../sessionIndex.js";
 import type * as sessionInitiator from "../sessionInitiator.js";
 import type * as sessionInsights from "../sessionInsights.js";
 import type * as sessionLaunch from "../sessionLaunch.js";
+import type * as sessionMigrationResume from "../sessionMigrationResume.js";
 import type * as sessionMigrations from "../sessionMigrations.js";
 import type * as sessionOwners from "../sessionOwners.js";
 import type * as sessionOwnership from "../sessionOwnership.js";
@@ -2274,6 +2275,7 @@ declare const fullApi: ApiFromModules<{
   sessionInitiator: typeof sessionInitiator;
   sessionInsights: typeof sessionInsights;
   sessionLaunch: typeof sessionLaunch;
+  sessionMigrationResume: typeof sessionMigrationResume;
   sessionMigrations: typeof sessionMigrations;
   sessionOwners: typeof sessionOwners;
   sessionOwnership: typeof sessionOwnership;
