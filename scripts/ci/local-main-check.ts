@@ -97,7 +97,7 @@ export function whose(file: string, ci: MainCi | null, onMain: OnMain | undefine
 }
 
 /** The verdict on the last run's failures: red when any test file is the change's, and every line saying why. */
-export function report(failing: CiFailure[], judged: Whose[]): { red: boolean; lines: string[] } {
+export function report(failing: readonly CiFailure[], judged: Whose[]): { red: boolean; lines: string[] } {
   const red = judged.some((j) => j.whose === "change");
   const others = [...new Set(failing.filter((f) => !isTestFailure(f)).map((f) => f.job === "ci-station" ? `${f.test ?? "a step"}: no verdict` : f.job))];
   const lines = [
@@ -120,7 +120,7 @@ export type Deps = {
 };
 
 /** The check, from the last run's local-ci.json to an exit code: 0 the change goes on, 1 red. */
-export async function check(last: { green?: boolean; failing?: CiFailure[] } | null, onto: string, deps: Deps): Promise<0 | 1> {
+export async function check(last: { green?: boolean; failing?: readonly CiFailure[] } | null, onto: string, deps: Deps): Promise<0 | 1> {
   if (!last) {
     deps.log("The fix changed nothing in the change, and Local CI's last run left no verdict to check (no readable local-ci.json), so Local CI does not hold the change, and CI on main judges it once it lands.");
     return 0;

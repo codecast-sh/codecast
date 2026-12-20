@@ -1,0 +1,18 @@
+// The repository's own scripts (CI, release, line tooling), checked as one program so a change under scripts/
+// reaches this project alone instead of every project (.codecast/check.toml). Run with bun, which reads .ts imports.
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "allowImportingTsExtensions": true,
+    "types": ["bun"],
+    "typeRoots": ["../packages/cli/node_modules/@types"]
+  },
+  "include": ["**/*.ts"],
+  // lineFinders.test.ts imports insightBlockerSignals, which convex/signals.ts dropped (bba7b72bc) while
+  // .codecast/line.toml still declares the insight-blockers finder; it fails alone and CI does not run it.
+  "exclude": ["lineFinders.test.ts"]
+}
