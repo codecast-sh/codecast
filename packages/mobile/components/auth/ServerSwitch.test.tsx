@@ -27,9 +27,16 @@ mock.module('@/lib/convex', () => ({ CONVEX_URL: 'https://convex.codecast.sh', I
 mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
 mock.module('@/lib/accessHeadersConfig', () => ({ BOOT_ACCESS_HEADERS: [], storedAccessHeaders: () => [] }));
 mock.module('@expo/vector-icons', () => ({ Ionicons: host('Ionicons') }));
+const switched: unknown[][] = [];
 mock.module('@/lib/serverSwitch', () => ({
   checkServer: async () => { throw new Error('not used'); },
-  switchServer: async () => {},
+  switchServer: async (...args: unknown[]) => { switched.push(args); },
+  removeServer: () => {},
+}));
+const keychain = new Map<string, string>();
+mock.module('expo-secure-store', () => ({
+  AFTER_FIRST_UNLOCK: 1, AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 2,
+  getItem: (key: string) => keychain.get(key) ?? null, setItem: () => {}, deleteItemAsync: async () => {},
 }));
 
 let TestRenderer: typeof import('react-test-renderer');
@@ -49,6 +56,8 @@ beforeEach(() => {
   auth.isAuthenticated = false;
   auth.isLoading = false;
   setPendingServerLink(null);
+  keychain.clear();
+  switched.length = 0;
 });
 
 async function mount() {
@@ -81,5 +90,21 @@ test('authenticated and loading login mounts leave the pending link for the sign
   const renderer = await mount();
   expect(getPendingServerLink()).toBeNull();
   expect(renderer.root.findByType('TextInput' as never).props.value).toBe(url);
+  await unmount(renderer);
+});
+
+test('the sign-in screen lists the known servers and a tap switches without signing anything out', async () => {
+  keychain.set('codecast.servers', JSON.stringify({
+    v: 1, defaultNs: '', servers: [{ url: 'https://convex.example.com', webOrigin: null, ns: 'convexexamplecom' }],
+  }));
+  keychain.set('__convexAuthRefreshToken_httpsconvexcodecastsh', 'token');
+  const renderer = await mount();
+  const rows = renderer.root.findAll((n) => n.props.accessibilityRole === 'button' && typeof n.props.accessibilityLabel === 'string' && /Switch to|current server/.test(n.props.accessibilityLabel));
+  expect(rows.map((r) => r.props.accessibilityLabel)).toEqual(['convex.codecast.sh, current server', 'Switch to convex.example.com']);
+  const text = JSON.stringify(renderer.toJSON());
+  expect(text).toContain('Signed in');
+  expect(text).toContain('Signed out');
+  await TestRenderer.act(async () => { rows[1].props.onPress(); });
+  expect(switched).toEqual([['https://convex.example.com', null]]);
   await unmount(renderer);
 });

@@ -78,27 +78,31 @@ async function flush() {
   await Promise.resolve();
 }
 
-test('Use codecast.sh waits for all three key deletions before reloading', async () => {
+test('Use codecast.sh waits for both key deletions before reloading and keeps the server it leaves', async () => {
   values.set('codecast.server_url', 'https://convex.example.com');
   values.set('codecast.server_web_origin', 'https://app.example.com');
+  values.set('codecast.server_access_headers', 'headers-of-the-custom-server');
+  values.set('__convexAuthRefreshToken_httpsconvexexamplecom', 'its-session');
   deferDeletes = true;
   const switching = switchServer(null, null);
   await flush();
-  expect([...deletions.keys()].sort()).toEqual(['codecast.server_access_headers', 'codecast.server_url', 'codecast.server_web_origin']);
+  expect([...deletions.keys()].sort()).toEqual(['codecast.server_url', 'codecast.server_web_origin']);
   expect(updateReloads + devReloads).toBe(0);
 
   deletions.get('codecast.server_url')!.resolve();
   await flush();
   expect(updateReloads + devReloads).toBe(0);
   deletions.get('codecast.server_web_origin')!.resolve();
-  await flush();
-  expect(updateReloads + devReloads).toBe(0);
-  deletions.get('codecast.server_access_headers')!.resolve();
   await switching;
   await flush();
-  expect(values.size).toBe(0);
   expect(updateReloads).toBe(1);
   expect(alerts).toEqual([]);
+  // Nothing of the server the phone left is signed out or forgotten: its
+  // session, its headers and its list entry (with the cache ns the legacy
+  // install already used) all stay.
+  expect(values.get('__convexAuthRefreshToken_httpsconvexexamplecom')).toBe('its-session');
+  expect(values.get('codecast.server_access_headers')).toBe('headers-of-the-custom-server');
+  expect(JSON.parse(values.get('codecast.servers')!).servers).toEqual([{ url: 'https://convex.example.com', webOrigin: 'https://app.example.com', ns: '' }]);
 });
 
 test('a custom server with no web origin waits for the old origin deletion', async () => {
@@ -111,12 +115,23 @@ test('a custom server with no web origin waits for the old origin deletion', asy
   expect(updateReloads + devReloads).toBe(0);
 
   deletions.get('codecast.server_web_origin')!.resolve();
-  await flush();
-  expect(updateReloads + devReloads).toBe(0);
-  deletions.get('codecast.server_access_headers')!.resolve();
   await switching;
   await flush();
   expect(values.has('codecast.server_web_origin')).toBe(false);
+  expect(updateReloads).toBe(1);
+});
+
+test('switching between two custom servers touches only the list and the active pointer', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  values.set('__convexAuthRefreshToken_httpsoneexamplecom', 'one');
+  values.set('__convexAuthRefreshToken_httpstwoexamplecom', 'two');
+  await switchServer('https://two.example.com', null);
+  expect(values.get('codecast.server_url')).toBe('https://two.example.com');
+  expect(values.get('__convexAuthRefreshToken_httpsoneexamplecom')).toBe('one');
+  expect(values.get('__convexAuthRefreshToken_httpstwoexamplecom')).toBe('two');
+  const list = JSON.parse(values.get('codecast.servers')!);
+  expect(list.servers.map((s: { url: string }) => s.url)).toEqual(['https://one.example.com', 'https://two.example.com']);
+  expect(new Set(list.servers.map((s: { ns: string }) => s.ns)).size).toBe(2);
   expect(updateReloads).toBe(1);
 });
 

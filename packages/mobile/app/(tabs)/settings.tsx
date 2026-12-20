@@ -23,6 +23,8 @@ import { usePlanMeter } from '@codecast/web/components/simple/usePlanFigures';
 import { useLaneMailAbilities } from '@codecast/web/components/simple/useLaneMail';
 import { useSecrets } from '@codecast/web/hooks/useSyncSecrets';
 import { appAlert } from '@/lib/popups';
+import { CONVEX_URL } from '@/lib/convex';
+import { hostOf } from '@/lib/serverUrl';
 
 // The settings home is a short list of rows; each opens its own screen
 // (app/settings/[section].tsx), so every switch is one tap deeper and the
@@ -46,7 +48,7 @@ export default function SettingsScreen() {
   const open = (section: string) => router.push(`/settings/${section}` as never);
 
   const handleSignOut = () => {
-    appAlert('Sign out?', undefined, [
+    appAlert(`Sign out of ${hostOf(CONVEX_URL)}?`, 'Your other servers stay signed in.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Sign Out', style: 'destructive', onPress: signOut },
     ]);
@@ -87,6 +89,7 @@ export default function SettingsScreen() {
 
       <SettingsGroup>
         <NavRow icon="key" label="Accounts" onPress={() => router.push('/accounts' as never)} />
+        <NavRow icon="server" label="Servers" detail={hostOf(CONVEX_URL)} onPress={() => router.push('/servers' as never)} />
         <NavRow
           icon="bell-o"
           label="Notifications"

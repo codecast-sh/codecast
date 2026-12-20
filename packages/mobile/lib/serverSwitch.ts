@@ -9,9 +9,9 @@ import { useEffect } from 'react';
 import { AppState, DevSettings } from 'react-native';
 import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
-import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheWebOrigin, readStoredServer, storeServer } from '@/lib/serverConfig';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheWebOrigin, forgetServer, readStoredServer, storeServer } from '@/lib/serverConfig';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
-import { SERVER_INFO_FUNCTION, accessProxyError, hostOf, normalizeServerUrl, probeServer, sameServer, type ServerProbe } from '@/lib/serverUrl';
+import { SERVER_INFO_FUNCTION, accessProxyError, hostOf, probeServer, sameServer, type ServerProbe } from '@/lib/serverUrl';
 import { BOOT_ACCESS_HEADERS, fetchWithHeaders, onProxyDenied, storeAccessHeaders } from '@/lib/accessHeadersConfig';
 import type { AccessHeader } from '@/lib/accessHeaders';
 import { appAlert } from '@/lib/popups';
@@ -59,21 +59,32 @@ export function reloadApp(): void {
     });
 }
 
-/** Stores the server (null: the build's own) with its access headers and
- *  restarts on it. The tokens are kept per server, so the new one starts
- *  signed out. The build's own server never gets access headers. */
-export async function switchServer(url: string | null, webOrigin: string | null, headers: readonly AccessHeader[] = []): Promise<void> {
+/** Makes `url` (null: the build's own) the active server and restarts on it.
+ *  Nothing is signed out: each server keeps its own tokens, cache and access
+ *  headers, so a server signed in before comes back signed in with a warm cache.
+ *  `headers` replaces the server's stored access headers; leave it out to keep
+ *  them. The build's own server never gets access headers. */
+export async function switchServer(url: string | null, webOrigin: string | null, headers?: readonly AccessHeader[]): Promise<void> {
   const target = url && !sameServer(url, DEFAULT_CONVEX_URL) ? url : null;
   try {
-    await Promise.all([
-      storeServer(target, webOrigin),
-      storeAccessHeaders(target, target ? headers : null),
-    ]);
+    // The list entry first: the headers are stored under the entry's own key.
+    await storeServer(target, webOrigin);
+    if (headers) await storeAccessHeaders(target, headers);
   } catch {
     appAlert("Couldn't switch server", 'The phone could not save the address. Try again.');
     return;
   }
   reloadApp();
+}
+
+/** Takes a server that is not the active one off the list. */
+export function removeServer(url: string): void {
+  try {
+    forgetServer(url);
+    void storeAccessHeaders(url, null).catch(() => {});
+  } catch {
+    appAlert("Couldn't remove the server", 'The phone could not save the list. Try again.');
+  }
 }
 
 /**
@@ -137,18 +148,15 @@ export function useServerHealth(isAuthenticated: boolean): void {
 }
 
 /**
- * A codecast://server link that arrives while signed in: the switch happens on
- * the sign-in screen, so offer to sign out first; the sign-in screen then
- * shows the address to confirm. Cancel drops the link.
+ * A codecast://server link that arrives while signed in: the server list is
+ * where it is confirmed (and where the phone switches without signing out), so
+ * open it there. The list shows the address and takes the person through the
+ * same check as a typed one; nothing connects before they press Connect.
  */
-export function useServerLinkWhileSignedIn(isAuthenticated: boolean, isLoading: boolean, signOut: () => Promise<void>): void {
+export function useServerLinkWhileSignedIn(isAuthenticated: boolean, isLoading: boolean, openServers: () => void): void {
   const pending = usePendingServerLink();
   useEffect(() => {
     if (!pending || !isAuthenticated || isLoading) return;
-    const target = normalizeServerUrl(pending);
-    appAlert('Use another server?', `Sign out of ${hostOf(BOOT_SERVER.convexUrl)} to connect to ${target.ok ? target.host : pending}.`, [
-      { text: 'Cancel', style: 'cancel', onPress: () => setPendingServerLink(null) },
-      { text: 'Sign out', style: 'destructive', onPress: () => void signOut().catch(() => {}) },
-    ]);
+    openServers();
   }, [pending, isAuthenticated, isLoading]);
 }
