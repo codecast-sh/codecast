@@ -12,7 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
 import { atomicWriteFile } from "./atomicWrite.js";
-import { createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileShared.js";
+import { CLAUDE_PROFILE_MEMO, createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileShared.js";
 import { FLEET_GATE_ACCOUNT } from "./ccAccounts.js";
 import { claudeProjectsDirs } from "./claudeConfigDirs.js";
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
@@ -73,7 +73,7 @@ const INHERITED_ACCOUNT_ENV = [...STORE_OUTRANKING_ENV, "CLAUDE_SECURESTORAGE_CO
 // conversation's profile is (profileShared.ts). Every answer, from a row read
 // or from the profile a start_session or resume carries, goes through recordAnswer.
 const answers = createProfileAnswers<ClaudeProfileRow>({
-  memoFile: "claude-profile-sessions.json",
+  memoFile: CLAUDE_PROFILE_MEMO,
   fromRow: (row) => row.claude_profile ? { id: row.claude_profile, model: row.claude_profile_model ?? undefined } : null,
   lookupError: () => new ClaudeProfileLookupError(),
 });

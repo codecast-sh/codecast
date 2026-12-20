@@ -23,7 +23,7 @@ import { opencodeMajorVersion } from "./opencodeProfileCli.js";
 import { noteProfileLaunch, waitForProbeMarker } from "./opencodeProfileProbeMarker.js";
 import { opencodeProfileDbPath } from "./opencodeProfileStores.js";
 import { opencodeDbPath, opencodeStoreProfileId, registeredOpencodeStores, removedOpencodeProfileOfSession, sessionExistsInOpencodeDb } from "./opencodeStorage.js";
-import { createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileShared.js";
+import { OPENCODE_PROFILE_MEMO, createProfileAnswers, type ProfileChoice, type ProfileServer } from "./profileShared.js";
 import { execFileAsync, whichBin } from "./proc.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
@@ -62,7 +62,7 @@ export class OpencodeProfileLookupError extends Error {
   }
 }
 
-const MEMO_FILE = "opencode-profile-sessions.json";
+const MEMO_FILE = OPENCODE_PROFILE_MEMO;
 
 const answers = createProfileAnswers<OpencodeProfileRow>({
   memoFile: MEMO_FILE,

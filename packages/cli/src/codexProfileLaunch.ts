@@ -9,7 +9,7 @@
 
 import { isCodexModelId, isCodexProfileId } from "@codecast/shared/contracts/codexProfile";
 import { collectCodexProfileHomes } from "./codexProfileInventory.js";
-import { createProfileAnswers, type ProfileChoice, type ProfileHomeKind, type ProfileServer } from "./profileShared.js";
+import { CODEX_PROFILE_MEMO, createProfileAnswers, type ProfileChoice, type ProfileHomeKind, type ProfileServer } from "./profileShared.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
 export type CodexProfileChoice = ProfileChoice;
@@ -40,7 +40,7 @@ export class CodexProfileLookupError extends Error {
 }
 
 const answers = createProfileAnswers<CodexProfileRow>({
-  memoFile: "codex-profile-sessions.json",
+  memoFile: CODEX_PROFILE_MEMO,
   fromRow: (row) => row.codex_profile ? { id: row.codex_profile, model: row.codex_profile_model ?? undefined } : null,
   lookupError: () => new CodexProfileLookupError(),
 });

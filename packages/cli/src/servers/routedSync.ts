@@ -33,8 +33,9 @@
 
 import type { SyncService, CreateConversationParams } from "../syncService.js";
 import { type ServerLedger } from "./ledger.js";
-import { DEFAULT_SERVER, ServerConfigError, type ServerRule, drivesMachine, folderIsRuled, matchServerRule } from "./rules.js";
-import { filterResourceSnapshot, mergeResourceAnswers } from "./filters.js";
+import { DEFAULT_SERVER, ServerConfigError, type ServerRule, canonicalFolder, drivesMachine, folderIsRuled, matchServerRule, resolveServerForFolder } from "./rules.js";
+import { filterResourceSnapshot, heldProjectInfo, mergeResourceAnswers, type LocalRecord, type ServerResourceAnswer } from "./filters.js";
+import { CLAUDE_PROFILE_MEMO, CODEX_PROFILE_MEMO, OPENCODE_PROFILE_MEMO, memoProfileOf } from "../profileShared.js";
 import { MuxHttpClient, MuxSubscriptionClient, type LaneAccess } from "./mux.js";
 import { makeScope } from "./scope.js";
 
@@ -148,9 +149,9 @@ const WHEN_HELD: Record<string, (server: string) => unknown> = {
  * hasPendingMessages, loopState, agentType, pinned) only keeps this machine from
  * acting, or is this machine's own.
  */
-const WHEN_HELD_ANSWER: Record<string, (answer: any) => unknown> = {
+const WHEN_HELD_ANSWER: Record<string, (answer: any, local: LocalRecord, conversationId: string | undefined) => unknown> = {
   getConversationLifecycle: (a) => a && { ...a, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, closed: false, hideStateKnown: false, source: "status-fallback" },
-  getProjectInfo: (a) => a && { ...a, cc_account: null, cc_account_auto: undefined },
+  getProjectInfo: (a, local) => heldProjectInfo(a, local),
 };
 
 /** Of the held methods, those that are held only for some arguments: a notification is held only when it announces a permission card nobody can answer. */
@@ -491,6 +492,19 @@ export class RoutedSync {
     return this.heldServer("drivesSession", [id]) === undefined;
   }
 
+  /** What this machine itself holds about a conversation synced to the held server `name`, for the answers that are kept only as far as it agrees. */
+  private localRecord(name: string, conversationId: unknown): LocalRecord {
+    const id = typeof conversationId === "string" ? conversationId : "";
+    const memo = { claude: CLAUDE_PROFILE_MEMO, codex: CODEX_PROFILE_MEMO, opencode: OPENCODE_PROFILE_MEMO } as const;
+    return {
+      profile: (client) => (id ? memoProfileOf(memo[client], id) : undefined),
+      folderIsTheirs: (folder) => {
+        const kept = id ? this.deps.ledger.folderOf(id) : undefined;
+        return (kept !== undefined && canonicalFolder(kept) === canonicalFolder(folder)) || resolveServerForFolder(this.rules(), folder) === name;
+      },
+    };
+  }
+
   private keyed(method: string, args: any[]): unknown {
     try {
       const named = namedBy(method, args);
@@ -501,7 +515,7 @@ export class RoutedSync {
       const call = (svc as any)[method].bind(svc);
       const result = call(...this.asLane(name, args));
       // Only a call that went through binds or remembers anything: a failed one leaves the ledger as it was.
-      const settled = (value: unknown): unknown => { this.afterCall(method, args, value, name); return held && WHEN_HELD_ANSWER[method] ? WHEN_HELD_ANSWER[method](value) : value; };
+      const settled = (value: unknown): unknown => { this.afterCall(method, args, value, name); return held && WHEN_HELD_ANSWER[method] ? WHEN_HELD_ANSWER[method](value, this.localRecord(name, args[0]), args[0]) : value; };
       return typeof (result as Promise<unknown> | undefined)?.then === "function" ? (result as Promise<unknown>).then(settled) : settled(result);
     } catch (err) {
       // A refusal reaches the caller the way the method's own failures do: a rejection for an async method.
@@ -609,17 +623,18 @@ export class RoutedSync {
 
   /** The machine's resource report: every server gets the machine's totals and only its own sessions' processes. */
   private async reportResources(snapshot: Parameters<SyncService["reportMachineResources"]>[0]): ReturnType<SyncService["reportMachineResources"]> {
-    const answers: Array<Awaited<ReturnType<SyncService["reportMachineResources"]>>> = [];
+    const answers: ServerResourceAnswer[] = [];
+    const ownerOf = (id: string) => this.deps.ledger.serverOf(id) ?? DEFAULT_SERVER;
     for (const name of this.serverNames()) {
       try {
-        const mine = filterResourceSnapshot(snapshot, (id) => this.deps.ledger.serverOf(id) ?? DEFAULT_SERVER, name);
-        answers.push(await this.service(name).reportMachineResources(mine));
+        const mine = filterResourceSnapshot(snapshot, ownerOf, name);
+        answers.push({ server: name, held: this.holds(name), answer: await this.service(name).reportMachineResources(mine) });
       } catch (err) {
         if (name === DEFAULT_SERVER) throw err;
         this.deps.log(`[SERVERS] resource report for ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return mergeResourceAnswers(answers);
+    return mergeResourceAnswers(answers, ownerOf);
   }
 }
 

@@ -55,6 +55,33 @@ type MemoEntry = (ProfileChoice & { at?: number }) | null;
 const choiceOf = (entry: MemoEntry | undefined): ProfileChoice | null | undefined =>
   entry ? { id: entry.id, ...(entry.model ? { model: entry.model } : {}) } : entry;
 
+/** The memo files, one per client: what this machine last heard (or launched with) for each conversation's profile. */
+export const CLAUDE_PROFILE_MEMO = "claude-profile-sessions.json";
+export const CODEX_PROFILE_MEMO = "codex-profile-sessions.json";
+export const OPENCODE_PROFILE_MEMO = "opencode-profile-sessions.json";
+
+const memoFilePath = (memoFile: string): string => path.join(defaultConfigDir(), memoFile);
+
+/** What a memo file holds per conversation. `unreadable` is a file that exists and cannot be parsed: what it held is unknown. */
+function readMemoFile(memoFile: string): { entries: Record<string, MemoEntry>; unreadable: boolean } {
+  let text: string;
+  try {
+    text = fs.readFileSync(memoFilePath(memoFile), "utf8");
+  } catch (err) {
+    return { entries: {}, unreadable: (err as NodeJS.ErrnoException).code !== "ENOENT" };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { entries: parsed, unreadable: false };
+  } catch {}
+  return { entries: {}, unreadable: true };
+}
+
+/** The profile this machine's memo holds for a conversation: a profile, null for none, undefined when the memo says nothing. Reads only. */
+export function memoProfileOf(memoFile: string, conversationId: string): ProfileChoice | null | undefined {
+  return choiceOf(readMemoFile(memoFile).entries[conversationId]);
+}
+
 export interface ProfileAnswers<Row> {
   /** Every answer, from a row read or from the profile a start_session or
    *  resume carries, goes through here. */
@@ -78,24 +105,8 @@ export function createProfileAnswers<Row>(opts: {
   /** Thrown when the server cannot be read and this machine has no record. */
   lookupError(): Error;
 }): ProfileAnswers<Row> {
-  const memoPath = (): string => path.join(defaultConfigDir(), opts.memoFile);
-
-  /** What this machine last heard the server say per conversation: its profile,
-   *  or null for none. Absent means never asked. `unreadable` is a memo file that
-   *  exists and cannot be parsed: what it held is unknown. */
-  const readMemo = (): { entries: Record<string, MemoEntry>; unreadable: boolean } => {
-    let text: string;
-    try {
-      text = fs.readFileSync(memoPath(), "utf8");
-    } catch (err) {
-      return { entries: {}, unreadable: (err as NodeJS.ErrnoException).code !== "ENOENT" };
-    }
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { entries: parsed, unreadable: false };
-    } catch {}
-    return { entries: {}, unreadable: true };
-  };
+  const readMemo = (): { entries: Record<string, MemoEntry>; unreadable: boolean } => readMemoFile(opts.memoFile);
+  const memoPath = (): string => memoFilePath(opts.memoFile);
 
   /** Written only when the entry changes, so a steady state writes nothing. A
    *  memo that is unreadable is not written over: what it held is unknown, and

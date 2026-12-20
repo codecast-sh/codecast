@@ -11,6 +11,7 @@
 // Pure functions over plain values, so each rule has a test that names it.
 
 import type { MachineResourceSnapshot, ResourceGroup, ResourceProcess } from "@codecast/shared/contracts";
+import * as path from "node:path";
 import { DEFAULT_SERVER } from "./rules.js";
 
 /** The server a session id (or a conversation id) is pinned to. */
@@ -55,20 +56,36 @@ export function filterResourceSnapshot(snapshot: MachineResourceSnapshot, ownerO
 
 type ResourceAnswer = { accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number>; idle_park_requested_at?: number } | undefined;
 
-/** The answers of every server joined as one: the machine acts on what any server asked of it. The default's answer comes first. */
-export function mergeResourceAnswers(answers: ReadonlyArray<ResourceAnswer>): ResourceAnswer {
-  const real = answers.filter((a): a is NonNullable<ResourceAnswer> => !!a);
+/** One server's answer to the resource report, with who gave it and whether that server may drive this machine (rules.ts drivesMachine). */
+export type ServerResourceAnswer = { server: string; held: boolean; answer: ResourceAnswer };
+
+/**
+ * The answers of every server joined as one, each acting only on what is its own.
+ * The daemon parks, reprioritises and backgrounds sessions on what this answer names, so a
+ * server's word counts for the sessions the ledger pins to it and for nothing else:
+ * - a held (sync-only) server's answer keeps `accepted` and nothing more, since parking or
+ *   reprioritising a session is a command it may not give;
+ * - an extra server's lists and ranks keep the ids it owns, and its park request is dropped,
+ *   because that sweeps every idle session on the machine, not only its own;
+ * - the default's park request is the machine's, and its lists keep the ids that no other
+ *   server owns.
+ * The default's answer comes first.
+ */
+export function mergeResourceAnswers(answers: ReadonlyArray<ServerResourceAnswer>, ownerOf: OwnerOf): ResourceAnswer {
+  const real = answers.filter((a): a is ServerResourceAnswer & { answer: NonNullable<ResourceAnswer> } => !!a.answer);
   if (real.length === 0) return undefined;
-  const union = (pick: (a: NonNullable<ResourceAnswer>) => string[] | undefined) => [...new Set(real.flatMap((a) => pick(a) ?? []))];
-  const out: NonNullable<ResourceAnswer> = { accepted: real.some((a) => a.accepted) };
-  const background = union((a) => a.background_sessions);
-  const unattended = union((a) => a.unattended_sessions);
-  if (background.length > 0 || real.some((a) => a.background_sessions)) out.background_sessions = background;
-  if (unattended.length > 0 || real.some((a) => a.unattended_sessions)) out.unattended_sessions = unattended;
-  const ranks = Object.assign({}, ...real.map((a) => a.ranks ?? {})) as Record<string, number>;
-  if (real.some((a) => a.ranks)) out.ranks = ranks;
-  const parked = real.map((a) => a.idle_park_requested_at).filter((n): n is number => typeof n === "number");
-  if (parked.length > 0) out.idle_park_requested_at = Math.max(...parked);
+  const live = real.filter((a) => !a.held);
+  const mine = (a: { server: string }, ids: string[] | undefined) => (ids ?? []).filter((id) => ownerOf(id) === a.server);
+  const out: NonNullable<ResourceAnswer> = { accepted: real.some((a) => a.answer.accepted) };
+  const background = [...new Set(live.flatMap((a) => mine(a, a.answer.background_sessions)))];
+  const unattended = [...new Set(live.flatMap((a) => mine(a, a.answer.unattended_sessions)))];
+  if (live.some((a) => a.answer.background_sessions)) out.background_sessions = background;
+  if (live.some((a) => a.answer.unattended_sessions)) out.unattended_sessions = unattended;
+  if (live.some((a) => a.answer.ranks)) {
+    out.ranks = Object.assign({}, ...live.map((a) => Object.fromEntries(Object.entries(a.answer.ranks ?? {}).filter(([id]) => ownerOf(id) === a.server)))) as Record<string, number>;
+  }
+  const parked = live.filter((a) => a.server === DEFAULT_SERVER).map((a) => a.answer.idle_park_requested_at);
+  if (typeof parked[0] === "number") out.idle_park_requested_at = parked[0];
   return out;
 }
 
@@ -78,4 +95,50 @@ export function foldersOf<T>(items: readonly T[], folderOf: (item: T) => string 
     const folder = folderOf(item);
     return folder !== undefined && serverOfFolder(folder) === server;
   });
+}
+
+/** What this machine itself holds about a conversation that a held server's row also claims. */
+export type LocalRecord = {
+  /** The profile this machine launched the conversation with (or last heard), per client: null for none, undefined for nothing known. */
+  profile(client: "claude" | "codex" | "opencode"): { id: string; model?: string } | null | undefined;
+  /** Whether a folder is one this machine put on the held server (the ledger's folder for the session, or a rule of the person's that names it). */
+  folderIsTheirs(folder: string): boolean;
+};
+
+/**
+ * A held (sync-only) server's project row as the daemon may read it. The row steers
+ * things the daemon does on this machine on its own (a crash revive, the person's own
+ * resume): which git remote a checkout's origin is set to and its working tree is
+ * pushed to, which repository is cloned, which account and model a process starts
+ * on, and which folder it starts in. A server that may not drive this machine names
+ * none of them, so:
+ * - the remote is never named, so nothing is added, repointed, cloned or pushed;
+ * - the profiles and their models are what this machine launched the conversation with
+ *   (a Codex thread lives in its profile's home, so they cannot simply go), and none when
+ *   it holds no record;
+ * - the folder is kept only when this machine put the session there, and the git root
+ *   only when it holds that folder.
+ * What stays is the row's effort (a flag word the session's own CLI takes, with no account, model or folder in it) and its execution protocol state.
+ */
+export function heldProjectInfo<T extends Record<string, any>>(answer: T | null | undefined, local: LocalRecord): T | null | undefined {
+  if (!answer) return answer;
+  const { cc_account_auto: _auto, ...rest } = answer;
+  const claude = local.profile("claude");
+  const codex = local.profile("codex");
+  const opencode = local.profile("opencode");
+  const folder = typeof answer.project_path === "string" && local.folderIsTheirs(answer.project_path) ? answer.project_path : null;
+  const root = folder && typeof answer.git_root === "string" && (path.resolve(folder) === path.resolve(answer.git_root) || path.resolve(folder).startsWith(path.resolve(answer.git_root) + path.sep)) ? answer.git_root : null;
+  return {
+    ...rest,
+    cc_account: null,
+    git_remote_url: null,
+    project_path: folder,
+    git_root: root,
+    claude_profile: claude?.id ?? null,
+    claude_profile_model: claude?.model ?? null,
+    codex_profile: codex?.id ?? null,
+    codex_profile_model: codex?.model ?? null,
+    opencode_profile: opencode?.id ?? null,
+    opencode_profile_model: opencode?.model ?? null,
+  } as unknown as T;
 }
