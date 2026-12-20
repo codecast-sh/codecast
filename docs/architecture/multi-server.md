@@ -220,7 +220,10 @@ created lazily.
   `acme.sitefront.net`. The token is pinned to the site as well:
   `cast server login` records `token_site` beside `token_origin` when a site is
   stored, and a token whose site was edited since is sent nowhere. The default
-  server keeps the derivation it has on main. A `cast` command run with
+  server keeps the derivation it has on main. A lane's command config carries
+  its server's site as `site_url`, and the daemon's command executor and stable
+  context read it before the `.cloud` replace, so commands from a server with a
+  stored site run and are answered at that site. A `cast` command run with
   `--server` or by a rule derives its site from the address itself (about a
   hundred call sites), so a server whose stored site is not what that gives
   (an explicit `--site-url`, or `.cloud` earlier in the hostname) is refused for
@@ -463,12 +466,14 @@ never writes its token or address into `config.json`.
   is not a path argument: only a token that is a path itself (`--dir=p`, `-Cp`,
   `@p`) is read. What the agent does with the prompt is out of reach.
 - **`cast` commands cannot run against a server whose site is stored.** See the
-  site address rule above: its sessions sync through the daemon.
-- **The daemon runs no command for such a server either.** Its command executor
-  builds the site by replacing `.cloud` with `.site` in the address, so when that
-  is not the stored site, a lane answers each command at the stored site with a
-  refusal and runs none (`executorSiteMismatch`, `servers/site.ts`). Its sessions
-  still sync.
+  site address rule above: its sessions sync and its commands run through the
+  daemon, which reads the stored site.
+- **A site is read from `site_url` only where a lane's config reaches it.** The
+  executor's own derivation, the resume transcript fetches inside it and the
+  stable context (`stableContext.ts`) prefer `config.site_url`. Any other module
+  that is handed a lane's config and replaces `.cloud` itself would still reach
+  the derived host: add the same `site_url ??` there when one starts taking it.
+  `daemonWiring.test.ts` fails if the executor loses it.
 
 ## Tests
 

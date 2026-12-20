@@ -41,6 +41,7 @@ function stripAnsi(text: string): string {
 export interface StableContextConfig {
   auth_token?: string;
   convex_url?: string;
+  site_url?: string;
   stable_mode?: StableMode;
   stable_global?: boolean;
 }
@@ -93,8 +94,8 @@ export function stableCacheDir(): string {
   return path.join(defaultConfigDir(), "stable-cache");
 }
 
-function stableScope(config: { auth_token: string; convex_url: string }, opts: BuildStableContextOptions) {
-  const siteUrl = config.convex_url.replace(".cloud", ".site");
+function stableScope(config: { auth_token: string; convex_url: string; site_url?: string }, opts: BuildStableContextOptions) {
+  const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
   const projectPath = opts.global ? undefined : opts.cwd;
   const key = crypto.createHash("sha256")
     .update(JSON.stringify({ siteUrl, token: crypto.createHash("sha256").update(config.auth_token).digest("hex"), mode: opts.mode, projectPath: projectPath ?? null, cwd: opts.cwd ?? null }))
@@ -163,7 +164,7 @@ export function whereForNewSession(base: OrgWhere, session?: string, callerOwns 
 
 /** Read everything live, each read on its own clock. */
 async function liveStableReads(
-  config: { auth_token: string; convex_url: string },
+  config: { auth_token: string; convex_url: string; site_url?: string },
   opts: BuildStableContextOptions,
   budgetMs?: number,
 ): Promise<StableReads> {
@@ -201,15 +202,10 @@ async function liveStableReads(
   return { feed: feedResult, mods, pool, where };
 }
 
-/**
- * Read the scope live and keep what arrived for the next start: each read
- * replaces its cached copy only when it succeeded, and the org read is also
- * kept as this session's own. Used after a start, by the daemon when a session
- * is about to start, and by the daemon's warmer.
- */
+/** Read the scope live and keep what arrived for the next start (a failed read keeps its cached copy, the org read is also this session's own). Run after a start and by the daemon's warmer. */
 export async function refreshStableCache(config: StableContextConfig | null, opts: BuildStableContextOptions): Promise<StableReads | null> {
   if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return null;
-  const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
+  const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
   const live = await liveStableReads(auth, opts);
   const prev = readJson<StableCacheFile>(scope.file)?.reads ?? NO_READS;
@@ -361,7 +357,7 @@ export async function prepareLaunchStableContext(config: StableContextConfig | n
   if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return;
   const file = renderedStableFile(opts.session, opts.cacheDir);
   if (!file) return;
-  const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
+  const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
   const own = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), LAUNCH_ORG_BUDGET_MS);
   if (own) writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: own });
@@ -403,7 +399,7 @@ export async function buildStableContext(
   opts: BuildStableContextOptions,
 ): Promise<BuiltStableContext | undefined> {
   if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return undefined;
-  const auth = { auth_token: config.auth_token, convex_url: config.convex_url };
+  const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
   const { projectPath } = scope;
   const limit = opts.mode === "team" ? 15 : 10;
@@ -595,18 +591,14 @@ async function fetchModsGuide(siteUrl: string, apiToken: string, cwd?: string): 
   return text ? `\n\n<mods>\nMods running for you add these to codecast. Use them where they fit.\n\n${text}\n</mods>` : "";
 }
 
-/** Report what was injected so the web can render it as cards at the top of
- * the conversation. Keyed by conversation_id when the daemon exported it
- * (web-started sessions), else by the agent session id — the server spools
- * records that arrive before the conversation row exists. Fire-and-forget
- * with a short cap so a slow network never delays session start. */
+/** Report what was injected so the web can render it as cards. Keyed by conversation_id when the daemon exported it, else by the agent session id (the server spools records that arrive first). Fire-and-forget. */
 export async function recordStableContext(
   config: StableContextConfig | null,
   payload: { session_id?: string; conversation_id?: string; data: StableContextData },
 ): Promise<void> {
   if (!config?.auth_token || !config?.convex_url) return;
   if (!payload.session_id && !payload.conversation_id) return;
-  const siteUrl = config.convex_url.replace(".cloud", ".site");
+  const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
   try {
     await fetch(`${siteUrl}/cli/stable-context`, {
       method: "POST",
