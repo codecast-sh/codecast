@@ -451,6 +451,18 @@ export function sweepStaleHomes(dir: string = os.tmpdir(), maxAgeMs = STALE_HOME
   return removed;
 }
 
+/**
+ * Moves a tree aside under its own name plus `-trash-<hex>` and removes it in a detached `rm`, so nothing waits on it.
+ * Removing a release cut's HOME in line on the Mac (its work tree, node_modules, binaries and caches) held the verdict
+ * 6m44s and the run's exit 4m08s more (dp-7450). A HOME keeps its castci-home- prefix, so one whose rm dies is swept.
+ */
+export function removeInBackground(dir: string): void {
+  const aside = `${dir}-trash-${randomBytes(4).toString("hex")}`;
+  let target = aside;
+  try { renameSync(dir, aside); } catch { if (!existsSync(dir)) return; target = dir; }
+  spawn("rm", ["-rf", "--", target], { detached: true, stdio: "ignore" }).unref();
+}
+
 /** A runner's environment on the person's own machine: a temp HOME, no walls. */
 export class LocalExecutor implements Executor {
   readonly sandboxed = false;
@@ -469,7 +481,7 @@ export class LocalExecutor implements Executor {
   }
   /** Removes the temp HOME this runner made (a few GB of tool caches per run), never one it was handed. */
   dispose() {
-    if (this.ownsHome) rmSync(this.home, { recursive: true, force: true });
+    if (this.ownsHome) removeInBackground(this.home);
   }
   basePath() {
     return ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
@@ -534,7 +546,9 @@ export class LocalExecutor implements Executor {
     });
   }
   cleanup(workDir: string) {
-    rmSync(workDir, { recursive: true, force: true });
+    // A work tree inside a HOME this runner made goes with that HOME in dispose().
+    if (this.ownsHome && workDir.startsWith(this.home + path.sep)) return;
+    removeInBackground(workDir);
   }
 }
 
