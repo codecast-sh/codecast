@@ -22420,7 +22420,7 @@ async function sweepLevelCheckouts(sessionIds: string[]): Promise<void> {
   // Off the sweep's path: a checkout's first attribution reads up to two weeks of transcripts, and levels keep their minute.
   if (!checkoutReportInProgress) {
     checkoutReportInProgress = true;
-    void reportCheckoutsAfterSweep((await import("./servers/boot.js")).defaultFolders(outcomes), send ?? (async () => "failed" as const)).finally(() => { checkoutReportInProgress = false; });
+    void reportCheckoutsAfterSweep(outcomes, send ?? (async () => "failed" as const)).finally(() => { checkoutReportInProgress = false; });
   }
 }
 

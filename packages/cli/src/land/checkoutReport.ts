@@ -477,7 +477,9 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
   const state = loadCheckoutState(deps.stateFile);
   const reports: CheckoutReport[] = [];
   let filed = 0;
-  for (const o of outcomes) {
+  // The default server is told only about the folders its own rules give it (servers/boot.ts); everything on a single-server machine.
+  const { defaultFolders } = await import("../servers/boot.js");
+  for (const o of defaultFolders(outcomes)) {
     const repository = deps.repositoryOf(o.root);
     if (!repository) continue;
     await yieldToLoop();

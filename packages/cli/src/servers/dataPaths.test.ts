@@ -18,6 +18,7 @@ import { buildStableContext, prepareLaunchStableContext, refreshStableCache } fr
 import { VaultMirror, type VaultMirrorTransport } from "../vault/vaultMirror.js";
 import { addVault, setVaultMirroring } from "../vault/vaultRegistry.js";
 import { publishWorktrees } from "../worktreeMirror.js";
+import { reportCheckouts } from "../land/checkoutReport.js";
 import { convexClient } from "../remote/convexClient.js";
 import { createDaemonSync, routedSync } from "./boot.js";
 import { readAuthConfig } from "../config/readAuthConfig.js";
@@ -149,6 +150,19 @@ describe("worktree publish", () => {
     expect(sent).toEqual([]);
     await publishWorktrees(path.join(home, "repo"));
     expect(sent.length).toBeGreaterThan(0);
+  });
+});
+
+describe("level sweep checkout report", () => {
+  test("a checkout under another server's folder is not looked at or reported to the default", async () => {
+    withWork();
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ auth_token: ME.token, convex_url: ME.url, user_id: ME.user }));
+    createDaemonSync({ convexUrl: ME.url, config: { auth_token: ME.token, user_id: ME.user }, conversationCache: () => ({}), log: () => {}, configDir: dir });
+    const asked: string[] = [];
+    await reportCheckouts([{ root: path.join(ruled, "repo") }, { root: path.join(home, "repo") }] as any, {
+      post: async () => ({}), sendBrief: async () => "failed" as const, deviceId: "dev-1", repositoryOf: (root: string) => { asked.push(root); return null; }, stateFile: path.join(dir, "checkout-state.json"),
+    });
+    expect(asked).toEqual([path.join(home, "repo")]);
   });
 });
 
