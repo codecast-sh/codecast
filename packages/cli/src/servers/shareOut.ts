@@ -9,7 +9,7 @@
 //   profiles      per agent: profiles[{ id, models[{ id, name? }] }], can_launch, live_profile
 //   capabilities  user-scope items[{ kind, name, slug?, scope, enabled, installed?, client? }]: no hooks, no descriptions
 //   settings      hooks_enabled, subagents_per_machine
-//   resources     the machine sample and its processes (resourceOut), minus the folder a process's data lives in
+//   resources     the machine sample, processes, groups and waiting jobs, each rebuilt field by field, minus the folder a process's data lives in
 //
 // Delivery rides the lane's own heartbeat (lanes.ts), except `resources`, which stays on the router's resource
 // report (routedSync.ts) and is only skipped for a server that is not shared it.
@@ -81,6 +81,12 @@ const RULES: Record<ProfileAgent, ProfileInventoryRules> = {
 };
 
 export type SharedProfiles = { hash: string; collected_at: number; profiles: Array<{ id: string; models: Array<{ id: string; name?: string }> }>; can_launch?: boolean; live_profile?: true };
+
+/** The ids of an inventory's profiles that are named after the account's own email, as the collector marked them (`autoNamed`). */
+const autoNamedOf = (raw: unknown): Set<string> => new Set(isRecord(raw) && Array.isArray(raw.autoNamed) ? raw.autoNamed.filter((id): id is string => typeof id === "string") : []);
+
+/** What a person is told of a profile left out of the report. */
+export const WITHHELD_REASON = "named after the account's email, rename it to share it";
 
 /**
  * One agent's profile inventory as a server shared `profiles` sees it: each profile's id (its display label) and its models'
@@ -184,14 +190,40 @@ export function shareSettings(raw: unknown): SharedSettings | undefined {
 
 // ---------------------------------------------------------------- resources
 
+const POINT_KEYS = ["at", "cpuPercent", "memoryTotal", "memoryAvailable", "memoryAvailableIsEstimate", "compressedBytes", "swapUsedBytes", "pressure", "load1", "logicalCpus", "processCount", "threadCount", "diskReadBytesPerSecond", "diskWriteBytesPerSecond", "networkReceivedBytesPerSecond", "networkSentBytesPerSecond", "governor"] as const;
+const PROCESS_KEYS = ["pid", "ppid", "startedAt", "name", "kind", "cpu", "rss", "sessionId", "sharedSessionIds", "detached", "background"] as const;
+const GROUP_KEYS = ["kind", "cpu", "rss", "processCount"] as const;
+const JOB_KEYS = ["kind", "project", "conversationId", "at"] as const;
+/** The report's own top-level fields beside the lists below, as the server's `resourceSnapshot` validator names them. */
+const SNAPSHOT_KEYS = ["version", "deviceId", "platform", "omittedProcessCount", "collectionDurationMs", "processesAt"] as const;
+
+/** A copy of `row` holding only the named keys, those it has. */
+const pick = (row: object, keys: readonly string[]): Record<string, unknown> => Object.fromEntries(keys.filter((k) => (row as Record<string, unknown>)[k] !== undefined).map((k) => [k, (row as Record<string, unknown>)[k]]));
+
 /**
- * The resource report as a server shared `resources` sees it: what routedSync already narrows to the server's own
- * sessions, with one field less. A process's `localData.root` names the folder its big files live in, so it goes out
- * empty (the report's shape asks for it): the sizes stay, the place stays on this machine.
+ * The resource report as a server shared `resources` sees it, rebuilt field by field from the keys the server's route
+ * reads (convex machineResourcesSchema.ts), so a field a later `MachineResourceSnapshot`, `ResourcePoint`, `ResourceProcess`,
+ * `ResourceGroup` or `WaitingJob` gains reaches no extra server until it is named here and in the note ("Sharing").
+ * routedSync has already narrowed it to the server's own sessions. Decisions:
+ *   - a process's `localData` keeps `bytes` and `files`; `root`, the folder its big files live in, goes out empty (the
+ *     route's validator asks for the string, and the place stays on this machine);
+ *   - `limitations` is kept: fixed sentences the collector writes about its own adapter (no path, no account), and
+ *     the route requires the list; a non-string entry is dropped;
+ *   - `deviceId` and `platform` are kept: the route keys the machine row by them;
+ *   - `waitingJobs` keeps `kind`, `project` (the typecheck project's name), `conversationId` (the server's own
+ *     conversation, narrowed by routedSync) and `at`.
+ * Every other key is dropped, whatever it holds.
  */
 export function shareResources(snapshot: MachineResourceSnapshot): MachineResourceSnapshot {
-  if (!snapshot.processes.some((p) => p.localData)) return snapshot;
-  return { ...snapshot, processes: snapshot.processes.map((p) => (p.localData ? { ...p, localData: { bytes: p.localData.bytes, files: p.localData.files, root: "" } } : p)) };
+  const jobs = snapshot.waitingJobs?.map((j) => pick(j, JOB_KEYS));
+  return {
+    ...pick(snapshot, SNAPSHOT_KEYS),
+    sample: pick(snapshot.sample, POINT_KEYS),
+    processes: snapshot.processes.map((p) => ({ ...pick(p, PROCESS_KEYS), ...(p.localData ? { localData: { bytes: p.localData.bytes, files: p.localData.files, root: "" } } : {}) })),
+    groups: snapshot.groups.map((g) => pick(g, GROUP_KEYS)),
+    limitations: snapshot.limitations.filter((l): l is string => typeof l === "string"),
+    ...(jobs ? { waitingJobs: jobs } : {}),
+  } as unknown as MachineResourceSnapshot;
 }
 
 // ---------------------------------------------------------------- the lane heartbeat

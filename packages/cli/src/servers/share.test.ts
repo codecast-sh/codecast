@@ -263,13 +263,13 @@ describe("the allowlists", () => {
     expect(shareSettings("x")).toBeUndefined();
   });
 
-  test("resources: the report whole, with the folder a process's data lives in left empty", () => {
+  test("resources: the report as it is, with the folder a process's data lives in left empty", () => {
     const snap = { version: 1 as const, deviceId: "d", platform: "linux", sample: { at: 1 } as never, processes: [{ pid: 1, ppid: 0, name: "n", kind: "agent" as const, cpu: 1, rss: 2, localData: { bytes: 9, files: 2, root: HOME_DIR } }, { pid: 2, ppid: 0, name: "m", kind: "tool" as const, cpu: 1, rss: 2 }], groups: [], omittedProcessCount: 0, collectionDurationMs: 1, limitations: [] };
     const out = shareResources(snap);
     expect(out.processes[0].localData).toEqual({ bytes: 9, files: 2, root: "" });
     expect(out.processes[1]).toEqual(snap.processes[1]);
     expect(JSON.stringify(out)).not.toContain(HOME_DIR);
     const bare = { ...snap, processes: [snap.processes[1]] };
-    expect(shareResources(bare)).toBe(bare);
+    expect(shareResources(bare)).toEqual(bare);
   });
 });
