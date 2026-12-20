@@ -331,6 +331,7 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   deployDetails: detailRetention(DETAIL_ROW_CAPS.deployDetails),
   deployLines: detailRetention(DETAIL_ROW_CAPS.deployLines),
   priorityDetails: detailRetention(DETAIL_ROW_CAPS.priorityDetails),
+  priorityShips: detailRetention(DETAIL_ROW_CAPS.priorityShips),
   commitCi: detailRetention(DETAIL_ROW_CAPS.commitCi),
   externalEvents: partitionExternalEventRetention,
   settingsData: (rows) => {
