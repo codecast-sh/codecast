@@ -211,9 +211,12 @@ const serverSwitch = createServerSwitch({
 // A clear that fails keeps its record for the start after, and one that hangs
 // does not hold the windows back past CLEAR_WAIT_MS. The record is checked
 // against the settings of this start (customServer.js settleClears), and the
-// address this run loads counts as in use.
+// address this run loads counts as in use. Until it is done a dock click opens
+// no window: the start-up below opens the one.
 const CLEAR_WAIT_MS = 10_000;
+let settlingStorage = false;
 const serverStorageReady = app.whenReady().then(async () => {
+  settlingStorage = true;
   let timer;
   const wait = new Promise((resolve) => { timer = setTimeout(resolve, CLEAR_WAIT_MS); });
   try {
@@ -221,6 +224,7 @@ const serverStorageReady = app.whenReady().then(async () => {
   } catch (err) {
     console.error("pending server clear failed:", err);
   } finally {
+    settlingStorage = false;
     clearTimeout(timer);
   }
 });
@@ -4408,6 +4412,7 @@ serverStorageReady.then(() => {
 });
 
 app.on("activate", () => {
+  if (settlingStorage) return;
   if (!mainWindow) createWindow();
   else mainWindow.show();
 });
