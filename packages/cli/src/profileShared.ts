@@ -42,14 +42,15 @@ export type ProfileServer<Row> = {
   setSessionError?: (conversationId: string, error?: string) => Promise<void>;
 } | null | undefined;
 
-/** A profile a conversation's extra server may not use: it was not shared (cast server share). Terminal for a message being delivered, since a retry meets the same share list. */
+/** A profile or saved account a conversation's extra server may not use: it was not shared (cast server share). Terminal for a message being delivered, since a retry meets the same share list. */
 export class ProfileNotSharedError extends UndeliverableMessageError {}
 
 /**
  * Before a profile launches for a conversation that syncs to an extra server: throws unless that server was shared
  * this profile. The command's own arguments are checked at admission (servers/lanes.ts); this is the same rule for
  * the profile a resume or a delivered message reads from the server's own row. Nothing on a single-server machine,
- * and nothing for a conversation of the default server.
+ * and nothing for a conversation of the default server. While the machine has not collected that agent's profiles
+ * yet it throws a plain error (ProfileInventoryPendingError), which a delivery retries.
  */
 export async function assertProfileShared(conversationId: string | undefined, agent: "claude" | "codex" | "opencode", profileId: string): Promise<void> {
   if (!conversationId) return;
@@ -57,6 +58,29 @@ export async function assertProfileShared(conversationId: string | undefined, ag
   if (!(await import("./servers/router.js")).router.current) return;
   const why = await (await import("./servers/boot.js")).profileGate(conversationId, agent, profileId);
   if (why) throw new ProfileNotSharedError(`Not launched: ${why}`);
+}
+
+/** The same rule for a saved Claude account (the pin on the conversation's row, or one a command named): an extra server's conversation launches on none. */
+export async function assertAccountShared(conversationId: string | undefined, account: string | null | undefined): Promise<void> {
+  if (!conversationId || !account) return;
+  if (!(await import("./servers/router.js")).router.current) return;
+  const why = (await import("./servers/boot.js")).accountGate(conversationId);
+  if (why) throw new ProfileNotSharedError(`Not launched: ${why}`);
+}
+
+/** What `launchAccountPrefix` answers for a launch of `conversationId` on `account`, after the gate: the one way a launch resolves a saved Claude account. */
+export async function launchAccountOf(conversationId: string | undefined, account: string | undefined, warn?: (msg: string) => void, opts?: { pinBy?: "person" | "machine" }): Promise<{ prefix: string; account?: string }> {
+  await assertAccountShared(conversationId, account);
+  return (await import("./ccAccounts.js")).launchAccountPrefix(account, warn, opts);
+}
+
+/** A preflight for a command that is about to stop a session (switch_claude_backend): why the pin the server holds for its conversation may not launch, or undefined. Reads the pin only when the conversation belongs to an extra server. */
+export async function accountProblem(server: { pinForResume?: (conversationId: string) => Promise<{ cc_account: string | null } | null> } | null | undefined, conversationId: string): Promise<string | undefined> {
+  if (!(await import("./servers/router.js")).router.current) return undefined;
+  const why = (await import("./servers/boot.js")).accountGate(conversationId);
+  if (!why) return undefined;
+  const pin = await server?.pinForResume?.(conversationId).catch(() => null);
+  return pin?.cc_account ? `Not switched: ${why}` : undefined;
 }
 
 /** The memo keeps the newest of this many answers (what Claude's memo always kept)... */

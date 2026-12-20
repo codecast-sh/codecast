@@ -85,6 +85,7 @@ import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pe
 import type { CodexProfileChoice, ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexProfileServers } from "./codexProfileServers.js";
 import type { CodexHomePin } from "./profileShared.js";
+import { accountProblem, launchAccountOf } from "./profileShared.js";
 export { buildAppServerStreamingTailMessages };
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
@@ -149,7 +150,6 @@ import {
   type LiveClaudeSession,
 } from "./ccLiveGate.js";
 import {
-  launchAccountPrefix,
   startAccountProblem,
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
@@ -6436,7 +6436,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
   if (transcript && transcript.agentType !== "claude" && transcript.agentType !== "grok") return { error: `A ${transcript.agentType} session has no direct backend` };
   const config = readConfig() ?? {};
   const binary = launchBinary(agent, { warn: log });
-  if (agent === "claude") { const problem = await claudeProfileProblem(syncServiceRef, conversationId); if (problem) return { error: problem }; }
+  if (agent === "claude") { const problem = await claudeProfileProblem(syncServiceRef, conversationId) ?? await accountProblem(syncServiceRef, conversationId); if (problem) return { error: problem }; }
   // The mode the session runs in now, read before the old backend stops: the
   // resume on the other side keeps it (a person who moved a session out of
   // bypass must not get bypass back by switching backends).
@@ -7895,7 +7895,7 @@ async function executeRemoteCommand(
         // the launch falls back to the keychain login — which the OAuth refresh
         // gate must then treat as held. Attribute what runs, not what was asked.
         const { prefix: accountPrefix, account: launchedAccount } = agentType === "claude"
-          ? claudeProfile ?? launchAccountPrefix(requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
+          ? claudeProfile ?? await launchAccountOf(conversationId, requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
           : { prefix: opencodeProfile?.prefix ?? "", account: undefined };
         // Launch through the disclaim wrapper so the agent is TCC
         // self-responsible: privacy prompts name the agent (its own signed
@@ -26627,7 +26627,7 @@ export async function buildClaudeResumeCommand(a: {
   // resume lands on the keychain login after all — and then it DOES hold the
   // credential the refresh gate protects. Attribute what happens, not what
   // was asked for.
-  const { prefix: resumeAccountPrefix, account: resumeAccount } = profile ?? launchAccountPrefix(pinnedAccount, log, { pinBy });
+  const { prefix: resumeAccountPrefix, account: resumeAccount } = profile ?? await launchAccountOf(conversationId, pinnedAccount, log, { pinBy });
   const replyStream = await replyStreamFragment("claude", getAgentArgs(config, "claude") ?? "");
   const resumeCmd = `${launchBinary("claude", { warn: log })} --resume ${resumeId}${modelFlag}${effortFlag}${extraFlags ? " " + extraFlags : ""}${replyStream}`;
   if (a.keychain) {
@@ -27716,7 +27716,7 @@ async function blankLaunchAccount(conversationId: string | undefined): Promise<{
     pin = read?.cc_account ?? undefined;
     if (read?.cc_account_auto) pinBy = "machine";
   }
-  return launchAccountPrefix(pin, log, { pinBy });
+  return launchAccountOf(conversationId, pin, log, { pinBy });
 }
 
 /**
@@ -33249,7 +33249,7 @@ async function main(): Promise<void> {
     // A Claude account pin is Claude's; a Grok host carries only its provider keys.
     shellPrefix: async (account, agent, pinBy, spec) => agent === "grok"
       ? providerKeySourcePrefix("grok", CONFIG_DIR)
-      : `${((spec?.claudeProfile ? await claudeProfileLaunchFor(syncServiceRef, spec.conversationId ?? undefined, spec.claudeProfile) : null) ?? launchAccountPrefix(account, log, { pinBy })).prefix}${providerKeySourcePrefix("claude", CONFIG_DIR)}`,
+      : `${((spec?.claudeProfile ? await claudeProfileLaunchFor(syncServiceRef, spec.conversationId ?? undefined, spec.claudeProfile) : null) ?? await launchAccountOf(spec?.conversationId ?? undefined, account, log, { pinBy })).prefix}${providerKeySourcePrefix("claude", CONFIG_DIR)}`,
     activity: (convId, sessionId, a, launchToken) => {
       const spec = claudeSdkBackend?.specFor(convId);
       const cwd = spec?.cwd;

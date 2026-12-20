@@ -23,7 +23,8 @@
 //
 // What a server is shared of this machine's account and machine level data (store.ts `share`, shareOut.ts) rides
 // this heartbeat, each category only while the stored list names it, read again at every beat. A start, resume or fork
-// that names a profile is admitted only for a server shared `profiles` and a profile among those it was shared.
+// that names a profile is admitted only for a server shared `profiles` and a profile among those it was shared, and a
+// command that names a saved account of this machine (shareOut.ts ACCOUNT_ARGS) is admitted for no extra server.
 //
 // What the lane's heartbeat answers about the account (team policy, sync
 // settings, permission modes, default models) is for the default server's
@@ -36,7 +37,7 @@ import { attributionRefusal, namedBy, ownIds, STARTS, type PaneFacts } from "./a
 import { recordedFor } from "./place.js";
 import { DEFAULT_SERVER, drivesMachine } from "./rules.js";
 import { noSiteMessage } from "./site.js";
-import { commandProfileRefusal, NO_SOURCES, shareFields, type SentState, type ShareSources } from "./shareOut.js";
+import { commandProfileRefusal, NO_SOURCES, ProfileInventoryPendingError, shareFields, type SentState, type ShareSources } from "./shareOut.js";
 import { SYNC_ONLY, updateStoredServer } from "./store.js";
 
 export const LANE_BEAT_MS = 30_000;
@@ -157,6 +158,7 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
   const running = new Map<string, () => void>();
   const started = new Map<string, string>();
   const refused = new Set<string>();
+  const waiting = new Set<string>();
   const sent = new Map<string, SentState>();
   const warned = new Set<string>();
   let stopped = false;
@@ -184,7 +186,15 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
         await postCommandResult(entry.site, token, cmd.id, undefined, why).catch(() => {});
         continue;
       }
-      const unshared = await commandProfileRefusal(name, entry.share, deps.share ?? NO_SOURCES, cmd);
+      let unshared: string | null;
+      try {
+        unshared = await commandProfileRefusal(name, entry.share, deps.share ?? NO_SOURCES, cmd);
+      } catch (err) {
+        if (!(err instanceof ProfileInventoryPendingError)) throw err;
+        // Not an answer yet: the command stays pending at its server and comes again with the next beat, once the profiles are collected.
+        if (!waiting.has(cmd.id)) { waiting.add(cmd.id); deps.log(`[SERVERS] ${name}: ${cmd.command} waits: ${err.message}`); }
+        continue;
+      }
       if (unshared) {
         if (refused.has(cmd.id)) continue;
         refused.add(cmd.id);

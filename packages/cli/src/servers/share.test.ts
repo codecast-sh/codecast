@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
 import { runAdd, runLogin, runLs, runShare, runMode, type ServersCliDeps } from "./command.js";
 import { DEFAULT_SHARE, SHARE_CATEGORIES, sharedCategories } from "./share.js";
-import { shareCapabilities, shareModels, shareProfiles, shareResources, shareSettings } from "./shareOut.js";
+import { shareCapabilities, shareModels, shareProfiles, shareResources, shareSettings, shownProfiles } from "./shareOut.js";
 import { readServerStore, serversPath, updateStoredServer, writeServerStore } from "./store.js";
 
 let dir: string;
@@ -152,6 +152,7 @@ describe("cast server share", () => {
 });
 
 // Sensitive-looking values are built at run time, so no literal in this file looks like a credential.
+const runOf = (unit: string, length: number): string => Array.from({ length }, (_, i) => unit[i % unit.length]).join("");
 const SECRET = ["sk", "live", "0123"].join("_");
 const HOME_DIR = ["", "home", "me", ".claude-go"].join("/");
 const URLISH = ["https:", "", "api.example", "v1"].join("/");
@@ -163,6 +164,24 @@ describe("the allowlists", () => {
     expect(JSON.stringify(out)).not.toContain(HOME_DIR);
     expect(shareModels({ clients: {} })).toBeUndefined();
     expect(shareModels(null)).toBeUndefined();
+  });
+
+  test("models: a host in an id is dropped, a provider/model id and a bedrock id are kept", () => {
+    const host = ["gateway", "corp", "internal"].join(".");
+    const real = ["claude-opus-4-1", "gpt-5", "anthropic/claude-opus-4-1", "openrouter/anthropic/claude-3.5-sonnet:beta", "anthropic.claude-3-5-sonnet-20240620-v1:0", "us.anthropic.claude-sonnet-4-20250514-v1:0", "ollama/llama3:70b"];
+    const hosts = [`${host}:8443/claude`, `${host}:8443`, `${host}/claude`, "localhost:11434/x", `${host}:443/a/b`];
+    expect(shareModels({ clients: { opencode: [...hosts, ...real] } })!.clients.opencode).toEqual(real);
+    const profile = shareProfiles("opencode", { collected_at: 1, profiles: [{ id: "oc", models: [...hosts, ...real].map((id) => ({ id, name: id })) }] })!;
+    expect(profile.profiles[0].models.map((m) => m.id)).toEqual(real);
+    expect(JSON.stringify(profile)).not.toContain(host);
+    // A label that carries an address goes too, the model stays.
+    expect(shareProfiles("codex", { collected_at: 1, profiles: [{ id: "w", models: [{ id: "gpt-5", name: `via ${host}:8443/x` }] }] })!.profiles[0].models).toEqual([{ id: "gpt-5" }]);
+  });
+
+  test("profiles: the ids a server is sent are listed as they leave, and an id with an @ never does", () => {
+    const raw = { claude: { profiles: [{ id: "claude-go", models: [] }] }, codex: { profiles: [{ id: "alice", models: [] }, { id: "bob@corp", models: [] }, { id: "carol", models: [] }] }, opencode: undefined };
+    expect(shownProfiles(raw)).toEqual({ claude: { ids: ["claude-go"], withheld: 0 }, codex: { ids: ["alice", "carol"], withheld: 1 }, opencode: { ids: [], withheld: 0 } });
+    expect(shareProfiles("codex", { collected_at: 1, profiles: [{ id: "bob@corp", models: [] }] })!.profiles).toEqual([]);
   });
 
   test("profiles: id, models' id and label, can_launch and live_profile only", () => {
@@ -182,18 +201,49 @@ describe("the allowlists", () => {
     expect(shareProfiles("claude", { ...report, config_dir: "/other" })!.hash).toBe(out.hash);
   });
 
-  test("capabilities: user-scope items by kind, name, slug, description, scope, enabled, installed and client, never source, meta, body or marketplaces", () => {
+  test("capabilities: user-scope items by kind, name, slug, scope, enabled, installed and client, never source, meta, body, description or marketplaces", () => {
     const item = (over: object) => ({ kind: "skill", name: "review", slug: "builtin/review", description: "Reviews a diff", scope: "user", enabled: true, source: `${HOME_DIR}/skills/review/SKILL.md`, body: "# secret body", meta: { command: SECRET, marketplace: URLISH }, client: "claude", ...over });
     const out = shareCapabilities({ hash: "h", collected_at: 3, items: [item({}), item({ name: "proj", scope: "project" }), item({ name: "loc", scope: "local" }), item({ name: `${HOME_DIR}/x` }), item({ name: "plug@market", kind: "plugin", installed: true, enabled: false, slug: undefined, description: undefined })], marketplaces: [{ name: "m", repo: URLISH, scope: "user" }] })!;
     expect(out.items).toEqual([
-      { kind: "skill", name: "review", slug: "builtin/review", description: "Reviews a diff", scope: "user", enabled: true, client: "claude" },
-      { kind: "plugin", name: "plug@market", scope: "user", enabled: false, installed: true, client: "claude" },
+      { kind: "skill", name: "review", slug: "builtin/review", scope: "user", enabled: true, client: "claude" },
+      { kind: "plugin", name: "plug", scope: "user", enabled: false, installed: true, client: "claude" },
     ]);
     expect(out.marketplaces).toEqual([]);
     expect(out.collected_at).toBe(3);
     const text = JSON.stringify(out);
-    for (const leak of [HOME_DIR, SECRET, URLISH, "secret body"]) expect(text).not.toContain(leak);
+    for (const leak of [HOME_DIR, SECRET, URLISH, "secret body", "Reviews a diff", "@market"]) expect(text).not.toContain(leak);
     expect(shareCapabilities({})).toBeUndefined();
+  });
+
+  test("capabilities: a hook is never shared, whatever it is named, since its name carries the command's arguments", () => {
+    const key = ["sk", "ant", "api03", runOf("Zq81Lm", 14)].join("-");
+    const rows = [
+      { kind: "hook", name: `Stop notify.sh --api-key ${key}`, scope: "user", enabled: true, client: "claude" },
+      { kind: "hook", name: "Stop notify.sh", scope: "user", enabled: true, client: "claude" },
+      { kind: "skill", name: "review", scope: "user", enabled: true, client: "claude" },
+    ];
+    const out = shareCapabilities({ collected_at: 1, items: rows })!;
+    expect(out.items.map((i) => i.name)).toEqual(["review"]);
+    expect(JSON.stringify(out)).not.toContain(key);
+  });
+
+  test("capabilities: a name that is not plain words is dropped, whatever kind it came as", () => {
+    const key = ["sk", "ant", "api03", runOf("Zq81Lm", 14)].join("-");
+    const bad = ["me@example.com", "owner/repo", "a=b", "two  spaces", "tab\there", "~/notes", "trailing ", `${URLISH}`, `deploy ${key}`, `deploy --token ${["ghp", runOf("A1b2C3", 14)].join("_")}`, ["x1", "y2"].join("").repeat(20), "-lead", "has\nnewline"];
+    const items = [...bad.map((name) => ({ kind: "skill", name, scope: "user", enabled: true })), { kind: "skill", name: "shipshape:handle-pr", scope: "user", enabled: true }, { kind: "mcp", name: "Brand Voice (v2)", scope: "user", enabled: true }];
+    expect(shareCapabilities({ items })!.items.map((i) => i.name)).toEqual(["shipshape:handle-pr", "Brand Voice (v2)"]);
+  });
+
+  test("capabilities: a plugin is named without its marketplace and one plugin from two marketplaces is one item, a description never rides, a slug is the builtin one or none", () => {
+    const row = (over: object) => ({ kind: "plugin", scope: "user", enabled: true, client: "claude", description: "calls https://x.example", ...over });
+    const out = shareCapabilities({ items: [row({ name: "plug@market-one" }), row({ name: "plug@market-two" }), row({ name: "@market-only" }), row({ kind: "snippet", name: "tone", slug: "builtin/tone" }), row({ kind: "snippet", name: "other", slug: "../up/x" }), row({ kind: "snippet", name: "third", slug: "team/third" })] })!;
+    expect(out.items).toEqual([
+      { kind: "plugin", name: "plug", scope: "user", enabled: true, client: "claude" },
+      { kind: "snippet", name: "tone", slug: "builtin/tone", scope: "user", enabled: true, client: "claude" },
+      { kind: "snippet", name: "other", scope: "user", enabled: true, client: "claude" },
+      { kind: "snippet", name: "third", scope: "user", enabled: true, client: "claude" },
+    ]);
+    expect(JSON.stringify(out)).not.toContain("description");
   });
 
   test("settings: hooks_enabled and subagents_per_machine only", () => {

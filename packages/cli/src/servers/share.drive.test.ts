@@ -191,7 +191,9 @@ describe("removing a category, and what a beat repeats", () => {
     setShare(["models", "capabilities"]);
     sources.state.models = { ...sources.state.models, hash: "m2", clients: { opencode: ["openai/gpt-y"] } };
     const next = await beatAgain(WORK.url, "work");
-    expect(present(next)).toEqual(["model_inventory"]);
+    // Profiles were sent and are no longer shared: the server is told once that there are none, so its apps stop offering them.
+    expect(present(next)).toEqual(["model_inventory", "claude_profiles", "codex_profiles", "opencode_profiles"]);
+    for (const f of ["claude_profiles", "codex_profiles", "opencode_profiles"]) expect(next[f]).toEqual({ hash: expect.any(String), collected_at: expect.any(Number), profiles: [], can_launch: false });
     expect(next.model_inventory.clients).toEqual({ opencode: ["openai/gpt-y"] });
     sources.state.settings = { ...sources.state.settings, subagents_per_machine: 9 };
     sources.state.profiles.claude = { ...sources.state.profiles.claude, profiles: [{ id: "other", models: [] }] };
@@ -341,5 +343,85 @@ describe("a command that names a profile", () => {
     await stop!.beatNow("work");
     expect(executed.map((c) => c.id)).toEqual(["first"]);
     expect(results().map((r) => r.command_id)).toEqual(["second"]);
+  });
+});
+
+describe("a command that names a saved Claude account", () => {
+  const NAMED = [["start_session", { cc_account: "work" }], ["resume_session", { cc_account: "work" }], ["fork_session", { cc_account: "work" }]] as const;
+  const make = (command: string, args: object): LaneCommand => ofKind[command](args);
+
+  for (const [command, args] of NAMED) {
+    for (const share of [[], ["profiles"], ["profiles", "models", "capabilities", "settings", "resources"]]) {
+      test(`${command} naming ${Object.keys(args)[0]}: refused whatever is shared (${share.join(",") || "nothing"}), answered with one reason, never run`, async () => {
+        await deliver(make(command, args), share);
+        expect(executed).toEqual([]);
+        expect(results()).toHaveLength(1);
+        expect(results()[0].error).toBe(`${command} is not run: it names a saved account of this machine, and saved accounts are not shared with server work`);
+      });
+    }
+  }
+
+  test("the reason is the same for an account that exists and one that does not, so a refusal tells nothing about the machine's accounts", async () => {
+    const errors: string[] = [];
+    for (const name of ["acct-alpha", "acct-beta", "acct-missing"]) {
+      sent = [];
+      stop?.();
+      await deliver(ofKind.start_session({ cc_account: name }), ["profiles"]);
+      expect(results()[0].error).not.toContain(name);
+      errors.push(results()[0].error);
+    }
+    expect(new Set(errors).size).toBe(1);
+  });
+
+  test("a command that carries no account, or says it has none, runs", async () => {
+    for (const [i, args] of [{}, { cc_account: null }, { cc_account: "" }, { cc_account_auto: true }].entries()) {
+      executed = [];
+      sent = [];
+      stop?.();
+      await deliver({ ...ofKind.start_session(args), id: `acct-none-${i}` }, []);
+      expect(executed.map((c) => c.id), JSON.stringify(args)).toEqual([`acct-none-${i}`]);
+      expect(results()).toEqual([]);
+    }
+  });
+
+  test("the other commands that name an account are no lane command: only the default server runs them, so nothing here is read for them", async () => {
+    for (const [command, args] of [["switch_account", { profile: "work" }], ["switch_account", { save_as: "work" }], ["start_login", { profile: "work" }]] as const) {
+      sent = [];
+      stop?.();
+      await deliver(cmd(`c-${command}`, command, args), ["profiles"]);
+      expect(executed).toEqual([]);
+      expect(results()[0].error).toContain("acts on the whole machine, which only the default server runs");
+    }
+    sent = [];
+    stop?.();
+    await deliver(cmd("c-keys", "send_keys", { conversation_id: CONV_W, profile: "work", cc_account: "work" }), []);
+    expect(executed.map((c) => c.id)).toEqual(["c-keys"]);
+  });
+});
+
+describe("a profile inventory the machine has not collected yet", () => {
+  test("a command waits: it is neither run nor refused, and runs once the inventory is there, by the next beat", async () => {
+    const sources = fixture();
+    const held = sources.state.profiles;
+    sources.state.profiles = {};
+    const routed = boot(storeOf(["profiles"]));
+    commandsFor[WORK.url] = [ofKind.start_session({ codex_profile: "codex-work" })];
+    start(routed, sources);
+    await settle();
+    expect(executed).toEqual([]);
+    expect(results()).toEqual([]);
+    expect(logs.filter((l) => l.includes("waits"))).toHaveLength(1);
+    sources.state.profiles = held;
+    await stop!.beatNow("work");
+    expect(executed.map((c) => c.id)).toEqual(["c-start"]);
+    expect(results()).toEqual([]);
+  });
+
+  test("an inventory that was collected and holds nothing is an answer: the profile is refused", async () => {
+    const sources = fixture();
+    sources.state.profiles = { codex: { collected_at: 1, profiles: [] } };
+    await deliver(ofKind.start_session({ codex_profile: "codex-work" }), ["profiles"], sources);
+    expect(executed).toEqual([]);
+    expect(results()[0].error).toContain("not among the codex profiles");
   });
 });

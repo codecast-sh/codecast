@@ -30,7 +30,7 @@ import { extraSecrets, rebuildKnownValues } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
 import { credsFor, router } from "./router.js";
 import { siteOfServer } from "./site.js";
-import { profileRefusal, type ProfileAgent, type ShareSources } from "./shareOut.js";
+import { accountRefusal, profileRefusal, type ProfileAgent, type ShareSources } from "./shareOut.js";
 
 export { isLaneConfig };
 import { hasTmux, tmuxRunAsync } from "../tmux.js";
@@ -391,9 +391,10 @@ const FIRST_COLLECTION_MS = 3_000;
 /**
  * The collectors' own state as the lane's share allowlists read it (shareOut.ts): the inventories the default
  * server's heartbeat carries, refreshed in the background by the same functions, read whether or not the default has
- * been acked them. Each module is loaded when a category is first shared, never before.
+ * been acked them. Each module is loaded when a category is first shared, never before. `home` is the directory the
+ * capability scan reads (the person's own, when absent).
  */
-export function collectorSources(config: () => Config | null): ShareSources {
+export function collectorSources(config: () => Config | null, home?: string): ShareSources {
   return {
     models: async () => {
       const m = await import("../modelInventory.js");
@@ -408,7 +409,7 @@ export function collectorSources(config: () => Config | null): ShareSources {
     },
     capabilities: async () => {
       const c = await import("../capabilities/heartbeat.js");
-      c.ensureCapabilityInventoryFresh();
+      c.ensureCapabilityInventoryFresh(home);
       return c.currentCapabilityPayload();
     },
     settings: async () => {
@@ -420,19 +421,32 @@ export function collectorSources(config: () => Config | null): ShareSources {
   };
 }
 
-/**
- * Why the conversation's server may not launch the `id` profile of `agent` here, or null: the profile was not shared with
- * it (`profiles` off, or not among the shared ones). A launch reads its profile from the server's row as well as from a
- * command's arguments, so this is asked where the profile is resolved (profileShared.ts assertProfileShared). Null for
- * the default server's conversations and on a single-server machine.
- */
-export async function profileGate(conversationId: string, agent: ProfileAgent, id: string): Promise<string | null> {
+/** The extra server a conversation syncs to and its stored entry, or null for a default conversation and on a single-server machine. A server the ledger names that is no longer stored comes back with `entry` undefined. */
+function extraServerOf(conversationId: string): { server: string; entry: LaneEntry | undefined } | null {
   const routed = router.current;
   if (!routed) return null;
   const server = routed.ledger.serverOf(conversationId) ?? DEFAULT_SERVER;
-  if (server === DEFAULT_SERVER) return null;
-  const entry = routed.laneEntry(server);
-  return entry ? profileRefusal(server, entry.share, collectorSources(() => null), agent, id) : null;
+  return server === DEFAULT_SERVER ? null : { server, entry: routed.laneEntry(server) };
+}
+
+/**
+ * Why the conversation's server may not launch the `id` profile of `agent` here, or null: the profile was not shared with
+ * it (`profiles` off, or not among the shared ones), or the server is no longer stored (nothing of this machine is shared
+ * with a server this machine does not hold). A launch reads its profile from the server's row as well as from a
+ * command's arguments, so this is asked where the profile is resolved (profileShared.ts assertProfileShared). Null for
+ * the default server's conversations and on a single-server machine. Throws while the profiles are not collected yet.
+ */
+export async function profileGate(conversationId: string, agent: ProfileAgent, id: string, sources: ShareSources = collectorSources(() => null)): Promise<string | null> {
+  const of = extraServerOf(conversationId);
+  if (!of) return null;
+  if (!of.entry) return `server ${of.server} is not stored on this machine, so no profile of this machine is shared with it`;
+  return profileRefusal(of.server, of.entry.share, sources, agent, id);
+}
+
+/** Why the conversation's server may not launch on a saved Claude account (the pin on its row), or null: never for an extra server, whatever the account (profileGate's twin, profileShared.ts assertAccountShared). */
+export function accountGate(conversationId: string): string | null {
+  const of = extraServerOf(conversationId);
+  return of ? accountRefusal(of.server) : null;
 }
 
 /** Start each extra server's heartbeat and command loops. Nothing starts on a single-server machine. */
