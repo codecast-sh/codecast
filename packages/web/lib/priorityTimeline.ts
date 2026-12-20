@@ -175,25 +175,59 @@ function byDay<E extends { key: string }>(entries: readonly E[], now: number, tz
 /** When a done item finished: a task when it closed (else its last update), anything else its last activity. */
 const doneAt = (i: { kind?: string; last_active_at: number; closed_at?: number | null }): number => (i.kind === "task" ? i.closed_at ?? i.last_active_at : i.last_active_at);
 
+/** One session's pushes on one local day that no row of its own carries: a "Shipped from" entry, at its newest push. */
+export type ShipGroup<S> = { key: string; session: string; at: number; ships: S[] };
+
 /**
- * A priority page's History on the web: its completed items (as itemsTimeline
- * places them), the calls that changed it and its progress events (estimates
- * and goal changes), each on the day it reached the priority, newest first
- * under their local days; at one moment, a progress event after what it
- * follows. The header's bars count the completed items alone.
+ * Where a page's pushes (newest first) sit on its History: under their
+ * session's own History row when that session finished on the push's local
+ * day (`under`, by session id), else in one entry per session per day.
  */
-export function pageTimeline<I extends { kind?: string; last_active_at: number; closed_at?: number | null }, C extends { at: number }, P extends { at: number } = never>(
+export function placeShips<S extends { session: { id: string }; at: number }, I extends { kind?: string; id: string; last_active_at: number; closed_at?: number | null }>(
+  ships: readonly S[],
+  done: readonly I[],
+  tz?: string,
+): { under: Map<string, S[]>; groups: Array<ShipGroup<S>> } {
+  const doneDay = new Map(done.filter((i) => i.kind === "session").map((i) => [i.id, dayKeyIn(doneAt(i), tz)]));
+  const under = new Map<string, S[]>();
+  const byDay = new Map<string, ShipGroup<S>>();
+  for (const s of ships) {
+    const day = dayKeyIn(s.at, tz);
+    if (doneDay.get(s.session.id) === day) {
+      const list = under.get(s.session.id);
+      if (list) list.push(s); else under.set(s.session.id, [s]);
+      continue;
+    }
+    const key = `${s.session.id}:${day}`;
+    const g = byDay.get(key);
+    if (g) g.ships.push(s);
+    else byDay.set(key, { key, session: s.session.id, at: s.at, ships: [s] });
+  }
+  return { under, groups: [...byDay.values()] };
+}
+
+/**
+ * A priority page's History: its completed items (as itemsTimeline places
+ * them), the calls that changed it, its progress events (estimates and goal
+ * changes) and the pushes no row of their own carries (placeShips groups),
+ * each on the day it reached the priority, newest first under their local
+ * days; at one moment, a progress event after what it follows. The header's
+ * bars count the completed items alone.
+ */
+export function pageTimeline<I extends { kind?: string; last_active_at: number; closed_at?: number | null }, C extends { at: number }, P extends { at: number } = never, G extends { at: number } = never>(
   done: readonly I[],
   calls: readonly C[],
   now: number = Date.now(),
   tz?: string,
   progress: readonly P[] = [],
-): TimelineCounts & { count: number; days: Array<{ key: string; label: string; entries: Array<{ item?: I; call?: C; progress?: P }> }> } {
-  const dated: Array<{ item?: I; call?: C; progress?: P; at: number; seq: number }> = [
+  shipped: readonly G[] = [],
+): TimelineCounts & { count: number; days: Array<{ key: string; label: string; entries: Array<{ item?: I; call?: C; progress?: P; shipped?: G }> }> } {
+  const dated: Array<{ item?: I; call?: C; progress?: P; shipped?: G; at: number; seq: number }> = [
     ...done.map((item) => ({ item, at: doneAt(item), seq: 0 })),
     ...calls.map((call) => ({ call, at: call.at, seq: 0 })),
     // Oldest first as they come: a goal change and the estimate written with it keep that order, newest on top.
     ...progress.map((p, i) => ({ progress: p, at: p.at, seq: i })),
+    ...shipped.map((g) => ({ shipped: g, at: g.at, seq: 0 })),
   ];
   const entries = dated.sort((a, b) => b.at - a.at || b.seq - a.seq).map(({ at, seq: _seq, ...entry }) => ({ ...entry, key: dayKeyIn(at, tz) }));
   return { ...byDay(entries, now, tz), last7: itemsTimeline(done, now, tz).last7 };

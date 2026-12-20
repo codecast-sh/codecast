@@ -285,6 +285,37 @@ export type PriorityCallEntry = {
   then: PriorityCallSend[];
 };
 
+/** Where a push went on one deploy target: live there (the deploy that first carried it), going out, failed, rolled back or waiting. */
+export type PriorityShipTarget = {
+  target: string;
+  state: "live" | "going_out" | "queued" | "failed" | "rolled_back" | "waiting";
+  /** The deploy that carried it (live, rolled back), is taking it (going out, queued) or failed with it. */
+  deploy: { short_id: string; at: number; version?: string } | null;
+};
+
+/**
+ * One push to main of one of a priority's sessions' work (priorityShips.forPriority), for its page's History: that
+ * session's commits in the push, said by the first one's subject, and where they went. A push that reaches none of its
+ * repository's deploy targets is left out; a repository with no targets has `targets` empty, the push on main.
+ */
+export type PriorityShip = {
+  /** The session's id and the push's head: unique on the page. */
+  key: string;
+  session: { id: string; short_id: string; title: string };
+  /** When the push reached main. */
+  at: number;
+  subject: string;
+  commits: number;
+  repository: string;
+  targets: PriorityShipTarget[];
+};
+
+/** A priority's pushes, newest first; `cut` when older ones were left out (PRIORITY_SHIPS_MAX). */
+export type PriorityShips = { _id: string; short_id: string; ships: PriorityShip[]; cut: boolean };
+
+/** The most pushes a priority's page shows: past it, "Earlier changes not shown". */
+export const PRIORITY_SHIPS_MAX = 200;
+
 // ── Critical tasks: linked tasks of priority urgent or high (a mark, never a status) ──
 
 /** What the critical marks and the work path read of a linked task. */
