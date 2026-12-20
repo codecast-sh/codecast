@@ -7,7 +7,7 @@
 //
 // The refresh is ONE job per user. The row carries the due stamp of the job
 // that owns the next fire; a fire whose stamp no longer matches stands down.
-// Urgent (a status changed) fires now and supersedes whatever was pending,
+// Urgent (a status changed) fires within a second and supersedes whatever was pending,
 // except while the relay holds sends (relayHoldUntil), when it runs an early
 // look that leaves the pending fire in place; routine (a title moved, a sweep)
 // fires no sooner than the push interval, and yields to a pending fire that is
@@ -31,6 +31,17 @@ export function liveActivityEnabled(
 ): boolean {
   return !!user?.notifications_enabled && user.notification_preferences?.live_activity !== false;
 }
+
+/**
+ * How long an urgent refresh waits before it fires. The wait keeps the stamp
+ * on the row, so every status write inside it finds a refresh already coming
+ * and schedules nothing. Firing at once cleared the stamp within milliseconds
+ * and re-armed the sweep further out, which an urgent ask always supersedes:
+ * a daemon reporting fifty sessions in 100 ms wrote the phone row twice per
+ * report, and the status writes reading it failed on OCC after every retry
+ * (193 updateAgentStatus failures in 6h, 2026-12-20).
+ */
+export const LIVE_ACTIVITY_URGENT_COALESCE_MS = 1_000;
 
 // Users already given a refresh in this transaction (a heartbeat batch can
 // move several of one user's sessions at once).
@@ -116,7 +127,7 @@ function refreshDueAt(row: any, opts: { urgent?: boolean; delayMs?: number }, no
   // status change: one sandbox phone failed 65 daemon status reports on OCC in
   // a minute when every daemon restarted at once (2026-12-19 12:09 UTC).
   if (relayConfigured() && row.environment !== "production") return null;
-  const due = now + (opts.urgent ? 0 : Math.max(0, opts.delayMs ?? LIVE_ACTIVITY_PUSH_INTERVAL_MS));
+  const due = now + (opts.urgent ? LIVE_ACTIVITY_URGENT_COALESCE_MS : Math.max(0, opts.delayMs ?? LIVE_ACTIVITY_PUSH_INTERVAL_MS));
   const pending = row.refresh_due_at;
   if (pending !== undefined && pending <= due) return null;
   return due;
