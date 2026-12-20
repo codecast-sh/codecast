@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
-import { _resetChildAuqProbeCacheForTests, computeInboxSessions } from "./conversations";
+import { _resetChildAuqProbeCacheForTests, computeInboxSessions, computeSessionsLiveness } from "./conversations";
+import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET } from "./lib/livePoolBudget";
 import { INBOX_WINDOW_CAPS, shouldShowInInbox } from "../../shared/contracts/inboxProjection";
 
 // ct-73243: listInboxSessions timed out on heavy accounts ("Function execution
@@ -321,3 +322,43 @@ const FULL_BEFORE = {
   web: { rows: 3360, ids: "bbfe461714e73718", hidden_count: 0, truncated: ALL_WINDOWS_CUT },
   cli: { rows: 3360, ids: "bbfe461714e73718", hidden_count: 0, truncated: ALL_WINDOWS_CUT },
 };
+
+// 2026-12-19: an account whose daemons beat about 2,000 sessions, nearly all
+// of them workers that never surface in its inbox, made sessionsLiveness read
+// one conversation per live session and one message per working child, and
+// every web overlay subscription on it failed with "Too many reads" from
+// 14:00 UTC. The pool and the probes are capped and the cut is named.
+describe("sessionsLiveness read budget with thousands of live hidden sessions", () => {
+  test("stays inside Convex's 4,096 db-call limit and names the capped pool and probes", async () => {
+    const fixture = full();
+    const now = Date.now();
+    const parents = fixture.data.conversations.filter((c: any) => fixture.windowOf.get(c._id) === "recent").slice(0, 200);
+    for (let i = 0; i < 2000; i++) {
+      const id = `conversations_live_${i}`;
+      fixture.data.conversations.push({
+        _id: id, user_id: ME, status: "active", is_subagent: true, parent_conversation_id: parents[i % parents.length]._id,
+        session_id: `live_${i}`, started_at: now - 30 * MIN, updated_at: now - i * 100, message_count: 5, last_message_role: "assistant",
+      });
+      fixture.data.managed_sessions.push({
+        _id: `managed_sessions_live_${i}`, session_id: `live_${i}`, conversation_id: id, user_id: ME, pid: 50000 + i,
+        started_at: now - 30 * MIN, last_heartbeat: now - 1000, agent_status: "working", agent_status_updated_at: now - i * 100,
+      });
+    }
+    _resetChildAuqProbeCacheForTests();
+    const { db, calls } = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
+    const { projection } = await computeSessionsLiveness({ db } as any, ME as any);
+    console.log(`sessionsLiveness with 2,000 live hidden sessions: ${calls()} db calls, truncated=${JSON.stringify(projection.truncated)}`);
+    expect(projection.truncated).toContain("live_pool");
+    expect(projection.truncated).toContain("child_probe");
+    expect(calls()).toBeLessThan(4096);
+    expect(LIVE_POOL_HYDRATE_BUDGET + CHILD_AUQ_PROBE_BUDGET).toBeLessThan(1024);
+
+    // The CLI's call cuts the same probes, and names the cut the same way.
+    _resetChildAuqProbeCacheForTests();
+    const cli = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
+    const listed = await computeInboxSessions({ db: cli.db } as any, ME as any, CLI);
+    console.log(`cli listInboxSessions with 2,000 live hidden sessions: ${cli.calls()} db calls, truncated=${JSON.stringify(listed.truncated)}`);
+    expect(listed.truncated).toContain("child_probe");
+    expect(cli.calls()).toBeLessThan(4096);
+  });
+});
