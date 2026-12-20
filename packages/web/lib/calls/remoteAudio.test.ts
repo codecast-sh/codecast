@@ -81,13 +81,21 @@ function fakeCall() {
     remove() {},
     play: async () => {},
   };
+  // Shaped like livekit-client 2.21: its getReceiverStats leaves out the
+  // packet counts, which only the receiver's own inbound-rtp report carries.
   const voice: any = {
     kind: "audio",
     sid: "TR_voice",
     mediaStreamTrack: heardTrack,
     attach: () => el,
     detach: () => [],
-    getReceiverStats: async () => state.stats,
+    getReceiverStats: async () => {
+      const { packetsReceived, packetsLost, ...rest } = state.stats;
+      void packetsReceived;
+      void packetsLost;
+      return rest;
+    },
+    receiver: { getStats: async () => new Map([["in", { type: "inbound-rtp", ...state.stats }]]) },
   };
   const room: any = {
     localParticipant: {
@@ -212,5 +220,121 @@ test("each microphone the call opens is a moment to listen to the built-in one",
     clearAudio();
     __setMicListenForTest(null);
     noteDevices("audiooutput", [mic("default", "Default - MacBook Pro Speakers (Built-in)")]);
+  }
+});
+
+// ── this side's own voice leaving (ct-114721) ────────────────────────────
+
+/** A room whose own microphone is open and published, with the sender that
+ *  carries it out. */
+function sendingCall() {
+  const raw: any = { readyState: "live", label: "AirPods Pro (Bluetooth)", applyConstraints: async () => {} };
+  const sender: any = { track: raw, sent: 0, replaceTrack: async (t: any) => (sender.track = t) };
+  sender.getStats = async () => new Map([["out", { type: "outbound-rtp", packetsSent: sender.sent }]]);
+  const restarts: number[] = [];
+  const mic: any = {
+    sender,
+    _mediaStreamTrack: raw,
+    mediaStreamTrack: raw,
+    processor: undefined,
+    getProcessor: () => mic.processor,
+    setProcessor: async () => {},
+    stopProcessor: async () => {},
+    restartTrack: async () => restarts.push(Date.now()),
+  };
+  const room: any = {
+    localParticipant: { getTrackPublication: () => ({ isMuted: false, track: mic, audioTrack: mic }) },
+    remoteParticipants: new Map(),
+  };
+  return { room, raw, sender, mic, restarts };
+}
+
+test("a sender left holding a stopped capture is put back on the live one, quietly", async () => {
+  sent.length = 0;
+  useInboxStore.getState().setCallState({ muted: false, phase: "connected" });
+  const call = sendingCall();
+  try {
+    startAudioWatch(() => call.room);
+    call.sender.sent = 150;
+    await checkAudio();
+    // What a filter that would not come off leaves behind.
+    call.sender.track = { readyState: "ended" };
+    call.sender.sent = 151;
+    await checkAudio();
+    expect(call.sender.track).toBe(call.raw);
+    call.sender.sent = 300;
+    await checkAudio();
+    expect(useInboxStore.getState().call.micNotSent).toBeFalsy();
+    expect(sent.filter(([e]) => e === "call_mic_send_fault")).toEqual([
+      ["call_mic_send_fault", { fault: "ended", repaired: true, mic: "bluetooth", filter: "browser", filter_stalls: 0 }],
+    ]);
+  } finally {
+    clearAudio();
+    useInboxStore.getState().setCallState({ muted: true });
+  }
+});
+
+test("an open microphone whose packets stop is restarted, and the speaker told when that does not take", async () => {
+  sent.length = 0;
+  useInboxStore.getState().setCallState({ muted: false, phase: "connected" });
+  const call = sendingCall();
+  try {
+    startAudioWatch(() => call.room);
+    call.sender.sent = 150;
+    await checkAudio();
+    // Everything reads live, and nothing leaves.
+    await checkAudio();
+    expect(call.restarts.length).toBe(1);
+    expect(useInboxStore.getState().call.micNotSent).toBeFalsy();
+    await checkAudio();
+    expect(useInboxStore.getState().call.micNotSent).toBe(true);
+    expect(sent.filter(([e]) => e === "call_mic_send_fault").map(([, p]) => p)).toEqual([
+      { fault: "stalled", repaired: false, mic: "bluetooth", filter: "browser", filter_stalls: 0 },
+    ]);
+    // The voice moves again: the notice goes.
+    call.sender.sent = 400;
+    await checkAudio();
+    expect(useInboxStore.getState().call.micNotSent).toBe(false);
+  } finally {
+    clearAudio();
+    useInboxStore.getState().setCallState({ muted: true });
+  }
+});
+
+test("a muted microphone owes nothing", async () => {
+  useInboxStore.getState().setCallState({ muted: true, phase: "connected" });
+  const call = sendingCall();
+  try {
+    startAudioWatch(() => call.room);
+    await checkAudio();
+    await checkAudio();
+    await checkAudio();
+    expect(call.restarts.length).toBe(0);
+    expect(useInboxStore.getState().call.micNotSent).toBeFalsy();
+  } finally {
+    clearAudio();
+  }
+});
+
+test("a voice whose packets stop is named as not reaching the call, apart from what this window can fix", async () => {
+  const withDocument = replaceGlobals({
+    document: { createElement: () => ({ style: {}, dataset: {}, appendChild() {} }), body: { appendChild() {} } },
+  });
+  try {
+    const call = fakeCall();
+    startAudioWatch(() => call.room);
+    attachAudio(call.voice, "u2");
+    call.state.stats = totals(3);
+    await checkAudio();
+    await checkAudio();
+    await checkAudio();
+    expect(useInboxStore.getState().call.notArriving).toEqual(["u2"]);
+    expect(useInboxStore.getState().call.unheard).toEqual([]);
+    call.state.stats = totals(6);
+    await checkAudio();
+    expect(useInboxStore.getState().call.notArriving).toEqual([]);
+  } finally {
+    clearAudio();
+    withDocument();
   }
 });
