@@ -428,16 +428,21 @@ describe("downloading the builder artifacts", () => {
       const put = (key: string, bytes: string) => writeFileSync(join(r2, key.replaceAll("/", "__")), bytes, { mode: 0o755 });
       const artifacts: Record<string, { sha256: string; size: number }> = {};
       const snapshot: string[] = [];
+      // The darwin pair comes from staging; the other three are this job's own build.
+      mkdirSync(join(root, "cli-build-output"));
       for (const name of getRequiredReleaseAssetNames()) {
         const bytes = name === "codecast-linux-x64" ? "#!/bin/sh\necho 1.2.4\n" : `new ${name}`;
-        put(`cli/staging/v1.2.4/${name}`, bytes);
         put(name, `an older release's ${name}, a different length`);
         artifacts[name] = { sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
-        snapshot.push([name, "staging", `"${createHash("md5").update(bytes).digest("hex")}"`, "2026-12-19T00:00:00Z", bytes.length].join("\t"));
+        if (name.startsWith("codecast-darwin-")) {
+          put(`cli/staging/v1.2.4/${name}`, bytes);
+          snapshot.push([name, "staging", `"${createHash("md5").update(bytes).digest("hex")}"`, "2026-12-19T00:00:00Z", bytes.length].join("\t"));
+        } else {
+          writeFileSync(join(root, "cli-build-output", name), bytes, { mode: 0o755 });
+        }
       }
       writeFileSync(join(root, "release-expected.json"), JSON.stringify({ version: "1.2.4", artifacts }));
       writeFileSync(join(root, "cli-object-snapshot.tsv"), snapshot.join("\n") + "\n");
-      writeFileSync(join(root, "cli-fallback-ready"), "");
       writeFileSync(join(bin, "aws"), `#!/bin/bash
 set -euo pipefail
 file() { echo "${r2}/\${1//\\//__}"; }
@@ -709,17 +714,16 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
   });
 
   test("a dry run writes nothing: every step that stages, tags or publishes is skipped", () => {
-    const writes = ["Wait for all five mutable staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Tag the source commit", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
+    const writes = ["Wait for the two darwin staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Tag the source commit", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
     for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
-    // Every step after the validation is either one of those, the rebuild, or a gate.
-    const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build exact non-macOS fallbacks while signed artifacts upload", "Report the non-macOS rebuilds", "Wait for CI on the source commit", CODECAST_GATE]);
+    // Every step after the validation is either one of those, the build, or a gate.
+    const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build the non-macOS binaries", "Wait for CI on the source commit", CODECAST_GATE]);
     for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect(writes, s.name).toContain(s.name);
   });
 
-  test("a dry run proves the non-macOS bytes by rebuilding them", () => {
-    const req = step("Report the non-macOS rebuilds");
-    expect(req.if).toBe("${{ inputs.dry_run }}");
-    expect(at(req.name)).toBeGreaterThan(at("Build exact non-macOS fallbacks while signed artifacts upload"));
-    for (const a of ["codecast-linux-arm64", "codecast-linux-x64", "codecast-windows-x64.exe"]) expect(req.run).toContain(a);
+  test("a dry run builds the non-macOS binaries too", () => {
+    const build = step("Build the non-macOS binaries");
+    expect(build.if).toBeUndefined();
+    for (const t of ["linux-arm64", "linux-x64", "windows-x64"]) expect(build.run).toContain(t);
   });
 });

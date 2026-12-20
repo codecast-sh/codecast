@@ -219,6 +219,8 @@ export function verifyRelease(binariesDir: string, expect: HelperIdentityExpecta
   }
   for (const artifact of OTHER_ARTIFACTS) {
     const binary = path.join(binariesDir, artifact);
+    // The release cut builds only darwin; finalize builds these on Linux, where no helper exists to embed.
+    if (!fs.existsSync(binary)) continue;
     if (carriesHelper(binary)) throw new Error(`${artifact} carries the macOS cast computer helper; only darwin builds may embed it`);
     artifacts[artifact] = null;
   }
