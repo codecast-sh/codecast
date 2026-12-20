@@ -438,6 +438,23 @@ describe("the one-time move, and its undo", () => {
     expect(await marked(w)).toHaveLength(0);
   });
 
+  test("a finished project takes no sessions by the move, as it takes none by placement", async () => {
+    const { w, mine } = await seeded();
+    await w.t.run((ctx) => ctx.db.patch(w.mine, { status: "done" } as any));
+    await moveAll(w);
+    expect(await marked(w)).toHaveLength(0);
+    expect(String((await w.row(mine)).project_id ?? "")).toBe("");
+    const link = await linkRow(w);
+    expect(link).toMatchObject({ project_id: w.mine });
+    expect(link.move_run).toBeUndefined();
+    expect(link.move_mark).toBeUndefined();
+    expect(link.moved_count).toBeUndefined();
+    // The same link moves once the project is open again.
+    await w.t.run((ctx) => ctx.db.patch(w.mine, { status: "active" } as any));
+    await moveAll(w);
+    expect((await linkRow(w)).moved_count).toBe(2);
+  });
+
   test("a link holding a move can be neither unlinked nor handed to another project, until it is undone", async () => {
     const { w } = await seeded();
     await moveAll(w);

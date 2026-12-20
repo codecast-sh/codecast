@@ -14,6 +14,10 @@ export const NEW_SESSION_MS = 60 * 60 * 1000;
 export const unplaced = (c: any): boolean =>
   !c.project_id && c.project_via_link !== "none" && !c.active_task_id && !c.active_plan_id && !c.parent_conversation_id && !c.spawned_by_conversation_id && !c.is_subagent;
 
+/** Whether a project takes sessions a link sends it: a finished (done) project takes none, whether the link places a new session
+ *  or the one-time move takes an old one. */
+export const takesLinkedSessions = (project: any): boolean => project.status !== "done";
+
 /** The person's link row for a target, or null. */
 export async function linkFor(ctx: Db, userId: Id<"users">, t: RepoLinkTarget): Promise<any | null> {
   return t.kind === "repo"
@@ -26,7 +30,7 @@ export async function linkedProjectFor(ctx: Db, userId: Id<"users">, session: Re
   const target = repoLinkTargetOf(session);
   const row = target ? await linkFor(ctx, userId, target) : null;
   const project = row ? await ctx.db.get(row.project_id) : null;
-  return project && project.status !== "done" && (await canAccessProject(ctx as any, userId, project)) ? project._id : null;
+  return project && takesLinkedSessions(project) && (await canAccessProject(ctx as any, userId, project)) ? project._id : null;
 }
 
 /** The fields that place a new session by its link, or `{}`. `conv` is the row as it stands (or is about to be born).

@@ -25,7 +25,7 @@ import {
 } from "@codecast/shared/contracts/projectRepoLink";
 import { canAccessProject } from "./access";
 import { COUNT_CAP, SCAN_ROWS, scanPage, unplaced } from "./repoLinkScan";
-import { linkFor } from "./repoLinkPlacement";
+import { linkFor, takesLinkedSessions } from "./repoLinkPlacement";
 
 // Placement lives in a leaf so conversations.ts, which places a new session, does not load the scan (entryClosure budget).
 export { NEW_SESSION_MS, linkedProjectFor, placement } from "./repoLinkPlacement";
@@ -180,8 +180,10 @@ export async function runPage(ctx: Db, linkId: Id<"project_repo_links">, kind: R
   }
   const target = targetOfLink(link);
   const project = await ctx.db.get(link.project_id);
-  if (!target || !project || !(await canAccessProject(ctx as any, link.user_id, project))) {
-    await ctx.db.patch(link._id, { move_run: undefined, run_at: undefined, updated_at: now });
+  // The move takes sessions into the project by the rule placement uses: a project it could not place a session in (finished, or
+  // no longer readable) takes none. The run ends, and a marker with nothing moved under it goes too, so no Undo is offered for nothing.
+  if (!target || !project || !takesLinkedSessions(project) || !(await canAccessProject(ctx as any, link.user_id, project))) {
+    await ctx.db.patch(link._id, { move_run: undefined, run_at: undefined, move_mark: link.moved_count ? link.move_mark : undefined, updated_at: now });
     return null;
   }
   const { rows, next } = await scanPage(ctx, link.user_id, target, position);
