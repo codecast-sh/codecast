@@ -121,15 +121,36 @@ export const FREE_TEXT_ARG: Record<string, readonly number[]> = {
  * What a call about one session answers, in place of its server, when that
  * server may not drive this machine (rules.ts drivesMachine): the daemon acts on
  * these answers (it pastes a claimed message, it presses a key for a decision, it
- * lets a rule approve a call, it waits on a card), so a sync-only server's are
- * never asked for. The feeds are held in mux.ts.
+ * lets a rule approve a call, it waits on a card, it releases a worktree that
+ * nobody shares), so a sync-only server's are never asked for. The feeds are held
+ * in mux.ts.
  */
 const WHEN_HELD: Record<string, (server: string) => unknown> = {
   claimPendingMessageForDelivery: () => null,
   getPermissionDecision: () => null,
   checkPermission: () => ({ action: "ask" }),
   createSessionNotification: () => undefined,
+  // Who else is live in a worktree, as the server says: a sync-only server's "nobody" would let a teardown release a folder another session works in.
+  isWorktreeShared: () => true,
+  // The account a held server pins for a resume: none is named, the machine picks as for a session with no pin.
+  pinForResume: () => null,
   createPermissionRequest: (server) => Promise.reject(new ServerConfigError(`server ${server} is sync-only (or in a mode this build does not know) on this machine, so nobody there can answer a permission card: the prompt stays in the terminal`)),
+};
+
+/**
+ * What a call about one session answers when its server may not drive this
+ * machine and the call still goes there: the answer is kept, less the fields
+ * the daemon would act on to stop, reap, park, refuse to resurrect or release
+ * something for the server's operator. The lifecycle's inbox marks are what a
+ * Kill, Stash or Dismiss on that server writes, so they read as unknown
+ * (hideStateKnown false, the degraded answer the daemon already handles), and a
+ * row's account pin names no account. Every other field (status,
+ * hasPendingMessages, loopState, agentType, pinned) only keeps this machine from
+ * acting, or is this machine's own.
+ */
+const WHEN_HELD_ANSWER: Record<string, (answer: any) => unknown> = {
+  getConversationLifecycle: (a) => a && { ...a, inboxKilledAt: null, inboxStashedAt: null, inboxDismissedAt: null, inboxClosedAt: null, closed: false, hideStateKnown: false, source: "status-fallback" },
+  getProjectInfo: (a) => a && { ...a, cc_account: null, cc_account_auto: undefined },
 };
 
 /** Of the held methods, those that are held only for some arguments: a notification is held only when it announces a permission card nobody can answer. */
@@ -441,21 +462,25 @@ export class RoutedSync {
     };
   }
 
+  /** Whether the server named may not drive this machine (sync-only, a mode this build does not know, or no longer stored). */
+  private holds(name: string): boolean {
+    if (name === DEFAULT_SERVER) return false;
+    const lane = this.laneEntry(name);
+    return !lane || !drivesMachine(lane.mode);
+  }
+
   /**
-   * The server a call goes to when it may not drive this machine (sync-only, or
-   * a mode this build does not know), else undefined. What such a server hands
-   * back about a session (a message waiting to be typed, a permission answer, a
-   * rule that allows a call) never acts on one: the feeds are held in mux.ts,
-   * and these are the calls the daemon makes about one session on its own.
+   * What a sync-only server (or a mode this build does not know) hands back
+   * about a session never acts on one: the feeds are held in mux.ts, the calls
+   * the daemon makes about one session on its own are answered here (WHEN_HELD),
+   * and what the server wrote on the session's row is kept less what would stop
+   * or tear something down on this machine (WHEN_HELD_ANSWER).
    */
   private heldServer(method: string, args: any[]): string | undefined {
     try {
       const named = namedBy(method, args);
       const name = this.serverFor(named.ids, method, undefined, named.paths);
-      if (name === DEFAULT_SERVER) return undefined;
-      // A server no longer stored cannot drive anything either.
-      const lane = this.laneEntry(name);
-      return lane && drivesMachine(lane.mode) ? undefined : name;
+      return this.holds(name) ? name : undefined;
     } catch {
       return undefined;
     }
@@ -468,15 +493,15 @@ export class RoutedSync {
 
   private keyed(method: string, args: any[]): unknown {
     try {
-      const held = WHEN_HELD[method] && (HELD_ONLY[method]?.(args) ?? true) && this.heldServer(method, args);
-      if (held) return Promise.resolve(WHEN_HELD[method](held));
       const named = namedBy(method, args);
       const name = this.serverFor(named.ids, method, PATH_ARG[method]?.(args), named.paths);
+      const held = (WHEN_HELD[method] || WHEN_HELD_ANSWER[method]) && this.holds(name);
+      if (held && WHEN_HELD[method] && (HELD_ONLY[method]?.(args) ?? true)) return Promise.resolve(WHEN_HELD[method](name));
       const svc = this.service(name);
       const call = (svc as any)[method].bind(svc);
       const result = call(...this.asLane(name, args));
       // Only a call that went through binds or remembers anything: a failed one leaves the ledger as it was.
-      const settled = (value: unknown): unknown => { this.afterCall(method, args, value, name); return value; };
+      const settled = (value: unknown): unknown => { this.afterCall(method, args, value, name); return held && WHEN_HELD_ANSWER[method] ? WHEN_HELD_ANSWER[method](value) : value; };
       return typeof (result as Promise<unknown> | undefined)?.then === "function" ? (result as Promise<unknown>).then(settled) : settled(result);
     } catch (err) {
       // A refusal reaches the caller the way the method's own failures do: a rejection for an async method.
