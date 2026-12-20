@@ -56,9 +56,16 @@ export function parseChangeRequest(body: string): ChangeRequestText {
   const sections = marks.map((m, i) => {
     const start = m.index! + m[0].length;
     const end = i + 1 < marks.length ? marks[i + 1].index! : clean.length;
-    return { label: sentenceCase(m[1]), text: clean.slice(start, end).trim() };
+    const text = clean.slice(start, end).trim();
+    // A section reads as its own sentence under its label: "in the two weeks…" opens "In the two weeks…".
+    return { label: sentenceCase(m[1]), text: text.charAt(0).toUpperCase() + text.slice(1) };
   }).filter((s) => s.text);
   return { ref, askedBy, ask, sections, truncated };
+}
+
+/** The finder that filed a request, from a problem description's "Opened by a request from union.change-request." line. */
+export function requestSource(description: string): string | null {
+  return /^Opened by a request from (\S+?)\.?\s*$/m.exec(description)?.[1] ?? null;
 }
 
 /** The product a request came from, as people name it: "union.change-request" reads "Union". */

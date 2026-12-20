@@ -6,7 +6,7 @@
 import { useMemo } from "react";
 import { ArrowUpRight } from "lucide-react";
 import type { LineSignal } from "../../lib/lineFlow";
-import { parseChangeRequest, requestBody, requestSourceName, requestUrl } from "../../lib/line/changeRequest";
+import { parseChangeRequest, requestBody, requestSource, requestSourceName, requestUrl } from "../../lib/line/changeRequest";
 import { memberAvatarUrl, memberDisplayName } from "../../lib/liveEntities";
 import { teamMembersOf } from "../../lib/activeTeam";
 import { useInboxStore } from "../../store/inboxStore";
@@ -31,7 +31,8 @@ export function RequestHead({ task, signals }: { task: RequestTask; signals: Lin
   const body = signal?.detail_md ?? requestBody(task.description ?? "");
   const req = useMemo(() => parseChangeRequest(body), [body]);
   const url = signal?.evidence_url ?? requestUrl(task.description ?? "");
-  const source = signal ? requestSourceName(signal.source) : null;
+  const filer = signal?.source ?? requestSource(task.description ?? "");
+  const source = filer ? requestSourceName(filer) : null;
   const askedAt = signal?.observed_at ?? task.created_at ?? null;
 
   const members = useInboxStore(teamMembersOf) as Member[];

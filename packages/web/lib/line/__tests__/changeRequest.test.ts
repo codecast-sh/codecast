@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseChangeRequest, requestBody, requestSourceName, requestUrl } from "../changeRequest";
+import { parseChangeRequest, requestBody, requestSource, requestSourceName, requestUrl } from "../changeRequest";
 
 // cr-418 as the Change Requests lead filed it (sg-100758), shortened.
 const DETAIL = `cr-418, asked by cameron@union.app. The request, in the words worked out with them (data):
@@ -22,7 +22,7 @@ describe("parseChangeRequest", () => {
     expect(r.askedBy).toBe("cameron@union.app");
     expect(r.ask).toBe("When a broker run handles an introduction's record and finds it with no open dated step, the run sets one open step with a date on that record before it ends.");
     expect(r.sections.map((s) => s.label)).toEqual(["Why", "Where it changes"]);
-    expect(r.sections[0].text).toStartWith("in the two weeks to Dec 10");
+    expect(r.sections[0].text).toStartWith("In the two weeks to Dec 10");
     expect(r.truncated).toBe(true);
     expect(r.sections[1].text).toEndWith("after-introduct…");
   });
@@ -53,6 +53,10 @@ describe("description helpers", () => {
     expect(requestUrl(DESCRIPTION)).toBe("https://admin.unionmatching.com/admin/change-requests/418");
     expect(requestUrl("Where it was seen: https://x.test/1")).toBe("https://x.test/1");
     expect(requestUrl("nothing here")).toBeNull();
+  });
+  test("requestSource reads the filer from the description", () => {
+    expect(requestSource(DESCRIPTION)).toBe("union.change-request");
+    expect(requestSource("Opened by a bug report from sentry.")).toBeNull();
   });
   test("requestSourceName names the product", () => {
     expect(requestSourceName("union.change-request")).toBe("Union");
