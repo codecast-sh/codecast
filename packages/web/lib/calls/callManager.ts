@@ -57,7 +57,7 @@ import {
 import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
 import { bindRoomChannels } from "./roomChannels";
-import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, roomBlocked, startAudioWatch } from "./remoteAudio";
+import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, repairOwnMic, roomBlocked, startAudioWatch } from "./remoteAudio";
 import { announceScreenShare } from "./shareBanner";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
@@ -1145,11 +1145,11 @@ export async function startCallAudio(): Promise<void> {
   await playRoomAudio(room);
 }
 
-/** Rebuild every voice's element: the person's own fix for a voice they
- *  cannot hear. */
-export async function repairCallAudio(): Promise<void> {
-  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("repairCallAudio"))) return;
-  await rebuildRoomAudio(room);
+/** The person's own fix: rebuild every voice's element for a voice they cannot
+ *  hear, or with `ownMic`, get their own voice leaving again (remoteAudio). */
+export async function repairCallAudio(ownMic = false): Promise<void> {
+  if (voiceHostElsewhere() && !room && (await sendVoiceCommand("repairCallAudio", [ownMic]))) return;
+  await (ownMic ? repairOwnMic(room) : rebuildRoomAudio(room));
 }
 
 /** The attach path itself, for the test that proves it is idempotent — a track
@@ -1624,7 +1624,7 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
     case "startCallAudio":
       return startCallAudio();
     case "repairCallAudio":
-      return repairCallAudio();
+      return repairCallAudio(a[0] === true);
     case "startHuddle":
       return a[0] && typeof a[0] === "object" ? startHuddleHere(a[0]) : undefined;
     case "acceptInvite":

@@ -4,6 +4,8 @@ import {
   __setKrispLoaderForTest,
   isKrispActiveOnRoom,
   KRISP_PROCESSOR_NAME,
+  micSenderState,
+  repairMicSender,
   noiseFilterFellBehind,
   noiseFilterStalls,
   syncRoomNoiseCancellation,
@@ -12,16 +14,16 @@ import {
 import { bluetoothHfpConflict, clearMicInstead, headsetBehindDefault } from "../calls/bluetoothAudioHint";
 import { getRoomAudioStats } from "../calls/audioDiagnostics";
 
-function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?: boolean; throwOnEnable?: boolean } = {}) {
+function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?: boolean; throwOnEnable?: boolean; stopThrows?: boolean } = {}) {
   const appliedRaw: any[] = [];
   const appliedTrack: any[] = [];
   let resumed = 0;
   let stopped = 0;
   let enabled = false;
   let publishedTo: unknown = null;
-  let currentProcessor: any = undefined;
 
   const rawTrack = {
+    readyState: "live",
     label: "MacBook Pro Microphone (Built-in)",
     getSettings: () => ({
       deviceId: "builtin-mic",
@@ -46,7 +48,16 @@ function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?:
     },
   };
 
+  // The RTCRtpSender: what actually leaves the machine.
+  const sender: any = {
+    track: rawTrack,
+    replaceTrack: async (t: any) => {
+      sender.track = t;
+    },
+  };
+
   const localAudioTrack: any = {
+    sender,
     _mediaStreamTrack: rawTrack,
     mediaStreamTrack: rawTrack,
     audioContext,
@@ -54,15 +65,30 @@ function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?:
     setAudioContext(ctx: any) {
       this.audioContext = ctx;
     },
-    getProcessor: () => currentProcessor,
+    processor: undefined as any,
+    getProcessor: () => localAudioTrack.processor,
+    // livekit-client 2.21: stopping the old filter (which may throw, below)
+    // comes before the new one's output goes on the sender.
     setProcessor: async (proc: any) => {
       await proc.init();
-      currentProcessor = proc;
+      if (localAudioTrack.processor) await localAudioTrack.stopProcessor();
+      localAudioTrack.processor = proc;
+      await sender.replaceTrack(proc.processedTrack);
     },
+    // livekit-client 2.21's order: the filter's output is stopped first, then
+    // destroy and applyConstraints are awaited, and only then does the raw
+    // capture go back on the sender. `stopThrows` is applyConstraints refusing.
     stopProcessor: async () => {
       stopped += 1;
-      currentProcessor = undefined;
+      if (localAudioTrack.processor) localAudioTrack.processor.processedTrack.readyState = "ended";
+      if (opts.stopThrows) {
+        const err = new Error("Cannot satisfy constraints");
+        err.name = "OverconstrainedError";
+        throw err;
+      }
+      localAudioTrack.processor = undefined;
       enabled = false;
+      await sender.replaceTrack(rawTrack);
     },
     applyConstraints: async (c: any) => {
       appliedTrack.push(c);
@@ -129,6 +155,7 @@ function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?:
       let nodeReady = false;
       return {
         name: KRISP_PROCESSOR_NAME,
+        processedTrack: { readyState: "live", label: "krisp" } as any,
         init: async () => {
           nodeReady = true;
         },
@@ -157,7 +184,9 @@ function fakeAudioEnv(opts: { ctxState?: "running" | "suspended"; enableResult?:
 
   return {
     room,
-    restartMic: () => currentProcessor?.restart(),
+    rawTrack,
+    sender,
+    restartMic: () => localAudioTrack.processor?.restart(),
     /** What @livekit/krisp-noise-filter 0.4.6 does when its worker falls
      *  `bufferOverflowMs` behind: switch the filter off, the microphone left
      *  raw, then tell whoever asked. */
@@ -320,6 +349,44 @@ describe("krisp noise cancellation", () => {
     expect(await syncRoomNoiseCancellation(env.room, false)).toBe(false);
     expect(isKrispActiveOnRoom(env.room)).toBe(false);
     expect(env.stats().createdProcessors).toBe(1);
+  });
+
+  // ct-114721: livekit's stop stops the filter's output before the steps that
+  // can throw, and hands the raw capture back only after them. A throw there
+  // left the sender on a stopped track: unmuted, the capture live, nothing
+  // sent, until the person rejoined.
+  test("a filter that will not come off cleanly still leaves the voice on the sender", async () => {
+    const env = fakeAudioEnv({ stopThrows: true });
+    await syncRoomNoiseCancellation(env.room, true);
+    env.fallBehind();
+    await syncRoomNoiseCancellation(env.room, true);
+    expect(env.sender.track.readyState).toBe("live");
+    env.fallBehind();
+    expect(await syncRoomNoiseCancellation(env.room, true)).toBe(false);
+    expect(env.sender.track).toBe(env.rawTrack);
+    expect(micSenderState(env.room)).toBe("live");
+    expect(isKrispActiveOnRoom(env.room)).toBe(false);
+  });
+
+  test("turning the filter off when livekit's stop throws still sends the raw voice", async () => {
+    const env = fakeAudioEnv({ stopThrows: true });
+    await syncRoomNoiseCancellation(env.room, true);
+    expect(env.sender.track.label).toBe("krisp");
+    await syncRoomNoiseCancellation(env.room, false);
+    expect(env.sender.track).toBe(env.rawTrack);
+  });
+
+  test("a sender left on a stopped filter is repaired, and the filter stays off for the call", async () => {
+    const env = fakeAudioEnv();
+    await syncRoomNoiseCancellation(env.room, true);
+    // How the watch finds it: the filter's output ended under the sender.
+    env.sender.track.readyState = "ended";
+    expect(micSenderState(env.room)).toBe("ended");
+    await repairMicSender(env.room);
+    expect(env.sender.track).toBe(env.rawTrack);
+    expect(micSenderState(env.room)).toBe("live");
+    expect(noiseFilterFellBehind(env.room)).toBe(true);
+    expect(await syncRoomNoiseCancellation(env.room, true)).toBe(false);
   });
 
   test("the next call starts with the filter and a clean count", async () => {
