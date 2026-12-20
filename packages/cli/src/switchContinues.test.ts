@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
-import { SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
+import { QUEUE_ENTRY_MAX_AGE_MS, SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 
 const GB = 1024 ** 3;
 
@@ -113,6 +113,28 @@ test("a session answered while it waited is dropped; one that parks again later 
   expect(q.offer(offers(["a"]))).toEqual({ queued: 1, finished: 0, already: 0 });
   expect(await q.drain()).toBe(1);
   expect(h.state.sent).toEqual(["a", "a"]);
+});
+
+test("an entry waiting past its age is dropped, in the running queue and at a restart days later", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "switch-continues-age-"));
+  try {
+    const h = host(path.join(dir, "queue.json"));
+    h.state.memoryAvailable = 4 * GB;
+    const q = h.make();
+    q.offer(offers(["a", "b"]));
+    h.state.now += QUEUE_ENTRY_MAX_AGE_MS / 2;
+    q.offer(offers(["c"]));
+    h.state.now += QUEUE_ENTRY_MAX_AGE_MS / 2;
+    h.state.memoryAvailable = 40 * GB;
+    expect(await q.drain()).toBe(1);
+    expect(h.state.sent).toEqual(["c"]);
+
+    q.offer(offers(["d"]));
+    h.state.now += 3 * 24 * 60 * 60_000;
+    expect(h.make().waiting).toEqual([]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("short memory holds the queue until room comes back", async () => {

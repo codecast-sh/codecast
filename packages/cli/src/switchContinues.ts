@@ -21,9 +21,14 @@
 //     three a minute; a tight one stops until memory comes back. The rest wait
 //     here, and are not dropped;
 //   - the queue is kept on disk, so a restarted daemon picks up where it was,
-//     one at a time against room, never as a burst.
+//     one at a time against room, never as a burst. An entry older than
+//     QUEUE_ENTRY_MAX_AGE_MS is dropped: the switch that queued it is history;
+//   - the queue never holds the fleet on an account. A switch while it drains
+//     moves the fleet, and each waiting entry resumes on whatever account the
+//     fleet is on when it goes out. The account gate (accountLifecycleGate)
+//     already makes a switch wait for an in-flight launch to spawn.
 import fs from "node:fs";
-import { roomOf, QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
+import { roomOf, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { writeFileAtomic } from "./fsAtomic.js";
 
 /** What a session's transcript says about the work it is owed now. `mark` names the park: the same mark is the same park. */
@@ -37,12 +42,14 @@ export type SwitchContinueOffer = {
   waitMs?: number;
 };
 
-type Entry = Omit<SwitchContinueOffer, "waitMs"> & { offeredAt: number; notBefore?: number; profile?: string };
+type Entry = Omit<SwitchContinueOffer, "waitMs"> & { offeredAt: number; notBefore?: number };
 type Continued = { mark: string; at: number };
-type Saved = { queue: Entry[]; continued: Record<string, Continued>; lastStartAt?: number; lastProfile?: string };
+type Saved = { queue: Entry[]; continued: Record<string, Continued>; lastStartAt?: number };
 
 /** A continue sent under a park the transcript still shows is the retry, for this long. */
 export const CONTINUED_HOLD_MS = 6 * 60 * 60_000;
+/** A waiting entry older than this is dropped, not sent: the park it was queued for is that old. */
+export const QUEUE_ENTRY_MAX_AGE_MS = CONTINUED_HOLD_MS;
 /** How often a non-empty queue checks whether the next start is due. It samples memory only when one is. */
 export const SWITCH_DRAIN_INTERVAL_MS = 5_000;
 
@@ -65,7 +72,6 @@ export class SwitchContinueQueue {
   private queue: Entry[] = [];
   private continued = new Map<string, Continued>();
   private lastStartAt: number | undefined;
-  private lastProfile: string | undefined;
   private draining: Promise<number> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -88,7 +94,7 @@ export class SwitchContinueQueue {
    * Take a switch's sessions. Each still owed work and not already queued or
    * continued under its current park joins the back of the queue.
    */
-  offer(offers: SwitchContinueOffer[], profile?: string): OfferResult {
+  offer(offers: SwitchContinueOffer[]): OfferResult {
     const out: OfferResult = { queued: 0, finished: 0, already: 0 };
     for (const offer of offers) {
       const park = this.deps.parkOf(offer.conversationId, offer.sessionId);
@@ -107,21 +113,11 @@ export class SwitchContinueQueue {
         continue;
       }
       const { waitMs: _wait, ...entry } = offer;
-      this.queue.push({ ...entry, offeredAt: now, ...(notBefore ? { notBefore } : {}), ...(profile ? { profile } : {}) });
+      this.queue.push({ ...entry, offeredAt: now, ...(notBefore ? { notBefore } : {}) });
       out.queued++;
     }
     this.save();
     return out;
-  }
-
-  /**
-   * The profile a continue just went out under, while it may still be
-   * starting: a switch to another account waits that out, or the resume reads
-   * the account the fleet moved to.
-   */
-  startingUnder(): string | null {
-    if (!this.lastProfile || this.lastStartAt === undefined) return null;
-    return this.deps.now() - this.lastStartAt < QUEUE_START_SPACING_MS ? this.lastProfile : null;
   }
 
   /** Send the continues the machine has room for now, one per room check. Returns how many went out. */
@@ -147,6 +143,12 @@ export class SwitchContinueQueue {
     for (let i = 0; i < this.queue.length;) {
       const now = this.deps.now();
       const entry = this.queue[i];
+      if (now - entry.offeredAt >= QUEUE_ENTRY_MAX_AGE_MS) {
+        this.queue.splice(i, 1);
+        this.save();
+        this.deps.log(`[SWITCH-CONTINUE] ${entry.conversationId.slice(0, 12)} dropped from the queue: waited past ${QUEUE_ENTRY_MAX_AGE_MS / 3_600_000}h`);
+        continue;
+      }
       if ((entry.notBefore ?? 0) > now) { i++; continue; }
       // Read again: the session may have been answered, or continued by hand, while it waited.
       const park = this.deps.parkOf(entry.conversationId, entry.sessionId);
@@ -165,7 +167,6 @@ export class SwitchContinueQueue {
       const startedAt = this.deps.now();
       this.continued.set(entry.conversationId, { mark: park.mark, at: startedAt });
       this.lastStartAt = startedAt;
-      this.lastProfile = entry.profile;
       this.save();
       sent++;
       this.deps.log(`[SWITCH-CONTINUE] continued ${entry.conversationId.slice(0, 12)} (${this.queue.length} waiting for room)`);
@@ -185,10 +186,11 @@ export class SwitchContinueQueue {
     let saved: Saved;
     try { saved = JSON.parse(fs.readFileSync(this.deps.file, "utf8")); } catch { return; }
     const now = this.deps.now();
-    this.queue = Array.isArray(saved.queue) ? saved.queue.filter((e) => e && typeof e.conversationId === "string" && typeof e.clientId === "string") : [];
+    this.queue = Array.isArray(saved.queue)
+      ? saved.queue.filter((e) => e && typeof e.conversationId === "string" && typeof e.clientId === "string" && typeof e.offeredAt === "number" && now - e.offeredAt < QUEUE_ENTRY_MAX_AGE_MS)
+      : [];
     for (const [id, c] of Object.entries(saved.continued ?? {})) if (c && typeof c.mark === "string" && now - c.at < CONTINUED_HOLD_MS) this.continued.set(id, c);
     this.lastStartAt = typeof saved.lastStartAt === "number" ? saved.lastStartAt : undefined;
-    this.lastProfile = typeof saved.lastProfile === "string" ? saved.lastProfile : undefined;
     if (this.queue.length) this.deps.log(`[SWITCH-CONTINUE] ${this.queue.length} continues still waiting for room from before the restart`);
   }
 
@@ -196,7 +198,7 @@ export class SwitchContinueQueue {
     if (!this.deps.file) return;
     const now = this.deps.now();
     for (const [id, c] of this.continued) if (now - c.at >= CONTINUED_HOLD_MS) this.continued.delete(id);
-    const saved: Saved = { queue: this.queue, continued: Object.fromEntries(this.continued), lastStartAt: this.lastStartAt, lastProfile: this.lastProfile };
+    const saved: Saved = { queue: this.queue, continued: Object.fromEntries(this.continued), lastStartAt: this.lastStartAt };
     try { writeFileAtomic(this.deps.file, JSON.stringify(saved)); } catch (err) { this.deps.log(`[SWITCH-CONTINUE] could not save the queue: ${String(err)}`); }
   }
 }
