@@ -343,6 +343,18 @@ async function rollbackWays(ctx: any, t: Doc<"deploy_targets">, viewer: Id<"user
   return { can_rollback: pauseHolder || owns, can_rollback_unpaused: owns };
 }
 
+/**
+ * What waits on main for a target after the sha it runs: main's commits after it, those that touch the target, and of
+ * those the ones that wait, which leaves out the release's own version bump for the version now live, committed to main
+ * after its cut. The targets view and the line's stage (targetBehind) both count by this, so they cannot disagree.
+ */
+export async function waitingOn(ctx: any, t: Doc<"deploy_targets">, sha: string | null, version: string | null | undefined) {
+  const after = await mainCommitsAfter(ctx, t.repository, sha);
+  const touching = after.commits.filter((c) => commitTouchesTarget(t, commitRowFiles(c)));
+  const waiting = touching.filter((c) => !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, version ?? undefined));
+  return { after, touching, waiting };
+}
+
 /** One target's state: live, going out, recent history, and what waits on main. */
 export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false) {
   const deploys = await targetDeploys(ctx, t.workspace, t.name);
@@ -358,10 +370,7 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     const a = aftermath.get(String(d._id));
     return a ? { new_errors: a.new_errors, regressions: a.regressions, reopened: a.reopened, quiet: a.quiet, open: a.open } : null;
   };
-  const after = await mainCommitsAfter(ctx, t.repository, live?.sha ?? null);
-  const touching = after.commits.filter((c) => commitTouchesTarget(t, commitRowFiles(c)));
-  // The release's own version bump for the version now live, committed to main after its cut, waits on nothing.
-  const waiting = touching.filter((c) => !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, live?.version));
+  const { after, touching, waiting } = await waitingOn(ctx, t, live?.sha ?? null, live?.version);
   const skipped = after.commits.length - touching.length;
   const head = after.commits[after.commits.length - 1] ?? null;
   const headCi = head ? await ciOf(ctx, t.workspace, t.repository, head.sha, t.ci_workflow) : live?.sha ? await ciOf(ctx, t.workspace, t.repository, live.sha, t.ci_workflow) : null;
@@ -485,7 +494,8 @@ export async function targetRows(ctx: any, workspace: string, repository?: strin
  * How far a line's deploy target is behind main, for `cast line deploy` (ct-114502). A stage that lists only the
  * shipped fixes no live deploy carried says nothing is waiting while production sits commits behind main and every
  * deploy fails at its gate: 29 did over ten hours on Dec 18-19 while the stage said every fix was live. The sha
- * production runs is its live reader's last read (a health or version endpoint), else its last live deploy's.
+ * production runs is its live reader's last read (a health or version endpoint), else its last live deploy's; with
+ * neither, how far behind it is stays unknown.
  */
 export async function targetBehind(ctx: any, workspace: string, target: string | null | undefined): Promise<DeployTargetBehind | null> {
   const name = target?.trim().toLowerCase();
@@ -495,15 +505,16 @@ export async function targetBehind(ctx: any, workspace: string, target: string |
   const live = liveDeployOf(deploys) ?? null;
   const read = t.last_read?.sha ? t.last_read : null;
   const sha = read?.sha ?? live?.sha ?? null;
-  const after = await mainCommitsAfter(ctx, t.repository, sha);
+  // No sha at all (no read, no live deploy): main's last two weeks would be counted, which measures nothing.
+  const { after, waiting } = sha ? await waitingOn(ctx, t, sha, read?.version ?? live?.version) : { after: null, waiting: [] };
   const failed = deploys.filter((d) => d.status === "failed" && d.created_at > (live?.created_at ?? 0));
   return {
     target: t.name,
     repository: t.repository,
     live_sha: sha,
     read_at: read?.at ?? null,
-    behind: after.known ? after.commits.filter((c) => commitTouchesTarget(t, commitRowFiles(c))).length : null,
-    head_sha: after.commits.at(-1)?.sha ?? sha,
+    behind: after?.known ? waiting.length : null,
+    head_sha: after?.commits.at(-1)?.sha ?? sha,
     failed: failed.length,
     failures: failed.slice(0, 5).map((d) => ({ short_id: d.short_id, sha: d.sha ?? null, at: d.finished_at ?? d.updated_at, reason: deployNoteHeadline(d.note) })),
   };

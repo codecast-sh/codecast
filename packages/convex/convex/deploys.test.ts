@@ -239,6 +239,25 @@ describe("the line's deploy stage (DP2)", () => {
     });
   });
 
+  test("the stage counts what waits as the targets view does: a live release's own version bump waits on nothing, and with no live sha nothing is counted", async () => {
+    const sha = (c: string) => c.repeat(40);
+    const target = { _id: "tgt", workspace: WS, team_id: TEAM, repository: "acme/app", name: "desktop", runs: "here", paths: ["packages/electron/**"] };
+    const live = { _id: "d1", short_id: "dp-1", workspace: WS, team_id: TEAM, target: "desktop", repository: "acme/app", status: "live", sha: sha("1"), version: "1.1.148", live_at: NOW - DAY, created_at: NOW - DAY, updated_at: NOW - DAY, carries: [], event_ids: [], source: "codecast", trigger: "schedule" };
+    const commits = [
+      { _id: "c1", sha: sha("1"), repository: "acme/app", main_at: NOW - DAY, files: [{ filename: "packages/electron/main.ts" }] },
+      { _id: "c2", sha: sha("2"), repository: "acme/app", main_at: NOW - 3_600_000, message: "chore(electron): bump desktop to v1.1.148", files: [{ filename: "packages/electron/package.json" }] },
+    ];
+    const t = await seed({ deploy_targets: [target], commits, deploys: [live] });
+    t.projects[0].line_profile.deploy.target = "desktop";
+    const s = await (stage as any)._handler(ctxFor(t), { project_id: "pj-1", api_token: TOKEN });
+    expect(s.production).toMatchObject({ live_sha: sha("1"), behind: 0, failed: 0 });
+
+    const none = await seed({ deploy_targets: [target], commits, deploys: [] });
+    none.projects[0].line_profile.deploy.target = "desktop";
+    const unknown = await (stage as any)._handler(ctxFor(none), { project_id: "pj-1", api_token: TOKEN });
+    expect(unknown.production).toMatchObject({ live_sha: null, behind: null, head_sha: null });
+  });
+
   test("with no deploy path in the profile, nothing is asked for", async () => {
     const t = await seed();
     t.projects[0].line_profile.deploy = { command: null, target: null, trigger: "person" };
