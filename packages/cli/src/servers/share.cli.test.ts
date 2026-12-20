@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
-import { runAdd, runLogin, runLs, runMode, runShare, sharedProfileIds, showSentProfiles, type ServersCliDeps } from "./command.js";
+import { runAdd, runLogin, runLs, runMode, runRm, runRuleAdd, runRuleRm, runShare, sharedProfileIds, showSentProfiles, type ServersCliDeps } from "./command.js";
 import { LEDGER_FILE, ServerLedger } from "./ledger.js";
 import { readServerStore, serversPath } from "./store.js";
 
@@ -104,5 +104,32 @@ describe("the ids a server is sent, and who may change what it is shared", () =>
       runMode("work", "sync-only", { ...deps(), env: () => env });
     }
     expect(read().servers.work).toMatchObject({ share: ["models"], mode: "sync-only" });
+  });
+
+  test("every command that writes servers.json is refused inside a session of an extra server, and nothing is written", async () => {
+    await add();
+    runRuleAdd("/w", "work", deps());
+    new ServerLedger(path.join(dir, LEDGER_FILE)).pin("sess-w", "conv-w", "work");
+    const before = fs.readFileSync(serversPath(dir), "utf-8");
+    const writers: Array<[string, (d: ServersCliDeps) => unknown]> = [
+      ["add", (d) => runAdd("extra", "https://extra.convex.cloud", {}, d)],
+      ["rm", (d) => runRm("lab", {}, d)],
+      ["rm --force", (d) => runRm("work", { force: true }, d)],
+      ["login", (d) => runLogin("work", "setup-2", d)],
+      ["rule add", (d) => runRuleAdd("/elsewhere", "work", d)],
+      ["rule rm", (d) => runRuleRm("/w", d)],
+      ["share", (d) => runShare("work", ["profiles"], d)],
+      ["mode", (d) => runMode("work", "sync-only", d)],
+    ];
+    for (const env of [{ CODECAST_CONVERSATION_ID: "conv-w" }, { CODECAST_SERVER: "lab" }]) {
+      for (const [verb, run] of writers) {
+        const refused = await Promise.resolve().then(() => run({ ...deps(), env: () => env })).then(() => undefined, (e: Error) => e);
+        expect(refused?.message, `${verb} ${JSON.stringify(env)}`).toMatch(/refused inside a session of server/);
+      }
+    }
+    expect(fs.readFileSync(serversPath(dir), "utf-8")).toBe(before);
+    // The same commands, from a person's own terminal, write.
+    runRuleAdd("/elsewhere", "work", { ...deps(), env: () => ({}) });
+    expect(read().rules.map((r) => r.path_prefix)).toContain("/elsewhere");
   });
 });

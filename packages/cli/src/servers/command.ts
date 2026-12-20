@@ -70,21 +70,27 @@ function load(deps: ServersCliDeps): { store: ServerStore; dir: string; defaultU
   return { store: { servers: read.servers, rules: read.rules }, dir, defaultUrl };
 }
 
-/** Read, change and write servers.json under its lock, so a change made by the daemon or another `cast server` meanwhile is read, not overwritten. */
-function edit<T>(deps: ServersCliDeps, change: (loaded: { store: ServerStore; dir: string; defaultUrl?: string }) => T): T {
+/**
+ * Read, change and write servers.json under its lock, so a change made by the daemon or another `cast server` meanwhile is read, not overwritten.
+ * Every command that writes the file goes through here, and `verb` names it for the refusal: a change to servers.json is
+ * for a person at this machine, never for an agent a server started (refuseInsideServerSession).
+ */
+function edit<T>(deps: ServersCliDeps, verb: string, change: (loaded: { store: ServerStore; dir: string; defaultUrl?: string }) => T): T {
+  refuseInsideServerSession(verb, deps);
   return withServersLock(deps.configDir(), () => change(load(deps)));
 }
 
 const pinned = (dir: string, name: string): number => new ServerLedger(path.join(dir, LEDGER_FILE)).countOn(name);
 
 export function runAdd(name: string, url: string, opts: { webUrl?: string; siteUrl?: string }, deps: ServersCliDeps): void {
+  refuseInsideServerSession("add", deps);
   const bad = serverNameError(name);
   if (bad) throw new ServerConfigError(bad);
   const cleanUrl = url.replace(/\/+$/, "");
   const siteUrl = opts.siteUrl?.replace(/\/+$/, "");
   if (siteUrl !== undefined && explicitSiteOf(siteUrl) === undefined) throw new ServerConfigError(`--site-url ${siteUrl} is not an https address (http is for this machine only)`);
   if (!siteOfServer({ url: cleanUrl, ...(siteUrl ? { site_url: siteUrl } : {}) })) throw new ServerConfigError(noSiteMessage(name, cleanUrl));
-  edit(deps, ({ store, dir, defaultUrl }) => {
+  edit(deps, "add", ({ store, dir, defaultUrl }) => {
     if (store.servers[name]) throw new ServerConfigError(`server ${name} is already stored (${store.servers[name].url}). Remove it first: cast server rm ${name}`);
     store.servers[name] = { url: cleanUrl, ...(siteUrl ? { site_url: explicitSiteOf(siteUrl)! } : {}), ...(opts.webUrl ? { web_url: opts.webUrl.replace(/\/+$/, "") } : {}) };
     writeServerStore(store, dir, defaultUrl);
@@ -114,7 +120,7 @@ export function runLs(opts: { json?: boolean }, deps: ServersCliDeps, shown?: Sh
 }
 
 export function runRm(name: string, opts: { force?: boolean }, deps: ServersCliDeps): void {
-  edit(deps, ({ store, dir, defaultUrl }) => {
+  edit(deps, "rm", ({ store, dir, defaultUrl }) => {
     if (!store.servers[name]) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
     const rules = store.rules.filter((r) => r.server === name);
     const count = pinned(dir, name);
@@ -130,6 +136,8 @@ export function runRm(name: string, opts: { force?: boolean }, deps: ServersCliD
 }
 
 export async function runLogin(name: string, token: string | undefined, deps: ServersCliDeps): Promise<void> {
+  // Before the sign-in, not only before the write: a login that reads stdin or opens a browser is no help to an agent either.
+  refuseInsideServerSession("login", deps);
   const { store } = load(deps);
   const server = store.servers[name];
   if (!server) throw new ServerConfigError(`no server named ${name}. Add it first: cast server add ${name} <url>`);
@@ -137,7 +145,7 @@ export async function runLogin(name: string, token: string | undefined, deps: Se
   const setup = token === "-" ? deps.readStdin().trim() : token;
   const creds = setup ? await loginWithSetupToken({ name, ...server }, setup, io) : await loginWithBrowser({ name, ...server }, io);
   // The sign-in took a while: merge into the file as it is now, under the lock, not into what was read before it.
-  edit(deps, ({ store: now, dir: where, defaultUrl: url }) => {
+  edit(deps, "login", ({ store: now, dir: where, defaultUrl: url }) => {
     const current = now.servers[name];
     if (!current) throw new ServerConfigError(`server ${name} was removed while signing in to it`);
     now.servers[name] = { ...current, auth_token: storedFromBearer(creds.auth_token), ...(originOf(server.url) ? { token_origin: originOf(server.url)! } : {}), ...(server.site_url !== undefined && explicitSiteOf(server.site_url) ? { token_site: explicitSiteOf(server.site_url)! } : {}), ...(creds.user_id ? { user_id: creds.user_id } : {}), ...(creds.team_id ? { team_id: creds.team_id } : {}) };
@@ -152,7 +160,7 @@ export function runMode(name: string, mode: string, deps: ServersCliDeps): void 
   refuseInsideServerSession("mode", deps);
   if (name === DEFAULT_SERVER) throw new ServerConfigError("the default server has no mode: it is this machine's own server and always runs its commands. Only an extra server can be sync-only");
   if (mode !== SYNC_ONLY && mode !== "full") throw new ServerConfigError(`mode must be sync-only or full, not ${mode}`);
-  edit(deps, ({ store, dir, defaultUrl }) => {
+  edit(deps, "mode", ({ store, dir, defaultUrl }) => {
     const entry = store.servers[name];
     if (!entry) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
     store.servers[name] = { ...entry, mode };
@@ -190,7 +198,7 @@ export async function showSentProfiles(name: string, deps: ServersCliDeps): Prom
   deps.log(`A saved Codex account is named for the part of its email before the @ unless you named it yourself, and a Claude provider profile for its config directory, so an id can spell part of an address or a name. (Saved Claude logins are never sent.) cast has no command that renames a saved account, so the ids above are what leave this machine. To send none, drop profiles from the list: cast server share ${name} <the other categories>.`);
 }
 
-/** `cast server share` and `mode` are for a person at this machine. Refused inside a session of an extra server (or with CODECAST_SERVER naming one): an agent a server started could otherwise widen what that server sees. This is a guard, not a boundary (a full server's agent has a shell as this user): only sync-only stops a server driving this machine. */
+/** Every command that writes servers.json (add, rm, login, mode, share, rule add, rule rm) is for a person at this machine. Refused inside a session of an extra server (or with CODECAST_SERVER naming one, which `cast --server X` sets): an agent a server started could otherwise widen what that server sees, or send other folders' new sessions to it. This is a guard, not a boundary (a full server's agent has a shell as this user): only sync-only stops a server driving this machine. */
 function refuseInsideServerSession(verb: string, deps: ServersCliDeps): void {
   const env = deps.env?.() ?? process.env;
   const pinned = serverOfEnvironment(env, path.join(deps.configDir(), LEDGER_FILE));
@@ -214,7 +222,7 @@ export function runShare(name: string, categories: string[], deps: ServersCliDep
     return deps.log(`Server ${name} is shared ${now.length ? now.join(", ") : "nothing"}${entry.share === undefined ? " (the default)" : ""}. Set it with: cast server share ${name} <${SHARE_CATEGORIES.join("|")}>... or ${SHARE_NONE}`);
   }
   const share = SHARE_CATEGORIES.filter((c) => names.includes(c));
-  edit(deps, ({ store, dir, defaultUrl }) => {
+  edit(deps, "share", ({ store, dir, defaultUrl }) => {
     const entry = store.servers[name];
     if (!entry) throw new ServerConfigError(`no server named ${name}. See them with: cast server ls`);
     store.servers[name] = { ...entry, share };
@@ -227,7 +235,7 @@ export function runShare(name: string, categories: string[], deps: ServersCliDep
 }
 
 export function runRuleAdd(folder: string, server: string, deps: ServersCliDeps): void {
-  edit(deps, ({ store, dir, defaultUrl }) => {
+  edit(deps, "rule add", ({ store, dir, defaultUrl }) => {
     if (server !== DEFAULT_SERVER && !store.servers[server]) throw new ServerConfigError(`no server named ${server}. Add it first: cast server add ${server} <url>`);
     store.rules.push({ path_prefix: folder, server });
     writeServerStore(store, dir, defaultUrl);
@@ -237,7 +245,7 @@ export function runRuleAdd(folder: string, server: string, deps: ServersCliDeps)
 }
 
 export function runRuleRm(folder: string, deps: ServersCliDeps): void {
-  edit(deps, ({ store, dir, defaultUrl }) => {
+  edit(deps, "rule rm", ({ store, dir, defaultUrl }) => {
     const key = canonicalFolder(folder);
     const left = store.rules.filter((r) => canonicalFolder(r.path_prefix) !== key);
     if (left.length === store.rules.length) throw new ServerConfigError(`no rule for ${key}. See them with: cast server ls`);
