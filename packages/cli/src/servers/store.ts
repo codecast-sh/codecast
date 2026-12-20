@@ -58,13 +58,15 @@ export type ReadStore = ServerStore & {
 
 /**
  * A stored server's token as the wire carries it, or undefined when it is not
- * signed in, the token cannot be read on this machine, or it was issued by
- * another origin than the server's url names now: a url edited by hand never
- * receives the sign-in it was stored for.
+ * signed in, the token cannot be read on this machine, or it was not issued by
+ * the origin the server's url names now: a url edited by hand never receives the
+ * sign-in it was stored for, and a token with no recorded origin (one written
+ * by hand, or by a build before `cast server login` recorded it) is sent nowhere
+ * until `cast server login <name>` signs in again.
  */
 export function storedToken(entry: StoredServer): string | undefined {
   if (!entry.auth_token) return undefined;
-  if (entry.token_origin !== undefined && entry.token_origin !== originOf(entry.url)) return undefined;
+  if (entry.token_origin === undefined || entry.token_origin !== originOf(entry.url)) return undefined;
   try { return bearerFromStored(entry.auth_token); } catch { return undefined; }
 }
 

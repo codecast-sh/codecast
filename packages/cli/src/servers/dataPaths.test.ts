@@ -62,11 +62,11 @@ afterEach(() => {
 
 /** The folder `dir/w` goes to server "work", everything else to the default. */
 function withWork() {
-  writeServerStore({ servers: { work: { url: WORK.url, auth_token: WORK.token, user_id: WORK.user } }, rules: [{ path_prefix: ruled, server: "work" }] }, dir);
+  writeServerStore({ servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user } }, rules: [{ path_prefix: ruled, server: "work" }] }, dir);
 }
 
 const defaultConfig = { auth_token: ME.token, convex_url: ME.url };
-const laneConfig = { auth_token: WORK.token, convex_url: WORK.url };
+const laneConfig = { auth_token: WORK.token, token_origin: WORK.url, convex_url: WORK.url };
 
 describe("stable context", () => {
   const opts = (cwd: string) => ({ mode: "team" as const, global: false, cwd, cacheDir: path.join(dir, "stable-cache") });

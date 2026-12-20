@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { storedFromBearer } from "../bearerToken.js";
 import { SyncService } from "../syncService.js";
-import { serversHarness, WORK } from "../test-helpers/serversHarness.js";
+import { serversHarness, ME, WORK } from "../test-helpers/serversHarness.js";
 import { hereScope, routedSync } from "./boot.js";
 import { chooseServer, type ChooseInput } from "./choose.js";
 import { runRm, type ServersCliDeps } from "./command.js";
@@ -102,6 +102,25 @@ describe("a server whose address was edited after its sign-in", () => {
     await h.create(svc, SESSION_W, "/w/a");
     expect(h.seen.map((s) => s.origin)).toEqual([WORK.url]);
     expect(h.seen[0].text).toContain(WORK.token);
+  });
+});
+
+describe("a token with no recorded origin", () => {
+  test("is sent nowhere: the server counts as signed out, and the daemon says how to sign in", async () => {
+    const entry = { url: WORK.url, auth_token: storedFromBearer(WORK.token), user_id: WORK.user };
+    const svc = h.boot({ servers: { work: entry }, rules: [{ path_prefix: "/w", server: "work" }] });
+    await expect(h.create(svc, SESSION_W, "/w/a")).rejects.toThrow(/not signed in to server work: run cast server login work/);
+    expect(h.seen).toHaveLength(0);
+    expect(routedSync()!.laneEntry("work")!.token()).toBeUndefined();
+  });
+
+  test("cast server ls says it is not signed in and why", async () => {
+    const { runLs } = await import("./command.js");
+    h.boot({ servers: { work: { url: WORK.url, auth_token: storedFromBearer(WORK.token) } }, rules: [] });
+    const lines: string[] = [];
+    runLs({}, { configDir: () => h.dir, defaultServer: () => ({ url: ME.url }), log: (l: string) => lines.push(l) } as never);
+    expect(lines.find((l) => l.startsWith("work "))).toContain("not signed in");
+    expect(lines.join("\n")).toContain("Server work has a stored token with no origin recorded, so it is not sent anywhere: cast server login work");
   });
 });
 

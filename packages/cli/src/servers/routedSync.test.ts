@@ -57,8 +57,8 @@ afterEach(() => {
 
 const store = (over: Partial<ServerStore> = {}): ServerStore => ({
   servers: {
-    work: { url: WORK.url, auth_token: WORK.token, user_id: WORK.user },
-    lab: { url: LAB.url, auth_token: LAB.token, user_id: LAB.user },
+    work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user },
+    lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, user_id: LAB.user },
   },
   rules: [{ path_prefix: "/w", server: "work" }, { path_prefix: "/l", server: "lab" }],
   ...over,
@@ -94,7 +94,7 @@ describe("which server a new session goes to", () => {
   });
 
   test("a server this machine is not signed in to holds the session back and sends it nowhere else", async () => {
-    const svc = boot(store({ servers: { work: { url: WORK.url }, lab: { url: LAB.url, auth_token: LAB.token } } }));
+    const svc = boot(store({ servers: { work: { url: WORK.url }, lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url } } }));
     await expect(create(svc, SESSION_W, "/w/app")).rejects.toThrow(/not signed in to server work: run cast server login work/);
     expect(seen).toHaveLength(0);
   });

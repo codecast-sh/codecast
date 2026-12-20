@@ -37,10 +37,10 @@ describe("a daemon that reads servers.json again when it changes", () => {
     const svc = h.boot();
     const conv = await h.create(svc, SESSION_W, "/w/a");
     h.seen.length = 0;
-    writeServerStore(h.store({ servers: { work: { url: WORK.url, auth_token: "tok-work-2", user_id: WORK.user }, lab: { url: LAB.url, auth_token: LAB.token } } }), h.dir);
+    writeServerStore(h.store({ servers: { work: { url: WORK.url, auth_token: "tok-work-2", token_origin: WORK.url, user_id: WORK.user }, lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url } } }), h.dir);
     await svc.updateTitle(conv, "x");
     expect(h.seen.map((s) => [s.origin, s.args.api_token])).toEqual([[WORK.url, "tok-work-2"]]);
-    writeServerStore({ servers: { lab: { url: LAB.url, auth_token: LAB.token } }, rules: [] }, h.dir);
+    writeServerStore({ servers: { lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url } }, rules: [] }, h.dir);
     h.seen.length = 0;
     await expect(svc.updateTitle(conv, "y")).rejects.toThrow(/server work is not configured/);
     expect(h.seen).toHaveLength(0);
@@ -58,7 +58,7 @@ describe("a daemon that reads servers.json again when it changes", () => {
   });
 
   test("lanes follow it: an added server's starts, a removed one's stops, a changed sign-in restarts", async () => {
-    h.boot(h.store({ servers: { work: { url: WORK.url, auth_token: WORK.token, user_id: WORK.user } }, rules: [] }));
+    h.boot(h.store({ servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user } }, rules: [] }));
     const routed = routedSync()!;
     const subscribed: string[] = [];
     const unsubscribed: string[] = [];
@@ -74,10 +74,10 @@ describe("a daemon that reads servers.json again when it changes", () => {
       routed.laneNames();
       await Bun.sleep(20);
       expect(subscribed.sort()).toEqual(["lab", "work"]);
-      writeServerStore({ servers: { lab: { url: LAB.url, auth_token: LAB.token, user_id: LAB.user } }, rules: [] }, h.dir);
+      writeServerStore({ servers: { lab: { url: LAB.url, auth_token: LAB.token, token_origin: LAB.url, user_id: LAB.user } }, rules: [] }, h.dir);
       routed.laneNames();
       expect(unsubscribed).toEqual(["work"]);
-      writeServerStore({ servers: { lab: { url: LAB.url, auth_token: "tok-lab-2", user_id: LAB.user } }, rules: [] }, h.dir);
+      writeServerStore({ servers: { lab: { url: LAB.url, auth_token: "tok-lab-2", token_origin: LAB.url, user_id: LAB.user } }, rules: [] }, h.dir);
       routed.laneNames();
       await Bun.sleep(20);
       expect(unsubscribed).toEqual(["work", "lab"]);

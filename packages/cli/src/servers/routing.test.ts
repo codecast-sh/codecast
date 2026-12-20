@@ -110,7 +110,7 @@ describe("a file a message carries", () => {
 
   test("a conversation on a server this machine is not signed in to is refused, not asked of the default", async () => {
     new ServerLedger(path.join(h.dir, LEDGER_FILE)).pin(SESSION_L, "conv-lab", "lab");
-    const svc = h.boot(h.store({ servers: { work: { url: WORK.url, auth_token: WORK.token }, lab: { url: LAB.url } } }));
+    const svc = h.boot(h.store({ servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url }, lab: { url: LAB.url } } }));
     await expect(svc.getImageUrl("st-1", "conv-lab")).rejects.toThrow(/not signed in to server lab/);
     expect(h.seen).toHaveLength(0);
   });

@@ -159,8 +159,8 @@ describe("a token is for the origin it was issued by", () => {
 
   test("a stored token is read for the address it was issued to", () => {
     expect(storedToken({ url: "https://convex.work.example", auth_token: stored(), token_origin: "https://convex.work.example" })).toBe("work-bearer-1");
-    // No recorded origin (a file written by hand) is not an origin to compare.
-    expect(storedToken({ url: "https://convex.work.example", auth_token: stored() })).toBe("work-bearer-1");
+    // No recorded origin (a file written by hand, or before login recorded one) is not an origin the token may go to.
+    expect(storedToken({ url: "https://convex.work.example", auth_token: stored() })).toBeUndefined();
     expect(storedToken({ url: "https://convex.work.example" })).toBeUndefined();
   });
 

@@ -95,6 +95,7 @@ export function runLs(opts: { json?: boolean }, deps: ServersCliDeps): void {
   deps.log(read.rules.length === 0 ? "No folder rules: every folder syncs to the default server." : "Folder rules (longest match wins, anything else goes to default):");
   for (const rule of read.rules) deps.log(`  ${rule.path_prefix} -> ${rule.server}`);
   for (const p of read.problems) deps.log(`PROBLEM: ${p}`);
+  for (const [name, s] of Object.entries(read.servers)) if (s.auth_token && s.token_origin === undefined) deps.log(`Server ${name} has a stored token with no origin recorded, so it is not sent anywhere: cast server login ${name}`);
   if (read.problems.length > 0) deps.log("Until this is fixed, no extra server takes effect and folders under a rule are held back.");
 }
 

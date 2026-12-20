@@ -44,7 +44,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const withWork = () => writeServerStore({ servers: { work: { url: WORK.url, auth_token: WORK.token, user_id: WORK.user } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
+const withWork = () => writeServerStore({ servers: { work: { url: WORK.url, auth_token: WORK.token, token_origin: WORK.url, user_id: WORK.user } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
 const boot = () => createDaemonSync({ convexUrl: ME.url, config: { auth_token: ME.token, user_id: ME.user }, conversationCache: () => ({}), log: (l) => logs.push(l), configDir: dir });
 
 describe("a machine with no extra server", () => {
@@ -189,7 +189,7 @@ describe("a log line that names an id the way the daemon prints it", () => {
 describe("the extra servers' tokens in a transcript", () => {
   test("the redaction that hides the default token hides each extra server's, in every form it is stored or sent", () => {
     const stored = storedFromBearer(WORK_TOKEN);
-    writeServerStore({ servers: { work: { url: WORK.url, auth_token: stored, user_id: WORK.user } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
+    writeServerStore({ servers: { work: { url: WORK.url, auth_token: stored, token_origin: WORK.url, user_id: WORK.user } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
     boot();
     const store = new KnownValueStore({ home: dir, configDir: path.join(dir, "nothing"), env: () => ({}) });
     try {
@@ -224,12 +224,12 @@ describe("the extra servers' tokens while servers.json has a problem", () => {
   test("a sign-in made while the daemon runs is redacted from the next line, not the next minute's rebuild", () => {
     const first = storedFromBearer(WORK_TOKEN);
     const second = storedFromBearer(LAB_TOKEN);
-    writeServerStore({ servers: { work: { url: WORK.url, auth_token: first } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
+    writeServerStore({ servers: { work: { url: WORK.url, auth_token: first, token_origin: WORK.url } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
     createDaemonSync({ convexUrl: ME.url, config: { auth_token: ME.token, user_id: ME.user }, conversationCache: () => ({}), log: (l) => logs.push(l), configDir: dir, reloadCheckMs: 0 });
     startKnownValueRedaction({ home: dir, configDir: path.join(dir, "nothing"), env: () => ({}) });
     try {
       expect(redactKnownValues(bearer(LAB_TOKEN))).toContain(LAB_TOKEN);
-      writeServerStore({ servers: { work: { url: WORK.url, auth_token: first }, lab: { url: "https://lab.example", auth_token: second } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
+      writeServerStore({ servers: { work: { url: WORK.url, auth_token: first, token_origin: WORK.url }, lab: { url: "https://lab.example", auth_token: second, token_origin: "https://lab.example" } }, rules: [{ path_prefix: "/w", server: "work" }] }, dir);
       routedSync()!.laneNames();
       expect(redactKnownValues(bearer(LAB_TOKEN))).not.toContain(LAB_TOKEN);
     } finally {
