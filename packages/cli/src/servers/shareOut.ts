@@ -280,7 +280,21 @@ export const ACCOUNT_ARGS: Readonly<Record<string, readonly string[]>> = {
 const label = (id: string): string => (isClaudeProviderProfileId(id) || isCodexProfileId(id) ? `"${id}"` : "a profile");
 
 /** The profile inventory of an agent was not collected yet (boot, an unreadable index): the answer is not "no", it is "ask again". */
-export class ProfileInventoryPendingError extends Error {}
+export class ProfileInventoryPendingError extends Error {
+  constructor(readonly agent: ProfileAgent, readonly server: string) {
+    super(`the ${agent} profiles of this machine are not collected yet`);
+  }
+}
+
+/** How long a command or a launch waits for an agent's profiles to be collected before it is answered with a refusal. */
+export const PROFILE_WAIT_MS = 30_000;
+const PROFILE_POLL_MS = 250;
+
+/** What is said of an inventory that stayed uncollected past the wait: the profiles could not be read, so what a server may use of them is unknown. */
+export const inventoryUnreadable = (server: string, agent: ProfileAgent): string => `the ${agent} profiles of this machine could not be read, so it is not known which of them server ${server} may use`;
+
+/** What a wait for an inventory runs on: its limit, the clock and the pause between asks (tests replace the last two). */
+export type ProfileWait = { limitMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> };
 
 /**
  * Why server `server`, shared `share`, may not use the `id` profile of `agent` (a profile not in what it was shared,
@@ -291,9 +305,28 @@ export class ProfileInventoryPendingError extends Error {}
 export async function profileRefusal(server: string, share: readonly string[] | undefined, sources: ShareSources, agent: ProfileAgent, id: string): Promise<string | null> {
   if (!sharedCategories(share).has("profiles")) return `it names ${label(id)}, a profile of this machine, and profiles are not shared with server ${server} (cast server share ${server} profiles)`;
   const raw = (await sources.profiles())[agent];
-  if (!isRecord(raw)) throw new ProfileInventoryPendingError(`the ${agent} profiles of this machine are not collected yet`);
+  if (!isRecord(raw)) throw new ProfileInventoryPendingError(agent, server);
   if (shareProfiles(agent, raw)?.profiles.some((p) => p.id === id)) return null;
   return `it names ${label(id)}, which is not among the ${agent} profiles this machine shares with server ${server}`;
+}
+
+/**
+ * profileRefusal for a caller that cannot come back later (a launch reading the profile off the conversation's row): asks
+ * again while the inventory is not collected, and past the wait answers with a refusal that names the unreadable inventory.
+ */
+export async function profileRefusalWaiting(server: string, share: readonly string[] | undefined, sources: ShareSources, agent: ProfileAgent, id: string, wait: ProfileWait = {}): Promise<string | null> {
+  const now = wait.now ?? Date.now;
+  const sleep = wait.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const started = now();
+  for (;;) {
+    try {
+      return await profileRefusal(server, share, sources, agent, id);
+    } catch (err) {
+      if (!(err instanceof ProfileInventoryPendingError)) throw err;
+      if (now() - started >= (wait.limitMs ?? PROFILE_WAIT_MS)) return `it names ${label(id)}, but ${inventoryUnreadable(server, agent)}`;
+      await sleep(PROFILE_POLL_MS);
+    }
+  }
 }
 
 /** Why server `server` may not use a saved Claude account, whatever its name and whatever it shares: one answer for a name that exists and one that does not. */

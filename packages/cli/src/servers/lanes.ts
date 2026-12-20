@@ -37,7 +37,7 @@ import { attributionRefusal, namedBy, ownIds, STARTS, type PaneFacts } from "./a
 import { recordedFor } from "./place.js";
 import { DEFAULT_SERVER, drivesMachine } from "./rules.js";
 import { noSiteMessage } from "./site.js";
-import { commandProfileRefusal, NO_SOURCES, ProfileInventoryPendingError, shareFields, type SentState, type ShareSources } from "./shareOut.js";
+import { commandProfileRefusal, inventoryUnreadable, NO_SOURCES, PROFILE_WAIT_MS, ProfileInventoryPendingError, shareFields, type SentState, type ShareSources } from "./shareOut.js";
 import { SYNC_ONLY, updateStoredServer } from "./store.js";
 
 export const LANE_BEAT_MS = 30_000;
@@ -126,6 +126,8 @@ export type LaneDeps = {
   log: (line: string) => void;
   /** What the collectors hold of this machine, for the categories a server is shared (shareOut.ts). Absent: nothing to share. */
   share?: ShareSources;
+  /** The clock a command's wait for an uncollected profile inventory runs on (tests replace it). */
+  now?: () => number;
 };
 
 /** Why `server` may not run `cmd`, or null when it may. `panes` is what tmux said about the panes it names (attribute.ts paneTargets). */
@@ -158,7 +160,8 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
   const running = new Map<string, () => void>();
   const started = new Map<string, string>();
   const refused = new Set<string>();
-  const waiting = new Set<string>();
+  /** The commands held for an inventory that is not collected yet, and when each was first held. */
+  const waiting = new Map<string, number>();
   const sent = new Map<string, SentState>();
   const warned = new Set<string>();
   let stopped = false;
@@ -192,8 +195,11 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
       } catch (err) {
         if (!(err instanceof ProfileInventoryPendingError)) throw err;
         // Not an answer yet: the command stays pending at its server and comes again with the next beat, once the profiles are collected.
-        if (!waiting.has(cmd.id)) { waiting.add(cmd.id); deps.log(`[SERVERS] ${name}: ${cmd.command} waits: ${err.message}`); }
-        continue;
+        const since = waiting.get(cmd.id) ?? (deps.now ?? Date.now)();
+        if (!waiting.has(cmd.id)) { waiting.set(cmd.id, since); deps.log(`[SERVERS] ${name}: ${cmd.command} waits: ${err.message}`); }
+        // An inventory that stays uncollected is an answer after all: the profiles cannot be read, and a command is not held for ever.
+        if ((deps.now ?? Date.now)() - since < PROFILE_WAIT_MS) continue;
+        unshared = `${cmd.command} is not run: ${inventoryUnreadable(name, err.agent)}`;
       }
       if (unshared) {
         if (refused.has(cmd.id)) continue;
@@ -202,6 +208,7 @@ export function startServerLanes(deps: LaneDeps): LanesHandle {
         await postCommandResult(entry.site, token, cmd.id, undefined, unshared).catch(() => {});
         continue;
       }
+      waiting.delete(cmd.id);
       pinCommand(deps.routed, name, cmd);
       ok.push(cmd);
     }

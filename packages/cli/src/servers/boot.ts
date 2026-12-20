@@ -30,7 +30,7 @@ import { extraSecrets, rebuildKnownValues } from "../knownValueRedaction.js";
 import { conversationTargets } from "./active.js";
 import { credsFor, router } from "./router.js";
 import { siteOfServer } from "./site.js";
-import { accountRefusal, profileRefusal, type ProfileAgent, type ShareSources } from "./shareOut.js";
+import { accountRefusal, profileRefusalWaiting, type ProfileAgent, type ProfileWait, type ShareSources } from "./shareOut.js";
 
 export { isLaneConfig };
 import { hasTmux, tmuxRunAsync } from "../tmux.js";
@@ -434,13 +434,14 @@ function extraServerOf(conversationId: string): { server: string; entry: LaneEnt
  * it (`profiles` off, or not among the shared ones), or the server is no longer stored (nothing of this machine is shared
  * with a server this machine does not hold). A launch reads its profile from the server's row as well as from a
  * command's arguments, so this is asked where the profile is resolved (profileShared.ts assertProfileShared). Null for
- * the default server's conversations and on a single-server machine. Throws while the profiles are not collected yet.
+ * the default server's conversations and on a single-server machine. While the profiles are not collected yet it asks
+ * again (a launch cannot be retried by whoever asked), and past PROFILE_WAIT_MS answers with a refusal that names the unreadable inventory.
  */
-export async function profileGate(conversationId: string, agent: ProfileAgent, id: string, sources: ShareSources = collectorSources(() => null)): Promise<string | null> {
+export async function profileGate(conversationId: string, agent: ProfileAgent, id: string, sources: ShareSources = collectorSources(() => null), wait?: ProfileWait): Promise<string | null> {
   const of = extraServerOf(conversationId);
   if (!of) return null;
   if (!of.entry) return `server ${of.server} is not stored on this machine, so no profile of this machine is shared with it`;
-  return profileRefusal(of.server, of.entry.share, sources, agent, id);
+  return profileRefusalWaiting(of.server, of.entry.share, sources, agent, id, wait);
 }
 
 /** Why the conversation's server may not launch on a saved Claude account (the pin on its row), or null: never for an extra server, whatever the account (profileGate's twin, profileShared.ts assertAccountShared). */

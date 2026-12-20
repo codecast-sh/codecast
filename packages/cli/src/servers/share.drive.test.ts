@@ -11,7 +11,7 @@ import { MANAGED_PREFS_ENV } from "../config/managedPolicy.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
 import { createDaemonSync, routedSync } from "./boot.js";
 import { startServerLanes, type LaneCommand, type LanesHandle } from "./lanes.js";
-import type { ShareSources } from "./shareOut.js";
+import { PROFILE_WAIT_MS, type ShareSources } from "./shareOut.js";
 import { writeServerStore, type ServerStore } from "./store.js";
 
 const ME = { url: "https://me.example", token: "tok-me", user: "u-me" };
@@ -96,10 +96,10 @@ function boot(share: ServerStore) {
   return routed;
 }
 
-function start(routed: ReturnType<typeof boot>, share: ShareSources) {
+function start(routed: ReturnType<typeof boot>, share: ShareSources, now?: () => number) {
   (routed as any).service = () => ({ getSubscriptionClient: () => ({ onUpdate: () => () => {} }) });
   stop = startServerLanes({
-    routed, share,
+    routed, share, now,
     machine: async () => ({ version: "9.9.9", device_id: "dev-1", boot_id: "boot-1" }),
     defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token, user_id: ME.user } as Config),
     execute: async (cmds) => { executed.push(...cmds); },
@@ -415,6 +415,30 @@ describe("a profile inventory the machine has not collected yet", () => {
     await stop!.beatNow("work");
     expect(executed.map((c) => c.id)).toEqual(["c-start"]);
     expect(results()).toEqual([]);
+  });
+
+  test("a command held past the wait is refused with the unreadable inventory named, not held for ever", async () => {
+    const sources = fixture();
+    sources.state.profiles = {};
+    const routed = boot(storeOf(["profiles"]));
+    commandsFor[WORK.url] = [ofKind.start_session({ codex_profile: "codex-work" })];
+    let clock = 1_000;
+    start(routed, sources, () => clock);
+    await settle();
+    expect(executed).toEqual([]);
+    expect(results()).toEqual([]);
+    clock += PROFILE_WAIT_MS - 1;
+    await stop!.beatNow("work");
+    expect(results()).toEqual([]);
+    clock += 1;
+    await stop!.beatNow("work");
+    expect(executed).toEqual([]);
+    expect(results()).toHaveLength(1);
+    expect(results()[0].error).toContain("the codex profiles of this machine could not be read");
+    expect(results()[0].error).toContain("server work");
+    // Answered once: a further beat does not answer it again.
+    await stop!.beatNow("work");
+    expect(results()).toHaveLength(1);
   });
 
   test("an inventory that was collected and holds nothing is an answer: the profile is refused", async () => {

@@ -50,7 +50,8 @@ export class ProfileNotSharedError extends UndeliverableMessageError {}
  * this profile. The command's own arguments are checked at admission (servers/lanes.ts); this is the same rule for
  * the profile a resume or a delivered message reads from the server's own row. Nothing on a single-server machine,
  * and nothing for a conversation of the default server. While the machine has not collected that agent's profiles
- * yet it throws a plain error (ProfileInventoryPendingError), which a delivery retries.
+ * yet it asks again (a resume or a delivery cannot be answered "later"), and past a fixed wait it is refused with the
+ * unreadable inventory named (servers/shareOut.ts PROFILE_WAIT_MS).
  */
 export async function assertProfileShared(conversationId: string | undefined, agent: "claude" | "codex" | "opencode", profileId: string): Promise<void> {
   if (!conversationId) return;

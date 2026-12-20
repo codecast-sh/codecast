@@ -12,7 +12,7 @@ import { accountProblem, assertAccountShared, assertProfileShared, launchAccount
 import { UndeliverableMessageError } from "../terminalHold.js";
 import { LAB, serversHarness, WORK } from "../test-helpers/serversHarness.js";
 import { accountGate, profileGate, routedSync } from "./boot.js";
-import { ProfileInventoryPendingError, type ShareSources } from "./shareOut.js";
+import { ProfileInventoryPendingError, profileRefusal, type ShareSources } from "./shareOut.js";
 import { writeServerStore } from "./store.js";
 
 const h = serversHarness("share-gate-");
@@ -75,21 +75,44 @@ describe("a server that is not stored", () => {
 
 describe("profiles not collected yet", () => {
   const held: ShareSources = { models: () => undefined, profiles: async () => ({}), capabilities: () => undefined, settings: () => undefined };
+  /** A clock that moves only when the wait sleeps, so a wait of any length runs at once. */
+  const clock = () => { let t = 0; const sleeps: number[] = []; return { sleeps, now: () => t, sleep: async (ms: number) => { sleeps.push(ms); t += ms; } }; };
 
-  test("the gate throws a retryable error, not a refusal: an uncollected inventory is no answer, and a delivery that meets it is not undeliverable", async () => {
+  test("the plain refusal throws a retryable error, not a refusal: an uncollected inventory is no answer, and a delivery that meets it is not undeliverable", async () => {
     boot(["profiles"]);
-    const err = await profileGate("conv-w", "codex", "work", held).catch((e) => e);
+    const err = await profileRefusal("work", ["profiles"], held, "codex", "work").catch((e) => e);
     expect(err).toBeInstanceOf(ProfileInventoryPendingError);
+    expect(err.agent).toBe("codex");
     expect(err).not.toBeInstanceOf(UndeliverableMessageError);
-    expect(err).not.toBeInstanceOf(ProfileNotSharedError);
     // Once it is collected the same question has an answer: empty is "no", not "not yet".
-    expect(await profileGate("conv-w", "codex", "work", { ...held, profiles: async () => ({ codex: { collected_at: 1, profiles: [] } }) })).toContain("not among the codex profiles");
-    expect(await profileGate("conv-w", "codex", "work", { ...held, profiles: async () => ({ codex: { collected_at: 1, profiles: [{ id: "work", models: [] }] } }) })).toBeNull();
+    expect(await profileRefusal("work", ["profiles"], { ...held, profiles: async () => ({ codex: { collected_at: 1, profiles: [] } }) }, "codex", "work")).toContain("not among the codex profiles");
+  });
+
+  test("a launch that reads its profile off the conversation's row asks again until the inventory is there, then gets its answer", async () => {
+    boot(["profiles"]);
+    let asked = 0;
+    const slow: ShareSources = { ...held, profiles: async () => (++asked < 4 ? {} : { codex: { collected_at: 1, profiles: [{ id: "work", models: [] }] } }) };
+    const c = clock();
+    expect(await profileGate("conv-w", "codex", "work", slow, c)).toBeNull();
+    expect(asked).toBe(4);
+    expect(c.sleeps).toHaveLength(3);
+  });
+
+  test("an inventory that never arrives is refused after the wait, naming it: the launch does not wait for ever", async () => {
+    boot(["profiles"]);
+    const c = clock();
+    const why = await profileGate("conv-w", "codex", "work", held, { ...c, limitMs: 5_000 });
+    expect(why).toContain("the codex profiles of this machine could not be read");
+    expect(why).toContain("server work");
+    expect(c.now()).toBeGreaterThanOrEqual(5_000);
+    expect(c.now()).toBeLessThan(6_000);
   });
 
   test("a server not shared profiles is refused at once, collected or not", async () => {
     boot(["models"]);
-    expect(await profileGate("conv-w", "codex", "work", held)).toContain("profiles are not shared with server work");
+    const c = clock();
+    expect(await profileGate("conv-w", "codex", "work", held, c)).toContain("profiles are not shared with server work");
+    expect(c.sleeps).toEqual([]);
   });
 });
 
