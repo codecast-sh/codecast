@@ -3318,8 +3318,7 @@ function navigateMain(navPath) {
 function requestEnvironmentSwitch(path) {
   if (LOCAL_DEV_ALLOWED) return toggleEnvironment(path);
   updateSettings({ localDev: true, env: "local" });
-  app.relaunch();
-  app.exit(0);
+  relaunchApp();
 }
 
 // `path` keeps the page the person was on (a same-app path only).
