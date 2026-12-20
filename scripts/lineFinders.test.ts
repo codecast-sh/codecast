@@ -8,7 +8,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseLineProfileText } from "../packages/cli/src/lineProfile";
 import { evalSignals, signalArgv } from "../packages/evals/src/signals";
-import { insightBlockerSignals } from "../packages/convex/convex/signals";
 import { LESSON_SIGNAL, lessonFingerprint } from "../packages/convex/convex/lineLearn";
 
 const root = path.join(import.meta.dir, "..");
@@ -26,7 +25,6 @@ const producers: Record<string, () => Filed[]> = {
       return { source: argv[argv.indexOf("--source") + 1], kind: argv[argv.indexOf("--kind") + 1], fingerprint: argv[argv.indexOf("--fingerprint") + 1] };
     });
   },
-  "insight-blockers": () => insightBlockerSignals("jx7c6zk", ["Deploy fails on schema"], undefined, undefined),
   lessons: () => {
     // The card's Revise or Drop note (lineLearn), and the weekly harvest the
     // cast-lessons skill files by hand: its command block is what an agent runs.
