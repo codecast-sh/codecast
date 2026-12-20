@@ -37,7 +37,7 @@ import { notFound } from "./lib/auth";
 import { docSourceForPlanSource } from "@codecast/shared/docs";
 import { renderFencedPlanRecord, renderFencedPlanTasks } from "@codecast/shared/tasks";
 import { inlineForeignText } from "@codecast/shared/contracts";
-import { listLiveManagedSessions, liveConversationIdSet } from "./lib/liveSessions";
+import { listRunningManagedSessions, liveConversationIdSet } from "./lib/liveSessions";
 import { graphOutside, sortGraphRefs, stampGraphStatus } from "./lib/taskGraph";
 import { patchDepMirror } from "./lib/taskEdges";
 import { fromCallWorkspace, resolveFromCall } from "./callReads";
@@ -1375,7 +1375,7 @@ export const webGet = query({
     if (!(await canAccessPlan(ctx, userId, plan))) return null;
 
     // Find live agent sessions for tasks
-    const liveSessions = (await listLiveManagedSessions(ctx, userId)).filter(
+    const liveSessions = (await listRunningManagedSessions(ctx, userId)).filter(
       (s) => s.conversation_id
     );
     const activeTaskMap = new Map<string, { _id: string; session_id: string; title?: string; agent_status?: string; agent_type?: string }>();
@@ -1623,7 +1623,7 @@ export const webGetByIds = query({
 });
 
 async function enrichPlansWithLiveness(ctx: any, userId: any, plans: any[]) {
-  const liveSessions = (await listLiveManagedSessions(ctx, userId)).filter(
+  const liveSessions = (await listRunningManagedSessions(ctx, userId)).filter(
     (s) => s.conversation_id,
   );
   const activeTaskIds = new Set<string>();
