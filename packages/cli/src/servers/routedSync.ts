@@ -36,6 +36,7 @@ import { type ServerLedger } from "./ledger.js";
 import { DEFAULT_SERVER, ServerConfigError, type ServerRule, folderIsRuled, matchServerRule } from "./rules.js";
 import { filterResourceSnapshot, mergeResourceAnswers } from "./filters.js";
 import { MuxHttpClient, MuxSubscriptionClient, type LaneAccess } from "./mux.js";
+import { makeScope } from "./scope.js";
 
 /** What the router needs to know about an extra server. The token is read when a service is first built, never kept here. */
 export type LaneEntry = { name: string; url: string; userId?: string; teamId?: string; /** The server's own web address, when stored. */ webUrl?: string; token: () => string | undefined; /** Every form of the token a transcript could hold, for redaction. */ secrets?: () => string[] };
@@ -153,6 +154,7 @@ export class RoutedSync {
   private readonly proxy: SyncService;
   private echoes: Parameters<SyncService["setDeliveryEchoes"]>[0] = null;
   private readonly rejected = new Set<string>();
+  private readonly skippedTasks = new Set<string>();
   /** Closes a service's subscription socket if one was opened, by server name. */
   private readonly sockets = new Map<string, () => void>();
   private state: RuleState;
@@ -387,6 +389,7 @@ export class RoutedSync {
       case "recordTreeSnapshots": return (rows: Array<{ conversation_id: string }>) => this.splitCall("recordTreeSnapshots", rows, (r) => r.conversation_id, [], (parts) => parts.reduce((n, p) => (p ? { written: (n?.written ?? 0) + p.written } : n), null as { written: number } | null));
       case "localMirrorActivity": return (ids: string[]) => this.splitCall("localMirrorActivity", ids, (i) => i, [], (parts) => parts.flat());
       case "getMessageCountsForReconciliation": return (sessionIds: string[], hints: Array<{ session_id: string }> = []) => this.reconcileCounts(sessionIds, hints);
+      case "getDueTasks": return (limit?: number) => this.dueTasks(limit);
       case "listManagedSessions": return () => this.unionCall("listManagedSessions");
       case "liveSessionsOnThisDevice": return () => this.unionCall("liveSessionsOnThisDevice");
       default: return (...args: any[]) => this.keyed(String(prop), args);
@@ -458,6 +461,22 @@ export class RoutedSync {
     const conversationId = await svc.createConversation(sent as CreateConversationParams);
     this.deps.ledger.pin(params.sessionId, conversationId, pinned);
     return conversationId;
+  }
+
+  /** The default's due tasks, less the ones that would run in a folder another server's rule owns, or inside a session another server holds: this machine starts those for no one. */
+  private async dueTasks(limit?: number): Promise<any[]> {
+    const tasks = await this.deps.def.getDueTasks(limit);
+    if (!Array.isArray(tasks) || tasks.length === 0) return tasks;
+    const scope = makeScope({ server: DEFAULT_SERVER, rules: this.rules(), held: this.held(), heldAll: this.heldAll(), serverOfId: (id) => this.deps.ledger.serverOf(id) });
+    return tasks.filter((t) => {
+      if (scope.folder(t?.project_path) && scope.session(t?.originating_conversation_id)) return true;
+      if (!this.skippedTasks.has(t?._id)) {
+        if (this.skippedTasks.size > 1_000) this.skippedTasks.clear();
+        this.skippedTasks.add(t?._id);
+        this.deps.log(`[SERVERS] task ${String(t?._id).slice(0, 12)} is not run: its folder or session belongs to another server, not the default that scheduled it`);
+      }
+      return false;
+    });
   }
 
   /** A per-session batch: each server gets its own items. `everyServer` calls a server even with none (a report that replaces a set). */

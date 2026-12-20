@@ -6,7 +6,7 @@
 export const SPECIAL = [
   "createConversation", "getImageUrl", "getClient", "getSubscriptionClient", "setDeliveryEchoes", "setTokenRejectionHooks",
   "reportMachineResources", "heartbeatManagedSessionsBatch", "reportBrowserTabs", "recordTreeSnapshots", "localMirrorActivity",
-  "getMessageCountsForReconciliation", "listManagedSessions", "liveSessionsOnThisDevice",
+  "getMessageCountsForReconciliation", "listManagedSessions", "liveSessionsOnThisDevice", "getDueTasks",
 ] as const;
 
 /** Name a session, conversation, message, command, permission, transcript or folder: the call goes where what it names is pinned. */
@@ -32,7 +32,7 @@ export const KEYED = [
 export const MACHINE = [
   "setUserId", "setApiToken", "reviveRemoteAuthBlocked", "completeLoginFlow", "reportMcpLoginUrl", "reportMcpLoginNotice",
   "completeMcpLogin", "reportLoginFlowUrl", "reportMintFlow", "uploadImage", "uploadBytes", "claimDeviceAccount", "findLocalCheckouts",
-  "getSyncSettings", "getMinCliVersion", "getMinDesktopVersion", "syncLogs", "getDueTasks", "claimTask", "resolveAgentDefinition",
+  "getSyncSettings", "getMinCliVersion", "getMinDesktopVersion", "syncLogs", "claimTask", "resolveAgentDefinition",
   "renewTaskLease", "skipTaskRun", "passTaskPrecheck", "reportCloudHost", "reportRepoIcon", "recordPeerLink",
 ] as const;
 

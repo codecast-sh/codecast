@@ -61,7 +61,8 @@ const droppedRows = new Set<string>();
  * What a server's feed may hand the daemon. A row for a conversation is for
  * that conversation's server only: one pinned to another server is dropped,
  * and so is one from an extra server for a conversation nobody has pinned to
- * it, so a server cannot type into a session it does not own by naming it.
+ * it, so a server cannot type into a session it does not own by naming it. A
+ * row that names a session (a permission answer) is held to the same rule.
  * The ids of the rows kept are remembered against the server that sent them
  * (a message, a file) so the answer goes back to it. A conversation id is never
  * remembered: only a pin says where a conversation's own calls go.
@@ -72,18 +73,22 @@ function note(access: LaneAccess, server: string, rows: unknown): unknown {
   for (const row of rows) {
     if (!row || typeof row !== "object") { kept.push(row); continue; }
     const r = row as Record<string, unknown>;
-    if (typeof r.conversation_id === "string") {
-      const owner = access.owner(r.conversation_id);
-      if (owner ? owner !== server : server !== DEFAULT_SERVER) {
-        const key = `${server}:${r.conversation_id}`;
-        if (!droppedRows.has(key)) {
-          if (droppedRows.size > 1_000) droppedRows.clear();
-          droppedRows.add(key);
-          access.log(`[SERVERS] ${server}: a feed row for conversation ${r.conversation_id.slice(0, 12)} is dropped: it syncs to ${owner ?? "no server this machine pinned it to"}, not ${server}`);
-        }
-        continue;
+    // Every field that names a conversation or a session: a permission row names only its session, a message its conversation.
+    const stray = (["conversation_id", "session_id"] as const).find((field) => {
+      const id = r[field];
+      if (typeof id !== "string") return false;
+      // A session no pin names yet belongs to the conversation the same row names, when that one is pinned.
+      const owner = access.owner(id) ?? (field === "session_id" && typeof r.conversation_id === "string" ? access.owner(r.conversation_id) : undefined);
+      if (!(owner ? owner !== server : server !== DEFAULT_SERVER)) return false;
+      const key = `${server}:${id}`;
+      if (!droppedRows.has(key)) {
+        if (droppedRows.size > 1_000) droppedRows.clear();
+        droppedRows.add(key);
+        access.log(`[SERVERS] ${server}: a feed row for ${field === "session_id" ? "session" : "conversation"} ${id.slice(0, 12)} is dropped: it syncs to ${owner ?? "no server this machine pinned it to"}, not ${server}`);
       }
-    }
+      return true;
+    });
+    if (stray) continue;
     if (typeof r._id === "string") access.remember(r._id, server);
     // A storage id is only good on the server that holds the file.
     for (const id of [r.image_storage_id, ...(Array.isArray(r.image_storage_ids) ? r.image_storage_ids : [])]) if (typeof id === "string") access.remember(id, server);

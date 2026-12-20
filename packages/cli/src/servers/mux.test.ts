@@ -77,6 +77,30 @@ describe("the feed subscriptions", () => {
   });
 });
 
+describe("a feed row that names a session", () => {
+  const PERMISSIONS = "permissions:getAllRespondedPermissions";
+  // Sessions s-w and s-d are pinned (with their conversations c-w and c-d); the permission rows carry only the session.
+  const pins = new Map([["s-w", "work"], ["c-w", "work"], ["s-d", "default"], ["c-d", "default"]]);
+
+  test("a permission row for a session another server owns is dropped, so a server cannot answer a prompt in a session it does not hold", () => {
+    const { subs, logs, mux } = setup([], pins);
+    const seen: any[][] = [];
+    mux.onUpdate(PERMISSIONS, { api_token: "tok-d" }, (rows) => seen.push(rows));
+    subs[0].cb([{ _id: "p-own", session_id: "s-d", response: "allow" }, { _id: "p-theirs", session_id: "s-w", response: "allow" }]);
+    subs[1].cb([{ _id: "q-own", session_id: "s-w", response: "deny" }, { _id: "q-hijack", session_id: "s-d", response: "allow" }, { _id: "q-unpinned", session_id: "s-nobody", response: "allow" }]);
+    expect((seen.at(-1) as any[]).map((r) => r._id)).toEqual(["p-own", "q-own"]);
+    expect(logs.some((l) => l.includes("a feed row for session s-d is dropped") && l.includes("syncs to default, not work"))).toBe(true);
+  });
+
+  test("a row's session with no pin of its own follows the conversation the same row names", () => {
+    const { subs, mux } = setup([], pins);
+    const seen: any[][] = [];
+    mux.onUpdate(PERMISSIONS, { api_token: "tok-d" }, (rows) => seen.push(rows));
+    subs[1].cb([{ _id: "m-ok", conversation_id: "c-w", session_id: "s-new" }, { _id: "m-bad", conversation_id: "c-d", session_id: "s-new" }]);
+    expect((seen.at(-1) as any[]).map((r) => r._id)).toEqual(["m-ok"]);
+  });
+});
+
 describe("the feed subscriptions follow the stored servers", () => {
   const FEED = "pendingMessages:getPendingMessagesForDaemon";
 
