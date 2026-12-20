@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
-import { _resetChildAuqProbeCacheForTests, buildAskingParents, computeInboxSessions, computeSessionsLiveness } from "./conversations";
+import { _resetChildAuqProbeCacheForTests, buildAskingParents, computeInboxSessions, computeSessionsLiveness, sessionMapsFromManagedRows } from "./conversations";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET } from "./lib/livePoolBudget";
 import { INBOX_WINDOW_CAPS, shouldShowInInbox } from "../../shared/contracts/inboxProjection";
+import { AGENT_IDLE_GRACE_MS } from "../../shared/contracts/agentStatus";
 
 // ct-73243: listInboxSessions timed out on heavy accounts ("Function execution
 // timed out (maximum duration: 3s)" and "Your request timed out performing too
@@ -371,6 +372,7 @@ describe("buildAskingParents spends its probe budget on parents not yet asking",
     for (let k = 0; k < CHILD_AUQ_PROBE_BUDGET; k++) childrenByParent.set(`B${k}`, [child(`b${k}`, `B${k}`, now - 10 - k)]);
     const ids = [...childrenByParent.values()].flat().map((c) => c._id);
     const maps = {
+      ...sessionMapsFromManagedRows([], now),
       liveConvIds: new Set(ids),
       agentStatusMap: new Map<string, any>(ids.map((id) => [id, id === "a2" ? "permission_blocked" : "working"])),
       openTasksMap: new Map(),
@@ -385,5 +387,51 @@ describe("buildAskingParents spends its probe budget on parents not yet asking",
     expect(read).not.toContain("a1");
     expect(read.length).toBe(CHILD_AUQ_PROBE_BUDGET);
     expect(truncated.has("child_probe")).toBe(false);
+  });
+});
+
+// A child whose own row cannot ask (a settled verdict, a stopped agent past its
+// grace) never spends a probe: before, every non-idle status was probed, and on
+// a busy account most of those were finished workers.
+describe("buildAskingParents probes only children that could be asking", () => {
+  test("settled and stopped children read nothing; a working child with an open poll lifts its parent", async () => {
+    const now = Date.now();
+    const old = now - 3 * 60 * MIN;
+    const child = (id: string, pid: string) => ({ _id: id, parent_conversation_id: pid, updated_at: old, message_count: 4, status: "active", last_message_role: "assistant" });
+    const settled: Array<[string, string]> = [["done", "done"], ["dormant", "dormant"], ["waiting", "waiting"], ["stopped", "stopped"]];
+    const childrenByParent = new Map<string, any[]>();
+    for (const [id] of settled) childrenByParent.set(`P_${id}`, [child(id, `P_${id}`)]);
+    childrenByParent.set("P_live", [{ ...child("live", "P_live"), updated_at: now }]);
+    const maps = {
+      ...sessionMapsFromManagedRows([], now),
+      liveConvIds: new Set(["live"]),
+      agentStatusMap: new Map<string, any>([...settled, ["live", "working"]]),
+      agentStatusUpdatedAtMap: new Map<string, number>([...settled.map(([id]) => [id, old] as [string, number]), ["live", now]]),
+      lastHeartbeatMap: new Map([["live", now]]),
+    };
+    const read: string[] = [];
+    const db = { query: () => ({ withIndex: (_: string, f: any) => { let conv = ""; f({ eq: (_k: string, v: string) => { conv = v; } }); return { order: () => ({ first: async () => { read.push(conv); return { role: "assistant", tool_calls: [{ name: "AskUserQuestion" }] }; } }) }; } }) };
+    _resetChildAuqProbeCacheForTests();
+    const { asking } = await buildAskingParents({ db }, childrenByParent, maps as any, now);
+    expect(read).toEqual(["live"]);
+    expect([...asking]).toEqual(["P_live"]);
+  });
+
+  test("a parent's lift ends at its child's status grace when the status changed before the last message synced", async () => {
+    const now = Date.now();
+    const statusAt = now - 40_000;
+    const child = { _id: "c", parent_conversation_id: "P", updated_at: now - 36_000, message_count: 4, status: "active", last_message_role: "assistant" };
+    const maps = {
+      ...sessionMapsFromManagedRows([], now),
+      liveConvIds: new Set(["c"]),
+      agentStatusMap: new Map<string, any>([["c", "done"]]),
+      agentStatusUpdatedAtMap: new Map<string, number>([["c", statusAt]]),
+      lastHeartbeatMap: new Map([["c", now]]),
+    };
+    const db = { query: () => ({ withIndex: () => ({ order: () => ({ first: async () => ({ role: "assistant", tool_calls: [{ name: "AskUserQuestion" }] }) }) }) }) };
+    _resetChildAuqProbeCacheForTests();
+    const { asking, liftUntil } = await buildAskingParents({ db }, new Map([["P", [child]]]), maps as any, now);
+    expect([...asking]).toEqual(["P"]);
+    expect(liftUntil("P")).toBe(statusAt + AGENT_IDLE_GRACE_MS);
   });
 });
