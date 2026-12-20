@@ -272,6 +272,7 @@ goes:
 | Message status, image offload and download | by id | by id (router, remembered ids) |
 | Commands, command results, command claims | heartbeat, subscription, poll | lane heartbeat and subscription, lane config |
 | Machine resource snapshot | machine sample, unattributed processes, its sessions' processes | machine sample, its sessions' processes |
+| Answer to the resource report (park, background, unattended, ranks) | acts on its own sessions, and its park request is the machine's | acts on its own sessions only (the ledger decides), never parks the machine |
 | Managed-session heartbeat batch, tree snapshots, message counts, local mirror activity, live sessions | its sessions | its sessions |
 | Browser tabs | its tabs, and an empty report so stale rows clear | the same |
 | Heartbeat | full beat, with project roots, git plane and line checkouts limited to folders it owns, sync backlog counted for its sessions | identity and health, backlog counted for its sessions |
@@ -430,6 +431,33 @@ What it cannot do, in every way a server reaches a session:
   (`getConversationOwner`) is asked as before: it can only make this machine
   back off, never tear anything down.
 
+- **Parking.** The person cannot park a session on a sync-only server either:
+  an explicit `cast hibernate` and the `max_live_sessions` policy go through the
+  same gate as the idle sweep, and the emptied marks above make it refuse with
+  `lifecycle-degraded`. A session of that server stays in its pane until its
+  person ends it.
+- **Its answer to the resource report.** The report's answer parks idle
+  sessions and sets which are background, unattended or ranked, so it is a
+  command by another route. A held server's answer keeps `accepted` and nothing
+  more (`mergeResourceAnswers`, `servers/filters.ts`). This rule is not
+  specific to the mode: any extra server's answer acts on its own sessions only
+  (the ids the ledger pins to it), and its park request is dropped, since that
+  sweeps every idle session on the machine. Only the default's park request is
+  the machine's, and its lists keep the ids no other server owns.
+- **Git.** The git plane sets a checkout's origin to the remote a session's row
+  names, fetches it, and pushes the working tree's snapshot there, and a resume
+  or a start clones it. A held server's row names none: `getProjectInfo`
+  answers `git_remote_url` null, so nothing is added, repointed, cloned or
+  pushed on its word. Its other fields that could steer the same things are
+  answered from this machine, too (`heldProjectInfo`, `servers/filters.ts`): the
+  Claude, Codex and OpenCode profiles and their models are what the profile memo
+  holds for the conversation (what this machine launched it with, none when it
+  holds nothing, since a Codex thread lives in its profile's home), the
+  `project_path` is kept only when the ledger recorded that folder for the
+  session or a folder rule of the person's gives it to that server, and the
+  `git_root` only when it holds that folder. The row's `effort` stands: it is
+  one word for the session's own CLI and names no account, model or folder.
+
 The trade-off: this machine's own revives also travel through the server's
 pending messages (`queueRevive` -> `sendMessageToSession`), so for a session on a
 sync-only server they are dropped too. That is on purpose: a message coming back
@@ -484,7 +512,7 @@ and drops one if handed it.
 single writer, `servers/syncOnly.drive.test.ts` the feeds, the claim, the
 permission decision and rule check, and the terminal fallback,
 `servers/syncOnly.lifecycle.drive.test.ts` the row's marks through the reaper, the
-resurrection gate and the hibernation park (a full server as the control), `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
+resurrection gate and the hibernation park (a full server as the control), `servers/syncOnly.answers.drive.test.ts` the resource report's answer and the project row's remote, profiles and folder (the default and a full server as the controls), `command.test.ts` the verb and `ls`, and `castRun.test.ts` and
 `daemonWiring.test.ts` the refusal under `run_cast`.
 
 ## The CLI
