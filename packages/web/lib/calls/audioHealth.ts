@@ -26,19 +26,62 @@ export type VoiceProbe = {
   packets: number | null;
   /** The element this window plays the voice through, or null for none. */
   element: VoiceElementProbe | null;
+  /** Packets moved since the last beat: true, false, or null before there
+   *  are two readings to compare. */
+  arriving?: boolean | null;
 };
 
 /** What is wrong with one voice, or "ok". `missing`: no element at all.
  *  `stale`: an element bound to a track LiveKit has replaced. `paused`: the
- *  right element, not playing. */
-export type VoiceFault = "ok" | "missing" | "stale" | "paused";
+ *  right element, not playing. `silent`: an open microphone whose packets
+ *  stopped reaching this machine, which no repair here can fix: the speaker's
+ *  side stopped sending (their own watch repairs it, `sendFault`). */
+export type VoiceFault = "ok" | "missing" | "stale" | "paused" | "silent";
 
 export function voiceFault(p: VoiceProbe): VoiceFault {
   if (!p.expected) return "ok";
   if (!p.element) return "missing";
   if (!p.element.current) return "stale";
   if (p.element.paused) return "paused";
+  if (p.arriving === false) return "silent";
   return "ok";
+}
+
+/** Packets moved since the last beat, or null when there is nothing to
+ *  compare yet. */
+export function arrivingNow(prev: number | null | undefined, now: number | null): boolean | null {
+  return prev == null || now == null ? null : now > prev;
+}
+
+// ── is my own voice leaving ───────────────────────────────────────────────
+
+/** What is wrong with this side's own microphone while it reads open, or
+ *  "ok". `ended`: the sender holds a stopped capture. `paused`: the device
+ *  stopped delivering and LiveKit let go of the sender. `stalled`: everything
+ *  reads live and the packets stopped. */
+export type SendFault = "ok" | "ended" | "paused" | "stalled";
+
+export type SendProbe = {
+  /** Published, unmuted, and the call not reconnecting. */
+  open: boolean;
+  /** What the sender holds (krispFilter `micSenderState`). */
+  sender: "live" | "ended" | "paused" | null;
+  /** RTP packets this sender has sent so far, when it says. */
+  sent: number | null;
+};
+
+/** An open microphone sends 50 packets a second (DTX is off, livekitMedia),
+ *  150 a beat. Fewer than this in a beat is a voice that is not leaving. */
+const SENT_PER_BEAT_FLOOR = 10;
+
+export function sendFault(p: SendProbe, prevSent: number | null | undefined): SendFault {
+  if (!p.open || !p.sender) return "ok";
+  if (p.sender !== "live") return p.sender;
+  if (prevSent == null || p.sent == null) return "ok";
+  // A counter that went backwards is a new sender's, counting from zero: a
+  // new starting point, not a stall.
+  if (p.sent < prevSent) return "ok";
+  return p.sent - prevSent < SENT_PER_BEAT_FLOOR ? "stalled" : "ok";
 }
 
 /** Packets moved since the last beat: the voice is reaching this machine. */
@@ -47,8 +90,9 @@ export function arriving(prev: number | null | undefined, now: number | null): b
 }
 
 /**
- * The voices to tell the person about: arriving here, faulted, and still
- * faulted on the beat after a repair was tried. One faulted beat is repaired
+ * The voices to tell the person about: faulted, and still faulted on the beat
+ * after a repair was tried. A voice whose packets arrive and do not play, or an
+ * open one whose packets stopped coming. One faulted beat is repaired
  * quietly; a badge that flashes for a fault already fixed is noise.
  */
 export function unheardAfter(
@@ -58,7 +102,9 @@ export function unheardAfter(
   const seen = new Set<string>();
   for (const r of readings) {
     seen.add(r.identity);
-    if (r.fault === "ok" || !r.arriving) misses.delete(r.identity);
+    // A silent voice is unheard by definition; every other fault counts only
+    // while its packets reach this machine (the element is what fails).
+    if (r.fault === "ok" || (!r.arriving && r.fault !== "silent")) misses.delete(r.identity);
     else misses.set(r.identity, (misses.get(r.identity) ?? 0) + 1);
   }
   for (const id of [...misses.keys()]) if (!seen.has(id)) misses.delete(id);

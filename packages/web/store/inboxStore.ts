@@ -8051,6 +8051,12 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
     reconnecting?: boolean;
     /** Held sound and unplayed voices, by identity (lib/calls/remoteAudio). */
     audioBlocked?: boolean; unheard?: string[];
+    /** This side's own open microphone is not leaving the machine, and the
+     *  watch's repair did not bring it back (lib/calls/remoteAudio). */
+    micNotSent?: boolean;
+    /** Open voices whose packets stopped reaching this window: the speaker's
+     *  side stopped sending, which nothing here can repair. */
+    notArriving?: string[];
     /** `left`: the room this window last hung up on; its seat and rings outlive the press, so the face row reads them gone (`leftRoom`).
      *  `onOtherDevice`: the room another device of mine took from this client (callHandoff); its seat there is that device's. */
     left?: { roomKey: string; at: number } | null;
