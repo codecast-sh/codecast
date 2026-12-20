@@ -1250,8 +1250,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
 
   const conversation = await conversationOfSessionRef(ctx, args.session_id, auth.userId);
   if (!conversation) return { error: "Session not found" };
-  const shared = await sharedSessionRefError(ctx, args.session_id, conversation, auth.userId);
-  if (shared) return { error: shared };
+  const shared = await sharedSessionRefError(ctx, args.session_id, conversation, auth.userId); if (shared) return { error: shared };
   if (conversation.user_id.toString() !== auth.userId.toString()) {
     // A run on another account's machine (a role's run on the team's line pool) asks its own decisions through the
     // session that started it, the role's standing session, as that session's account (as pauseAtGateCore does).
