@@ -79,11 +79,12 @@ export async function insertSwitchCommands(
   const switchRequested = !!(opts.profile || opts.email);
   // The identity behind the request: an explicit email, or the email the
   // primary's inventory records for the named profile (absent on old daemons —
-  // resolution then degrades to exact-name matching per device).
-  const targetEmail = targetAccountEmail(opts.primary?.cc_accounts, {
-    profile: opts.profile,
-    email: opts.email,
-  });
+  // resolution then degrades to exact-name matching per device). With no
+  // primary online, the first online inventory that knows the name says it.
+  const target = { profile: opts.profile, email: opts.email };
+  const targetEmail = opts.primary
+    ? targetAccountEmail(opts.primary.cc_accounts, target)
+    : opts.online.map((d) => targetAccountEmail(d.cc_accounts, target)).find(Boolean);
 
   // The plain "continue" for a session that needs no restart: the same
   // enqueue a hand-typed continue in its composer would make, under the

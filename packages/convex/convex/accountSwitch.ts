@@ -453,12 +453,14 @@ export const requestAccountSwitch = mutation({
     const onlineById = new Map(online.map((d: any) => [d.device_id, d]));
     const primary = args.device_id ? onlineById.get(args.device_id) : freshestPrimary;
 
-    if (!primary && (args.profile || args.email)) {
-      throw new Error(
-        args.device_id
-          ? "That device's daemon is offline"
-          : "No online daemon on a primary (non-remote) device to execute the switch",
-      );
+    // A pinned device must be online. Without a pin, an offline primary is no
+    // reason to refuse: every online owner of a parked session switches its
+    // own sessions on its own saved copy of the account, and the switch fails
+    // below only when none of them holds it. What needs the primary (reclaiming
+    // an offline owner's sessions, swapping for remotes on a pushed login)
+    // waits for it.
+    if (!primary && args.device_id && (args.profile || args.email)) {
+      throw new Error("That device's daemon is offline");
     }
 
     // A pure swap (continue_blocked: false) selects nothing, so `skipped` is
