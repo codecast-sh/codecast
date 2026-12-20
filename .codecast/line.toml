@@ -78,9 +78,9 @@ runs = "convex lineLearn on a card answered Revise or Drop; the cast-lessons ski
 [[line.finders]]
 id = "replay-review"
 source = "judge:replay-review"
-kind = ["ux", "bug", "cohesion"]
-fingerprint = "evidence:replay/<recording>:@replay-review:<hash>"
-runs = "codecast judge replay-review on codecast-web replay moments (30s+, 3+ clicks), .codecast/moments/replay.ts"
+kind = ["bug", "prompt_miss"]
+fingerprint = "agent:<replay>:replay-review:<hash>"
+runs = "the replay-review agent judge on codecast-web replay moments: a review session on a machine (cast line reviews run), filed by convex agentReviews.fileReview through agentFindingSignal"
 opens_causes = true
 
 # Not built: Sentry (codecast-a2, projects javascript-react and react-native).

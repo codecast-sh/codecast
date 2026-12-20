@@ -23,7 +23,7 @@ each confirmed regression file one signal through the door, so the flow reopens
 or files the cause through its normal path and the health board counts it
 against the role whose run introduced it:
 
-  cast signal add --kind regression --fingerprint szz:<introducing sha> \
+  cast signal add --source fixloop --kind regression --fingerprint szz:<introducing sha> \
     --title "<what the fix repaired> introduced by <introducing sha short>" \
     --role <the introducing role's handle, when the trace names one> \
     --detail "<fix sha, introducing sha, session, run, the days between, and why you are sure>"
