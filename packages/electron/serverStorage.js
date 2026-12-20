@@ -70,12 +70,14 @@ function pendingClearPatch(settings, record) {
  * Runs the waiting clears one at a time (all of them, just `only`, or those
  * `where` accepts) and drops each record once its clear went through. A record
  * was frozen when Remove ran, so `inUse(settings)` (`{ origins, hosts }` of
- * what codecast.sh, the listed servers and this run's own server use now)
- * brings it up to date first: an origin in use again is left alone, and a host
- * in use keeps its cookies. A record with nothing left to clear is just
- * dropped. Settings are read again for every drop, so a record added meanwhile
- * stays. Never throws: a clear or a write that fails leaves its record for the
- * next start. Resolves to how many failed.
+ * what codecast.sh, the listed servers and this run's own server use now, and
+ * `held`, the ones in use only because this run loads them) brings it up to
+ * date first: an origin in use again is left alone, and a host in use keeps its
+ * cookies. A record with nothing left to clear is just dropped. One naming a
+ * `held` origin stays after the rest of it is cleared. Settings are read again
+ * for every drop, so a record added meanwhile stays. Never throws: a clear or a
+ * write that fails leaves its record for the next start. Resolves to how many
+ * failed.
  */
 async function settlePendingClears({ settings, clearStorage, only, where, inUse, log = console.error }) {
   if (!clearStorage) return 0;
@@ -87,6 +89,8 @@ async function settlePendingClears({ settings, clearStorage, only, where, inUse,
       const use = inUse?.(settings.load());
       const origins = use ? record.origins.filter((origin) => !use.origins.has(origin)) : record.origins;
       if (origins.length) await clearStorage(origins, new Set([...record.keepHosts, ...(use?.hosts ?? [])]));
+      // This run only loads one of them because CODECAST_URL names it, and no switch can end that: the record waits for a start without it.
+      if (use?.held && record.origins.some((origin) => use.held.has(origin))) continue;
       const left = pendingClears(settings.load()).filter((other) => keyOf(other) !== keyOf(record));
       settings.update({ pendingClear: left.length ? left : undefined });
     } catch (err) {

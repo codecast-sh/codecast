@@ -196,6 +196,21 @@ test("adding a server back stops when its waiting clear cannot finish, and says 
   assert.match(box.message, /host\.example\.com/);
 });
 
+test("a removed server's record waits through a start with CODECAST_URL naming it and clears at the next start without it", async () => {
+  const profile = { jar: [], storage: [{ origin: HOST, type: "indexdb" }] };
+  const rig = harness.loadShell(settingsHost(), { packaged: true, profile });
+  await remove(rig, HOST);
+  process.env.CODECAST_URL = HOST;
+  const pinned = await restart(profile);
+  delete process.env.CODECAST_URL;
+  assert.deepEqual(pinned.clears.filter((opts) => opts.origin === HOST), [], "this run loads it, so its storage is not touched");
+  assert.deepEqual(rows(profile), [`${HOST} indexdb`]);
+  assert.deepEqual(harness.readSettings().pendingClear?.map((record) => record.origins), [[HOST, CONVEX]], "the record stays");
+  await restart(profile);
+  assert.deepEqual(rows(profile), [], "cleared once a start no longer loads it");
+  assert.equal(harness.readSettings().pendingClear, undefined);
+});
+
 test("a server listed again with a record still waiting keeps its sign-in at the next start", async () => {
   const profile = { jar: [], storage: [{ origin: HOST, type: "indexdb" }] };
   await removedAndStuck(profile, { on: true });

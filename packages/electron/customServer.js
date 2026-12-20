@@ -148,12 +148,19 @@ function sharedHosts(settings, origin) {
 /**
  * What is in use right now, for a waiting clear that was frozen earlier: the
  * origins codecast.sh, every listed server (and its Convex address) and the
- * address this run loads (`loaded`) use, and their host names.
+ * address this run loads (`loaded`) use, and their host names. `held` is the
+ * loaded origin when nothing in the settings uses it (CODECAST_URL names it): a
+ * record naming it waits for a start that does not load it.
  */
 function liveServers(settings, loaded) {
   const origins = originsInUse(settings, null);
-  if (typeof loaded === "string" && URL.canParse(loaded)) origins.add(new URL(loaded).origin);
-  return { origins, hosts: new Set([...origins].map((used) => new URL(used).hostname)) };
+  const held = new Set();
+  if (typeof loaded === "string" && URL.canParse(loaded)) {
+    const origin = new URL(loaded).origin;
+    if (!origins.has(origin)) held.add(origin);
+    origins.add(origin);
+  }
+  return { origins, held, hosts: new Set([...origins].map((used) => new URL(used).hostname)) };
 }
 
 /** Settles the waiting clears (see settlePendingClears) against the settings of now. */
