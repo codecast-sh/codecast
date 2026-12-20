@@ -31,6 +31,24 @@ export async function listLiveManagedSessions(
     .collect();
 }
 
+// The live rows whose agent is running: live, minus the sessions a park
+// stopped. A parked session keeps beating as hibernated until a wake, so it
+// stays live for wake routing and the reaper, but it is working on nothing
+// (taskOwner.isSessionWorking and the inbox tally say the same). A busy person
+// parks thousands across their machines: on 2026-12-20 one account's live set
+// passed 3,466 rows, ~95% hibernated, and the readers that fetch each row's
+// conversation to find the task it holds (tasks.webActiveSessions, the plan
+// views) failed Convex's 4,096-read limit on every call. Those readers start
+// here, so their per-row reads scale with running sessions, not parked ones.
+export async function listRunningManagedSessions(
+  ctx: { db: any },
+  userId: Id<"users">,
+  opts?: { now?: number; aliveMs?: number },
+): Promise<Doc<"managed_sessions">[]> {
+  const rows = await listLiveManagedSessions(ctx, userId, opts);
+  return rows.filter((s) => s.agent_status !== "hibernated");
+}
+
 // A row a daemon process stands behind. A hosted assistant conversation's
 // status row (managed_sessions.hosted) is not one: its heartbeat proves a
 // running turn, so daemon-only reads (user-wide daemon liveness, the reaper,
