@@ -381,6 +381,13 @@ describe("the card's second line", () => {
     expect(line.text).toBe("Refactor the retry path");
   });
 
+  test("an unsent landing blank is ready, while a created blank that never connected waits", () => {
+    const started_at = NOW - 10 * 60_000;
+    const blank = { ...row({ message_count: 0, is_connected: false }), started_at };
+    expect(sessionCardLine({ row: { ...blank, _id: "dc2cwcl3kyjrfehuvvpzme", _landing: true }, status: "idle", now: NOW }).reason).toBe("Ready");
+    expect(sessionCardLine({ row: { ...blank, _id: "a".repeat(32) }, status: "idle", now: NOW }).reason).toBe("Waiting for connection");
+  });
+
   test("the agent's own line outranks the summary, and the summary the prompt", () => {
     const r = row({ idle_summary: "Summary", last_user_message: "do it" });
     expect(sessionCardLine({ row: r, status: "done", now: NOW, stateLine: "Pinned line", summary: "Summary", prompt: "do it" })).toMatchObject({ text: "Pinned line", prompt: false, rest: ["Summary", "> do it"] });
