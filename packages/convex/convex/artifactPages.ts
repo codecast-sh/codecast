@@ -54,9 +54,9 @@ export interface BrandOpts {
   editMode?: string;
   live?: boolean;
   hasThumb?: boolean;
-  // A publishing session exists: comments can be sent to its agent, and the
-  // bar shows the agent's state.
-  hasAgent?: boolean;
+  // hasAgent: a publishing session exists, so comments can go to its agent and the bar shows
+  // its state. card: a live decision card's page, so every steering comment goes to the asker.
+  hasAgent?: boolean; card?: boolean;
   // The menu offers Install as app (docs/architecture/installed-apps.md):
   // false when the page's team turned installs off.
   installable?: boolean;
@@ -112,7 +112,7 @@ function barHtml(o: BrandOpts): string {
     live: !!o.live,
     editMode: o.editMode ?? "owner",
     gated: o.gated ?? { password: false, email: false },
-    hasAgent: !!o.hasAgent,
+    hasAgent: !!o.hasAgent, card: !!o.card,
     installable: !!o.installable,
     agentLabels: PAGE_AGENT_LABELS,
     agentPickupMs: PAGE_AGENT_PICKUP_MS,
@@ -1248,7 +1248,7 @@ ${PAGE_VIEWS_JS}
   NL.use(draftSrc);
   var enterPin=function(){closeAll();if(!NL.is(draftSrc))NL.use(draftSrc);NL.pin(true,false);};
   document.addEventListener("keydown",function(e){if(e.key==="Escape")closeAll();});
-  var toAgent=function(d){return !!steerRole()&&!!d.agent;};
+  var toAgent=function(d){return !!steerRole()&&(CC.card||!!d.agent);};
   var syncSend=function(){
     var ready=drafts.filter(function(d){return d.text.trim();});
     var n=ready.length,na=ready.filter(toAgent).length;
@@ -1369,10 +1369,10 @@ ${PAGE_VIEWS_JS}
       wireMentions(ta);
       card.appendChild(ta);
       if(steerRole()){
-        var lab=el("label","__cc_toagent"+(d.agent?" __cc_on":""));
-        var cb=document.createElement("input");cb.type="checkbox";cb.checked=!!d.agent;
+        var lab=el("label","__cc_toagent"+(toAgent(d)?" __cc_on":""));
+        var cb=document.createElement("input");cb.type="checkbox";cb.checked=toAgent(d);cb.disabled=!!CC.card;
         cb.addEventListener("change",function(){d.agent=cb.checked;d.agentSet=true;lab.classList.toggle("__cc_on",cb.checked);syncSend();});
-        lab.appendChild(cb);lab.appendChild(document.createTextNode("Send to agent"));
+        lab.appendChild(cb);lab.appendChild(document.createTextNode(CC.card?"Goes to the session that asked this card":"Send to agent"));
         lab.title=steerRole()==="owner"?"Deliver this comment to the session that made the page"
           :"Deliver this comment to the owner's agent, marked as your request as their teammate";
         card.appendChild(lab);

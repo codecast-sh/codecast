@@ -33,6 +33,7 @@ import { classifyNamedWorkState } from "./conversations";
 import { describePageAnchor, pageAgentChip, parsePageAnchor } from "@codecast/shared/contracts";
 import { deliveredOutcome, failedOutcome, type SendWaiting } from "@codecast/shared/comments";
 import { sessionWaiting } from "./lib/sendOutcome";
+import { cardNoteLines, commentTargets, liveCardsOnPage } from "./lib/cardPageComments";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTeamMember, isVisibilityShareable } from "./privacy";
 import type { WorkspaceKey } from "./lib/accessKeys";
@@ -1091,7 +1092,7 @@ function anchorNote(anchor?: string): string {
 // that the owner did not write: the agent hears who sent them and weighs them
 // against what the owner asked for, and the text is fenced so nothing inside
 // it can pass as narration. Anonymous text never gets here.
-export function commentDeliveryBody(artifact: Doc<"artifacts">, list: DeliverableComment[]): string {
+export function commentDeliveryBody(artifact: Doc<"artifacts">, list: DeliverableComment[], cards: Doc<"session_decisions">[] = []): string {
   const numbered = (items: DeliverableComment[]) =>
     items.map((c, i) => `${items.length > 1 ? `${i + 1}. ` : ""}${c.text}${anchorNote(c.anchor)}`);
   const own = list.filter((c) => c.author_role === "owner");
@@ -1103,6 +1104,7 @@ export function commentDeliveryBody(artifact: Doc<"artifacts">, list: Deliverabl
   }
   const out = [
     `Comments on your published page "${artifact.title}" (v${artifact.version}), sent to you from the page: ${artifactUrl(artifact.slug)}`,
+    ...cardNoteLines(cards),
   ];
   if (own.length) {
     out.push("", "From your user, the page's owner:", ...numbered(own));
@@ -1137,25 +1139,28 @@ async function deliverCommentsToSession(
   ctx: MutationCtx,
   artifact: Doc<"artifacts">,
   list: DeliverableComment[],
+  cards: Doc<"session_decisions">[],
 ): Promise<boolean> {
-  return (await sendCommentsToSession(ctx, artifact, list)).ok;
+  return (await sendCommentsToSession(ctx, artifact, list, cards)).ok;
 }
 
-// The same send, with why it failed and whether the message waits.
+// The same send, with why it failed and whether the message waits. One
+// message per session: a live card's asker (lib/cardPageComments), else the
+// session that published the page.
 async function sendCommentsToSession(
   ctx: MutationCtx,
   artifact: Doc<"artifacts">,
   list: DeliverableComment[],
+  cards: Doc<"session_decisions">[],
 ): Promise<{ ok: true; waiting: SendWaiting | null } | { ok: false; reason: string }> {
-  if (!artifact.session_conversation_id) return { ok: false, reason: "The page has no session" };
+  const targets = commentTargets(artifact, cards);
+  if (!targets.length) return { ok: false, reason: "The page has no session" };
   if (!list.length) return { ok: false, reason: "Nothing to send" };
-  const body = commentDeliveryBody(artifact, list);
   try {
-    const waiting = await sessionWaiting(ctx, artifact.session_conversation_id);
-    await commentDelivery.send(ctx, artifact.user_id, {
-      to: artifact.session_conversation_id.toString(),
-      body,
-    });
+    const waiting = await sessionWaiting(ctx, targets[0].to);
+    for (const t of targets) {
+      await commentDelivery.send(ctx, artifact.user_id, { to: t.to.toString(), body: commentDeliveryBody(artifact, list, t.cards) });
+    }
     return { ok: true, waiting };
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) };
@@ -1548,8 +1553,11 @@ export const submitComments = mutation({
       if (!target || target.artifact_id !== artifact._id) return { error: "That comment is gone" };
       parent = target.parent_comment_id ? ((await ctx.db.get(target.parent_comment_id)) ?? target) : target;
     }
+    // On a live card's page every comment of someone who may steer is about
+    // the card, so it reaches the asker whatever the toggle says.
+    const cards = role ? await liveCardsOnPage(ctx, artifact) : [];
     const wantsAgent = (d: boolean | undefined) =>
-      role === "owner" ? d !== false : role === "teammate" ? d === true : false;
+      cards.length > 0 || (role === "owner" ? d !== false : role === "teammate" ? d === true : false);
     const list = args.comments
       .slice(0, MAX_COMMENT_BATCH)
       .map((c) => ({
@@ -1586,6 +1594,7 @@ export const submitComments = mutation({
         ctx,
         artifact,
         outgoing.map((c) => ({ text: c.text, anchor: c.anchor, author_name: author, author_email: email, author_role: role })),
+        cards,
       ));
 
     const insertedIds: Id<"artifact_comments">[] = [];
@@ -1691,6 +1700,7 @@ export const deliverPendingComments = mutation({
       ctx,
       artifact,
       pending.map((c) => ({ text: c.text, anchor: c.anchor, author_name: c.author_name, author_email: c.author_email, author_role: sendableRole(c, artifact.user_id, teammates)! })),
+      await liveCardsOnPage(ctx, artifact),
     );
     if (!sent.ok) {
       return { error: "Could not reach the author's session — comments stay pending", outcome: failedOutcome(`${sent.reason}; the comments stay pending`) };
@@ -2286,6 +2296,15 @@ async function pageAppsPolicy(ctx: { db: QueryCtx["db"] }, artifact: Doc<"artifa
  * Whether the page bar offers Install as app: the page's own policy only,
  * read without auth, because the branded document is cached for every viewer.
  */
+// The page backs a live decision card: its comment drafts show they go to the asker.
+export const pageBacksLiveCard = internalQuery({
+  args: { artifact_id: v.id("artifacts") },
+  handler: async (ctx, args): Promise<boolean> => {
+    const artifact = await ctx.db.get(args.artifact_id);
+    return artifact ? (await liveCardsOnPage(ctx, artifact)).length > 0 : false;
+  },
+});
+
 export const pageInstallAllowed = internalQuery({
   args: { artifact_id: v.id("artifacts") },
   handler: async (ctx, args): Promise<boolean> => {
