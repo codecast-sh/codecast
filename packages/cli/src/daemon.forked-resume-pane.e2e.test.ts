@@ -14,6 +14,11 @@ import { hasTmux, tmuxRun } from "./tmux.js";
 // copy of the transcript under a new UUID. From then on the conversation, the
 // hooks and the transcript all speak of that UUID, so the pane has to be
 // recorded under it too.
+//
+// The transcript lives under a temp HOME of the test's own, never the real
+// ~/.claude: a live daemon on the same machine syncs every transcript there
+// into codecast as a real session, and messages sent to it can never deliver
+// once the test removes its cwd.
 
 const KEEPALIVE = `cc-forked-keepalive-${process.pid}`;
 const TIMEOUT = 60_000;
@@ -24,13 +29,17 @@ describe.skipIf(!hasTmux())("the pane of a resumed forked session", () => {
   const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "forked-resume-")));
   const bin = path.join(cwd, "bin");
   const argsFile = path.join(cwd, "args");
-  const projectDir = path.join(os.homedir(), ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "forked-resume-home-")));
+  const realHome = process.env.HOME;
+  const projectDir = path.join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
   const shim = writeShimScript({ sessionId: crypto.randomUUID() });
   let ranAs = "";
 
   const launches = (): string[] => (fs.existsSync(argsFile) ? fs.readFileSync(argsFile, "utf-8").trim().split("\n") : []);
 
   beforeAll(() => {
+    // The daemon roots its transcript lookups at process.env.HOME on each call.
+    process.env.HOME = home;
     fs.mkdirSync(bin);
     // Sourced under a plain /bin/bash shebang, so ps names the process "claude".
     fs.writeFileSync(path.join(bin, "claude"), `#!/bin/bash\necho "$*" >> '${argsFile}'\n. '${shim}'\n`, { mode: 0o755 });
@@ -41,7 +50,7 @@ describe.skipIf(!hasTmux())("the pane of a resumed forked session", () => {
     })}\n`);
     // The pane's shell must find the stand-in, whatever a login profile does to PATH.
     expect(tmuxRun(["new-session", "-d", "-s", KEEPALIVE]).status).toBe(0);
-    tmuxRun(["set-option", "-g", "default-command", `PATH='${bin}':"$PATH" exec bash --norc --noprofile`]);
+    tmuxRun(["set-option", "-g", "default-command", `PATH='${bin}':"$PATH" HOME='${home}' exec bash --norc --noprofile`]);
   });
 
   afterAll(() => {
@@ -54,7 +63,9 @@ describe.skipIf(!hasTmux())("the pane of a resumed forked session", () => {
     tmuxRun(["kill-session", "-t", KEEPALIVE]);
     for (const id of [forkedId, ranAs]) if (id) trackSessionPaneForTests(id, null);
     cleanupShimScript(shim);
-    fs.rmSync(projectDir, { recursive: true, force: true });
+    if (realHome === undefined) delete process.env.HOME;
+    else process.env.HOME = realHome;
+    fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 
