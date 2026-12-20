@@ -200,7 +200,11 @@ the default for everyone else.
   never reads a teammate's sessions in the project; a session the person picked
   or moved since no longer carries it and stays. While a move can be undone (or a
   run goes) the link can be neither unlinked nor handed to another project:
-  the mark would be lost with it.
+  the mark would be lost with it. A run whose last page (`run_at`, sent to the
+  clients) is older than `RUN_STALE_MS` is dead: the server, the web and the
+  phone all judge it by the one `repoLinkRunLive` rule, so it is no longer
+  shown as progress, holds nothing by itself, and the row offers Undo (or the
+  move) again. The move skips a project that is done, as placement does.
 - **Two projects, one repo.** One link per person and target: linking a repo
   another of their projects holds takes it over, and the earlier link goes.
   A project may link several repos or folders.
