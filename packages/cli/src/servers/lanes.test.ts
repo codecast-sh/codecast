@@ -162,6 +162,32 @@ describe("a lane's heartbeat and commands", () => {
   });
 });
 
+describe("a lane whose site the command executor would not reach", () => {
+  test("its commands are refused at its own site, never run, so its token goes to no derived host", async () => {
+    const ACME = { url: "https://acme.cloudfront.net", site: "https://api.acme.example", token: "tok-acme" };
+    writeServerStore({
+      servers: { acme: { url: ACME.url, auth_token: ACME.token, token_origin: ACME.url, site_url: ACME.site, token_site: ACME.site, user_id: "u-acme" } },
+      rules: [{ path_prefix: "/a", server: "acme" }],
+    }, dir);
+    createDaemonSync({ convexUrl: ME.url, config: { auth_token: ME.token, user_id: ME.user }, conversationCache: () => ({}), log: (l) => logs.push(l), configDir: dir });
+    const routed = routedSync()!;
+    routed.ledger.pin("sess-acme", "conv-acme", "acme");
+    (routed as any).service = () => ({ getSubscriptionClient: () => ({ onUpdate: () => () => {} }) });
+    commandsFor[ACME.site] = [cmd("a-1", "send_keys", { conversation_id: "conv-acme" })];
+    const executed: LaneCommand[][] = [];
+    stop = startServerLanes({
+      routed, machine: async () => ({ device_id: "dev-1", boot_id: "boot-1" }), defaultConfig: () => ({ convex_url: ME.url, auth_token: ME.token } as Config),
+      execute: async (cmds) => { executed.push(cmds); }, rules: () => routed.rules(), home: () => "/home/x", defaultUrl: () => ME.url, log: (l) => logs.push(l),
+    });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(executed).toEqual([]);
+    const results = sent.filter((s) => s.path === "/cli/command-result");
+    expect(results.map((r) => [r.origin, r.body.command_id])).toEqual([[ACME.site, "a-1"]]);
+    expect(results[0].body.error).toContain("https://acme.sitefront.net");
+    expect(sent.every((s) => s.origin === ACME.site || s.origin === ME.url)).toBe(true);
+  });
+});
+
 describe("a lane's config and what it may run", () => {
   test("status is the default's: its counts are the machine's, so a lane is refused it", () => {
     const routed = boot();

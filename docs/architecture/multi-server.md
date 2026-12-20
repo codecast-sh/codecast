@@ -459,6 +459,11 @@ never writes its token or address into `config.json`.
   person would.
 - **`cast` commands cannot run against a server whose site is stored.** See the
   site address rule above: its sessions sync through the daemon.
+- **The daemon runs no command for such a server either.** Its command executor
+  builds the site by replacing `.cloud` with `.site` in the address, so when that
+  is not the stored site, a lane answers each command at the stored site with a
+  refusal and runs none (`executorSiteMismatch`, `servers/site.ts`). Its sessions
+  still sync.
 
 ## Tests
 

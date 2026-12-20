@@ -40,3 +40,9 @@ export function siteOfServer(server: SiteFields): string | undefined {
 export function noSiteMessage(name: string, url: string): string {
   return `server ${name} (${url}) has no site address: only <name>.convex.cloud addresses derive one, and a token is never sent to a guessed address. Store it: cast server rm ${name}, then cast server add ${name} ${url} --site-url <https address of its HTTP actions>`;
 }
+
+/** Why the daemon's command executor may not run `name`'s commands: it derives the site by replacing `.cloud`, which must reach the stored site. */
+export function executorSiteMismatch(name: string, url: string, site: string): string | undefined {
+  const derived = originOf(url.replace(".cloud", ".site"));
+  return derived === site ? undefined : `server ${name}'s commands would be answered at ${derived ?? url}, not its site ${site}, so this machine runs none of them (its sessions still sync)`;
+}
