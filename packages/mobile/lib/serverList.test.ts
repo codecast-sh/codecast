@@ -1,12 +1,16 @@
 import { expect, test } from 'bun:test';
 import {
+  authNamespaceOf,
   authStorageKeyFor,
   findServer,
   nsOf,
   resolveServerList,
   scopedKey,
   serializeServerList,
+  serverAddRefusal,
+  stampOf,
   withServer,
+  withStamp,
   withoutServer,
 } from './serverList';
 
@@ -63,8 +67,66 @@ test('a stored list that repeats an ns, or does not parse, is not trusted', () =
 });
 
 test('every server keeps its tokens under its own keychain key', () => {
-  const a = authStorageKeyFor(OWN, '__convexAuthJWT');
-  const b = authStorageKeyFor(OTHER, '__convexAuthJWT');
-  expect(a).toBe('__convexAuthJWT_httpsconvexexamplecom');
-  expect(a).not.toBe(b);
+  let list = resolveServerList(null, null, null, DEFAULT);
+  list = withServer(list, OWN, null, DEFAULT);
+  list = withServer(list, OTHER, null, DEFAULT);
+  const keys = [DEFAULT, OWN, OTHER].map((url) => authStorageKeyFor(authNamespaceOf(list, url, DEFAULT), '__convexAuthJWT'));
+  expect(new Set(keys).size).toBe(3);
+  // The build's own server keeps the library's URL-derived key, so existing sign-ins carry over.
+  expect(keys[0]).toBe('__convexAuthJWT_httpsconvexcodecastsh');
+});
+
+test('an added server never gets a key the URL could produce', () => {
+  const list = withServer(resolveServerList(null, null, null, DEFAULT), OWN, null, DEFAULT);
+  const ns = authNamespaceOf(list, OWN, DEFAULT);
+  expect(ns).toBe(`srv${list.servers[0].ns}`);
+  expect(ns.startsWith('https')).toBe(false);
+  expect(authNamespaceOf(list, null, DEFAULT)).toBe(DEFAULT);
+});
+
+test('the legacy custom server keeps the library\'s URL-derived keys, so nobody is signed out', () => {
+  const list = resolveServerList(null, OWN, null, DEFAULT);
+  expect(authNamespaceOf(list, OWN, DEFAULT)).toBe(OWN);
+  expect(authStorageKeyFor(authNamespaceOf(list, OWN, DEFAULT), '__convexAuthJWT')).toBe('__convexAuthJWT_httpsconvexexamplecom');
+});
+
+// https://convex-codecast.sh and https://convexco.de/castsh become the same
+// letters as https://convex.codecast.sh once the library strips punctuation.
+const LOOKALIKES = ['https://convex-codecast.sh', 'https://convexco.de/castsh'];
+
+test('a lookalike of the build\'s own server cannot be added, and is never given its keys', () => {
+  const base = resolveServerList(null, null, null, DEFAULT);
+  for (const url of LOOKALIKES) {
+    expect(serverAddRefusal(base, url, DEFAULT)).toContain('convex.codecast.sh');
+    expect(withServer(base, url, null, DEFAULT)).toBe(base);
+  }
+  expect(serverAddRefusal(base, OWN, DEFAULT)).toBeNull();
+  expect(serverAddRefusal(base, `${DEFAULT}/`, DEFAULT)).toBeNull();
+});
+
+test('a lookalike of the legacy custom server cannot be added either', () => {
+  const list = resolveServerList(null, 'https://convex.corp.test', null, DEFAULT);
+  expect(serverAddRefusal(list, 'https://convex-corp.test', DEFAULT)).toContain('convex.corp.test');
+  expect(withServer(list, 'https://convex-corp.test', null, DEFAULT)).toBe(list);
+  expect(serverAddRefusal(list, 'https://convex.corp.test', DEFAULT)).toBeNull();
+});
+
+test('a legacy custom server that collides with the build\'s own at boot starts signed out', () => {
+  const list = resolveServerList(null, 'https://convex-codecast.sh', null, DEFAULT);
+  const ns = authNamespaceOf(list, 'https://convex-codecast.sh', DEFAULT);
+  expect(ns).not.toBe('https://convex-codecast.sh');
+  expect(authStorageKeyFor(ns, '__convexAuthJWT')).not.toBe(authStorageKeyFor(DEFAULT, '__convexAuthJWT'));
+  expect(authNamespaceOf(list, 'https://unlisted.example.org', DEFAULT)).not.toBe(authNamespaceOf(list, 'https://convex-codecast.sh', DEFAULT));
+});
+
+test('a server remembers the stamp it reported, and the list keeps it through a round trip', () => {
+  let list = withServer(resolveServerList(null, null, null, DEFAULT), OWN, null, DEFAULT, ' Internal.Example.NET:3210 ');
+  expect(findServer(list, OWN)?.stamp).toBe('internal.example.net:3210');
+  list = withStamp(list, null, 'convex.codecast.sh', DEFAULT);
+  expect(list.defaultStamp).toBe('convex.codecast.sh');
+  expect(resolveServerList(serializeServerList(list), null, null, DEFAULT)).toEqual(list);
+  expect(stampOf(list, OWN, DEFAULT)).toBe('internal.example.net:3210');
+  // One that never reported is known by the host it was typed as.
+  expect(stampOf(withServer(list, OTHER, null, DEFAULT), OTHER, DEFAULT)).toBe('codecast.corp.test');
+  expect(withStamp(list, OWN, 'not a host!', DEFAULT)).toBe(list);
 });

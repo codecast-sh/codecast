@@ -61,8 +61,9 @@ export interface AuthContextType {
 // Whether signing out here leaves a session on another server this phone knows.
 function otherServerSignedIn(): boolean {
   try {
-    const urls = [DEFAULT_CONVEX_URL, ...readServerList().servers.map((s) => s.url)];
-    return otherSignedInServers(urls, BOOT_SERVER.convexUrl, (key) => SecureStore.getItem(key)).length > 0;
+    const list = readServerList();
+    const urls = [DEFAULT_CONVEX_URL, ...list.servers.map((s) => s.url)];
+    return otherSignedInServers(list, urls, BOOT_SERVER.convexUrl, DEFAULT_CONVEX_URL, (key) => SecureStore.getItem(key)).length > 0;
   } catch {
     return false;
   }

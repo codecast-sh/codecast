@@ -4,7 +4,7 @@
 // whether it holds a session (so signing out of the others is never needed to
 // switch).
 
-import { type ServerList } from './serverList';
+import { type ServerList, authNamespaceOf } from './serverList';
 import { hasSession } from './serverSessions';
 import { hostOf, sameServer } from './serverUrl';
 
@@ -31,7 +31,7 @@ export function buildServerRows(
     webOrigin,
     isDefault,
     active: sameServer(url, activeUrl),
-    signedIn: hasSession(url, read),
+    signedIn: hasSession(authNamespaceOf(list, isDefault ? null : url, defaultUrl), read),
   });
   return [row(defaultUrl, null, true), ...list.servers.map((s) => row(s.url, s.webOrigin, false))];
 }

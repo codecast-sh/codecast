@@ -12,7 +12,11 @@ import * as SecureStore from 'expo-secure-store';
 import { normalizeWebOrigin, resolveConvexUrl, resolveWebOrigin, sameServer } from './serverUrl';
 import {
   type ServerList,
+  authNamespaceOf,
+  findServer,
   nsOf,
+  serverAddRefusal,
+  withStamp,
   resolveServerList,
   serializeServerList,
   withServer,
@@ -62,7 +66,15 @@ function bootServer() {
   const webOrigin = resolveWebOrigin(custom, custom ? entry?.webOrigin ?? read(WEB_ORIGIN_KEY).value : null);
   // While the keychain cannot be read the selection is the fallback, and the
   // cache stays unreadable (lib/cachePrincipal); the ns is moot then.
-  return { convexUrl: url, custom, webOrigin, readFailed: !stored.ok, ns: nsOf(list, custom ? url : null, DEFAULT_CONVEX_URL) ?? '' };
+  return {
+    convexUrl: url,
+    custom,
+    webOrigin,
+    readFailed: !stored.ok,
+    // A server the list refused holds no cache of anyone's.
+    ns: nsOf(list, custom ? url : null, DEFAULT_CONVEX_URL) ?? 'unlisted',
+    authNamespace: authNamespaceOf(list, custom ? url : null, DEFAULT_CONVEX_URL),
+  };
 }
 
 /** The server this JS run was built for. Switching servers reloads the app. */
@@ -73,6 +85,9 @@ export const BOOT_SERVER: {
   readFailed: boolean;
   /** Keys what this server owns apart from the others' (lib/serverList). */
   ns: string;
+  /** The namespace of this server's tokens: ConvexAuthProvider's `storageNamespace`
+   *  and the key every reader of them derives (lib/serverList authNamespaceOf). */
+  authNamespace: string;
 } = bootServer();
 
 function writeList(list: ServerList): void {
@@ -83,11 +98,17 @@ function writeList(list: ServerList): void {
  *  adding it to the list first, with the web origin it reported. Resolves only
  *  after every write finishes; the caller reloads after that. Nothing of any
  *  other server is touched: their tokens and caches stay where they are. */
-export async function storeServer(url: string | null, webOrigin: string | null = null): Promise<void> {
+export async function storeServer(url: string | null, webOrigin: string | null = null, stamp: string | null = null): Promise<void> {
   // The list is written before the selection moves, so a phone from before the
   // list (a legacy custom server) never loses the ns its cache lives under.
   let list = readServerList();
-  if (url) list = withServer(list, url, webOrigin, DEFAULT_CONVEX_URL);
+  if (url) {
+    list = withServer(list, url, webOrigin, DEFAULT_CONVEX_URL, stamp);
+    // A refused address never becomes the selection.
+    if (!findServer(list, url)) throw new Error(serverAddRefusal(list, url, DEFAULT_CONVEX_URL) ?? 'That address cannot be added');
+  } else {
+    list = withStamp(list, null, stamp, DEFAULT_CONVEX_URL);
+  }
   writeList(list);
   if (url) {
     SecureStore.setItem(SERVER_KEY, url, WRITE);
@@ -105,6 +126,14 @@ export async function storeServer(url: string | null, webOrigin: string | null =
  *  it was signed in, and signing out clears them). */
 export function forgetServer(url: string): void {
   writeList(withoutServer(readServerList(), url));
+}
+
+/** Keep the stamp a server reported (`url` null: the build's own) on its list
+ *  entry, so pushes and calls are matched on it. */
+export function cacheServerStamp(url: string | null, stamp: string | null): void {
+  const list = readServerList();
+  const next = withStamp(list, url, stamp, DEFAULT_CONVEX_URL);
+  if (next !== list) writeList(next);
 }
 
 /** Keep the web origin the active custom server reported, for the next

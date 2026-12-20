@@ -3,10 +3,17 @@
 // The app binds to ONE server per JS run (lib/convex builds its client from
 // the stored selection at boot), and switching restarts the JS on another.
 // What makes a switch safe without signing out is that everything a server
-// owns is keyed by it: its tokens already live under the Convex client's
-// namespace (the server URL, see authStorageKeyFor), and this module gives
-// every server a short `ns` that keys the rest (the store's cache file, the
-// last verified principal, the access headers).
+// owns is keyed by it: its tokens live under the auth library's storage
+// namespace (authNamespaceOf), and this module gives every server a short
+// `ns` that keys the rest (the store's cache file, the last verified
+// principal, the access headers).
+//
+// The library's own default namespace is the server URL with every
+// non-alphanumeric character removed, which two different servers can share
+// (https://convex-codecast.sh and https://convex.codecast.sh both become
+// httpsconvexcodecastsh). So a server added through this list never uses it:
+// it gets a namespace built from its ns. Only the two entries that existed
+// before the list keep the URL one, so no existing sign-in is lost.
 //
 // The build's own server (codecast.sh) is implicit and always listed. An
 // install from before this list had at most one custom server and one cache
@@ -14,12 +21,21 @@
 // file) and the build's own server moves to a new ns, so nobody loses their
 // warm cache or an unsent message, and nothing asks the person to do anything.
 
-import { normalizeServerUrl, normalizeWebOrigin, resolveConvexUrl, sameServer } from './serverUrl';
+import { hostOf, normalizeServerUrl, normalizeWebOrigin, resolveConvexUrl, sameServer } from './serverUrl';
 
-export type SavedServer = { url: string; webOrigin: string | null; ns: string };
+export type SavedServer = {
+  url: string;
+  webOrigin: string | null;
+  ns: string;
+  /** The identity the server stamps on its pushes and calls (its own idea of
+   *  its host, which need not be the address typed here). Unset until it said. */
+  stamp?: string;
+};
 export type ServerList = {
   /** The ns of the build's own server: "" until a legacy custom server owns that. */
   defaultNs: string;
+  /** The build's own server's stamp, once it said. */
+  defaultStamp?: string;
   servers: SavedServer[];
 };
 
@@ -74,6 +90,8 @@ function parseServerList(raw: string | null | undefined, fallbackUrl: string): S
     if (value?.v !== 1 || !Array.isArray(value.servers) || typeof value.defaultNs !== 'string') return null;
     if (value.defaultNs !== '' && !NS_SHAPE.test(value.defaultNs)) return null;
     const list: ServerList = { defaultNs: value.defaultNs, servers: [] };
+    const defaultStamp = cleanStamp((value as { defaultStamp?: unknown }).defaultStamp);
+    if (defaultStamp) list.defaultStamp = defaultStamp;
     const taken = new Set<string>([list.defaultNs]);
     for (const item of value.servers as Array<Record<string, unknown>>) {
       const check = typeof item?.url === 'string' ? normalizeServerUrl(item.url) : null;
@@ -82,7 +100,8 @@ function parseServerList(raw: string | null | undefined, fallbackUrl: string): S
       const ns = typeof item.ns === 'string' && (item.ns === '' || NS_SHAPE.test(item.ns)) ? item.ns : null;
       if (ns === null || taken.has(ns)) return null;
       taken.add(ns);
-      list.servers.push({ url: check.url, webOrigin: normalizeWebOrigin(item.webOrigin), ns });
+      const stamp = cleanStamp(item.stamp);
+      list.servers.push({ url: check.url, webOrigin: normalizeWebOrigin(item.webOrigin), ns, ...(stamp ? { stamp } : {}) });
     }
     return list;
   } catch {
@@ -91,7 +110,14 @@ function parseServerList(raw: string | null | undefined, fallbackUrl: string): S
 }
 
 export function serializeServerList(list: ServerList): string {
-  return JSON.stringify({ v: 1, defaultNs: list.defaultNs, servers: list.servers });
+  return JSON.stringify({ v: 1, defaultNs: list.defaultNs, ...(list.defaultStamp ? { defaultStamp: list.defaultStamp } : {}), servers: list.servers });
+}
+
+/** A server stamp as the list keeps it: a lowercase host[:port], or null. */
+export function cleanStamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim().toLowerCase();
+  return /^[a-z0-9.:\[\]-]{1,260}$/.test(text) ? text : null;
 }
 
 export function findServer(list: ServerList, url: string): SavedServer | null {
@@ -106,27 +132,91 @@ export function nsOf(list: ServerList, url: string | null, fallbackUrl: string):
 }
 
 /** The list with `url` in it (a new one gets a fresh ns) and its web origin
- *  updated when one is given. The build's own server is never listed. */
-export function withServer(list: ServerList, url: string, webOrigin: string | null, fallbackUrl: string): ServerList {
+ *  and stamp updated when given. The build's own server is never listed, and a
+ *  server whose URL-derived auth namespace is one an entry still using those
+ *  keys already holds is never added (serverAddRefusal says why). */
+export function withServer(list: ServerList, url: string, webOrigin: string | null, fallbackUrl: string, stamp: string | null = null): ServerList {
   const check = normalizeServerUrl(url);
   if (!check.ok || sameServer(check.url, fallbackUrl)) return list;
   const known = findServer(list, check.url);
+  const newStamp = cleanStamp(stamp);
   if (known) {
     const origin = normalizeWebOrigin(webOrigin) ?? known.webOrigin;
-    if (origin === known.webOrigin) return list;
-    return { ...list, servers: list.servers.map((s) => (s === known ? { ...s, webOrigin: origin } : s)) };
+    const nextStamp = newStamp ?? known.stamp;
+    if (origin === known.webOrigin && nextStamp === known.stamp) return list;
+    return { ...list, servers: list.servers.map((s) => (s === known ? { ...s, webOrigin: origin, ...(nextStamp ? { stamp: nextStamp } : {}) } : s)) };
   }
+  if (serverAddRefusal(list, check.url, fallbackUrl)) return list;
   const ns = freshNs(check.url, takenNs(list));
-  return { ...list, servers: [...list.servers, { url: check.url, webOrigin: normalizeWebOrigin(webOrigin), ns }] };
+  return { ...list, servers: [...list.servers, { url: check.url, webOrigin: normalizeWebOrigin(webOrigin), ns, ...(newStamp ? { stamp: newStamp } : {}) }] };
+}
+
+/** The list with the stamp `url` reported (null url: the build's own server). */
+export function withStamp(list: ServerList, url: string | null, stamp: string | null, fallbackUrl: string): ServerList {
+  const next = cleanStamp(stamp);
+  if (!next) return list;
+  if (!url || sameServer(url, fallbackUrl)) return list.defaultStamp === next ? list : { ...list, defaultStamp: next };
+  const known = findServer(list, url);
+  if (!known || known.stamp === next) return list;
+  return { ...list, servers: list.servers.map((s) => (s === known ? { ...s, stamp: next } : s)) };
+}
+
+/** The stamp the server at `url` pushes under: the one it reported, else the
+ *  host the phone knows it by (what a server that never reported is matched on). */
+export function stampOf(list: ServerList, url: string | null, fallbackUrl: string): string {
+  const own = !url || sameServer(url, fallbackUrl);
+  const stored = own ? list.defaultStamp : findServer(list, url)?.stamp;
+  return stored ?? hostOf(own ? fallbackUrl : url);
 }
 
 export function withoutServer(list: ServerList, url: string): ServerList {
   return { ...list, servers: list.servers.filter((s) => !sameServer(s.url, url)) };
 }
 
-/** The keychain key the Convex auth library stores `key` under for the
- *  deployment at `serverUrl` (`<key>_<namespace without punctuation>`, the
- *  namespace being the URL the client was built with). */
-export function authStorageKeyFor(serverUrl: string, key: string): string {
-  return `${key}_${serverUrl.replace(/[^a-zA-Z0-9]/g, '')}`;
+/** The keychain key the Convex auth library stores `key` under for the storage
+ *  namespace it was given (`<key>_<namespace without punctuation>`, the
+ *  library's own derivation). `namespace` comes from authNamespaceOf. */
+export function authStorageKeyFor(namespace: string, key: string): string {
+  return `${key}_${namespace.replace(/[^a-zA-Z0-9]/g, '')}`;
+}
+
+// A namespace of a server added through the list: letters and digits only, so
+// the library's escaping leaves it alone, and never starting with "https" (so
+// it cannot equal any URL-derived one). `ns` is unique per list.
+const ISOLATED_PREFIX = 'srv';
+// An entry that kept URL-derived keys but would share them with another one is
+// moved here: nobody is signed in under it, so it starts signed out.
+const COLLIDING_NS = 'legacysrv';
+// A server the list does not hold: no session either.
+const UNLISTED_NS = 'unlistedsrv';
+
+function urlNamespace(url: string): string {
+  return authStorageKeyFor(url, '');
+}
+
+/** The auth storage namespace of the server at `url`, as ConvexAuthProvider's
+ *  `storageNamespace` and every reader of its keys must use it (null url: the
+ *  build's own server). The build's own server and the legacy entry (ns "")
+ *  keep the library's URL-derived one so their sign-ins carry over; any other
+ *  entry gets one built from its ns. A legacy entry whose URL-derived keys
+ *  equal the build's own server's is isolated, so it is signed out and never
+ *  reads the other's tokens. */
+export function authNamespaceOf(list: ServerList, url: string | null, fallbackUrl: string): string {
+  if (!url || sameServer(url, fallbackUrl)) return fallbackUrl;
+  const entry = findServer(list, url);
+  if (!entry) return UNLISTED_NS;
+  if (entry.ns !== '') return `${ISOLATED_PREFIX}${entry.ns}`;
+  return urlNamespace(entry.url) === urlNamespace(fallbackUrl) ? COLLIDING_NS : entry.url;
+}
+
+/** Why `url` may not be added: its URL-derived auth namespace equals that of
+ *  an entry that keeps URL-derived keys (the build's own server, a legacy
+ *  entry), the lookalike the library would give that entry's tokens to. Null
+ *  when it may. */
+export function serverAddRefusal(list: ServerList, url: string, fallbackUrl: string): string | null {
+  const key = urlNamespace(url);
+  if (sameServer(url, fallbackUrl)) return null;
+  if (key === urlNamespace(fallbackUrl)) return `That address looks like ${hostOf(fallbackUrl)} to the app and could read its sign-in`;
+  const legacy = list.servers.find((s) => s.ns === '' && !sameServer(s.url, url) && urlNamespace(s.url) === key);
+  return legacy ? `That address looks like ${hostOf(legacy.url)} to the app and could read its sign-in` : null;
 }

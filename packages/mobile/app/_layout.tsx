@@ -29,6 +29,7 @@ import { ensureModernFaces } from '@/lib/modernFaces';
 import { followServerUiKey, useInboxStore } from '@codecast/web/store/inboxStore';
 import { normalizeLocale, setActiveLocale } from '@codecast/shared/i18n';
 import { convex } from '@/lib/convex';
+import { BOOT_SERVER } from '@/lib/serverConfig';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { bindCloseAdviceCall } from '@codecast/web/lib/closeAdviceBar';
 import { AuthProvider, useAuth } from '@/lib/auth';
@@ -324,7 +325,7 @@ function RootLayoutNav() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }} onTouchStartCapture={noteTouch} onTouchEndCapture={PERF_PROBE ? probeTouchEnd : undefined}>
       <ConvexProvider client={convex}>
-        <ConvexAuthProvider client={convex} storage={secureStorage}>
+        <ConvexAuthProvider client={convex} storage={secureStorage} storageNamespace={BOOT_SERVER.authNamespace}>
           <AuthProvider>
             <ThemeProvider value={navTheme}>
               <TextSizeProvider>
