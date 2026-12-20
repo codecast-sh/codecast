@@ -64,8 +64,8 @@ describe("command call sites", () => {
 
   test("cast repair and health --reconcile ask the server only about its own sessions and folders", () => {
     const index = read("index.ts");
-    expect(index).toContain("fixes.filter((f) => scope.session(f.sessionId) && scope.folder(f.actualPath))");
-    expect(index).toContain("scope.session(id) && scope.folder(cwd ?? undefined)");
+    expect(index).toContain("fixes.filter((f) => inScope(f.sessionId, f.actualPath))");
+    expect(index.match(/\(await import\("\.\/servers\/scope\.js"\)\)\.diskFilter\(\)/g)).toHaveLength(2);
   });
 
   test("cast cloud start refuses a conversation that syncs to another server before it opens a client", () => {

@@ -69,6 +69,12 @@ export function makeScope(state: ScopeState): Scope {
   return { server: state.server, open, folder, session, folders, sessions };
 }
 
+/** `diskScope` as one predicate over a session id and its folder. */
+export function diskFilter(configDir?: string): (id: string, cwd?: string | null) => boolean {
+  const scope = diskScope(configDir);
+  return (id, cwd) => scope.session(id) && scope.folder(cwd ?? undefined);
+}
+
 /** The scope of this `cast` process as the files on disk say: its selected server (the default's when none), the stored rules and the ledger. */
 export function diskScope(configDir: string = defaultConfigDir()): Scope {
   const server = activeServer.current?.name ?? DEFAULT_SERVER;

@@ -279,7 +279,6 @@ async function fetchJsonWithRetry<T>(
 }
 
 export async function fetchExport(siteUrl: string, apiToken: string, conversationId: string): Promise<ExportResult> {
-  // A session of an extra server is read from that server, with that server's token (servers/router.ts); the daemon calls this with the default's.
   ({ siteUrl, apiToken } = await (await import("./servers/router.js")).credsFor(conversationId, { siteUrl, apiToken }));
   const allMessages: ExportedMessage[] = [];
   let conversation: ExportedConversation | null = null;

@@ -39,12 +39,6 @@ import * as path from "node:path";
 import { mapLimit } from "@codecast/shared/async";
 import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv } from "@codecast/shared/contracts/secretRules";
 
-/**
- * Every form of the extra servers' tokens (multi-server daemon), for the redaction
- * that already hides the default token. Set by the daemon's router (servers/boot.ts)
- * and null everywhere else; asked each time the list is rebuilt, so a server added
- * or signed in to while the daemon runs is covered.
- */
 export const extraSecrets: { of: (() => string[]) | null } = { of: null };
 
 /** `vault`: a Vault value, held to SECRET_REDACTION_MIN only (qualifiesAsKnownValue). */
@@ -533,7 +527,6 @@ export class KnownValueStore {
     for (const { value, name } of this.src.vault?.values() ?? []) add(values, value, name, true);
     values.push(...collectFromEnv(this.src.env()));
     for (const secret of this.src.codecastSecrets?.() ?? []) add(values, secret, "codecast");
-    // The tokens of the extra servers this machine syncs to, in every form a transcript could hold.
     for (const secret of extraSecrets.of?.() ?? []) add(values, secret, "codecast");
     const seen = new Set<string>();
     for (const { file, collect } of this.files()) {
@@ -635,16 +628,8 @@ export function startKnownValueRedaction(src: KnownValueSources): KnownValueStor
   return store;
 }
 
-/** Stop the daemon's store and forget it, so a later start builds a new one (tests). */
-export function stopKnownValueRedaction(): void {
-  store?.stop();
-  store = null;
-}
-
-/** Collect the known values again now (a sign-in changed). No-op outside the daemon. */
-export function rebuildKnownValues(): void {
-  store?.rebuild();
-}
+export const stopKnownValueRedaction = () => { store?.stop(); store = null; };
+export const rebuildKnownValues = () => store?.rebuild();
 
 /** Tell the running store about a session's working directory. No-op outside the daemon. */
 export function trackKnownValueCwd(cwd: string | undefined | null): void {

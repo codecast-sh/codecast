@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { activeServer } from "./active.js";
 import { LEDGER_FILE, ServerLedger } from "./ledger.js";
 import { addressServesFolder, folderIsServedHere, refusalForOtherServer } from "./resolve.js";
-import { diskScope, makeScope } from "./scope.js";
+import { diskFilter, diskScope, makeScope } from "./scope.js";
 import { writeServerStore } from "./store.js";
 
 const rules = [{ path_prefix: "/w", server: "work" }, { path_prefix: "/w/shared", server: "default" }];
@@ -73,6 +73,13 @@ describe("the scope of this process, read from disk", () => {
     expect([folderIsServedHere("/w/app", dir), folderIsServedHere("/x", dir)]).toEqual([false, true]);
     const scope = diskScope(dir);
     expect([scope.session("sess-w"), scope.session("conv-w"), scope.session("sess-other")]).toEqual([false, false, true]);
+  });
+
+  test("the one predicate cast repair and health --reconcile filter with asks for the session and the folder together", () => {
+    store();
+    new ServerLedger(path.join(dir, LEDGER_FILE)).pin("sess-w", "conv-w", "work");
+    const inScope = diskFilter(dir);
+    expect([inScope("sess-w", "/x"), inScope("sess-other", "/w/app"), inScope("sess-other", null), inScope("sess-other", "/x"), inScope("sess-other")]).toEqual([false, false, true, true, true]);
   });
 
   test("a process that selected a server speaks for that server", () => {
