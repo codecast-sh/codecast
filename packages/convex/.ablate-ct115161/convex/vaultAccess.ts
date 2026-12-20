@@ -1,0 +1,342 @@
+// Vault access (docs/architecture/vault.md, Access): changing who may use a
+// team secret, ending a session give, and the team's groups. Every write here
+// is a person's, signed in to the app: an api token is what an agent holds.
+// A widening confirms with a passkey when the secret has Passkey on, when an
+// admin changes a secret they do not manage (the override), and for any group
+// edit that gives someone use of a restricted secret.
+
+import { v } from "convex/values";
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { internalMutation, mutation, query } from "./functions";
+import type { Doc, Id } from "./_generated/dataModel";
+import { findSecret } from "./secrets";
+import {
+  accessForWrite,
+  accessInputValidator,
+  groupPeople,
+  stillManaged,
+  teamOfWorkspace,
+  vaultAccessFor,
+} from "./lib/secretAccess";
+import { afterAccessChange, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
+import { recordSecretEvent } from "./lib/secretApprovals";
+import { closeAsks } from "./lib/secretAccessAsks";
+import { approvalHolds } from "./lib/secretAskFirst";
+import { consumePresence } from "./lib/presence";
+import { recordAuthorityEvent } from "./lib/authorityEvents";
+import { displayName } from "./lib/displayNames";
+import { accessChange, accessOf, isRestricted } from "@codecast/shared/contracts/secretAccess";
+
+type SecretRow = Doc<"secrets">;
+
+const PERSON_ONLY = "Only a person changes who can use a secret: do it in its Access section on the Vault page";
+const GROUP_NAME_MAX = 60;
+
+/**
+ * Who may use and manage a team secret. Its managers change it, and a team
+ * admin always can (the override, which always takes a passkey). Widening a
+ * passkey secret takes one too. A change that would leave nobody able to
+ * manage it is refused. The one making it keeps manage when they had it.
+ */
+export const setAccess = mutation({
+  args: { ref: v.string(), access: accessInputValidator, grant: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { error: PERSON_ONLY };
+    const judge = await vaultAccessFor(ctx, userId);
+    const row = await findSecret(ctx, userId, args.ref, "see", { judge });
+    if ("error" in row) return row;
+    if (!teamOfWorkspace(row.workspace)) return { error: `${row.name} is personal: it is yours alone` };
+    const manages = judge.roleOf(row) === "manage";
+    if (!manages && !judge.isAdminOf(row)) return { error: `${row.name} is changed by its managers and the team's admins` };
+    const now = Date.now();
+    const set = await accessForWrite(ctx, row.workspace, args.access, userId, now, manages ? userId : undefined);
+    if ("error" in set) return set;
+    // Grants that already existed keep who made them and when.
+    const kept = new Map((row.access?.grants ?? []).map((g) => [g.to.group ? `g:${g.to.group}` : `u:${g.to.user}`, g]));
+    set.access.grants = set.access.grants.map((g) => {
+      const had = kept.get(g.to.group ? `g:${g.to.group}` : `u:${g.to.user}`);
+      return had && had.role === g.role ? had : g;
+    });
+    const change = accessChange(accessOf(row as any), set.access as any);
+    if (!change.widens && !change.narrows) return { id: String(row._id), short_id: row.short_id, name: row.name, changed: false };
+    if (!(await stillManaged(ctx, set.access as any))) return { error: `That leaves nobody who can manage ${row.name}: keep at least one person or group on Can manage` };
+    if (!manages || (change.widens && row.touch_id)) {
+      const refusal = await consumePresence(ctx, userId, "access", String(row._id), args.grant);
+      if (refusal) return { error: refusal };
+    }
+    const done = await writeAccess(ctx, row, set.access, userId);
+    return { id: String(row._id), short_id: row.short_id, name: row.name, changed: true, lost: done?.lost.length ?? 0, holders: done?.holders ?? 0 };
+  },
+});
+
+/**
+ * What an access change would do, before it is made, for the confirm: who
+ * gains and who loses use, how many of those losing it hold the current value
+ * (their agents read it, their browser signed in, their daemon loaded it, or
+ * they revealed it), the sessions that read it in the last 30 days and would
+ * stop, whether a passkey is needed, and a refusal when it would leave nobody
+ * to manage it. Nothing is written.
+ */
+export const accessPreview = query({
+  args: { ref: v.string(), access: accessInputValidator },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const judge = await vaultAccessFor(ctx, userId);
+    const row = await findSecret(ctx, userId, args.ref, "see", { judge });
+    if ("error" in row || !teamOfWorkspace(row.workspace)) return null;
+    const manages = judge.roleOf(row) === "manage";
+    if (!manages && !judge.isAdminOf(row)) return null;
+    const set = await accessForWrite(ctx, row.workspace, args.access, userId, Date.now(), manages ? userId : undefined);
+    if ("error" in set) return { error: set.error };
+    const change = accessChange(accessOf(row as any), set.access as any);
+    const before = await usersWithUse(ctx, row);
+    const after = await usersWithUse(ctx, { workspace: row.workspace, access: set.access });
+    const gains = [...after].filter((u) => !before.has(u));
+    const loses = [...before].filter((u) => !after.has(u));
+    const nameAll = async (ids: string[]) => Promise.all(ids.map(async (id) => displayName(await ctx.db.get(id as Id<"users">))));
+    // Who losing use holds the current value, and which of their sessions read it lately.
+    const since = row.value_updated_at ?? row.updated_at;
+    let holders = 0;
+    const sessions = new Set<string>();
+    const recent = Date.now() - 30 * 24 * 3_600_000;
+    for (const u of loses) {
+      const evs = await ctx.db.query("secret_events").withIndex("by_secret_actor_kind_at", (q: any) => q.eq("secret_id", row._id).eq("actor_user_id", u as Id<"users">)).collect();
+      if (evs.some((e) => e.at >= since && ["read", "signed_in", "redaction_sync", "revealed"].includes(e.kind))) holders++;
+      for (const e of evs) if (e.conversation_id && e.at >= recent && (e.kind === "read" || e.kind === "signed_in")) sessions.add(String(e.conversation_id));
+    }
+    return {
+      widens: change.widens,
+      narrows: change.narrows,
+      gains: await nameAll(gains),
+      loses: await nameAll(loses),
+      holders: row.status === "ready" ? holders : 0,
+      sessions: sessions.size,
+      passkey: !manages || (change.widens && !!row.touch_id),
+      error: (await stillManaged(ctx, set.access as any)) ? undefined : `That leaves nobody who can manage ${row.name}: keep at least one person or group on Can manage`,
+    };
+  },
+});
+
+/** The live session gives on a secret: which session, whose, who gave it, until when. Read by its users and its admins. */
+export const gives = query({
+  args: { ref: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const judge = await vaultAccessFor(ctx, userId);
+    const row = await findSecret(ctx, userId, args.ref, "see", { judge });
+    if ("error" in row) return [];
+    if (judge.roleOf(row) === "none" && !judge.isAdminOf(row)) return [];
+    const now = Date.now();
+    const out = [];
+    for (const a of await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect()) {
+      if (a.via !== "give") continue;
+      const conversation: any = await ctx.db.get(a.conversation_id);
+      if (!approvalHolds(a, conversation, now)) continue;
+      out.push({
+        conversation_id: String(a.conversation_id),
+        session_short_id: conversation.short_id as string | undefined,
+        person: displayName(await ctx.db.get(conversation.user_id as Id<"users">)),
+        given_by: a.approved_by ? displayName(await ctx.db.get(a.approved_by)) : undefined,
+        at: a.at,
+      });
+    }
+    return out;
+  },
+});
+
+/**
+ * Decline an open ask for access, from the secret's Access section or its
+ * Asked for card: any manager, or a team admin. The asker's sessions hear no,
+ * and their asks for it are held for a day.
+ */
+export const declineAsk = mutation({
+  args: { ref: v.string(), user_id: v.id("users") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { error: PERSON_ONLY };
+    const judge = await vaultAccessFor(ctx, userId);
+    const row = await findSecret(ctx, userId, args.ref, "see", { judge });
+    if ("error" in row) return row;
+    if (judge.roleOf(row) !== "manage" && !judge.isAdminOf(row)) return { error: `${row.name}'s asks are answered by its managers` };
+    return { declined: await closeAsks(ctx, row, new Set([String(args.user_id)]), userId, "declined") };
+  },
+});
+
+/** End a session give before it runs out. */
+export const endGive = mutation({
+  args: { ref: v.string(), conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { error: PERSON_ONLY };
+    const judge = await vaultAccessFor(ctx, userId);
+    const row = await findSecret(ctx, userId, args.ref, "see", { judge });
+    if ("error" in row) return row;
+    if (judge.roleOf(row) !== "manage" && !judge.isAdminOf(row)) return { error: `${row.name}'s gives are ended by its managers` };
+    const a = await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id).eq("conversation_id", args.conversation_id)).first();
+    if (!a || a.via !== "give") return { ended: false };
+    await ctx.db.delete(a._id);
+    await recordSecretEvent(ctx, row, "give_ended", { actor: userId, conversation_id: args.conversation_id });
+    return { ended: true };
+  },
+});
+
+// ── Groups ───────────────────────────────────────────────────────────────────
+
+async function requireMember(ctx: any, userId: Id<"users">, teamId: Id<"teams">): Promise<Doc<"team_memberships"> | null> {
+  return await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId)).first();
+}
+
+/** The team's secrets whose access names the group. */
+async function secretsReached(ctx: any, group: Doc<"team_groups">): Promise<SecretRow[]> {
+  const rows: SecretRow[] = await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${String(group.team_id)}`)).collect();
+  return rows.filter((r) => !r.managed_by && (r.access?.grants ?? []).some((g) => String(g.to.group ?? "") === String(group._id)));
+}
+
+/** Every group in a team with its people and the secrets it reaches. Every member reads it. */
+export const listGroups = query({
+  args: { team_id: v.id("teams") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId || !(await requireMember(ctx, userId, args.team_id))) return [];
+    const groups: Doc<"team_groups">[] = await ctx.db.query("team_groups").withIndex("by_team", (q: any) => q.eq("team_id", args.team_id)).collect();
+    return await Promise.all(groups.sort((a, b) => a.name.localeCompare(b.name)).map(async (g) => ({
+      _id: String(g._id),
+      // Filed like every Vault row: by the team's workspace key (web store, useWorkspacesCollection).
+      workspace: `team:${String(g.team_id)}`,
+      name: g.name,
+      people: await Promise.all((await groupPeople(ctx, g._id)).map(async (id) => ({ _id: String(id), name: displayName(await ctx.db.get(id)) }))),
+      secrets: (await secretsReached(ctx, g)).map((s) => ({ _id: String(s._id), short_id: s.short_id, name: s.name })),
+    })));
+  },
+});
+
+async function requireAdmin(ctx: any, teamId: Id<"teams">): Promise<Id<"users"> | { error: string }> {
+  const userId = await getAuthUserId(ctx);
+  if (!userId) return { error: "Only a person signed in to the app edits groups" };
+  const m = await requireMember(ctx, userId, teamId);
+  if (m?.role !== "admin") return { error: "Only the team's admins edit groups" };
+  return userId;
+}
+
+function groupNameProblem(name: string): string | null {
+  if (!name) return "Name the group";
+  if (name.length > GROUP_NAME_MAX) return `A group's name holds at most ${GROUP_NAME_MAX} characters`;
+  return null;
+}
+
+export const createGroup = mutation({
+  args: { team_id: v.id("teams"), name: v.string() },
+  handler: async (ctx, args) => {
+    const admin = await requireAdmin(ctx, args.team_id);
+    if (typeof admin !== "string") return admin;
+    const name = args.name.trim();
+    const problem = groupNameProblem(name);
+    if (problem) return { error: problem };
+    if (await ctx.db.query("team_groups").withIndex("by_team_name", (q: any) => q.eq("team_id", args.team_id).eq("name", name)).first()) return { error: `${name} already exists` };
+    const id = await ctx.db.insert("team_groups", { team_id: args.team_id, name, created_by: admin as Id<"users">, created_at: Date.now() });
+    await recordAuthorityEvent(ctx, { kind: "vault_group_created", actor_user_id: admin as Id<"users">, team_id: args.team_id, detail: { after: { group: name } } } as any);
+    return { id: String(id), name };
+  },
+});
+
+export const renameGroup = mutation({
+  args: { group_id: v.id("team_groups"), name: v.string() },
+  handler: async (ctx, args) => {
+    const group = await ctx.db.get(args.group_id);
+    if (!group) return { error: "That group was deleted" };
+    const admin = await requireAdmin(ctx, group.team_id);
+    if (typeof admin !== "string") return admin;
+    const name = args.name.trim();
+    const problem = groupNameProblem(name);
+    if (problem) return { error: problem };
+    const twin = await ctx.db.query("team_groups").withIndex("by_team_name", (q: any) => q.eq("team_id", group.team_id).eq("name", name)).first();
+    if (twin && twin._id !== group._id) return { error: `${name} already exists` };
+    await ctx.db.patch(group._id, { name });
+    await recordAuthorityEvent(ctx, { kind: "vault_group_renamed", actor_user_id: admin as Id<"users">, team_id: group.team_id, detail: { before: { group: group.name }, after: { group: name } } } as any);
+    return { id: String(group._id), name };
+  },
+});
+
+/**
+ * Add a person to a group, or take them out. Adding gives them use of every
+ * secret the group reaches, so it takes a passkey when any of those is
+ * restricted. Taking out is refused when it would leave a secret with nobody
+ * to manage it.
+ */
+export const setGroupMember = mutation({
+  args: { group_id: v.id("team_groups"), user_id: v.id("users"), member: v.boolean(), grant: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const group = await ctx.db.get(args.group_id);
+    if (!group) return { error: "That group was deleted" };
+    const admin = await requireAdmin(ctx, group.team_id);
+    if (typeof admin !== "string") return admin;
+    const actor = admin as Id<"users">;
+    const had = await ctx.db.query("team_group_members").withIndex("by_group_user", (q: any) => q.eq("group_id", group._id).eq("user_id", args.user_id)).first();
+    if (!!had === args.member) return { changed: false };
+    if (args.member && !(await requireMember(ctx, args.user_id, group.team_id))) return { error: "Add only people in this team" };
+    const reached = await secretsReached(ctx, group);
+    if (args.member && reached.some((r) => isRestricted(r.access as any))) {
+      const refusal = await consumePresence(ctx, actor, "access", String(group._id), args.grant);
+      if (refusal) return { error: refusal };
+    }
+    const befores = await Promise.all(reached.map(async (r) => ({ id: r._id, use: await usersWithUse(ctx, r), manage: await usersWithManage(ctx, r) })));
+    if (args.member) {
+      await ctx.db.insert("team_group_members", { group_id: group._id, team_id: group.team_id, user_id: args.user_id, added_by: actor, added_at: Date.now() });
+    } else {
+      await ctx.db.delete(had!._id);
+      const orphaned = [];
+      for (const r of reached) if (!(await stillManaged(ctx, accessOf(r as any)))) orphaned.push(r.name);
+      if (orphaned.length) throw new Error(`That leaves nobody who can manage ${orphaned.join(", ")}: give someone Can manage there first`);
+    }
+    const who = displayName(await ctx.db.get(args.user_id));
+    for (const b of befores) {
+      const done = await afterAccessChange(ctx, b.id, b.use, b.manage, actor, `${group.name}: ${who} ${args.member ? "added" : "removed"}`);
+      const row = done?.gained.length ? await ctx.db.get(b.id) : null;
+      if (row) await closeAsks(ctx, row, new Set(done!.gained), actor, "given");
+    }
+    await recordAuthorityEvent(ctx, { kind: args.member ? "vault_group_member_added" : "vault_group_member_removed", actor_user_id: actor, team_id: group.team_id, target_user_id: args.user_id, detail: { after: { group: group.name } } } as any);
+    return { changed: true, secrets: reached.length };
+  },
+});
+
+/** Delete a group: every secret it reached loses that grant. Refused when one would be left with nobody to manage it. */
+export const deleteGroup = mutation({
+  args: { group_id: v.id("team_groups") },
+  handler: async (ctx, args) => {
+    const group = await ctx.db.get(args.group_id);
+    if (!group) return { deleted: false };
+    const admin = await requireAdmin(ctx, group.team_id);
+    if (typeof admin !== "string") return admin;
+    const actor = admin as Id<"users">;
+    const reached = await secretsReached(ctx, group);
+    const without = (r: SecretRow) => ({ ...accessOf(r as any), grants: accessOf(r as any).grants.filter((g) => String(g.to.group ?? "") !== String(group._id)) });
+    const orphaned = [];
+    for (const r of reached) if (!(await stillManaged(ctx, without(r) as any))) orphaned.push(r.name);
+    if (orphaned.length) return { error: `Deleting ${group.name} leaves nobody who can manage ${orphaned.join(", ")}: give someone Can manage there first` };
+    for (const r of reached) await writeAccess(ctx, r, without(r) as any, actor);
+    for (const m of await ctx.db.query("team_group_members").withIndex("by_group", (q: any) => q.eq("group_id", group._id)).collect()) await ctx.db.delete(m._id);
+    await ctx.db.delete(group._id);
+    await recordAuthorityEvent(ctx, { kind: "vault_group_deleted", actor_user_id: actor, team_id: group.team_id, detail: { before: { group: group.name } } } as any);
+    return { deleted: true, secrets: reached.length };
+  },
+});
+
+// A membership ending (lib/teamMembershipEnd.ts): who could use and manage each restricted secret before, then the
+// narrowing after. Run in the caller's transaction through ctx.runMutation, so teams.ts loads none of this.
+const leaveRow = v.object({ id: v.id("secrets"), use: v.array(v.string()), manage: v.array(v.string()) });
+
+export const leaveSnapshot = internalMutation({
+  args: { team_id: v.id("teams") },
+  handler: async (ctx, args) => (await vaultLeaveSnapshot(ctx, args.team_id)).map((r) => ({ id: r.id, use: [...r.use], manage: [...r.manage] })),
+});
+
+export const afterLeave = internalMutation({
+  args: { user_id: v.id("users"), team_id: v.id("teams"), snapshot: v.array(leaveRow), actor: v.id("users") },
+  handler: async (ctx, args) => {
+    const snapshot = args.snapshot.map((r) => ({ id: r.id, use: new Set(r.use), manage: new Set(r.manage) }));
+    await vaultAfterLeave(ctx, args.user_id, args.team_id, snapshot, args.actor);
+  },
+});

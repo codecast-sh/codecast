@@ -1,0 +1,50 @@
+import { describe, expect, test } from "bun:test";
+import { makeFakeDb } from "./testDb";
+import { purgeAccountPass } from "./accountDelete";
+
+const ME = "u".repeat(31) + "m";
+const MATE = "u".repeat(31) + "t";
+
+describe("purgeAccountPass", () => {
+  test("an account too big for one pass is deleted over several, access first and the user row last", async () => {
+    const conversations = Array.from({ length: 250 }, (_, i) => ({ _id: `conv${i}`, user_id: ME }));
+    const db = makeFakeDb({
+      users: [{ _id: ME, email: "me@x.org" }, { _id: MATE, email: "mate@x.org" }],
+      authSessions: [{ _id: "as1", userId: ME }],
+      authAccounts: [{ _id: "aa1", userId: ME }],
+      api_tokens: [{ _id: "tok1", user_id: ME }, { _id: "tok2", user_id: MATE }],
+      conversations: [...conversations, { _id: "mateconv", user_id: MATE }],
+      notifications: [{ _id: "n1", recipient_user_id: ME }],
+      team_memberships: [{ _id: "tm1", user_id: ME }],
+      // My side answers on a teammate's session go with my account; theirs stay.
+      side_answers: [{ _id: "sa1", user_id: ME, conversation_id: "mateconv" }, { _id: "sa2", user_id: MATE, conversation_id: "mateconv" }],
+      // My paired phone and my texts with codecast's line go; a teammate's stay.
+      phone_links: [{ _id: "pl1", user_id: ME }, { _id: "pl2", user_id: MATE }],
+      // My "since you looked" notes go with my account; a teammate's note on the same session stays.
+      session_recaps: [{ _id: "sr1", user_id: ME, conversation_id: "mateconv", created_at: 1 }, { _id: "sr2", user_id: MATE, conversation_id: "mateconv", created_at: 1 }],
+      channel_messages: [{ _id: "cm1", user_id: ME, created_at: 1 }, { _id: "cm2", user_id: MATE, created_at: 1 }],
+    });
+    const purged: string[] = [];
+    const ctx: any = { db, scheduler: { runAfter: async (_ms: number, _fn: any, a: any) => { if (a.conversation_id) purged.push(a.conversation_id); } } };
+    const rows = (t: string) => (db as any)._tables[t] ?? [];
+
+    expect(await purgeAccountPass(ctx, ME as any)).toBe(true);
+    expect(rows("authSessions")).toEqual([]);
+    expect(rows("api_tokens").map((r: any) => r._id)).toEqual(["tok2"]);
+    expect(rows("users").length).toBe(2);
+
+    let passes = 1;
+    while (await purgeAccountPass(ctx, ME as any).then((more) => (passes++, more)));
+    expect(passes).toBe(3);
+    expect(purged.length).toBe(250);
+    expect(rows("conversations").map((r: any) => r._id)).toEqual(["mateconv"]);
+    expect(rows("notifications")).toEqual([]);
+    expect(rows("team_memberships")).toEqual([]);
+    expect(rows("side_answers").map((r: any) => r._id)).toEqual(["sa2"]);
+    expect(rows("session_recaps").map((r: any) => r._id)).toEqual(["sr2"]);
+    expect(rows("phone_links").map((r: any) => r._id)).toEqual(["pl2"]);
+    expect(rows("channel_messages").map((r: any) => r._id)).toEqual(["cm2"]);
+    expect(rows("authAccounts")).toEqual([]);
+    expect(rows("users").map((r: any) => r._id)).toEqual([MATE]);
+  });
+});

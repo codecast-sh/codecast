@@ -1,0 +1,311 @@
+// A waiting session's route up to the role that hears for it, and a server
+// written trigger run (a role's event, a project's source). A leaf apart from
+// agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
+// waits) does not load the whole trigger module.
+import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
+import { type TaskCtx, patchTask } from "./agentTaskRows";
+import type { Doc, Id } from "../_generated/dataModel";
+import { roleManagers } from "@codecast/shared/contracts/orgLead";
+import { roleCharterOf } from "./roleCharter";
+import { roleServedInitiatives, servedMetricLines } from "./roleInitiatives";
+import { roleReportsOf } from "../orgPeople";
+import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
+import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
+import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, roleMachineAway } from "./orgRoutine";
+import { reachableRole, enqueuePendingMessage } from "../pendingMessages";
+import { runnerDeviceOf } from "./runnerDevice";
+import { isSpawnedWorker } from "./workerSettleTrigger";
+import type { PendingEvent } from "./eventFilterValidator";
+import { notPriorityCard } from "./priorityCardAccess";
+import { nextCadenceRun } from "@platform/assistant/cadence";
+import { ensureRoleEventTrigger } from "./triggerInsert";
+
+export function claimRunSourceFields(task: { schedule_type?: string; requested_run_source?: string }) {
+  return {
+    requested_run_source: undefined,
+    last_run_source: triggerFiringSource(task.schedule_type, task.requested_run_source),
+  };
+}
+
+// The frame a trigger run arrives in, built in one place for every writer (the
+// cloud dispatch, a role's needs-input firing, and the daemon's local inject
+// through injectFrame): the trigger's prompt with its lifecycle, the role's
+// card when the trigger belongs to a role, the waiting session when one fired
+// it, and a note when the session is stashed out of the person's sight.
+
+/** `viewerId` is whose grants the people's waits are read with: the person
+ *  behind the role for a wake, the caller for `cast org where`. */
+export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefined, viewerId?: Id<"users">): Promise<RoleCard | null> {
+  const role: any = roleId ? await ctx.db.get(roleId) : null;
+  if (!role || role.status === "retired") return null;
+  // Every manager, all equal (org-people.md P3), in one name.
+  const reports_to = (await Promise.all(roleManagers(role).map(async (to: any) => {
+    const parent: any = await ctx.db.get(to.kind === "role" ? to.role_id : to.user_id);
+    return to.kind === "role" ? (parent ? `@${parent.handle}` : "") : (parent?.name ?? "");
+  }))).filter(Boolean).join(" and ");
+  const charter = await roleCharterOf(ctx, role);
+  const projects: any[] = (await Promise.all((role.scope?.project_ids ?? []).map((id: any) => ctx.db.get(id)))).filter(Boolean);
+  const plans: any[] = (await Promise.all((role.scope?.plan_ids ?? []).map((id: any) => ctx.db.get(id)))).filter(Boolean);
+  const served = await roleServedInitiatives(ctx, role);
+  // The people who report to it and what of its area waits on each, read as
+  // the person behind the role unless a reader is named: reporting grants nothing.
+  const people = await roleReportsOf(ctx, role, viewerId ?? role.host_user_id, Date.now());
+  const firstLine = (t: unknown, n: number) => {
+    const line = String(t ?? "").split("\n")[0].trim();
+    if (line.length <= n) return line;
+    const cut = line.slice(0, n);
+    return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), n / 2)).replace(/[\s,;:.]+$/, "")}…`;
+  };
+  return {
+    handle: role.handle,
+    name: role.name,
+    reports_to,
+    scope: [...projects, ...plans].map((r) => r.title).filter(Boolean),
+    ...(firstLine(charter, 240) ? { charter: firstLine(charter, 240) } : {}),
+    goals: projects.map((p) => firstLine(p.goal, 160)).filter(Boolean).slice(0, 3),
+    // What the area feeds, up to the top level goal, with each number read
+    // against its target: the link from a role's day to the company's goals.
+    ...(served.length ? { initiatives: served.map((i) => ({ short_id: i.short_id, title: i.title, metrics: servedMetricLines(i), chain: i.chain.map((c) => c.title) })) } : {}),
+    ...(people.length ? { people: people.map((p) => ({ line: p.line, waits: reportWaitsWords(p.waits) })) } : {}),
+  };
+}
+
+export async function triggerFrameFor(ctx: TaskCtx, task: Doc<"agent_tasks">, conversation: Doc<"conversations"> | null, waiting?: WaitingSession, change?: AreaChange): Promise<string> {
+  const stashed = !!conversation && !conversation.inbox_killed_at && !!conversation.inbox_stashed_at;
+  return triggerRunFrame(task, { role: await roleCardOf(ctx, task.role_id), waiting, change, stashed });
+}
+
+// The route up (org-staffing.md S28): a session that reports to a role needs
+// input, and the role's own event trigger fires for it. The run is written
+// here rather than armed for the daemon to claim, because an event's run_at
+// carries no payload and two sessions that block together would share one
+// claim: each firing is its own frame, naming the session that waits. Null
+// when nothing fired: the role cannot be reached (reachableRole), or the
+// person paused or cancelled the trigger, which is their control over it.
+/** The role and the armed trigger that would hear a waiting session, or null
+ *  when nothing can: no standing session, the org off, the role's machine
+ *  away (roleMachineAway), or the person paused or cancelled the trigger. A
+ *  seat from before the trigger existed is armed here, on its first event. */
+export async function roleHearing(ctx: TaskCtx, roleId: Id<"org_roles">, spec: RoleEventSpec = ROLE_NEEDS_INPUT_SPEC): Promise<{ standing: Doc<"conversations">; task: Doc<"agent_tasks"> } | null> {
+  const reached = await reachableRole(ctx, roleId);
+  if (!reached) return null;
+  if (roleMachineAway(await runnerDeviceOf(ctx, reached.standing), Date.now())) return null;
+  const task = await ctx.db.get((await ensureRoleEventTrigger(ctx, reached.role, reached.standing, spec)).id);
+  return task && task.status === "scheduled" ? { standing: reached.standing, task } : null;
+}
+
+/** The roles that hear for a waiting session: its role for a session under
+ *  one; for a role's own standing session, every role among its role's equal
+ *  managers (org-people.md P3); none otherwise. A worker nested under the
+ *  session that started it tells that session instead (workerSettle.tellParent),
+ *  so no role hears for it. */
+export async function routeUpTargets(ctx: TaskCtx, conv: Doc<"conversations">): Promise<{ targets: Id<"org_roles">[]; standingRole: any }> {
+  if (isSpawnedWorker(conv as any)) return { targets: [], standingRole: null };
+  const standingRole = conv.standing_role_id ? await ctx.db.get(conv.standing_role_id) : null;
+  const targets = standingRole
+    ? roleManagers(standingRole).flatMap((p: any) => (p.kind === "role" ? [p.role_id as Id<"org_roles">] : []))
+    : conv.org_role_id ? [conv.org_role_id] : [];
+  return { targets, standingRole };
+}
+
+/** Whether a waiting session's route up has a listener, without firing it. */
+export async function routeUpHears(ctx: TaskCtx, conv: Doc<"conversations">): Promise<"hears" | "nobody" | "unreachable"> {
+  const { targets } = await routeUpTargets(ctx, conv);
+  if (!targets.length) return "nobody";
+  for (const t of targets) if (await roleHearing(ctx, t)) return "hears";
+  return "unreachable";
+}
+
+export async function fireRoleNeedsInput(
+  ctx: TaskCtx,
+  roleId: Id<"org_roles">,
+  waiting: WaitingSession,
+  clientId: string,
+): Promise<Id<"pending_messages"> | null> {
+  return fireRoleEvent(ctx, roleId, ROLE_NEEDS_INPUT_SPEC, { waiting }, clientId);
+}
+
+/** One firing of a role's event trigger (S28, S29): the run is written into
+ *  the standing session as a frame naming what fired it (a waiting session,
+ *  an area change), and the trigger's run count moves as on any run. */
+export async function fireRoleEvent(
+  ctx: TaskCtx,
+  roleId: Id<"org_roles">,
+  spec: RoleEventSpec,
+  about: { waiting?: WaitingSession; change?: AreaChange },
+  clientId: string,
+): Promise<Id<"pending_messages"> | null> {
+  const hearing = await roleHearing(ctx, roleId, spec);
+  if (!hearing) return null;
+  return deliverTriggerRun(ctx, hearing.task, hearing.standing, clientId, about);
+}
+
+/** One run written straight into a session by the server (a role's event, a
+ *  project's source): its frame queued as the session's next turn, and the
+ *  trigger's run settled as on any run. `pending_events` overrides the row's
+ *  when the writer dropped some (a line the session wrote itself). */
+export async function deliverTriggerRun(
+  ctx: TaskCtx,
+  task: Doc<"agent_tasks">,
+  conversation: Doc<"conversations">,
+  clientId: string,
+  about: { waiting?: WaitingSession; change?: AreaChange; pending_events?: PendingEvent[] } = {},
+): Promise<Id<"pending_messages">> {
+  const frameTask = about.pending_events ? { ...task, pending_events: about.pending_events } : task;
+  const id = await enqueuePendingMessage(ctx as any, conversation, task.user_id, {
+    content: await triggerFrameFor(ctx, frameTask, conversation, about.waiting, about.change),
+    origin: "scheduler",
+    client_id: clientId,
+  });
+  await patchTask(ctx, task, { ...completedTaskRunFields(task, Date.now(), { conversation_id: String(conversation._id) }), ...claimRunSourceFields(task) });
+  return id;
+}
+
+// A session under a role waits: fire the trigger of the role that hears for
+// it, once per ask. A hand tells its role. A role's own standing session tells
+// the role it reports to and speaks as the role; one that reports to a person
+// is that person's own card and tells nobody ("nobody"). The ask is stamped on
+// the row as the message count it was told at and the first line of the
+// pinned state, because the needs-input check runs up to three times per
+// settle and the reason a session waits can change while it waits (it
+// declares blocked, then its process stops): nothing new was said at the same
+// count. A declared block is one ask per pinned line, so a session that works
+// on and declares the same block again has not asked anything new. A hard
+// stall (an open prompt, a stopped process) is one ask per settle, whatever
+// is pinned. "unreachable" means the role could not be told (fireRoleNeedsInput
+// returned null) and the wait is still the person's to hear about.
+export async function routeUpWaitingSession(
+  ctx: TaskCtx,
+  conv: Doc<"conversations">,
+  wait: { why: string; since: number; stuck?: boolean },
+): Promise<"told" | "already" | "nobody" | "unreachable"> {
+  // A killed or closed session's settle is its teardown, not a wait to raise.
+  if (conv.inbox_killed_at || isClosedSession(conv)) return "nobody";
+  const state = String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
+  const count = conv.message_count ?? 0;
+  const [toldAt, ...toldState] = String(conv.hand_wake_notified_key ?? "").split(":");
+  const sameLine = !wait.stuck && conv.thread_state_status === "blocked" && !!state && toldState.join(":") === state;
+  if ((toldAt !== "" && Number(toldAt) === count) || sameLine) return "already";
+  // A session waiting on its own open decision is one ask: posting the
+  // decision told the role (sessionDecisions.tellHearingRole), so the block or
+  // the settle that follows it tells nobody again. A "question" is that
+  // decision itself, routed when its session moves under a role.
+  if (wait.why !== "question") {
+    const openDecision = await ctx.db
+      .query("session_decisions")
+      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending"))
+      // A priority card sitting in the session is not its question (lib/priorityCardAccess).
+      .filter(notPriorityCard)
+      .first();
+    if (openDecision) return "already";
+  }
+  const { targets, standingRole } = await routeUpTargets(ctx, conv);
+  if (!targets.length) return "nobody";
+  const episode = `${count}:${state}`;
+  let told = false;
+  for (const target of targets) {
+    const id = await fireRoleNeedsInput(ctx, target, {
+      short_id: conv.short_id ?? String(conv._id).slice(0, 7),
+      title: (conv.title ?? "").slice(0, 80),
+      why: wait.why,
+      since: wait.since,
+      ...(standingRole ? { role: standingRole.handle } : {}),
+      state,
+    }, `session-waits:${conv._id}:${episode}`);
+    told = told || !!id;
+  }
+  if (!told) return "unreachable";
+  await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
+  return "told";
+}
+
+export function completedTaskRunFields(
+  task: Doc<"agent_tasks">,
+  now: number,
+  args: {
+    summary?: string;
+    conversation_id?: string;
+    run_session_uuid?: string;
+    needs_attention?: boolean;
+    rearm_at?: number;
+  },
+  isLateSummary = false,
+): Record<string, any> {
+  const updates: Record<string, any> = {
+    last_run_at: now,
+    last_run_summary: args.summary,
+    last_run_failed: false,
+    retry_count: 0,
+    failed_slots: undefined,
+    last_run_conversation_id: args.conversation_id
+      ? args.conversation_id as Id<"conversations">
+      : undefined,
+    last_run_session_uuid: args.run_session_uuid || undefined,
+    last_run_needs_attention: !!args.needs_attention,
+    lease_holder: undefined,
+    lease_expires_at: undefined,
+    // The focus was for this run; the next one is the routine's own. So was
+    // the precheck's message: paths that build a frame without a claim
+    // (cloud dispatch, role events) must not read it again.
+    requested_run_focus: undefined,
+    precheck_message: undefined,
+  };
+  if (!isLateSummary) {
+    updates.run_count = task.run_count + 1;
+    Object.assign(updates, rearmedAfterRun(task, nextArmingAfterRun(task, now), args.rearm_at));
+  } else if (args.rearm_at !== undefined) {
+    // An inject run reports after the daemon already completed and re-armed
+    // the row at injection; its recheck moves that arming.
+    Object.assign(updates, rearmedAfterRun(task, { status: task.status, run_at: task.run_at }, args.rearm_at));
+  }
+  return updates;
+}
+
+// A run that asked to look again (`cast trigger complete --again-in`): the
+// trigger fires once more at that time, whatever its schedule. A recurring one
+// keeps the slot it would have taken, so the run after the recheck returns to
+// the cadence; a one-shot stays armed instead of finishing; an event trigger
+// with events still waiting takes them at once, as it would have.
+export function rearmedAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type">, next: Record<string, any>, rearmAt: number | undefined): Record<string, any> {
+  if (rearmAt === undefined) return next;
+  if (task.schedule_type === "recurring") return { ...next, status: "scheduled", run_at: rearmAt, cadence_slot_at: next.run_at };
+  if (task.schedule_type === "event" && next.run_at !== undefined) return next;
+  return { ...next, status: "scheduled", run_at: rearmAt };
+}
+
+// When a trigger fires next, once this firing is over. Shared by the completion
+// path and the precheck skip path so a skipped firing re-arms a recurring
+// trigger on its normal cadence instead of leaving it due and re-firing at once.
+//
+// A recurring trigger re-arms on its cadence: the first slot after now, counted
+// from the slot this firing was armed for, never from when the run finished.
+// Counting from the finish slid a daily check later by its own runtime every
+// day, until it landed just past the 24 hour window its evidence had to fall
+// in. A run that outlasts its interval skips the slots it missed, and a manual
+// run ahead of the next slot leaves that slot standing.
+export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type" | "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "pending_events" | "cadence">>, now: number): Record<string, any> {
+  if (task.schedule_type === "recurring" && task.cadence) {
+    const slot = task.cadence_slot_at ?? task.run_at ?? now;
+    return { status: "scheduled", run_at: slot > now ? slot : nextCadenceRun(task.cadence, now), cadence_slot_at: undefined };
+  }
+  if (task.schedule_type === "recurring" && task.interval_ms) {
+    const slot = task.cadence_slot_at ?? task.run_at ?? now;
+    const elapsed = slot > now ? 0 : Math.floor((now - slot) / task.interval_ms) + 1;
+    return { status: "scheduled", run_at: slot + elapsed * task.interval_ms, cadence_slot_at: undefined };
+  }
+  // Disarmed until the next webhook, which sets run_at again. The events this
+  // run was told about are spent here rather than at the claim: an inject run
+  // reads its frame from the row after claiming (injectFrame), so clearing at
+  // the claim would hand it an empty list (external-data.md X4). Events that
+  // fired while this run held the trigger were never shown to it: they stay,
+  // and the trigger is due again at once.
+  if (task.schedule_type === "event") {
+    const late = (task.pending_events ?? []).filter((e) => e.after_claim);
+    return late.length
+      ? { status: "scheduled", run_at: now, pending_events: late }
+      : { status: "scheduled", run_at: undefined, pending_events: undefined };
+  }
+  // A one-shot keeps its run_at: nothing reads it once the status is terminal,
+  // and it is the record of when this trigger actually fired.
+  return { status: "completed" };
+}

@@ -1,0 +1,312 @@
+import type { Id } from "./_generated/dataModel";
+import { byQueueOrder, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
+import { nameUntitledSession, titleWaitingSession } from "./lib/provisionalTitle";
+import { internal } from "./_generated/api";
+import { isHostedAgentType } from "@codecast/shared/contracts";
+import type { WakeCause } from "@codecast/shared/contracts/assistant";
+import { isConversationSafetyBlocked } from "./conversationSafety";
+import { hasSessionTagRefs } from "@codecast/shared/contracts/sessionTags";
+
+type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
+
+/** A row queued for a conversation no device owns yet (schema pending_messages.target_device_id). */
+export const UNOWNED_TARGET_DEVICE = "none";
+
+export type PendingMessageDeliveryAllocation = {
+  protocolVersion: number;
+  deliveryId: string;
+  conversationSequence: number;
+  executionEpoch: number;
+};
+
+export type PendingMessageInsertFields = {
+  conversationId: Id<"conversations">;
+  fromUserId: Id<"users">;
+  ownerUserId: Id<"users">;
+  fromConversationId?: Id<"conversations">;
+  content: string;
+  imageStorageId?: Id<"_storage">;
+  imageStorageIds?: Id<"_storage">[];
+  clientId?: string;
+  origin?: "scheduler";
+  // A person wrote this (see enqueuePendingMessage.human).
+  human?: boolean;
+  // Sent from a signed-in composer (schema pending_messages.channel).
+  channel?: "composer";
+  typedText?: string;
+  createdAt: number;
+  // Park the row as "held" (a standing session's turn, released by the wake
+  // rail's flush) instead of "pending".
+  held?: boolean;
+  // Held for the end of the agent's turn (schema pending_messages.queued).
+  queued?: boolean;
+  // Handed over out of sight (schema pending_messages.quiet).
+  quiet?: boolean;
+};
+
+/**
+ * The channel a send on a session login carries: "composer", with the words
+ * the person typed, only when the composer's own submit hands those words
+ * over. Every other send through the same rail (a mod, an ask-agent brief, a
+ * limit "continue", a button's words, a joint send carrying others' drafts)
+ * leaves it unset and reads as a program.
+ */
+export function composerChannel(typed: unknown): { channel?: "composer"; typed_text?: string } {
+  return typeof typed === "string" && typed.trim() ? { channel: "composer", typed_text: typed } : {};
+}
+
+export class PendingMessageWriteError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(`${code}: ${message}`);
+    this.name = "PendingMessageWriteError";
+  }
+}
+
+function fail(code: string, message: string): never {
+  throw new PendingMessageWriteError(code, message);
+}
+
+function requireCanonicalId(value: string | undefined, field: string): string {
+  if (!value?.trim() || value !== value.trim()) {
+    fail("INVALID_PENDING_MESSAGE_ID", `${field} must be non-empty canonical text`);
+  }
+  return value;
+}
+
+function requirePositiveSafeInteger(value: number, field: string): void {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    fail("INVALID_PENDING_MESSAGE_DELIVERY", `${field} must be a positive safe integer`);
+  }
+}
+
+function validateDelivery(
+  clientId: string | undefined,
+  delivery: PendingMessageDeliveryAllocation,
+): void {
+  const canonicalClientId = requireCanonicalId(clientId, "clientId");
+  requireCanonicalId(delivery.deliveryId, "deliveryId");
+  if (delivery.deliveryId !== canonicalClientId) {
+    fail(
+      "PENDING_MESSAGE_DELIVERY_ID_MISMATCH",
+      "deliveryId must be the caller-stable clientId",
+    );
+  }
+  requirePositiveSafeInteger(delivery.protocolVersion, "protocolVersion");
+  requirePositiveSafeInteger(delivery.conversationSequence, "conversationSequence");
+  requirePositiveSafeInteger(delivery.executionEpoch, "executionEpoch");
+}
+
+async function insertPendingMessageRow(
+  ctx: DbCtx,
+  fields: PendingMessageInsertFields,
+  delivery?: PendingMessageDeliveryAllocation,
+  resendOfDeliveryId?: string,
+): Promise<{ id: Id<"pending_messages">; conversation: any }> {
+  if (delivery) validateDelivery(fields.clientId, delivery);
+  if (resendOfDeliveryId !== undefined) {
+    const originalDeliveryId = requireCanonicalId(
+      resendOfDeliveryId,
+      "resendOfDeliveryId",
+    );
+    const clientId = requireCanonicalId(fields.clientId, "clientId");
+    if (!delivery) {
+      fail(
+        "RISK_RESEND_REQUIRES_FENCED_DELIVERY",
+        "risk-bearing resend must include a fenced delivery allocation",
+      );
+    }
+    if (clientId === originalDeliveryId) {
+      fail(
+        "RISK_RESEND_REQUIRES_NEW_ID",
+        "risk-bearing resend must use a new logical delivery id",
+      );
+    }
+  }
+
+  const conversation = await ctx.db.get(fields.conversationId);
+  const id = await ctx.db.insert("pending_messages", {
+    conversation_id: fields.conversationId,
+    target_device_id: conversation?.owner_device_id || UNOWNED_TARGET_DEVICE,
+    kill_generation: conversation?.pending_kill_generation ?? 0,
+    from_user_id: fields.fromUserId,
+    owner_user_id: fields.ownerUserId,
+    from_conversation_id: fields.fromConversationId,
+    content: fields.content,
+    image_storage_id: fields.imageStorageId,
+    image_storage_ids: fields.imageStorageIds,
+    client_id: fields.clientId,
+    origin: fields.origin,
+    human: fields.human || undefined,
+    ...(fields.channel ? { channel: fields.channel, ...(fields.typedText ? { typed_text: fields.typedText } : {}) } : {}),
+    status: fields.held || fields.queued ? ("held" as const) : ("pending" as const),
+    ...(fields.queued ? { queued: true } : {}),
+    ...(fields.quiet ? { quiet: true } : {}),
+    created_at: fields.createdAt,
+    retry_count: 0,
+    ...(delivery
+      ? {
+          delivery_protocol_version: delivery.protocolVersion,
+          delivery_id: delivery.deliveryId,
+          conversation_sequence: delivery.conversationSequence,
+          execution_epoch: delivery.executionEpoch,
+          delivery_status: "pending" as const,
+        }
+      : {}),
+    ...(resendOfDeliveryId !== undefined
+      ? { resend_of_delivery_id: resendOfDeliveryId }
+      : {}),
+  });
+  return { id, conversation };
+}
+
+/**
+ * The DELIVERY-side twin of the enqueue wake-up rules (pendingMessages'
+ * enqueuePendingMessage): if the system is injecting a message into a
+ * conversation, that conversation is alive, whatever its inbox flags still say.
+ *
+ * Without this a message that outlived a kill — a leftover legacy row, or a
+ * fenced delivery the kill could not cancel — lands in the pane and runs the
+ * session while the row still carries inbox_killed_at. The record then
+ * contradicts reality, and (since classifyWorkState now reads a killed row as
+ * "idle") it does so INVISIBLY: a session busily working while the inbox files
+ * it as retired. Record follows reality.
+ *
+ * Deliberately does NOT clear inbox_stashed_at: stash means "keep working out of
+ * my sight", so delivering into a stashed session is its intended behavior and
+ * must not drag it back into the active inbox (mirrors enqueue's machine-wake
+ * rule). Lives here, not in pendingMessages, so both the legacy status path and
+ * the fenced delivery path (executionBindings) can call it without an import
+ * cycle.
+ */
+export async function reviveConversationOnDelivery(
+  ctx: DbCtx,
+  conversationId: Id<"conversations">,
+): Promise<boolean> {
+  const conversation = await ctx.db.get(conversationId);
+  if (!conversation) return false;
+  const revive: Record<string, unknown> = {};
+  if (conversation.inbox_killed_at) revive.inbox_killed_at = undefined;
+  if (conversation.inbox_dismissed_at) revive.inbox_dismissed_at = undefined;
+  if (conversation.status === "completed") revive.status = "active";
+  if (Object.keys(revive).length === 0) return false;
+  await ctx.db.patch(conversationId, revive);
+  return true;
+}
+
+/** The sole raw insertion path for a newly admitted product/legacy message. */
+export async function insertEnqueuedPendingMessage(
+  ctx: DbCtx,
+  fields: PendingMessageInsertFields & {
+    delivery?: PendingMessageDeliveryAllocation;
+  },
+): Promise<Id<"pending_messages">> {
+  const { id, conversation } = await insertPendingMessageRow(ctx, fields, fields.delivery);
+  // The first words into a row nobody named (the composer's pre-made
+  // session, a fire-and-forget start) name it until the titler runs. It reuses
+  // the row the insert read, so a batch of sends (a takeover) reads nothing more.
+  if (!fields.held) await nameUntitledSession(ctx, conversation, fields.content);
+  // A first message held while its session waits to start names it now.
+  if (!fields.held) await titleWaitingSession(ctx, conversation);
+  // A person's own typed words @-naming a teammate tell them, from every composer (sessionTags.ts).
+  // Scheduled, not imported: sessionTags' imports would sit behind every entry that sends (entryClosure.test.ts).
+  if (fields.channel === "composer" && fields.typedText && hasSessionTagRefs(fields.typedText) && ctx.scheduler) {
+    await ctx.scheduler.runAfter(0, internal.sessionTags.tagSent, { conversation_id: conversation._id, writer_id: fields.fromUserId, typed: fields.typedText });
+  }
+  return id;
+}
+
+/** The sole raw insertion path for an explicitly accepted ambiguity-risk resend. */
+export async function insertRiskResendPendingMessage(
+  ctx: DbCtx,
+  fields: PendingMessageInsertFields & {
+    clientId: string;
+    delivery: PendingMessageDeliveryAllocation;
+    resendOfDeliveryId: string;
+  },
+): Promise<Id<"pending_messages">> {
+  const { id } = await insertPendingMessageRow(
+    ctx,
+    fields,
+    fields.delivery,
+    fields.resendOfDeliveryId,
+  );
+  return id;
+}
+
+/**
+ * Release what was queued for the end of the agent's turn (pending_messages
+ * .queued): held rows go to "pending" in queue order, so the session takes
+ * them next. Called where a turn is seen to end (managedSessions'
+ * applyAgentStatus) and by anyone who may send into the session. Idempotent.
+ */
+export async function releaseQueuedRows(ctx: { db: any }, conversationId: Id<"conversations">): Promise<number> {
+  const held: any[] = await ctx.db.query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "held")).collect();
+  const queued = held.filter((r) => r.queued);
+  for (const row of queued) await ctx.db.patch(row._id, { status: "pending" });
+  return queued.length;
+}
+
+/**
+ * A person's message goes in ahead of the agent and worker messages waiting
+ * in the session's queue, and behind other people's. A busy lead takes a
+ * worker report a minute, so first-come order left a person's message 30
+ * minutes behind reports (jx790pj, 2026-12-08). Placed by queue_at, so the
+ * daemon's head of queue and the web's queue card show the same order, and
+ * anyone can still drag it back.
+ */
+export async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id<"conversations">, messageId: Id<"pending_messages">): Promise<void> {
+  const others = (await ctx.db.query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending"))
+    .collect())
+    .filter((m: any) => String(m._id) !== String(messageId))
+    .sort(byQueueOrder);
+  const waiting = others.filter((m: any) => isWaitingInQueue(m));
+  const firstMachine = waiting[waiting.findLastIndex((m: any) => m.human === true) + 1];
+  if (!firstMachine) return;
+  const at = queueAtBefore(others, String(firstMachine._id));
+  if (at !== null) await ctx.db.patch(messageId, { queue_at: at });
+}
+
+export type PendingRowFields = {
+  retry_count?: number;
+  delivered_at?: number;
+  paste_verified_at?: number;
+  claimed_at?: number;
+  delivery_disposition_reason?: string;
+  delivery_hold_screen?: string;
+  delivery_force?: boolean;
+};
+
+/** A pending row a repend to this retry count and hold would write back
+ *  unchanged. A patch rewrites the whole row, content and hold screen included
+ *  (~6.7 KB on prod), so such a repend writes nothing. retry_count is part of
+ *  the test: it is the daemon's backoff rung, so a bump is a real change (ct-101300).
+ *  So is a daemon's claim: clearing it lets `cast send --cancel` take the row. */
+export function isAlreadyRepended(
+  msg: { status: string } & PendingRowFields,
+  retryCount = 0,
+  hold?: { reason: string; screen?: string },
+  force?: boolean,
+): boolean {
+  return msg.status === "pending" && (msg.retry_count ?? 0) === retryCount && msg.delivered_at === undefined
+    && msg.paste_verified_at === undefined && msg.claimed_at === undefined && msg.delivery_disposition_reason === hold?.reason
+    && msg.delivery_hold_screen === hold?.screen && (!force || msg.delivery_force === true);
+}
+
+export type WakeScheduler = { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> };
+
+/** The one wake rule for a hosted conversation: a row became pending, so the
+ *  turn engine runs (assistant/entry.ts wake). A safety stop never starts a
+ *  turn. Returns false for any other conversation, which a daemon serves. */
+export async function wakeHostedConversation(
+  ctx: { scheduler?: WakeScheduler },
+  conversation: any,
+  cause: WakeCause,
+): Promise<boolean> {
+  if (!isHostedAgentType(conversation?.agent_type)) return false;
+  if (isConversationSafetyBlocked(conversation)) return true;
+  if (!ctx.scheduler) throw new Error("A hosted conversation needs a scheduler to wake");
+  await ctx.scheduler.runAfter(0, internal.assistant.entry.wake, { conversation_id: conversation._id, cause });
+  return true;
+}

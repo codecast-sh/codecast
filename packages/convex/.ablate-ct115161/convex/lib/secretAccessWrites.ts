@@ -1,0 +1,222 @@
+// Every change to who may use a secret ends here (docs/architecture/vault.md,
+// Access): a secret's own access edit, a group's membership change, a group
+// deleted, a member leaving the team. The caller writes its change and passes
+// who could use the secret before; this works out who lost use and who gained
+// it, marks the value exposed when someone who lost use is recorded as holding
+// it, ends the approvals of the people who lost use, records the change on the
+// secret, tells the managers about a widening they did not make, and moves the
+// redaction version so every daemon refetches.
+
+import type { Doc, Id } from "../_generated/dataModel";
+import { emitNotification } from "../notificationRouter";
+import { withdrawCore } from "../sessionDecisions";
+import { bumpRedaction, joinNames, recordSecretEvent, refreshApprovalDecision } from "./secretApprovals";
+import { peopleWith, teamAdmins, teamOfWorkspace } from "./secretAccess";
+import { closeAsks } from "./secretAccessAsks";
+import { displayName } from "./displayNames";
+import { accessOf, ROLE_LABEL, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
+
+type Ctx = { db: any };
+type SecretRow = Doc<"secrets">;
+
+/** The people who can use a row now, by id. */
+export const usersWithUse = async (ctx: Ctx, row: Pick<SecretRow, "workspace" | "access">) => new Set((await peopleWith(ctx, row, "use")).map(String));
+
+/** The people who can manage a row now, by id. */
+export const usersWithManage = async (ctx: Ctx, row: Pick<SecretRow, "workspace" | "access">) => new Set((await peopleWith(ctx, row, "manage")).map(String));
+
+/** Event kinds that put a value in a person's hands: their agents, their browser, their daemon or their screen. */
+const HOLD_KINDS = ["read", "signed_in", "redaction_sync", "revealed"] as const;
+
+/** Whether `userId` is recorded holding a value: an event of theirs at or after `from`, and before `before` when given. */
+async function held(ctx: Ctx, secretId: Id<"secrets">, userId: string, from: number, before?: number): Promise<boolean> {
+  for (const kind of HOLD_KINDS) {
+    const hit = await ctx.db
+      .query("secret_events")
+      .withIndex("by_secret_actor_kind_at", (q: any) => {
+        const at = q.eq("secret_id", secretId).eq("actor_user_id", userId as Id<"users">).eq("kind", kind).gte("at", from);
+        return before === undefined ? at : at.lt("at", before);
+      })
+      .first();
+    if (hit) return true;
+  }
+  return false;
+}
+
+/**
+ * Mark exposure after people lost use: the current value when any of them is
+ * recorded holding it since it was written, and each live kept version they
+ * are recorded holding from before it was rotated away. Nobody recorded, no
+ * mark. Returns how many of them hold the current value.
+ */
+async function markExposure(ctx: Ctx, row: SecretRow, losers: string[], now: number): Promise<number> {
+  if (!losers.length || row.status !== "ready") return 0;
+  const since = row.value_updated_at ?? row.updated_at;
+  let holders = 0;
+  for (const u of losers) if (await held(ctx, row._id, u, since)) holders++;
+  if (holders && !row.exposed_at) await ctx.db.patch(row._id, { exposed_at: now });
+  // Each kept value was current from its stamp until its own rotation; one kept before the stamp takes the rotation before it
+  // (or the secret's creation), which only starts earlier, so it marks more, never less.
+  const versions: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", row._id)).collect();
+  for (const [i, ver] of versions.entries()) {
+    if (ver.expires_at <= now || ver.exposed_at) continue;
+    const from = ver.current_from ?? (i > 0 ? versions[i - 1].rotated_at : row.created_at);
+    for (const u of losers) {
+      if (await held(ctx, row._id, u, from, ver.rotated_at)) {
+        await ctx.db.patch(ver._id, { exposed_at: now });
+        break;
+      }
+    }
+  }
+  return holders;
+}
+
+/** End the approvals of people who lost use: their sessions read nothing more on them, and an open card covering only this secret is withdrawn. */
+async function endApprovalsOf(ctx: Ctx, row: SecretRow, losers: Set<string>, now: number) {
+  const approvals: Doc<"secret_approvals">[] = await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect();
+  for (const a of approvals) {
+    const conversation: Doc<"conversations"> | null = await ctx.db.get(a.conversation_id);
+    if (!conversation || !losers.has(String(conversation.user_id))) continue;
+    // A give was made for someone without use: losing use they never had changes nothing about it.
+    if (a.via === "give") continue;
+    await ctx.db.delete(a._id);
+    if (a.status !== "pending") continue;
+    if (await refreshApprovalDecision(ctx, a.decision_id)) continue;
+    const decision = await ctx.db.get(a.decision_id);
+    if (decision?.status === "pending") await withdrawCore(ctx as any, decision, now, undefined, `${row.name}'s access changed: you can no longer use it`);
+  }
+}
+
+/**
+ * After a change to who may use `row`: everything that follows from it.
+ * `before` is the people with use before the write; `managersBefore` the
+ * people with manage, to tell whether the actor widened something they did
+ * not manage (an admin's override).
+ */
+export async function afterAccessChange(
+  ctx: Ctx,
+  rowId: Id<"secrets">,
+  before: Set<string>,
+  managersBefore: Set<string>,
+  actor: Id<"users">,
+  detail: string,
+): Promise<{ lost: string[]; gained: string[]; holders: number } | null> {
+  const row: SecretRow | null = await ctx.db.get(rowId);
+  if (!row) return null;
+  const now = Date.now();
+  const after = await usersWithUse(ctx, row);
+  const lost = [...before].filter((u) => !after.has(u));
+  const gained = [...after].filter((u) => !before.has(u));
+  const holders = await markExposure(ctx, row, lost, now);
+  if (lost.length) await endApprovalsOf(ctx, row, new Set(lost), now);
+  await bumpRedaction(ctx, row.workspace);
+  await recordSecretEvent(ctx, row, "access_changed", { actor, detail });
+  // A change by someone who did not manage it (an admin's override, a group edit) is told to the people who do,
+  // a raise from use to manage (or a drop from it) included.
+  const managersAfter = await usersWithManage(ctx, row);
+  const madeManager = [...managersAfter].filter((u) => !managersBefore.has(u) && !gained.includes(u));
+  const unmadeManager = [...managersBefore].filter((u) => !managersAfter.has(u) && !lost.includes(u));
+  if ((gained.length || lost.length || madeManager.length || unmadeManager.length) && !managersBefore.has(String(actor))) {
+    const recipients = [...managersBefore].filter((u) => u !== String(actor)) as Id<"users">[];
+    const what = gained.length ? `gave ${await namesFor(ctx, gained)} access to ${row.name}`
+      : lost.length ? `took ${await namesFor(ctx, lost)} off ${row.name}`
+      : madeManager.length ? `let ${await namesFor(ctx, madeManager)} manage ${row.name}`
+      : `took manage of ${row.name} from ${await namesFor(ctx, unmadeManager)}`;
+    if (recipients.length) await noticeManagers(ctx, row, actor, recipients, what);
+  }
+  return { lost, gained, holders };
+}
+
+const namesFor = async (ctx: Ctx, ids: string[]) =>
+  joinNames(await Promise.all(ids.slice(0, 4).map(async (id) => displayName(await ctx.db.get(id as Id<"users">))))) + (ids.length > 4 ? ` and ${ids.length - 4} more` : "");
+
+/** A notice to a secret's managers or admins, linking to the secret on the Vault page. */
+export async function noticeManagers(ctx: Ctx, row: Pick<SecretRow, "workspace" | "short_id">, actor: Id<"users"> | undefined, recipients: Id<"users">[], message: string) {
+  const teamId = teamOfWorkspace(row.workspace);
+  if (!teamId || !recipients.length) return;
+  await emitNotification(ctx as any, {
+    event_type: "permission_request",
+    ...(actor ? { actor_user_id: actor } : {}),
+    entity_type: "team",
+    entity_id: teamId,
+    message,
+    link: `/vault?s=${row.short_id}`,
+    recipient_ids: recipients,
+  } as any);
+}
+
+/** Each subject's role under an access, by a name a person reads: "Everyone", a group's name, a person's name. */
+async function namedRoles(ctx: any, access: SecretAccess): Promise<Map<string, string>> {
+  const out = new Map<string, string>([["Everyone", ROLE_LABEL[access.team].toLowerCase()]]);
+  for (const g of access.grants) {
+    const subject = g.to.group ? (await ctx.db.get(g.to.group))?.name ?? "A deleted group" : displayName(await ctx.db.get(g.to.user));
+    out.set(subject, ROLE_LABEL[g.role].toLowerCase());
+  }
+  return out;
+}
+
+function describe(before: Map<string, string>, after: Map<string, string>): string {
+  const parts: string[] = [];
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    const was = before.get(key);
+    const now = after.get(key);
+    if (was !== now) parts.push(`${key}: ${was ?? "no grant"} → ${now ?? "removed"}`);
+  }
+  return parts.join(" · ") || "unchanged";
+}
+
+/**
+ * Write a secret's access and everything that follows (lib/secretAccessWrites).
+ * Shared by setAccess and an access ask's Give always.
+ */
+export async function writeAccess(ctx: any, row: SecretRow, next: NonNullable<SecretRow["access"]>, actor: Id<"users">) {
+  const before = await usersWithUse(ctx, row);
+  const managersBefore = await usersWithManage(ctx, row);
+  const detail = describe(await namedRoles(ctx, accessOf(row as any)), await namedRoles(ctx, next as any));
+  await ctx.db.patch(row._id, { access: next, updated_by: actor, updated_at: Date.now() });
+  const done = await afterAccessChange(ctx, row._id, before, managersBefore, actor, detail);
+  // Whoever can use it now has their ask answered: its card closes and their sessions hear it is ready.
+  if (done?.gained.length) await closeAsks(ctx, (await ctx.db.get(row._id))!, new Set(done.gained), actor, "given");
+  return done;
+}
+
+// ── Leaving a team ───────────────────────────────────────────────────────────
+
+type LeaveSnapshot = { id: Id<"secrets">; use: Set<string>; manage: Set<string> }[];
+
+/** Before a membership ends: who could use and manage each of the team's restricted secrets. */
+export async function vaultLeaveSnapshot(ctx: Ctx, teamId: Id<"teams">): Promise<LeaveSnapshot> {
+  const rows: SecretRow[] = await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${String(teamId)}`)).collect();
+  const out: LeaveSnapshot = [];
+  for (const r of rows) {
+    if (r.managed_by || !r.access || r.access.team === "manage") continue;
+    out.push({ id: r._id, use: await usersWithUse(ctx, r), manage: await usersWithManage(ctx, r) });
+  }
+  return out;
+}
+
+/**
+ * After a membership ended: the person's direct grants, group rows and asks in
+ * that team go, so rejoining revives nothing; every restricted secret they
+ * could use is settled as a narrowing; the admins hear of any secret left with
+ * nobody to manage it. A team being deleted skips all of this (lib/teamMembershipEnd.ts).
+ */
+export async function vaultAfterLeave(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, snapshot: LeaveSnapshot, actor: Id<"users">) {
+  for (const m of await ctx.db.query("team_group_members").withIndex("by_team_user", (q: any) => q.eq("team_id", teamId).eq("user_id", userId)).collect()) await ctx.db.delete(m._id);
+  const orphaned: SecretRow[] = [];
+  for (const snap of snapshot) {
+    const row: SecretRow | null = await ctx.db.get(snap.id);
+    if (!row) continue;
+    const grants = (row.access?.grants ?? []).filter((g) => String(g.to.user ?? "") !== String(userId));
+    if (row.access && grants.length !== row.access.grants.length) await ctx.db.patch(row._id, { access: { ...row.access, grants } });
+    for (const a of await ctx.db.query("secret_access_asks").withIndex("by_secret_user", (q: any) => q.eq("secret_id", row._id).eq("user_id", userId)).collect()) await ctx.db.delete(a._id);
+    if (!snap.use.has(String(userId))) continue;
+    const who = displayName(await ctx.db.get(userId));
+    await afterAccessChange(ctx, row._id, snap.use, snap.manage, actor, `${who}: left the team`);
+    if (!(await usersWithManage(ctx, (await ctx.db.get(row._id)) ?? row)).size) orphaned.push(row);
+  }
+  if (orphaned.length) {
+    const admins = await teamAdmins(ctx, `team:${String(teamId)}`);
+    for (const row of orphaned) await noticeManagers(ctx, row, actor, admins, `${row.name} has nobody left who can manage it: give someone Can manage`);
+  }
+}
