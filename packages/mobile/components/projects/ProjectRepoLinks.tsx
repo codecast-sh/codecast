@@ -16,12 +16,13 @@ import { appAlert, appPrompt, showActionSheet, type SheetItem } from '@/lib/popu
 import { candidateItems, linkRowSpec, moveConfirm } from '@/lib/projectRepoLinkView';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCollectionRows } from '@codecast/web/hooks/useCollectionRows';
+import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
 import { wireTargetOf } from '@codecast/web/store/projectRepoLinksSlice';
 import { deviceDisplayName } from '@codecast/shared/contracts';
 import { normalizeGitRemote } from '@codecast/shared/contracts/gitRemote';
-import { repoLinkCandidates, targetOfLink, type ProjectRepoLinkRow } from '@codecast/shared/contracts/projectRepoLink';
+import { repoLinkCandidates, repoLinkRunLive, targetOfLink, type ProjectRepoLinkRow } from '@codecast/shared/contracts/projectRepoLink';
 
-const linkSig = (r: ProjectRepoLinkRow) => `${r.project_id}|${r.repo_key ?? ''}|${r.device_id ?? ''}|${r.folder_path ?? ''}|${r.move_mark ?? ''}|${r.moved_count ?? 0}|${r.move_run ?? ''}|${r.preview ? `${r.preview.nonce}:${r.preview.count}:${r.preview.done}` : ''}`;
+const linkSig = (r: ProjectRepoLinkRow) => `${r.project_id}|${r.repo_key ?? ''}|${r.device_id ?? ''}|${r.folder_path ?? ''}|${r.move_mark ?? ''}|${r.moved_count ?? 0}|${r.move_run ?? ''}|${r.run_at ?? 0}|${r.preview ? `${r.preview.nonce}:${r.preview.count}:${r.preview.done}` : ''}`;
 
 /** A machine's name from the store's roster, falling back to its id. */
 function machineNameOf(deviceId: string): string {
@@ -33,6 +34,8 @@ export function ProjectRepoLinks({ project }: { project: { _id: string; title: s
   const Theme = useTheme();
   const all = useCollectionRows<ProjectRepoLinkRow>('projectRepoLinks', { sig: linkSig });
   const mine = useMemo(() => all.filter((l) => String(l.project_id) === String(project._id)), [all, project._id]);
+  // A run's end is a time, not a data change: the clock wakes the rows when a live run goes dead (RUN_STALE_MS, shared).
+  const now = useNowWhen((at) => all.map((l) => (repoLinkRunLive(l, at) ? '1' : '0')).join(''), 15_000);
   const store = useInboxStore.getState;
 
   const link = (target: NonNullable<ReturnType<typeof targetOfLink>>) => store().setProjectRepoLink(project._id, wireTargetOf(target));
@@ -52,7 +55,7 @@ export function ProjectRepoLinks({ project }: { project: { _id: string; title: s
     const s = store();
     const candidates = repoLinkCandidates(Object.values(s.sessions) as never[], s.currentUser?._id ? String(s.currentUser._id) : null);
     const titleOf = (id: string) => (s.projects as Record<string, { title?: string }>)[id]?.title;
-    const items: SheetItem[] = candidateItems(candidates, all, project._id, titleOf, machineNameOf).map((c) => ({
+    const items: SheetItem[] = candidateItems(candidates, all, project._id, titleOf, machineNameOf, Date.now()).map((c) => ({
       label: c.label,
       detail: c.detail ?? undefined,
       onPress: () => link(c.target),
@@ -111,7 +114,7 @@ export function ProjectRepoLinks({ project }: { project: { _id: string; title: s
       {mine.length > 0 && (
         <>
           {mine.map((l) => {
-            const spec = linkRowSpec(l, machineNameOf);
+            const spec = linkRowSpec(l, machineNameOf, now);
             return spec ? (
               <LinkRow key={l._id} icon="link" color={Theme.textSecondary} title={spec.name} meta={spec.running ?? (review && reviewed?._id === l._id && !reviewed.preview?.done ? 'Counting…' : (spec.meta ?? (spec.canUndo ? `${spec.moved} moved` : undefined)))} onPress={() => rowActions(l, spec.name, spec)} testID={`project-repo-link-${spec.key}`} />
             ) : null;

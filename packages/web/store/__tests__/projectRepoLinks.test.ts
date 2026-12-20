@@ -3,6 +3,7 @@
 // the write rides the named dispatch, and a target another project held changes hands.
 // The move and its undo are server runs: they paint nothing and only dispatch.
 import { beforeEach, describe, expect, it } from "bun:test";
+import { RUN_STALE_MS } from "@codecast/shared/contracts/projectRepoLink";
 import { useInboxStore } from "../inboxStore";
 
 const REPO = { repo_key: "github.com/a/b" };
@@ -39,14 +40,25 @@ describe("project repo links", () => {
   });
 
   it("a link holding a move that can be undone, or running one, is neither handed on nor unlinked", () => {
-    useInboxStore.getState().setProjectRepoLink("p1", REPO);
-    for (const held of [{ move_mark: "move:5", moved_count: 3 }, { move_run: "moving" }]) {
+    for (const held of [{ move_mark: "move:5", moved_count: 3 }, { move_run: "moving", run_at: Date.now() }]) {
+      useInboxStore.setState({ projectRepoLinks: {} } as any);
+      useInboxStore.getState().setProjectRepoLink("p1", REPO);
       useInboxStore.setState({ projectRepoLinks: { srv: { ...links()[0], _id: "srv", ...held } } } as any);
       useInboxStore.getState().setProjectRepoLink("p2", REPO);
       useInboxStore.getState().removeProjectRepoLink("p1", REPO);
       expect(links()).toHaveLength(1);
       expect(links()[0]).toMatchObject({ _id: "srv", project_id: "p1" });
     }
+  });
+
+  it("a run that died holds nothing: the link can be handed on, or unlinked", () => {
+    const dead = { move_run: "moving", run_at: Date.now() - RUN_STALE_MS - 1000 };
+    useInboxStore.getState().setProjectRepoLink("p1", REPO);
+    useInboxStore.setState({ projectRepoLinks: { srv: { ...links()[0], _id: "srv", ...dead } } } as any);
+    useInboxStore.getState().setProjectRepoLink("p2", REPO);
+    expect(links()[0]).toMatchObject({ _id: "srv", project_id: "p2" });
+    useInboxStore.getState().removeProjectRepoLink("p2", REPO);
+    expect(links()).toHaveLength(0);
   });
 
   it("ignores a target the server would refuse", () => {

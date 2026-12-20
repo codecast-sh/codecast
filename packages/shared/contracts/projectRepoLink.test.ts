@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   LINK_MARK_NEW,
+  RUN_STALE_MS,
   checkedRepoLinkTarget,
   isLinkMark,
   isMoveMark,
@@ -10,6 +11,7 @@ import {
   repoLinkCandidates,
   repoLinkCountText,
   repoLinkHoldsMove,
+  repoLinkRunLive,
   repoLinkTargetKey,
   repoLinkTargetOf,
 } from "./projectRepoLink";
@@ -90,10 +92,20 @@ describe("what a link says about its move", () => {
     expect(repoLinkCountText({ count: 37, capped: false })).toBe("37");
     expect(repoLinkCountText({ count: 1000, capped: true })).toBe("1000+");
   });
-  test("a link in a run, or with a move that can be undone, is held", () => {
-    expect(repoLinkHoldsMove({})).toBe(false);
-    expect(repoLinkHoldsMove({ move_mark: "move:1" })).toBe(true);
-    expect(repoLinkHoldsMove({ move_run: "undoing" })).toBe(true);
+  test("a link in a live run, or with a move that can be undone, is held", () => {
+    const now = 1_000_000;
+    expect(repoLinkHoldsMove({}, now)).toBe(false);
+    expect(repoLinkHoldsMove({ move_mark: "move:1" }, now)).toBe(true);
+    expect(repoLinkHoldsMove({ move_run: "undoing", run_at: now - 1000 }, now)).toBe(true);
+  });
+  test("a run whose last page is older than RUN_STALE_MS is dead: it holds nothing and may be started again", () => {
+    const now = 10 * RUN_STALE_MS;
+    expect(repoLinkRunLive({ move_run: "moving", run_at: now - RUN_STALE_MS + 1 }, now)).toBe(true);
+    expect(repoLinkRunLive({ move_run: "moving", run_at: now - RUN_STALE_MS }, now)).toBe(false);
+    expect(repoLinkRunLive({ move_run: "undoing", run_at: now - RUN_STALE_MS - 1 }, now)).toBe(false);
+    expect(repoLinkRunLive({ move_run: "moving" }, now)).toBe(false);
+    expect(repoLinkRunLive({ run_at: now }, now)).toBe(false);
+    expect(repoLinkHoldsMove({ move_run: "moving", run_at: now - RUN_STALE_MS }, now)).toBe(false);
   });
 });
 

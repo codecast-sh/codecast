@@ -16,6 +16,8 @@ import {
   checkedRepoLinkTarget,
   moveMarkOf,
   repoLinkClientKey,
+  repoLinkHoldsMove,
+  repoLinkRunLive,
   repoLinkTargetOf,
   targetOfLink,
   type ProjectRepoLinkRow,
@@ -28,8 +30,8 @@ import { linkFor } from "./repoLinkPlacement";
 // Placement lives in a leaf so conversations.ts, which places a new session, does not load the scan (entryClosure budget).
 export { NEW_SESSION_MS, linkedProjectFor, placement } from "./repoLinkPlacement";
 
-/** A run whose last page is older than this is dead (a page failed), and may be started again. */
-export const RUN_STALE_MS = 10 * 60 * 1000;
+// A run whose last page is older than RUN_STALE_MS is dead (a page failed) and may be started again: the rule is the shared
+// contract's (repoLinkRunLive), which the clients judge a row by too.
 
 type Db = { db: any };
 
@@ -46,6 +48,7 @@ export function toWire(row: any): ProjectRepoLinkRow {
     ...(row.move_mark ? { move_mark: row.move_mark } : {}),
     ...(row.moved_count ? { moved_count: row.moved_count } : {}),
     ...(row.move_run ? { move_run: row.move_run } : {}),
+    ...(row.run_at ? { run_at: row.run_at } : {}),
     ...(row.preview ? { preview: row.preview } : {}),
     updated_at: row.updated_at,
   };
@@ -57,9 +60,9 @@ export async function ownLinks(ctx: Db, userId: Id<"users">): Promise<ProjectRep
   return rows.map(toWire);
 }
 
-/** A link in a run, or holding a move that can still be undone, stays as it is: unlinking or handing it on would lose the
- *  marker the moved sessions carry, and with it the undo. */
-const holdsMove = (row: any): boolean => !!(row.move_mark || row.move_run);
+/** A link in a live run, or holding a move that can still be undone, stays as it is: unlinking or handing it on would lose the
+ *  marker the moved sessions carry, and with it the undo. A dead run holds nothing by itself. */
+const holdsMove = (row: any, now: number): boolean => repoLinkHoldsMove(row, now);
 const HOLDS_MOVE = "Undo the move of this repo's sessions first";
 
 /** Link a repo (or a remote-less folder on one machine) to a project the person can read. One link per person and target: a
@@ -79,7 +82,7 @@ export async function setLink(
   if (held) {
     const replaced = String(held.project_id) === String(projectId) ? null : String(held.project_id);
     if (!replaced) return { link: toWire(held), replaced_project_id: null };
-    if (holdsMove(held)) throw new Error(HOLDS_MOVE);
+    if (holdsMove(held, now)) throw new Error(HOLDS_MOVE);
     const next = { project_id: projectId, preview: undefined, updated_at: now };
     await ctx.db.patch(held._id, next);
     return { link: toWire({ ...held, ...next }), replaced_project_id: replaced };
@@ -107,7 +110,7 @@ async function ownLink(ctx: Db, userId: Id<"users">, ref: LinkRef): Promise<any 
 export async function removeLink(ctx: Db, userId: Id<"users">, ref: LinkRef): Promise<{ removed: boolean }> {
   const row = await ownLink(ctx, userId, ref);
   if (!row) return { removed: false };
-  if (holdsMove(row)) throw new Error(HOLDS_MOVE);
+  if (holdsMove(row, Date.now())) throw new Error(HOLDS_MOVE);
   await ctx.db.delete(row._id);
   return { removed: true };
 }
@@ -119,7 +122,7 @@ export type RunKind = "count" | "move" | "undo";
 export async function startCount(ctx: Db, userId: Id<"users">, ref: LinkRef, nonce: string, now = Date.now()): Promise<{ started: boolean; link: any }> {
   const link = await ownLink(ctx, userId, ref);
   if (!link) throw new Error("Link not found");
-  if (link.move_run && (link.run_at ?? 0) > now - RUN_STALE_MS) return { started: false, link };
+  if (repoLinkRunLive(link, now)) return { started: false, link };
   await ctx.db.patch(link._id, { preview: { nonce, count: 0, done: false, capped: false }, updated_at: now });
   return { started: true, link };
 }
@@ -128,7 +131,7 @@ export async function startCount(ctx: Db, userId: Id<"users">, ref: LinkRef, non
 export async function startRun(ctx: Db, userId: Id<"users">, ref: LinkRef, kind: "move" | "undo", now = Date.now()): Promise<{ started: boolean; link: any }> {
   const link = await ownLink(ctx, userId, ref);
   if (!link) throw new Error("Link not found");
-  if (link.move_run && (link.run_at ?? 0) > now - RUN_STALE_MS) throw new Error("A move is already running");
+  if (repoLinkRunLive(link, now)) throw new Error("A move is already running");
   if (kind === "undo") {
     if (!link.move_mark) return { started: false, link };
     await ctx.db.patch(link._id, { move_run: "undoing", run_at: now, updated_at: now });

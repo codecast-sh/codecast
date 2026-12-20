@@ -86,6 +86,8 @@ export interface ProjectRepoLinkRow {
   moved_count?: number;
   /** A run over the person's sessions in the target while it goes: pages moving them in, or taking them back out (`moved_count` follows). */
   move_run?: "moving" | "undoing";
+  /** When the run's last page ran: a run older than RUN_STALE_MS is dead (repoLinkRunLive). */
+  run_at?: number;
   /** The count behind the move's review, filled in page by page: `nonce` is the client's own, `capped` says it stopped at its cap. */
   preview?: RepoLinkPreview;
   updated_at: number;
@@ -101,8 +103,16 @@ export interface RepoLinkPreview {
 /** A count as a person reads it: "37", or "1000+" when the count stopped at its cap. */
 export const repoLinkCountText = (p: Pick<RepoLinkPreview, "count" | "capped">): string => `${p.count}${p.capped ? "+" : ""}`;
 
-/** Whether a link still holds a move that can be undone, or is running one: it can be neither unlinked nor handed to another project. */
-export const repoLinkHoldsMove = (l: Pick<ProjectRepoLinkRow, "move_mark" | "move_run">): boolean => !!(l.move_mark || l.move_run);
+/** A run whose last page is older than this is dead (a page failed), and may be started again. */
+export const RUN_STALE_MS = 10 * 60 * 1000;
+
+/** Whether a link's run is still going at `now`: one whose last page ran within RUN_STALE_MS. The server, the web and the phone
+ *  all judge a run by this, so a dead run is never shown as progress and never blocks a restart. */
+export const repoLinkRunLive = (l: Pick<ProjectRepoLinkRow, "move_run" | "run_at">, now: number): boolean => !!l.move_run && (l.run_at ?? 0) > now - RUN_STALE_MS;
+
+/** Whether a link still holds a move that can be undone, or is in a live run: it can be neither unlinked nor handed to another
+ *  project. A dead run holds nothing by itself (its marker, if any, still does, and Undo is offered). */
+export const repoLinkHoldsMove = (l: Pick<ProjectRepoLinkRow, "move_mark" | "move_run" | "run_at">, now: number): boolean => !!l.move_mark || repoLinkRunLive(l, now);
 
 /** The row key a link is painted under before the server row arrives. */
 export const repoLinkClientKey = (projectId: string, t: RepoLinkTarget): string => `${projectId}|${repoLinkTargetKey(t)}`;

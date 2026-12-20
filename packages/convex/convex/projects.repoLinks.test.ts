@@ -384,6 +384,39 @@ describe("the one-time move, and its undo", () => {
     expect((await linkRow(w)).moved_count).toBe(2);
   });
 
+  test("a client is told when a run last ran, so it can tell a dead run from a live one", async () => {
+    const { w } = await seeded();
+    const link = await linkRow(w);
+    expect((await w.as(w.me).query(api.projects.listRepoLinks, {}))[0].run_at).toBeUndefined();
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "moving", run_at: 12345 }));
+    expect((await w.as(w.me).query(api.projects.listRepoLinks, {}))[0]).toMatchObject({ move_run: "moving", run_at: 12345 });
+  });
+
+  test("a dead run holds nothing: its link can be unlinked, handed on, counted again and undone, a live one cannot", async () => {
+    const { w } = await seeded();
+    const link = await linkRow(w);
+    const stale = Date.now() - 11 * 60 * 1000;
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "moving", run_at: Date.now() }));
+    await expect(w.as(w.me).mutation(api.projects.removeRepoLink, ref(w))).rejects.toThrow("Undo the move");
+    await expect(w.link(w.mine2)).rejects.toThrow("Undo the move");
+    await w.t.run((ctx) => ctx.db.patch(link._id, { run_at: stale }));
+    expect((await w.link(w.mine2)).replaced_project_id).toBe(String(w.mine));
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "undoing", run_at: Date.now() }));
+    await expect(w.as(w.me).mutation(api.projects.previewRepoLinkMove, { project_id: w.mine2, repo_key: REPO, nonce: "n" } as any)).resolves.toEqual({ started: false });
+    await w.t.run((ctx) => ctx.db.patch(link._id, { run_at: stale }));
+    expect((await w.as(w.me).mutation(api.projects.removeRepoLink, { project_id: w.mine2, repo_key: REPO } as any)).removed).toBe(true);
+  });
+
+  test("a dead run that left its marker can be undone again from the client's Undo", async () => {
+    const { w } = await seeded();
+    await moveAll(w);
+    const link = await linkRow(w);
+    await w.t.run((ctx) => ctx.db.patch(link._id, { move_run: "moving", run_at: Date.now() - 11 * 60 * 1000 }));
+    await w.as(w.me).mutation(api.projects.undoRepoLinkMove, ref(w));
+    await until(w, (l) => !l.move_run && !l.move_mark);
+    expect(await marked(w)).toHaveLength(0);
+  });
+
   test("a link holding a move can be neither unlinked nor handed to another project, until it is undone", async () => {
     const { w } = await seeded();
     await moveAll(w);

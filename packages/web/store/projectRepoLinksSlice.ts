@@ -64,7 +64,7 @@ export function createProjectRepoLinksSlice(): ProjectRepoLinksSliceActions {
       if (held) {
         if (String(held.project_id) === projectId) return;
         // A link holding a move that can be undone stays with its project (the server refuses too).
-        if (repoLinkHoldsMove(held)) return;
+        if (repoLinkHoldsMove(held, Date.now())) return;
         // The target changes hands: one link per person and target.
         held.project_id = projectId;
         held.client_key = repoLinkClientKey(projectId, t);
@@ -79,7 +79,7 @@ export function createProjectRepoLinksSlice(): ProjectRepoLinksSliceActions {
     removeProjectRepoLink: action(function (this: LinksDraft, projectId: string, wire: RepoLinkWireTarget) {
       const t = checkedRepoLinkTarget(wire);
       const held = t ? ownRow(this, t) : undefined;
-      if (held && String(held.project_id) === projectId && !repoLinkHoldsMove(held)) delete this.projectRepoLinks[held._id];
+      if (held && String(held.project_id) === projectId && !repoLinkHoldsMove(held, Date.now())) delete this.projectRepoLinks[held._id];
     }),
     // The move and its undo are server runs: nothing is painted here, since the sessions arrive through the sync log and the
     // link row's own run state, marker and count arrive with the run (an optimistic marker would never match the server's).
