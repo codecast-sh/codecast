@@ -340,8 +340,8 @@ person sends it and the run waits. They are declared once, in the checkout:
   auto-deploy and a rollback pause's end all read it (`deployCiRows`,
   convex/deployTargetsCi.ts). An `auto` target with `start = "merge"` goes
   before its verdict instead: at the newest waiting commit whose deciding CI
-  is running or passed (never failed or infra), its send waiting for the
-  verdict itself before it publishes. An `auto` target is checked the moment a
+  is running, passed or not started yet (never failed or infra; `mergePick`),
+  its send waiting for the verdict itself before it publishes. An `auto` target is checked the moment a
   run its deciding CI reads finishes (for a `start = "merge"` target, also the
   moment a run first reports, a rerun included), main moves, or a deploy in
   its repository goes live or fails (`kickAutoDeploy`), and every 10 minutes
@@ -719,7 +719,7 @@ script. They are read only by the CLI; the server's copy leaves them out
 | `ci = "<command>"` | the line-deploy graph's CI station: the deploy sha's verdict before the send (`cast line deploy ci --workflow ci.yml`) |
 | `finish = "<command>"` | the Finish station once live; `$version` is what went out |
 | `deadline = "45m"` | how long a change flow's Deploy stage waits for the target to go live, from when it can first go out, before it calls the deploy stuck; default a day for a target a person or a role sends, 60m for one it sends, 30m for one that deploys itself; at most 24h |
-| `start = "merge"` | an auto target whose `run` sends `$sha` is sent when its commit lands on main, while that commit's CI still runs (the newest waiting commit whose CI is running or passed), and its send waits for the verdict before it publishes (`autoDeployTargetsCore`). Absent, it is sent once CI passed. One send at a time either way |
+| `start = "merge"` | an auto target whose `run` sends `$sha` is sent when its commit lands on main, while that commit's CI still runs or before it starts (the newest waiting commit whose CI is running, passed or not started), and its send waits for the verdict before it publishes (`autoDeployTargetsCore`). Absent, it is sent once CI passed. One send at a time either way |
 
 Targets run side by side except where `after` orders them; a target whose
 `after` failed is not sent. The command exits 1 when any target failed.

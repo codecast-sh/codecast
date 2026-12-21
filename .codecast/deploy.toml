@@ -85,7 +85,8 @@ unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/
 # identity in its login keychain (sd-5228: the certificate never leaves it; GitHub's cut below stands in when it is
 # off), and finalizes on the codecast Linux offload host with the vault's R2 and latest.json keys. `machine` keeps the
 # send on that Mac whichever checkout publishes the targets. `scripts/cut-cli-release.sh` alone is GitHub's path.
-# The send names its commit ($sha): the newest waiting commit whose CI is running or passed (ct-112573).
+# The send names its commit ($sha): the newest waiting commit whose CI is running, passed or not started yet (ct-112573).
+# A red verdict that comes during the cut stops it there.
 run = "scripts/cut-cli-release.sh --runner codecast --mac local --linux host:i-06f5c4ea313ff3584 --deploy-sha $sha"
 start = "merge"
 machine = "76e7d3d6801fca2b"
