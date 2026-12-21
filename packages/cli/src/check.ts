@@ -52,7 +52,7 @@ import { memoryDeath, oomKillCount } from "./repoNeed.js";
 import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativeFrame, isNoNode, noNodeLine, pathWithNode, tscNodeOptions } from "./checkHeap.js";
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
-import { repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
+import { EVICTED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
 import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
 import { readCheckConfig, type CheckProject } from "./checkConfig.js";
@@ -689,7 +689,9 @@ export async function runWatcher(root: string, project: string, tsconfig: string
     child.kill("SIGTERM");
     clearInterval(idle);
   }, 60_000);
-  const stop = (): void => {
+  const stop = (signal: NodeJS.Signals): void => {
+    // An ask waiting on this watcher reads the last line as why it went. An eviction wrote its own before the signal.
+    if (!lastLogLine(dir)?.startsWith(EVICTED_LINE)) console.log(`stopped by ${signal} from outside (${eventsPath()} names who, when cast did)`);
     child.kill("SIGTERM");
     try {
       removeOwnState(dir, process.pid);

@@ -191,6 +191,30 @@ describe("an ask about to answer stale", () => {
     expect(notes.join("\n")).toContain("restarting it from the files alone");
   });
 
+  test("a watcher stopped from outside logs that as its reason, but leaves an eviction's own line last", async () => {
+    const root = makeTree();
+    const bin = path.join(root, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "tsc"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+    const dir = watchDir(root, project.name);
+    for (const evicted of [false, true]) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(dir, { recursive: true });
+      const log = fs.openSync(check.logPath(dir), "a");
+      const w = Bun.spawn([process.execPath, "-e", `await (await import(${JSON.stringify(path.join(import.meta.dir, "check.ts"))})).runWatcher(${JSON.stringify(root)}, "app", ${JSON.stringify(project.tsconfig)})`],
+        { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: log, stderr: log });
+      procs.push(w);
+      await pollUntil(() => readWatchState(dir)?.pid === w.pid, "the watcher to start");
+      // The state is written before the signal handler is in place.
+      await new Promise((r) => setTimeout(r, 1_000));
+      if (evicted) fs.appendFileSync(check.logPath(dir), `${check.EVICTED_LINE} (cap 1)\n`);
+      w.kill("SIGTERM");
+      await w.exited;
+      fs.closeSync(log);
+      expect(check.lastLogLine(dir)).toStartWith(evicted ? check.EVICTED_LINE : "stopped by SIGTERM from outside");
+    }
+  }, 20_000);
+
   test("a watcher still stale after its restart is reported stale, and restarted only once", async () => {
     const root = makeTree();
     leftovers(root);
