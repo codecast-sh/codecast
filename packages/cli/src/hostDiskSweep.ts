@@ -154,7 +154,7 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
     else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
   }
   // The trash of trees destroyed under a worktree lies in that worktree's own root.
-  for (const dir of worktreeRoots(repo)) {
+  for (const dir of await worktreeRoots(repo)) {
     const trash = await sweepTrashAtLowPriority(dir);
     if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${dir}`);
     result.released.push(...trash.swept);

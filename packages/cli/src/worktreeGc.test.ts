@@ -531,6 +531,23 @@ describe("releaseSessionMadeWorktrees", () => {
 });
 
 describe("releaseTree", () => {
+  test("puts the tree back when git cannot prune", async () => {
+    const { repo } = makeRepo();
+    const wt = addWorktree(repo, "held");
+    fs.writeFileSync(path.join(wt, "wip.txt"), "only here");
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "wtgc-bin-"));
+    repos.push(bin);
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *"worktree prune"*) echo "prune refused" >&2; exit 1;; esac\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}:${PATH}`;
+    try {
+      await expect(releaseTree(repo, wt)).rejects.toThrow("prune refused");
+    } finally {
+      process.env.PATH = PATH;
+    }
+    expect(sh(wt, "git", ["status", "--porcelain"])).toContain("wip.txt");
+  });
+
   // ct-52977: `git worktree remove --force` failed halfway and left a checkout in use with 116 tracked files gone.
   test("a release that fails leaves the checkout whole", async () => {
     const { repo } = makeRepo();

@@ -172,7 +172,7 @@ registration and port reservations. The files remain there for at least five
 minutes; later workspace operations anywhere in the repository sweep expired
 trash, including trash left under a worktree that holds worktrees of its own.
 If the rename fails, destroy stops and retains the worktree and reservation for
-retry; if a later step fails, the worktree is put back. Destroying
+retry; if a later step fails, the worktree is put back and its reservation kept. Destroying
 the main checkout's workspace record only releases its state and ports.
 
 ```toml

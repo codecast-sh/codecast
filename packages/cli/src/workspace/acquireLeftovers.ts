@@ -1,9 +1,10 @@
 // What an acquire leaves when it fails or is killed, and how a failure or a retry of the same request removes it
-// (ct-111636), with the argv git helpers acquire shares.
+// (ct-111636), with what a release shares: the record's and the seed's removal, and the argv git helpers.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFileAsync, execFileSync } from "../proc.js";
+import { WIP_REF_PREFIX } from "../wipSnapshot.js";
 import { ownCheckout } from "../worktreeLegacy.js";
 import { WORKSPACES_STATE_DIR, type PersistedWorkspaceState } from "./contract.js";
 import { withPortReservations } from "./portReservations.js";
@@ -87,14 +88,56 @@ export async function removeMade(repoRoot: string, made: { worktree?: string; br
   }
 }
 
-/** Remove a workspace's record, freeing its ports: renamed aside under the reservation lock, deleted after it. */
-export async function dropRecord(repoRoot: string, name: string): Promise<void> {
+export async function pruneWorktrees(repoRoot: string): Promise<void> {
+  await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
+}
+
+/**
+ * Take a workspace's record away, freeing its ports: renamed aside under the reservation lock, for the caller to delete
+ * after it (null when there was none). `finish` runs before the lock is let go, and when it fails the record is back
+ * in place with its ports never offered to another workspace.
+ */
+export async function retireRecord(repoRoot: string, name: string, finish: () => Promise<void> = async () => {}): Promise<string | null> {
   const stateDir = path.join(repoRoot, WORKSPACES_STATE_DIR, name);
   const retiredDir = path.join(repoRoot, WORKSPACES_STATE_DIR, `_released-${randomUUID()}`);
-  const moved = await withPortReservations(repoRoot, async () => {
-    if (!fs.existsSync(stateDir)) return false;
-    fs.renameSync(stateDir, retiredDir);
-    return true;
+  return withPortReservations(repoRoot, async () => {
+    const recorded = fs.existsSync(stateDir);
+    if (recorded) fs.renameSync(stateDir, retiredDir);
+    try {
+      await finish();
+    } catch (err) {
+      if (recorded) fs.renameSync(retiredDir, stateDir);
+      throw err;
+    }
+    return recorded ? retiredDir : null;
   });
-  if (moved) await fs.promises.rm(retiredDir, { recursive: true, force: true });
+}
+
+/** Remove a workspace's record (retireRecord) and its files. */
+export async function dropRecord(repoRoot: string, name: string): Promise<void> {
+  const retired = await retireRecord(repoRoot, name);
+  if (retired) await fs.promises.rm(retired, { recursive: true, force: true });
+}
+
+/** The hidden seed ref namespace (cloud/transfer.ts CLOUD_SEED_REF_PREFIX). */
+const SEED_REF_PREFIX = "refs/codecast/cloud/";
+
+/**
+ * After a seeded worktree is removed: drop its hidden seed ref (a cloud seed,
+ * or a session snapshot fetched by `acquire --from`), and the branch when its
+ * tip still equals the seed base (nothing made there to lose; a branch that
+ * advanced deliberately keeps its unpublished commits). Best effort — a
+ * release must not fail on cleanup.
+ */
+export function dropSeed(repoRoot: string, state: PersistedWorkspaceState): void {
+  if (!state.startPoint?.startsWith(SEED_REF_PREFIX) && !state.startPoint?.startsWith(`${WIP_REF_PREFIX}/`)) return;
+  // A branch still AT the snapshot commit (creation failed before the reset)
+  // holds nothing host-made either: only the laptop's tree, which the laptop has.
+  let snapshot: string | null = null;
+  try { snapshot = resolveCommit(repoRoot, state.startPoint); } catch { /* ref already gone */ }
+  try { gitArgv(repoRoot, ["update-ref", "-d", state.startPoint]); } catch { /* already gone */ }
+  const tip = branchTip(repoRoot, state.branch);
+  if (state.seedBase && tip !== null && (tip === state.seedBase || tip === snapshot)) {
+    try { gitArgv(repoRoot, ["branch", "-D", state.branch]); } catch { /* checked out elsewhere, or gone */ }
+  }
 }
