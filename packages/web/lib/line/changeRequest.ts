@@ -65,7 +65,8 @@ export function parseChangeRequest(body: string): ChangeRequestText {
 
 /** The finder that filed a request, from a problem description's "Opened by a request from union.change-request." line. */
 export function requestSource(description: string): string | null {
-  return /^Opened by a request from (\S+?)\.?\s*$/m.exec(description)?.[1] ?? null;
+  // The description's first line, as causeDescription writes it: a later line that says the same is not this header.
+  return /^Opened by a request from (\S+?)\.?(?:\n|$)/.exec(description)?.[1] ?? null;
 }
 
 /** The product a request came from, as people name it: "union.change-request" reads "Union". */
@@ -74,9 +75,7 @@ export function requestSourceName(source: string): string {
   return head.charAt(0).toUpperCase() + head.slice(1);
 }
 
-const OPENED_BY_REQUEST = /^Opened by a request from /;
-
 /** A problem opened by a person's request, and joined by nothing else. Before its findings sync, its description says so. */
 export function isChangeRequest(task: { description?: string }, signals: ReadonlyArray<{ kind: string }>): boolean {
-  return signals.length ? signals.every((s) => s.kind === "request") : OPENED_BY_REQUEST.test(task.description ?? "");
+  return signals.length ? signals.every((s) => s.kind === "request") : requestSource(task.description ?? "") !== null;
 }
