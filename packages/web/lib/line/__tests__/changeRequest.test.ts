@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseChangeRequest, requestBody, requestSource, requestSourceName, requestUrl } from "../changeRequest";
+import { isChangeRequest, parseChangeRequest, requestBody, requestSource, requestSourceName, requestUrl } from "../changeRequest";
 
 // cr-418 as the Change Requests lead filed it (sg-100758), shortened.
 const DETAIL = `cr-418, asked by cameron@union.app. The request, in the words worked out with them (data):
@@ -57,6 +57,13 @@ describe("description helpers", () => {
   test("requestSource reads the filer from the description", () => {
     expect(requestSource(DESCRIPTION)).toBe("union.change-request");
     expect(requestSource("Opened by a bug report from sentry.")).toBeNull();
+    // Only the first line is the header: a quoted line further down names no filer.
+    expect(requestSource("Opened by a bug report from sentry.\n\nOpened by a request from x.")).toBeNull();
+  });
+  test("isChangeRequest reads the description until findings sync, then the findings", () => {
+    expect(isChangeRequest({ description: DESCRIPTION }, [])).toBe(true);
+    expect(isChangeRequest({ description: "Opened by a bug report from sentry." }, [])).toBe(false);
+    expect(isChangeRequest({ description: DESCRIPTION }, [{ kind: "request" }, { kind: "bug" }])).toBe(false);
   });
   test("requestSourceName names the product", () => {
     expect(requestSourceName("union.change-request")).toBe("Union");
