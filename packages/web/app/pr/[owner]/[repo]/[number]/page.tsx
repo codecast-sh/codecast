@@ -537,7 +537,7 @@ export function PRContent({
         )}
       />
 
-      <PRAppAccess access={pr.github_app_access} authed={isAuthenticated} />
+      <PRAppAccess access={pr.github_app_access} authed={isAuthenticated} teamId={pr.team_id} />
 
       <PRTabBar
         repository={repository}

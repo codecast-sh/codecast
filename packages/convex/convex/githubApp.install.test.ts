@@ -427,6 +427,25 @@ describe("getInstallUrl", () => {
     expect(t.github_app_install_intents).toHaveLength(0);
   });
 
+  test("a pull request's team is the one the intent binds to, not the viewer's active team", async () => {
+    const t = tables();
+    t.teams.push({ _id: "t_second", name: "Second" });
+    t.team_memberships.push({ _id: "tm_v2", user_id: VICTIM, team_id: "t_second", role: "member", joined_at: 1 });
+    const ctx = urlCtx(t, { user_id: VICTIM, team_id: VICTIM_TEAM });
+    const res = await (getInstallUrl as any)._handler(ctx, { scope: "team", team_id: "t_second" });
+    expect(res.ok).toBe(true);
+    expect(t.github_app_install_intents[0]).toMatchObject({ user_id: VICTIM, team_id: "t_second", scope: "team" });
+  });
+
+  test("a team the caller is not in mints no intent", async () => {
+    const t = tables();
+    t.teams.push({ _id: "t_other", name: "Other" });
+    const ctx = urlCtx(t, { user_id: VICTIM, team_id: VICTIM_TEAM });
+    const res = await (getInstallUrl as any)._handler(ctx, { scope: "team", team_id: "t_other" });
+    expect(res.ok).toBe(false);
+    expect(t.github_app_install_intents).toHaveLength(0);
+  });
+
   test("each click mints its own nonce", async () => {
     const t = tables();
     const ctx = urlCtx(t, { user_id: VICTIM, team_id: VICTIM_TEAM });

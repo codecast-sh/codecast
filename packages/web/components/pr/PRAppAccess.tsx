@@ -1,13 +1,12 @@
 // The band under a pull request's header when the team's GitHub App could not serve it: not installed on the
 // repository, or installed and refused. It reads the row (`github_app_access`, set by the webhook that tried), so it
-// paints from the store. The press mints the install URL on the server, as the integrations card does.
+// paints from the store. The press mints the install URL on the server for the pull request's own team, not the viewer's active one.
 import { AlertTriangle } from "lucide-react";
-import { APP_DESCRIPTORS } from "@codecast/shared/contracts";
 import { appAccessMeta } from "../../lib/prView";
-import { useAppConnection } from "../../lib/integrations";
+import { useTeamGithubInstall } from "../../lib/integrations";
 
-export function PRAppAccess({ access, authed }: { access: string | undefined | null; authed: boolean }) {
-  const { connect, busy, error } = useAppConnection(APP_DESCRIPTORS.github, undefined, "team");
+export function PRAppAccess({ access, authed, teamId }: { access: string | undefined | null; authed: boolean; teamId: string | undefined }) {
+  const { connect, busy, error } = useTeamGithubInstall(teamId);
   const meta = appAccessMeta(access);
   if (!meta) return null;
   return (
