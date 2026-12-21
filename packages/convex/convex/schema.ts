@@ -288,6 +288,9 @@ export default defineSchema({
     clear_sessions_on_pr: v.optional(v.union(v.literal("merged"), v.literal("merged_or_closed"))),
     // When the setting was switched on (kept while it stays on): a merge older than this is not one the person asked to clear on.
     clear_sessions_on_pr_at: v.optional(v.number()),
+    // Opt-out of telemetry, personal: while true the server drops this person's daemon logs, error and replay
+    // items at the ingest door and its own analytics events. Absent is off (lib/telemetryOptOut.ts).
+    telemetry_opt_out: v.optional(v.boolean()),
     // Opt-in: after a settle with new assistant text, a cheap model may file
     // silent suggestions for asks buried under later turns. Absent is off.
     ask_observer_enabled: v.optional(v.boolean()),

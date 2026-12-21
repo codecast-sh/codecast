@@ -295,3 +295,17 @@ export async function signPlayerManifest(
   return { replay: row.replay, t0: row.t0, dom_urls, ...(styles.length ? { styles } : {}), expires_at: expiresAt };
 }
 
+
+/** Deletes these chunks from the bucket; the keys it could not delete (a key that is already gone counts as deleted). */
+export async function deleteReplayObjects(bucket: R2Bucket, keys: readonly string[]): Promise<string[]> {
+  const failed: string[] = [];
+  for (const key of keys) {
+    try {
+      const res = await fetch(await r2Presign(bucket, "DELETE", key, 300), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) failed.push(key);
+    } catch {
+      failed.push(key);
+    }
+  }
+  return failed;
+}

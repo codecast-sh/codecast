@@ -1415,6 +1415,16 @@ export const updatePrivacySettings = mutation({
   },
 });
 
+/** Settings > Profile: stop this person's telemetry reaching the server (lib/telemetryOptOut.ts). Off is the field absent. */
+export const setTelemetryOptOut = mutation({
+  args: { enabled: v.boolean() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    await ctx.db.patch(userId, { telemetry_opt_out: args.enabled || undefined });
+  },
+});
+
 // The profile header shape: publicUserCard plus the two fields the profile
 // page reads directly. NEVER return a raw `users` row from a public function —
 // the row carries github_access_token, encryption_master_key and push_token

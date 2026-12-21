@@ -21,6 +21,7 @@ import { scopeOf } from "./lib/ingestScope";
 import { countLanded, patchSourceStats } from "./lib/sourceStats";
 import { ingestUserValidator, replayDomChunkMetaValidator, replayImportRestValidator, replayReadToValidator, replayProviderValidator, replayShapeValidator } from "./ingestSchema";
 import { parseReplayChunkKey, parseReplayDomChunkKey, replaysBucketFromEnv, type R2Bucket } from "./lib/r2";
+import { deleteReplayObjects } from "./lib/replayChunks";
 import { VENDOR_CONVERTER_VERSION, VENDOR_REFRESH_WHYS, needsVendorImport } from "@codecast/shared/contracts/replay";
 import { replayShape, SHAPE_VERSION, type ReplayMatch } from "@codecast/shared/replay";
 import {
@@ -87,6 +88,17 @@ export const recordStyle = internalMutation({
 export const recordChunk = internalMutation({
   args: { source_id: v.id("event_sources"), replay_external_id: v.string(), seq: v.number(), key: v.string(), kind: v.optional(v.union(v.literal("events"), v.literal("dom"))), replace_unlanded: v.optional(v.string()) },
   handler: async (ctx, args) => recordReplayChunk(ctx, await sourceOrThrow(ctx, args.source_id), args.replay_external_id, args.seq, args.key, Date.now(), args.kind ?? "events", args.replace_unlanded),
+});
+
+/** Removes recording chunks from the bucket (a recording whose person opted out); a refusal is tried again with backoff. */
+export const deleteChunks = internalAction({
+  args: { keys: v.array(v.string()), attempt: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const bucket = replaysBucketFromEnv();
+    if (!bucket) return;
+    const failed = await deleteReplayObjects(bucket, args.keys);
+    if (failed.length && args.attempt < 4) await ctx.scheduler.runAfter(30_000 * 2 ** args.attempt, internal.replays.deleteChunks, { keys: failed, attempt: args.attempt + 1 });
+  },
 });
 
 // ── Assembling a recording's timeline ──

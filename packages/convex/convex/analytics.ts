@@ -1,7 +1,9 @@
 import { v } from "convex/values";
 import { createServerAnalytics } from "@platform/analytics/server";
 import { CODECAST_EVENTS, TELEMETRY_DISABLED_VAR } from "@codecast/shared/analytics";
-import { internalAction } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { internalAction, internalQuery } from "./_generated/server";
+import { optedOutAmong } from "./lib/telemetryOptOut";
 
 // Server-side PostHog capture for funnel steps that happen off-browser (CLI
 // auth, daemon connect, first synced session). Same project as the web/mobile
@@ -43,6 +45,30 @@ if (!analytics) {
   console.warn("[analytics] POSTHOG_KEY is unset on this deployment — Convex funnel events go nowhere");
 }
 
+/** Whether the person behind a distinct id opted out of telemetry (users.telemetry_opt_out). An id that is no user's stays in. */
+export const distinctIdOptedOut = internalQuery({
+  args: { distinctId: v.string() },
+  handler: async (ctx, args): Promise<boolean> => (await optedOutAmong(ctx, [args.distinctId])).size > 0,
+});
+
+type CaptureArgs = { event: string; distinctId: string; properties?: unknown };
+
+/**
+ * The one chokepoint of every funnel event: a person who opted out of telemetry is skipped here, so no caller
+ * checks. `send` is the analytics object's capture, absent when this deployment has no key.
+ */
+export async function captureUnlessOptedOut(
+  ctx: { runQuery: (ref: typeof internal.analytics.distinctIdOptedOut, args: { distinctId: string }) => Promise<boolean> },
+  args: CaptureArgs,
+  send: ((event: string, distinctId: string, properties?: Record<string, unknown>) => Promise<void>) | undefined,
+): Promise<boolean> {
+  if (!send || (await ctx.runQuery(internal.analytics.distinctIdOptedOut, { distinctId: args.distinctId }))) return false;
+  // capture swallows its own failures — analytics must never surface errors
+  // to product flows.
+  await send(args.event, args.distinctId, args.properties as Record<string, unknown> | undefined);
+  return true;
+}
+
 // Fire-and-forget: callers schedule this via ctx.scheduler.runAfter(0, ...) so
 // a PostHog outage can never slow down or fail the mutation that emitted it.
 export const capture = internalAction({
@@ -51,9 +77,7 @@ export const capture = internalAction({
     distinctId: v.string(),
     properties: v.optional(v.any()),
   },
-  handler: async (_ctx, args) => {
-    // capture swallows its own failures — analytics must never surface errors
-    // to product flows.
-    await analytics?.capture(args.event, args.distinctId, args.properties);
+  handler: async (ctx, args): Promise<void> => {
+    await captureUnlessOptedOut(ctx, args, analytics?.capture);
   },
 });

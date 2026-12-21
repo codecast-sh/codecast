@@ -124,6 +124,8 @@ export async function handleReplaySign(ctx: any, request: Request, key: string):
       const styleKey = replayStyleKey({ sourceId: String(source._id), day: utcDay(Date.now()), sha256: sign.sha256 });
       const named = await ctx.runMutation(internal.replays.recordStyle, { source_id: source._id, replay_external_id: sign.replay_id, href: sign.href, key: styleKey });
       if (!named.ok) return ingestJson(400, { error: named.reason }, cors);
+      // The person opted out of telemetry: nothing to upload, and nothing is kept (lib/replayWrites.ts).
+      if (named.opted_out) return ingestJson(200, { key: styleKey, upload_url: null, exists: true }, cors);
       const there = await fetch(await r2Presign(bucket, "HEAD", styleKey, REPLAY_LIMITS.signed_url_ttl_s), { method: "HEAD" }).catch(() => null);
       if (there?.ok) return ingestJson(200, { key: styleKey, upload_url: null, exists: true }, cors);
       const putUrl = await r2Presign(bucket, "PUT", styleKey, REPLAY_LIMITS.signed_url_ttl_s, undefined, undefined, { "content-length": String(sign.size) });
@@ -134,6 +136,7 @@ export async function handleReplaySign(ctx: any, request: Request, key: string):
     const record = (replace_unlanded?: string) => ctx.runMutation(internal.replays.recordChunk, { source_id: source._id, replay_external_id: sign.replay_id, seq: sign.seq, key: objectKey, kind: sign.kind, ...(replace_unlanded ? { replace_unlanded } : {}) });
     let recorded = await record();
     if (!recorded.ok) return ingestJson(400, { error: recorded.reason }, cors);
+    if (recorded.opted_out) return ingestJson(200, { key: objectKey, upload_url: null, exists: true }, cors);
     // Append-only: a sequence whose chunk has landed keeps it; one whose upload never landed may be re-signed.
     if (recorded.held) {
       const held = recorded.held;
