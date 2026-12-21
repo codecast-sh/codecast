@@ -738,7 +738,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
     // last left it, so a commit made in the run's worktree in between refuses rather than being written over.
     const branchWas = rebuilt ? await branchAt() : "";
     const { seen, carry } = worktreePath ? await treeCarry(worktreePath, runDir, before) : { seen: null, carry: null };
-    const head = carry?.head ?? (worktreePath ? await git(worktreePath, ["rev-parse", "HEAD"]) : rebuilt ? before.tip : await branchAt().then((at) => (at === NO_BRANCH ? before.tip : at)));
+    const head = carry?.head ?? (worktreePath ? await git(worktreePath, ["rev-parse", "HEAD"]) : rebuilt ? before.tip : await branchAt().then<string>((at) => (at === NO_BRANCH ? before.tip : at)));
     const top = carry?.commit ?? head;
     let change: FrozenChange;
     // Where this refreeze leaves the branch. A named branch's refreeze moves nothing.
