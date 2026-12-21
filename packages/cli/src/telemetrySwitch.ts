@@ -1,6 +1,8 @@
 // The one switch for log uploads. Off when the person opted out of telemetry (the server's `telemetry_opt_out`, which
 // every heartbeat answer carries and the daemon keeps in its state file so a restart honours it before its first beat)
-// or when CODECAST_TELEMETRY_DISABLED is 1 or true. Local logs go to disk either way: only the upload stops.
+// or when CODECAST_TELEMETRY_DISABLED is 1 or true, here or in the shell that last ran `cast start` or `cast restart`
+// (saved as `telemetryEnvDisabled`, since a launchd or systemd daemon never sees that shell). Local logs go to disk
+// either way: only the upload stops.
 // A leaf over the state file, loaded by dynamic import, so the daemon and the CLI both ask the same place.
 import * as fs from "fs";
 import * as path from "path";
@@ -13,7 +15,7 @@ const STATE_FILENAME = "daemon.state";
 // Every log line asks, so the file read is memoised for a moment, as the daemon's own state read is.
 const MEMO_MS = 1_000;
 
-let memo: { file: string; at: number; optOut: boolean } | null = null;
+let memo: { file: string; at: number; stored: boolean } | null = null;
 
 function stateFile(): string {
   return path.join(defaultConfigDir(), STATE_FILENAME);
@@ -28,12 +30,14 @@ function readState(file: string): Record<string, unknown> {
   }
 }
 
+const storedOff = (state: Record<string, unknown>) => state.telemetryOptOut === true || state.telemetryEnvDisabled === true;
+
 function storedOptOut(): boolean {
   const file = stateFile();
-  if (memo && memo.file === file && Date.now() - memo.at < MEMO_MS) return memo.optOut;
-  const optOut = readState(file).telemetryOptOut === true;
-  memo = { file, at: Date.now(), optOut };
-  return optOut;
+  if (memo && memo.file === file && Date.now() - memo.at < MEMO_MS) return memo.stored;
+  const stored = storedOff(readState(file));
+  memo = { file, at: Date.now(), stored };
+  return stored;
 }
 
 /** Whether no log may be uploaded right now. */
@@ -60,8 +64,36 @@ export function noteHeartbeat(reply: unknown, queueFile: string): boolean {
       fs.writeFileSync(file, JSON.stringify(state, null, 2), { mode: 0o600 });
     } catch {}
   }
-  memo = { file, at: Date.now(), optOut: flag };
+  memo = { file, at: Date.now(), stored: storedOff(state) };
   if (!flag || was) return false;
+  try {
+    fs.rmSync(queueFile, { force: true });
+  } catch {}
+  return true;
+}
+
+/**
+ * What `cast start`, `cast restart` and first-run onboarding do with the shell's CODECAST_TELEMETRY_DISABLED: save it in
+ * the state file as `telemetryEnvDisabled` (the daemon's own environment may never hold it), or remove the field when
+ * it is not set there. No other command calls this, and a heartbeat never touches the field. Turning it on also removes
+ * `queueFile`, the persisted upload queue, and returns true so the caller can say so: lines logged before are not sent
+ * after it. Best effort, like every state write.
+ */
+export function saveEnvChoice(queueFile: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const file = stateFile();
+  const state = readState(file);
+  const was = state.telemetryEnvDisabled === true;
+  const now = envDisablesTelemetry(env);
+  if (now === was) return false;
+  if (now) state.telemetryEnvDisabled = true;
+  else delete state.telemetryEnvDisabled;
+  try {
+    fs.writeFileSync(file, JSON.stringify(state, null, 2), { mode: 0o600 });
+  } catch {
+    return false;
+  }
+  memo = { file, at: Date.now(), stored: storedOff(state) };
+  if (!now) return false;
   try {
     fs.rmSync(queueFile, { force: true });
   } catch {}

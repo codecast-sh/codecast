@@ -159,8 +159,7 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { carriedDaemonEnv } from "./telemetryEnv.js";
-import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, syncUserDaemonEnv, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
+import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -1070,6 +1069,14 @@ function ensureDaemonRunning(): void {
   } catch {}
 }
 
+// A launchd or systemd daemon never sees this shell's CODECAST_TELEMETRY_DISABLED, so the commands that start it (cast start,
+// cast restart, first-run onboarding) save the choice in daemon.state for the daemon to read. No other command writes it.
+async function saveTelemetryEnvChoice(): Promise<void> {
+  try {
+    (await import("./telemetrySwitch.js")).saveEnvChoice(path.join(CONFIG_DIR, "log-queue.json"));
+  } catch {}
+}
+
 function startDaemonQuiet(): void {
   if (!daemonSupportedOnPlatform()) return;
   ensureConfigDir();
@@ -1628,7 +1635,6 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
     return;
   }
   ensureConfigDir();
-  carryEnvToSupervisedDaemon();
 
   if (!ensureTmux()) {
     console.log("Session management features (attach, remote control) will be unavailable.\n");
@@ -1784,6 +1790,7 @@ async function runOnboarding(config: Config): Promise<void> {
     console.log("CODECAST_NO_AUTOSTART is set: not starting the daemon here; whatever supervises it starts it.");
   } else if (!isDaemonRunning()) {
     console.log("Starting daemon...");
+    await saveTelemetryEnvChoice();
     startDaemon();
   }
 
@@ -4899,6 +4906,7 @@ program
   .action(async (options: any) => {
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
+    await saveTelemetryEnvChoice();
     startDaemon();
     if (!daemonSupportedOnPlatform() || messagingOnly(readConfig())) process.exit(1); // startDaemon printed why; a script needs the failing status
     // Ensure autostart is configured so daemon restarts on reboot/crash
@@ -5124,7 +5132,7 @@ program
     }
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
-    carryEnvToSupervisedDaemon();
+    await saveTelemetryEnvChoice();
     // Under the user unit nothing stops first: see restartUserDaemonUnit.
     const viaUnit = userUnitRestarts();
     if (!viaUnit) stopDaemon();
@@ -9420,17 +9428,7 @@ function installDaemonLauncherScript(): void {
   const daemonCommand = [executablePath, ...args].map(shellEscapeForSh).join(" ");
   recordLoginShellPath(CONFIG_DIR);
   const loginPathFile = path.join(CONFIG_DIR, LOGIN_PATH_FILENAME);
-  fs.writeFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, buildDaemonLauncherScript({ daemonCommand, loginPathFile, env: carriedDaemonEnv() }), { mode: 0o755 });
-}
-
-// A shell's export never reaches a launchd or systemd supervised daemon, so `cast start` and `cast restart` hand it what
-// it carries (CODECAST_TELEMETRY_DISABLED) through the launcher script or the user unit's drop-in, and take it away
-// again when the variable is no longer set. It applies at the daemon's next start.
-function carryEnvToSupervisedDaemon(): void {
-  try {
-    if (getManagedDaemonPlistPath()) installDaemonLauncherScript();
-    else syncUserDaemonEnv(process.env.HOME, carriedDaemonEnv());
-  } catch {}
+  fs.writeFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, buildDaemonLauncherScript({ daemonCommand, loginPathFile }), { mode: 0o755 });
 }
 
 // Bootstrap the watchdog LaunchAgent AND force its resident loop to start now. The
@@ -9538,7 +9536,6 @@ function setupLinux(disable: boolean): void {
   const execStart = [executablePath, ...args].join(" ");
 
   fs.writeFileSync(servicePath, userDaemonUnit(execStart, home), { mode: 0o644 });
-  syncUserDaemonEnv(home, carriedDaemonEnv());
   console.log("Auto-start enabled");
   console.log(`Systemd service created: ${servicePath}`);
   console.log(`Command: ${execStart}`);
@@ -9677,7 +9674,6 @@ function ensureAutostart(): boolean {
       const { executablePath, args } = getExecutableInfo();
       const execStart = [executablePath, ...args].join(" ");
       fs.writeFileSync(servicePath, userDaemonUnit(execStart, home), { mode: 0o644 });
-      syncUserDaemonEnv(home, carriedDaemonEnv());
       spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" });
       spawnSync("systemctl", ["--user", "enable", "codecast.service"], { stdio: "ignore" });
       return true;

@@ -62,38 +62,6 @@ WantedBy=default.target
 `;
 }
 
-/** The drop-in that gives the user unit what `cast start` was run with, or null when there is nothing to give. */
-export function daemonEnvDropIn(env: Record<string, string>): string | null {
-  const lines = Object.entries(env).filter(([name]) => /^[A-Z_][A-Z0-9_]*$/.test(name)).map(([name, value]) => `Environment="${name}=${value.replace(/["\\\n]/g, "")}"\n`);
-  return lines.length > 0 ? `[Service]\n${lines.join("")}` : null;
-}
-
-/**
- * Keep the user unit's environment drop-in (`codecast.service.d/environment.conf`) equal to `env`: written when there
- * is something to carry, removed when there is not, so unsetting the variable and running `cast start` again undoes it.
- * Takes effect at the unit's next start. Only an installed user unit gets one, and a failure leaves things as they were.
- */
-export function syncUserDaemonEnv(home: string | undefined, env: Record<string, string>, run: UserSystemctl = userSystemctl): boolean {
-  if (process.platform !== "linux" || !home) return false;
-  try {
-    const unit = path.join(home, ".config", "systemd", "user", "codecast.service");
-    if (!fs.existsSync(unit)) return false;
-    const dropIn = path.join(`${unit}.d`, "environment.conf");
-    const wanted = daemonEnvDropIn(env);
-    const current = fs.existsSync(dropIn) ? fs.readFileSync(dropIn, "utf8") : null;
-    if (wanted === current) return false;
-    if (wanted === null) fs.rmSync(dropIn, { force: true });
-    else {
-      fs.mkdirSync(path.dirname(dropIn), { recursive: true });
-      fs.writeFileSync(dropIn, wanted, { mode: 0o644 });
-    }
-    run(["daemon-reload"]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** A user-level codecast.service from before a system unit took over would start a second daemon beside it. */
 export function retireUserDaemonService(): void {
   const servicePath = path.join(process.env.HOME || "", ".config", "systemd", "user", "codecast.service");

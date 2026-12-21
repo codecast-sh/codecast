@@ -79,6 +79,26 @@ describe.each([
   });
 });
 
+describe("the choice cast start saved (review item 4)", () => {
+  test("a daemon with no env var in its own process stays quiet and queues nothing", async () => {
+    fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ telemetryEnvDisabled: true }));
+    expect(process.env.CODECAST_TELEMETRY_DISABLED).toBeUndefined();
+    enqueue(line("while saved off"));
+    expect(queue()).toEqual([]);
+    await flush();
+    sendNow("error", "while saved off");
+    await settle();
+    expect(sent).toEqual([]);
+  });
+
+  test("a heartbeat answer with the flag clear does not lift it", () => {
+    fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ telemetryEnvDisabled: true }));
+    optOut(false);
+    enqueue(line("still off"));
+    expect(queue()).toEqual([]);
+  });
+});
+
 describe("the local log", () => {
   test("still gets the line while uploads are off, and the remote queue does not", () => {
     process.env.CODECAST_TELEMETRY_DISABLED = "1";
