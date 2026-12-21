@@ -5,9 +5,9 @@
  * start/Fix for six hours on a 0-byte lock nobody held (ct-115549).
  *
  * When a git command fails that way, the lock is the worktree's own (`git rev-parse --git-path index.lock`), no process
- * has it open, and it is older than STALE_INDEX_LOCK_MS, the lock is removed, one line on stderr says so, and the
- * command runs once more. Anything else (a fresh lock, one a process holds, a host where holders can't be read) fails
- * as before. The run machinery's git runners all go through here: `defaultExec` (lineMerge.ts), which the stations run
+ * has it open, no git process is working in that worktree, and it is older than STALE_INDEX_LOCK_MS, the lock is
+ * removed, one line on stderr says so, and the command runs once more. Anything else (a fresh lock, one a process
+ * holds, a git still working in the worktree, a host where that can't be read) fails as before. The run machinery's git runners all go through here: `defaultExec` (lineMerge.ts), which the stations run
  * git through, and `git` (wipSnapshot.ts), which flowChange.ts, movedWorktree.ts and `resetAndReinstall`
  * (workspace/reinstall.ts, the reset at a change run's start and Fix) run git through.
  */
@@ -20,58 +20,73 @@ export const STALE_INDEX_LOCK_MS = 2 * 60_000;
 
 const LOCK_EXISTS = /Unable to create '([^']*index\.lock)': File exists/;
 
-/** Whether git's output says a write failed on an existing index.lock. */
-export function failedOnIndexLock(text: string | null | undefined): boolean {
-  return !!text && LOCK_EXISTS.test(text);
-}
+const within = (p: string, dirs: string[]) => dirs.some((d) => p === d || p.startsWith(d + path.sep));
+const realOr = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
 
-/** Whether any process has `file` open: true, false, or null when this host can't tell (no /proc, no lsof). */
-export function lockHeld(file: string): boolean | null {
+/**
+ * Whether `lock` is in use: a process has it open, or a git process is working in one of `dirs` (the worktree and its
+ * git dir). The second matters because git does not keep its lock open the whole time it needs it: `git commit` closes
+ * the fd before running a pre-commit hook and leaves the file, and removing it then fails that commit with "unable to
+ * write new index file" after HEAD has moved. True, false, or null when this host can't tell (no /proc and no lsof, or
+ * a git process whose cwd or fds can't be read).
+ */
+export function lockInUse(lock: string, dirs: string[]): boolean | null {
+  const real = realOr(lock);
+  const places = dirs.map(realOr);
   if (process.platform === "linux" && fs.existsSync("/proc/self/fd")) {
-    let real: string;
-    try { real = fs.realpathSync(file); } catch { return false; }
+    let unreadableGit = false;
     for (const pid of fs.readdirSync("/proc")) {
       if (!/^\d+$/.test(pid)) continue;
+      let comm: string;
+      try { comm = fs.readFileSync(`/proc/${pid}/comm`, "utf-8").trim(); } catch { continue; } // gone
+      const isGit = comm === "git" || comm.startsWith("git-");
+      if (isGit) {
+        try { if (within(fs.readlinkSync(`/proc/${pid}/cwd`), places)) return true; } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") unreadableGit = true; }
+      }
       let fds: string[];
-      try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch { continue; } // gone, or another user's process
+      // Another user's process can't be read. Only a git one could be working on this lock, and then we can't tell.
+      try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch (err) { if (isGit && (err as NodeJS.ErrnoException).code !== "ENOENT") unreadableGit = true; continue; }
       for (const fd of fds) {
         try { if (fs.readlinkSync(`/proc/${pid}/fd/${fd}`) === real) return true; } catch { /* closed meanwhile */ }
       }
     }
-    return false;
+    return unreadableGit ? null : false;
   }
   if (process.platform === "darwin") {
     const lsof = whichBin("lsof");
     if (!lsof) return null;
-    // lsof exits 1 both when nothing has the file open and on its own errors; only an empty, clean answer is a no.
-    const r = spawnSync(lsof, ["-t", "--", file], { encoding: "utf-8", timeout: 15_000 });
-    if (r.status === 0 && r.stdout.trim()) return true;
-    if (r.status === 1 && !r.stdout.trim() && !r.stderr.trim()) return false;
-    return null;
+    // lsof exits 1 both when it finds nothing and on its own errors; only an empty, clean answer is a no.
+    const open = spawnSync(lsof, ["-t", "--", lock], { encoding: "utf-8", timeout: 15_000 });
+    if (open.status === 0 && open.stdout.trim()) return true;
+    if (!(open.status === 1 && !open.stdout.trim() && !open.stderr.trim())) return null;
+    const cwds = spawnSync(lsof, ["-a", "-c", "git", "-d", "cwd", "-Fn"], { encoding: "utf-8", timeout: 15_000 });
+    if (cwds.status === 0) return cwds.stdout.split("\n").some((l) => l.startsWith("n") && within(l.slice(1), places));
+    return cwds.status === 1 && !cwds.stdout.trim() && !cwds.stderr.trim() ? false : null;
   }
   return null;
 }
 
 /**
- * When `output` is git's report of a write that failed on `cwd`'s index.lock, and that lock is stale (nobody has it
- * open, older than STALE_INDEX_LOCK_MS), remove it and say so on stderr. True when it was removed and the write is
+ * When `output` is git's report of a write that failed on `cwd`'s index.lock, and that lock is stale (not in use by
+ * lockInUse's reading, older than STALE_INDEX_LOCK_MS), remove it and say so on stderr. True when it was removed and the write is
  * worth one more try.
  */
 export function clearStaleIndexLock(cwd: string, output: string | null | undefined, env?: NodeJS.ProcessEnv, now = Date.now()): boolean {
   const named = output ? LOCK_EXISTS.exec(output)?.[1] : undefined;
   if (!named) return false;
-  const r = spawnSync("git", ["-C", cwd, "rev-parse", "--git-path", "index.lock"], { encoding: "utf-8", timeout: 15_000, ...(env ? { env } : {}) });
-  if (r.status !== 0) return false;
-  const lock = path.resolve(cwd, r.stdout.trim());
+  const r = spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel", "--git-path", "index.lock"], { encoding: "utf-8", timeout: 15_000, ...(env ? { env } : {}) });
+  const [top, gitPath] = r.stdout?.trim().split("\n") ?? [];
+  if (r.status !== 0 || !top || !gitPath) return false;
+  const lock = path.resolve(cwd, gitPath);
   // Only the worktree's own index lock: a temporary index (GIT_INDEX_FILE) or another repository's is not ours to judge.
   if (path.resolve(cwd, named) !== lock) return false;
   let mtimeMs: number;
   try { mtimeMs = fs.statSync(lock).mtimeMs; } catch { return true; } // gone since git failed: the retry can take it
   const ageMs = now - mtimeMs;
   if (ageMs <= STALE_INDEX_LOCK_MS) return false;
-  if (lockHeld(lock) !== false) return false;
+  if (lockInUse(lock, [top, path.dirname(lock)]) !== false) return false;
   try { fs.unlinkSync(lock); } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false; }
-  console.error(`Removed stale git lock ${lock} (${Math.round(ageMs / 1000)}s old, no process had it open); retrying once`);
+  console.error(`Removed stale git lock ${lock} (${Math.round(ageMs / 1000)}s old, no process had it open and no git was working there); retrying once`);
   return true;
 }
 

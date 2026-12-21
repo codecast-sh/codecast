@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawnSync } from "./proc.js";
+import { childDone, spawn, spawnSync } from "./proc.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { defaultExec } from "./lineMerge.js";
 import { git } from "./wipSnapshot.js";
-import { STALE_INDEX_LOCK_MS, lockHeld } from "./gitIndexLock.js";
+import { STALE_INDEX_LOCK_MS, lockInUse } from "./gitIndexLock.js";
 
 const sh = (cwd: string, ...args: string[]) => {
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8" });
@@ -57,7 +58,7 @@ describe("stale index.lock in a run worktree", () => {
     expect(fs.existsSync(lock)).toBe(false);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain(`Removed stale git lock ${lock}`);
-    expect(errors[0]).toMatch(/\(1[89]\ds old, no process had it open\)/);
+    expect(errors[0]).toMatch(/\(1[89]\ds old, no process had it open and no git was working there\)/);
   });
 
   test("the stations' sync runner recovers the same way", () => {
@@ -84,14 +85,39 @@ describe("stale index.lock in a run worktree", () => {
     leaveLock(STALE_INDEX_LOCK_MS + 60_000);
     const fd = fs.openSync(lock, "r");
     try {
-      expect(lockHeld(lock)).toBe(true);
+      expect(lockInUse(lock, [tree])).toBe(true);
       await expect(git(tree, ["reset", "--quiet", "--hard", "HEAD"])).rejects.toThrow(/File exists/);
       expect(fs.existsSync(lock)).toBe(true);
       expect(errors).toHaveLength(0);
     } finally {
       fs.closeSync(fd);
     }
-    expect(lockHeld(lock)).toBe(false);
+    expect(lockInUse(lock, [tree])).toBe(false);
+  });
+
+  // git commit closes its lock's fd before running a pre-commit hook and leaves the file: no process has it open while
+  // the commit still needs it. Removing it then fails the commit with "unable to write new index file" after HEAD moved.
+  test.if(process.platform === "linux" || process.platform === "darwin")("an old lock whose git commit is still running its hook is left alone", async () => {
+    const release = path.join(root, "release");
+    const hooks = path.join(root, "hooks");
+    fs.mkdirSync(hooks);
+    fs.writeFileSync(path.join(hooks, "pre-commit"), `#!/bin/sh\nwhile [ ! -f '${release}' ]; do sleep 0.05; done\n`, { mode: 0o755 });
+    const commit = spawn("git", ["-C", tree, "-c", `core.hooksPath=${hooks}`, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-a", "-m", "mid-hook"], { stdio: "ignore" });
+    try {
+      await pollUntil(() => fs.existsSync(lock), "the commit's index.lock");
+      const at = new Date(Date.now() - STALE_INDEX_LOCK_MS - 60_000);
+      fs.utimesSync(lock, at, at);
+      expect(lockInUse(lock, [tree, path.dirname(lock)])).toBe(true);
+      const r = defaultExec("git", ["reset", "-q", "--hard", "HEAD"], tree);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain("File exists");
+      expect(fs.existsSync(lock)).toBe(true);
+      expect(errors).toHaveLength(0);
+    } finally {
+      fs.writeFileSync(release, "");
+    }
+    expect(await childDone(commit)).toBe(0);
+    expect(sh(tree, "status", "--porcelain")).toBe("");
   });
 
   test("a failure that is not the worktree's index lock is not retried", () => {
