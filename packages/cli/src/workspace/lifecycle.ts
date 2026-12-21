@@ -48,7 +48,7 @@ import { portExhaustion, withoutPorts } from "./portRelease.js";
 import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { runSetup } from "./setup.js";
-import { moveToTrash, sweepTrashDetached } from "./trash.js";
+import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR } from "./trash.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
 import { branchExists, branchTip, clearLeftover, dropRecord, firstStderrLine, gitArgv, gitFailure, leftoverOf, removeMade, resolveCommit } from "./acquireLeftovers.js";
 import type {
@@ -58,9 +58,6 @@ import type {
   Workspace,
   WorkspaceManifest,
 } from "./types.js";
-
-/** Default location for codecast worktrees within a repo. */
-const WORKTREES_DIR = ".codecast/worktrees";
 
 /** Default branch prefix for codecast-created branches. */
 const BRANCH_PREFIX = "codecast/";
@@ -101,7 +98,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
   if (name === ROOT_WORKSPACE_NAME) {
     throw new Error(`'${ROOT_WORKSPACE_NAME}' is reserved for the main checkout — use cast ws root`);
   }
-  sweepTrashDetached(path.join(repoRoot, WORKTREES_DIR));
+  sweepTrashDetached(worktreeRoots(repoRoot));
   const previous = readState(repoRoot, name);
   const savedInputRoot = previous?.env.CODECAST_WORKSPACE_INPUT_ROOT;
   const inputRoot = savedInputRoot ?? (opts.inputRoot ? fs.realpathSync(opts.inputRoot) : undefined);
@@ -473,12 +470,15 @@ export async function destroyWorkspace(repoRoot: string, name: string, opts: { d
     const tree = path.join(root, name);
     if (path.dirname(tree) !== root || name.startsWith("_")) throw new Error(`'${name}' is not a workspace name`);
     if (!fs.existsSync(tree)) throw new Error(`no workspace record for '${name}', and no folder at ${tree}`);
-    moveToTrash(tree);
-    await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
-    sweepTrashDetached(root);
+    await trashWhile(tree, () => pruneWorktrees(repoRoot));
+    sweepTrashDetached(worktreeRoots(repoRoot));
     return "unrecorded";
   });
 }
+
+const pruneWorktrees = async (repoRoot: string): Promise<void> => {
+  await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
+};
 
 async function releaseWorkspaceUnlocked(repoRoot: string, name: string): Promise<void> {
   const state = setState(repoRoot, name, "destroying");
@@ -518,14 +518,18 @@ async function releaseWorkspaceUnlocked(repoRoot: string, name: string): Promise
   // the trash would carry the link along (ct-49541).
   unlinkSharedDirectories(state.path, state.manifest.setup.share);
 
-  if (!isRootState(repoRoot, state)) {
-    if (fs.existsSync(state.path)) moveToTrash(state.path);
-    await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
+  if (isRootState(repoRoot, state)) {
+    await dropRecord(repoRoot, name);
+  } else {
+    // The prune comes last: git forgets the tree for good there, so a failure before it puts back a working checkout.
+    const finish = async () => {
+      await dropRecord(repoRoot, name);
+      await pruneWorktrees(repoRoot);
+    };
+    await (fs.existsSync(state.path) ? trashWhile(state.path, finish) : finish());
     dropSeed(repoRoot, state);
   }
-
-  await dropRecord(repoRoot, name);
-  sweepTrashDetached(path.join(repoRoot, WORKTREES_DIR));
+  sweepTrashDetached(worktreeRoots(repoRoot));
 }
 
 /** Idempotent re-run of setup to recover a broken workspace. */

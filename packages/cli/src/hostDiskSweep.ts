@@ -33,7 +33,7 @@ import * as path from "node:path";
 import { execFileAsync } from "./proc.js";
 import { LANDED_REF, MOVE_CLONE_RE } from "./remote/session-move.js";
 import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./worktreeGc.js";
-import { removeAtLowPriority, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
+import { removeAtLowPriority, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX, worktreeRoots } from "./workspace/trash.js";
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -139,6 +139,7 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
   const root = path.join(repo, ".codecast", "worktrees");
   let names: string[] = [];
   try { names = fs.readdirSync(root); } catch { return; }
+  const trashedHere = new Set(names.filter((n) => n.startsWith(TRASH_PREFIX)));
   for (const name of names) {
     if (name.startsWith(TRASH_PREFIX)) continue;
     const wt = path.join(root, name);
@@ -152,14 +153,16 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
     if (verdict.action === "released") result.released.push(wt);
     else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
   }
-  const trash = await sweepTrashAtLowPriority(root);
-  if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${root}`);
-  result.released.push(...trash.swept);
-  // A tree this pass released sits in the trash while its background delete runs: it counts as released, never also as kept.
-  const trashedBefore = new Set(names.filter((n) => n.startsWith(TRASH_PREFIX)));
-  for (const p of trash.young) {
-    const name = path.basename(p);
-    if (name.startsWith(SWEEPING_PREFIX)) result.kept.push({ path: p, reason: "an earlier sweep is deleting it" });
-    else if (trashedBefore.has(name)) result.kept.push({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` });
+  // The trash of trees destroyed under a worktree lies in that worktree's own root.
+  for (const dir of worktreeRoots(repo)) {
+    const trash = await sweepTrashAtLowPriority(dir);
+    if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${dir}`);
+    result.released.push(...trash.swept);
+    for (const p of trash.young) {
+      const name = path.basename(p);
+      if (name.startsWith(SWEEPING_PREFIX)) result.kept.push({ path: p, reason: "an earlier sweep is deleting it" });
+      // A tree this pass released from `root` sits in the trash while its background delete runs: it counts as released, never also as kept.
+      else if (dir !== root || trashedHere.has(name)) result.kept.push({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` });
+    }
   }
 }

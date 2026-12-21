@@ -2,7 +2,7 @@
 // root can outlive its record or never have had one (a hand's own `git worktree add`, a killed one): on Dec 1 a Union
 // line host kept 24 such onefix trees, about 21 GB, 17 of them half made with no .git, where git reaches the main
 // checkout. destroy printed "destroyed" for each, exited 0, and left every one in place. Real git throughout.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -122,6 +122,90 @@ describe("cast ws destroy on a name with no workspace record", () => {
     expect(sweepTrashDetached(worktrees(), (_f, _a, removePlain) => removePlain())).toHaveLength(1);
     await pollUntil(() => trash().length === 0, "the detached rm deletes the trashed folder");
     expect(fs.readFileSync(path.join(shared, "dep.js"), "utf8")).toBe("kept");
+  });
+});
+
+// `cast ws destroy` on codecast-browser on Dec 21 left three trees, about 9.5 GB, as trash under the worktrees they were
+// made in: each sweep read only the root of the checkout it ran from, and none ran from those parents again.
+describe("trash of a tree destroyed under a kept worktree", () => {
+  const bare = { skipSetup: true, skipHooks: true, skipPool: true };
+  const longAgo = new Date(Date.now() - 60 * 60_000);
+  const trashUnder = (dir: string) => fs.readdirSync(path.join(dir, ".codecast", "worktrees")).filter((n) => n.startsWith("_trash-"));
+  const nestedDestroyed = async () => {
+    const parent = (await acquireWorkspace(repoRoot, "parent", bare)).workspace.path;
+    const inner = (await acquireWorkspace(parent, "inner", bare)).workspace.path;
+    fs.writeFileSync(path.join(inner, "big.bin"), "bytes");
+    expect(await destroy("inner", parent)).toMatchObject({ code: 0, stdout: "destroyed: inner" });
+    const [left] = trashUnder(parent);
+    return { parent, left: path.join(parent, ".codecast", "worktrees", left!) };
+  };
+
+  test("goes with a later destroy in the main checkout, once past its grace; the parent stays", async () => {
+    const { parent, left } = await nestedDestroyed();
+    await acquireWorkspace(repoRoot, "other", bare);
+    expect(await destroy("other")).toMatchObject({ code: 0 });
+    expect(fs.existsSync(path.join(left, "big.bin"))).toBe(true); // within its grace: recoverable
+    fs.utimesSync(left, longAgo, longAgo);
+    await acquireWorkspace(repoRoot, "another", bare);
+    expect(await destroy("another")).toMatchObject({ code: 0 });
+    await pollUntil(() => trashUnder(parent).length === 0, "the nested trash is deleted");
+    expect(fs.existsSync(path.join(parent, "README.md"))).toBe(true);
+  }, 60_000);
+
+  test("an operation in the nested checkout sweeps the main checkout's trash too", async () => {
+    const parent = (await acquireWorkspace(repoRoot, "parent", bare)).workspace.path;
+    await acquireWorkspace(repoRoot, "gone", bare);
+    await destroyWorkspace(repoRoot, "gone");
+    for (const t of trash()) fs.utimesSync(path.join(worktrees(), t), longAgo, longAgo);
+    await acquireWorkspace(parent, "inner", bare);
+    await pollUntil(() => trash().length === 0, "the main checkout's trash is deleted");
+  }, 60_000);
+});
+
+describe("a destroy that fails after its tree left its place", () => {
+  const bare = { skipSetup: true, skipHooks: true, skipPool: true };
+
+  test("puts a recorded tree back as a working checkout, uncommitted work and all, and a retry destroys it", async () => {
+    const { workspace } = await acquireWorkspace(repoRoot, "held", bare);
+    fs.writeFileSync(path.join(workspace.path, "wip.txt"), "only here");
+    const rename = fs.renameSync;
+    const fault = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to).includes("_released-")) throw new Error("record held");
+      return rename(from, to);
+    });
+    try {
+      await expect(destroyWorkspace(repoRoot, "held")).rejects.toThrow("record held");
+    } finally {
+      fault.mockRestore();
+    }
+    expect(trash()).toEqual([]);
+    expect(execFileSync("git", ["-C", workspace.path, "status", "--porcelain"], { encoding: "utf-8" })).toContain("wip.txt");
+    expect(readState(repoRoot, "held")).not.toBeNull();
+    expect(await destroyWorkspace(repoRoot, "held")).toBe("released");
+    expect(fs.existsSync(workspace.path)).toBe(false);
+  });
+
+  test("puts the tree back when git cannot prune, recorded or not", async () => {
+    const recorded = (await acquireWorkspace(repoRoot, "recorded", bare)).workspace.path;
+    const loose = path.join(worktrees(), "loose");
+    git("worktree", "add", "-q", "-b", "codecast/loose", loose);
+    const bin = path.join(repoRoot, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ "$1 $2" = "worktree prune" ] && { echo "prune refused" >&2; exit 1; }\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}:${PATH}`;
+    try {
+      for (const [name, tree] of [["recorded", recorded], ["loose", loose]] as const) {
+        fs.writeFileSync(path.join(tree, "wip.txt"), "only here");
+        await expect(destroyWorkspace(repoRoot, name)).rejects.toThrow("prune refused");
+        expect(execFileSync("git", ["-C", tree, "status", "--porcelain"], { encoding: "utf-8" })).toContain("wip.txt");
+      }
+    } finally {
+      process.env.PATH = PATH;
+    }
+    expect(trash()).toEqual([]);
+    for (const name of ["recorded", "loose"]) expect(await destroyWorkspace(repoRoot, name)).toBe("unrecorded");
+    expect(trash()).toHaveLength(2);
   });
 });
 
