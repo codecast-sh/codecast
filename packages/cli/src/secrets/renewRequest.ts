@@ -8,6 +8,15 @@ import { apiPost, type PublishDeps } from "../castApi.js";
 import { fmt } from "../colors.js";
 import { emit, fail } from "../externalDataCli.js";
 
+/** The request flags a renewal cannot honour: it replaces a stored value in place, so the secret keeps its kind, env, sites, workspace and access. */
+const NEW_SECRET_FLAGS = [["kind", "--kind"], ["env", "--env"], ["site", "--site"], ["only", "--only"], ["team", "--team"], ["personal", "--personal"]] as const;
+
+/** Refuse a renewal that names a flag only a new request uses, before anything is sent, rather than drop it. */
+export function refuseNewSecretFlags(name: string, o: Record<string, unknown>) {
+  const given = NEW_SECRET_FLAGS.filter(([k]) => { const v = o[k]; return Array.isArray(v) ? v.length > 0 : v !== undefined && v !== false; }).map(([, flag]) => flag);
+  if (given.length) fail(`${given.join(" and ")} ${given.length === 1 ? "sets" : "set"} up a new secret: --renew replaces ${name}'s value in place and keeps its kind, env, sites, workspace and access, which a person who manages it changes on the Vault page`);
+}
+
 export async function renewRequest(
   deps: PublishDeps,
   name: string,
