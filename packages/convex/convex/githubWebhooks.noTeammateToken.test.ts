@@ -274,3 +274,22 @@ describe("what a teammate's linked session can reach", () => {
     expect(calls.map((c) => c.auth)).toEqual([`Bearer ${APP_TOKEN}`]);
   });
 });
+
+describe("the pull request row", () => {
+  const sync = (f: ReturnType<typeof setup>, extra: Record<string, unknown>) => call(syncPRFromGitHub, { db: f.db }, {
+    team_id: "team_1", github_pr_id: 555, repository: REPO, number: 12, title: "t", body: "", state: "open",
+    author_github_username: "author", created_at: 1, updated_at: 5, ...extra,
+  });
+
+  test("a sync that read with the installation token clears the missing-App state", async () => {
+    const f = setup({ installed: true, access: "none" });
+    await sync(f, { app_served: true });
+    expect(f.row().github_app_access).toBeUndefined();
+  });
+
+  test("a sync that did not say the App served leaves the state alone", async () => {
+    const f = setup({ installed: true, access: "none" });
+    await sync(f, {});
+    expect(f.row().github_app_access).toBe("none");
+  });
+});

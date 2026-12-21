@@ -151,6 +151,8 @@ export const syncPRFromGitHub = internalMutation({
       v.literal("merged")
     ),
     author_github_username: v.string(),
+    // The caller read GitHub with the team's installation token, so the App serves this repository now.
+    app_served: v.optional(v.boolean()),
     author_avatar_url: v.optional(v.string()),
     head_ref: v.optional(v.string()),
     base_ref: v.optional(v.string()),
@@ -193,8 +195,7 @@ export const syncPRFromGitHub = internalMutation({
     };
 
     if (existing) {
-      // This sync ran on an installation token, so the App serves the repository now.
-      if (existing.github_app_access) await ctx.db.patch(existing._id, { github_app_access: undefined });
+      if (args.app_served && existing.github_app_access) await ctx.db.patch(existing._id, { github_app_access: undefined });
       // A webhook may have moved the row past what the list says (a merge that
       // landed between the list call and this write); never rewind it.
       if (existing.updated_at > args.updated_at) return { pr_id: existing._id, created: false };

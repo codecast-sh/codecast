@@ -1017,6 +1017,7 @@ async function ingestPull(
       body: pull.body,
       state: pull.merged_at ? "merged" : pull.state === "open" ? "open" : "closed",
       author_github_username: pull.author_login ?? "unknown",
+      app_served: true,
       author_avatar_url: pull.author_avatar_url,
       head_ref: pull.head_ref,
       base_ref: pull.base_ref,
