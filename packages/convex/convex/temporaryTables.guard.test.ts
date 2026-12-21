@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import schema from "./schema";
 import { temporaryPlan } from "./lib/temporaryPurge";
 import { TEMPORARY_KEPT, TEMPORARY_SCRUBBED, TEMPORARY_TRACES } from "./lib/temporaryTables";
+import { TRACE_FIELDS } from "./lib/temporaryFields";
 import type { PurgeNode } from "./lib/purgeTree";
 
 const tables = (schema as any).tables as Record<string, any>;
@@ -63,7 +64,16 @@ const named = Object.entries(tables).flatMap(([name, t]) => {
 });
 
 const purged = new Set<string>();
-const walk = (n: PurgeNode) => { purged.add(n.table); n.children?.forEach(walk); };
+// The fields the purge plan finds a table's rows by: the others on the same table can still name a session.
+const purgedBy = new Map<string, Set<string>>();
+const walk = (n: PurgeNode) => {
+  purged.add(n.table);
+  const used = purgedBy.get(n.table) ?? new Set<string>();
+  used.add(n.field);
+  if (n.then) used.add(n.then.field);
+  purgedBy.set(n.table, used);
+  n.children?.forEach(walk);
+};
 temporaryPlan(["a-session-id"]).forEach(walk);
 
 describe("every table that names a session", () => {
@@ -88,8 +98,8 @@ describe("every table that names a session", () => {
     expect(missing).toEqual([]);
   });
 
-  test("a trace is never also purged, except a table whose own delivered rows are content and the runner's own owner and grant rows", () => {
-    expect(Object.keys(TEMPORARY_TRACES).filter((t) => purged.has(t)).sort()).toEqual(["conversation_read_grants", "pending_messages", "session_owners"]);
+  test("a trace is never also purged, except a table whose own delivered rows are content, the observer's suggestions and the runner's own owner and grant rows", () => {
+    expect(Object.keys(TEMPORARY_TRACES).filter((t) => purged.has(t)).sort()).toEqual(["conversation_read_grants", "pending_messages", "session_decisions", "session_owners"]);
   });
 
   test("a table is in one list only", () => {
@@ -106,5 +116,32 @@ describe("every table that names a session", () => {
 
   test("a trace that no index can find is caught where it is written, and says so", () => {
     expect(Object.entries(TEMPORARY_TRACES).filter(([, t]) => !t.index && !t.write)).toEqual([]);
+  });
+});
+
+// A table-level list cannot see a second column that names a session on a table already listed, which is how a pointer in an
+// unclassified field got through (an error group's fix session, a handoff, a workflow's primary session). Every field that
+// can hold a session id on a trace table, and every extra one on a purged table, is decided in lib/temporaryFields.ts.
+describe("every field that names a session", () => {
+  const fieldsOf = (n: { name: string; conv: string[]; sessions: string[] }) => [...new Set([...n.conv, ...n.sessions])].map((f) => `${n.name}.${f}`);
+  const wanted = named.flatMap((n) => {
+    if (n.name in TEMPORARY_TRACES) return fieldsOf(n);
+    const used = purgedBy.get(n.name);
+    return used ? fieldsOf(n).filter((k) => !used.has(k.slice(n.name.length + 1))) : [];
+  });
+
+  test("is classified, so a new column that can point at a session fails here until someone decides", () => {
+    expect(wanted.length).toBeGreaterThan(80);
+    expect(wanted.filter((k) => !(k in TRACE_FIELDS))).toEqual([]);
+  });
+
+  test("the four pointers a table-level list missed are classified as found", () => {
+    for (const k of ["event_groups.fix_conversation_id", "conversations.handed_off_from_conversation_id", "workflow_runs.primary_conversation_id", "chat_messages.bound_session_id"]) expect(TRACE_FIELDS[k]).toMatch(/^found:/);
+  });
+
+  test("every classified field is a real one, with a prefix that says what it is", () => {
+    const real = new Set(named.flatMap(fieldsOf));
+    expect(Object.keys(TRACE_FIELDS).filter((k) => !real.has(k))).toEqual([]);
+    expect(Object.entries(TRACE_FIELDS).filter(([, why]) => !/^(found|purged|away|open): .{8,}/.test(why))).toEqual([]);
   });
 });

@@ -38,7 +38,7 @@ export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
   session_decisions: { reason: "decision", index: true, write: true, note: "a `cast decide` card the session asked, or a card posted on it (approval, priority, areas): decision_inbox, stacks, trial cards, re-explains, grants and teams.decision_areas hold its id. The observer's own suggestions (status suggested) are no trace: they have no inbox row and are purged with the session" },
   chat_messages: { reason: "chat", index: true, write: true, note: "a chat message the session wrote (origin_session_id), or one that mentions, forks or binds it" },
   message_shares: { reason: "share", index: false, write: true, note: "a link that shares one of the session's messages" },
-  event_groups: { reason: "task", index: false, write: true, note: "an event group the session was sent to fix" },
+  event_groups: { reason: "task", index: true, write: true, note: "an event group the session was sent to fix (fix_conversation_id: setGroupFix calls makePermanent, by_fix_conversation finds it for a group that went quiet earlier)" },
   project_updates: { reason: "project", index: false, write: true, note: "a project update written from the session" },
   project_update_comments: { reason: "project", index: false, write: true, note: "a comment on a project update written from the session" },
   session_owners: { reason: "teammate", index: true, write: true, note: "an owner row for anyone but the runner: a handoff, a claim, a role seat" },

@@ -4,7 +4,7 @@ import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { Id } from "./_generated/dataModel";
 import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { canAccessConversation, canAccessCommit, makePermanent } from "./lib/access";
+import { canAccessConversation, canAccessCommit, makePermanent, temporaryRowOf } from "./lib/access";
 import { isConversationTeamVisible } from "./privacy";
 import { markCommitDirty } from "./lib/changesDirty";
 import { verifyApiToken } from "./apiTokens";
@@ -115,6 +115,13 @@ export const markSessionCommitted = mutation({
     const id = ctx.db.normalizeId("conversations", args.conversation_id);
     const conv = id ? await ctx.db.get(id) : null;
     if (!conv || String(conv.user_id) !== String(userId)) return { permanent: false };
+    // A session that was never temporary has no row to turn permanent. The trailer is stamped before anything is pushed, so
+    // it is recorded as a permanent row: marking the session temporary later is refused, as for any trace.
+    if (!(await temporaryRowOf(ctx, conv._id))) {
+      const now = Date.now();
+      await ctx.db.insert("temporary_sessions", { user_id: conv.user_id, conversation_id: conv._id, session_id: conv.session_id, phase: "permanent", created_at: now, permanent_at: now, permanent_reason: "commit", notice_seen_at: now });
+      return { permanent: false };
+    }
     return { permanent: await makePermanent(ctx, conv._id, "commit") };
   },
 });

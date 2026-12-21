@@ -28,9 +28,10 @@ const ARMED = new Set(["scheduled", "running", "paused"]);
 const created = (table: string) => (conv: Doc<"conversations">, markedAt: number | undefined): Range => ({ table, index: "by_creation_time", eqs: [], key: "_creationTime", from: conv._creationTime, ...(markedAt !== undefined ? { to: markedAt } : {}) });
 const owned = (table: string) => (conv: Doc<"conversations">): Range => ({ table, index: "by_user_id", eqs: [["user_id", conv.user_id]], key: "_creationTime" });
 const ofTeam = (table: string) => (conv: Doc<"conversations">): Range | null => (conv.team_id ? { table, index: "by_team_id", eqs: [["team_id", conv.team_id]], key: "_creationTime" } : null);
-const onPlan = (r: any, w: Who) => (listed(r.session_ids, w.names) || w.names(r.current_session_id) || w.names(r.review_verdict?.by_conversation_id) ? "plan" as const : null);
+const logged = (r: any, w: Who) => ["progress_log", "decision_log", "discoveries", "entries"].some((f) => Array.isArray(r[f]) && r[f].some((e: any) => w.names(e?.session_id)));
+const onPlan = (r: any, w: Who) => (listed(r.session_ids, w.names) || w.names(r.current_session_id) || w.names(r.review_verdict?.by_conversation_id) || logged(r, w) ? "plan" as const : null);
 const onTask = (r: any, w: Who) => (listed(r.conversation_ids, w.names) || w.names(r.review_verdict?.by_conversation_id) ? "task" as const : null);
-const onDoc = (r: any, w: Who) => (w.names(r.conversation_id) || listed(r.related_conversation_ids, w.names) ? "doc" as const : null);
+const onDoc = (r: any, w: Who) => (w.names(r.conversation_id) || listed(r.related_conversation_ids, w.names) || w.names(r.content_writer?.session) || logged(r, w) ? "doc" as const : null);
 const listed = (list: unknown, names: Who["names"]) => Array.isArray(list) && list.some(names);
 
 /** The task or plan a short id in the session's own words names, and whether it lists the session (addMessage appended it). */
@@ -63,7 +64,6 @@ const STEPS: ReadonlyArray<Step> = [
       return null;
     },
   },
-  { name: "event_groups", range: (c) => ({ table: "event_groups", index: "by_last_seen", eqs: [], key: "last_seen", from: c.started_at ?? c._creationTime }), hit: (r, w) => (w.names(r.fix_conversation_id) ? "task" : null) },
   { name: "project_updates", range: created("project_updates"), hit: (r, w) => (w.names(r.conversation_id) ? "project" : null) },
   { name: "project_update_comments", range: created("project_update_comments"), hit: (r, w) => (w.names(r.conversation_id) ? "project" : null) },
   // Rows of any owner: a teammate's plan or task may list the session, and the row can be older than the session.

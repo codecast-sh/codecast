@@ -8,6 +8,7 @@ import { syncOutboxTables } from "./syncOutboxSchema";
 import { pushReceiptTables } from "./pushReceiptsSchema";
 import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
+import { temporarySessionTables } from "./temporarySessionsSchema";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -897,16 +898,6 @@ export default defineSchema({
     // Upsert / restore for one viewer and one session.
     .index("by_user_conversation", ["user_id", "conversation_id"]),
 
-  // A session its owner deleted (sessionDelete.ts). The transcript still sits
-  // on their machine, and the daemon recreates a conversation it finds missing,
-  // so createConversation refuses a session_id listed here for that user.
-  deleted_sessions: defineTable({
-    user_id: v.id("users"),
-    session_id: v.string(),
-    conversation_id: v.string(),
-    deleted_at: v.number(),
-  }).index("by_user_session", ["user_id", "session_id"]),
-
   conversations: defineTable({
     user_id: v.id("users"),
     // Created for a session that started more than HISTORY_IMPORT_INBOX_MS
@@ -1265,7 +1256,7 @@ export default defineSchema({
     // opens or the agent pins (shared isDimmed derives it; a stale stamp is inert).
     inbox_dimmed_at: v.optional(v.number()),
     inbox_killed_at: v.optional(v.number()),
-    // Set when a temporary session expired (temporarySessions): every read hides the row until Keep clears it.
+    // Set when a temporary session expired (lib/temporarySessions): access checks, isRunLog and the inbox projection hide the row until Keep clears it. A list that reads this table directly must test isExpiredTemporary itself.
     temporary_expired_at: v.optional(v.number()),
     // A Close (web/phone): equal to the inbox_dismissed_at it stamped while the
     // row stays closed (shared isClosedSession). Never cleared: an un-hide clears
@@ -9744,6 +9735,7 @@ export default defineSchema({
   ...pushReceiptTables,
   ...projectRepoLinkTables,
   ...conversationPageTables,
+  ...temporarySessionTables,
   sync_heads: defineTable({
     scope_key: v.string(),
     position: v.number(),
@@ -10093,6 +10085,7 @@ export default defineSchema({
     // A session's open "thinking" rows (chatSessionReplies): found when its
     // reply lands or its turn ends, without scanning the channel.
     .index("by_origin_session_status", ["origin_session_id", "agent_status"])
+    .index("by_bound_session", ["bound_session_id"])
     // The open round whose floor a session holds: found when its turn ends.
     .index("by_round_floor_session", ["round.floor_session_id"])
     // A Slack event about a line WE posted (a reply under it, a reaction, an

@@ -66,7 +66,14 @@ export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessi
   if (await first(ctx, "conversations", "by_spawned_by", "spawned_by_conversation_id", id)) return "child_session";
   if (await first(ctx, "conversations", "by_handed_off_from", "handed_off_from_conversation_id", id)) return "child_session";
   if (await first(ctx, "conversations", "by_forked_from", "forked_from", id)) return "fork";
+  // Pointers the other way: what this row's own fields say about who points at it. A session another one handed off to is
+  // pointed at by the source's handed_off_to_conversation_id, one forked from a comment by that comment's fork_conversation_id,
+  // and one that belongs to a workflow run by the run's node, primary and waiting-on fields.
+  if (conv.handed_off_from_conversation_id) return "child_session";
+  if (conv.comment_fork_parent) return "fork";
+  if (conv.workflow_run_id) return "workflow";
   if (await first(ctx, "workflow_runs", "by_spawner", "spawner_conversation_id", id)) return "child_session";
+  if (await first(ctx, "event_groups", "by_fix_conversation", "fix_conversation_id", id)) return "task";
   if (await first(ctx, "tasks", "by_created_from_conversation", "created_from_conversation", id)) return "task";
   if (await first(ctx, "tasks", "by_first_linked_conversation", "first_linked_conversation", id)) return "task";
   if (await first(ctx, "agent_tasks", "by_created_by_conversation", "created_by_conversation_id", id)) return "task";
@@ -92,6 +99,7 @@ export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessi
   }
   for (const sid of sessionIdsOf(conv, earlierSessionIds)) {
     if (await first(ctx, "chat_messages", "by_origin_session_status", "origin_session_id", sid)) return "chat";
+    if (await first(ctx, "chat_messages", "by_bound_session", "bound_session_id", sid)) return "chat";
   }
   if (await first(ctx, "conversations", "by_restored_from", "restored_from_conversation_id", String(id))) return "fork";
   return null;
