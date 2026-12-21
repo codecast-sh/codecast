@@ -1,0 +1,93 @@
+/**
+ * Whether a script a session ran wrote a file its call does not name (attribute.ts).
+ *
+ * That the file was saved while the script ran proves nothing in a shared checkout: other sessions, people and dev
+ * servers save files at every moment. One session that spent hours in `sleep 540` was credited with twenty files of
+ * other sessions' work, and lost its own generator's output because someone else's command always ran beside it
+ * (ct-116144). So the run has to be tied to the file, by any of:
+ *
+ *   the script's text     it writes files, and it or a module it imports names this one's path
+ *   its own directory     it writes this file's type beside itself (a fixture generator)
+ *   its operands          a formatter given the file or its directory, a script that writes given the file
+ *
+ * A run whose output says it wrote a path is read with the transcript (saidWritten), and needs no save time.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { programRuns, shellWritePaths, type ProgramRun } from "./shellWrites.js";
+
+/** A line that writes a file, in the languages scripts here are written in. */
+const WRITES = /\b(?:writeFile|appendFile|writeFileSync|appendFileSync|createWriteStream|copyFile|copyFileSync|cpSync|rename|renameSync|write_text|write_bytes)\s*\(|\bBun\.write\s*\(|\bopen\([^)\n]*,\s*(?:mode\s*=\s*)?["'][wax]/;
+const OWN_DIR = /import\.meta\.(?:dir|url|path|filename|dirname)|__dirname|__filename|__file__/;
+const MAX_SCRIPT_BYTES = 512 * 1024;
+
+function read(file: string): string | null {
+  try {
+    const st = fs.statSync(file);
+    return st.isFile() && st.size <= MAX_SCRIPT_BYTES ? fs.readFileSync(file, "utf-8") : null;
+  } catch { return null; }
+}
+
+/** The strings a script holds. */
+const literals = (text: string) => [...text.matchAll(/(["'`])([^"'`\n]{1,300})\1/g)].map((m) => m[2]);
+
+/** The text of the modules a script imports by relative path, one level deep: a generator often keeps its output paths there. */
+function importsOf(file: string, text: string): string[] {
+  return [...text.matchAll(/\bfrom\s*["'](\.{1,2}\/[^"']+)["']/g)].flatMap((m) => {
+    const at = path.resolve(path.dirname(file), m[1].replace(/\.js$/, ""));
+    for (const f of [at, `${at}.ts`, `${at}.tsx`, `${at}.js`, `${at}.mjs`]) { const t = read(f); if (t !== null) return [t]; }
+    return [];
+  });
+}
+
+/** Whether a path written out in code (`packages/web/x.ts`, `./out/x.json`, `src/**\/*.ts`) names `rel`, read from the root, the script's directory or where it ran. */
+function names(lit: string, root: string, rel: string, dirs: string[]): boolean {
+  // One segment alone (`package.json`, `*.ts`) is too common a string to name one file.
+  if (!lit.replace(/^(?:\.{1,2}\/)+/, "").includes("/") && !/^\.{1,2}\//.test(lit)) return false;
+  if (/[*?]/.test(lit)) return !/^[*]/.test(lit) && dirs.some((d) => { const g = path.relative(root, path.resolve(d, lit)); return !g.startsWith("..") && !g.startsWith("*") && new Bun.Glob(g).match(rel); });
+  return dirs.some((d) => path.resolve(d, lit) === path.join(root, rel));
+}
+
+/** Whether the script at `file`, run from `dir`, wrote `rel`, from its text; `args` are its operands. */
+function scriptWrote(root: string, file: string, dir: string, args: string[], rel: string): boolean {
+  // Only a script in this checkout is read: a path elsewhere may sit on a disk or mount that is slow to answer.
+  if (path.relative(root, file).startsWith("..")) return false;
+  const text = read(file);
+  if (text === null) return false;
+  const target = path.join(root, rel);
+  // A shell script's text says which paths it writes; the rest it names it reads or runs.
+  if (/\.(?:sh|bash|zsh)$/.test(file)) return shellWritePaths(text, dir).some((w) => path.resolve(w.dir, w.path) === target);
+  if (!WRITES.test(text)) return false;
+  if (args.some((a) => path.resolve(dir, a) === target)) return true;
+  const dirs = [root, path.dirname(file), dir];
+  if (literals(text).some((l) => names(l, root, rel, dirs))) return true;
+  if (importsOf(file, text).some((t) => literals(t).some((l) => names(l, root, rel, [root])))) return true;
+  if (path.dirname(file) !== path.dirname(target) || !OWN_DIR.test(text)) return false;
+  const [base, ext] = [path.basename(rel), path.extname(rel)];
+  // The type alone (`.json`, `${name}.json`), on a line that writes: another file's whole name (`cases.json`) is not one.
+  const typed = (x: string) => !!ext && (x === ext || x.endsWith(`}${ext}`));
+  return text.split("\n").some((l) => literals(l).some((x) => x === base || x.endsWith(`/${base}`) || (WRITES.test(l) && typed(x))));
+}
+
+/** Whether `run` is tied to `rel` (the header). The caller has checked that the file was saved while it ran. */
+export function runWrote(root: string, run: ProgramRun, rel: string, depth = 0): boolean {
+  if (run.kind === "file") return scriptWrote(root, path.resolve(run.dir, run.script), run.dir, run.args, rel);
+  if (run.kind === "formatter") {
+    const target = path.join(root, rel);
+    return run.args.some((a) => { const at = path.resolve(run.dir, a); return at === target || (at !== root && !path.relative(root, at).startsWith("..") && target.startsWith(`${at}/`)); });
+  }
+  // A package script is what the nearest package.json that has it says it runs.
+  if (depth > 3) return false;
+  for (let d = run.dir; !path.relative(root, d).startsWith(".."); d = path.dirname(d)) {
+    let body: unknown;
+    try { body = JSON.parse(read(path.join(d, "package.json")) ?? "{}").scripts?.[run.script]; } catch {}
+    if (typeof body === "string") return programRuns(body, d).some((r) => runWrote(root, { ...r, args: [...r.args, ...run.args] }, rel, depth + 1));
+    if (path.dirname(d) === d) break;
+  }
+  return false;
+}
+
+/** The paths a run's output says it wrote (`wrote packages/web/x.ts`, `Generated: ./y.json`), as printed. */
+export function saidWritten(output: string): string[] {
+  return [...output.matchAll(/(?:^|\s)(?:wrote|written|generated|regenerated)(?:\s+to)?:?\s+["'`]?([^\s"'`,;:]*\/[^\s"'`,;:]+)/gim)].map((m) => m[1].replace(/\.$/, ""));
+}
