@@ -52,7 +52,7 @@ import { memoryDeath, oomKillCount } from "./repoNeed.js";
 import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativeFrame, isNoNode, noNodeLine, pathWithNode, tscNodeOptions } from "./checkHeap.js";
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
-import { repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
+import { EVICTED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
 import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
 import { readCheckConfig, type CheckProject } from "./checkConfig.js";
@@ -689,7 +689,12 @@ export async function runWatcher(root: string, project: string, tsconfig: string
     child.kill("SIGTERM");
     clearInterval(idle);
   }, 60_000);
-  const stop = (): void => {
+  // tsc ended by itself and its reason is logged. launchd then signals the watcher too, as it unloads its own job.
+  let ending = false;
+  const stop = (signal: NodeJS.Signals): void => {
+    // An ask waiting on this watcher reads the last line as why it went, so a reason already there stays last: tsc's
+    // own, or the one an eviction wrote before its signal.
+    if (!ending && !lastLogLine(dir)?.startsWith(EVICTED_LINE)) console.log(`stopped by ${signal} from outside (${eventsPath()} names who, when cast did)`);
     child.kill("SIGTERM");
     try {
       removeOwnState(dir, process.pid);
@@ -701,6 +706,7 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   process.on("SIGINT", stop);
   await new Promise<void>((resolve) => {
     child.on("exit", (code, signal) => {
+      ending = true;
       console.log(`tsc exited (${signal ?? `code ${code}`}); its last lines:\n${[...tail, rest].filter((l) => l && !isNativeFrame(l)).join("\n")}`);
       // The last line is what an asker reads: a memory kill says so, with the machine's numbers.
       const killed = memoryDeath({ what: `the ${project} typecheck (tsc)`, killed: signal === "SIGKILL", oomBefore, oomAfter: oomKillCount(), repoRoot: root });
@@ -716,6 +722,7 @@ export async function runWatcher(root: string, project: string, tsconfig: string
     // this, never exit: without it the watcher would wait forever with a pass
     // marked in flight, and every ask would wait on it.
     child.on("error", (err) => {
+      ending = true;
       const missing = (err as NodeJS.ErrnoException).code === "ENOENT" && !own;
       console.log(missing
         ? `tsc did not start: this tree has no TypeScript installed (its dependencies are missing) and none is on PATH. Install them (the setup install in .codecast/workspace.toml, e.g. bun install), then ask again`

@@ -130,6 +130,11 @@ describe("codecast's change-flow Check", () => {
     // The stop repeats what cast check said to do, so the Not checked here card names the fix.
     const said = { err: "cast: hint: install Node (`brew install node`), then run `cast check web`" };
     expect(verify([70, 70], { said: [said, said] }).stderr).toContain("cast check exited 70 again with no verdict (install Node (`brew install node`), then run `cast check web`); exiting 2 (Not checked here)");
+    // With --elsewhere that hint also names the machines tried: the stop says it once.
+    const nowhere = { err: "cast: hint: no machine could check web: this one (no node to run tsc); no other machine is registered to take it. Install Node (`brew install node`)" };
+    const stop = verify([70, 70], { said: [nowhere, nowhere] }).stderr.split("\n").find((l) => l.startsWith("flow-check: cast check exited 70 again"))!;
+    expect(stop).toContain("exiting 2 (Not checked here): no machine could check web");
+    expect(stop.split("Install Node").length).toBe(2);
     // A 70 after a wait for room still gets its one more ask.
     expect(verify([75, 70, 75, 0]).asks.length).toBe(4);
   }, 15_000);
