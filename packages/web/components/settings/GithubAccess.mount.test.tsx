@@ -57,9 +57,17 @@ describe("GithubConnectControl", () => {
     expect(document.querySelector("[data-github-connect]")).toBeNull();
   });
 
-  test("an account with no GitHub linked is offered nothing here: linking comes first", async () => {
-    await render(<GithubConnectControl user={{ github_id: null, github_scopes: [] }} need="repo" returnTo="/settings/accounts" label="Allow repo access" />);
+  test("an account with no GitHub linked is pointed at Settings > Accounts, never at a dead button", async () => {
+    await render(<GithubConnectControl user={{ github_id: null, github_scopes: [] }} need="read:org" returnTo="/settings/team" label="Allow org access" />);
     expect(document.querySelector("[data-github-connect]")).toBeNull();
+    const link = document.querySelector("a[data-github-link]")!;
+    expect(link.textContent).toBe("Connect GitHub");
+    expect(link.getAttribute("href")).toBe("/settings/accounts");
+  });
+
+  test("a user holding the grant gets no link either", async () => {
+    await render(<GithubConnectControl user={wide} need="repo" returnTo="/settings/accounts" label="Allow repo access" />);
+    expect(document.querySelector("a[data-github-link]")).toBeNull();
   });
 });
 

@@ -406,16 +406,7 @@ export function ReviewMenu({
           </div>
           {githubGap && (
             <div className="mt-2 flex items-center justify-end gap-2" data-pr-github-gap={githubGap}>
-              {githubGap === "connect" ? (
-                <GithubConnectControl user={me} need="repo" returnTo="/settings/accounts" label="Allow repo access" />
-              ) : (
-                <a
-                  href="/settings/accounts"
-                  className="rounded-md border border-sol-border px-2.5 py-1 text-[12px] text-sol-text hover:bg-sol-bg-alt transition-colors"
-                >
-                  Connect GitHub
-                </a>
-              )}
+              <GithubConnectControl user={me} need="repo" returnTo="/settings/accounts" label="Allow repo access" />
             </div>
           )}
           {!openPr && (

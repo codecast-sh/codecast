@@ -19,8 +19,9 @@ import { Button } from "../ui/button";
 type GithubUser = { github_id?: string | null; github_username?: string | null; github_scopes?: readonly string[] | null };
 
 /**
- * The control for one need on one page, or nothing when the token already holds it (or GitHub is not linked
- * yet: linking comes first, and the Accounts page owns that). `returnTo` is the page the callback lands on.
+ * The control for one need on one page: the connect button when GitHub is linked but the token lacks the
+ * scope, a link to Settings > Accounts (which owns linking) when GitHub is not linked yet, and nothing when
+ * the token already holds it. `returnTo` is the page the callback lands on.
  */
 export function GithubConnectControl({
   user, need, returnTo, label,
@@ -33,7 +34,19 @@ export function GithubConnectControl({
   const getUrl = useAction(api.githubApi.connectGithubUrl);
   const { busy, error, attempt, openMinted } = useConnectGesture();
   const [reviewing, setReviewing] = useState(false);
-  if (githubConnectOffer(user, need) !== "connect") return null;
+  const offer = githubConnectOffer(user, need);
+  if (offer === null) return null;
+  if (offer === "link") {
+    return (
+      <a
+        href="/settings/accounts"
+        data-github-link
+        className="rounded-md border border-sol-border px-2.5 py-1 text-[12px] text-sol-text hover:bg-sol-bg-alt transition-colors"
+      >
+        Connect GitHub
+      </a>
+    );
+  }
   const go = () => {
     setReviewing(false);
     void attempt(
