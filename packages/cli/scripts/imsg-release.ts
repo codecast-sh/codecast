@@ -28,6 +28,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { codesignArgs } from "./build-with-native.js";
 import { IMSG_BUNDLE_IDENTIFIER, IMSG_RELEASE, missingServiceMethods, resolveImsgBinary, type ResolveOptions } from "./imsg-binary.js";
+import { keepEntry, machineCacheDir } from "./machine-build-cache.js";
 
 export const IMSG_FILE = "imsg";
 export const IMSG_RECORD_FILE = "imsg.json";
@@ -109,16 +110,9 @@ export function imsgSourceCommit(env: NodeJS.ProcessEnv): string | null {
   return status.status === 0 && status.stdout.trim() === "" ? commit : null;
 }
 
-/**
- * Where the signing machine keeps the imsgs it signed: CODECAST_IMSG_CACHE, else the macOS per-user
- * cache directory, which a release job's throwaway HOME does not move. Only this machine writes
- * there, so nothing that cannot already sign can choose the bytes a release pins.
- */
+/** Where the signing machine keeps the imsgs it signed (machine-build-cache.ts): CODECAST_IMSG_CACHE, else its own cache directory. */
 export function imsgCacheDir(env: NodeJS.ProcessEnv): string | null {
-  if (env.CODECAST_IMSG_CACHE) return env.CODECAST_IMSG_CACHE;
-  if (process.platform !== "darwin") return null;
-  const dir = spawnSync("getconf", ["DARWIN_USER_CACHE_DIR"], { encoding: "utf8" }).stdout?.trim();
-  return dir ? path.join(dir, "codecast-imsg-release") : null;
+  return machineCacheDir("codecast-imsg-release", env.CODECAST_IMSG_CACHE);
 }
 
 /**
@@ -162,15 +156,8 @@ export function reuseImsgRelease(outDir: string, entry: string, identity: string
 /** Keep a freshly signed imsg for the next release of the same recipe, and only the newest few. */
 export function keepImsgRelease(outDir: string, cacheDir: string, entry: string): void {
   try {
-    const staging = `${entry}.${process.pid}.tmp`;
-    fs.rmSync(staging, { recursive: true, force: true });
-    fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
-    for (const file of [IMSG_FILE, IMSG_RECORD_FILE]) fs.copyFileSync(path.join(outDir, file), path.join(staging, file));
-    fs.rmSync(entry, { recursive: true, force: true });
-    fs.renameSync(staging, entry);
-    const entries = fs.readdirSync(cacheDir).filter((name) => /^[0-9a-f]{64}$/.test(name)).map((name) => path.join(cacheDir, name));
-    entries.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-    for (const old of entries.slice(IMSG_CACHE_KEEP)) fs.rmSync(old, { recursive: true, force: true });
+    const files = Object.fromEntries([IMSG_FILE, IMSG_RECORD_FILE].map((file) => [file, path.join(outDir, file)]));
+    keepEntry(cacheDir, path.basename(entry), files, IMSG_CACHE_KEEP);
   } catch (error) {
     console.error(`imsg: could not keep it for reuse: ${error instanceof Error ? error.message : error}`);
   }
