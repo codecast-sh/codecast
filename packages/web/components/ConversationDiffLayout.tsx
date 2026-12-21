@@ -156,16 +156,14 @@ export function ConversationDiffLayout({
   const conversationRef = useRef<ConversationViewHandle>(null);
   const commentRailW = useInboxStore((s) => (conversation ? s.commentRailWidth[conversation._id] ?? 0 : 0));
 
-  const {
-    changes,
-    nextChange,
-    prevChange,
-    toggleDiffMode,
-    toggleFileTree,
-    clearSelection,
-    setChanges,
-    diffPanelOpen,
-  } = useDiffViewerStore();
+  const changes = useDiffViewerStore((s) => s.changes);
+  const diffPanelOpen = useDiffViewerStore((s) => s.diffPanelOpen);
+  const nextChange = useDiffViewerStore((s) => s.nextChange);
+  const prevChange = useDiffViewerStore((s) => s.prevChange);
+  const toggleDiffMode = useDiffViewerStore((s) => s.toggleDiffMode);
+  const toggleFileTree = useDiffViewerStore((s) => s.toggleFileTree);
+  const clearSelection = useDiffViewerStore((s) => s.clearSelection);
+  const setChanges = useDiffViewerStore((s) => s.setChanges);
   const hideDiff = hideDiffProp || (!!diffOnlyWithChanges && changes.length === 0);
 
   // Every change of the session, materialized server-side at ingest and
