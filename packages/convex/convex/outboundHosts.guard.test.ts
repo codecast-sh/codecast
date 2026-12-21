@@ -14,6 +14,7 @@ import { VENDORS, type Vendor } from "@codecast/shared/contracts/vendorCoverage"
 // team's own sources, presigned storage URLs) are out of this test's reach.
 const ALLOWED: Record<string, { vendor: Vendor; receives: string }> = {
   "api.anthropic.com": { vendor: "anthropic", receives: "transcript content: model calls (lib/anthropic, gated by lib/vendorGuard)" },
+  "openrouter.ai": { vendor: "openrouter", receives: "transcript content: the same model calls, when Anthropic refuses for credit or capacity (lib/anthropic, gated by lib/vendorGuard)" },
   "api.openai.com": { vendor: "openai", receives: "transcript content: suggestions, embeddings, transcription, realtime voice (lib/openai, gated by lib/vendorGuard)" },
   "api.elevenlabs.io": { vendor: "elevenlabs", receives: "voice note audio: Scribe words and speakers for teams with voice_speakers (lib/elevenlabs, gated by lib/vendorGuard)" },
   "slack.com": { vendor: "slack", receives: "the team's own Slack workspace (its Slack plan must carry a BAA; ct-87104)" },
@@ -52,11 +53,11 @@ describe("outbound hosts", () => {
     // at computed URLs (LIVEKIT_URL, the face worker) and gate in callRooms.callsOffReason and callFace.faceMode.
     const contentHosts = Object.values(ALLOWED).filter((e) => VENDORS[e.vendor].receives === "content").map((e) => e.vendor);
     // Our speech worker (SPEECH_WORKER_URL, lib/speechWorker) is our own service at a computed URL, not a vendor.
-    expect(contentHosts.sort()).toEqual(["anthropic", "elevenlabs", "openai"]);
+    expect(contentHosts.sort()).toEqual(["anthropic", "elevenlabs", "openai", "openrouter"]);
   });
 
   test("a content vendor's host is fetched only from its chokepoint", () => {
-    const CHOKEPOINT: Partial<Record<Vendor, string>> = { anthropic: "lib/anthropic.ts", openai: "lib/openai.ts", elevenlabs: "lib/elevenlabs.ts" };
+    const CHOKEPOINT: Partial<Record<Vendor, string>> = { anthropic: "lib/anthropic.ts", openrouter: "lib/anthropic.ts", openai: "lib/openai.ts", elevenlabs: "lib/elevenlabs.ts" };
     const stray: string[] = [];
     for (const file of sources(ROOT)) {
       for (const m of readFileSync(file, "utf8").matchAll(FETCH_HOST)) {

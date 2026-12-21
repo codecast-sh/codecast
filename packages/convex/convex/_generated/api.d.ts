@@ -892,6 +892,7 @@ import type * as modObjects from "../modObjects.js";
 import type * as modSecrets from "../modSecrets.js";
 import type * as modServer from "../modServer.js";
 import type * as modelCalls from "../modelCalls.js";
+import type * as modelOutageBackfill from "../modelOutageBackfill.js";
 import type * as mods from "../mods.js";
 import type * as momentWhoBackfill from "../momentWhoBackfill.js";
 import type * as moments from "../moments.js";
@@ -2094,6 +2095,7 @@ declare const fullApi: ApiFromModules<{
   modSecrets: typeof modSecrets;
   modServer: typeof modServer;
   modelCalls: typeof modelCalls;
+  modelOutageBackfill: typeof modelOutageBackfill;
   mods: typeof mods;
   momentWhoBackfill: typeof momentWhoBackfill;
   moments: typeof moments;
