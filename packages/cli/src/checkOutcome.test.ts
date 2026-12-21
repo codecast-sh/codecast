@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { CheckFailure, deathKind, exportsName, phantomErrors, summarize, unjudgedOf } from "./checkOutcome.js";
 import { EVICTED_LINE } from "./check.js";
 import { heapDeath } from "./checkHeap.js";
+import { NO_NODE_LINE } from "./checkNode.js";
 import { memoryDeath } from "./repoNeed.js";
 import { EXIT_BUSY, EXIT_INFRA, EXIT_WAIT_ELAPSED } from "./infraExit.js";
 
@@ -15,6 +16,11 @@ describe("why a watcher stopped, from the line it logged last", () => {
     expect(deathKind(memoryDeath({ what: "the web typecheck (tsc)", killed: true, oomBefore: 1, oomAfter: 2 }) ?? null)).toBe("no-room");
     expect(deathKind(heapDeath({ project: "web", signal: "SIGABRT", fatal: "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory", nodeOptions: "--max-old-space-size=8192" }) ?? null)).toBe("heap");
     expect(deathKind("tsc did not start: this tree has no TypeScript installed (its dependencies are missing) and none is on PATH. Install them")).toBe("no-tsc");
+    // No node for tsc's `#!/usr/bin/env node`: a tool missing, named as such rather than "run it again" (checkNode.ts).
+    expect(deathKind(NO_NODE_LINE)).toBe("no-node");
+    const noNode = summarize([{ project: "web", failure: new CheckFailure(NO_NODE_LINE, "no-node") }]);
+    expect(noNode.exit).toBe(EXIT_INFRA);
+    expect(noNode.hint).toContain("install Node (`brew install node`)");
     expect(deathKind("tsc exited (code 1)")).toBe("died");
     expect(deathKind("tsc did not start: spawn EACCES")).toBe("died");
     expect(deathKind(`${EVICTED_LINE} (cap 16, 9.0 GB reserved of 12.0 GB, need 4.0 GB)`)).toBe("busy");
