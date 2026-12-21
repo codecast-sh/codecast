@@ -24,6 +24,9 @@ export const conversationPageTables = {
 // phase "expired": the session was idle past its limit. It is hidden everywhere
 //   (conversation.temporary_expired_at) and its rows go at delete_at, a day
 //   later. Keep during that day makes it ordinary again.
+// phase "deleting": the delete has started (the conversation row and its tombstone
+//   are gone, the derived rows are being purged). Nothing can keep it any more:
+//   a Keep would leave a session whose rows are half gone.
 // phase "permanent": it will never expire, either because the person kept it
 //   (permanent_reason "kept") or because something outside the session now
 //   points at it (any other reason). The row stays so the person can be told
@@ -35,7 +38,7 @@ export const temporarySessionTables = {
     user_id: v.id("users"),
     conversation_id: v.id("conversations"),
     session_id: v.string(),
-    phase: v.union(v.literal("active"), v.literal("expired"), v.literal("permanent")),
+    phase: v.union(v.literal("active"), v.literal("expired"), v.literal("deleting"), v.literal("permanent")),
     created_at: v.number(),
     expired_at: v.optional(v.number()),
     delete_at: v.optional(v.number()),
@@ -44,6 +47,13 @@ export const temporarySessionTables = {
     notice_seen_at: v.optional(v.number()),
     // The conversation's status before expiry closed it, so Keep puts it back.
     status_before: v.optional(v.union(v.literal("active"), v.literal("completed"))),
+    // The conversation's inbox_killed_at before expiry killed it (absent: it had none), so Keep puts back exactly that.
+    inbox_killed_before: v.optional(v.number()),
+    // Session ids the conversation held before a rebind (a web or phone start carries a stub id until the daemon
+    // links the real one). The tombstone covers every id the session ever had.
+    earlier_session_ids: v.optional(v.array(v.string())),
+    // While a purge chain runs on this row, the sweep leaves it alone until this time.
+    purge_lease_until: v.optional(v.number()),
   })
     .index("by_conversation", ["conversation_id"])
     // The tombstone read of an expired session (lib/deletedSessions).

@@ -2,114 +2,18 @@
 // grace, the one delete function, the traces that make a session permanent, and
 // the tombstone. Rows are made from the schema's own validators, as the
 // regulated delete's tests do.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { convexTest } from "convex-test";
-import schema from "./schema";
+import { describe, expect, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { allModules } from "./testModules.testkit";
-import { conversationRowPlan } from "./lib/deletionPlans";
-import type { PurgeNode } from "./lib/purgeTree";
-import { DEFAULT_IDLE_MS, GRACE_MS, TEMPORARY_KEPT } from "./lib/temporarySessions";
+import { temporaryPlan } from "./lib/temporaryPurge";
+import { DEFAULT_IDLE_MS, GRACE_MS } from "./lib/temporarySessions";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { isDeletedSession } from "./lib/deletedSessions";
 import { conversationFromSessionTrailer } from "./lib/gitRefs";
 import { insertDecision } from "./decisions";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 
-setDefaultTimeout(240_000);
-const tables = (schema as any).tables as Record<string, any>;
-const HOUR = 3_600_000;
-
-async function valueFor(ctx: any, val: any, made: Map<string, any>, depth: number): Promise<unknown> {
-  switch (val.kind) {
-    case "string": return "x";
-    case "float64": case "number": return 1;
-    case "int64": case "bigint": return 1n;
-    case "boolean": return false;
-    case "null": return null;
-    case "any": return {};
-    case "bytes": return new ArrayBuffer(1);
-    case "literal": return val.value;
-    case "union": return valueFor(ctx, val.members[0], made, depth);
-    case "array": return [];
-    case "record": return {};
-    case "object": {
-      const out: Record<string, unknown> = {};
-      for (const [k, f] of Object.entries<any>(val.fields)) if (f.isOptional !== "optional") out[k] = await valueFor(ctx, f, made, depth);
-      return out;
-    }
-    case "id": {
-      if (val.tableName === "_storage") return ctx.storage.store(new Blob(["x"]));
-      if (!made.has(val.tableName)) {
-        if (depth > 4) throw new Error(`reference chain too deep at ${val.tableName}`);
-        made.set(val.tableName, await row(ctx, val.tableName, {}, made, depth + 1));
-      }
-      return made.get(val.tableName);
-    }
-    default: throw new Error(`no fixture for validator kind ${val.kind}`);
-  }
-}
-
-async function row(ctx: any, table: string, fields: Record<string, unknown>, made = new Map<string, any>(), depth = 0): Promise<any> {
-  const doc: Record<string, unknown> = {};
-  for (const [k, f] of Object.entries<any>(tables[table].validator.fields)) {
-    if (k in fields) doc[k] = fields[k];
-    else if (f.isOptional !== "optional") doc[k] = await valueFor(ctx, f, made, depth);
-  }
-  return ctx.db.insert(table, doc);
-}
-
-type Seeded = { table: string; id: string };
-async function seedTree(ctx: any, nodes: ReadonlyArray<PurgeNode>, parent: any, made: Map<string, any>, out: Seeded[]): Promise<void> {
-  for (const node of nodes) {
-    const value = node.value(parent);
-    if (value === undefined || value === null) continue;
-    const id = await row(ctx, node.table, { [node.field]: value }, made);
-    out.push({ table: node.table, id: String(id) });
-    if (node.children) await seedTree(ctx, node.children, await ctx.db.get(id), made, out);
-  }
-}
-
-async function setup() {
-  const t = convexTest(schema, allModules);
-  const { me, mate, team } = await t.run(async (ctx) => {
-    const me = await ctx.db.insert("users", { name: "Me", email: "me@x.dev" } as any);
-    const mate = await ctx.db.insert("users", { name: "Mate", email: "mate@x.dev" } as any);
-    const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME", created_at: 1 } as any);
-    await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "admin", joined_at: 1 } as any);
-    await ctx.db.insert("team_memberships", { user_id: mate, team_id: team, role: "member", joined_at: 1 } as any);
-    return { me, mate, team };
-  });
-  const as = (u: Id<"users">) => t.withIdentity({ subject: `${u}|session` });
-  return { t, me, mate, team, as };
-}
-type World = Awaited<ReturnType<typeof setup>>;
-
-/** A session idle for `idleMs`, marked temporary through the person's own mutation. */
-async function temporary(w: World, idleMs: number, extra: Record<string, unknown> = {}): Promise<Id<"conversations">> {
-  const conv = await w.t.run((ctx: any) =>
-    ctx.db.insert("conversations", {
-      user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1,
-      updated_at: Date.now() - idleMs, message_count: 3, status: "active", is_private: false, title: "One-off question", ...extra,
-    }),
-  );
-  await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv });
-  return conv;
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** One sweep, and every page and purge it schedules. */
-async function sweep(t: any) {
-  await t.mutation(internal.sessionDelete.sweepTemporary, {});
-  for (let i = 0; i < 25; i++) { await sleep(10); await t.finishInProgressScheduledFunctions(); }
-}
-const rowOf = (t: any, conv: Id<"conversations">) =>
-  t.run((ctx: any) => ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first());
-const convOf = (t: any, conv: Id<"conversations">) => t.run((ctx: any) => ctx.db.get(conv));
-const phase = async (t: any, conv: Id<"conversations">) => (await rowOf(t, conv))?.phase;
-const live = (w: World, conv: Id<"conversations">, status: string, ageMs = 5_000) =>
-  w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "s", conversation_id: conv, user_id: w.me, pid: 1, started_at: 1, last_heartbeat: Date.now() - ageMs, agent_status: status }));
+import { HOUR, convOf, live, phase, row, rowOf, seedTree, setup, sweep, temporary, type Seeded, type World } from "./temporarySessions.testkit";
 
 describe("marking", () => {
   test("a temporary session is locked private, owner only, and refused when something already points at it", async () => {
@@ -165,13 +69,20 @@ describe("idle expiry", () => {
     expect(await phase(w.t, conv)).toBe("expired");
   });
 
-  test("a hosted session's runner is stopped first, then the session expires", async () => {
+  test("the sweep never stops a hosted runner: a running turn keeps the session, and only Delete now stops it, then expires", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR, { agent_type: "codecast" });
     const turn = await w.t.run((ctx: any) => row(ctx, "assistant_turns", { conversation_id: conv, user_id: w.me, status: "running", started_at: Date.now() - 3 * HOUR }));
     await w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "h", conversation_id: conv, user_id: w.me, pid: 0, started_at: 1, last_heartbeat: Date.now(), agent_status: "working", hosted: true }));
     await sweep(w.t);
-    expect(await phase(w.t, conv)).toBe("expired");
+    expect(await phase(w.t, conv)).toBe("active");
+    expect((await w.t.run((ctx: any) => ctx.db.get(turn))).status).toBe("running");
+    // Even a runner whose heartbeat went quiet: a running turn is a turn, however long it has been quiet.
+    await w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("managed_sessions").collect()) await ctx.db.patch(m._id, { last_heartbeat: 1 }); });
+    await sweep(w.t);
+    expect(await phase(w.t, conv)).toBe("active");
+    expect((await w.t.run((ctx: any) => ctx.db.get(turn))).status).toBe("running");
+    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "expired" });
     expect((await w.t.run((ctx: any) => ctx.db.get(turn))).status).not.toBe("running");
   });
 
@@ -186,7 +97,7 @@ describe("idle expiry", () => {
     expect(await phase(w.t, quiet)).toBe("expired");
   });
 
-  test("an expired session is hidden from its owner and the team, listed for its owner, and takes no more writes", async () => {
+  test("an expired session is hidden from its owner and the team, listed for its owner, and takes no re-scan of its old lines", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR);
     await sweep(w.t);
@@ -204,7 +115,7 @@ describe("idle expiry", () => {
     const tomb = await w.as(w.me).query(api.sessionDelete.temporaryTombstones, {});
     expect(tomb.expired.map((r: any) => r.session_id)).toEqual([c.session_id]);
 
-    const res = await w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ role: "user", content: "hello again", timestamp: Date.now() }] } as any);
+    const res = await w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ role: "user", content: "an old line a re-scan found", timestamp: Date.now() - 5 * HOUR }] } as any);
     expect(res.inserted).toBe(0);
     expect((await convOf(w.t, conv)).message_count).toBe(3);
     await expect(w.as(w.me).mutation(api.conversations.createConversation, { user_id: w.me, agent_type: "claude_code", session_id: c.session_id } as any)).rejects.toThrow(/deleted/);
@@ -259,9 +170,9 @@ describe("the hard delete", () => {
     const conv = await temporary(w, 3 * HOUR);
     const sessionId = (await convOf(w.t, conv)).session_id;
     const seeded: Seeded[] = [];
-    // A grant, a pull request link or a published page would be a trace, and a session with one is never deleted.
-    const noTraces = conversationRowPlan().filter((n) => !["collab_grants", "pull_request_sessions", "artifacts"].includes(n.table));
-    await w.t.run(async (ctx: any) => seedTree(ctx, noTraces, { _id: conv }, new Map(), seeded));
+    // The delete's own plan: it leaves out every trace (a grant, a commit, a page), since a session with one is never deleted.
+    // A message of its own still queued would be a trace too, so the seeded ones are delivered.
+    await w.t.run(async (ctx: any) => seedTree(ctx, temporaryPlan([sessionId]), { _id: conv, user_id: w.me }, new Map(), seeded, { pending_messages: { status: "delivered" } }));
     expect(new Set(seeded.map((s) => s.table)).size).toBeGreaterThan(45);
     const day = Date.UTC(2026, 11, 1);
     await w.t.run((ctx: any) => row(ctx, "usage_pending", { conversation_id: conv, day_start: day, token_hours: [...Array(24)].map((_, i) => (i === 3 ? 700 : 0)), spend_hours: [...Array(24)].map((_, i) => (i === 3 ? 2.5 : 0)) }));
@@ -355,30 +266,6 @@ describe("what makes a session permanent", () => {
     const conv = await temporary(w, 60_000);
     await w.t.run((ctx: any) => row(ctx, "plans", { created_from_conversation_id: conv }));
     expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "permanent", reason: "plan" });
-  });
-});
-
-describe("the derived tables", () => {
-  const covered = new Set<string>();
-  const walk = (n: PurgeNode) => { covered.add(n.table); n.children?.forEach(walk); };
-  conversationRowPlan().forEach(walk);
-
-  test("every table with an index on a conversation id is deleted with the session or kept on purpose", () => {
-    const missing = Object.entries(tables)
-      .filter(([name, t]) => t.indexes.some((i: any) => /conversation/.test(i.fields[0])) && !covered.has(name) && !(name in TEMPORARY_KEPT))
-      .map(([name]) => name);
-    expect(missing).toEqual([]);
-  });
-
-  test("a kept table is a real table the delete does not also touch", () => {
-    expect(Object.keys(TEMPORARY_KEPT).filter((name) => !tables[name] || covered.has(name))).toEqual([]);
-  });
-
-  test("the delete reaches what a session's content lives in, spend included so it can be folded first", () => {
-    for (const table of ["messages", "session_recaps", "conversation_summaries", "session_insights", "comments", "pending_messages", "usage_pending", "notifications"]) {
-      if (table === "notifications") continue; // indexed by recipient first, left out of every delete (lib/deletionPlans LEFT_OUT)
-      expect(covered.has(table)).toBe(true);
-    }
   });
 });
 

@@ -243,7 +243,6 @@ export async function workspaceGrantsAccess(
   return await isTeamMember(ctx, userId, ws.teamId);
 }
 
-// A temporary session that something points at becomes permanent (lib/temporarySessions)
 // A temporary session that something outside it now points at becomes
 // permanent: nothing may ever point at a deleted session. These live in this
 // leaf so the write paths that leave such a trace (a commit trailer, a share,
@@ -266,7 +265,15 @@ export type PermanentReason =
   | "decision"
   | "page"
   | "share"
-  | "commit";
+  | "commit"
+  | "fork"
+  | "chat"
+  | "message"
+  | "schedule"
+  | "queued"
+  | "pull_request"
+  | "project"
+  | "workflow";
 
 export async function temporaryRowOf(ctx: Ctx, conversationId: unknown): Promise<Doc<"temporary_sessions"> | null> {
   if (!conversationId) return null;
@@ -276,11 +283,12 @@ export async function temporaryRowOf(ctx: Ctx, conversationId: unknown): Promise
     .first();
 }
 
-/** Make a session permanent. Returns true when it was temporary and now is not; a session that was never temporary, or already permanent, is left alone. */
+/** Make a session permanent. Returns true when it was temporary and now is not; a session that was never temporary, or already permanent, is left alone.
+ *  A session whose delete has started (phase "deleting") cannot be kept: half its rows are gone, so the delete runs on. */
 export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: PermanentReason): Promise<boolean> {
   if (typeof ctx.db?.patch !== "function") return false;
   const row = await temporaryRowOf(ctx, conversationId);
-  if (!row || row.phase === "permanent") return false;
+  if (!row || row.phase === "permanent" || row.phase === "deleting") return false;
   const now = Date.now();
   await ctx.db.patch(row._id, {
     phase: "permanent",
@@ -289,18 +297,46 @@ export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: P
     expired_at: undefined,
     delete_at: undefined,
     status_before: undefined,
+    inbox_killed_before: undefined,
     // Only a trace the person did not press themselves has a notice to show.
     ...(reason === "kept" ? { notice_seen_at: now } : {}),
   });
-  await restoreHidden(ctx, row.conversation_id, row.status_before);
+  await restoreHidden(ctx, row);
   return true;
 }
 
-/** Undo what expiry did to the conversation row: unhide it. The agent stays down, as after any close. */
-export async function restoreHidden(ctx: Ctx, conversationId: unknown, statusBefore?: string): Promise<void> {
-  const conv = await ctx.db.get(conversationId);
+/** A chat line that names a session: its mentions, the session that wrote it, the one it gives context from, a fork it
+ *  started, or one it binds. Each such session stops being temporary. */
+export async function makePermanentFromChat(ctx: Ctx, row: { mentions?: unknown[]; origin_session_id?: unknown; context_session_id?: unknown; fork_conversation_id?: unknown; bound_session_id?: unknown }): Promise<void> {
+  const named = [row.origin_session_id, row.context_session_id, row.fork_conversation_id, row.bound_session_id];
+  for (const m of row.mentions ?? []) if ((m as any)?.kind === "session") named.push((m as any).conversation_id);
+  for (const id of named) if (id) await makePermanent(ctx, id, "chat");
+}
+
+/** Undo exactly what expiry did to the conversation row: the hiding stamp, and the two fields the kill changed
+ *  (back to what they were, which for inbox_killed_at may be nothing). The agent itself stays down, as after any close. */
+export async function restoreHidden(ctx: Ctx, row: Pick<Doc<"temporary_sessions">, "conversation_id" | "status_before" | "inbox_killed_before">): Promise<void> {
+  const conv = await ctx.db.get(row.conversation_id);
   if (!conv || conv.temporary_expired_at === undefined) return;
-  await ctx.db.patch(conv._id, { temporary_expired_at: undefined, inbox_killed_at: undefined, ...(statusBefore ? { status: statusBefore } : {}) });
+  await ctx.db.patch(conv._id, {
+    temporary_expired_at: undefined,
+    inbox_killed_at: row.inbox_killed_before,
+    ...(row.status_before ? { status: row.status_before } : {}),
+  });
+}
+
+/** The person worked in an expired session during its day of grace (a terminal or another machine kept writing
+ *  into it): a message newer than the expiry is activity, so the session is a live temporary one again, hidden
+ *  no more, with its idle clock starting over from that write. Older messages (a re-scan of the transcript)
+ *  are not activity and stay refused. Returns whether the write may go on. */
+export async function reviveOnActivity(ctx: Ctx, conv: { _id: unknown; temporary_expired_at?: number }, newestTimestamp: number): Promise<boolean> {
+  if (!isExpiredTemporary(conv)) return true;
+  if (!(newestTimestamp > (conv.temporary_expired_at as number))) return false;
+  const row = await temporaryRowOf(ctx, conv._id);
+  if (!row || row.phase !== "expired") return false;
+  await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined });
+  await restoreHidden(ctx, row);
+  return true;
 }
 
 /** An expired temporary session: hidden everywhere, and no write may bring it back. */

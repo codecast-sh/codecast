@@ -1,0 +1,96 @@
+// What a temporary session's delete does about every table that names a
+// session. temporarySessions.test.ts walks the schema for every field that
+// holds a conversation id (inside arrays and objects too) or a session id
+// string, and fails on a table that is in none of these four lists:
+//
+//   purged   deleted with the session (the plan in temporaryPurge.ts)
+//   scrubbed rows that outlive the session, with its id and words taken out
+//   TRACES   a row here is something outside the session that points at it,
+//            so the session is permanent instead and the delete never runs
+//   KEPT     left alone, with the reason
+//
+// A leaf: types and data only.
+import type { PermanentReason } from "./accessKeys";
+
+/** A pointer at a session from outside it. `index`: traceOf finds it at the sweep and in the delete's last check.
+ *  `write`: no index can find it (an array field, or no index at all), so the write path that creates it calls
+ *  makePermanent itself. A trace is never deleted with the session: its existing makes the session permanent. */
+export type TraceEntry = { reason: PermanentReason; index: boolean; write: boolean; note: string };
+
+export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
+  conversations: { reason: "child_session", index: true, write: false, note: "a child, spawned, handed-off, forked or restored session, or a subagent" },
+  workflow_runs: { reason: "child_session", index: true, write: false, note: "a workflow run the session spawned" },
+  tasks: { reason: "task", index: true, write: true, note: "a task made from or linked to the session (created_from, first link, or any later entry of conversation_ids)" },
+  task_comments: { reason: "task", index: false, write: true, note: "a task comment written from the session" },
+  agent_tasks: { reason: "task", index: true, write: true, note: "a schedule or trigger the session made or that injects into it (armed ones: reason schedule)" },
+  plans: { reason: "plan", index: true, write: true, note: "a plan made from the session or listing it in session_ids" },
+  docs: { reason: "doc", index: true, write: false, note: "a doc made from or linked to the session" },
+  artifacts: { reason: "page", index: true, write: false, note: "a page published from the session" },
+  collab_grants: { reason: "share", index: true, write: false, note: "a collaborator granted access to the session" },
+  commits: { reason: "commit", index: true, write: true, note: "a commit linked to the session" },
+  pull_request_sessions: { reason: "pull_request", index: true, write: false, note: "a pull request that lists the session" },
+  pull_requests: { reason: "pull_request", index: true, write: false, note: "a pull request the session shepherds" },
+  entity_conversations: { reason: "task", index: true, write: true, note: "a link from a task or plan to the session" },
+  projects: { reason: "project", index: true, write: false, note: "a project whose default session this is" },
+  decisions: { reason: "decision", index: false, write: true, note: "a decision recorded from the session" },
+  chat_messages: { reason: "chat", index: true, write: true, note: "a chat message the session wrote (origin_session_id), or one that mentions, forks or binds it" },
+  message_shares: { reason: "share", index: false, write: true, note: "a link that shares one of the session's messages" },
+  event_groups: { reason: "task", index: false, write: true, note: "an event group the session was sent to fix" },
+  project_updates: { reason: "project", index: false, write: true, note: "a project update written from the session" },
+  project_update_comments: { reason: "project", index: false, write: true, note: "a comment on a project update written from the session" },
+  pending_messages: { reason: "message", index: true, write: false, note: "a message the session sent to another session (from_conversation_id), or one queued for it that has not landed" },
+};
+
+/** Tables whose rows outlive the session, with the session's id and words taken out of them. */
+export const TEMPORARY_SCRUBBED: Record<string, string> = {
+  project_memory: "a correction or decision learned across sessions: the id leaves conversation_ids, and a row this session alone supported goes",
+  day_timelines: "a day's timeline of events: this session's events (id, title and the line about it) go, and the narrative written from them goes with them",
+  digests: "a day, week or month digest: this session's events go, and the narrative written from them goes with them",
+  view_states: "a person's saved route state for the session (indexed by person first): the row goes",
+  patterns: "a pattern extracted from the session (source_conversation_id): the row goes, it is the session's content in other words",
+};
+
+/** Tables with a conversation or session id that the delete leaves alone, and why. */
+export const TEMPORARY_KEPT: Record<string, string> = {
+  temporary_sessions: "the session's own state row; the delete removes it last, once everything else is gone",
+  deleted_sessions: "the tombstone that keeps the session from coming back",
+  anchors: "a role seat; a session in one is persistent and cannot be temporary (markTemporary)",
+  org_roles: "a role's previous standing session; a role seat is persistent and cannot be temporary",
+  priorities: "a priority's own session; markTemporary refuses it, and the ordinary delete resets the priority",
+  public_conversations: "directory publishing needs the session's share token (publishToDirectory), and a share token makes it permanent first",
+  user_usage_daily: "spend and usage per person, no content: usage_pending is folded into it before the delete",
+  account_usage_daily: "spend and usage per account, no content",
+  wallet_ledger: "the hosted assistant's spend, no content: billing must still add up",
+  permission_rules: "a person's saved approval or deny pattern, kept by person; source_conversation_id only records which session saved it",
+  channel_messages: "a person's own texts with codecast's line, kept like their phone's history; conversation_id only records which session a text went to",
+  secret_events: "the audit log of a secret's use; it must outlive the session",
+  secret_approvals: "a person's approval of a secret for a session: ids and times, no content, and the secret's own audit trail",
+  secret_access_asks: "a request for a secret names the asking session: ids and times, no content",
+  secrets: "a secret's metadata names the session that last used or requested it: ids, no content, and the secret belongs to a person or workspace",
+  machine_resources: "what a machine held at its last report: session ids and sizes, overwritten on every report",
+  cast_machines: "sessions held until a cloud machine signs in; cleared then",
+  users: "phone_handoff: a one-shot pointer that the next handoff overwrites",
+  move_rehearsals: "short-lived move scratch (lib/deletionPlans LEFT_OUT)",
+  migration_batches: "a batch of session moves between machines: ids and counts, no content",
+  live_presence: "who has an artifact open right now: ephemeral",
+  env_attempts: "an evaluation run's label: the session id names the run, no session content",
+  env_heldout: "an evaluation set's label: the session id names the run, no session content",
+  env_heldout_reads: "an evaluation read's label: the session id names the run, no session content",
+  app_calls: "a call an app made on a session's behalf: ids, status and sizes, no content",
+  thread_reads: "a person's read marker in a thread: ids and times, no content",
+  call_stage_pins: "a call's stage pin: ids, and it dies with the huddle",
+  call_chat_messages: "a call's own chat, owned by the call, not by the session that spoke in it",
+  meeting_bots: "a meeting bot's feed session: the meeting link and status, no session content",
+  transcripts: "a call's screen recording names the session it came from: the call owns the recording",
+  line_chats: "the team line's chat: a session id inside a message the team wrote",
+  org_proposals: "an org proposal's discussion thread: a team record that names the session in the thread",
+  initiative_updates: "an initiative update's author session: a team record, written from a team-visible session",
+  expectation_proposals: "a proposed expectation names the session it was seen in: a team record, no session content",
+  landed_changes: "what landed on a repository: written from a commit that carries the session trailer, and a trailer makes the session permanent",
+  ship_passes: "a ship pass lists the commits it landed with their sessions: a commit trace",
+  deploys: "a deploy lists the commits it shipped with their sessions: a commit trace",
+  team_activity_events: "an event on a team's feed: written only for a commit or a team-visible session",
+  change_stories: "a team's change story: names only sessions the team can read (changes.ts teamVisibleInputs), never a private one",
+  task_history: "a task's change history: a session that changed a task is in its conversation_ids, a trace",
+  page_state: "a published page's state: the page is a trace (artifacts)",
+};

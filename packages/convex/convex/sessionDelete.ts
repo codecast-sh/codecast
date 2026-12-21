@@ -10,7 +10,7 @@ import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversat
 import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
-import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
+import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
@@ -168,7 +168,7 @@ export const deleteTemporaryNow = mutation({
   handler: async (ctx, args) => {
     const { row } = await ownTemporaryRow(ctx, args.conversation_id);
     if (row.phase === "permanent") return { status: "permanent" as const, reason: row.permanent_reason };
-    if (row.phase === "expired") return { status: "expired" as const, delete_at: row.delete_at };
+    if (row.phase === "expired" || row.phase === "deleting") return { status: "expired" as const, delete_at: row.delete_at };
     const outcome = await expireTemporary(ctx, row, Date.now(), { force: true });
     const after = await ctx.db.get(row._id) as Doc<"temporary_sessions"> | null;
     return { status: outcome === "expired" ? ("expired" as const) : outcome === "permanent" ? ("permanent" as const) : ("busy" as const), delete_at: after?.delete_at, reason: after?.permanent_reason };
@@ -273,16 +273,22 @@ export const temporaryTombstones = query({
   },
 });
 
-/** The sweep, one page at a time: expire idle active sessions, or schedule the purge of those past their day.
- *  Every page is its own mutation and schedules the next with its cursor, so no transaction spans the rows. */
+/** The sweep, one page at a time: expire idle active sessions, then schedule the purge of those past their day, then
+ *  of those whose delete already started and lost its chain. Every page is its own mutation and schedules the next
+ *  with its cursor, so no transaction spans the rows. `bound` is the clock the whole sweep reads: a page boundary
+ *  must not move it, or a row that came due between two pages would be read by one and skipped by the next. */
 export const sweepTemporary = internalMutation({
-  args: { phase: v.optional(v.union(v.literal("active"), v.literal("expired"))), cursor: v.optional(v.union(v.string(), v.null())) },
+  args: {
+    phase: v.optional(v.union(v.literal("active"), v.literal("expired"), v.literal("deleting"))),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    bound: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
     const phase = args.phase ?? "active";
-    const now = Date.now();
+    const now = args.bound ?? Date.now();
     const page = await ctx.db
       .query("temporary_sessions")
-      .withIndex("by_phase_delete_at", (q) => (phase === "active" ? q.eq("phase", "active") : q.eq("phase", "expired").lte("delete_at", now)))
+      .withIndex("by_phase_delete_at", (q) => (phase === "expired" ? q.eq("phase", "expired").lte("delete_at", now) : q.eq("phase", phase)))
       .paginate({ cursor: args.cursor ?? null, numItems: SWEEP_PAGE });
     const counts = { expired: 0, permanent: 0, busy: 0, purging: 0 };
     for (const row of page.page) {
@@ -291,25 +297,39 @@ export const sweepTemporary = internalMutation({
         if (outcome === "expired") counts.expired++;
         else if (outcome === "permanent") counts.permanent++;
         else if (outcome === "busy") counts.busy++;
-      } else {
+      } else if ((row.purge_lease_until ?? 0) <= Date.now()) {
+        // A row whose purge chain is still running (or waits on a busy agent) holds a lease: not scheduled twice.
+        await ctx.db.patch(row._id, { purge_lease_until: Date.now() + PURGE_LEASE_MS });
         await ctx.scheduler.runAfter(0, internal.sessionDelete.purgeTemporary, { row_id: row._id });
         counts.purging++;
       }
     }
-    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.sessionDelete.sweepTemporary, { phase, cursor: page.continueCursor });
-    else if (phase === "active") await ctx.scheduler.runAfter(0, internal.sessionDelete.sweepTemporary, { phase: "expired" });
+    const next = phase === "active" ? "expired" : phase === "expired" ? "deleting" : null;
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.sessionDelete.sweepTemporary, { phase, cursor: page.continueCursor, bound: now });
+    else if (next) await ctx.scheduler.runAfter(0, internal.sessionDelete.sweepTemporary, { phase: next, bound: now });
     return counts;
   },
 });
 
-/** Delete one expired session's rows once its day is up, a budgeted pass at a time. */
+/** Delete one expired session's rows once its day is up, a budgeted pass at a time. The sweep leases the row before it
+ *  schedules the first pass, and each pass schedules the next, so a cron that runs mid-purge finds the
+ *  lease and leaves the row alone; a chain that died (a pass that threw) is picked up when its lease runs out. */
 export const purgeTemporary = internalMutation({
   args: { row_id: v.id("temporary_sessions") },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.row_id);
-    if (!row || row.phase !== "expired" || (row.delete_at ?? 0) > Date.now()) return { status: "skipped" as const };
+    if (!row || (row.phase !== "expired" && row.phase !== "deleting")) return { status: "skipped" as const };
+    if (row.phase === "expired" && (row.delete_at ?? 0) > Date.now()) return { status: "skipped" as const };
     const status = await deleteTemporarySessionRows(ctx, row, { left: TEMPORARY_PURGE_BUDGET });
-    if (status === "more") await ctx.scheduler.runAfter(0, internal.sessionDelete.purgeTemporary, args);
+    if (status === "more") {
+      await ctx.db.patch(row._id, { purge_lease_until: Date.now() + PURGE_LEASE_MS });
+      await ctx.scheduler.runAfter(0, internal.sessionDelete.purgeTemporary, args);
+    } else if (status === "busy") {
+      // The agent runs: look again after the lease, not at every cron tick.
+      await ctx.db.patch(row._id, { purge_lease_until: Date.now() + PURGE_LEASE_MS });
+    } else if (status === "permanent") {
+      await ctx.db.patch(row._id, { purge_lease_until: undefined });
+    }
     return { status };
   },
 });

@@ -23,6 +23,8 @@ export type PurgeNode = {
   field: string;
   /** The parent's key in this table; absent means nothing to find. */
   value: (parent: any) => unknown;
+  /** A second key the index narrows by, after `field` (an index of user and conversation, say). Absent value: nothing to find. */
+  then?: { field: string; value: (parent: any) => unknown };
   /** Rows per read; heavy rows are read in small pages. */
   page?: number;
   /** What a deleted row costs against the budget (heavy rows cost more). */
@@ -62,6 +64,8 @@ export async function purgeRange(
 ): Promise<PurgeOutcome> {
   const value = node.value(parent);
   if (value === undefined || value === null) return "done";
+  const second = node.then ? node.then.value(parent) : undefined;
+  if (node.then && (second === undefined || second === null)) return "done";
   const page = node.page ?? 100;
   const weight = node.weight ?? 1;
   for (;;) {
@@ -70,7 +74,7 @@ export async function purgeRange(
     const take = Math.max(1, Math.min(page, Math.floor(budget.left / weight)));
     const rows = await ctx.db
       .query(node.table)
-      .withIndex(node.index, (q: any) => q.eq(node.field, value))
+      .withIndex(node.index, (q: any) => (node.then ? q.eq(node.field, value).eq(node.then.field, second) : q.eq(node.field, value)))
       .take(take);
     for (const row of rows) {
       const out = await purgeRow(ctx, node, row, budget, counts);

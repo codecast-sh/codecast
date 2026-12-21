@@ -1,5 +1,5 @@
 import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
-import { isExpiredTemporary } from "./lib/accessKeys";
+import { isExpiredTemporary, makePermanent, reviveOnActivity } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { listSessionPartyIds } from "./sessionOwners";
@@ -1090,7 +1090,7 @@ export const addMessage = mutation({
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const conversation = await ctx.db.get(args.conversation_id);
+    let conversation = await ctx.db.get(args.conversation_id);
     if (!conversation) {
       throw new Error("Conversation not found");
     }
@@ -1106,7 +1106,11 @@ export const addMessage = mutation({
       throw new Error("Unauthorized: can only add messages to your own conversations");
     }
     refuseHostedTranscriptWrite(conversation);
-    if (isExpiredTemporary(conversation)) throw new Error("Session expired");
+    // A message newer than the expiry is the person working in the session: it ends the hiding (lib/accessKeys reviveOnActivity).
+    if (isExpiredTemporary(conversation)) {
+      if (!(await reviveOnActivity(ctx, conversation, args.timestamp || Date.now()))) throw new Error("Session expired");
+      conversation = (await ctx.db.get(conversation._id)) ?? conversation;
+    }
 
     const msgTimestamp = args.timestamp || Date.now();
 
@@ -1738,8 +1742,12 @@ export const writeHostedMessages = internalMutation({
 // settle, the conversation patch (counts, previews, usage rollup, banners),
 // and the scheduled projections (agent status, title, docs, needs input).
 export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"conversations">, args: MessageBatch) {
-  // An expired temporary session takes no more writes: a re-sync must not bring it back.
-  if (isExpiredTemporary(conversation)) return { inserted: 0, ids: [], transcript_revision: conversation.transcript_revision ?? 0 };
+  // An expired temporary session takes no re-sync of old messages, but a newer one is the person at work: it revives the session.
+  if (isExpiredTemporary(conversation)) {
+    const newest = Math.max(0, ...args.messages.map((m) => m.timestamp ?? Date.now()));
+    if (!(await reviveOnActivity(ctx, conversation, newest))) return { inserted: 0, ids: [], transcript_revision: conversation.transcript_revision ?? 0 };
+    conversation = (await ctx.db.get(conversation._id)) ?? conversation;
+  }
   // Only a hosted conversation's turn engine writes here with thinking
   // signatures and approvable tool calls (client writers refuse hosted rows).
   const hosted = isHostedAgentType(conversation.agent_type);
@@ -2399,6 +2407,7 @@ export const generateMessageShareLink = mutation({
 
     const shareToken = generateShareToken();
     await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conversation) }, "public_sharing_disabled");
+    await makePermanent(ctx, conversation._id, "share");
     await ctx.db.insert("message_shares", {
       share_token: shareToken,
       message_id: args.message_id,
