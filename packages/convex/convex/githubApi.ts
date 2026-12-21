@@ -1767,7 +1767,7 @@ export const storeGithubGrant = internalMutation({
     const user = userId ? await ctx.db.get(userId) : null;
     if (!userId || !user) return { ok: false, error: "not_found" };
     if (!user.github_id) return { ok: false, error: "not_linked" };
-    if (user.github_id !== args.github_id) return { ok: false, error: "wrong_account" };
+    if (user.github_id !== args.github_id) return { ok: false, error: "github_wrong_account" };
     await ctx.db.patch(userId, { github_access_token: args.token, github_scopes: args.scopes });
     return { ok: true };
   },

@@ -160,7 +160,7 @@ describe("the connect step stores the grant", () => {
   test("a token from another GitHub account is refused, so a relayed link binds nothing", async () => {
     const t = convexTest(schema, allModules);
     const userId = await seed(t);
-    expect(await t.mutation(internal.githubApi.storeGithubGrant, { user_id: userId, github_id: "99", token: wider, scopes: WIDE })).toEqual({ ok: false, error: "wrong_account" });
+    expect(await t.mutation(internal.githubApi.storeGithubGrant, { user_id: userId, github_id: "99", token: wider, scopes: WIDE })).toEqual({ ok: false, error: "github_wrong_account" });
     const row: any = await t.run((ctx) => ctx.db.get(userId));
     expect(row.github_access_token).toBe(TOKEN);
     expect(row.github_scopes).toEqual(BASIC);

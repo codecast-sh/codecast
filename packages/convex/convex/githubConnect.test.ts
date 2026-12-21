@@ -42,7 +42,7 @@ describe("the authorize URL", () => {
     expect(url.searchParams.get("client_id")).toBe("client-id");
     expect(url.searchParams.get("scope")).toBe("read:user user:email repo read:org");
     expect(url.searchParams.get("redirect_uri")).toBe(githubConnectRedirectUri());
-    // A subdirectory of the sign-in callback GitHub already has registered.
+    // Under the sign-in callback, and registered on the OAuth app as its own URL.
     expect(githubConnectRedirectUri().endsWith("/api/auth/callback/github/connect")).toBe(true);
   });
 
@@ -94,7 +94,7 @@ describe("the callback", () => {
     const userId = await t.run((ctx) => ctx.db.insert("users", { name: "Ada", github_id: "42" } as any));
     github(99, "repo");
     const res = await call(t, userId);
-    expect(res.headers.get("location")).toContain("github=failed&reason=wrong_account");
+    expect(res.headers.get("location")).toContain("github=failed&reason=github_wrong_account");
     const row: any = await t.run((ctx) => ctx.db.get(userId));
     expect(row.github_access_token).toBeUndefined();
   });
@@ -113,7 +113,7 @@ describe("the callback", () => {
     }) as unknown as typeof fetch;
     try {
       const res = await call(t, userId);
-      expect(res.headers.get("location")).toContain("reason=wrong_account");
+      expect(res.headers.get("location")).toContain("reason=github_wrong_account");
     } finally {
       console.log = log; console.warn = warn; console.error = error;
     }
@@ -161,7 +161,7 @@ describe("the callback", () => {
 
 describe("the reason codes it leaves on the return URL", () => {
   test("each one has a sentence in the shared table, not the generic line", () => {
-    for (const reason of ["denied", "not_linked", "wrong_account", "github_exchange_failed"]) {
+    for (const reason of ["denied", "not_linked", "github_wrong_account", "github_exchange_failed"]) {
       expect(describeReturnReason(reason)).not.toBe(CONNECTOR_FAILED);
     }
   });
