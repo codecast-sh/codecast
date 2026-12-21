@@ -6,7 +6,7 @@ import { v } from "convex/values";
 // so the header gallery lists every page in the thread, not only those in the
 // loaded window or those this session published itself. Only slugs of real
 // pages land here.
-export const conversationPageTables = {
+const pageTables = {
   conversation_pages: defineTable({
     conversation_id: v.id("conversations"),
     slug: v.string(),
@@ -33,7 +33,7 @@ export const conversationPageTables = {
 //   why, once (notice_seen_at).
 // The row of a session whose rows were deleted goes with them; the tombstone
 // that keeps it from coming back is deleted_sessions.
-export const temporarySessionTables = {
+const temporarySessionTables = {
   temporary_sessions: defineTable({
     user_id: v.id("users"),
     conversation_id: v.id("conversations"),
@@ -73,3 +73,6 @@ export const temporarySessionTables = {
     idle_ms: v.number(),
   }).index("by_user", ["user_id"]),
 };
+
+/** Every table of this file, registered in schema.ts as one group. */
+export const conversationPageTables = { ...pageTables, ...temporarySessionTables };

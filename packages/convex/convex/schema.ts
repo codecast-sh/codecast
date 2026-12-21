@@ -7,7 +7,7 @@ import { resourceOffloadIntent } from "./resourceOffloadSchema";
 import { syncOutboxTables } from "./syncOutboxSchema";
 import { pushReceiptTables } from "./pushReceiptsSchema";
 import { projectRepoLinkTables } from "./projectRepoLinksSchema";
-import { conversationPageTables, temporarySessionTables } from "./conversationPagesSchema";
+import { conversationPageTables } from "./conversationPagesSchema";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -9744,7 +9744,6 @@ export default defineSchema({
   ...pushReceiptTables,
   ...projectRepoLinkTables,
   ...conversationPageTables,
-  ...temporarySessionTables,
   sync_heads: defineTable({
     scope_key: v.string(),
     position: v.number(),
