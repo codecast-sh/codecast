@@ -10,7 +10,7 @@
 export const CAST_MODEL_PROXY_PATH = "/cli/cast/anthropic";
 export const CAST_ENV_PATH = "/cli/cast/env-machine";
 export const GOOGLE_CALLBACK_PATH = "/api/webhooks/google-oauth/callback";
-/** The GitHub connect callback: a subdirectory of the sign-in callback, which GitHub accepts (lib/githubConnect.ts). */
+/** The GitHub connect callback: sits under the sign-in callback, and the OAuth app registers it too (lib/githubConnect.ts). */
 export const GITHUB_CONNECT_CALLBACK_PATH = "/api/auth/callback/github/connect";
 export const CONNECTOR_CALLBACK_PATH = "/api/webhooks/oauth-connector/callback";
 /** Where a shared call's video redirect lives (callRecordings.ts). */

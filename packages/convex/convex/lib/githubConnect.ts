@@ -4,11 +4,12 @@
 // exchanges the code and stores the token with the scopes GitHub says it granted.
 //
 // Where it differs from Google:
-//   The callback sits under the sign-in callback (`/api/auth/callback/github`).
-//   GitHub accepts any subdirectory of the callback URL the OAuth app has
-//   registered, so no new URL is registered there, and the proxy already
-//   forwards /api/auth/*. The router tries an exact path before the auth
-//   library's prefix route, so this one wins.
+//   The callback sits under the sign-in callback (`/api/auth/callback/github`),
+//   so the proxy already forwards it (/api/auth/*). The router tries an exact
+//   path before the auth library's prefix route, so this one wins. GitHub
+//   matches a subdirectory of the registered callback URL only on apps with
+//   wildcard matching on (older apps), so the OAuth app must register this URL
+//   as well as the sign-in one (docs/SELF-HOSTING.md).
 //   There is no pending row to confirm. A relayed authorize URL would bind a
 //   victim's token to the attacker's row, so the callback stores nothing unless
 //   the GitHub account behind the new token is the one already linked to the

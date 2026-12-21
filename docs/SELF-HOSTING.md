@@ -281,7 +281,7 @@ Resend is optional. Without `RESEND_API_KEY`, password sign-up and sign-in still
 1. Go to [GitHub Developer Settings](https://github.com/settings/developers) > OAuth Apps > New OAuth App
 2. Set:
    - **Homepage URL:** `https://yourdomain.com`
-   - **Authorization callback URL:** `https://convex.yourdomain.com/api/auth/callback/github`
+   - **Authorization callback URLs:** register both `https://convex.yourdomain.com/api/auth/callback/github` and `https://convex.yourdomain.com/api/auth/callback/github/connect`
 3. Copy the Client ID and generate a Client Secret
 4. Set the env vars:
    ```bash
@@ -291,7 +291,7 @@ Resend is optional. Without `RESEND_API_KEY`, password sign-up and sign-in still
 
 **Note:** The callback URL points to your **Convex** domain (not the web app), because `@convex-dev/auth` handles the OAuth flow via HTTP actions.
 
-**Scopes requested at sign-in:** `read:user user:email`, the basic profile. Repo and org access come from a separate connect step that asks for `repo read:org` when a person turns on a feature that needs it (PR comments and reviews as themselves, org sync, clones as themselves). It uses the same OAuth App, and its callback is `https://convex.yourdomain.com/api/auth/callback/github/connect`. GitHub accepts any path under the registered callback URL, so the one URL above is all you register, as long as the connect callback sits under it.
+**Scopes requested at sign-in:** `read:user user:email`, the basic profile. Repo and org access come from a separate connect step that asks for `repo read:org` when a person turns on a feature that needs it (PR comments and reviews as themselves, org sync, clones as themselves). It uses the same OAuth App, and its callback is `https://convex.yourdomain.com/api/auth/callback/github/connect`. GitHub only matches a subdirectory of a callback URL on apps that have wildcard matching on, which older apps do and a new OAuth App does not, so register the connect URL as well as the sign-in one. Without it, sign-in works but "Allow repo access" is rejected for a redirect mismatch and nobody gets repo access.
 
 **It must be an OAuth App, not a GitHub App.** A GitHub App's user tokens carry no scopes, and codecast records the scopes GitHub grants with each token to decide what it may do.
 
