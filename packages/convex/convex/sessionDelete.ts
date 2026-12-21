@@ -1,8 +1,8 @@
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { internalMutation, mutation } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { killConversation } from "./conversations";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { cancelNextLooks } from "./prioritySessions";
@@ -10,6 +10,8 @@ import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversat
 import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
+import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
+import { temporaryRowOf } from "./lib/accessKeys";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
 // kill, the conversation row goes at once (the change-tracked db emits the
@@ -118,5 +120,196 @@ export const adminDeleteSession = internalMutation({
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv) return { deleted: 0 };
     return deleteSessionAsOwner(ctx, conv.user_id, args.conversation_id);
+  },
+});
+
+// Temporary sessions (lib/temporarySessions.ts)
+// A person marks a session temporary; the sweep expires it after it sat idle
+// (hidden, with a day to Keep it), and a day later one delete function removes
+// every row derived from it. Anything that leaves a trace outside the session
+// makes it permanent instead.
+
+const SWEEP_PAGE = 50;
+const TEMPORARY_PURGE_BUDGET = 1000;
+
+async function ownTemporaryRow(ctx: any, conversationId: Id<"conversations">) {
+  const userId = await getAuthUserId(ctx);
+  if (!userId) throw new Error("Not authenticated");
+  const row = await temporaryRowOf(ctx, conversationId);
+  if (!row || row.user_id !== userId) throw new Error("Not a temporary session of yours");
+  return { userId, row };
+}
+
+export const markTemporary = mutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const conv = await ctx.db.get(args.conversation_id);
+    if (!conv) throw new Error("Conversation not found");
+    return markTemporarySession(ctx, userId, conv);
+  },
+});
+
+/** Keep a temporary session, idle or inside its day after expiry: it is an ordinary session from now on. */
+export const keepTemporary = mutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const { userId, row } = await ownTemporaryRow(ctx, args.conversation_id);
+    await keepTemporarySession(ctx, userId, row);
+    return { phase: "permanent" as const };
+  },
+});
+
+/** Delete now: skips the idle wait, never the day of grace (the session is hidden at once and its rows go a day later,
+ *  so a mistake can still be Kept) and never a session whose agent is running. */
+export const deleteTemporaryNow = mutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const { row } = await ownTemporaryRow(ctx, args.conversation_id);
+    if (row.phase === "permanent") return { status: "permanent" as const, reason: row.permanent_reason };
+    if (row.phase === "expired") return { status: "expired" as const, delete_at: row.delete_at };
+    const outcome = await expireTemporary(ctx, row, Date.now(), { force: true });
+    const after = await ctx.db.get(row._id) as Doc<"temporary_sessions"> | null;
+    return { status: outcome === "expired" ? ("expired" as const) : outcome === "permanent" ? ("permanent" as const) : ("busy" as const), delete_at: after?.delete_at, reason: after?.permanent_reason };
+  },
+});
+
+export const setTemporaryIdle = mutation({
+  args: { idle_ms: v.number() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!(args.idle_ms >= MIN_IDLE_MS && args.idle_ms <= MAX_IDLE_MS)) throw new Error("Idle time must be between a minute and 30 days");
+    const row = await ctx.db.query("temporary_session_settings").withIndex("by_user", (q) => q.eq("user_id", userId)).first();
+    if (row) await ctx.db.patch(row._id, { idle_ms: args.idle_ms });
+    else await ctx.db.insert("temporary_session_settings", { user_id: userId, idle_ms: args.idle_ms });
+    return { idle_ms: args.idle_ms };
+  },
+});
+
+export const temporarySettings = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    return { idle_ms: await idleMsFor(ctx, userId), default_idle_ms: DEFAULT_IDLE_MS };
+  },
+});
+
+/** One session's temporary state, for its header: the phase, when its rows go, and why it became permanent
+ *  (a notice shows once, until noticeSeen). Null for an ordinary session. */
+export const temporaryState = query({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const row = await temporaryRowOf(ctx, args.conversation_id);
+    if (!row || row.user_id !== userId) return null;
+    return {
+      phase: row.phase,
+      delete_at: row.delete_at,
+      permanent_reason: row.permanent_reason,
+      notice: row.phase === "permanent" && row.permanent_reason !== "kept" && row.notice_seen_at === undefined,
+    };
+  },
+});
+
+export const dismissTemporaryNotice = mutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const { row } = await ownTemporaryRow(ctx, args.conversation_id);
+    if (row.notice_seen_at === undefined) await ctx.db.patch(row._id, { notice_seen_at: Date.now() });
+  },
+});
+
+/** The person's own expired sessions still inside their day, newest first: the "Recently expired" view. Reads each
+ *  conversation directly: the hiding that keeps it out of every other read does not apply to its owner here. */
+export const listRecentlyExpired = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const rows = await ctx.db
+      .query("temporary_sessions")
+      .withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", "expired"))
+      .order("desc")
+      .take(100);
+    const out = [];
+    for (const row of rows) {
+      const conv = await ctx.db.get(row.conversation_id);
+      if (!conv) continue;
+      out.push({
+        conversation_id: row.conversation_id,
+        session_id: row.session_id,
+        title: conv.title ?? null,
+        agent_type: conv.agent_type,
+        message_count: conv.message_count,
+        expired_at: row.expired_at,
+        delete_at: row.delete_at,
+      });
+    }
+    return out;
+  },
+});
+
+/** What the daemon must never sync up or re-scan: the sessions expired or deleted for the person, each with the
+ *  moment its local files may go (deleted: now; expired: not before delete_at). A re-sync of either is refused
+ *  server side too (isDeletedSession). */
+export const temporaryTombstones = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { expired: [], deleted: [] as { session_id: string; deleted_at: number }[] };
+    const expired = await ctx.db
+      .query("temporary_sessions")
+      .withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", "expired"))
+      .take(500);
+    const deleted = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q) => q.eq("user_id", userId)).take(2000);
+    return {
+      expired: expired.map((r) => ({ session_id: r.session_id, delete_at: r.delete_at })),
+      deleted: deleted.map((r) => ({ session_id: r.session_id, deleted_at: r.deleted_at })),
+    };
+  },
+});
+
+/** The sweep, one page at a time: expire idle active sessions, or schedule the purge of those past their day.
+ *  Every page is its own mutation and schedules the next with its cursor, so no transaction spans the rows. */
+export const sweepTemporary = internalMutation({
+  args: { phase: v.optional(v.union(v.literal("active"), v.literal("expired"))), cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, args) => {
+    const phase = args.phase ?? "active";
+    const now = Date.now();
+    const page = await ctx.db
+      .query("temporary_sessions")
+      .withIndex("by_phase_delete_at", (q) => (phase === "active" ? q.eq("phase", "active") : q.eq("phase", "expired").lte("delete_at", now)))
+      .paginate({ cursor: args.cursor ?? null, numItems: SWEEP_PAGE });
+    const counts = { expired: 0, permanent: 0, busy: 0, purging: 0 };
+    for (const row of page.page) {
+      if (phase === "active") {
+        const outcome = await expireTemporary(ctx, row, now);
+        if (outcome === "expired") counts.expired++;
+        else if (outcome === "permanent") counts.permanent++;
+        else if (outcome === "busy") counts.busy++;
+      } else {
+        await ctx.scheduler.runAfter(0, internal.sessionDelete.purgeTemporary, { row_id: row._id });
+        counts.purging++;
+      }
+    }
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.sessionDelete.sweepTemporary, { phase, cursor: page.continueCursor });
+    else if (phase === "active") await ctx.scheduler.runAfter(0, internal.sessionDelete.sweepTemporary, { phase: "expired" });
+    return counts;
+  },
+});
+
+/** Delete one expired session's rows once its day is up, a budgeted pass at a time. */
+export const purgeTemporary = internalMutation({
+  args: { row_id: v.id("temporary_sessions") },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.row_id);
+    if (!row || row.phase !== "expired" || (row.delete_at ?? 0) > Date.now()) return { status: "skipped" as const };
+    const status = await deleteTemporarySessionRows(ctx, row, { left: TEMPORARY_PURGE_BUDGET });
+    if (status === "more") await ctx.scheduler.runAfter(0, internal.sessionDelete.purgeTemporary, args);
+    return { status };
   },
 });

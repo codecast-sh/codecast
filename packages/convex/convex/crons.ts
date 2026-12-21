@@ -3,6 +3,9 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+// Temporary sessions: expire the idle ones, delete those a day past expiry (sessionDelete.sweepTemporary).
+crons.interval("temporary session sweep", { minutes: 5 }, internal.sessionDelete.sweepTemporary, {});
+
 crons.interval("recover pending sync delivery", { minutes: 1 }, (internal as any).syncOutbox.recover, {});
 
 // Read Expo push receipts, where a revoked APNs key shows (pushReceipts.ts).
