@@ -52,3 +52,16 @@ export function sliceBackRange<T>(messages: T[], range: { from: number; to: numb
   if (n < range.to) return null;
   return messages.slice(Math.max(0, n - range.from), n - range.to + 1);
 }
+
+/**
+ * How many of the newest lines to show for a forward range that starts past
+ * the session's last line, or null when there is nothing to show. A session's
+ * listed message count includes rows a read skips (empty ones), so a range
+ * picked from it ("the newest lines") lands past the end; the read shows the
+ * newest lines the range asked for instead of failing.
+ */
+export function pastEndTail(start: number, end: number | undefined, count: number): number | null {
+  if (count <= 0 || start <= count) return null;
+  const width = end !== undefined && end >= start ? end - start + 1 : 10;
+  return Math.max(1, Math.min(width, count, 50));
+}

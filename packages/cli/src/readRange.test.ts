@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseReadRange, sliceBackRange } from "./readRange";
+import { parseReadRange, pastEndTail, sliceBackRange } from "./readRange";
 
 describe("parseReadRange", () => {
   test("forward forms", () => {
@@ -39,5 +39,21 @@ describe("sliceBackRange", () => {
   test("a range reaching past the start keeps what exists, and one wholly before it is null", () => {
     expect(sliceBackRange(msgs, { from: 50, to: 8 })).toEqual([1, 2, 3]);
     expect(sliceBackRange(msgs, { from: 50, to: 11 })).toBeNull();
+  });
+});
+
+describe("pastEndTail", () => {
+  test("a range past the last line reads the newest lines it asked for", () => {
+    // `cast sessions` listed 845 messages; the read has 819 lines (ct-115376).
+    expect(pastEndTail(840, 845, 819)).toBe(6);
+    expect(pastEndTail(760, 790, 759)).toBe(31);
+    expect(pastEndTail(900, undefined, 819)).toBe(10);
+    expect(pastEndTail(900, 2000, 819)).toBe(50);
+    expect(pastEndTail(10, 20, 3)).toBe(3);
+  });
+
+  test("a range inside the session, or an empty session, is left alone", () => {
+    expect(pastEndTail(819, 830, 819)).toBeNull();
+    expect(pastEndTail(5, 9, 0)).toBeNull();
   });
 });

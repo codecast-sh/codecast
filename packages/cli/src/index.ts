@@ -8966,10 +8966,14 @@ program
         }
         result = { ...result, messages: kept };
       } else if (grep === undefined && startLine !== undefined && !messageId && (result.messages ?? []).length === 0 && startLine > count) {
-        console.error(count === 0
-          ? "Error: this session has no messages yet"
-          : `Error: line ${startLine} is past the end: this session has ${count} lines (the latest: cast read ${id} -n 10)`);
-        process.exit(1);
+        const { pastEndTail } = await import("./readRange.js");
+        const newest = pastEndTail(startLine, endLine, count);
+        if (newest === null) {
+          console.error("Error: this session has no messages yet");
+          process.exit(1);
+        }
+        console.error(`${c.dim}Line ${startLine} is past the end: this session has ${count} lines (its listed message count includes rows a read skips). The newest ${newest}:${c.reset}`);
+        result = await readPage({ tail: newest });
       }
 
       if (messageId && result.target_missing) {
