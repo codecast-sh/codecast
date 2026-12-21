@@ -25,7 +25,7 @@ import { deliverChatToFace } from "../lib/chat/faceChat";
 import { chatAuthorLookupsNow } from "./useChatSync";
 import { teamMembersOf } from "../lib/activeTeam";
 import { chatReturnState } from "../lib/chatReturn";
-import { whenDoneComposing } from "../lib/composing";
+import { isComposing, whenDoneComposing } from "../lib/composing";
 // Arriving chat messages → in-app toasts.
 //
 // Mounted once, app-wide, beside the other background sync effects — the point
@@ -124,30 +124,33 @@ export function useChatToasts(): void {
     heldRef.current.clear();
   }, []);
 
-  /** Show a card now, or, while the person is writing, once they stop: unless
-   *  by then its room is on screen or muted, notifications are snoozed, or the card
-   *  would already have run out. */
+  /** Show a card now, or, while the person is writing, once they stop. The
+   *  arrival already judged the card; a held one is judged again only on what
+   *  can change while it waits, by the tier's own rules: notifications snoozed,
+   *  the room muted, the room on screen in a focused window, or the card's time
+   *  run out. */
   const showWhenNotComposing = useCallback(
     (show: () => void, card: { messageId: string; channelId: string; threadRootId?: string; durationMs: number }) => {
+      if (!isComposing()) {
+        show();
+        return;
+      }
       const heldAt = Date.now();
       heldRef.current.set(card.messageId, () => {
         if (Date.now() - heldAt > card.durationMs) return;
-        if (isChatContextOnScreen(card.channelId, card.threadRootId)) return;
         const st: any = useInboxStore.getState();
         if (st.clientState?.ui?.chat_snooze_until > Date.now()) return;
         if ((st.chatRail ?? []).some((r: ChatRailRow) => String(r.channel_id) === card.channelId && r.notify_level === "none")) return;
+        if (document.hasFocus() && isChatContextOnScreen(card.channelId, card.threadRootId)) return;
         show();
       });
       if (cancelHoldRef.current) return;
-      let ran = false;
-      const cancel = whenDoneComposing(() => {
-        ran = true;
+      cancelHoldRef.current = whenDoneComposing(() => {
         cancelHoldRef.current = null;
         const held = [...heldRef.current.values()];
         heldRef.current.clear();
         for (const release of held) release();
       });
-      if (!ran) cancelHoldRef.current = cancel;
     },
     [],
   );

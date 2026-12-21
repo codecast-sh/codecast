@@ -265,6 +265,44 @@ test("a held card is dropped when its room came on screen meanwhile", async () =
   expect(shown).toEqual([]);
 });
 
+// A room on screen in a window the person has left is not being read: the
+// tier gives its line a quiet card, and the hold must not take that away.
+function windowUnfocused() {
+  document.hasFocus = () => false;
+  cleanups.push(() => { document.hasFocus = () => true; });
+}
+
+test("nobody composing, window unfocused: a line in the room on screen still shows a card", async () => {
+  await mountHook();
+  windowUnfocused();
+  cleanups.push(holdChatFocus({ channelId: CHANNEL }));
+  await railArrival("a1", "dana", "Lunch?");
+  await tick();
+  expect(shown).toEqual(["a1"]);
+});
+
+test("nobody composing, window unfocused: a chat notification for the thread on screen still shows a card", async () => {
+  await mountHook();
+  windowUnfocused();
+  cleanups.push(holdChatFocus({ channelId: CHANNEL, threadRootId: "root-1" }));
+  await notifArrival("a1", "dana", "Replying in your thread");
+  await tick();
+  expect(shown).toEqual(["a1"]);
+});
+
+test("a held card still shows when the room is on screen but the window lost focus", async () => {
+  await mountHook();
+  const box = composer();
+  type(box, "half a thou");
+  await railArrival("a1", "anchor", "Build is green");
+  expect(shown).toEqual([]);
+  cleanups.push(holdChatFocus({ channelId: CHANNEL }));
+  windowUnfocused();
+  await act(async () => box.blur());
+  await tick();
+  expect(shown).toEqual(["a1"]);
+});
+
 test("nobody composing: a focused but empty composer shows the card at once", async () => {
   await mountHook();
   composer();
