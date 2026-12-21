@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, stopGivenUp, type ElsewhereDeps } from "./checkElsewhere.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
 import { parseRunArgs } from "./run/cli.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import type { HostRoom } from "./run/cli.js";
@@ -91,8 +91,21 @@ describe("a refusal here goes to a machine with room, and its verdict carries th
     expect(runs).toEqual([]);
   });
 
-  test("a failure that is not admission (a watcher died) is not sent anywhere: flow-check asks again here", async () => {
-    const outcomes: ProjectOutcome[] = [{ project: "cli", failure: new CheckFailure("died", "died") }];
+  test("a watcher that died here is checked on a host; with none, 70 has flow-check ask once more here", async () => {
+    for (const kind of ["heap", "died", "no-node"] as const) {
+      const outcomes: ProjectOutcome[] = [{ project: "web", failure: new CheckFailure("died", kind) }];
+      const { deps, runs, retired } = machines([{ id: "i-roomy", info: info() }], { "i-roomy": 0 });
+      expect(await checkRefusedElsewhere("/wt", outcomes, deps, () => null)).toBeNull();
+      expect(runs).toEqual([{ host: "i-roomy", projects: ["web"] }]);
+      expect(retired).toEqual([]);
+      const alone = await checkRefusedElsewhere("/wt", [{ project: "web", failure: new CheckFailure("died", kind) }], machines([], {}).deps, () => null);
+      expect(alone!.exit).toBe(70);
+      expect(alone!.words).toContain("this one (its typecheck watcher died)");
+    }
+  });
+
+  test("a failure of the tool itself (a held lock) is not sent anywhere", async () => {
+    const outcomes: ProjectOutcome[] = [{ project: "cli", failure: new CheckFailure("held", "locked") }];
     const { deps, runs } = machines([{ id: "i-roomy", info: info() }], { "i-roomy": 0 });
     expect(await checkRefusedElsewhere("/wt", outcomes, deps, () => null)).toBeNull();
     expect(runs).toEqual([]);
@@ -119,6 +132,21 @@ describe("a pass here that outlived the wait goes to a host, and the watcher her
     expect(retired).toEqual([]);
     expect(r!.exit).toBe(75);
     expect(r!.words).toContain("no machine could check sim: this one (its typecheck pass outlived the wait); i-full (all 2 run slots busy)");
+  });
+});
+
+describe("one ask leaves time for a host inside Verify's hour", () => {
+  const min = 60_000;
+  test("projects share this machine's time, and the ones it runs out for go to a host unasked, unless already checked", () => {
+    expect(waitHere(0, false)).toBe(20 * min);
+    expect(waitHere(20 * min, false)).toBe(5 * min);
+    expect(waitHere(HERE_BUDGET_MS, false)).toBeNull();
+    expect(waitHere(HERE_BUDGET_MS, true)).toBe(2 * min);
+  });
+
+  test("this machine's time and the hosts' fit flow-check's deadline, with room to ask again", () => {
+    const deadline = Number(/FLOW_CHECK_WAIT_S:-(\d+)/.exec(fs.readFileSync(path.join(import.meta.dir, "../../../scripts/flow-check.sh"), "utf-8"))![1]);
+    expect(HERE_BUDGET_MS / 1000 + ELSEWHERE_BUDGET_S).toBeLessThanOrEqual(deadline - 10 * 60);
   });
 });
 

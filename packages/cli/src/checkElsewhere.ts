@@ -20,14 +20,36 @@ import type { HostInfoWire } from "./run/hostRunner.js";
 import type { HostRoom } from "./run/cli.js";
 import type { FailureKind, GivenUp } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
-import { EXIT_BUSY } from "./infraExit.js";
+import { EXIT_BUSY, EXIT_INFRA } from "./infraExit.js";
 
 /**
- * What this machine could not judge and another machine may: its admission saying no, or a pass here that outlived
- * the wait. Asking again here for a slow pass waited out Verify's hour on a starved or wedged watcher: sim on Ashot
+ * What this machine could not judge and another machine may: its admission saying no, a pass here that outlived the
+ * wait, or a watcher that died here. A dead one was only ever asked again here, and web's died twice on one host, of
+ * a full heap and then with no reason logged, while no other machine was tried (ct-116010, Dec 21). Asking again here for a slow pass waited out Verify's hour on a starved or wedged watcher: sim on Ashot
  * Main Mac never finished in 58 min while web and mobile passed (ct-113748, Dec 21).
  */
-export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy", "wait-elapsed"]);
+export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy", "wait-elapsed", "heap", "died", "no-node"]);
+
+/**
+ * How long one `cast check --elsewhere` asks this machine, across all its projects. They are asked in turn, each with
+ * a wait of its own, and the hosts only after the last: eight cold programs on a loaded host used up Verify's hour
+ * in one ask that had sent nothing anywhere (ct-115826, Dec 21). With ELSEWHERE_BUDGET_S it leaves flow-check time
+ * to ask again.
+ */
+export const HERE_BUDGET_MS = 25 * 60_000;
+/** The longest one project is waited on, and the least worth starting a pass for. */
+const PROJECT_WAIT_MS = 20 * 60_000;
+const MIN_HERE_MS = 2 * 60_000;
+
+/**
+ * How long to wait on one project here, `spentMs` into the ask; null when the time is spent, so it goes to a host
+ * unasked. A watcher between passes (`warm`) is asked however late it is, since it answers at once.
+ */
+export function waitHere(spentMs: number, warm: boolean): number | null {
+  const left = HERE_BUDGET_MS - spentMs;
+  if (left >= MIN_HERE_MS) return Math.min(PROJECT_WAIT_MS, left);
+  return warm ? MIN_HERE_MS : null;
+}
 
 /**
  * What `cast run`'s built-in `cast check` job asks of a host. The host's runner admits the job by it once it has runs
@@ -179,11 +201,11 @@ export async function stopGivenUp(root: string, project: string, gaveUp: GivenUp
 }
 
 /**
- * The projects this machine refused, or whose pass here outlived the wait, checked elsewhere. On a verdict their outcomes become that machine's
+ * The projects this machine gave no verdict another may (REFUSED_HERE), checked elsewhere. On a verdict their outcomes become that machine's
  * (so `summarize` reads them as checked) and the result is null. With none anywhere, the words naming every
  * machine tried, and the exit: 2 when this machine had no room for a program (asking it again would not help),
  * 75 when its queue only stayed full or its pass outlived the wait, so flow-check.sh asks again and the program may
- * fit, or that pass may have finished, by then.
+ * fit, or that pass may have finished, by then; 70 when its watcher died, which flow-check.sh asks once more.
  * A run with real type errors already has its verdict and goes nowhere.
  */
 export async function checkRefusedElsewhere(
@@ -203,8 +225,9 @@ export async function checkRefusedElsewhere(
     // A pass that outlived the wait keeps running here, and flow-check's next ask may pick it up: 75 asks again.
     const noRoom = refused.some((x) => x.failure.kind === "no-room");
     const busy = refused.some((x) => x.failure.kind === "busy");
-    const here = noRoom ? "no room for the typecheck" : busy ? "its typecheck queue stayed full" : "its typecheck pass outlived the wait";
-    return { words: nowhereWords(projects, result.tried, here), exit: noRoom ? 2 : EXIT_BUSY };
+    const slow = refused.some((x) => x.failure.kind === "wait-elapsed");
+    const here = noRoom ? "no room for the typecheck" : busy ? "its typecheck queue stayed full" : slow ? "its typecheck pass outlived the wait" : "its typecheck watcher died";
+    return { words: nowhereWords(projects, result.tried, here), exit: noRoom ? 2 : busy || slow ? EXIT_BUSY : EXIT_INFRA };
   }
   deps.note(`${result.machine} checked ${projects.join(" ")}: ${result.exit === 0 ? "clean" : "type errors (above)"}`);
   // A pass here that outlived the wait is stopped once another machine has judged it: a starved or wedged watcher
