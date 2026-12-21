@@ -184,8 +184,11 @@ async function people(ctx: Db, scope: ReaderScope): Promise<Array<{ user_id: Id<
 }
 
 // A published page's data reaches whoever may open the page: never an address.
-function personName(user: any, _id: unknown): string {
-  return publicPersonLabel(user);
+// A person who has shown no name is told apart from the others by the tail of
+// their id, which reveals nothing about them.
+function personName(user: any, id: unknown): string {
+  const label = publicPersonLabel(user);
+  return label === "A teammate" ? `${label} ${String(id).slice(-6)}` : label;
 }
 
 // ── readers ──

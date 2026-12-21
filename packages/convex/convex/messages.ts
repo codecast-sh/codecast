@@ -62,6 +62,7 @@ import { attachmentViews, extractSessionImages, type SessionImageEntry } from ".
 import { trustedImageOrigin, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { noteWatchedActivity } from "./lib/sessionWatchers";
 import { publicPersonLabel } from "./lib/personLabel";
+import { publicPersonName } from "./sendAttribution";
 import { limitResetsPatch } from "./lib/spendCaps";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
@@ -2727,7 +2728,7 @@ export const getSharedMessageMeta = query({
     if (!conversation || !(await messageShareHolds(ctx, share, conversation))) return null;
 
     const user = await ctx.db.get(conversation.user_id);
-    const author = user?.name || user?.github_username || null;
+    const author = publicPersonName(user);
 
     const raw = message.content?.trim() || "";
     const plain = raw.replace(/[*_`#~\[\]()>]/g, "").replace(/\n{2,}/g, " ").replace(/\n/g, " ").trim();

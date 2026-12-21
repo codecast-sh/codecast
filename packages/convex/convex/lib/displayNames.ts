@@ -14,5 +14,5 @@ export function displayName(user: NamedUser): string {
 /** A person's name as an outsider may see it, or null when they have shown
  *  none (the caller picks its own fallback). Never the email. */
 export function publicName(user: NamedUser): string | null {
-  return user?.name || user?.github_username || null;
+  return user?.name?.trim() || user?.github_username || null;
 }
