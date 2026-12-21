@@ -94,6 +94,42 @@ export function useConversationComments(conversationId: string | undefined): Con
 
 const EMPTY_FILE_COMMENTS: Comment[] = [];
 
+type CommentsIndex = {
+  byMessage: Map<string, Comment[]>;
+  byFile: Map<string, Comment[]>;
+};
+const commentsIndexCache = new WeakMap<object, CommentsIndex>();
+
+function indexComments(comments: Record<string, any> | undefined): CommentsIndex | null {
+  if (!comments) return null;
+  let idx = commentsIndexCache.get(comments);
+  if (idx) return idx;
+  const byMessage = new Map<string, Comment[]>();
+  const byFile = new Map<string, Comment[]>();
+  for (const id in comments) {
+    if (!Object.hasOwn(comments, id)) continue;
+    const c = comments[id] as Comment;
+    if (!c?.conversation_id) continue;
+    if (c.message_id) {
+      const key = `${c.conversation_id}\0${c.message_id}`;
+      let list = byMessage.get(key);
+      if (!list) { list = []; byMessage.set(key, list); }
+      list.push(c);
+    } else if (c.file_path) {
+      const key = `${c.conversation_id}\0${c.file_path}`;
+      let list = byFile.get(key);
+      if (!list) { list = []; byFile.set(key, list); }
+      list.push(c);
+    }
+  }
+  for (const list of byMessage.values()) {
+    if (list.length > 1) list.sort((a, b) => a.created_at - b.created_at);
+  }
+  idx = { byMessage, byFile };
+  commentsIndexCache.set(comments, idx);
+  return idx;
+}
+
 // Read one FILE's durable line comments (used by DiffView to render code-anchored
 // threads inline under their diff lines). Only subscribes when a filePath is
 // given, so inert diffs pay nothing.
@@ -101,9 +137,7 @@ export function useFileComments(conversationId: string | undefined, filePath: st
   const mine = useInboxStore(
     useShallow((s) =>
       conversationId && filePath
-        ? (Object.values(s.comments) as Comment[]).filter(
-            (c) => c.conversation_id === conversationId && !c.message_id && c.file_path === filePath,
-          )
+        ? indexComments(s.comments)?.byFile.get(`${conversationId}\0${filePath}`) ?? EMPTY_FILE_COMMENTS
         : EMPTY_FILE_COMMENTS,
     ),
   );
@@ -129,9 +163,9 @@ export function useFileComments(conversationId: string | undefined, filePath: st
 export function useMessageComments(conversationId: string | undefined, messageId: string) {
   const thread = useInboxStore(
     useShallow((s) =>
-      (Object.values(s.comments) as Comment[])
-        .filter((c) => c.conversation_id === conversationId && c.message_id === messageId)
-        .sort((a, b) => a.created_at - b.created_at),
+      conversationId
+        ? indexComments(s.comments)?.byMessage.get(`${conversationId}\0${messageId}`) ?? EMPTY_FILE_COMMENTS
+        : EMPTY_FILE_COMMENTS,
     ),
   );
   const actions = useCommentActions(conversationId);

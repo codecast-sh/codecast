@@ -146,6 +146,74 @@ export type ChatMessageProps = {
   contextSessionId?: string;
 };
 
+// Isolated Markdown body so reaction toggles, reply rollups, or timestamp
+// updates on a ChatMessage never re-run ReactMarkdown's remark/rehype pipeline.
+const ChatMessageMarkdown = memo(function ChatMessageMarkdown({
+  persistKey,
+  body,
+  remarkPlugins,
+}: {
+  persistKey: string;
+  body: string;
+  remarkPlugins: any;
+}) {
+  return (
+    <RevealHost persistKey={persistKey}>
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={MESSAGE_MD_REHYPE}
+        components={getChatMdComponents()}
+      >
+        {body}
+      </ReactMarkdown>
+    </RevealHost>
+  );
+});
+
+// `now` only affects the header weekday (changes once a day at midnight) and
+// the relative reply timestamp (only rendered on root rows with replies).
+// Comparing the rendered outputs lets 30-second clock ticks skip untouched rows.
+function sameClockOutput(prev: ChatMessageProps, next: ChatMessageProps): boolean {
+  if (prev.now === next.now) return true;
+  if (!next.grouped || (next.message.call && !next.message.deletedAt)) {
+    const a = new Date(prev.now);
+    const b = new Date(next.now);
+    if (a.getFullYear() !== b.getFullYear() || a.getMonth() !== b.getMonth() || a.getDate() !== b.getDate()) {
+      return false;
+    }
+  }
+  const m = next.message;
+  if (!next.inThread && m.replyCount && m.replyCount > 0 && m.lastReplyAt) {
+    if (relativeReplyTime(m.lastReplyAt, prev.now) !== relativeReplyTime(m.lastReplyAt, next.now)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areChatMessagePropsEqual(prev: ChatMessageProps, next: ChatMessageProps): boolean {
+  return (
+    prev.message === next.message &&
+    prev.grouped === next.grouped &&
+    prev.channelId === next.channelId &&
+    prev.knownHandles === next.knownHandles &&
+    prev.selfHandles === next.selfHandles &&
+    prev.handleNames === next.handleNames &&
+    prev.mine === next.mine &&
+    prev.onOpenThread === next.onOpenThread &&
+    prev.onReact === next.onReact &&
+    prev.onEdit === next.onEdit &&
+    prev.onDelete === next.onDelete &&
+    prev.onRetryAgent === next.onRetryAgent &&
+    prev.onRetrySend === next.onRetrySend &&
+    prev.inThread === next.inThread &&
+    prev.slackOutbound === next.slackOutbound &&
+    prev.onShareToSlack === next.onShareToSlack &&
+    prev.contextSessionId === next.contextSessionId &&
+    sameClockOutput(prev, next)
+  );
+}
+
 export const ChatMessage = memo(function ChatMessage({
   message,
   grouped,
@@ -475,16 +543,12 @@ export const ChatMessage = memo(function ChatMessage({
           </div>
         ) : (
           <div className="ch-msg-body">
-            <RevealHost persistKey={message.id}>
-              <ReactMarkdown
-                remarkPlugins={remarkPlugins}
-                rehypePlugins={MESSAGE_MD_REHYPE}
-                components={getChatMdComponents()}
-              >
-                {/* The digest's lead line moved into the header above. */}
-                {callHead ? callHead.body : message.content}
-              </ReactMarkdown>
-            </RevealHost>
+            {/* The digest's lead line moved into the header above. */}
+            <ChatMessageMarkdown
+              persistKey={message.id}
+              body={callHead ? callHead.body : message.content}
+              remarkPlugins={remarkPlugins}
+            />
             {message.attachments && message.attachments.length > 0 && (
               <ChatAttachments messageId={message.id} attachments={message.attachments} />
             )}
@@ -772,7 +836,7 @@ export const ChatMessage = memo(function ChatMessage({
       )}
     </div>
   );
-});
+}, areChatMessagePropsEqual);
 
 /** Where this line stands with Slack, as a bare glyph whose title names it:
  *  "From Slack" for a mirrored-in line, "Also in Slack" for ours that crossed
