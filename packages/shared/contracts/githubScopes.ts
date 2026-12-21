@@ -18,8 +18,12 @@ export const GITHUB_CONNECT_SCOPES = ["read:user", "user:email", "repo", "read:o
 
 /**
  * A token stored before scopes were recorded has no `github_scopes`. Sign-in
- * asked for exactly these four at the time, so that is what it was granted:
- * treat it as the wide token it is, so nobody has to sign in again.
+ * asked for `read:user user:email repo read:org` for nearly all of that time,
+ * so that is what it is treated as holding, and nobody has to sign in again.
+ * A few legacy tokens may lack `repo`: those stored between 2025-12-24 and
+ * 2026-01-05 were granted `read:user user:email read:org`. Such a person gets
+ * GitHub's own 404 or 403 from a call that needs `repo`, which is no worse than
+ * before this rule existed.
  */
 export const GITHUB_LEGACY_SCOPES: readonly string[] = GITHUB_CONNECT_SCOPES;
 
