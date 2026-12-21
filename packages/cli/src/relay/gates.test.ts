@@ -97,11 +97,17 @@ describe("the auto-update stays out of the hook commands, flag or not", () => {
   });
 
   test("cast config never starts the daemon, so turning messaging_only on cannot start the one it forbids", () => {
-    expect(INDEX).toMatch(/const internalCmds = \[[^\]]*'config'[^\]]*\];\s*if \(!internalCmds\.includes\(cmdName\)\) \{\s*logCliCommand\(cmdName, args\);\s*ensureDaemonRunning\(\);/);
+    expect(INDEX).toMatch(/const internalCmds = \[[^\]]*'config'[^\]]*\];\s*if \(!internalCmds\.includes\(cmdName\)\) ensureDaemonRunning\(\);/);
   });
 
-  test("the three commands skip the daemon autostart and command log in the preAction hook", () => {
+  test("the three commands skip the daemon autostart in the preAction hook", () => {
     const line = INDEX.split("\n").find((l) => l.includes("const internalCmds = ["))!;
     for (const verb of ["register", "unregister", "relay"]) expect(line).toContain(`'${verb}'`);
+  });
+
+  test("no command posts an info line to /cli/log", () => {
+    // The server keeps only warn and error (daemonLogs.shouldPersistLog), and /cli/log is an HTTP action, which
+    // looks up every module per call. All of /cli/log, these lines included, was 9 of prod's 60 a second (Dec 21).
+    for (const post of INDEX.split("/cli/log`").slice(1)) expect(post.slice(0, 400)).not.toMatch(/level: "info"/);
   });
 });
