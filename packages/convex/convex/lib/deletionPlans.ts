@@ -163,6 +163,7 @@ function plans() {
       addCount(counts, "call_frame_shares", await deleteCallFrameShares(ctx, row._id));
       addCount(counts, "call_share_frames", await deleteShareFrames(ctx, { transcriptId: row._id }));
       await deleteStored(ctx, counts, row.recording_storage_id);
+      await deleteStored(ctx, counts, row.track_levels_storage_id);
     },
   };
 
