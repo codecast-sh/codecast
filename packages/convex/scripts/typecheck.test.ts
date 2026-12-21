@@ -10,9 +10,9 @@ describe("the convex typecheck before a push", () => {
     expect(castCheckVerdict(0, JSON.stringify([{ project: "convex", errors: 0 }]))).toEqual({ errors: 0, diagnostics: "" });
     // Only a machine without cast falls back to a plain tsc.
     expect(castCheckVerdict(127, rows)).toBeNull();
-    // A cast with no verdict (out of memory, queue full, timed out) is red with its reason: a fresh tsc there is the
+    // A cast with no verdict (no room, watcher died, queue full, timed out: checkOutcome.ts's exits) is red with its reason: a fresh tsc there is the
     // load that swapped offload-2.
-    for (const [code, kind] of [[70, "no-room"], [75, "busy"], [124, "timeout"]] as const) {
+    for (const [code, kind] of [[2, "no-room"], [70, "died"], [75, "busy"], [124, "wait-elapsed"]] as const) {
       // What `cast check convex --json` prints when it has no verdict (checkCommand.ts).
       const failed = JSON.stringify([{ project: "convex", error: "the convex typecheck is still queued after 600s", kind }], null, 2);
       const r = castCheckVerdict(code, failed);
