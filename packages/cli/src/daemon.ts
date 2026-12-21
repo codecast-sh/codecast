@@ -524,7 +524,7 @@ import { getProviderKeyPublicKey, applyProviderKeyCommand, decryptProviderKeyPay
 import type { LoopFreezeSummary, LoopFreezeState } from "./loopFreezeState.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { readTitleCache, saveTitleCache, type TitleCache } from "./titleCache.js";
-import { answerAccountCopyDialog, followAccountCopy, isAccountCopyDialog, isCopyTitle } from "./accountCopyResume.js";
+import { answerAccountCopyDialog, FLEET_STORE_OPTION, fleetStoreStamp, followAccountCopy, isAccountCopyDialog, isCopyTitle, settleAccountCopyDialog } from "./accountCopyResume.js";
 import { findTmuxSessionsById, matchesTmuxConversation } from "./tmuxSessionLookup.js";
 
 // A file a person changed in the web's config editor. It goes in the change
@@ -1728,7 +1728,7 @@ function applyClaudeCloudSync(enabled: boolean): void {
   if (enabled) claudeCloudRef?.start();
   else claudeCloudRef?.stop();
 }
-let conversationCacheRef: ConversationCache | null = null;
+let conversationCacheRef: ConversationCache | null = null; let titleCacheRef: TitleCache | null = null; // the live title cache, which a followed copy's title must reach
 /** Fires the scheduled retries of these conversations' held messages now; set once delivery starts. */
 let retryHeldMessagesRef: ((conversationIds: string[]) => void) | null = null;
 
@@ -8111,7 +8111,7 @@ async function executeRemoteCommand(
             if (launchedAccount) {
               await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", launchedAccount).catch(() => {});
             }
-            markClaudeSessionLive(tmuxSession, launchedAccount);
+            markClaudeSessionLive(tmuxSession, launchedAccount); await setTmuxSessionOption(tmuxSession, FLEET_STORE_OPTION, fleetStoreStamp(accountPrefix)).catch(() => {});
           }
           await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
           if (launchPrompt && conversationId && assignedClaudeSessionId) {
@@ -12850,8 +12850,7 @@ async function processSessionFilePass(
         }
       }
 
-      if (!conversationId && !subagentTranscript) conversationId = await followAccountCopy(filePath, sessionId, { conversations: conversationCache, titles: titleCache, paneOf: (id) => resumeSessionCache.get(id),
-        rebind: (from, conv, pane) => { rebindConversationSession(from, sessionId, conv, actualProjectPath, conversationCache); registerManagedStartedSession(conv, sessionId, pane); } }) ?? conversationId;
+      if (!conversationId && !subagentTranscript) conversationId = await followCopy(filePath, sessionId, actualProjectPath, conversationCache, titleCache) ?? conversationId;
       let matchedStartedConversation: string | null = null;
       if (!conversationId && !subagentTranscript && !parentConversationId) {
         matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath))?.conversationId ?? null;
@@ -19288,8 +19287,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       return;
     }
   }
-  const beforeInput = inputGuard(async () =>
-    (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", `-${captureLines}`])).stdout, sanitized, pastDialog);
+  const beforeInput = inputGuard(async () => (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", `-${captureLines}`])).stdout, sanitized, pastDialog);
   const exec: typeof tmuxExec = async (args, opts) => {
     if (args[0] === "send-keys" || args[0] === "paste-buffer") await beforeInput();
     return tmuxExec(args, opts);
@@ -19298,10 +19296,10 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // Closed-loop pre-flight: classify the live UI region only (transcript ignored),
   // dispatch the correct clearing key per modal, re-classify until paste-safe.
   if (await closeOwnCommandPanel(target, tmuxExec)) log(`Closed the panel our slash command left open in ${target} before delivering`);
+  if ((agentType ?? "claude") === "claude") await settleCopyDialog(target, pastDialog);
   // A person's message answers an open question menu (typedMenuReply); a machine's waits for one.
   // Only a menu the paste guard would hold on (assertPromptAbsent's reading) is answered.
-  const menuPane = !pastDialog && (agentType ?? "claude") === "claude" && !isMachineDeliveredMessage(content)
-    ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
+  const menuPane = !pastDialog && (agentType ?? "claude") === "claude" && !isMachineDeliveredMessage(content) ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
   const held = menuPane ? parseInteractivePrompt(menuPane, true) : null;
   const menu = held && (parseInteractivePrompt(menuPane) ?? held);
   const reply = menu && !promptIsOwnText(menu, sanitized) ? typedMenuReply(menu, withoutDeliveryId(content)) : null;
@@ -24928,6 +24926,8 @@ async function handleDeadSession(sessionId: string, tmuxSession: string): Promis
   }
 }
 
+const followCopy = (filePath: string, sessionId: string, projectPath: string | undefined, conversations: ConversationCache, titles: TitleCache) => followAccountCopy(filePath, sessionId, { conversations, titles, paneOf: (id) => resumeSessionCache.get(id), rebind: (from, conv, pane) => { rebindConversationSession(from, sessionId, conv, projectPath, conversations); registerManagedStartedSession(conv, sessionId, pane); } });
+const settleCopyDialog = (target: string, skip: boolean) => settleAccountCopyDialog({ target, skip, enabled: readConfig()?.claude_account_copy_auto === true, tmuxExec, press: selectHighlightedOption, findTranscript: awaitRecentSessionFile, follow: (file, id, project) => followCopy(file, id, project, conversationCacheRef ?? readConversationCache(), titleCacheRef ?? readTitleCache()), log: logDelivery, hold: (reason, screen) => new InputBlockedError("terminal is waiting for a human answer", reason, holdScreen(screen)) });
 export function registerManagedStartedSession(conversationId: string, sessionId: string, tmuxSession: string): void {
   // Track the pane immediately, exactly as a resumed/warm-recovered session is. The periodic
   // health sweep (heartbeatHealthCheck) and the pane-authoritative status reconcile both gate
@@ -27042,7 +27042,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       return true;
     }
     await setTmuxSessionOption(tmuxSession, "@codecast_session_id", sessionId);
-    await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", agentType);
+    await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", agentType); await setTmuxSessionOption(tmuxSession, "@codecast_project_path", cwd).catch(() => {});
     if (conversationId) await setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId);
     if (agentType === "claude") {
       // Same gate registration as a fresh launch: a resumed claude holds the
@@ -27050,7 +27050,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       if (resumeAccount) {
         await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", resumeAccount).catch(() => {});
       }
-      markClaudeSessionLive(tmuxSession, resumeAccount);
+      markClaudeSessionLive(tmuxSession, resumeAccount); await setTmuxSessionOption(tmuxSession, FLEET_STORE_OPTION, fleetStoreStamp(resumeAccountPrefix)).catch(() => {});
     }
     // A resume is a new process reading auth.json afresh, so it re-records the
     // account just like a fresh launch does.
@@ -27807,7 +27807,7 @@ async function launchBlankAgentPane(opts: {
   await setTmuxSessionOption(tmuxSession, "@codecast_project_path", cwd).catch(() => {});
   if (agentType === "claude") {
     if (account.account) await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", account.account).catch(() => {});
-    markClaudeSessionLive(tmuxSession, account.account);
+    markClaudeSessionLive(tmuxSession, account.account); await setTmuxSessionOption(tmuxSession, FLEET_STORE_OPTION, fleetStoreStamp(account.prefix)).catch(() => {});
   }
   await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
   await typeIntoPane(tmuxSession, cmdText);
@@ -32153,7 +32153,7 @@ async function main(): Promise<void> {
 
   const conversationCache = readConversationCache();
   conversationCacheRef = conversationCache;
-  const titleCache = readTitleCache();
+  const titleCache = readTitleCache(); titleCacheRef = titleCache;
   setInterval(() => { tickHerd(titleCache).catch(() => {}); }, HERD_TICK_MS);
   const pendingMessages: PendingMessages = {};
   const activeSessions = new Map<string, ActiveSession>();

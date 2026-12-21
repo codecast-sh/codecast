@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { answerAccountCopyDialog, isAccountCopyDialog, isCopyTitle, sessionOwner, type AccountCopyLaunch } from "./accountCopyResume.js";
+import { ACCOUNT_COPY_HOLD_REASON, answerAccountCopyDialog, followAccountCopy, isAccountCopyDialog, settleAccountCopyDialog, isCopyTitle, sessionOwner, type AccountCopyLaunch } from "./accountCopyResume.js";
 import { writeProfileIndex } from "./ccAccounts.js";
 import { fleetStatePath } from "./ccFleetState.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -255,6 +255,21 @@ describe("following the copy", () => {
     expect(after).toMatchObject({ created: [], sentTo: [CONV], ids: before.ids });
   }, 90_000);
 
+  test("two callers following the same copy rebind once", async () => {
+    const { original, copy, token } = copied();
+    claim(copy.sessionId, token);
+    const panes = new Map([[original.sessionId, TMUX]]);
+    const rebinds: string[] = [];
+    const deps = {
+      conversations: { [original.sessionId]: CONV }, titles: { [original.sessionId]: "Fix the parser" },
+      paneOf: (id: string) => panes.get(id),
+      rebind: (from: string) => { rebinds.push(from); panes.delete(from); },
+    };
+    const both = await Promise.all([followAccountCopy(copy.file, copy.sessionId, deps), followAccountCopy(copy.file, copy.sessionId, deps)]);
+    expect(rebinds).toEqual([original.sessionId]);
+    expect(both.filter(Boolean)).toEqual([CONV]);
+  }, 90_000);
+
   test("a claim that lands after the transcript is waited for", async () => {
     const { original, copy, token } = copied();
     const claimed = claimLater(copy.sessionId, token, 1);
@@ -281,4 +296,128 @@ test("only the copy's own suffix on the same title is ignored", () => {
   expect(isCopyTitle("", "Anything (Branch)")).toBe(true);
   expect(isCopyTitle("Fix the parser", "Ship the parser")).toBe(false);
   expect(isCopyTitle(undefined, "Fix the parser (Branch)")).toBe(false);
+});
+
+describe("a message delivered to a pane already showing the dialog", () => {
+  const PROMPT = "❯ \n";
+  class Held extends Error {
+    constructor(readonly reason: string, readonly screen: string) { super(reason); }
+  }
+
+  function setup(enabled: boolean, over: { transcript?: boolean; followTimesOut?: boolean; account?: string; fleetStore?: string; projectPath?: string } = {}) {
+    const original = transcript((id) => [ownerRow(id, FIRST)]);
+    const copyId = "44444444-0000-4000-8000-000000000009";
+    const events: string[] = [];
+    const logs: string[] = [];
+    const projects: (string | undefined)[] = [];
+    let screen = REFUSED;
+    let paneSession = original.sessionId;
+    const deps = {
+      target: "cc-claude-pane", enabled, skip: false, conversationId: "convA",
+      tmuxExec: async (args: string[]) => {
+        if (args[0] === "capture-pane") return { stdout: screen };
+        return { stdout: `${paneSession}\t${over.account ?? "second"}\t${over.projectPath ?? base}\t${over.fleetStore ?? ""}\n` };
+      },
+      press: async (_target: string, isRow: (line: string) => boolean) => {
+        const row = screen.split("\n").find(isRow);
+        events.push(`pressed ${row?.replace(/^\s*❯?\s*/, "")}`);
+        screen = screen === REFUSED ? CONFIRM : PROMPT;
+        if (screen === PROMPT) fs.writeFileSync(path.join(original.dir, `${copyId}.jsonl`), "{}\n");
+        return true;
+      },
+      findTranscript: async () => (over.transcript === false ? null : { path: original.file }),
+      follow: async (file: string, sessionId: string, projectPath?: string) => {
+        events.push(`followed ${path.basename(file)} as ${sessionId}`);
+        projects.push(projectPath);
+        if (over.followTimesOut) return undefined;
+        paneSession = sessionId;
+        return "convA";
+      },
+      log: (line: string) => logs.push(line),
+      hold: (reason: string, shown: string) => new Held(reason, shown),
+      pollMs: 5, waitMs: 80,
+    };
+    return { deps, events, logs, original, copyId, projects };
+  }
+
+  test("with the setting on it answers both screens, follows the copy, then lets the message in", async () => {
+    const { deps, events, logs, copyId } = setup(true);
+    await settleAccountCopyDialog(deps);
+    expect(events).toEqual([
+      "pressed Copy to your current account and continue",
+      "pressed Continue",
+      `followed ${copyId}.jsonl as ${copyId}`,
+    ]);
+    expect(logs.some((line) => /answered the other-account dialog/.test(line))).toBe(true);
+  });
+
+  test("with the setting off it presses nothing, holds the send with a reason and logs it", async () => {
+    const { deps, events, logs } = setup(false);
+    const held = await settleAccountCopyDialog(deps).catch((e) => e);
+    expect(held).toBeInstanceOf(Held);
+    expect(held.reason).toBe(ACCOUNT_COPY_HOLD_REASON);
+    expect(ACCOUNT_COPY_HOLD_REASON).toBe("waiting on the other-account dialog");
+    expect(held.screen).toBe(REFUSED);
+    expect(events).toEqual([]);
+    expect(logs.some((line) => /claude_account_copy_auto is off/.test(line))).toBe(true);
+  });
+
+  test("a copy that is not followed within the wait holds that delivery", async () => {
+    const { deps } = setup(true, { followTimesOut: true });
+    const held = await settleAccountCopyDialog(deps).catch((e) => e);
+    expect(held).toBeInstanceOf(Held);
+  });
+
+  test("a pane without the dialog, and a session without a transcript, are left to the usual guard", async () => {
+    const { deps, events } = setup(true);
+    await settleAccountCopyDialog({ ...deps, tmuxExec: async () => ({ stdout: PROMPT }) });
+    const none = setup(true, { transcript: false });
+    await settleAccountCopyDialog(none.deps);
+    expect([...events, ...none.events]).toEqual([]);
+  });
+
+  test("a pane with no project path follows the copy without inventing one from the transcript folder", async () => {
+    const { deps, projects } = setup(true, { projectPath: "" });
+    await settleAccountCopyDialog(deps);
+    expect(projects).toEqual([undefined]);
+    const known = setup(true);
+    await settleAccountCopyDialog(known.deps);
+    expect(known.projects).toEqual([base]);
+  });
+
+  test("a pane stamped +fleet is answered only when its launch is known to have sourced the shared store", async () => {
+    const state = fleetStatePath();
+    fs.mkdirSync(path.dirname(state), { recursive: true });
+    fs.writeFileSync(state, JSON.stringify({ profile: "second", via: "token", expires_at: Date.now() + 1e7, written_at: 0 }));
+    const profile = setup(true, { account: "+fleet", fleetStore: "" });
+    await settleAccountCopyDialog(profile.deps);
+    expect(profile.events).toEqual([]);
+    const other = setup(true, { account: "+fleet", fleetStore: "0" });
+    await settleAccountCopyDialog(other.deps);
+    expect(other.events).toEqual([]);
+    const fleet = setup(true, { account: "+fleet", fleetStore: "1" });
+    await settleAccountCopyDialog(fleet.deps);
+    expect(fleet.events[0]).toBe("pressed Copy to your current account and continue");
+    fs.rmSync(state);
+  });
+
+  test("the daemon makes this one call at the delivery site", () => {
+    const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+    expect(source.match(/settleAccountCopyDialog\(/g)?.length).toBe(1);
+  });
+
+  test("the daemon records the launch's store on both launch sites and hands the copy the live title cache", () => {
+    const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+    expect(source.match(/FLEET_STORE_OPTION/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(source).toMatch(/titleCacheRef = titleCache;/);
+    const call = source.split("\n").find((line) => line.startsWith("const settleCopyDialog"))!;
+    expect(call).toContain("titleCacheRef");
+  });
+
+  test("a resumed pane is stamped with its project path as a fresh launch is", () => {
+    const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+    const resume = source.slice(source.indexOf("async function autoResumeSessionInner("));
+    const stamps = resume.slice(0, resume.indexOf('"@codecast_session_id", sessionId)') + 4000);
+    expect(stamps).toContain('"@codecast_project_path", cwd');
+  });
 });

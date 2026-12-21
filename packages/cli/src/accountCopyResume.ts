@@ -80,11 +80,21 @@ export type AccountCopyLaunch = {
   accountPrefix: string;
 };
 
+const FLEET_STORE_FILE = () => path.join(defaultConfigDir(), "cc-fleet.env");
+
+/** The pane option a launch records when its command sourced the shared store
+ *  (`cc-fleet.env`). A provider profile is stamped with the same account name
+ *  but sources its own file, so the stamp alone says nothing. */
+export const FLEET_STORE_OPTION = "@codecast_cc_fleet_store";
+
+/** The value to record for a launch with this shell prefix. */
+export const fleetStoreStamp = (accountPrefix: string) => (accountPrefix.includes(FLEET_STORE_FILE()) ? "1" : "0");
+
 /** The saved login the launch runs on. A provider profile shares the shared
  *  store's name, so the store counts only when the launch sourced it. */
 function launchedProfile({ account, accountPrefix }: AccountCopyLaunch): string | undefined {
   if (account !== FLEET_GATE_ACCOUNT) return account;
-  return accountPrefix.includes(path.join(defaultConfigDir(), "cc-fleet.env")) ? readFleetState()?.profile : undefined;
+  return accountPrefix.includes(FLEET_STORE_FILE()) ? readFleetState()?.profile : undefined;
 }
 
 /** Whether codecast moved this session between two logins saved on this
@@ -121,6 +131,95 @@ export async function answerAccountCopyDialog(
   const pressed = await press((line) => step.row.test(rowLabel(line)), step.dialog);
   if (confirming && !pressed) copiedHere.delete(launch.sessionId);
   return pressed;
+}
+
+export const ACCOUNT_COPY_HOLD_REASON = "waiting on the other-account dialog";
+const COPY_FOLLOW_HOLD_REASON = "waiting for the copied session to start";
+
+export type AccountCopyDelivery = {
+  /** The tmux session the message is about to be typed into. */
+  target: string;
+  /** Not a person's "send anyway": that goes in whatever the pane shows. */
+  skip: boolean;
+  /** config.claude_account_copy_auto */
+  enabled: boolean;
+  conversationId?: string;
+  tmuxExec: (args: string[]) => Promise<{ stdout: string }>;
+  press: (target: string, isRow: (line: string) => boolean, dialog: string) => Promise<boolean>;
+  findTranscript: (sessionId: string) => Promise<{ path: string } | null>;
+  follow: (filePath: string, sessionId: string, projectPath: string | undefined) => Promise<string | undefined>;
+  log: (line: string) => void;
+  /** The error that holds the message, showing `reason` to its sender. */
+  hold: (reason: string, screen: string) => Error;
+  pollMs?: number;
+  waitMs?: number;
+};
+
+const CAPTURE = (target: string) => ["capture-pane", "-p", "-J", "-t", target, "-S", "-80"];
+const PANE_FACTS = `#{@codecast_session_id}\t#{@codecast_cc_account}\t#{@codecast_project_path}\t#{${FLEET_STORE_OPTION}}`;
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A message about to go into a pane that already shows the other-account
+ *  dialog. With the setting on and the same gate as a resume (logins saved,
+ *  not a fork) the dialog is answered and the copy followed first, so the
+ *  message lands in the copy under its new id. With the setting off the
+ *  message is held with a reason its sender can read. Anything else is left to
+ *  the usual guard against a dialog nobody answered. */
+export async function settleAccountCopyDialog(d: AccountCopyDelivery): Promise<void> {
+  if (d.skip) return;
+  const pollMs = d.pollMs ?? 250;
+  const capture = async () => (await d.tmuxExec(CAPTURE(d.target)).catch(() => ({ stdout: "" }))).stdout;
+  const facts = async () => (await d.tmuxExec(["display-message", "-p", "-t", d.target, PANE_FACTS]).catch(() => ({ stdout: "" }))).stdout.replace(/\n$/, "").split("\t");
+  const screen = await capture();
+  if (!isAccountCopyDialog(screen)) return;
+  const short = d.target;
+  if (!d.enabled) {
+    d.log(`Delivery to ${short} is held: the pane shows the other-account dialog and claude_account_copy_auto is off`);
+    throw d.hold(ACCOUNT_COPY_HOLD_REASON, screen);
+  }
+  const [sessionId, account, projectPath, fleetStore] = await facts();
+  const transcript = sessionId ? await d.findTranscript(sessionId) : null;
+  if (!sessionId || !transcript) {
+    d.log(`Delivery to ${short}: the other-account dialog is up, and the session has no transcript here (a fork or an unknown session), so it is left to be answered by a person`);
+    return;
+  }
+  const launch: AccountCopyLaunch = {
+    enabled: true, sessionId, jsonlPath: transcript.path, account: account || undefined,
+    // Only a launch recorded as having sourced the shared store counts; an unrecorded one presses nothing.
+    accountPrefix: account === FLEET_GATE_ACCOUNT && fleetStore === "1" ? FLEET_STORE_FILE() : "",
+  };
+  const startedAt = Date.now();
+  let pane = screen;
+  for (let presses = 0; isAccountCopyDialog(pane) && presses < 3; presses++) {
+    if (!(await answerAccountCopyDialog(pane, launch, (isRow, dialog) => d.press(d.target, isRow, dialog)))) {
+      d.log(`Delivery to ${short}: the other-account dialog is up and was not answered (logins not both saved here, or the session was not moved between them)`);
+      return;
+    }
+    d.log(`Delivery to ${short}: answered the other-account dialog before the message`);
+    const answered = pane;
+    for (const until = Date.now() + (d.waitMs ?? 10_000); ; await pause(pollMs)) {
+      pane = await capture();
+      if (pane !== answered || Date.now() >= until) break;
+    }
+  }
+  if (isAccountCopyDialog(pane)) throw d.hold(ACCOUNT_COPY_HOLD_REASON, pane);
+  const dir = path.dirname(transcript.path);
+  for (const until = Date.now() + (d.waitMs ?? 10_000); ; await pause(pollMs)) {
+    if (((await facts())[0] || sessionId) !== sessionId) return;
+    const files = await fs.promises.readdir(dir).catch(() => [] as string[]);
+    for (const name of files) {
+      if (!name.endsWith(".jsonl") || name === `${sessionId}.jsonl`) continue;
+      const file = path.join(dir, name);
+      if ((await fs.promises.stat(file).catch(() => null))?.mtimeMs! < startedAt - 2_000) continue;
+      if (await d.follow(file, name.slice(0, -".jsonl".length), projectPath || undefined)) {
+        d.log(`Delivery to ${short}: followed the copy ${name.slice(0, 8)} of ${sessionId.slice(0, 8)}`);
+        return;
+      }
+    }
+    if (Date.now() >= until) break;
+  }
+  d.log(`Delivery to ${short}: the copy of ${sessionId.slice(0, 8)} was not followed in time; the message waits`);
+  throw d.hold(COPY_FOLLOW_HOLD_REASON, pane);
 }
 
 /** The session a transcript's first message was copied from. */
@@ -177,6 +276,8 @@ export async function followAccountCopy(filePath: string, sessionId: string, dep
   if (!was || !now || was === now) return undefined;
   const token = await claimedToken(sessionId);
   if (token === undefined ? !copiedHere.has(from) : !token || launchTokenLedger().currentToken(pane) !== token) return undefined;
+  // The awaits above let another caller follow the same copy first.
+  if (deps.paneOf(from) !== pane || deps.conversations[from] !== conversationId) return undefined;
   copiedHere.delete(from);
   deps.rebind(from, conversationId, pane);
   deps.titles[sessionId] = deps.titles[from] ?? "";
