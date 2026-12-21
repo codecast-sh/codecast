@@ -92,11 +92,25 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
   opts = { ...opts, processCwds: () => (cwds ??= read().catch(() => null)), processArgs: () => (args ??= readArgs().catch(() => null)) };
   let entries: string[] = [];
   try { entries = fs.readdirSync(opts.workDir); } catch { return result; }
+  // Each repository's worktrees roots, once however many of its checkouts are here, and the trash in them before this pass adds its own.
+  const trashRoots = new Map<string, string>();
+  const trashedBefore = new Set<string>();
+  const sweepCheckout = async (dir: string) => {
+    for (const root of await worktreeRoots(dir)) {
+      try {
+        const real = fs.realpathSync(root);
+        if (trashRoots.has(real)) continue;
+        for (const name of fs.readdirSync(root)) if (name.startsWith(TRASH_PREFIX)) trashedBefore.add(path.join(root, name));
+        trashRoots.set(real, root);
+      } catch { /* its worktree went meanwhile */ }
+    }
+    await sweepWorktrees(dir, opts, result);
+  };
   for (const name of entries) {
     const dir = path.join(opts.workDir, name);
     if (!isRepo(dir)) continue;
     if (!MOVE_CLONE_RE.test(name)) {
-      await sweepWorktrees(dir, opts, result);
+      await sweepCheckout(dir);
       continue;
     }
     if (inUse(dir, opts.inUsePaths)) continue;
@@ -114,8 +128,9 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
     result.released.push(dir);
   }
   for (const dir of opts.checkouts ?? []) {
-    if (path.dirname(dir) !== opts.workDir && isRepo(dir)) await sweepWorktrees(dir, opts, result);
+    if (path.dirname(dir) !== opts.workDir && isRepo(dir)) await sweepCheckout(dir);
   }
+  for (const root of trashRoots.values()) await sweepTrash(root, trashedBefore, opts, result);
   return result;
 }
 
@@ -139,7 +154,6 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
   const root = path.join(repo, ".codecast", "worktrees");
   let names: string[] = [];
   try { names = fs.readdirSync(root); } catch { return; }
-  const trashedHere = new Set(names.filter((n) => n.startsWith(TRASH_PREFIX)));
   for (const name of names) {
     if (name.startsWith(TRASH_PREFIX)) continue;
     const wt = path.join(root, name);
@@ -153,16 +167,15 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
     if (verdict.action === "released") result.released.push(wt);
     else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
   }
-  // The trash of trees destroyed under a worktree lies in that worktree's own root.
-  for (const dir of await worktreeRoots(repo)) {
-    const trash = await sweepTrashAtLowPriority(dir);
-    if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${dir}`);
-    result.released.push(...trash.swept);
-    for (const p of trash.young) {
-      const name = path.basename(p);
-      if (name.startsWith(SWEEPING_PREFIX)) result.kept.push({ path: p, reason: "an earlier sweep is deleting it" });
-      // A tree this pass released from `root` sits in the trash while its background delete runs: it counts as released, never also as kept.
-      else if (dir !== root || trashedHere.has(name)) result.kept.push({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` });
-    }
+}
+
+/** Delete the due trash in one worktrees root. A tree this pass released sits there while its background delete runs: it counts as released, never also as kept. */
+async function sweepTrash(root: string, trashedBefore: ReadonlySet<string>, opts: SweepOpts, result: SweepResult): Promise<void> {
+  const trash = await sweepTrashAtLowPriority(root);
+  if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${root}`);
+  result.released.push(...trash.swept);
+  for (const p of trash.young) {
+    if (path.basename(p).startsWith(SWEEPING_PREFIX)) result.kept.push({ path: p, reason: "an earlier sweep is deleting it" });
+    else if (trashedBefore.has(p)) result.kept.push({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` });
   }
 }
