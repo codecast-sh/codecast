@@ -1,4 +1,5 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { watchTelemetryOptOut } from "../telemetryOptOutWatch";
 
 // The viewer's opt-out as the store holds it: reported once the user row is known and when
 // it changes, never while signed out or loading (the local copy stands then).
@@ -10,23 +11,20 @@ function setUser(currentUser: User) {
   state = { currentUser };
   for (const l of [...listeners]) l(state, prev);
 }
-mock.module("../../store/inboxStore", () => ({
-  useInboxStore: {
-    getState: () => state,
-    subscribe: (l: (s: typeof state, prev: typeof state) => void) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
+// A stand-in store handed to the watcher, so the real store module is never substituted.
+const store = {
+  getState: () => state,
+  subscribe: (l: (s: typeof state, prev: typeof state) => void) => {
+    listeners.add(l);
+    return () => listeners.delete(l);
   },
-}));
-
-const { watchTelemetryOptOut } = await import("../telemetryOptOutWatch");
+};
 
 describe("watchTelemetryOptOut", () => {
   test("says nothing while the user is unknown or signed out", () => {
     state = { currentUser: undefined };
     const seen: boolean[] = [];
-    const stop = watchTelemetryOptOut((on) => seen.push(on));
+    const stop = watchTelemetryOptOut((on) => seen.push(on), store);
     setUser(null);
     expect(seen).toEqual([]);
     stop();
@@ -35,7 +33,7 @@ describe("watchTelemetryOptOut", () => {
   test("reports the flag when the row arrives and on each change, once per value", () => {
     state = { currentUser: undefined };
     const seen: boolean[] = [];
-    const stop = watchTelemetryOptOut((on) => seen.push(on));
+    const stop = watchTelemetryOptOut((on) => seen.push(on), store);
     setUser({});
     setUser({ telemetry_opt_out: undefined });
     setUser({ telemetry_opt_out: true });
@@ -49,7 +47,7 @@ describe("watchTelemetryOptOut", () => {
   test("reads a row that is already there", () => {
     state = { currentUser: { telemetry_opt_out: true } };
     const seen: boolean[] = [];
-    watchTelemetryOptOut((on) => seen.push(on))();
+    watchTelemetryOptOut((on) => seen.push(on), store)();
     expect(seen).toEqual([true]);
   });
 });
