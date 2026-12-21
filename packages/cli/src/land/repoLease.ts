@@ -95,7 +95,8 @@ export const leaseAnswered = (err: unknown, repository: string) => {
 const askAgainIn = (pollMs: number, failed: number) => Math.min(pollMs * 2 ** Math.max(0, failed - 1), Math.max(pollMs, ASK_AGAIN_MAX_MS));
 const errorText = (err: unknown) => { const e = err as { message?: string; code?: string; cause?: { code?: string } } | null; return [e?.message ?? String(err), e?.code, e?.cause?.code].filter(Boolean).join(" "); };
 
-const minutes = (ms: number) => ms >= 90_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`;
+/** A span as a person reads it: seconds under a minute and a half, minutes past it. */
+const span = (ms: number) => ms >= 90_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`;
 
 /** Who holds a lease, as a person waiting on it reads it: what, on which machine. */
 export const leaseHolder = (what: string) => `${what} on ${os.hostname()}`;
@@ -213,11 +214,12 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
   let frozeMs = 0;
   let lastTick = now();
   let renewFault = "";
-  const markLost = (why: string) => { if (!lost) { lost = true; o.log(`the lease on ${o.repository} is lost: ${why}`); o.onLost?.(why); } };
+  // The holder says it, with why: the station in the line it ends on, `cast repo lease` in its LOST line.
+  const markLost = (why: string) => { if (!lost) { lost = true; o.onLost?.(why); } };
   const unheard = () => {
     const since = now() - lastHeld;
-    const froze = frozeMs ? `, and this machine ran none of its renewals for ${minutes(frozeMs)} (asleep or frozen)` : "";
-    return `the server last answered a renewal ${minutes(since)} ago${froze}`;
+    const froze = frozeMs ? `, and this machine ran none of its renewals for ${span(frozeMs)} (asleep or frozen)` : "";
+    return `the server last answered a renewal ${span(since)} ago${froze}`;
   };
   const takenBy = (r: any) => `${r?.holder && r.holder !== "nobody" ? `${r.holder} holds it` : "nobody holds it"}; ${unheard()}, and a lease not renewed for ten minutes goes to the next in line`;
   const stallMs = o.stallMs ?? STALL_MS;
@@ -260,7 +262,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     lastTick = now();
     if (gap >= 2 * renewMs) {
       frozeMs = Math.max(frozeMs, gap);
-      o.log(`this machine ran no renewal of the lease on ${o.repository} for ${minutes(gap)} (asleep or frozen); ${unheard()}`);
+      o.log(`this machine ran no renewal of the lease on ${o.repository} for ${span(gap)} (asleep or frozen); ${unheard()}`);
     }
     if (stalled) return;
     await o.progress?.sample().catch(() => {});
