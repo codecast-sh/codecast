@@ -58,6 +58,7 @@ const answered = (over: Record<string, any> = {}) => ({
   installation_id: 4242,
   account_login: "ashot",
   repository: "ashot/codecast",
+  viewer_user_id: USER,
   viewer_github_token: null,
   viewer_github_gap: "link",
   viewer_github_login: null,
@@ -160,6 +161,7 @@ describe("hostGitCredential — the credential the helper prints", () => {
     const ctx = {
       runQuery: async (_ref: any, a: any) => { calls.push(["query", a]); return resolved; },
       runAction: async (_ref: any, a: any) => { calls.push(["action", a]); return minted; },
+      runMutation: async (_ref: any, a: any) => { calls.push(["mutation", a]); return true; },
     };
     return {
       calls,
@@ -232,8 +234,10 @@ describe("hostGitCredential — the credential the helper prints", () => {
       const revoked = act(answered({ personal: false, viewer_github_token: "gho_dead", viewer_github_login: "armen" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
       const stale: any = await revoked.result;
       expect(stale.reason).toContain("no longer accepts the sign-in codecast holds for you (armen)");
-      expect(stale.reason).toContain("Disconnect and connect GitHub again in Settings > Accounts");
-      expect(stale.reason).not.toContain("Reconfigure");
+      expect(stale.reason).toContain("Allow repo access in Settings > Accounts, then retry");
+      expect(stale.reason).not.toMatch(/Reconfigure|Disconnect/);
+      // The dead token is forgotten, so the control shows "Allow repo access" straight away.
+      expect(revoked.calls.filter((c) => c[0] === "mutation")).toEqual([["mutation", { user_id: USER, token: "gho_dead" }]]);
       expect(revoked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
 
       globalThis.fetch = (async (url: any) => {
