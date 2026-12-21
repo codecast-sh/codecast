@@ -81,7 +81,7 @@ export type World = Awaited<ReturnType<typeof setup>>;
 
 /** A session idle for `idleMs`, marked temporary through the person's own mutation. */
 export async function temporary(w: World, idleMs: number, extra: Record<string, unknown> = {}): Promise<Id<"conversations">> {
-  const conv = await w.t.run((ctx: any) =>
+  const conv: Id<"conversations"> = await w.t.run((ctx: any) =>
     ctx.db.insert("conversations", {
       user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1,
       updated_at: Date.now() - idleMs, message_count: 3, status: "active", is_private: false, title: "One-off question", ...extra,
