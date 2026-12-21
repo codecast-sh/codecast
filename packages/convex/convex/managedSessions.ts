@@ -1,5 +1,6 @@
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
+import { reapableRows } from "./lib/temporaryHold";
 import { noteWriteCause } from "./lifecycleEvents";
 import { releaseQueuedRows } from "./pendingMessageWrites";
 import { v } from "convex/values";
@@ -1275,7 +1276,8 @@ export const reapStaleManagedSessions = internalMutation({
     // A parked pane and a hosted conversation's status row are not dead rows:
     // the first is waiting to resume, and the second writes no heartbeat while
     // it waits on an approval (see the hosted field in the schema).
-    const reapable = dead.filter(s => s.agent_status !== "hibernated" && isDaemonManagedRow(s));
+    // A mid-turn row of a temporary session stays: it is the only evidence its machine went quiet mid-turn (lib/temporaryHold).
+    const reapable = await reapableRows(ctx, dead.filter(s => s.agent_status !== "hibernated" && isDaemonManagedRow(s)));
     for (const s of reapable) await ctx.db.delete(s._id);
 
     const more = dead.length === REAP_PAGE_SIZE;

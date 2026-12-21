@@ -1,9 +1,9 @@
 // Temporary sessions: a session a person starts as temporary expires after it
 // has sat idle, waits a day hidden, and is then deleted with everything derived
-// from it. The state lives in temporary_sessions (conversationPagesSchema.ts),
+// from it. The state lives in temporary_sessions (temporarySessionsSchema.ts),
 // the hiding on the conversation's temporary_expired_at. sessionDelete.ts holds
 // the functions that call these (the person's own, and the sweep).
-import { ACTIVE_AGENT_STATUSES, HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS } from "@codecast/shared/contracts";
+import { HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS } from "@codecast/shared/contracts";
 import type { Doc, Id } from "../_generated/dataModel";
 import { PRIVATE_LOCK } from "../privacy";
 import { killConversation } from "../conversations";
@@ -16,6 +16,7 @@ import { priorityOfOwnSession } from "./prioritySessionRow";
 import { purgeChildren, type PurgeBudget, type PurgeCounts } from "./purgeTree";
 import { foldUsage } from "./usageDaily";
 import { makePermanent, restoreHidden, temporaryRowOf } from "./accessKeys";
+import { holdsTurn } from "./temporaryHold";
 import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
@@ -58,7 +59,7 @@ export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: 
   const beating = rows.some((m: any) => {
     const s = m.agent_status as string | undefined;
     if (s === "waiting") return now - (m.last_heartbeat ?? 0) < HEARTBEAT_ALIVE_MS && !waitingStale;
-    return s === "permission_blocked" || (!!s && ACTIVE_AGENT_STATUSES.has(s));
+    return holdsTurn(s);
   });
   if (beating) return true;
   if (conv.agent_type === "codecast") {
@@ -195,12 +196,13 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
     if (scrub.outcome !== "done") { await ctx.db.patch(row._id, { scrub_scan: scrub.place }); return "more"; }
   }
   await foldUsage(ctx, row.conversation_id);
+  // The check that ran before the flip to "deleting" can be stale by now: a machine that reports during the delete holds the conversation.
+  // It comes before the tombstones: they tell a daemon its local files may go, and a session that stays must not be listed.
+  if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";
   for (const sessionId of ids) {
     const tombstone = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
     if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now(), temporary: true });
   }
-  // The check that ran before the flip to "deleting" can be stale by now: a machine that reports during the delete holds the conversation.
-  if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";
   if (conv) {
     await dropPrioritySession(ctx, conv);
     const team = conv.team_id && (await isRegulatedTeam(ctx, conv.team_id)) ? await ctx.db.get(conv.team_id) : null;
