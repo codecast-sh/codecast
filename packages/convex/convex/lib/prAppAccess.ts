@@ -6,6 +6,7 @@
 
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { isRevokedGithubToken } from "./githubRest";
 
 export type PrAppAccess = "none" | "failing";
 
@@ -42,13 +43,23 @@ export async function installationTokenForPR(
   }
 }
 
+/** A mirror's token, and the person it belongs to when it is their own (an installation token has no owner). */
+export type MirrorAuth = { token: string; personal_user_id?: Id<"users"> };
+
 /**
  * The token a comment mirror acts with: the team's installation, else the comment author's own GitHub token. Another
  * member's token is never a stand-in, and neither is the pull request author's fallback (a read-only convenience).
  */
-export async function mirrorTokenFor(ctx: ActionCtx, prId: Id<"pull_requests">, authorUserId: Id<"users"> | undefined): Promise<string | null> {
+export async function mirrorTokenFor(ctx: ActionCtx, prId: Id<"pull_requests">, authorUserId: Id<"users"> | undefined): Promise<MirrorAuth | null> {
   const app: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: prId });
-  if (app || !authorUserId) return app;
+  if (app) return { token: app };
+  if (!authorUserId) return null;
   const person: { github_token: string | null } | null = await ctx.runQuery(internal.reviews.reviewerFor, { user_id: authorUserId, pull_request_id: prId });
-  return person?.github_token ?? null;
+  return person?.github_token ? { token: person.github_token, personal_user_id: authorUserId } : null;
+}
+
+/** GitHub answered a mirror's call with an error: when that says a person's own token was revoked, forget it, as githubApi does. An installation token is never forgotten. */
+export async function forgetRevokedMirrorToken(ctx: ActionCtx, auth: MirrorAuth, status: number, body: string): Promise<void> {
+  if (!auth.personal_user_id || !isRevokedGithubToken(new Error(`GitHub API error: ${status} ${body}`))) return;
+  await ctx.runMutation(internal.githubApi.forgetRevokedGithubToken, { user_id: auth.personal_user_id, token: auth.token });
 }

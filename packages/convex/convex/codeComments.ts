@@ -35,7 +35,7 @@ import { codeThreadRootKey } from "@codecast/shared/comments";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { isQuoteRow } from "./lib/quoteRows";
 import { isConversationComment, withoutBorrowedRows } from "./lib/conversationCommentRows";
-import { mirrorTokenFor } from "./lib/prAppAccess";
+import { forgetRevokedMirrorToken, mirrorTokenFor } from "./lib/prAppAccess";
 
 const GITHUB_API_BASE = "https://api.github.com";
 // The feed row clips a long summary and expands it on click, so keep the whole
@@ -517,11 +517,11 @@ export const mirrorToGitHub = internalAction({
       return { ok: false, reason: "parent_pending" };
     }
 
-    const token = await mirrorTokenFor(ctx, args.pr_id, comment.author_user_id);
-    if (!token) return { ok: false, reason: "no_token" };
+    const auth = await mirrorTokenFor(ctx, args.pr_id, comment.author_user_id);
+    if (!auth) return { ok: false, reason: "no_token" };
 
     const [owner, repo] = pr.repository.split("/");
-    const headers = githubHeaders(token);
+    const headers = githubHeaders(auth.token);
 
     // A line comment needs a commit to anchor to; without a line there is
     // nothing to anchor and the comment goes on the conversation instead.
@@ -556,6 +556,7 @@ export const mirrorToGitHub = internalAction({
     if (!response.ok) {
       const text = await response.text();
       console.error(`[codeComments] mirror failed: ${response.status} ${text}`);
+      await forgetRevokedMirrorToken(ctx, auth, response.status, text);
       return { ok: false, reason: `github ${response.status}` };
     }
 
@@ -605,16 +606,18 @@ export const mirrorEditToGitHub = internalAction({
     if (!comment?.github_comment_id || !comment.pull_request_id) return { ok: false, reason: "not_mirrored" };
     const pr = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: comment.pull_request_id });
     if (!pr) return { ok: false, reason: "not_found" };
-    const token = await mirrorTokenFor(ctx, pr._id, comment.author_user_id);
-    if (!token) return { ok: false, reason: "no_token" };
+    const auth = await mirrorTokenFor(ctx, pr._id, comment.author_user_id);
+    if (!auth) return { ok: false, reason: "no_token" };
 
     const response = await fetch(githubCommentUrl(pr.repository, comment as any), {
       method: "PATCH",
-      headers: githubHeaders(token),
+      headers: githubHeaders(auth.token),
       body: JSON.stringify({ body: comment.content }),
     });
     if (!response.ok) {
-      console.error(`[codeComments] edit mirror failed: ${response.status} ${await response.text()}`);
+      const text = await response.text();
+      console.error(`[codeComments] edit mirror failed: ${response.status} ${text}`);
+      await forgetRevokedMirrorToken(ctx, auth, response.status, text);
       return { ok: false, reason: `github ${response.status}` };
     }
     return { ok: true };
@@ -636,16 +639,18 @@ export const mirrorDeleteToGitHub = internalAction({
   handler: async (ctx, args): Promise<{ ok: boolean; reason?: string }> => {
     const pr = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: args.pr_id });
     if (!pr) return { ok: false, reason: "not_found" };
-    const token = await mirrorTokenFor(ctx, pr._id, args.user_id);
-    if (!token) return { ok: false, reason: "no_token" };
+    const auth = await mirrorTokenFor(ctx, pr._id, args.user_id);
+    if (!auth) return { ok: false, reason: "no_token" };
 
     const response = await fetch(githubCommentUrl(pr.repository, args), {
       method: "DELETE",
-      headers: githubHeaders(token),
+      headers: githubHeaders(auth.token),
     });
     // Already gone on GitHub is the outcome we wanted.
     if (!response.ok && response.status !== 404) {
-      console.error(`[codeComments] delete mirror failed: ${response.status} ${await response.text()}`);
+      const text = await response.text();
+      console.error(`[codeComments] delete mirror failed: ${response.status} ${text}`);
+      await forgetRevokedMirrorToken(ctx, auth, response.status, text);
       return { ok: false, reason: `github ${response.status}` };
     }
     return { ok: true };
