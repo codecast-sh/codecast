@@ -355,6 +355,12 @@ http.route({ path: RECALL_REALTIME_PATH, method: "POST", handler: recallRealtime
 // verify, hand the payload to a mutation that dedupes and schedules, answer 200
 // fast. Linear retries a non-2xx and disables an endpoint that keeps failing, so
 // nothing slow or fallible belongs in this handler.
+http.route({
+  path: "/calls/scribe",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => (await import("./callScribe")).handleScribe(ctx, request)),
+});
+
 // An agent's voice in a call (infra/call-face-worker) reaches its session here.
 http.route({
   path: "/calls/face",

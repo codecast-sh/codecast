@@ -11,6 +11,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { recordingCooling } from "@codecast/shared/contracts";
 import { isRoomTranscribeOff, liveMembers } from "./callRooms";
 import { liveTranscriptFor, postEvent } from "./callChat";
+import { reserveScribe } from "./callScribe";
 import { beginCallRecord } from "./transcripts";
 import { nextShortId } from "./counters";
 import { callRecordingKey, callRecordingLiveFramePrefix, liveFrameKey } from "./lib/r2";
@@ -73,6 +74,7 @@ export async function beginRoomRun(
         scribeOpen: true,
       }),
     ))!;
+  if (record.scribe_open) await reserveScribe(ctx, roomKey, args.teamId, userId);
   // The live notice names the call by its short id and reads it off the
   // run, never the record (roomRecordingState): a record older than short
   // ids gets its own now, by the same counter every new record takes.

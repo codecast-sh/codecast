@@ -19,6 +19,7 @@ import { LivekitApiError } from "./lib/livekitServer";
 import { stableSigningWindow } from "./lib/r2";
 import { claimShareToken } from "./publicShare";
 import { roomNotice } from "./callGuests";
+import { handleScribe } from "./callScribe";
 import { ENV, fakeWorld, NS } from "./callRecordings.testkit";
 import { EGRESS_BEGIN_TIMEOUT_MS, EGRESS_FINISHING_SAVE_TIMEOUT_MS, EGRESS_SAVE_TIMEOUT_MS, EGRESS_UNREACHABLE_FAIL_MS, filmedSpan, restampRunShare, roomRecordingState } from "./lib/callRecordingRuns";
 
@@ -35,6 +36,10 @@ const modules = {
   "./syncOutbox.ts": () => import("./syncOutbox"),
   "./callRecordings.ts": () => import("./callRecordings"),
   "./callRecordingStart.ts": () => import("./callRecordingStart"),
+  "./vendorCoverage.ts": () => import("./vendorCoverage"),
+  "./callStage.ts": () => import("./callStage"),
+  "./liveSearch.ts": () => import("./liveSearch"),
+  "./callScribe.ts": () => import("./callScribe"),
   "./calls.ts": () => import("./calls"),
   "./callGuests.ts": () => import("./callGuests"),
   "./transcripts.ts": () => import("./transcripts"),
@@ -46,6 +51,7 @@ const modules = {
 };
 
 const saved: Record<string, string | undefined> = {};
+const recordingEnv = { ...ENV, CALL_SCRIBE_SECRET: "", OPENAI_API_KEY: "" };
 let world: ReturnType<typeof fakeWorld>;
 // Every backend a test made. A run's loop keeps its own clock, and fetch is
 // global: a loop left alive would look at the NEXT test's fake LiveKit (the
@@ -53,7 +59,7 @@ let world: ReturnType<typeof fakeWorld>;
 // when it ends.
 const backends: any[] = [];
 beforeEach(() => {
-  for (const [k, v] of Object.entries(ENV)) {
+  for (const [k, v] of Object.entries(recordingEnv)) {
     saved[k] = process.env[k];
     process.env[k] = v;
   }
@@ -67,7 +73,7 @@ afterEach(async () => {
     await quietLoops(t);
   }
   world.restore();
-  for (const k of Object.keys(ENV)) {
+  for (const k of Object.keys(recordingEnv)) {
     if (saved[k] === undefined) delete process.env[k];
     else process.env[k] = saved[k];
   }
@@ -176,6 +182,72 @@ describe("pressing Record", () => {
     const again = await as(String(ana)).mutation(api.callRecordings.startRecording, { room_key: room });
     expect(again).toEqual({ recording_id: res.recording_id, transcript_id: res.transcript_id, existing: true });
     expect(await events(t)).toEqual(["record_on"]);
+  });
+
+  test("a deliberate join without recording starts the worker and expires back to clients", async () => {
+    const { t, ana, ben, room, as } = await seed();
+    const original = globalThis.fetch;
+    try {
+      process.env.CALL_SCRIBE_SECRET = "test";
+      process.env.OPENAI_API_KEY = "test";
+      await as(String(ben)).mutation(api.calls.joinRoom, { room_key: room, deliberate: true });
+      const ctx = { runQuery: t.query.bind(t), runMutation: t.mutation.bind(t) } as any;
+      const request = (token: string, turn?: object) => new Request("https://site.test/calls/scribe", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "x-worker": "worker",
+          ...(turn ? { "x-turn": JSON.stringify(turn) } : {}) },
+        body: turn ? new Blob([new Uint8Array(48044)], { type: "audio/wav" }) : JSON.stringify({ connected: [], failed: [] }),
+      });
+      expect((await handleScribe(ctx, request("wrong"))).status).toBe(401);
+      const [job] = await (await handleScribe(ctx, request("test"))).json();
+      expect(JSON.parse(Buffer.from(job.token.split(".")[1], "base64url").toString()).video)
+        .toMatchObject({ hidden: true, room, canPublish: false, canSubscribe: true });
+      const turn = { job: job.job, speaker: String(ana), seq: 1, start: 10 };
+      let requests = 0;
+      globalThis.fetch = (async (input: any, init: any) => {
+        if (!String(input).endsWith("/v1/audio/transcriptions")) return original(input, init);
+        requests++;
+        return Response.json({ segments: [{ start: 0.1, end: 0.9, text: "A turn" }] });
+      }) as typeof fetch;
+      expect(await (await handleScribe(ctx, request("test", turn))).json()).toBe(true);
+      expect(await (await handleScribe(ctx, request("test", turn))).json()).toBe(false);
+      expect(requests).toBe(1);
+      expect(await t.run(ctx => ctx.db.query("transcript_segments").collect()))
+        .toMatchObject([{ speaker_name: "Ana", t0: 110, t1: 910 }]);
+      await t.run(ctx => ctx.db.patch(job.job, { expires: Date.now() - 1 }));
+      await t.mutation(internal.callScribe.expire, { job: job.job });
+      expect(await as(String(ana)).mutation(api.transcripts.start, { room_key: room, auto: true })).toMatchObject({ role: "scribe" });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  test("a recorded huddle gets words without a client asking to scribe", async () => {
+    const { t, ana, ben, room, as } = await seed();
+    world.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
+    process.env.CALL_SCRIBE_SECRET = "test";
+    process.env.OPENAI_API_KEY = "test";
+    const { transcript_id } = await as(String(ana)).mutation(api.callRecordings.startRecording, { room_key: room });
+    const poll = { worker: "first", connected: [], failed: [] };
+    const [job] = await t.mutation(internal.callScribe.sync, poll);
+    expect(job.room).toBe(room);
+    expect(await t.mutation(internal.callScribe.sync, { ...poll, worker: "second" })).toEqual([]);
+    expect(await as(String(ben)).mutation(api.transcripts.start, { room_key: room, auto: true })).toMatchObject({ role: "observer" });
+    const turn = { worker: poll.worker, job: job.job, speaker: String(ben), seq: 1 };
+    expect(await t.query(internal.callScribe.checkTurn, turn)).toBe(transcript_id);
+    const batch = { ...turn, start: 20, lines: [{ t0: 10, t1: 700, text: "Hello" }] };
+    expect(await t.mutation(internal.callScribe.save, batch)).toBe(true);
+    expect(await t.mutation(internal.callScribe.save, batch)).toBe(false);
+    const lines = await t.run(ctx => ctx.db.query("transcript_segments").collect());
+    expect(lines).toMatchObject([{ speaker_name: "Ben", t0: 30, t1: 720, text: "Hello" }]);
+    await as(String(ana)).mutation(api.calls.setRoomTranscribeOff, { room_key: room, off: true });
+    expect(await t.mutation(internal.callScribe.save, { ...batch, seq: 2 })).toBe(false);
+    expect(await t.mutation(internal.callScribe.sync, poll)).toEqual([]);
+    await as(String(ana)).mutation(api.calls.setRoomTranscribeOff, { room_key: room, off: false });
+    const [next] = await t.mutation(internal.callScribe.sync, poll);
+    expect(next.job).not.toBe(job.job);
+    await t.mutation(internal.callScribe.sync, { ...poll, failed: [next.job] });
+    expect(await as(String(ben)).mutation(api.transcripts.start, { room_key: room, auto: true })).toMatchObject({ transcript_id, role: "scribe" });
   });
 
   test("a record the press made has no scribe: the first client that asks writes the words, whoever pressed", async () => {

@@ -42,6 +42,7 @@ import { channelMemberIds, isRestricted } from "./chatAccess";
 import { bucketTs } from "./presenceState";
 import { inviteAlive, projectMember, roomSeatClass, stampedLanguages } from "./lib/callSeats";
 import { teamFeatureOffMessage, teamHasFeature } from "./lib/teamFeatureGuard";
+import { reserveScribe, releaseScribe } from "./callScribe";
 import { ensureOwnRoute, huddleAlive, idleLiveTranscriptsForRoom, resumeOrEndHuddle } from "./transcripts";
 import { AUTO_RECORD_DELAY_MS, liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording, teamRecordsHuddles } from "./lib/callRecordingRuns";
 import { liveTranscriptFor, postEvent } from "./callChat";
@@ -425,6 +426,10 @@ export const joinRoom = mutation({
       else await ctx.db.delete(m._id);
     }
 
+    const startScribe = async () => {
+      if (args.deliberate || args.walkie_join) await reserveScribe(ctx, args.room_key, auth.teamId, userId);
+    };
+
     // Walking into a room being filmed puts you in its video, so you may
     // watch it afterwards (canReadCall's recorded_people door).
     await noteRecordedPeople(ctx, args.room_key, [userId]);
@@ -453,6 +458,7 @@ export const joinRoom = mutation({
         joined_at: existing.prewarm ? now : existing.joined_at,
         ...(languages ? { languages } : {}),
       });
+      await startScribe();
       return { room_key: args.room_key };
     }
     await ctx.db.insert("call_members", {
@@ -471,6 +477,7 @@ export const joinRoom = mutation({
       walkie_joined_at: args.walkie_join ? now : undefined,
       languages,
     });
+    await startScribe();
     return { room_key: args.room_key };
   },
 });
@@ -1054,6 +1061,8 @@ export const setRoomTranscribeOff = mutation({
     // runs on whichever client held the pipes. Switching it back on is told
     // by the fresh run transcripts.start writes (a manual start).
     if (args.off && !wasOff) {
+      const live = await liveTranscriptFor(ctx, args.room_key);
+      if (live) await releaseScribe(ctx, live._id);
       await postEvent(ctx, { room_key: args.room_key, team_id: seat.team_id, user_id: userId, event: "transcribe_off" });
     }
     // Back on inside the same huddle: its record is still live (off is a gap,
@@ -1070,6 +1079,7 @@ export const setRoomTranscribeOff = mutation({
         await postEvent(ctx, { room_key: args.room_key, team_id: seat.team_id, user_id: userId, event: "transcribe_on" });
       }
     }
+    if (!args.off && wasOff) await reserveScribe(ctx, args.room_key, seat.team_id, userId);
     return { transcribe_off: args.off };
   },
 });
