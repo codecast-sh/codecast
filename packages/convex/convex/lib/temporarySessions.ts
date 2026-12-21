@@ -43,10 +43,12 @@ export async function idleMsFor(ctx: Ctx, userId: Id<"users">): Promise<number> 
   return row?.idle_ms ?? DEFAULT_IDLE_MS;
 }
 
-/** The agent is mid-turn, blocked mid-turn on a prompt, or holding background work, on any machine: a fresh heartbeat
- *  in a status that is not a parked or finished one. An active status is trusted however long the session has been
- *  quiet (one tool can run for hours), so a wedged daemon only keeps its session from expiring, never the reverse.
- *  "waiting" is inferred from the transcript and decays to idle after the status trust window (agentStatus.ts).
+/** The agent is mid-turn, blocked mid-turn on a prompt, or holding background work, on any machine: its last status
+ *  from a heartbeat, whatever the age of that heartbeat. A machine that went offline mid-turn (a closed laptop, a lost
+ *  network) stops beating without saying it finished, so a stale heartbeat whose last status was active, "working" or
+ *  "permission_blocked" counts as busy until the machine reports again: no expiry, no kill, no delete. A stale parked
+ *  or finished status ("idle", "stopped") is not. "waiting" is inferred from the transcript, trusted only while the
+ *  heartbeat is fresh, and decays to idle after the status trust window (agentStatus.ts).
  *  Also running: a hosted turn (queued or running) and a session being placed on or held for a cloud machine, whose
  *  heartbeat this backend does not see. With `recentWrites`, a message written in the last couple of minutes counts
  *  too: the daemon syncs it a moment after the agent finishes, and the idle clock has not seen it yet. */
@@ -54,9 +56,8 @@ export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: 
   const rows = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).collect();
   const waitingStale = now - (conv.updated_at ?? 0) > STATUS_TRUST_TTL_MS;
   const beating = rows.some((m: any) => {
-    if (now - (m.last_heartbeat ?? 0) >= HEARTBEAT_ALIVE_MS) return false;
     const s = m.agent_status as string | undefined;
-    if (s === "waiting") return !waitingStale;
+    if (s === "waiting") return now - (m.last_heartbeat ?? 0) < HEARTBEAT_ALIVE_MS && !waitingStale;
     return s === "permission_blocked" || (!!s && ACTIVE_AGENT_STATUSES.has(s));
   });
   if (beating) return true;
@@ -66,8 +67,8 @@ export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: 
     }
   }
   if ((conv as any).cloud_placement === "pending") return true;
-  const machine = await ctx.db.query("cast_machines").withIndex("by_user", (q: any) => q.eq("user_id", conv.user_id)).first();
-  if (machine?.held_conversation_ids?.some((id: unknown) => String(id) === String(conv._id))) return true;
+  const machines = await ctx.db.query("cast_machines").withIndex("by_user", (q: any) => q.eq("user_id", conv.user_id)).collect();
+  if (machines.some((m: any) => m.held_conversation_ids?.some((id: unknown) => String(id) === String(conv._id)))) return true;
   if (opts.recentWrites) {
     const last = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").first();
     if (last && now - (last.timestamp ?? 0) < RECENT_WRITE_MS) return true;
@@ -198,6 +199,8 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
     const tombstone = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
     if (!tombstone) await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), deleted_at: Date.now() });
   }
+  // The check that ran before the flip to "deleting" can be stale by now: a machine that reports during the delete holds the conversation.
+  if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";
   if (conv) {
     await dropPrioritySession(ctx, conv);
     const team = conv.team_id && (await isRegulatedTeam(ctx, conv.team_id)) ? await ctx.db.get(conv.team_id) : null;

@@ -86,15 +86,18 @@ describe("idle expiry", () => {
     expect((await w.t.run((ctx: any) => ctx.db.get(turn))).status).not.toBe("running");
   });
 
-  test("a blocked prompt and a heartbeat that went quiet: blocked still runs, quiet does not", async () => {
+  test("a blocked prompt and a working heartbeat that went quiet both stay busy (the machine may be offline mid-turn), a quiet idle one does not", async () => {
     const w = await setup();
     const blocked = await temporary(w, 3 * HOUR);
     await live(w, blocked, "permission_blocked");
     const quiet = await temporary(w, 3 * HOUR);
     await live(w, quiet, "working", 10 * 60_000);
+    const parked = await temporary(w, 3 * HOUR);
+    await live(w, parked, "idle", 10 * 60_000);
     await sweep(w.t);
     expect(await phase(w.t, blocked)).toBe("active");
-    expect(await phase(w.t, quiet)).toBe("expired");
+    expect(await phase(w.t, quiet)).toBe("active");
+    expect(await phase(w.t, parked)).toBe("expired");
   });
 
   test("an expired session is hidden from its owner and the team, listed for its owner, and stores an old line hidden with it", async () => {
