@@ -48,19 +48,39 @@ export async function approvedForUser(ctx: any, row: SecretRow, userId: Id<"user
  */
 export const FEED_KINDS = ["read", "signed_in", "redaction_sync"] as const;
 
-/** Whether a value of the row reached `userId` by one of `kinds`: by default its current value (since it was written); with `between`, a kept value, current over [from, before). */
+/** A span of time a value was current: from when it was written, to its rotation (open while it is current). */
+export type ValueWindow = { from: number; before?: number };
+
+/**
+ * Every span a value was current. The row's value: since it was written, and
+ * the spans it was current before a restore brought it back. A kept version:
+ * from its stamp (a version kept before the stamp counts no reach) to its
+ * rotation, and its own earlier spans likewise.
+ */
+export function valueWindows(of: SecretRow | Doc<"secret_versions">): ValueWindow[] {
+  const now: ValueWindow = "secret_id" in of ? { from: of.current_from ?? of.rotated_at, before: of.rotated_at } : { from: valueVersion(of) };
+  return [now, ...(of.earlier_windows ?? [])];
+}
+
+/** Whether a value of the row reached `userId` by one of `kinds` while it was current: by default its current value; with `windows`, a kept one's (valueWindows). */
 export async function reachedUser(
   ctx: any,
   row: SecretRow,
   userId: Id<"users">,
-  { kinds = FEED_KINDS, between }: { kinds?: readonly (typeof FEED_KINDS)[number][]; between?: { from: number; before: number } } = {},
+  { kinds = FEED_KINDS, windows = valueWindows(row) }: { kinds?: readonly (typeof FEED_KINDS)[number][]; windows?: ValueWindow[] } = {},
 ): Promise<boolean> {
+  for (const w of windows) if (await eventIn(ctx, row._id, userId, kinds, w)) return true;
+  return false;
+}
+
+/** Whether the user has an event of one of `kinds` on the secret inside `w`. */
+export async function eventIn(ctx: any, secretId: Id<"secrets">, userId: Id<"users">, kinds: readonly string[], w: ValueWindow): Promise<boolean> {
   for (const kind of kinds) {
     const hit = await ctx.db
       .query("secret_events")
       .withIndex("by_secret_actor_kind_at", (q: any) => {
-        const at = q.eq("secret_id", row._id).eq("actor_user_id", userId).eq("kind", kind);
-        return between ? at.gte("at", between.from).lt("at", between.before) : at.gte("at", valueVersion(row));
+        const at = q.eq("secret_id", secretId).eq("actor_user_id", userId).eq("kind", kind).gte("at", w.from);
+        return w.before === undefined ? at : at.lt("at", w.before);
       })
       .first();
     if (hit) return true;
@@ -100,16 +120,17 @@ export async function feedRow(ctx: any, r: SecretRow, userId: Id<"users">, judge
   const uses = atLeast(judge.roleOf(r), "use");
   const restricted = isRestricted(r.access as any);
   const readIt = restricted && (await reachedUser(ctx, r, userId, { kinds: ["read", "signed_in"] }));
-  const held = (uses && (!r.ask_first || (await approvedForUser(ctx, r, userId, now, false)) || (await reachedUser(ctx, r, userId)))) || readIt;
+  // Use carries the kept values with the current one; a read alone carries only the kept values that reached them too.
+  const byUse = uses && (!r.ask_first || (await approvedForUser(ctx, r, userId, now, false)) || (await reachedUser(ctx, r, userId)));
+  const held = byUse || readIt;
   const byRole = held && restricted && !readIt;
   const kept: ValueRef[] = [];
   const reached: number[] = [];
   for (const ver of await liveVersions(ctx, r._id, now)) {
     if (ver.workspace !== r.workspace) continue;
-    // Its own stamp, never a neighbour row's (purged, or deleted by a restore); a version kept before the stamp counts no reach.
-    const between = { from: ver.current_from ?? ver.rotated_at, before: ver.rotated_at };
-    const reachedIt = (!held || byRole) && (await reachedUser(ctx, r, userId, { between }));
-    if (held || reachedIt) kept.push(valueRefOf(ver));
+    // Its own spans, never a neighbour row's (purged, or deleted by a restore).
+    const reachedIt = (!byUse || byRole) && (await reachedUser(ctx, r, userId, { windows: valueWindows(ver) }));
+    if (byUse || reachedIt) kept.push(valueRefOf(ver));
     if (reachedIt) reached.push(kept.length);
   }
   if (!held && !kept.length) return null;

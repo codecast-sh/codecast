@@ -16,6 +16,10 @@ describe("how access prints", () => {
     expect(accessChip({ team: "none", grants: [PAYMENTS.grants[1]!] })).toBe("Ana");
   });
 
+  test("a secret everyone can use reads as that, whoever manages it", () => {
+    expect(accessChip({ team: "use", grants: [{ to: { user: "u2" }, role: "manage", name: "Ana" }] })).toBe("everyone can use");
+  });
+
   test("the access line names everyone in the team and each grant with its role, a group with its people count", () => {
     expect(accessText(PAYMENTS, "Acme")).toBe("everyone in Acme: no access; Payments (group, 4 people): can manage; Ana: can use");
     expect(accessText(undefined, "Acme")).toBe("everyone in Acme: can manage");

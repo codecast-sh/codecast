@@ -25,7 +25,7 @@ import { GIVE_FOR_SESSION, DECLINE_ACCESS } from "@codecast/shared/contracts/sec
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { peopleOf } from "@codecast/shared/team/memberKind";
-import { useInboxStore } from "../../store/inboxStore";
+import { useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { teamMembersOf, isAdminOfTeam } from "../../lib/activeTeam";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useSyncVaultGroups, useVaultActions, useVaultGroups, type VaultGroup } from "../../hooks/useSyncSecrets";
@@ -352,13 +352,16 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
   const people = useTeamPeople();
   // An admin of the secret's own team, whatever team is active.
   const isAdmin = useInboxStore((s) => isAdminOfTeam(s, teamId));
+  const me = useMyUserId();
   const agentTab = useAgentDrivenTab();
   const { setAskFirst } = useVaultActions();
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!teamId || (row.status !== "ready" && row.status !== "locked")) return null;
   const access = row.access ?? OPEN;
-  const manages = (row.role ?? "manage") === "manage" || isAdmin;
+  // Its managers change everything here; a team admin who only uses it changes its access and gives (the override), not its value or guards.
+  const managesIt = (row.role ?? "manage") === "manage";
+  const manages = managesIt || isAdmin;
   // A secret still on its way to the server has no access to change yet.
   const edits = manages && !agentTab && !isStub(row);
   const propose = (summary: AccessSummary, verb: string) => { setError(null); setProposal({ summary, verb }); };
@@ -389,7 +392,8 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
                 {g.name}
                 {g.people !== undefined && <span className="ml-1.5 text-meta text-sol-text-dim">{t("{count, plural, one {# person} other {# people}}", { count: g.people })}</span>}
               </span>
-              <RoleMenu role={g.role} roles={["manage", "use"]} disabled={!edits} label={g.name} onPick={(r) => setGrant(i, r as GrantRole)} onRemove={() => setGrant(i, null)} />
+              {/* A manager steps down to Can use; their own row has no Remove, since a change always keeps the one making it able to manage. */}
+              <RoleMenu role={g.role} roles={["manage", "use"]} disabled={!edits} label={g.name} onPick={(r) => setGrant(i, r as GrantRole)} onRemove={managesIt && g.to.user === me ? undefined : () => setGrant(i, null)} />
             </li>
           ))}
         </ul>
@@ -407,7 +411,7 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
         )}
         {error && <div className="mt-1 text-[12px] text-sol-red" data-vault-access-error>{error}</div>}
         {/* Beside a restriction, the guard that keeps a teammate's message from opening it: one press, since turning a guard on is always safe. */}
-        {edits && row.status === "ready" && access.team !== "manage" && !row.ask_first && (
+        {edits && managesIt && row.status === "ready" && access.team !== "manage" && !row.ask_first && (
           <button type="button" onClick={() => setAskFirst(row._id, true)} className="mt-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[12px] text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text" data-vault-access-ask-first>
             <ShieldAlert size={12} />
             {t("Turn on Ask first")}
@@ -419,7 +423,7 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
           <span className="flex items-center gap-2 rounded-md bg-sol-orange/10 px-2 py-1 text-[12px] text-sol-orange">
             <ShieldAlert size={13} className="shrink-0" />
             <span className="flex-1">{row.kind === "signin" ? t("Old sign-in out · sign out its other sessions, then save it again") : t("Old value out")}</span>
-            {manages && onRotate && row.kind !== "signin" && (
+            {managesIt && onRotate && row.kind !== "signin" && (
               <button type="button" onClick={onRotate} className="rounded px-1.5 py-0.5 font-medium hover:bg-sol-orange/15" data-vault-exposed-rotate>
                 {t("Rotate")}
               </button>

@@ -434,3 +434,103 @@ test("anyone in the team declines an open request; a stored value is its manager
   await restricted(s);
   expect(await s.as(s.ben).mutation(api.secrets.remove, { ref: "stripe-live" })).toMatchObject({ error: expect.stringMatching(/restricted/) });
 });
+
+const decisionOf = (s: any, shortId: string) => s.t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === shortId));
+const leave = async (s: any, who: any) => {
+  const { endMembership } = await import("./lib/teamMembershipEnd");
+  await s.t.run((ctx: any) => endMembership(ctx, who, s.acme, s.ana));
+};
+const rejoin = (s: any, who: any) => s.t.run((ctx: any) => ctx.db.insert("team_memberships", { user_id: who, team_id: s.acme, role: "member", joined_at: Date.now() }));
+
+test("leaving takes a person out of their groups even before the team restricts anything", async () => {
+  const s = await setup();
+  await s.t.run((ctx: any) => ctx.db.insert("team_group_members", { group_id: s.payments, team_id: s.acme, user_id: s.ben, added_by: s.ana, added_at: Date.now() }));
+  await leave(s, s.ben);
+  expect(await s.t.run(async (ctx: any) => (await ctx.db.query("team_group_members").collect()).length)).toBe(0);
+  await rejoin(s, s.ben);
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "payroll", kind: "key", payload: { value: "payroll-secret-1" }, team_id: s.acme, access: { team: "none", grants: [{ to: { group: String(s.payments) }, role: "use" }] } });
+  expect((await s.as(s.ben).query(api.secrets.show, { ref: made.short_id })).role).toBe("none");
+});
+
+test("leaving ends a session give and withdraws an open access ask, so rejoining revives neither", async () => {
+  const s = await setup();
+  await restricted(s);
+  const given = await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "stripe-live", why: "refund", conversation: "jx7ben1" });
+  const card = await decisionOf(s, given.decision);
+  await answer(s.t, s.as, s.ana, given.decision, card.options.findIndex((o: any) => o.label === GIVE_FOR_SESSION));
+  await restricted(s, "payroll");
+  const asked = await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "payroll", why: "pay run", conversation: "jx7ben1" });
+  await leave(s, s.ben);
+  expect((await decisionOf(s, asked.decision)).status).not.toBe("pending");
+  await rejoin(s, s.ben);
+  expect((await benRead(s.t, ["stripe-live"])).secrets).toBeUndefined();
+});
+
+test("deleting a secret withdraws the access asks open on it", async () => {
+  const s = await setup();
+  await restricted(s);
+  const asked = await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "stripe-live", why: "refund", conversation: "jx7ben1" });
+  expect(await s.as(s.ana).mutation(api.secrets.remove, { ref: "stripe-live" })).toMatchObject({ removed: true });
+  expect((await decisionOf(s, asked.decision)).status).not.toBe("pending");
+  expect(await s.t.run(async (ctx: any) => (await ctx.db.query("secret_access_asks").collect()).length)).toBe(0);
+});
+
+test("a session give carries the value it opened, not the kept values that never reached the person", async () => {
+  const s = await setup();
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "stripe-live", kind: "key", payload: { value: "old-value-v1-000111" }, team_id: s.acme, access: onlyAna });
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "new-value-v2-000222" } });
+  await Bun.sleep(5);
+  const asked = await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "stripe-live", why: "refund", conversation: "jx7ben1" });
+  const card = await decisionOf(s, asked.decision);
+  await answer(s.t, s.as, s.ana, asked.decision, card.options.findIndex((o: any) => o.label === GIVE_FOR_SESSION));
+  expect((await benRead(s.t, ["stripe-live"])).secrets[0].payload.value).toBe("new-value-v2-000222");
+  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  expect(feed).toContain("new-value-v2-000222");
+  expect(feed).not.toContain("old-value-v1-000111");
+});
+
+test("a restored value stays in the feed of whoever it reached before, and counts toward their exposure", async () => {
+  const s = await setup();
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "payroll", kind: "key", payload: { value: "payroll-v1-0001" }, team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
+  await benRead(s.t, [made.short_id]);
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v2-0002" } });
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.restore, { ref: made.short_id });
+  // He still has use: the restored value is the one he read, so taking it away marks it out.
+  const narrowed = await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: onlyAna });
+  expect(narrowed).toMatchObject({ changed: true, holders: 1 });
+  expect((await s.as(s.ana).query(api.secrets.show, { ref: made.short_id })).exposed).toBe(true);
+  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  expect(feed).toContain("payroll-v1-0001");
+  expect(feed).not.toContain("payroll-v2-0002");
+  // A new value has no earlier spans: it never reached him.
+  await Bun.sleep(5);
+  await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
+  const after = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  expect(after).toContain("payroll-v1-0001");
+  expect(after).not.toContain("payroll-v3-0003");
+});
+
+test("--only sets access only where a value first lands: a repeated request or a renewal refuses it", async () => {
+  const s = await setup();
+  await s.t.mutation(api.secrets.request, { api_token: ANA_TOKEN, name: "prod-db", why: "migrate", team_id: s.acme });
+  expect((await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "prod-db", why: "backfill", team_id: s.acme, access: onlyAna })).error).toMatch(/already requested .* without --only/);
+  await s.as(s.ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: "sk_test_value_0001" }, team_id: s.acme });
+  expect((await s.t.mutation(api.secrets.request, { api_token: ANA_TOKEN, name: "stripe-test", renew: true, why: "401", access: onlyAna })).error).toMatch(/--only sets who can use a new secret/);
+});
+
+test("a manager steps down by lowering their own grant while someone else manages it; restricting keeps the one who restricts", async () => {
+  const s = await setup();
+  const made = await s.as(s.ana).action(api.secrets.create, { name: "k", kind: "key", payload: { value: "some-value-000555" }, team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "manage" }] } });
+  const down = await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "manage" }, { to: { user: String(s.ana) }, role: "use" }] } });
+  expect(down).toMatchObject({ changed: true });
+  expect((await s.as(s.ana).query(api.secrets.show, { ref: made.short_id })).role).toBe("use");
+  // Ben, the last manager, cannot step down.
+  expect((await s.as(s.ben).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: { team: "none", grants: [{ to: { user: String(s.ana) }, role: "use" }, { to: { user: String(s.ben) }, role: "use" }] } })).error).toMatch(/nobody who can manage/);
+  // An open secret restricted by someone who managed it through the team keeps them on Can manage.
+  const open = await s.as(s.ana).action(api.secrets.create, { name: "open-key", kind: "key", payload: { value: "some-value-000666" }, team_id: s.acme });
+  expect(await s.as(s.ben).mutation(api.vaultAccess.setAccess, { ref: open.short_id, access: { team: "none", grants: [{ to: { group: String(s.payments) }, role: "use" }] } })).toMatchObject({ changed: true });
+  expect((await s.as(s.ben).query(api.secrets.show, { ref: open.short_id })).role).toBe("manage");
+});

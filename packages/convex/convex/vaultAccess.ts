@@ -33,6 +33,17 @@ const PERSON_ONLY = "Only a person changes who can use a secret: do it in its Ac
 const GROUP_NAME_MAX = 60;
 
 /**
+ * Whose manage a change keeps: the manager making it, so a change that leaves
+ * them out (restricting a secret they managed through the team) never locks
+ * them out, unless it names them on Can use: a manager steps down that way,
+ * while someone else still manages it (stillManaged).
+ */
+function keepsManage(input: { grants: { to: { user?: string }; role: string }[] }, userId: Id<"users">, manages: boolean): Id<"users"> | undefined {
+  const stepsDown = input.grants.some((g) => String(g.to.user ?? "") === String(userId) && g.role !== "manage");
+  return manages && !stepsDown ? userId : undefined;
+}
+
+/**
  * Who may use and manage a team secret. Its managers change it, and a team
  * admin always can (the override, which always takes a passkey). Widening a
  * passkey secret takes one too. A change that would leave nobody able to
@@ -50,7 +61,7 @@ export const setAccess = mutation({
     const manages = judge.roleOf(row) === "manage";
     if (!manages && !judge.isAdminOf(row)) return { error: `${row.name} is changed by its managers and the team's admins` };
     const now = Date.now();
-    const set = await accessForWrite(ctx, row.workspace, args.access, userId, now, manages ? userId : undefined);
+    const set = await accessForWrite(ctx, row.workspace, args.access, userId, now, keepsManage(args.access, userId, manages));
     if ("error" in set) return set;
     // Grants that already existed keep who made them and when.
     const kept = new Map((row.access?.grants ?? []).map((g) => [g.to.group ? `g:${g.to.group}` : `u:${g.to.user}`, g]));
@@ -88,7 +99,7 @@ export const accessPreview = query({
     if ("error" in row || !teamOfWorkspace(row.workspace)) return null;
     const manages = judge.roleOf(row) === "manage";
     if (!manages && !judge.isAdminOf(row)) return null;
-    const set = await accessForWrite(ctx, row.workspace, args.access, userId, Date.now(), manages ? userId : undefined);
+    const set = await accessForWrite(ctx, row.workspace, args.access, userId, Date.now(), keepsManage(args.access, userId, manages));
     if ("error" in set) return { error: set.error };
     const change = accessChange(accessOf(row as any), set.access as any);
     const before = await usersWithUse(ctx, row);

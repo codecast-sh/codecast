@@ -25,6 +25,7 @@ export const secretValueTables = {
     exposed_at: v.optional(v.number()), // the value's exposure mark (secrets.exposed_at) when rotated away: a restore puts it back
     value_digest: v.optional(v.string()), // and its digest (secrets.value_digest), likewise
     current_from: v.optional(v.number()), // when this value became current (its value_updated_at): its window runs to rotated_at
+    earlier_windows: v.optional(v.array(v.object({ from: v.number(), before: v.number() }))), // and its spans before that, when it was restored (secrets.earlier_windows)
     rotated_at: v.number(),
     rotated_by: v.id("users"),
     expires_at: v.number(),

@@ -2,7 +2,7 @@
 // who may use a team secret, the line that says how to ask for a locked one,
 // and `--only`, which restricts a secret where its value first lands. Changing
 // access afterwards is a person's job on the Vault page; a token never does it.
-import { ROLE_LABEL, type AccessSummary, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
+import { accessLabel, ROLE_LABEL, type AccessSummary, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import { apiPost, type PublishDeps } from "../castApi.js";
 import { fail } from "../externalDataCli.js";
@@ -14,11 +14,9 @@ const grantName = (g: Grant) => (g.to.group ? `${g.name} (group, ${g.people ?? 0
 const listNames = (names: string[]) =>
   names.length <= 3 ? names.join(names.length === 2 ? " and " : ", ") : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 
-/** The access chip a restricted row carries: the first grant's name, "+N" for the rest. */
+/** The access chip a row with access carries, as the web says it (accessLabel): whom it is restricted to, or that everyone can use it. */
 export function accessChip(access: AccessSummary): string {
-  const [first, ...rest] = access.grants;
-  if (!first) return access.team === "use" ? "everyone can use" : "nobody yet";
-  return `${first.name}${rest.length ? ` +${rest.length}` : ""}`;
+  return access.team === "none" ? accessLabel(access) : "everyone can use";
 }
 
 /** Everyone in the team and each grant with its role, as one line: "everyone in Acme: no access; Payments (group, 4 people): can manage; Ana: can use". */

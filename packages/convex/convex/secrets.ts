@@ -31,7 +31,7 @@ import { nextShortId } from "./counters";
 import { withdrawCore } from "./sessionDecisions";
 import { approvalHolds } from "./lib/secretAskFirst";
 import { readGate } from "./lib/secretReadGate";
-import { fileAccessAsk } from "./lib/secretAccessAsks";
+import { dropAccessAsks, fileAccessAsk } from "./lib/secretAccessAsks";
 import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
 import { renewalOf } from "./lib/secretRenewal";
 import { notifyAsked } from "./lib/secretAskNotice";
@@ -277,8 +277,6 @@ async function clearApprovals(ctx: any, row: SecretRow, which: "approved" | "all
 }
 
 // ── Bookkeeping ──────────────────────────────────────────────────────────────
-
-/** The version of a row's value a write-back names; a row stored before value_updated_at existed falls back to updated_at. */
 
 /**
  * The version a new value gets: past the millisecond it is written in and past
@@ -712,6 +710,7 @@ export const storeValue = internalMutation({
       updated_by: args.user_id,
       updated_at: now,
       value_updated_at: version,
+      earlier_windows: undefined,
       access,
       ...(clearsExposure ? { exposed_at: undefined } : {}),
       ...(args.event === "rotated" ? { rotated_at: now, renewal: undefined } : {}),
@@ -737,10 +736,8 @@ async function keepVersion(ctx: any, row: SecretRow, by: Id<"users">, now: numbe
     has_otp: row.has_otp,
     ...(row.exposed_at ? { exposed_at: row.exposed_at } : {}),
     ...(row.value_digest ? { value_digest: row.value_digest } : {}),
-    current_from: valueVersion(row),
-    rotated_at: now,
-    rotated_by: by,
-    expires_at: now + SECRET_VERSION_TTL_MS,
+    ...(row.earlier_windows ? { earlier_windows: row.earlier_windows } : {}),
+    current_from: valueVersion(row), rotated_at: now, rotated_by: by, expires_at: now + SECRET_VERSION_TTL_MS,
   });
   await ctx.db.patch(row._id, { version_count: (row.version_count ?? 0) + 1 });
 }
@@ -953,6 +950,7 @@ export const remove = mutation({
     for (const r of await ctx.db.query("secret_versions").withIndex("by_secret", (q) => q.eq("secret_id", row._id)).collect()) await ctx.db.delete(r._id);
     for (const r of await ctx.db.query("secret_values").withIndex("by_secret", (q) => q.eq("secret_id", row._id)).collect()) await ctx.db.delete(r._id);
     await clearApprovals(ctx, row, "all", `${row.name} was removed from the Vault`);
+    await dropAccessAsks(ctx, row._id, undefined, `${row.name} was removed from the Vault`);
     await ctx.db.delete(row._id);
     await bumpRedaction(ctx, row.workspace);
     return { removed: true, short_id: row.short_id, name: row.name };
@@ -1061,10 +1059,9 @@ export const restoreVersion = internalMutation({
       value_digest: ver.value_digest,
       // The value comes back with its exposure: anyone who held it then still does.
       exposed_at: ver.exposed_at,
-      signin_expires_at: ver.signin_expires_at,
-      has_otp: ver.has_otp,
-      updated_by: args.user_id,
-      updated_at: now,
+      signin_expires_at: ver.signin_expires_at, has_otp: ver.has_otp, updated_by: args.user_id, updated_at: now,
+      // It reached whoever it reached while it was current before, so it stays in their feed (valueWindows).
+      earlier_windows: [...(ver.earlier_windows ?? []), { from: ver.current_from ?? ver.rotated_at, before: ver.rotated_at }],
       value_updated_at: nextValueVersion(row, now),
       rotated_at: now,
     });
@@ -1136,6 +1133,7 @@ export const request = mutation({
     const now = Date.now();
     if (args.renew) {
       // Only an explicit renewal replaces a value: a plain ask for a name that exists is told it exists.
+      if (args.access) return { error: `--only sets who can use a new secret: ${name} keeps its access, which a person who manages it changes on the Vault page` };
       if (!why) return { error: `Say what failed with --why, so the person knows why ${name} needs a new value` };
       const held = await findSecret(ctx, userId, name, "use", { status: "ready" });
       if ("error" in held) return held;
@@ -1168,6 +1166,7 @@ export const request = mutation({
     // The sites a sign-in is asked for are the ones its fill's cookies go under (scopedBy).
     const person = await isPerson(ctx);
     const scope = kind === "signin" && sites?.some((s) => !row?.sites?.includes(s)) ? { sites_by_token: await scopedBy(ctx, userId, person, sites) } : {};
+    if (row && args.access) return { error: `${name} is already requested (${row.short_id}): ask again without --only, and whoever fills it sets who can use it` };
     if (row) {
       // Asked again: the first asker stays the asker, a new session joins the
       // ones the fill wakes, and what this ask leaves out keeps the first's.

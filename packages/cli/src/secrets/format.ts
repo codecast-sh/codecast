@@ -33,7 +33,7 @@ export function healthToken(s: SecretMeta, now: number = Date.now()): string {
  */
 function markers(s: SecretMeta): string[] {
   return [
-    s.access ? fmt.accent(`restricted:${accessChip(s.access)}`) : "",
+    s.access ? fmt.accent(s.access.team === "none" ? `restricted:${accessChip(s.access)}` : accessChip(s.access)) : "",
     s.exposed ? fmt.warning("exposed") : "",
     s.ask_first ? fmt.warning("ask-first") : "",
     s.touch_id ? fmt.warning("passkey") : "",
