@@ -18,8 +18,23 @@ export function sessionIdsOf(conv: { session_id?: string }, extra: ReadonlyArray
   return [...new Set([conv.session_id, ...extra].filter((s): s is string => !!s))];
 }
 
+/** Someone besides the runner can reach the session: another person's owner row, a team owning it, a different
+ *  owner on the row, a read grant (an @mention, a bring-in) or a guest of its share link. Each is a person who would
+ *  find the session gone, so it is permanent. Indexed, so the sweep and the delete's last check both run it. */
+async function teammateTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<boolean> {
+  const id = conv._id;
+  if (conv.owner_user_id && String(conv.owner_user_id) !== String(conv.user_id)) return true;
+  const owners = await ctx.db.query("session_owners").withIndex("by_conversation", (q: any) => q.eq("conversation_id", id)).take(20);
+  if (owners.some((o: any) => String(o.user_id) !== String(conv.user_id))) return true;
+  if (await first(ctx, "session_team_owners", "by_conversation", "conversation_id", id)) return true;
+  const grants = await ctx.db.query("conversation_read_grants").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", id)).take(20);
+  if (grants.some((g: any) => String(g.user_id) !== String(conv.user_id))) return true;
+  return !!(await ctx.db.query("session_guests").withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", id)).first());
+}
+
 export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessionIds: ReadonlyArray<string> = []): Promise<PermanentReason | null> {
   const id = conv._id;
+  if (await teammateTrace(ctx, conv)) return "teammate";
   const child = await first(ctx, "conversations", "by_parent_conversation_id", "parent_conversation_id", id);
   if (child) return child.is_subagent ? "subagent" : "child_session";
   if (await first(ctx, "conversations", "by_spawned_by", "spawned_by_conversation_id", id)) return "child_session";

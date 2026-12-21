@@ -17,6 +17,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import { checkConversationAccess, isTeamMember } from "./privacy";
+import { makePermanent } from "./lib/accessKeys";
 import { canSendProductMessage } from "./pendingMessages";
 import { emitNotification, ensureSubscription } from "./notificationRouter";
 import { isHostedAgentType } from "@codecast/shared/contracts";
@@ -136,6 +137,7 @@ export async function bringInCore(
     const read = await ctx.db.query("conversation_read_grants").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", conversation._id).eq("user_id", person._id)).first();
     if (read) await ctx.db.patch(read._id, { source: "bring_in", granted_by: runnerId });
     else await ctx.db.insert("conversation_read_grants", { conversation_id: conversation._id, user_id: person._id, granted_by: runnerId, source: "bring_in", created_at: now });
+    if (String(person._id) !== String(runnerId)) await makePermanent(ctx, conversation._id, "teammate");
     const send = await ctx.db.query("collab_grants").withIndex("by_conversation_grantee", (q: any) => q.eq("conversation_id", conversation._id).eq("grantee_user_id", person._id)).first();
     if (send) await ctx.db.patch(send._id, { status: "granted", updated_at: now });
     else await ctx.db.insert("collab_grants", {

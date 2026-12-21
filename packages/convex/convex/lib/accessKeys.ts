@@ -273,7 +273,8 @@ export type PermanentReason =
   | "queued"
   | "pull_request"
   | "project"
-  | "workflow";
+  | "workflow"
+  | "teammate";
 
 export async function temporaryRowOf(ctx: Ctx, conversationId: unknown): Promise<Doc<"temporary_sessions"> | null> {
   if (!conversationId) return null;
@@ -283,12 +284,18 @@ export async function temporaryRowOf(ctx: Ctx, conversationId: unknown): Promise
     .first();
 }
 
-/** Make a session permanent. Returns true when it was temporary and now is not; a session that was never temporary, or already permanent, is left alone.
+/** Make a session permanent. Returns true when it was temporary and now is not; a session that was never temporary is left alone.
+ *  A session already permanent because the person kept it takes the new trace as its reason, so a later "make it temporary"
+ *  is refused (a Keep is no licence to delete what has since been pointed at); that returns false, as it was permanent already.
  *  A session whose delete has started (phase "deleting") cannot be kept: half its rows are gone, so the delete runs on. */
 export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: PermanentReason): Promise<boolean> {
   if (typeof ctx.db?.patch !== "function") return false;
   const row = await temporaryRowOf(ctx, conversationId);
-  if (!row || row.phase === "permanent" || row.phase === "deleting") return false;
+  if (!row || row.phase === "deleting") return false;
+  if (row.phase === "permanent") {
+    if (row.permanent_reason === "kept" && reason !== "kept") await ctx.db.patch(row._id, { permanent_reason: reason });
+    return false;
+  }
   const now = Date.now();
   await ctx.db.patch(row._id, {
     phase: "permanent",
@@ -298,6 +305,7 @@ export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: P
     delete_at: undefined,
     status_before: undefined,
     inbox_killed_before: undefined,
+    trace_scan: undefined,
     // Only a trace the person did not press themselves has a notice to show.
     ...(reason === "kept" ? { notice_seen_at: now } : {}),
   });
@@ -334,7 +342,7 @@ export async function reviveOnActivity(ctx: Ctx, conv: { _id: unknown; temporary
   if (!(newestTimestamp > (conv.temporary_expired_at as number))) return false;
   const row = await temporaryRowOf(ctx, conv._id);
   if (!row || row.phase !== "expired") return false;
-  await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined });
+  await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined });
   await restoreHidden(ctx, row);
   return true;
 }

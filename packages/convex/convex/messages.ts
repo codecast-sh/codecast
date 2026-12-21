@@ -1404,6 +1404,7 @@ export const addMessage = mutation({
             if (!planSessionIds.some((sid: any) => sid.toString() === args.conversation_id.toString())) {
               planSessionIds.push(args.conversation_id);
               await ctx.db.patch(plan._id, { session_ids: planSessionIds, updated_at: Date.now() });
+              await makePermanent(ctx, args.conversation_id, "plan");
             }
           }
         }
@@ -1422,6 +1423,7 @@ export const addMessage = mutation({
             if (!taskConvIds.some((cid: any) => cid.toString() === args.conversation_id.toString())) {
               taskConvIds.push(args.conversation_id);
               await ctx.db.patch(task._id, { conversation_ids: taskConvIds });
+              await makePermanent(ctx, args.conversation_id, "task");
             }
           }
         }
@@ -1744,7 +1746,7 @@ export const writeHostedMessages = internalMutation({
 export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"conversations">, args: MessageBatch) {
   // An expired temporary session takes no re-sync of old messages, but a newer one is the person at work: it revives the session.
   if (isExpiredTemporary(conversation)) {
-    const newest = Math.max(0, ...args.messages.map((m) => m.timestamp ?? Date.now()));
+    const newest = Math.max(0, ...args.messages.map((m) => m.timestamp ?? 0));
     if (!(await reviveOnActivity(ctx, conversation, newest))) return { inserted: 0, ids: [], transcript_revision: conversation.transcript_revision ?? 0 };
     conversation = (await ctx.db.get(conversation._id)) ?? conversation;
   }

@@ -54,6 +54,11 @@ export const temporarySessionTables = {
     earlier_session_ids: v.optional(v.array(v.string())),
     // While a purge chain runs on this row, the sweep leaves it alone until this time.
     purge_lease_until: v.optional(v.number()),
+    // Where a pass that ran out of budget stopped, so the next one goes on from there and the job always ends:
+    // the last check for anything that points at the session (trace_scan), and the scrub of the rows that outlive
+    // it (scrub_scan). `step` names the table being read, `after` is the _creationTime it got to, as a string.
+    trace_scan: v.optional(v.object({ step: v.string(), after: v.union(v.string(), v.null()) })),
+    scrub_scan: v.optional(v.object({ step: v.string(), after: v.union(v.string(), v.null()) })),
   })
     .index("by_conversation", ["conversation_id"])
     // The tombstone read of an expired session (lib/deletedSessions).
