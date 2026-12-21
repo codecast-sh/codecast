@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +12,10 @@ import { CASES_FILE_ENV } from "@codecast/shared/contracts/envCases";
 // file only the runner sees and removes it whatever happens; a dev run never
 // sees the variable; held ids leave hashed; an upload prints no case; and no
 // CLI or web source reaches the fetch routes except this one reader.
+
+// heldTreeProblem's cases spawn about twenty git processes each, and a loaded machine outlasts bun's 5s default with
+// them (ct-115680).
+setDefaultTimeout(60_000);
 
 const SECRET = "SECRET-PITCH-TEXT";
 const plain = { green: "", yellow: "", red: "", cyan: "", dim: "", bold: "", reset: "" };

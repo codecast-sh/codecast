@@ -3,7 +3,7 @@ import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, MAIN_RERUNS, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain } from "./local-main-check";
+import { check, heldForLoad, MAIN_RERUNS, OVERLOAD_PER_CORE, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain, type Tally } from "./local-main-check";
 
 const MAIN = "aaaaaaaaa1111";
 const FILE = "packages/cli/src/x.test.ts";
@@ -80,7 +80,7 @@ describe("newestJudged", () => {
 });
 
 /** `judgedAfterRuns`: pool CI's verdict on main's head, there only once the runs on main have gone. */
-function deps(o: { ci?: MainCi | null; judgedAfterRuns?: MainCi; onMain?: Record<string, OnMain>; problem?: string } = {}) {
+function deps(o: { ci?: MainCi | null; judgedAfterRuns?: MainCi; onMain?: Record<string, OnMain>; tallies?: Record<string, Tally>; problem?: string } = {}) {
   const out = { lines: [] as string[], ran: [] as string[][], reruns: [] as number[], told: [] as string[], toldAs: [] as { file: string; unjudged: boolean; poolSha?: string }[] };
   let pool = o.ci?.sha === MAIN ? o.ci : undefined;
   const show = (c: MainCi) => ({ sha: c.sha, runs: [{ status: "completed", conclusion: c.failing.size ? "failure" : "success", jobs: [{ failing: [...c.failing].map((file) => ({ file })) }] }] });
@@ -91,7 +91,7 @@ function deps(o: { ci?: MainCi | null; judgedAfterRuns?: MainCi; onMain?: Record
       out.ran.push(files);
       out.reruns.push(reruns);
       if (o.judgedAfterRuns) pool = o.judgedAfterRuns;
-      return { results: new Map(Object.entries(o.onMain ?? {}).filter(([f]) => files.includes(f))), problem: o.problem };
+      return { results: new Map(Object.entries(o.onMain ?? {}).filter(([f]) => files.includes(f))), tallies: o.tallies && new Map(Object.entries(o.tallies)), problem: o.problem };
     },
     tell: (j) => {
       out.told.push(j.file);
@@ -161,6 +161,23 @@ describe("check: the last run's failures to an exit code", () => {
     expect(await check({ failing: [fail(FILE)] }, "origin/main", d)).toBe(0);
     expect(out.told).toEqual([FILE]);
     expect(out.lines.join("\n")).toContain(`${FILE}: flaky on `);
+  });
+
+  test("a failure only this machine shows, at a load past OVERLOAD_PER_CORE, is logged and not filed; below it, filed", async () => {
+    const loaded = (loadPerCore: number) => ({ runs: 3, failed: 3, stopped: 0, loadPerCore });
+    for (const onMain of ["fail", "flaky"] as const) {
+      const over = deps({ ci: { sha: MAIN, failing: new Set() }, onMain: { [FILE]: onMain }, tallies: { [FILE]: loaded(13.2) } });
+      expect(await check({ failing: [fail(FILE)] }, "origin/main", over.d)).toBe(0);
+      expect(over.out.told).toEqual([]);
+      expect(over.out.lines.join("\n")).toContain("not filed: its failing runs ended at a load of 13.2 per core");
+      const under = deps({ ci: { sha: MAIN, failing: new Set() }, onMain: { [FILE]: onMain }, tallies: { [FILE]: loaded(5) } });
+      await check({ failing: [fail(FILE)] }, "origin/main", under.d);
+      expect(under.out.told).toEqual([FILE]);
+    }
+    // The change's verdict never depends on the load: a file that passes on main stays the change's.
+    const change = whose(FILE, null, "pass", MAIN, undefined, loaded(20));
+    expect(heldForLoad(change)).toBe(change);
+    expect(heldForLoad(whose(FILE, ciFailing([]), "flaky", MAIN, undefined, loaded(OVERLOAD_PER_CORE))).tell).toBe(false);
   });
 
   test("one file the change's and one main's: red", async () => {
