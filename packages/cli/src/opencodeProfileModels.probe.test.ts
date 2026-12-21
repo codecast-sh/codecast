@@ -19,6 +19,11 @@ import { PROBE_MARKER_STALE_MS, launchedRecently, noteProfileLaunch, waitForProb
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
+// The timeout a hanging stub is given. It has to outlast the stub's own start (a shell that records its folder and starts
+// its grandchild before it hangs), which takes seconds on a loaded Mac; shorter, the kill lands before the stub has done
+// what the test then reads (ct-115678).
+const HANG_TIMEOUT_MS = 3_000;
+
 let root: string;
 let stub: string;
 let saved: NodeJS.ProcessEnv;
@@ -109,7 +114,7 @@ describe("a probe that outlives its timeout", () => {
     fs.writeFileSync(path.join(stub, "models.txt"), "go/two\n");
     clock.t += 6 * 60 * 60 * 1000;
     const started = Date.now();
-    expect(await refreshOpencodeProfileModels(["go"], deps({ clock, timeoutMs: 300 }))).toBe(false);
+    expect(await refreshOpencodeProfileModels(["go"], deps({ clock, timeoutMs: HANG_TIMEOUT_MS }))).toBe(false);
     expect(Date.now() - started).toBeLessThan(10_000); // not the stub's 30 s sleep
     expect(opencodeProfileRunModels("go")).toEqual(["go/one"]);
     expect(cwds()).toHaveLength(2);
@@ -146,8 +151,8 @@ describe("a probe whose OpenCode starts a process of its own", () => {
     profile("go");
     fs.writeFileSync(path.join(stub, "fork"), "");
     const started = Date.now();
-    expect(await refreshOpencodeProfileModels(["go"], deps({ timeoutMs: 300 }))).toBe(false);
-    expect(Date.now() - started).toBeLessThan(5_000); // not the grandchild's 30 s sleep
+    expect(await refreshOpencodeProfileModels(["go"], deps({ timeoutMs: HANG_TIMEOUT_MS }))).toBe(false);
+    expect(Date.now() - started).toBeLessThan(10_000); // not the grandchild's 30 s sleep
     const pid = grandchild();
     await pollUntil(() => gone(pid), "the grandchild to die", { ms: 1000 });
     expect(fs.existsSync(markerFile("go"))).toBe(false);
@@ -245,7 +250,7 @@ describe("the marker a probe holds", () => {
   test("is gone after a timeout", async () => {
     profile("go");
     fs.writeFileSync(path.join(stub, "hang"), "");
-    await refreshOpencodeProfileModels(["go"], deps({ timeoutMs: 300 }));
+    await refreshOpencodeProfileModels(["go"], deps({ timeoutMs: HANG_TIMEOUT_MS }));
     expect(cwds()).toHaveLength(1);
     expect(fs.existsSync(markerFile("go"))).toBe(false);
   }, 20_000);
