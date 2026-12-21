@@ -104,7 +104,9 @@ code=$?
 while :; do
   [ "$code" -eq 142 ] && stop "cast check had not answered when Verify's hour ran short ($tries asks in $(((SECONDS - began) / 60)) min)"
   if [ "$code" -eq 70 ]; then
-    [ "$infra_asked" -eq 1 ] && stop "cast check exited 70 again with no verdict"
+    # The stop says what cast check said to do: "exited 70" alone sent a person hunting for the reason.
+    hint="$(grep -o 'cast: hint: .*' "$err" | tail -1)"
+    [ "$infra_asked" -eq 1 ] && stop "cast check exited 70 again with no verdict${hint:+ (${hint#cast: hint: })}"
     infra_asked=1
     heap="$(grep -o 'NODE_OPTIONS=--max-old-space-size=[0-9]*' "$err" | tail -1)"
     if [ -n "$heap" ]; then
