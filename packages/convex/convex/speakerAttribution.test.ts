@@ -378,6 +378,58 @@ describe("runSpeechPipeline", () => {
     expect(row.t.routes.map((r) => r.sent_seq)).toEqual([0, 6]);
     expect(row.t.transcribe_status).toBe("done");
   });
+  test("the voice the recorder's input log heard on the microphone alone is named the recorder", async () => {
+    const { t, ids } = await world();
+    const audio = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" });
+    // 12 s at 50 ms hops: Bob on the computer's audio for 0-6 s, Ann (the recorder) on the microphone for 6-12 s.
+    const hops = 240;
+    const mic = new Uint8Array(hops).fill(51);
+    const system = new Uint8Array(hops).fill(51);
+    mic.fill(101, 120);
+    system.fill(101, 0, 120);
+    const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+    const levelsBlob = new Blob([JSON.stringify({ v: 1, hop_ms: 50, mic: b64(mic), system: b64(system) })], { type: "application/json" });
+    const storageId = await t.run((ctx) => ctx.storage.store(audio));
+    const levelsId = await t.run((ctx) => ctx.storage.store(levelsBlob));
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.rec, { recording_storage_id: storageId, track_levels_storage_id: levelsId, speakers: undefined });
+      await ctx.db.insert("voiceprints", {
+        user_id: ids.mate, engine: "fake", vector: [1, 0], seconds: 5,
+        source: { transcript_id: ids.rec, key: "spk:0", kind: "assigned" }, created_at: 1,
+      });
+    });
+    const words: WordsSource = {
+      name: "fake-words",
+      words: async () => ({
+        words: [
+          { text: "can you hear me", start: 0.5, end: 5.5, key: "spk:0" },
+          { text: "yes loud and clear", start: 6.5, end: 11.5, key: "spk:1" },
+        ],
+        turns: [{ key: "spk:0", start: 0.5, end: 5.5 }, { key: "spk:1", start: 6.5, end: 11.5 }],
+      }),
+    };
+    // A wrong voice match putting Bob on the recorder's voice is overruled by the input.
+    const speakers: SpeakerEngine = {
+      name: "fake",
+      speakers: async ({ turns = [] }) => ({ turns, suggestions: { "spk:1": { user_id: ids.mate, score: 0.7 } } }),
+    };
+    const ctx = {
+      runQuery: (ref: any, args: any) => t.query(ref, args),
+      runMutation: (ref: any, args: any) => t.mutation(ref, args),
+      storage: {
+        get: async (id: Id<"_storage">) => (id === storageId ? audio : id === levelsId ? levelsBlob : null),
+        getUrl: async () => "https://storage.test/audio",
+      },
+    };
+    expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
+    // Ann never turned recognition on: naming her own microphone needs no voiceprint.
+    expect((await t.run((c) => c.db.get(ids.rec)))!.speakers).toEqual([
+      { key: "spk:0", source: "voice" },
+      { key: "spk:1", user_id: ids.owner, source: "track" },
+    ]);
+    const call: any = await t.withIdentity({ subject: `${ids.owner}|session` }).query(api.transcripts.webGetCall, { transcript_id: ids.rec });
+    expect(call.speakers[1]).toEqual({ key: "spk:1", user_id: ids.owner, source: "track" });
+  });
   test("a solo dictation enrolls its recorder only once they turned recognition on; never set is off", async () => {
     const { t, ids } = await world();
     const audio = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/mp4" });
