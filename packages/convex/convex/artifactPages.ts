@@ -1390,7 +1390,7 @@ ${PAGE_VIEWS_JS}
     addrow.appendChild(pinB);addrow.appendChild(genB);
     body.appendChild(addrow);
     if(drafts.length){
-      var nm={value:sGet("__cc_name")||(gateEmail?gateEmail.split("@")[0]:"")};
+      var nm={value:sGet("__cc_name")};
       if(me){
         // Verified identity: comments post under the account's name/avatar.
         var as=el("div","__cc_asme");
@@ -1488,7 +1488,7 @@ ${PAGE_VIEWS_JS}
         if(!me){
           var rw=el("div","__cc_who");
           var rn=document.createElement("input");rn.type="text";rn.className="__cc_in2";rn.placeholder="Your name";
-          rn.value=sGet("__cc_name")||(gateEmail?gateEmail.split("@")[0]:"");
+          rn.value=sGet("__cc_name");
           rn.addEventListener("input",function(){sSet("__cc_name",rn.value);});
           rw.appendChild(rn);wrap.appendChild(rw);
         }
@@ -2209,7 +2209,7 @@ ${topRow(`${o.title} — edit`, o.shareUrl, "← Back")}
   var mem={};
   var sGet=function(k){try{var v=localStorage.getItem(k);if(v!=null)return v;}catch(e){}return mem[k]||"";};
   var sSet=function(k,v){mem[k]=v;try{localStorage.setItem(k,v);}catch(e){}};
-  nm.value=sGet("__cc_name")||(frag.get("em")?frag.get("em").split("@")[0]:"");
+  nm.value=sGet("__cc_name");
   nm.addEventListener("input",function(){sSet("__cc_name",nm.value);});
   var dirty=function(){return ed.value!==initial;};
   var syncDirty=function(){dirtyEl.hidden=!dirty();};

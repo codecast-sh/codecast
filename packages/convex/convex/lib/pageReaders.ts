@@ -32,6 +32,7 @@ import { cliSessionClassifier } from "../cliSessionClassifier";
 import { pendingQueueDecisions } from "./decisionInbox";
 import { currentDecisions } from "./superseded";
 import { siteUrl } from "./siteUrl";
+import { publicPersonLabel } from "./personLabel";
 
 const { sheetTable } = dashboardData;
 
@@ -182,8 +183,9 @@ async function people(ctx: Db, scope: ReaderScope): Promise<Array<{ user_id: Id<
   return out.sort((a, b) => String(a.user_id).localeCompare(String(b.user_id)));
 }
 
-function personName(user: any, id: unknown): string {
-  return user?.name || user?.github_username || user?.email?.split("@")[0] || String(id).slice(-6);
+// A published page's data reaches whoever may open the page: never an address.
+function personName(user: any, _id: unknown): string {
+  return publicPersonLabel(user);
 }
 
 // ── readers ──
