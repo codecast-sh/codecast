@@ -1,6 +1,7 @@
 // The real initAnalytics, with the platform package and the boot server mocked:
 // which keys reach the package depends only on the server this run booted on.
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { teamsHoldRegulatedData } from '@codecast/shared/contracts';
 
 const inits: any[] = [];
 const BOOT = { convexUrl: 'https://convex.codecast.sh', readFailed: false };
@@ -44,7 +45,14 @@ mock.module('@platform/analytics/native', () => ({
   wrapRoot: (c: unknown) => c,
 }));
 mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ teams: phone.teams, currentUser: phone.user }) } }));
-mock.module('@codecast/web/lib/regulatedData', () => ({ watchRegulatedData: (fn: (on: boolean) => void) => regulatedWatchers.push(fn) }));
+// Like the real watcher: it answers at once when the teams are known, and later calls come from the test.
+mock.module('@codecast/web/lib/regulatedData', () => ({
+  watchRegulatedData: (fn: (on: boolean) => void) => {
+    regulatedWatchers.push(fn);
+    const on = teamsHoldRegulatedData(phone.teams as any);
+    if (on !== null) fn(on);
+  },
+}));
 mock.module('@codecast/web/lib/telemetryOptOutWatch', () => ({ watchTelemetryOptOut: (fn: (on: boolean) => void) => optOutWatchers.push(fn) }));
 mock.module('./telemetryOptOut', () => ({
   readTelemetryOptOutMarker: () => phone.marker,
@@ -210,6 +218,30 @@ describe('lifting the opt-out PostHog kept from an earlier run', () => {
     await flush();
     expect(phone.optInCalls).toBe(0);
     expect(phone.stored).toBe(true);
+  });
+
+  test('late teams: the list arrives after initAnalytics and the stored opt-out is lifted then', async () => {
+    phone.teams = [];
+    phone.stored = true;
+    bootOn('https://convex.codecast.sh');
+    await flush();
+    expect(phone.optInCalls).toBe(0);
+    phone.teams = KNOWN_TEAMS;
+    regulatedWatchers[0](false);
+    await flush();
+    expect(phone.optInCalls).toBe(1);
+    expect(phone.stored).toBe(false);
+  });
+
+  test('late teams with the person\'s opt-out kept on the phone stay opted out', async () => {
+    phone.teams = [];
+    phone.stored = true;
+    phone.user = { telemetry_opt_out: true };
+    bootOn('https://convex.codecast.sh');
+    phone.teams = KNOWN_TEAMS;
+    regulatedWatchers[0](false);
+    await flush();
+    expect(phone.optInCalls).toBe(0);
   });
 
   test('teams that hold regulated data do not lift it', async () => {

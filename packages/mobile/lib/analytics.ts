@@ -67,9 +67,12 @@ export function initAnalytics() {
   // PostHog keeps an opt-out in its own storage, and the only ones codecast
   // writes are the two below, so a phone that is neither regulated nor opted
   // out opts back in. Its storage loads asynchronously, so only once it has.
-  if (reports && regulatedNow === false) void liftStoredOptOut();
+  // The watcher answers at once when teams are known and again when they
+  // arrive (at first mount they usually have not), and clearToReport()
+  // re-checks everything before lifting.
   watchRegulatedData((on) => {
     if (on) shutDown();
+    else if (reports) void liftStoredOptOut();
   });
   watchTelemetryOptOut((on) => {
     writeTelemetryOptOutMarker(on);
