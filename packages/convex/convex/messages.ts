@@ -61,6 +61,7 @@ import type { SessionActivity } from "@codecast/shared/contracts";
 import { attachmentViews, extractSessionImages, type SessionImageEntry } from "./sessionImages";
 import { trustedImageOrigin, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { noteWatchedActivity } from "./lib/sessionWatchers";
+import { publicPersonLabel } from "./lib/personLabel";
 import { limitResetsPatch } from "./lib/spendCaps";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
@@ -2633,7 +2634,7 @@ export const getSharedMessage = query({
       // link keeps working if the token is minted later, and only when the
       // sharer opted in.
       conversationShareToken: share.include_conversation_link ? (conversation.share_token ?? null) : null,
-      user: user ? { name: user.name, image: user.image } : null,
+      user: user ? { name: publicPersonLabel(user), image: user.image } : null,
       note: share.note,
       sharedAt: share.created_at,
     };
@@ -2726,6 +2727,7 @@ export const getSharedMessageMeta = query({
     if (!conversation || !(await messageShareHolds(ctx, share, conversation))) return null;
 
     const user = await ctx.db.get(conversation.user_id);
+    const author = user?.name || user?.github_username || null;
 
     const raw = message.content?.trim() || "";
     const plain = raw.replace(/[*_`#~\[\]()>]/g, "").replace(/\n{2,}/g, " ").replace(/\n/g, " ").trim();
@@ -2739,13 +2741,13 @@ export const getSharedMessageMeta = query({
       || messagePreview
       || conversation.subtitle
       || conversation.idle_summary
-      || `Shared ${message.role === "user" ? "prompt" : "response"}${user?.name ? ` from ${user.name}` : ""}`;
+      || `Shared ${message.role === "user" ? "prompt" : "response"}${author ? ` from ${author}` : ""}`;
 
     return {
       title,
       description,
       role: message.role,
-      author: user?.name || null,
+      author,
       note: share.note || null,
     };
   },

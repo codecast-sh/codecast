@@ -105,8 +105,8 @@ describe("a share-link viewer gets the transcript, not the owner's setup", () =>
       expect(conv.title).toBe("prod database rotation");
       expect(conv.git_branch).toBe("main");
       expect(conv.project_path).toBe("/Users/victim/app");
-      // The name the UI would have drawn from the email, without the email.
-      expect(conv.user).toEqual({ name: "victim.person", avatar_url: null });
+      // A person with no name is the neutral word: no email and no part of it.
+      expect(conv.user).toEqual({ name: "A teammate", avatar_url: null });
       for (const k of ["team_id", "owner_device_id", "cc_account", "draft_message"]) expect(conv[k]).toBeUndefined();
       expect(conv.git_remote_url).toBe("https://github.com/corp/app.git");
 
