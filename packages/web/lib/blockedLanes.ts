@@ -226,3 +226,36 @@ export function blockedLanes(input: {
 export function openedDeviceIds(account: KeptOffAccount, lane: Pick<BlockedLane, "devices">): string[] {
   return [...new Set([...account.deviceIds, ...lane.devices.map((d) => d.device_id)])].sort();
 }
+
+/** A device reports waiting sessions until its scheduler has room to start them. */
+export function partitionRestarts<T extends { _id: string; pending_api_error_kind?: string | null }>(
+  blocked: T[],
+  devices: readonly { online: boolean; waiting_for_restart?: string[] }[],
+) {
+  const waiting = new Set(devices.flatMap(d => d.online ? d.waiting_for_restart ?? [] : []));
+  const queued: T[] = [];
+  const remaining: T[] = [];
+  for (const session of blocked) {
+    (waiting.has(session._id) && session.pending_api_error_kind !== "safety" ? queued : remaining).push(session);
+  }
+  return { queued, remaining };
+}
+
+/** One request per account, including one for machines keeping their current login. */
+export function restartBatches<T extends { _id: string }>(
+  selected: readonly T[],
+  laneOf: ReadonlyMap<string, BlockedLane>,
+  targetFor: (lane: BlockedLane) => LaneAccount | undefined,
+) {
+  const batches = new Map<string, { target?: LaneAccount; sessions: T[] }>();
+  for (const session of selected) {
+    const lane = laneOf.get(session._id);
+    if (!lane || (lane.state !== "continue" && lane.state !== "switch")) continue;
+    const target = targetFor(lane);
+    const key = target?.key ?? "";
+    const batch = batches.get(key) ?? { target, sessions: [] as T[] };
+    batch.sessions.push(session);
+    batches.set(key, batch);
+  }
+  return Array.from(batches.values());
+}
