@@ -9,7 +9,10 @@
  * whoever can write to R2 still cannot swap the binary.
  *
  *   build <outDir>   resolve imsg universal (imsg-binary.ts), sign it, and write
- *                    <outDir>/imsg plus <outDir>/imsg.json {version, sha256, size}
+ *                    <outDir>/imsg plus <outDir>/imsg.json {version, sha256, size};
+ *                    an IMSG_SOURCE commit a release already published, signed by
+ *                    this release's identity, is downloaded instead of rebuilt
+ *                    (imsg-upload.sh indexes each upload by its source commit)
  *   verify <outDir> [--identity <authority> --team <id> | --allow-adhoc]
  *                    prove the signed file is the one imsg.json names
  *
@@ -28,6 +31,11 @@ import { IMSG_BUNDLE_IDENTIFIER, IMSG_RELEASE, missingServiceMethods, resolveIms
 
 export const IMSG_FILE = "imsg";
 export const IMSG_RECORD_FILE = "imsg.json";
+/** The imsg source commit a build was made from, beside imsg.json; imsg-upload.sh indexes the upload under it. */
+export const IMSG_SOURCE_FILE = "imsg.source";
+const DL_BASE = "https://dl.codecast.sh";
+/** R2 key of the imsg.json record for the signed imsg last published from source `commit`. */
+export const imsgSourceIndexKey = (commit: string) => `imsg/source/${commit}.json`;
 
 export interface ImsgRecord {
   version: string;
@@ -84,6 +92,51 @@ export interface BuildOptions {
   exec?: ResolveOptions["exec"];
   /** Runs codesign with this argv; overridable for tests. */
   sign?: (argv: string[]) => void;
+  /** Proves a reused imsg is this release's (verifyImsgRelease); overridable for tests without the certificate. */
+  verify?: (outDir: string, expect: VerifyExpectations) => ImsgRecord;
+  /** Where published imsgs are served; a test points it at its own server. */
+  base?: string;
+}
+
+/** The commit of the IMSG_SOURCE checkout a release builds from, or null when it builds from anything else. */
+export function imsgSourceCommit(env: NodeJS.ProcessEnv): string | null {
+  if (!env.IMSG_SOURCE || env.IMSG_BINARY || env.IMSG_VERSION) return null;
+  const head = spawnSync("git", ["-C", env.IMSG_SOURCE, "rev-parse", "HEAD"], { encoding: "utf8" });
+  const commit = head.stdout?.trim() ?? "";
+  return head.status === 0 && /^[0-9a-f]{40}$/.test(commit) ? commit : null;
+}
+
+/**
+ * Take the signed imsg a release already published from this source commit, when its signature is
+ * this release's identity. Signing stamps a fresh signature, so rebuilding the same source gave a
+ * new sha256 every cut: a 188 MB upload (85s on the release Mac) and a new R2 object per release.
+ * Any miss or mismatch leaves nothing behind and returns null, and the caller builds.
+ */
+export function reuseImsgRelease(outDir: string, commit: string, opts: BuildOptions = {}): ImsgRecord | null {
+  const env = opts.env ?? process.env;
+  const identity = signIdentity(env);
+  if (!identity) return null;
+  const base = opts.base ?? DL_BASE;
+  const target = path.join(outDir, IMSG_FILE);
+  const recordFile = path.join(outDir, IMSG_RECORD_FILE);
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+    const index = spawnSync("curl", ["-fsS", "--max-time", "20", `${base}/${imsgSourceIndexKey(commit)}`], { encoding: "utf8" });
+    if (index.status !== 0) return null;
+    const record = JSON.parse(index.stdout) as ImsgRecord;
+    if (!/^[0-9a-f]{64}$/.test(record.sha256 ?? "")) return null;
+    run("curl", ["-fsS", "--retry", "2", "--max-time", "240", "-o", target, `${base}/imsg/${record.sha256}/imsg`]);
+    fs.chmodSync(target, 0o755);
+    fs.writeFileSync(recordFile, `${JSON.stringify({ version: record.version, sha256: record.sha256, size: record.size })}\n`);
+    const verified = (opts.verify ?? verifyImsgRelease)(outDir, { identity });
+    fs.writeFileSync(path.join(outDir, IMSG_SOURCE_FILE), `${commit}\n`);
+    console.error(`imsg ${verified.version}: reused the signed one published from ${commit} (sha256 ${verified.sha256})`);
+    return { version: verified.version, sha256: verified.sha256, size: verified.size };
+  } catch (error) {
+    console.error(`imsg: could not reuse the one published from ${commit}, building it: ${error instanceof Error ? error.message.split("\n")[0] : error}`);
+    for (const file of [target, recordFile]) fs.rmSync(file, { force: true });
+    return null;
+  }
 }
 
 /** Resolve, sign and record imsg into `outDir`. */
@@ -92,6 +145,10 @@ export function buildImsgRelease(outDir: string, opts: BuildOptions = {}): ImsgR
   const home = opts.home ?? os.homedir();
   const sign = opts.sign ?? ((argv: string[]) => void run("/usr/bin/codesign", argv));
   fs.mkdirSync(outDir, { recursive: true });
+  fs.rmSync(path.join(outDir, IMSG_SOURCE_FILE), { force: true });
+  const commit = imsgSourceCommit(env);
+  const reused = commit ? reuseImsgRelease(outDir, commit, opts) : null;
+  if (reused) return reused;
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "cast-imsg-release-"));
   try {
     const found = resolveImsgBinary({ stage: path.join(stage, "resolve"), universal: true, env, home, exec: opts.exec });
@@ -104,6 +161,7 @@ export function buildImsgRelease(outDir: string, opts: BuildOptions = {}): ImsgR
     sign(codesignArgs({ identity: signIdentity(env), identifier: IMSG_BUNDLE_IDENTIFIER, runtime: true, entitlements, target }));
     const record: ImsgRecord = { version: imsgSourceVersion(env, home, found.from), sha256: sha256File(target), size: fs.statSync(target).size };
     fs.writeFileSync(path.join(outDir, IMSG_RECORD_FILE), `${JSON.stringify(record)}\n`);
+    if (commit) fs.writeFileSync(path.join(outDir, IMSG_SOURCE_FILE), `${commit}\n`);
     console.error(`imsg ${record.version} from ${found.from}: ${record.size} bytes, sha256 ${record.sha256}`);
     return record;
   } finally {
