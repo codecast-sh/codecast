@@ -1,4 +1,5 @@
 import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
+import { isExpiredTemporary } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { listSessionPartyIds } from "./sessionOwners";
@@ -1105,6 +1106,7 @@ export const addMessage = mutation({
       throw new Error("Unauthorized: can only add messages to your own conversations");
     }
     refuseHostedTranscriptWrite(conversation);
+    if (isExpiredTemporary(conversation)) throw new Error("Session expired");
 
     const msgTimestamp = args.timestamp || Date.now();
 
@@ -1736,6 +1738,8 @@ export const writeHostedMessages = internalMutation({
 // settle, the conversation patch (counts, previews, usage rollup, banners),
 // and the scheduled projections (agent status, title, docs, needs input).
 export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"conversations">, args: MessageBatch) {
+  // An expired temporary session takes no more writes: a re-sync must not bring it back.
+  if (isExpiredTemporary(conversation)) return { inserted: 0, ids: [], transcript_revision: conversation.transcript_revision ?? 0 };
   // Only a hosted conversation's turn engine writes here with thinking
   // signatures and approvable tool calls (client writers refuse hosted rows).
   const hosted = isHostedAgentType(conversation.agent_type);

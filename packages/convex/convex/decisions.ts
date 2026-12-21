@@ -1,3 +1,4 @@
+import { makePermanent } from "./lib/accessKeys";
 import { mutation } from "./functions";
 import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
@@ -89,6 +90,8 @@ export async function insertDecision(
   const visibleTeam = sourceConv ? teamVisibleConvTeam(sourceConv) : undefined;
   if (visibleTeam) teamId = visibleTeam;
   const now = Date.now();
+  // A decision names its session, so a temporary one stops being temporary.
+  if (sourceConv) await makePermanent(ctx, sourceConv._id, "decision");
   return await ctx.db.insert("decisions", {
     user_id: userId,
     team_id: teamId,

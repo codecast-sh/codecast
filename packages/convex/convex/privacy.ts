@@ -216,6 +216,7 @@ export async function canOwnerOrTeamAccess(
   viewerId: Id<"users">,
   conversation: ConversationForAccess
 ): Promise<boolean> {
+  if ((conversation as { temporary_expired_at?: number }).temporary_expired_at !== undefined) return false; // expired temporary session: hidden until Keep
   if (await isConversationOwner(ctx, viewerId, conversation)) return true;
   return canTeamMemberAccess(ctx, viewerId, conversation);
 }
