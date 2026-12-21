@@ -232,4 +232,5 @@ export {
   type ApplyUpdatesFn,
 } from "./replicationRuntime";
 
-export { defaultStampClock, keptOutboxStamp, mintOutboxStamp, OUTBOX_STAMP_KEY, OUTBOX_STAMP_STORE, STAMP_CLOCK_MAX_LEAD_MS, stampOutboxRow, type OutboxStampAccess, type StampClock } from "./stampClock";
+export { defaultStampClock, keptOutboxStamp, mintOutboxStamp, OUTBOX_STAMP_KEY, OUTBOX_STAMP_STORE, STAMP_CLOCK_MAX_LEAD_MS, stampOutboxRow, stampOutboxRows, type OutboxStampAccess, type OutboxStampItem, type StampClock } from "./stampClock";
+export { putStampedOutboxRows, tickBatched, type OutboxPut } from "./outboxBatchPut";

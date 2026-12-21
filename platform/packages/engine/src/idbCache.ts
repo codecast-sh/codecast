@@ -5,7 +5,8 @@ import { deriveRegistryMaps, type RegistryMaps } from "./registry";
 import { SHARD_KEYS, SHARD_PENDING_KEY, diffRows, hasRow, emptySharded, isSharded, lockOf, lockRowId, shardify, type Sharded } from "./shards";
 import type { OutboxEnqueueOptions, OutboxEntry, PlatformConfig } from "./types";
 import { pendingForStructuredClone } from "./syncProtocol";
-import { OUTBOX_STAMP_KEY, OUTBOX_STAMP_STORE, stampOutboxRow } from "./stampClock";
+import { OUTBOX_STAMP_STORE } from "./stampClock";
+import { putStampedOutboxRows, tickBatched, type OutboxPut } from "./outboxBatchPut";
 import {
   DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS,
   adoptShardPending,
@@ -58,7 +59,7 @@ export function createIdbCache(
   // the connection stays open, so an indexed read of the empty table steps over
   // every dead entry since boot (476 ms in a day-old codecast tab, 3 ms by
   // primary key). loadOutbox sorts the few live rows in memory.
-  // Beside it, one row holding the highest stamp stored (stampOutboxRow), so
+  // Beside it, one row holding the highest stamp stored (stampOutboxRows), so
   // a new row is stamped without reading every row. A new store: an app picks
   // it up with its next dbVersion bump, and until then every enqueue scans.
   const stores: Record<string, string> = { meta: "key", dispatchOutbox: "id", [OUTBOX_STAMP_STORE]: "key" };
@@ -525,29 +526,17 @@ export function createIdbCache(
   // Return the real promises: the middleware's storage watchdog and outbox
   // retirement need to observe commit/failure. Swallowing errors here would
   // report a wedged IndexedDB as healthy.
-  // A row new to the outbox is stamped inside this transaction, past every
-  // row already there (mintOutboxStamp, F39); a row put again keeps its stamp,
-  // on disk or, after a failed put, off it (keptOutboxStamp).
+  // A row new to the outbox is stamped inside its put's transaction, past
+  // every row already there (mintOutboxStamp, F39); a row put again keeps its
+  // stamp, on disk or, after a failed put, off it (keptOutboxStamp). Rows
+  // enqueued in one tick share that transaction (putStampedOutboxRows).
+  const putRows = tickBatched((puts: OutboxPut[]) =>
+    putStampedOutboxRows(db, outboxTable, hasStampStore() ? db.table(OUTBOX_STAMP_STORE) : null, puts));
   function enqueueDispatch(entry: OutboxEntry, opts?: OutboxEnqueueOptions): Promise<void | number> {
     if (!canWrite()) return Promise.resolve();
     const stored = hooks.storableOutbox ? hooks.storableOutbox(entry) : entry;
     if (!stored) return Promise.resolve();
-    const stampTable = hasStampStore() ? db.table(OUTBOX_STAMP_STORE) : null;
-    return db.transaction("rw", stampTable ? [outboxTable, stampTable] : [outboxTable], async () => {
-      if (await outboxTable.get(stored.id)) {
-        await outboxTable.put(stored);
-        return stored.ts;
-      }
-      const ts = await stampOutboxRow({
-        stamps: async () => { const stamps: number[] = []; await outboxTable.each((row) => { stamps.push(row.ts); }); return stamps; },
-        high: stampTable ? {
-          read: async () => (await stampTable.get(OUTBOX_STAMP_KEY))?.ts,
-          write: async (high) => { await stampTable.put({ key: OUTBOX_STAMP_KEY, ts: high }); },
-        } : null,
-      }, stored.ts, !!opts?.keepStamp);
-      await outboxTable.put(ts === stored.ts ? stored : { ...stored, ts });
-      return ts;
-    });
+    return putRows({ row: stored, keep: !!opts?.keepStamp, fresh: !!opts?.fresh });
   }
 
   function removeDispatch(id: string): Promise<void> {

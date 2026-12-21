@@ -763,7 +763,11 @@ export type IDBWriteFn = (patches: any[], state: any, meta?: { action?: string; 
  *  stamp inside its write transaction (mintOutboxStamp) returns it, and the
  *  window adopts it. A row put again (`opts.keepStamp`) keeps its stamp. */
 /** `keepStamp`: the row was put before (that put failed); a cache that mints stamps keeps its own (keptOutboxStamp). */
-export type OutboxEnqueueOptions = { keepStamp?: boolean };
+export type OutboxEnqueueOptions = {
+  keepStamp?: boolean;
+  /** The row's first put, under an id this page minted: no row with its id is on disk, so the cache need not look for one. */
+  fresh?: boolean;
+};
 export type OutboxEnqueueFn = (entry: OutboxEntry, opts?: OutboxEnqueueOptions) => MaybePromise<void | number>;
 export type OutboxRemoveFn = (id: string) => MaybePromise<void>;
 export type OutboxLoadFn = () => Promise<OutboxEntry[]>;

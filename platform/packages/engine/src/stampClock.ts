@@ -102,6 +102,16 @@ export type OutboxStampAccess = {
   high: { read: () => Promise<number | undefined>; write: (ts: number) => Promise<void> } | null;
 };
 
+/** One row of a batch handed to stampOutboxRows. */
+export type OutboxStampItem = {
+  /** The row's own stamp. */
+  own: number;
+  /** A row put again: keeps its own stamp, moved only off an exact match (keptOutboxStamp). */
+  keep?: boolean;
+  /** Already on disk under its id (or earlier in the batch): stored under its own stamp, the stamp row untouched. */
+  existing?: boolean;
+};
+
 /**
  * The stamp a row new to the outbox is stored under (F39), read in O(1).
  * Minting from a scan of the whole outbox made every enqueue a cursor over
@@ -116,16 +126,38 @@ export type OutboxStampAccess = {
  * know the stamps around its own; it is the failure path and rare.
  */
 export async function stampOutboxRow(access: OutboxStampAccess, own: number, keep: boolean): Promise<number> {
+  return (await stampOutboxRows(access, [{ own, keep }]))[0];
+}
+
+/**
+ * The stamps a batch of rows is stored under, in order, inside one readwrite
+ * transaction over the outbox and its stamp store: what stampOutboxRow gives
+ * each row put one after another, with the stamp row read and written at most
+ * once and the outbox scanned at most once for the lot. A new row is minted
+ * past the rows on disk and every row before it in the batch; a row put again
+ * keeps its stamp, moved off any stamp on disk or written earlier in the batch.
+ */
+export async function stampOutboxRows(access: OutboxStampAccess, items: readonly OutboxStampItem[]): Promise<number[]> {
+  if (items.every((x) => x.existing)) return items.map((x) => x.own);
   const stored = access.high ? await access.high.read() : undefined;
   let high = stored;
-  let ts: number;
-  if (keep || high === undefined) {
-    const stamps = await access.stamps();
+  let stamps: number[] = [];
+  if (high === undefined || items.some((x) => x.keep && !x.existing)) {
+    stamps = await access.stamps();
     const onDisk = Math.max(-Infinity, ...stamps);
     high = high === undefined ? onDisk : Math.max(high, onDisk);
-    ts = keep ? keptOutboxStamp(own, stamps) : mintOutboxStamp(own, high);
-  } else ts = mintOutboxStamp(own, high);
-  const next = Math.max(high, ts);
-  if (access.high && next !== stored) await access.high.write(next);
-  return ts;
+  }
+  const written: number[] = [];
+  const out: number[] = [];
+  for (const x of items) {
+    let ts = x.own;
+    if (!x.existing) {
+      ts = x.keep ? keptOutboxStamp(x.own, written.length ? [...stamps, ...written] : stamps) : mintOutboxStamp(x.own, high);
+      if (ts > high) high = ts;
+    }
+    written.push(ts);
+    out.push(ts);
+  }
+  if (access.high && high !== stored) await access.high.write(high);
+  return out;
 }

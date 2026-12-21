@@ -3645,9 +3645,17 @@ export function mutativeMiddleware(
       }
     };
 
+    // Ids this page minted and has not yet handed to the cache: such a row's
+    // first put is `fresh`, so the cache skips looking for it on disk. An id
+    // dropped past the cap is looked up as before.
+    const mintedUnput = new Set<string>();
     function newOutboxId(): string {
-      if (typeof crypto !== "undefined" && (crypto as any).randomUUID) return (crypto as any).randomUUID();
-      return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const id = typeof crypto !== "undefined" && (crypto as any).randomUUID
+        ? (crypto as any).randomUUID() as string
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      mintedUnput.add(id);
+      for (const old of mintedUnput) { if (mintedUnput.size <= 4096) break; mintedUnput.delete(old); }
+      return id;
     }
 
     function nextOutboxTimestamp(): number {
@@ -3950,7 +3958,8 @@ export function mutativeMiddleware(
       const putBefore = putAttempted.has(entry.id);
       putAttempted.add(entry.id);
       for (const old of putAttempted) { if (putAttempted.size <= 4096) break; putAttempted.delete(old); }
-      const put = async () => enqueue(stampForDisk(entry), putBefore ? { keepStamp: true } : undefined);
+      const fresh = mintedUnput.delete(entry.id) && !putBefore;
+      const put = async () => enqueue(stampForDisk(entry), putBefore ? { keepStamp: true } : fresh ? { fresh: true } : undefined);
       const write = prior ? prior.then(put) : put();
       rowWrites.set(entry.id, write);
       if (entry.owner === outboxOwner) askDiskFloor(enqueue);
@@ -5581,6 +5590,18 @@ export function mutativeMiddleware(
           } catch (error) {
             console.error(`[local-first] replication tee failed (action=${key})`, error);
           }
+        }
+
+        // A same-value edit that stays a no-op restates the server's value of
+        // its cell: that value has landed, so it supersedes every older row of
+        // the cell on disk this page has not registered (a dead page's forced
+        // row, unsent: nt fresh-km-pr 101171), as an ack of a write of it
+        // would. Without this, a later drain lands such a row over the user's
+        // newer intent.
+        if ((isAct || isAsyncAct) && noopPatches.length > 0) {
+          const grouped = groupPatchesByTable([...noopPatches], finalState, groupCtx);
+          const cells = cellsOf(grouped);
+          if (cells.size > 0) void trimRowsOlderThan({ ts: writeTs ?? nextOutboxTimestamp(), local: true, mine: true, cells, enqueued: null, patches: grouped }).catch(() => {});
         }
 
         if (isAct || isAsyncAct) {
