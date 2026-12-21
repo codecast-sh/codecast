@@ -325,10 +325,17 @@ describe("cast vault on the wire", () => {
     expect(h.out()).toContain("Say what failed: cast vault request zz-key --renew --why");
     await expect(h.run("request", "zz-none", "--renew", "--why", "401")).rejects.toThrow("exit 1");
     expect(h.out()).toContain("No stored zz-none to renew");
-    // --only sets who can use a new secret: a renewal keeps the secret's access, so it is refused before anything is sent.
-    await expect(h.run("request", "zz-key", "--renew", "--why", "401", "--only", "@ana")).rejects.toThrow("exit 1");
-    expect(h.out()).toContain("--only sets who can use a new secret");
     expect(h.calls.slice(sent).map((c) => c.path)).not.toContain("/cli/vault/request");
+  });
+
+  test("request --renew refuses each flag only a new secret uses, before anything is sent", async () => {
+    h.answer = () => ({ error: "unexpected" });
+    for (const flag of [["--kind", "login"], ["--env", "NEW_VAR"], ["--site", "example.com"], ["--only", "@ana"], ["--team", "Acme"], ["--personal"]]) {
+      const sent = h.calls.length;
+      await expect(h.run("request", "zz-key", "--renew", "--why", "401", ...flag)).rejects.toThrow("exit 1");
+      expect(h.out()).toContain(`${flag[0]} sets up a new secret: --renew replaces zz-key's value in place`);
+      expect(h.calls.length).toBe(sent);
+    }
   });
 
   test("rm names the workspace, and needs --yes off a terminal", async () => {

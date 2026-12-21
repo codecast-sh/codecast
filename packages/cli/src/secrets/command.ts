@@ -62,7 +62,7 @@ import { NEEDS_APPROVAL_EXIT, exitForApproval, isNeedsApproval } from "./approva
 import { envFromFiles, readEnvFiles, referencedSecrets, unresolvedRefs } from "./envFile.js";
 import { envToSecret, planProjectRead, preferredWorkspace, projectVault, unfilledGaps, varsBySecret, type VaultGap, type VaultMap } from "./projectMap.js";
 import { refreshDaemonRedaction } from "./redactionSource.js";
-import { renewRequest } from "./renewRequest.js";
+import { refuseNewSecretFlags, renewRequest } from "./renewRequest.js";
 import { formatSecretLine, formatShow, formatVersions, pickVersion, unmappedLines, type SecretEvent } from "./format.js";
 import { accessJson, formatAccess, onlyFor } from "./access.js";
 
@@ -761,11 +761,11 @@ function requestAction(deps: PublishDeps) {
     const kind = o.kind ? kindOf(o.kind, SECRET_KINDS) : undefined;
     const envProblem = kind && secretEnvProblem({ name, kind, env: o.env });
     if (envProblem) fail(envProblem);
+    if (o.renew) refuseNewSecretFlags(name, o);
     // Every workspace you can read, not only the one the request would land in: a name that already works anywhere needs no ask.
     const before: SecretMeta[] = await apiPost(deps, "/cli/vault/list", {}, { read: true });
     const ready = before.filter((r) => (r.name === name || r.short_id === name) && r.status === "ready");
     const convo = conversationOf(deps);
-    if (o.renew && o.only !== undefined) fail(`--only sets who can use a new secret: ${name} keeps its access, which a person who manages it changes on the Vault page`);
     if (o.renew) return renewRequest(deps, name, o, ready, convo, scopeNamer);
     if (ready.length) {
       const scope = await scopeNamer(deps, ready);
