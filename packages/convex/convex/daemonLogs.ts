@@ -61,13 +61,14 @@ export const insertBatch = mutation({
     if (!auth) {
       throw new Error("Unauthorized: invalid API token");
     }
-    // A person who opted out of telemetry (users.telemetry_opt_out) sends nothing the server keeps. Answered as
-    // a success with nothing inserted, so the daemon, which would retry an error, drops the batch and moves on.
-    if (await userOptedOut(ctx, auth.userId)) return { inserted: 0 };
-
     const logs = args.logs
       .slice(0, MAX_LOGS_PER_BATCH)
       .filter((log) => shouldPersistLog(log.level));
+    // Most batches hold only info and debug lines, which are dropped anyway: they never read the users row.
+    if (!logs.length) return { inserted: 0 };
+    // A person who opted out of telemetry (users.telemetry_opt_out) sends nothing the server keeps. Answered as
+    // a success with nothing inserted, so the daemon, which would retry an error, drops the batch and moves on.
+    if (await userOptedOut(ctx, auth.userId)) return { inserted: 0 };
     let inserted = 0;
 
     for (const log of logs) {
