@@ -46,7 +46,7 @@ export function CastFlowBlock({ subcommand, args, rawCmd, output, isError, conve
       ) : target.runId ? (
         <Suspense fallback={<Cold />}><FlowRunCard runId={target.runId} /></Suspense>
       ) : target.flow && !isError && (subcommand === "show" || subcommand === "validate" || target.dryRun) ? (
-        <Suspense fallback={<Cold />}><FlowCard slug={target.flow} /></Suspense>
+        <Suspense fallback={<Cold />}><FlowCard slug={target.flow} conversationId={conversationId} /></Suspense>
       ) : null}
       {/* A dry run started nothing: what it would have run on is its whole message. */}
       {target.dryRun && !expanded && !made ? (
