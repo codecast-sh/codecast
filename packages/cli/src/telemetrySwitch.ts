@@ -5,8 +5,10 @@
 import * as fs from "fs";
 import * as path from "path";
 import { defaultConfigDir } from "./config/configDir.js";
+import { envDisablesTelemetry } from "./telemetryEnv.js";
 
-const ENV_NAME = "CODECAST_TELEMETRY_DISABLED";
+export { envDisablesTelemetry };
+
 const STATE_FILENAME = "daemon.state";
 // Every log line asks, so the file read is memoised for a moment, as the daemon's own state read is.
 const MEMO_MS = 1_000;
@@ -24,12 +26,6 @@ function readState(file: string): Record<string, unknown> {
   } catch {
     return {};
   }
-}
-
-/** CODECAST_TELEMETRY_DISABLED is 1 or true. */
-export function envDisablesTelemetry(): boolean {
-  const value = process.env[ENV_NAME]?.trim().toLowerCase();
-  return value === "1" || value === "true";
 }
 
 function storedOptOut(): boolean {

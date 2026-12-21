@@ -159,7 +159,8 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
+import { carriedDaemonEnv } from "./telemetryEnv.js";
+import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, syncUserDaemonEnv, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -783,8 +784,8 @@ function logCliError(command: string, error: string): Promise<void> {
     const siteUrl = config.convex_url.replace(".cloud", ".site");
     return import("./telemetrySwitch.js").then((m) => m.postCliLog(siteUrl, config.auth_token!, "error", `[CLI] ${command}: ${error}`, { metadata: { command, error }, cli_version: getVersion() }));
   }
-}
   return Promise.resolve();
+}
 
 interface FullReadResult {
   conversation: {
@@ -1627,6 +1628,7 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
     return;
   }
   ensureConfigDir();
+  carryEnvToSupervisedDaemon();
 
   if (!ensureTmux()) {
     console.log("Session management features (attach, remote control) will be unavailable.\n");
@@ -5122,6 +5124,7 @@ program
     }
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
+    carryEnvToSupervisedDaemon();
     // Under the user unit nothing stops first: see restartUserDaemonUnit.
     const viaUnit = userUnitRestarts();
     if (!viaUnit) stopDaemon();
@@ -9417,7 +9420,17 @@ function installDaemonLauncherScript(): void {
   const daemonCommand = [executablePath, ...args].map(shellEscapeForSh).join(" ");
   recordLoginShellPath(CONFIG_DIR);
   const loginPathFile = path.join(CONFIG_DIR, LOGIN_PATH_FILENAME);
-  fs.writeFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, buildDaemonLauncherScript({ daemonCommand, loginPathFile }), { mode: 0o755 });
+  fs.writeFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, buildDaemonLauncherScript({ daemonCommand, loginPathFile, env: carriedDaemonEnv() }), { mode: 0o755 });
+}
+
+// A shell's export never reaches a launchd or systemd supervised daemon, so `cast start` and `cast restart` hand it what
+// it carries (CODECAST_TELEMETRY_DISABLED) through the launcher script or the user unit's drop-in, and take it away
+// again when the variable is no longer set. It applies at the daemon's next start.
+function carryEnvToSupervisedDaemon(): void {
+  try {
+    if (getManagedDaemonPlistPath()) installDaemonLauncherScript();
+    else syncUserDaemonEnv(process.env.HOME, carriedDaemonEnv());
+  } catch {}
 }
 
 // Bootstrap the watchdog LaunchAgent AND force its resident loop to start now. The
@@ -9525,6 +9538,7 @@ function setupLinux(disable: boolean): void {
   const execStart = [executablePath, ...args].join(" ");
 
   fs.writeFileSync(servicePath, userDaemonUnit(execStart, home), { mode: 0o644 });
+  syncUserDaemonEnv(home, carriedDaemonEnv());
   console.log("Auto-start enabled");
   console.log(`Systemd service created: ${servicePath}`);
   console.log(`Command: ${execStart}`);
@@ -9663,6 +9677,7 @@ function ensureAutostart(): boolean {
       const { executablePath, args } = getExecutableInfo();
       const execStart = [executablePath, ...args].join(" ");
       fs.writeFileSync(servicePath, userDaemonUnit(execStart, home), { mode: 0o644 });
+      syncUserDaemonEnv(home, carriedDaemonEnv());
       spawnSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore" });
       spawnSync("systemctl", ["--user", "enable", "codecast.service"], { stdio: "ignore" });
       return true;
