@@ -4,7 +4,7 @@ import { internalMutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { recordSendFor } from "./lib/userSend";
 import { askClassifier } from "./lib/priorityClassifierHook";
-import { createTeamFeedFilter } from "./privacy";
+import { createTeamFeedFilter, isExpiredTemporary } from "./privacy";
 import { dayBounds } from "./lib/teamDay";
 import { isTestArtifactPath } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
@@ -177,7 +177,7 @@ async function toMyRows(ctx: { db: any }, sends: Doc<"user_sends">[]): Promise<M
     if (!conversations.has(key)) conversations.set(key, await ctx.db.get(send.conversation_id));
     const c = conversations.get(key);
     // A test suite's session logged before its path was known as one.
-    if (!c || isTestArtifactPath(c.project_path ?? "")) continue;
+    if (!c || isTestArtifactPath(c.project_path ?? "") || isExpiredTemporary(c)) continue;
     const project = c.git_root || c.project_path;
     rows.push({
       _id: `ms:${send.message_id}`,

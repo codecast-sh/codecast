@@ -216,7 +216,7 @@ export async function canOwnerOrTeamAccess(
   viewerId: Id<"users">,
   conversation: ConversationForAccess
 ): Promise<boolean> {
-  if ((conversation as { temporary_expired_at?: number }).temporary_expired_at !== undefined) return false; // expired temporary session: hidden until Keep
+  if (isExpiredTemporary(conversation as { temporary_expired_at?: number })) return false;
   if (await isConversationOwner(ctx, viewerId, conversation)) return true;
   return canTeamMemberAccess(ctx, viewerId, conversation);
 }
@@ -241,12 +241,14 @@ export async function hasMentionReadGrant(
   return isTeamMember(ctx, viewerId, conversation.team_id);
 }
 
+export const isExpiredTemporary = (c: { temporary_expired_at?: number | null } | null | undefined): boolean => c?.temporary_expired_at != null;
 export async function checkConversationAccess(
   ctx: DbCtx,
   viewerId: Id<"users"> | null,
   conversation: ConversationForAccess,
   presentedShareToken?: string | null
 ): Promise<AccessLevel> {
+  if (isExpiredTemporary(conversation as { temporary_expired_at?: number })) return "denied";
   if (viewerId) {
     if (conversation.user_id.toString() === viewerId.toString()) return "owner";
     // An OWNER (a member of the session's owner set — the humans ASSIGNED to
@@ -291,6 +293,7 @@ export function conversationAccessMemo(ctx: DbCtx, viewerId: Id<"users">): (conv
   const member = new Map<string, Promise<boolean>>();
   const runner = new Map<string, Promise<MembershipVisibilityFacts | null>>();
   return async (conversation) => {
+    if (isExpiredTemporary(conversation as { temporary_expired_at?: number })) return false;
     if (conversation.user_id.toString() === viewerId.toString()) return true;
     if (conversation.team_id) {
       const team = String(conversation.team_id);

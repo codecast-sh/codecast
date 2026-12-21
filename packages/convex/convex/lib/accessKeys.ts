@@ -7,7 +7,11 @@
 // grants that read these keys, and the visibility patch that writes them,
 // live in access.ts, which re-exports this file so callers see one layer.
 import { Doc, Id } from "../_generated/dataModel";
-import { isTeamMember, teamVisibleConvTeam } from "../privacy";
+import { isExpiredTemporary, isTeamMember, teamVisibleConvTeam } from "../privacy";
+
+// An expired temporary session is hidden from everyone, its owner included, until Keep, and no write may bring it back.
+// A stamp of null (the inbox projection writes it) is none.
+export { isExpiredTemporary };
 import { listSessionOwnerIds, listSessionTeamOwnerIds } from "../sessionOwners";
 import { mayBeTeamOwned } from "./viewerTriage";
 
@@ -355,11 +359,6 @@ export async function reviveOnActivity(ctx: Ctx, conv: { _id: unknown; temporary
   await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined });
   await restoreHidden(ctx, row);
   return true;
-}
-
-/** An expired temporary session: hidden everywhere, and no write may bring it back. */
-export function isExpiredTemporary(conv: { temporary_expired_at?: number } | null | undefined): boolean {
-  return conv?.temporary_expired_at !== undefined && conv?.temporary_expired_at !== null;
 }
 
 // Loaded by functions.ts on every entry; keep this file free of function definitions.
