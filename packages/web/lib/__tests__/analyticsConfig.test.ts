@@ -315,6 +315,17 @@ describe("codecast's own sink follows the build's backend", () => {
   test("off stops the sink even on codecast.sh's backend", async () => {
     expect(await sinkFor({ convexUrl: "https://convex.codecast.sh", key: "off" })).toBeNull();
   });
+
+  test("an unset VITE_CONVEX_URL is codecast.sh's own build and starts the committed-key sink", async () => {
+    const committed = (await import("../../codecast.json")).default as { ingestKey?: string };
+    expect((await sinkFor({}))?.ingestKey).toBe(committed.ingestKey!);
+  });
+
+  test("a VITE_CONVEX_URL without a scheme starts nothing, though getConvexUrl() would fall back to codecast.sh", async () => {
+    expect(await sinkFor({ convexUrl: "convex.selfhost.example" })).toBeNull();
+    expect(await sinkFor({ convexUrl: "convex.codecast.sh" })).toBeNull();
+    expect(await sinkFor({ convexUrl: "" })).toBeNull();
+  });
 });
 
 const realFetchForGate = globalThis.fetch;

@@ -32,11 +32,18 @@ function originOf(convexUrl: unknown): URL | null {
   }
 }
 
-/** The sink decision for a build: its explicit VITE_CODECAST_INGEST_KEY and the Convex URL it connects to. */
+/**
+ * The sink decision for a build: its explicit VITE_CODECAST_INGEST_KEY and the
+ * RAW VITE_CONVEX_URL. Pass the env value as it is, not lib/convexUrl's
+ * getConvexUrl(), which swaps a malformed value for codecast.sh and so would
+ * hide it from this gate. Unset (undefined) means codecast.sh, since its
+ * production builds set nothing; any set value that is not an http(s) URL
+ * starts nothing.
+ */
 export function codecastSinkGate(input: { explicitKey?: unknown; convexUrl?: unknown }): SinkGate {
   const explicit = typeof input.explicitKey === "string" ? input.explicitKey.trim() : "";
   if (explicit.toLowerCase() === "off") return OFF;
-  const url = originOf(input.convexUrl);
+  const url = originOf(input.convexUrl === undefined ? `https://${CODECAST_BACKEND_HOST}` : input.convexUrl);
   if (!url) return OFF;
   const onCodecast = url.hostname.toLowerCase() === CODECAST_BACKEND_HOST;
   if (!explicit) return onCodecast ? { start: true } : OFF;

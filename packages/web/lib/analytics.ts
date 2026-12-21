@@ -18,7 +18,6 @@ import { DOC_REWRITTEN_ERROR } from "@codecast/shared/docs";
 import codecastJson from "../codecast.json";
 import { parseCodecastConfig } from "@codecast/shared/contracts/codecastConfig";
 import { codecastSinkGate } from "./codecastSinkGate";
-import { getConvexUrl } from "./convexUrl";
 
 type AnalyticsRuntime = typeof import("@platform/analytics/web-runtime");
 
@@ -83,7 +82,7 @@ export function initAnalytics(): Promise<void> {
   initPromise = import("@platform/analytics/web-runtime").then((analytics) => {
     // Codecast's own sink starts only for a build on codecast.sh's backend or
     // one given its own key (./codecastSinkGate); a self-hosted build starts none.
-    const sinkGate = codecastSinkGate({ explicitKey: META_ENV.VITE_CODECAST_INGEST_KEY, convexUrl: getConvexUrl() });
+    const sinkGate = codecastSinkGate({ explicitKey: META_ENV.VITE_CODECAST_INGEST_KEY, convexUrl: META_ENV.VITE_CONVEX_URL });
     analytics.initAnalytics({
       posthogKey: META_ENV.VITE_POSTHOG_KEY,
       posthogHost: META_ENV.VITE_POSTHOG_HOST,

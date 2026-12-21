@@ -31,11 +31,17 @@ describe("codecastSinkGate", () => {
     }
   });
 
-  test("a missing or unparseable backend starts nothing, even with an explicit key", () => {
-    for (const url of [undefined, null, "", "   ", "convex.codecast.sh", "not a url", "ws://convex.codecast.sh", "ftp://convex.codecast.sh", 42, {}]) {
+  test("an unset backend is codecast.sh's own build, like its production builds that set nothing", () => {
+    expect(codecastSinkGate({})).toEqual({ start: true });
+    expect(codecastSinkGate({ convexUrl: undefined })).toEqual({ start: true });
+    expect(codecastSinkGate({ explicitKey: KEY, convexUrl: undefined })).toEqual({ start: true, ingestKey: KEY });
+    expect(codecastSinkGate({ explicitKey: "off" })).toEqual({ start: false });
+  });
+
+  test("a set but unparseable backend starts nothing, even with an explicit key", () => {
+    for (const url of [null, "", "   ", "convex.codecast.sh", "convex.selfhost.example", "not a url", "ws://convex.codecast.sh", "ftp://convex.codecast.sh", 42, {}]) {
       expect(codecastSinkGate({ convexUrl: url })).toEqual({ start: false });
       expect(codecastSinkGate({ explicitKey: KEY, convexUrl: url })).toEqual({ start: false });
     }
-    expect(codecastSinkGate({})).toEqual({ start: false });
   });
 });
