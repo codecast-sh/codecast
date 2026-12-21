@@ -40,9 +40,36 @@ function githubEnv(): { clientId: string; clientSecret: string } | null {
   return clientId && clientSecret ? { clientId, clientSecret } : null;
 }
 
-const siteUrl = () => process.env.CONVEX_SITE_URL || "https://convex.codecast.sh";
+// The base Convex Auth builds the sign-in callback from (callbackUrl in
+// @convex-dev/auth server/oauth/convexAuth.js), so the connect callback sits
+// under the same registered URL. The last fallback is for a runtime with neither set.
+const siteUrl = () => process.env.CUSTOM_AUTH_SITE_URL ?? process.env.CONVEX_SITE_URL ?? "https://convex.codecast.sh";
 const webUrl = () => process.env.SITE_URL || "https://codecast.sh";
 export const githubConnectRedirectUri = () => `${siteUrl()}${GITHUB_CONNECT_CALLBACK_PATH}`;
+
+/**
+ * Revokes one token GitHub just issued (DELETE /applications/{client_id}/token, basic auth with the OAuth
+ * client), best effort: the refusal that called this already stands, and a failure here is no reason to say
+ * more. The token is never logged.
+ */
+export async function revokeGithubToken(token: string, fetchImpl: typeof fetch = fetch): Promise<void> {
+  const env = githubEnv();
+  if (!env) return;
+  try {
+    await fetchImpl(`https://api.github.com/applications/${encodeURIComponent(env.clientId)}/token`, {
+      method: "DELETE",
+      headers: {
+        Authorization: `Basic ${btoa(`${env.clientId}:${env.clientSecret}`)}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "codecast",
+      },
+      body: JSON.stringify({ access_token: token }),
+    });
+  } catch {
+    /* best effort */
+  }
+}
 
 /** The authorize URL for a signed-in user, or an error code: `not_configured`, `bad_return`. */
 export async function githubConnectUrl(userId: string, returnTo?: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
@@ -92,6 +119,13 @@ export const githubConnectCallbackHandler = async (ctx: any, request: Request): 
   }
   if (!token) return failed("exchange_failed");
 
+  // From here a token exists at GitHub. Whatever stops it reaching a row, it must not stay live there.
+  const issued: string = token;
+  const refuse = async (reason: string) => {
+    await revokeGithubToken(issued);
+    return failed(reason);
+  };
+
   let githubId: string | undefined;
   try {
     const resp = await fetch("https://api.github.com/user", {
@@ -102,15 +136,20 @@ export const githubConnectCallbackHandler = async (ctx: any, request: Request): 
   } catch {
     /* handled below */
   }
-  if (!githubId) return failed("exchange_failed");
+  if (!githubId) return refuse("exchange_failed");
 
-  const stored: { ok: boolean; error?: string } = await ctx.runMutation(internal.githubApi.storeGithubGrant, {
-    user_id: st.user_id,
-    github_id: githubId,
-    token,
-    scopes,
-  });
-  return stored.ok ? Response.redirect(`${landing}?github=connected`, 302) : failed(stored.error ?? "exchange_failed");
+  let stored: { ok: boolean; error?: string };
+  try {
+    stored = await ctx.runMutation(internal.githubApi.storeGithubGrant, {
+      user_id: st.user_id,
+      github_id: githubId,
+      token,
+      scopes,
+    });
+  } catch {
+    return refuse("exchange_failed");
+  }
+  return stored.ok ? Response.redirect(`${landing}?github=connected`, 302) : refuse(stored.error ?? "exchange_failed");
 };
 
 export const githubConnectCallback = httpAction(githubConnectCallbackHandler);

@@ -6,20 +6,26 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { signStateWith } from "./lib/hmac";
-import { githubConnectCallbackHandler, githubConnectUrl, githubConnectRedirectUri } from "./lib/githubConnect";
+import { githubConnectCallbackHandler, githubConnectUrl, githubConnectRedirectUri, revokeGithubToken } from "./lib/githubConnect";
 
 setDefaultTimeout(120_000);
 
 const SECRET = ["client", "secret"].join("-");
 const TOKEN = ["tok", "for", "test"].join("-");
-const saved = { id: process.env.AUTH_GITHUB_ID, secret: process.env.AUTH_GITHUB_SECRET, fetch: globalThis.fetch };
+const saved = {
+  id: process.env.AUTH_GITHUB_ID,
+  secret: process.env.AUTH_GITHUB_SECRET,
+  custom: process.env.CUSTOM_AUTH_SITE_URL,
+  site: process.env.CONVEX_SITE_URL,
+  fetch: globalThis.fetch,
+};
 
 beforeEach(() => {
   process.env.AUTH_GITHUB_ID = "client-id";
   process.env.AUTH_GITHUB_SECRET = SECRET;
 });
 afterEach(() => {
-  for (const [key, value] of [["AUTH_GITHUB_ID", saved.id], ["AUTH_GITHUB_SECRET", saved.secret]] as const) {
+  for (const [key, value] of [["AUTH_GITHUB_ID", saved.id], ["AUTH_GITHUB_SECRET", saved.secret], ["CUSTOM_AUTH_SITE_URL", saved.custom], ["CONVEX_SITE_URL", saved.site]] as const) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
@@ -37,6 +43,14 @@ describe("the authorize URL", () => {
     expect(url.searchParams.get("redirect_uri")).toBe(githubConnectRedirectUri());
     // A subdirectory of the sign-in callback GitHub already has registered.
     expect(githubConnectRedirectUri().endsWith("/api/auth/callback/github/connect")).toBe(true);
+  });
+
+  test("the redirect base is the one Convex Auth builds its callback from", () => {
+    process.env.CONVEX_SITE_URL = "https://deploy.convex.site";
+    delete process.env.CUSTOM_AUTH_SITE_URL;
+    expect(githubConnectRedirectUri()).toBe("https://deploy.convex.site/api/auth/callback/github/connect");
+    process.env.CUSTOM_AUTH_SITE_URL = "https://auth.example.test";
+    expect(githubConnectRedirectUri()).toBe("https://auth.example.test/api/auth/callback/github/connect");
   });
 
   test("refuses a page it does not return to, and a deployment without the client", async () => {
@@ -82,6 +96,52 @@ describe("the callback", () => {
     expect(res.headers.get("location")).toContain("github=failed&reason=wrong_account");
     const row: any = await t.run((ctx) => ctx.db.get(userId));
     expect(row.github_access_token).toBeUndefined();
+  });
+
+  test("a refused token is revoked at GitHub, with the client's own credentials and nothing logged", async () => {
+    const t = convexTest(schema, allModules);
+    const userId = await t.run((ctx) => ctx.db.insert("users", { name: "Ada", github_id: "42" } as any));
+    const revoked: any[] = [];
+    const logged: string[] = [];
+    const log = console.log, warn = console.warn, error = console.error;
+    console.log = console.warn = console.error = (...a: any[]) => { logged.push(a.join(" ")); };
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (String(url).includes("login/oauth/access_token")) return new Response(JSON.stringify({ access_token: TOKEN, scope: "repo" }), { status: 200 });
+      if (init?.method === "DELETE") { revoked.push({ url: String(url), init }); return new Response(null, { status: 204 }); }
+      return new Response(JSON.stringify({ id: 99 }), { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      const res = await call(t, userId);
+      expect(res.headers.get("location")).toContain("reason=wrong_account");
+    } finally {
+      console.log = log; console.warn = warn; console.error = error;
+    }
+    expect(revoked).toHaveLength(1);
+    expect(revoked[0].url).toBe("https://api.github.com/applications/client-id/token");
+    expect(revoked[0].init.headers.Authorization).toBe(`Basic ${btoa(`client-id:${SECRET}`)}`);
+    expect(JSON.parse(revoked[0].init.body)).toEqual({ access_token: TOKEN });
+    expect(logged.join("\n")).not.toContain(TOKEN);
+  });
+
+  test("a person with no GitHub link has the token revoked too, and a stored one is not", async () => {
+    const t = convexTest(schema, allModules);
+    const unlinked = await t.run((ctx) => ctx.db.insert("users", { name: "Ada" } as any));
+    const linked = await t.run((ctx) => ctx.db.insert("users", { name: "Bob", github_id: "42" } as any));
+    let deletes = 0;
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (String(url).includes("login/oauth/access_token")) return new Response(JSON.stringify({ access_token: TOKEN, scope: "repo" }), { status: 200 });
+      if (init?.method === "DELETE") { deletes++; return new Response(null, { status: 204 }); }
+      return new Response(JSON.stringify({ id: 42 }), { status: 200 });
+    }) as unknown as typeof fetch;
+    expect((await call(t, unlinked)).headers.get("location")).toContain("reason=not_linked");
+    expect(deletes).toBe(1);
+    expect((await call(t, linked)).headers.get("location")).toContain("github=connected");
+    expect(deletes).toBe(1);
+  });
+
+  test("a revoke that fails changes nothing for the person", async () => {
+    globalThis.fetch = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
+    await expect(revokeGithubToken(TOKEN)).resolves.toBeUndefined();
   });
 
   test("a declined consent stores nothing and says so by code", async () => {
