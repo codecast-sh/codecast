@@ -1,8 +1,9 @@
 import { v } from "convex/values";
-import { action, internalMutation } from "./functions";
+import { action, internalMutation, type ActionCtx } from "./functions";
 import { api, internal } from "./_generated/api";
 import { patchPullRequest } from "./prShepherd";
 import { getPullRequest } from "./lib/prParts";
+import type { Id } from "./_generated/dataModel";
 import { prCheckValidator, prCommitValidator } from "./lib/prPartValidators";
 
 export const apply = internalMutation({
@@ -38,13 +39,23 @@ export const apply = internalMutation({
   },
 });
 
+/** Any viewer can press refresh, so the read runs as the team's installation or as that viewer's own token. Never the pull request author's. */
+async function tokenForViewer(ctx: ActionCtx, prId: Id<"pull_requests">): Promise<string | null> {
+  const app: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: prId });
+  if (app) return app;
+  const viewer: Id<"users"> | null = await ctx.runQuery(internal.reviews.callerId, {});
+  if (!viewer) return null;
+  const person: { github_token: string | null } | null = await ctx.runQuery(internal.reviews.reviewerFor, { user_id: viewer, pull_request_id: prId });
+  return person?.github_token ?? null;
+}
+
 export const refresh = action({
   args: { pr_id: v.id("pull_requests"), section: v.union(v.literal("commits"), v.literal("checks")) },
   handler: async (ctx, args): Promise<void> => {
     const pr = await ctx.runQuery(api.pull_requests.webGet, { id: args.pr_id });
     if (!pr) throw new Error("Pull request not found or access denied.");
-    const token = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: args.pr_id, author_fallback: true });
-    if (!token) throw new Error("Connect GitHub for this repository to load pull request details.");
+    const token = await tokenForViewer(ctx, args.pr_id);
+    if (!token) throw new Error("Install the codecast GitHub app for this repository, or connect GitHub in Settings > Accounts, to load pull request details.");
     const started_at = Date.now();
     const request = { repository: pr.repository, github_access_token: token };
     let details;
