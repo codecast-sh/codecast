@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildLiveActivityPayload,
+  collectLiveActivitySessions,
   performLiveActivityRefresh,
   resolveLiveActivityPush,
   liveActivitySessionOf,
@@ -444,5 +445,54 @@ describe("performLiveActivityRefresh", () => {
     expect(await performLiveActivityRefresh(w.ctx, "u1" as any)).toEqual({ action: "end" });
     expect(pushes(w)).toHaveLength(1);
     expect(pushes(w)[0].args.event).toBe("end");
+  });
+});
+
+// A parked session keeps beating as hibernated. An account with thousands of
+// them passed Convex's 4,096-read limit and the phone app failed at launch.
+describe("collectLiveActivitySessions", () => {
+  test("parked sessions with nothing running are left out and cost no reads", async () => {
+    const base = world();
+    const PARKED = 5_000;
+    const w = world({
+      sessions: [
+        ...base.tables.managed_sessions,
+        ...Array.from({ length: PARKED }, (_, i) => ({
+          _id: `parked${i}`, user_id: "u1", session_id: `p${i}`, conversation_id: `pconv${i}`,
+          last_heartbeat: NOW - 5_000, agent_status: "hibernated", agent_status_updated_at: NOW - 60_000,
+        })),
+      ],
+    });
+    let reads = 0;
+    const db = {
+      ...w.ctx.db,
+      get: (id: string) => { reads++; return w.ctx.db.get(id); },
+      query: (table: string) => { reads++; return w.ctx.db.query(table); },
+    };
+    const sessions = await collectLiveActivitySessions({ db }, "u1" as any, NOW);
+    expect(sessions.map((s) => s.id)).toEqual(["conv1"]);
+    expect(reads).toBeLessThan(20);
+  });
+
+  test.each([
+    ["working", ["conv1:working"]],
+    ["hibernated", []],
+  ])("a parked lead whose worker is %s", async (workerStatus, want) => {
+    const base = world();
+    const [lead] = base.tables.conversations;
+    const [session] = base.tables.managed_sessions;
+    const w = world({
+      conversations: [
+        { ...lead, updated_at: NOW - 20 * 60_000 },
+        { ...lead, _id: "worker", is_subagent: true, parent_conversation_id: "conv1", updated_at: NOW - 5_000 },
+      ],
+      messages: [{ _id: "m1", conversation_id: "conv1", role: "assistant", content: "Delegated", timestamp: NOW - 20 * 60_000 }],
+      sessions: [
+        { ...session, agent_status: "hibernated", agent_status_updated_at: NOW - 5 * 60_000 },
+        { ...session, _id: "ms2", session_id: "s2", conversation_id: "worker", agent_status: workerStatus },
+      ],
+    });
+    const sessions = await collectLiveActivitySessions(w.ctx, "u1" as any, NOW);
+    expect(sessions.map((s) => `${s.id}:${s.status}`)).toEqual(want);
   });
 });

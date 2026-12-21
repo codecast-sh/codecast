@@ -9,8 +9,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { useMutation, useQuery } from 'convex/react';
+import { useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
+import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { liveActivityNative } from '@/modules/codecast-live-activity';
 import { useAuth } from '@/lib/auth';
 
@@ -60,7 +61,9 @@ export function useLiveActivity() {
       enabled: () => native.isEnabled(),
     };
   }
-  const current = useQuery(api.liveActivity.currentState, needsLocalStart ? {} : 'skip');
+  // This hook runs in the root layout, where a thrown query error replaces the
+  // whole app with the error screen. Without an answer there is just no strip.
+  const { data: current } = useQueryNoThrow(api.liveActivity.currentState, needsLocalStart ? {} : 'skip');
   const currentRef = useRef(current);
   currentRef.current = current;
 

@@ -313,6 +313,13 @@ export function liveActivitySessionOf(
 // Every session that belongs on the user's strip right now. Managed rows are
 // read back far enough to catch a failure still inside its linger; the
 // derivation drops what has expired.
+//
+// A parked (hibernated) session is read only when a running worker names it as
+// its parent: its lead row stands for that work. Every other parked session is
+// left out unread, because reading each one's conversation passed Convex's
+// 4,096-read limit for an account with thousands parked (2026-12-21). What that
+// gives up: a session parked soon after it asked or failed leaves the strip
+// early, and one just messaged returns only once it wakes.
 export async function collectLiveActivitySessions(
   ctx: any,
   userId: Id<"users">,
@@ -322,21 +329,30 @@ export async function collectLiveActivitySessions(
     now,
     aliveMs: LIVE_ACTIVITY_FAILED_LINGER_MS + HEARTBEAT_ALIVE_MS,
   });
+  const parked = new Map<string, Doc<"managed_sessions">>();
+  const queue: Doc<"managed_sessions">[] = [];
+  for (const session of managed) {
+    if (session.agent_status !== "hibernated") queue.push(session);
+    else if (session.conversation_id) parked.set(session.conversation_id.toString(), session);
+  }
   const out: LiveActivitySessionInput[] = [];
   const seen = new Set<string>();
   // The strip's state rides every APNs push: a regulated recipient's names
   // the project and the status, never the session's words (pushPrivacy.ts).
-  const strip = managed.length > 0 && (await pushesStrippedFor(ctx, userId));
+  const strip = queue.length > 0 && (await pushesStrippedFor(ctx, userId));
   // "Only my top priorities": the strip shows only the sessions that may
   // interrupt, so a held one can neither start it nor say "An agent needs you".
-  const user = managed.length > 0 ? await ctx.db.get(userId) : null;
+  const user = queue.length > 0 ? await ctx.db.get(userId) : null;
   const readGroup = groupMemo();
-  for (const session of managed) {
+  // The queue grows as it is walked: a running worker adds its parked lead.
+  for (const session of queue) {
     if (!session.conversation_id) continue;
     const key = session.conversation_id.toString();
     if (seen.has(key)) continue;
     seen.add(key);
     const conv = await ctx.db.get(session.conversation_id);
+    const parkedLead = conv?.is_subagent && conv.parent_conversation_id ? parked.get(conv.parent_conversation_id.toString()) : undefined;
+    if (parkedLead) queue.push(parkedLead);
     if (!isStripCandidate(conv)) continue;
     if (user && (await focusHolds(ctx, user, conv, readGroup))) continue;
     const verdict = await deriveConversationVerdict(ctx, conv, session, now);
