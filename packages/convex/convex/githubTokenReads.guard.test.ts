@@ -28,13 +28,8 @@ export const rawUserReads = (source: string) => source.match(RAW_USER_READ) ?? [
 // ceiling: a file found with more reads fails, and so does a file not listed.
 // githubApi: the revoked-token check compares the stored token with the one that
 // failed. users: the destructure that strips the token from the row
-// getCurrentUser returns, so no client sees it. githubWebhooks: the team
-// fallback that reads a teammate's token (teamMemberGithubToken) and the
-// session-owner loop beside it in matchPRToConversation. The change that stops
-// using a teammate's token removes them (it is open as #618), so a ceiling lets
-// either of the two land first without turning main red. Whichever lands second
-// drops the githubWebhooks.ts entry.
-const ALLOWED: Record<string, number> = { "githubApi.ts": 1, "users.ts": 1, "githubWebhooks.ts": 4 };
+// getCurrentUser returns, so no client sees it.
+const ALLOWED: Record<string, number> = { "githubApi.ts": 1, "users.ts": 1 };
 
 test("every read of a user's GitHub token goes through githubTokenFor", () => {
   const found: Record<string, number> = {};

@@ -10,7 +10,7 @@ import { allModules } from "./testModules.testkit";
 import { makeFakeDb } from "./testDb";
 import { codecastAuthConfig } from "./auth";
 import { reviewerFor, submitReviewWithNotes } from "./reviews";
-import { getTokenForPR, postPRCommentIfNeeded } from "./githubWebhooks";
+import { getAuthorTokenForPR, postPRCommentIfNeeded } from "./githubWebhooks";
 
 setDefaultTimeout(120_000);
 
@@ -68,9 +68,9 @@ describe("a basic-only user", () => {
     expect(reviewer.github_username).toBe("ada");
   });
 
-  test("the session's PR is not read with their token", async () => {
-    // No team fallback here: that path is the one that stops using members' tokens at all.
-    expect(await (getTokenForPR as any)._handler(world(basic, false), { pr_id: PR })).toBeNull();
+  test("their own PR is not read with their token", async () => {
+    // The author fallback: Ada authored the PR and owns the linked session.
+    expect(await (getAuthorTokenForPR as any)._handler(world(basic), { pr_id: PR })).toBeNull();
   });
 
   test("org sync asks for read:org, and a basic token does not hold it", async () => {
@@ -105,7 +105,7 @@ describe("a user holding today's wide token (stored before scopes were recorded)
 
   test("reviews, the session's PR read and the caller's token all work", async () => {
     expect((await (reviewerFor as any)._handler(world(legacy), { user_id: USER, pull_request_id: PR })).github_token).toBe(TOKEN);
-    expect(await (getTokenForPR as any)._handler(world(legacy, false), { pr_id: PR })).toBe(TOKEN);
+    expect(await (getAuthorTokenForPR as any)._handler(world(legacy), { pr_id: PR })).toBe(TOKEN);
   });
 
   test("org sync's token is theirs, with no re-auth, and the app is told the wide scopes", async () => {
