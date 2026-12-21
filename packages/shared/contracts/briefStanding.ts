@@ -163,3 +163,23 @@ export function standingLineAgeDays(line: StandingLine, now: number): number | n
 export function standingLineStale(line: StandingLine, now: number): boolean {
   return line.written_at !== null && now - line.written_at > STANDING_STALE_MS;
 }
+
+const STANDING_DROP_SHOWN = 5;
+const STANDING_DROP_CLIP = 80;
+
+/** The refusal for a role's own save that drops the "Where it stands"
+ *  heading while the stored brief had lines under it, or null. A kept heading
+ *  is a deliberate edit, even with every line retired. */
+export function standingDropRefusal(before: string | null | undefined, after: string | null | undefined): string | null {
+  const had = parseStandingSection(before);
+  if (!had.length || (after ?? "").split("\n").some((l) => STANDING_HEADING.test(l))) return null;
+  const clip = (s: string) => { const c = Array.from(s); return c.length > STANDING_DROP_CLIP ? `${c.slice(0, STANDING_DROP_CLIP - 1).join("").trimEnd()}…` : s; };
+  const shown = had.slice(0, STANDING_DROP_SHOWN).map((l) => `  - ${clip(`${l.project}: ${l.text}`)}`);
+  const more = had.length > STANDING_DROP_SHOWN ? [`  (and ${had.length - STANDING_DROP_SHOWN} more)`] : [];
+  return [
+    `The new brief has no "## Where it stands" section, so it was not saved. It would drop ${had.length === 1 ? "this line" : `these ${had.length} lines`}, which your area's standing, routing and handoffs read:`,
+    ...shown,
+    ...more,
+    `Keep the "## Where it stands" heading and its "- <project>: <where it stands> (YYYY-MM-DD)" lines in the text you save. To retire a line on purpose, drop it alone: cast brief edit --old "<the line>" --new "".`,
+  ].join("\n");
+}

@@ -15,10 +15,23 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { MOBILE_PULSE, MOBILE_SESSION_STYLE } from '@codecast/shared/render/mobileSessionStyle';
-import { AgentLogoSvg } from '@/components/AgentLogo';
+import { SessionAgentBadge } from '@/components/SessionAgentBadge';
 import { ImageViewer } from '@/components/chat/ImageViewer';
 import { IdentityPrefsOverride, useIdentityPrefs } from '@codecast/web/hooks/useIdentityPrefs';
 import { MobileIdentityFace, MobileSessionIdentityLine, useSessionIdentityRow } from '@/components/identity';
+import { coOwnersOf, coOwnersSig } from '@codecast/web/lib/coOwners';
+import { rowWithOwnerLabel } from '@/lib/rowWithOwner';
+import { isDimmed, underOwnersModel } from '@codecast/shared/contracts';
+import { holdOwnerCard } from '@codecast/web/lib/visibleOwnerCards';
+import { teamMembersOf } from '@codecast/web/lib/activeTeam';
+import { isConvexId } from '@codecast/web/lib/entityLinks';
+import { useWatchEffect } from '@codecast/web/hooks/useWatchEffect';
+import { CoOwnerFaces } from '@/components/owners/OwnerFace';
+import { RowStatusMark } from '@/components/inbox/RowStatusMark';
+import { SubagentLine } from '@/components/inbox/SubagentLine';
+import type { SubagentStateGroup } from '@codecast/web/lib/subagentRows';
+import { ActivityLine } from '@/components/inbox/ActivityLine';
+import type { RowActivity } from '@/lib/inboxActivity';
 
 export type SessionData = {
   _id: string;
@@ -59,6 +72,8 @@ export type SessionData = {
   model?: string | null;
   inbox_stashed_at?: number | null;
   inbox_stash_hidden?: boolean | null;
+  inbox_dimmed_at?: number | null; last_turn_at?: number | null;
+  inbox_closed_at?: number | null;
   inbox_dismissed_at?: number | null;
   // Newest image in the session (server-denormalized) — the row thumbnail
   // when the inbox_image_thumbs pref is on.
@@ -73,6 +88,10 @@ export * from '@/components/sessionFormat';
 import { useSessionShip } from '@codecast/web/hooks/useSessionShipState';
 import type { SessionShip } from '@codecast/web/lib/ship/sessionShip';
 import { formatRelativeTime, sessionTitle, projectColor, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
+import type { PriorityRankLabel } from '@codecast/web/store/priorityOrder';
+import { PriorityRankTag } from '@/components/PriorityRankTag';
+import { RepoIconOrDot } from '@/components/RepoIconMark';
+import { serverImageSource } from '@/lib/serverSources';
 
 /** Where a session's work is on its way to production, as a small tag in its tone. */
 function ShipTag({ ship }: { ship: SessionShip }) {
@@ -86,12 +105,11 @@ function ShipTag({ ship }: { ship: SessionShip }) {
   );
 }
 
-/** A project's name on a row: its colour as a small dot, the name in quiet
- *  ink. The inbox row and a search hit draw it the same. */
-export function ProjectTag({ name, maxFontSizeMultiplier }: { name: string; maxFontSizeMultiplier?: number }) {
+/** A project's name in quiet ink, led by its repo's icon or its colour as a dot. Inbox rows and search hits draw it. */
+export function ProjectTag({ name, maxFontSizeMultiplier, repo }: { name: string; maxFontSizeMultiplier?: number; /** The session whose repo may have an icon, which takes the dot's place. */ repo?: object }) {
   return (
     <RNView style={styles.projectTag}>
-      <RNView style={[styles.projectDot, { backgroundColor: projectColor(name) }]} />
+      <RepoIconOrDot repo={repo} fallback={<RNView style={[styles.projectDot, { backgroundColor: projectColor(name) }]} />} />
       <RNText style={styles.projectText} numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier}>{name}</RNText>
     </RNView>
   );
@@ -119,12 +137,6 @@ export function PulsingDot({ color }: { color: string }) {
   return <RNAnimated.View style={[styles.statusDot, { backgroundColor: color, opacity }]} />;
 }
 
-// Rows hold still (web's listRowsHoldStill): the colour says the agent is
-// working.
-function StatusDot({ session }: { session: SessionData }) {
-  return <RNView style={[styles.statusDot, { backgroundColor: statusColor(session) }]} />;
-}
-
 // What every row of a list reads from the store, read once by the list and
 // handed down. A subscription inside each row runs its selector on every store
 // write, for every row (store/storeListenerCensus), and a list holds hundreds.
@@ -133,18 +145,24 @@ type InboxRowEnv = {
   projectFilter: string | null;
   /** The inbox_image_thumbs pref, stamped LWW so the toggle follows the user. */
   showImageThumb: boolean;
+  /** The viewer, for the owners faces of rows under the owners model. */
+  meId: string | null;
+  /** The list reports which rows are on screen (lib/visibleOwnerCards'
+   *  setViewableOwnerCards), so a row does not hold its owners id itself. */
+  viewableOwners: boolean;
 };
 const InboxRowEnvContext = createContext<InboxRowEnv | null>(null);
 
 /** Wraps a list of session rows (SwipeableSessionItem). */
-export function InboxRowEnvProvider({ children }: { children: ReactNode }) {
+export function InboxRowEnvProvider({ children, viewableOwners = false }: { children: ReactNode; viewableOwners?: boolean }) {
   const projectFilter = useInboxStore((s) => s.activeProjectFilter);
   const showImageThumb = useInboxStore((s) => resolveImageThumbs(s.clientState?.ui));
+  const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   // The faces and identity lines read this instead of each subscribing.
   const prefs = useIdentityPrefs();
   const env = useMemo(
-    () => ({ projectFilter, showImageThumb }),
-    [projectFilter, showImageThumb],
+    () => ({ projectFilter, showImageThumb, meId, viewableOwners }),
+    [projectFilter, showImageThumb, meId, viewableOwners],
   );
   return (
     <IdentityPrefsOverride.Provider value={prefs}>
@@ -159,7 +177,35 @@ function useRowEnv(): InboxRowEnv {
   return env;
 }
 
-export function SessionItem({ session, isUnread, selected, onPress, onLongPress, roleSessions, onOpenRole, reviveAt }: { session: SessionData; isUnread?: boolean; selected?: boolean; onPress: () => void; roleSessions?: number; onOpenRole?: () => void; onLongPress?: () => void; reviveAt?: number }) {
+/** The row's other owners' faces, from the owners read (sessionOwners). It
+ *  holds its id for the window's owners feeder unless the list reports
+ *  which rows are on screen. */
+function RowCoOwners({ id }: { id: string }) {
+  const env = useRowEnv();
+  const sig = useInboxStore((s) => coOwnersSig(s as never, id));
+  const coOwners = useMemo(() => (sig ? coOwnersOf(useInboxStore.getState() as never, id, env.meId, teamMembersOf(useInboxStore.getState())) : null), [sig, env.meId, id]);
+  useWatchEffect(() => (!env.viewableOwners && isConvexId(id) ? holdOwnerCard(id) : undefined), [env.viewableOwners, id]);
+  return coOwners ? <CoOwnerFaces owners={coOwners} /> : null;
+}
+
+/** Where the list placed a row (store placedRailPlacement) and whether a send
+ *  of yours waits on it locally: the facts the row's state reads, as web's
+ *  card reads its section. A list that places nothing leaves them out. */
+export type RowPlacementProps = { placedBucket?: string; placedState?: string; pendingSend?: boolean; underParent?: boolean };
+
+/** "With <owner>": who answers the row's wait, its role and owning session as
+ *  the owners read says them, drawn only while the row reads working (web's
+ *  sessionStatusOf and withOwnerShown). `line` draws it as the row's only
+ *  detail line, with no separator after it. */
+function RowWithOwner({ session, line = false, placedBucket, placedState, pendingSend, underParent }: { session: SessionData; line?: boolean } & RowPlacementProps) {
+  const Theme = useTheme();
+  const label = useInboxStore((s) => rowWithOwnerLabel(s, session as any, { placedBucket, placedState, pendingSend, underParent }, Date.now()));
+  if (!label) return null;
+  const lead = <RNText style={{ color: Theme.green, fontWeight: '600' }} testID="row-with-owner">With {label}{line ? null : <RNText style={{ color: Theme.textMuted0, fontWeight: '400' }}> · </RNText>}</RNText>;
+  return line ? <RNText style={styles.summaryText} numberOfLines={1}>{lead}</RNText> : lead;
+}
+
+export function SessionItem({ session, isUnread, selected, onPress, onLongPress, roleSessions, onOpenRole, reviveAt, placedBucket, placedState, pendingSend, underParent, priorityRank, subagents, onOpenSubagent, activity }: { session: SessionData; isUnread?: boolean; selected?: boolean; onPress: () => void; roleSessions?: number; onOpenRole?: () => void; onLongPress?: () => void; reviveAt?: number; priorityRank?: PriorityRankLabel; subagents?: readonly SubagentStateGroup[]; onOpenSubagent?: (conversationId: string) => void; activity?: RowActivity } & RowPlacementProps) {
   if (PERF_PROBE) probeRender('SessionItem');
   const Theme = useTheme();
   const { projectFilter, showImageThumb } = useRowEnv();
@@ -198,20 +244,31 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   // Handoff note starts clamped; tapping the pill body reveals the full reason.
   const [pingExpanded, setPingExpanded] = useState(false);
   const title = sessionTitle(session);
+  // Under the owners model the row draws its other owners' faces and who
+  // answers its wait ("With <owner>"), each in a child mounted only for such a
+  // row: a row off the model reads nothing of the owners.
+  const ownersModel = underOwnersModel(session as any);
+  const place = { placedBucket, placedState, pendingSend, underParent };
+  const withLead = ownersModel ? <RowWithOwner session={session} {...place} /> : null;
+  // Shipping and Sleeping need nobody to watch them: a quiet title line
+  // (title, time), the priority chip alone on the chip row when ranked, and
+  // the under-line saying where its change is or what wakes it.
+  // A dimmed row (isDimmed) is that one quiet line, faded, until its next turn.
+  const dimmed = isDimmed(session);
+  const compact = dimmed || (!!activity && activity.state !== 'working');
 
   return (
     <TouchableOpacity
       onPress={onPress}
       onLongPress={onLongPress ? () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); onLongPress(); } : undefined}
       delayLongPress={400}
-      style={[styles.conversationContent, thumbUrl ? styles.contentWithThumb : null, selected ? { backgroundColor: Theme.bgHighlight } : null]}
+      style={[styles.conversationContent, selected ? { backgroundColor: Theme.bgHighlight } : null, dimmed ? { opacity: 0.45 } : null]}
       activeOpacity={0.6}
     >
-      <RNView style={thumbUrl ? styles.contentColumn : null}>
       <RNView style={styles.conversationHeader}>
         <RNView style={styles.titleRow}>
           <RNView style={styles.iconWithStatus}>
-            <StatusDot session={session} />
+            <RowStatusMark session={session} blocked={!!blockedBadge} activity={activity?.state ?? null} {...place} />
           </RNView>
           {session.is_favorite && (
             <Feather name="star" size={11} color={Theme.accent} style={{ marginRight: 3 }} />
@@ -225,7 +282,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
             row={identityRow}
             size={18}
             style={styles.identityFace}
-            badge={session.agent_type ? <AgentLogoSvg agentType={session.agent_type} size={8} /> : undefined}
+            badge={session.agent_type ? <SessionAgentBadge row={session} size={8} /> : undefined}
           />
           <MobileSessionIdentityLine
             row={identityRow}
@@ -235,6 +292,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
         </RNView>
         <RNView style={styles.rightMeta}>
           {sLabel && <RNText style={[styles.statusBadge, { color: sColor }]}>{sLabel}</RNText>}
+          {ownersModel && <RowCoOwners id={session._id} />}
           <RNText style={styles.timeText}>
             {formatRelativeTime(session.updated_at)}
           </RNText>
@@ -244,6 +302,10 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
         </RNView>
       </RNView>
 
+      {/* The title runs the row's full width; the thumb sits beside the lines
+          under it (web's card puts it below the title line too). */}
+      <RNView style={thumbUrl ? styles.bodyWithThumb : null}>
+      <RNView style={thumbUrl ? styles.contentColumn : null}>
       {session.assigned_ping && (
         // Mirror of the web card's handoff pill: who handed this over, their
         // note, and "Got it" to accept without opening the session. The nested
@@ -285,48 +347,58 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
           <RNText maxFontSizeMultiplier={1.2} style={{ fontSize: 11, color: Theme.textSecondary }}>{roleSessions} {roleSessions === 1 ? 'session' : 'sessions'}</RNText>
         </Pressable>
       )}
-      {stateView ? (
+      {compact ? null : stateView ? (
         // The agent's pinned "where this stands" line (cast state) replaces the
         // generated summary, same rule as the web card. It dims once the
         // thread has run far past the write, so a neglected line stops
         // reading as current.
         <RNText style={[styles.stateText, stateView.freshness !== 'fresh' && styles.stateTextStale]} numberOfLines={2}>
-          {stateView.cardLine}
+          {withLead}{stateView.cardLine}
         </RNText>
       ) : null}
       {/* A phone row carries one line of detail: the agent's pinned state,
           else the generated summary, else what the person last asked. */}
-      {!stateView && (session.idle_summary || session.subtitle) ? (
+      {!compact && !stateView && (session.idle_summary || session.subtitle) ? (
         <RNText style={styles.summaryText} numberOfLines={1}>
-          {(session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
+          {withLead}{(session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
         </RNText>
       ) : null}
 
-      {!stateView && !(session.idle_summary || session.subtitle) && userMessage && (
+      {!compact && !stateView && !(session.idle_summary || session.subtitle) && userMessage && (
         <RNText style={styles.userMessage} numberOfLines={1}>
-          <RNText style={styles.userMessageCaret}>&gt; </RNText>
+          {withLead}<RNText style={styles.userMessageCaret}>&gt; </RNText>
           {userMessage}
         </RNText>
       )}
 
-      {(project || showAuthor || blockedBadge || ship) ? (
+      {!compact && ownersModel && !stateView && !(session.idle_summary || session.subtitle) && !userMessage ? (
+        <RowWithOwner session={session} line {...place} />
+      ) : null}
+      {/* The priority chip is extra information: it rides the bottom chip
+          row, never the title line, so it never cuts the title short. */}
+      {(!compact && (project || showAuthor || blockedBadge || ship)) || priorityRank ? (
       <RNView style={styles.conversationMeta}>
-        {ship && <ShipTag ship={ship} />}
-        {project && <ProjectTag name={project} />}
-        {showAuthor && (
+        {!compact && ship && <ShipTag ship={ship} />}
+        {!compact && project && <ProjectTag name={project} repo={session} />}
+        {!compact && showAuthor && (
           <RNText style={styles.authorText}>{session.author_name}</RNText>
         )}
-        {blockedBadge && (
+        {!compact && blockedBadge && (
           <RNText style={styles.blockedBadge}>{blockedBadge.label}</RNText>
         )}
+        {priorityRank && <PriorityRankTag rank={priorityRank} neutral={compact} workspaceMark={activity?.state !== 'shipping'} />}
       </RNView>
       ) : null}
+      {/* The card's subagents, folded to a count per state (lib/subagentLine). */}
+      {subagents && onOpenSubagent ? <SubagentLine groups={subagents} onOpen={onOpenSubagent} /> : null}
+      {activity ? <ActivityLine activity={activity} now={Date.now()} repository={(session as { pr_status?: { repository?: string } }).pr_status?.repository} /> : null}
       </RNView>
       {thumbUrl && (
         <Pressable onPress={() => setThumbZoom(true)} hitSlop={6}>
-          <Image source={{ uri: thumbUrl }} style={styles.imageThumb} resizeMode="cover" onError={() => setThumbBroken(true)} />
+          <Image source={serverImageSource(thumbUrl)} style={styles.imageThumb} resizeMode="cover" onError={() => setThumbBroken(true)} />
         </Pressable>
       )}
+      </RNView>
       {thumbZoom && thumbUrl && <ImageViewer uri={thumbUrl} onClose={() => setThumbZoom(false)} />}
     </TouchableOpacity>
   );
@@ -336,7 +408,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
 // only the rows whose props changed, and a heartbeat alone changes none
 // (lib/sessionRowEqual). The callbacks take the row's id (or the
 // row) so the list passes the same functions to every row.
-export const SwipeableSessionItem = memo(function SwipeableSessionItem({ session, isUnread, selected, onPress, onClose, onLongPress, roleSessions, onOpenRole, reviveAt }: {
+export const SwipeableSessionItem = memo(function SwipeableSessionItem({ session, isUnread, selected, onPress, onClose, onLongPress, roleSessions, onOpenRole, reviveAt, placedBucket, placedState, pendingSend, underParent, priorityRank, subagents, activity }: RowPlacementProps & {
   session: SessionData;
   isUnread?: boolean;
   /** The row is the conversation on screen (a conversation's inbox panel). */
@@ -353,6 +425,13 @@ export const SwipeableSessionItem = memo(function SwipeableSessionItem({ session
   clock?: number;
   /** When a revive was asked for this row (store blockedReviveRequestedAt). */
   reviveAt?: number;
+  /** The inbox's Priorities view only (lib/inboxPriorities): the rank and its other workspace; null, no tag. */
+  priorityRank?: PriorityRankLabel;
+  /** The folded subagents line (lib/subagentLine subagentLines); a count
+   *  opens its subagent through onPress. */
+  subagents?: readonly SubagentStateGroup[];
+  /** A Dormant-bucket row's split (lib/inboxActivity): its mark, layout and under-line. */
+  activity?: RowActivity;
 }) {
   const Theme = useTheme();
   const translateX = useRef(new RNAnimated.Value(0)).current;
@@ -470,7 +549,7 @@ export const SwipeableSessionItem = memo(function SwipeableSessionItem({ session
       style={[styles.conversationItem, { transform: [{ translateX }] }]}
       {...(responder ? responder.panHandlers : {})}
     >
-      <SessionItem session={session} selected={selected} roleSessions={roleSessions} onOpenRole={openRole} isUnread={isUnread} onPress={press} onLongPress={longPress} reviveAt={reviveAt} />
+      <SessionItem session={session} selected={selected} roleSessions={roleSessions} onOpenRole={openRole} isUnread={isUnread} onPress={press} onLongPress={longPress} reviveAt={reviveAt} placedBucket={placedBucket} placedState={placedState} pendingSend={pendingSend} underParent={underParent} priorityRank={priorityRank} subagents={subagents} onOpenSubagent={onPress} activity={activity} />
       <RNView style={styles.separator} />
     </RNAnimated.View>
   );
@@ -525,10 +604,10 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     paddingHorizontal: Spacing.lg,
     paddingVertical: 12,
   },
-  // Thumb variant: content column + thumbnail side by side.
-  contentWithThumb: {
+  // Thumb variant: the lines under the title + thumbnail side by side.
+  bodyWithThumb: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 12,
   },
   contentColumn: {
@@ -536,9 +615,9 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     minWidth: 0,
   },
   imageThumb: {
-    width: 54,
-    height: 54,
-    borderRadius: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: Theme.border,
     backgroundColor: Theme.bgAlt,
@@ -556,10 +635,13 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     flex: 1,
     marginRight: Spacing.md,
   },
+  // The 10pt status mark and its gap take 14pt, the indent of every line under
+  // the title (marginLeft: 14), so those lines start in the title's column.
   iconWithStatus: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginRight: Spacing.sm,
+    width: 10,
+    marginRight: 4,
   },
   statusDot: MOBILE_SESSION_STYLE.dot,
   conversationTitle: {
@@ -715,3 +797,4 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     fontSize: 12,
   },
 }));
+export { SharedBlockerCard } from './SharedBlockerCard';

@@ -2,10 +2,12 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, 
 import { Button } from "../ui/button";
 import { Loader2 } from "lucide-react";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { BELOW_SM, useMediaQuery } from "../../hooks/useIsPhone";
+import { BELOW_SM } from "../../hooks/useIsPhone";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { usePressOutside } from "../../hooks/usePressOutside";
 import { useMountEffect } from "../../hooks/useMountEffect";
+import { useRoomToEdge } from "../../hooks/useRoomToEdge";
 import { formatCallTime } from "@codecast/shared/entities";
 import { KeyCap } from "../KeyCap";
 import { RECORDING_SHARED_WORDS, STOP_RECORDING_ASK } from "../../lib/calls/roomRecordingEnd";
@@ -282,6 +284,10 @@ export function RecordingQuestionBox({
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const pin = usePhonePin(insideRef, place, true);
+  // Never taller than the room between its control and the window's edge:
+  // from a stage's control bar, under the captions and a notice, a short
+  // call window had the question's top cut off (cl-240:106). It scrolls.
+  const room = useRoomToEdge(insideRef, true, place === "above" ? "above" : "below", place === "above" ? 12 : 8);
   useMountEffect(() => boxRef.current?.focus());
   usePressOutside(insideRef, true, onClose, { escape: true });
   return (
@@ -303,7 +309,8 @@ export function RecordingQuestionBox({
       {/* The rise is on an inner box: the enter animation writes
           `transform`, which would drop a centring translate above. */}
       <div
-        className={`rounded-xl bg-sol-bg-alt p-3.5 text-left shadow-2xl ring-1 ring-sol-border/40 animate-in fade-in ${
+        style={room === undefined ? undefined : { maxHeight: room }}
+        className={`overflow-y-auto overscroll-contain rounded-xl bg-sol-bg-alt p-3.5 text-left shadow-2xl ring-1 ring-sol-border/40 animate-in fade-in ${
           place === "above" ? "slide-in-from-bottom-1" : "slide-in-from-top-1"
         } duration-150 motion-reduce:animate-none`}
       >

@@ -43,18 +43,147 @@ const pollMtimes = rebindingStore<number>(() => codecastPath("opencode-poll-mtim
   ),
 });
 
-/** Absolute path to opencode's SQLite store, from the registry descriptor. */
-export function opencodeDbPath(): string {
+function machineOpencodeDbPath(): string {
   const root = AGENT_CLIENTS.opencode.transcriptRoots[0];
   return root.startsWith("~/") ? path.join(process.env.HOME || "", root.slice(2)) : root;
 }
 
+// The OpenCode profile stores this daemon watches: db path -> profile id. Empty on
+// a machine with no profiles, which is then the only case there is: every answer
+// below is the machine store's, with no extra read. A profile's own session store
+// is registered by opencodeProfileStores.ts (loaded only once a profile exists).
+const profileStores = new Map<string, string>();
+// Which store a session was seen in, so a read of that session asks its own store.
+// Only a profile store's sessions are kept (the machine store is the fallback).
+const sessionStores = new Map<string, string>();
+const MAX_SESSION_STORES = 20_000;
+
+/** Who runs a profile store's watcher: the daemon, which wires it to its sync pass. Without one (any other
+ *  process that collects the profile inventory) no profile store is watched. */
+export type OpencodeStoreHost = { register(watcher: OpencodeStorageWatcher): void | (() => void); log(line: string): void };
+let storeHost: OpencodeStoreHost | null = null;
+// The profile ids the inventory last found. A host that arrives after that collection (the daemon's first
+// heartbeat collects before its watchers are wired) starts them now, not at the next collection.
+let knownProfileIds: string[] = [];
+export function rememberOpencodeProfileIds(ids: string[]): void { knownProfileIds = ids; }
+export function setOpencodeStoreHost(host: OpencodeStoreHost | null): void {
+  storeHost = host;
+  if (!host || knownProfileIds.length === 0) return;
+  void import("./opencodeProfileStores.js")
+    .then((stores) => stores.reconcileOpencodeProfileStores(knownProfileIds, host))
+    .catch(() => {}); // a watcher that cannot start is logged by id there
+}
+export function opencodeStoreHost(): OpencodeStoreHost | null { return storeHost; }
+
+/** Make `dbPath` a profile's session store. */
+export function registerOpencodeStore(dbPath: string, profileId: string): void {
+  profileStores.set(dbPath, profileId);
+}
+
+// Sessions that lived in a profile's store when the profile was removed from this machine (session id -> profile id).
+// Without it the holder is gone with the store, a session whose server row names no profile looks like the machine's
+// own, and a resume rebuilds it into the machine's store on the machine's login. Persisted beside the poll mtimes (it
+// must outlive a daemon restart), capped, and emptied of a session the moment a store holds it again.
+const removedProfileSessions = rebindingStore<string>(() => codecastPath("opencode-removed-profile-sessions.json"));
+const MAX_REMOVED_PROFILE_SESSIONS = 2_000;
+// `cast opencode profile remove` runs in a terminal and writes this file from another process, so a read that may be the
+// running daemon's looks at the file's mtime first (one stat) and picks up what it holds.
+function removedProfileSessionsNow() {
+  const store = removedProfileSessions();
+  store.reloadIfChanged();
+  return store;
+}
+
+/** The profile a session lived in before the profile was removed from this machine, or null. */
+export function removedOpencodeProfileOfSession(sessionId: string): string | null {
+  return removedProfileSessionsNow().get(sessionId) ?? null;
+}
+
+/** Put sessions on the removed list (oldest first, so the newest stay), then drop the oldest past the cap, once. */
+export function rememberRemovedProfileSessions(sessionIds: string[], profileId: string): void {
+  const gone = removedProfileSessionsNow();
+  for (const sessionId of sessionIds) {
+    gone.delete(sessionId); // re-insert: the oldest entry is the first to go
+    gone.set(sessionId, profileId);
+  }
+  const ids = Object.keys(gone.getAll());
+  for (const old of ids.slice(0, Math.max(0, ids.length - MAX_REMOVED_PROFILE_SESSIONS))) gone.delete(old);
+}
+
+/** The newest session ids a profile's store file holds (at most the removed list's cap), oldest first, read-only the way
+ *  every OpenCode store is. null when the file is there but cannot be read; [] when there is none. */
+export function opencodeStoreSessionIds(dbPath: string): string[] | null {
+  if (!fs.existsSync(dbPath)) return [];
+  const db = openDb(dbPath);
+  if (!db) return null;
+  try {
+    return db.query<{ id: string }, [number]>("SELECT id FROM session ORDER BY time_updated DESC LIMIT ?").all(MAX_REMOVED_PROFILE_SESSIONS).map((row) => row.id).reverse();
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+/** Forget a profile's store and every session remembered in it. `removed`: the profile is gone from this machine (not
+ *  a daemon shutting down or a watcher that failed to start), so its sessions are kept in the removed list. */
+export function unregisterOpencodeStore(dbPath: string, removed = false): void {
+  const profileId = profileStores.get(dbPath);
+  if (!profileStores.delete(dbPath)) return;
+  const ids: string[] = [];
+  for (const [sessionId, store] of sessionStores) {
+    if (store !== dbPath) continue;
+    sessionStores.delete(sessionId);
+    ids.push(sessionId);
+  }
+  if (removed && profileId !== undefined) rememberRemovedProfileSessions(ids, profileId);
+}
+
+/** Remember that a session lives in a registered profile store. Anything else is ignored. */
+export function rememberOpencodeStore(sessionId: string, dbPath: string): void {
+  if (!profileStores.has(dbPath)) return;
+  if (removedProfileSessions().has(sessionId)) removedProfileSessions().delete(sessionId); // a restored profile holds it again
+  sessionStores.delete(sessionId); // re-insert: the oldest entry is the first to go
+  sessionStores.set(sessionId, dbPath);
+  if (sessionStores.size > MAX_SESSION_STORES) sessionStores.delete(sessionStores.keys().next().value as string);
+}
+
+/** The profile stores being watched, as [db path, profile id]. */
+export function registeredOpencodeStores(): [string, string][] {
+  return [...profileStores];
+}
+
+/** Absolute path to the store that holds a session: the profile store it was seen
+ *  in, else opencode's machine store (from the registry descriptor). With no
+ *  session id it is the machine store. */
+export function opencodeDbPath(sessionId?: string): string {
+  const own = sessionId ? sessionStores.get(sessionId) : undefined;
+  return own !== undefined && profileStores.has(own) ? own : machineOpencodeDbPath();
+}
+
+/** The profile a session's store belongs to, or null for the machine store. A pass that heard the session from a
+ *  store names it in `dbPath`; a read with no event asks where the session was last seen. */
+export function opencodeStoreProfileId(sessionId: string, dbPath?: string): string | null {
+  return profileStores.get(dbPath ?? opencodeDbPath(sessionId)) ?? null;
+}
+
+/** Key of a session's synced count: the same id in two stores (a profile seeded with a copy of the machine store)
+ *  keeps a count per store. */
+export function opencodeCountKey(dbPath: string, sessionId: string): string {
+  return `${dbPath}\0${sessionId}`;
+}
+
+/** True when a started launch ran under the profile whose store `storeProfile` names (null: the machine's own
+ *  OpenCode). A launch carries no profile field unless it ran under one, so absent means the machine. A watcher
+ *  binds a fresh session to a started launch by cwd, and only to a launch of its own store's profile: a profile
+ *  pane and a machine pane in one cwd never swap conversations. */
+export function launchedInOpencodeStore(launch: { opencodeProfile?: string }, storeProfile: string | null): boolean {
+  return (launch.opencodeProfile ?? null) === storeProfile;
+}
+
 const openDb = openOpencodeDb;
 
-
-/** True when a session exists in the opencode DB — the existence check
- *  findSessionFile uses to claim a `ses_*` id as opencode's. */
-export function sessionExistsInOpencodeDb(sessionId: string, dbPath: string = opencodeDbPath()): boolean {
+function dbHasSession(dbPath: string, sessionId: string): boolean {
   const db = openDb(dbPath);
   if (!db) return false;
   try {
@@ -66,10 +195,48 @@ export function sessionExistsInOpencodeDb(sessionId: string, dbPath: string = op
   }
 }
 
+// Sessions the last look found in no store, with the stores' mtimes at that look: the same miss asked again while
+// no store moved answers without opening every profile db.
+const missedSessions = new Map<string, string>();
+const MAX_MISSED_SESSIONS = 1_000;
+
+function storesSignature(stores: string[]): string {
+  const parts: string[] = [];
+  for (const store of stores) {
+    for (const file of [store, store + "-wal"]) {
+      try { parts.push(`${file}:${fs.statSync(file).mtimeMs}`); } catch { parts.push(`${file}:-`); }
+    }
+  }
+  return parts.join("|");
+}
+
+/** True when a session exists in the opencode DB — the existence check
+ *  findSessionFile uses to claim a `ses_*` id as opencode's. Without a `dbPath` it
+ *  looks in the session's own store, then the machine store, then each profile store
+ *  (a profile's sessions are found before their watcher has reported them), and
+ *  remembers a profile store that has it. */
+export function sessionExistsInOpencodeDb(sessionId: string, dbPath?: string): boolean {
+  if (dbPath !== undefined) return dbHasSession(dbPath, sessionId);
+  const own = opencodeDbPath(sessionId);
+  if (dbHasSession(own, sessionId)) return true;
+  if (profileStores.size === 0) return false;
+  const signature = storesSignature([own, ...[...profileStores.keys()].filter((store) => store !== own)]);
+  if (missedSessions.get(sessionId) === signature) return false;
+  for (const [store] of profileStores) {
+    if (store === own || !dbHasSession(store, sessionId)) continue;
+    rememberOpencodeStore(sessionId, store);
+    return true;
+  }
+  missedSessions.delete(sessionId);
+  missedSessions.set(sessionId, signature);
+  if (missedSessions.size > MAX_MISSED_SESSIONS) missedSessions.delete(missedSessions.keys().next().value as string);
+  return false;
+}
+
 /** The cwd an opencode session ran in — used to bind a freshly launched session to
  *  its pending started-tmux conversation (matchStartedConversation's cwd fallback).
  *  The DB's session.directory is the authoritative, NOT-NULL cwd. */
-export function resolveOpencodeSessionCwd(sessionId: string, dbPath: string = opencodeDbPath()): string | undefined {
+export function resolveOpencodeSessionCwd(sessionId: string, dbPath: string = opencodeDbPath(sessionId)): string | undefined {
   const db = openDb(dbPath);
   if (!db) return undefined;
   try {
@@ -92,7 +259,7 @@ export function resolveOpencodeSessionCwd(sessionId: string, dbPath: string = op
  * string→ParsedMessage[] function. The row id (primary key) is injected back into
  * each message/part object, since opencode stores it as the column, not inside `data`.
  */
-export function assembleOpencodeSession(sessionId: string, dbPath: string = opencodeDbPath()): string | null {
+export function assembleOpencodeSession(sessionId: string, dbPath: string = opencodeDbPath(sessionId)): string | null {
   const db = openDb(dbPath);
   if (!db) return null;
   try {
@@ -162,6 +329,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
   private lastMtime = 0;
   private errorCount = 0;
   private pollInFlight = false;
+  private stopped = false;
   private worker: Worker | null = null;
   private workerSeq = 0;
   private readonly injectedQuery?: (dbPath: string, watermark: number) => OpencodeDelta | Promise<OpencodeDelta>;
@@ -180,6 +348,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
 
   start(): void {
     if (this.pollTimer) return;
+    this.stopped = false;
     // Resume from where the previous daemon left off. 0 on the first-ever run, which
     // makes the first poll emit every existing session (`time_updated > 0`) — the
     // one-time backfill; thereafter this is the last persisted high-water mark.
@@ -194,6 +363,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -223,6 +393,8 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
     this.lastMtime = mtime;
     try {
       const { globalMax, sessionIds } = await this.queryDelta(this.watermark);
+      // A watcher stopped while its query ran (its profile was removed) emits nothing and keeps no new position.
+      if (this.stopped) return;
       // Absorb any wal touch our own open caused so the next tick does not
       // treat it as a real write and query again.
       this.lastMtime = this.storeMtime() || mtime;
@@ -296,7 +468,8 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
   }
 
   private emitSession(sessionId: string): void {
-    const event: TranscriptDirEvent = { sessionId, filePath: sessionId, eventType: "change" };
+    // The event names the store it came from: a pass reads that store, whatever a session id was last seen in.
+    const event: TranscriptDirEvent = { sessionId, filePath: sessionId, eventType: "change", store: this.dbPath };
     this.emit("session", event);
   }
 }

@@ -27,16 +27,20 @@ import * as fs from "fs";
 import * as path from "path";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isClaudeCommand, type ProcRow } from "./processTable.js";
+import { FLEET_GATE_ACCOUNT, type FleetState } from "./ccFleetState.js";
 
-/** One live claude pane: the tmux session name, and the saved profile it was
- *  launched under (absent = the machine's keychain login). */
+/** One live claude pane: the tmux session name, the saved profile it was
+ *  launched under (absent = the machine's keychain login), and when this
+ *  daemon saw it launch (absent = adopted from tmux, launch time unknown). */
 export interface LiveClaudeSession {
   id: string;
   account?: string;
+  since?: number;
 }
 
 interface GateEntry {
   account?: string;
+  since?: number;
   /** Restored from disk and not yet seen in a live tmux list. Holds the gate
    *  closed until a reconcile either confirms or releases it. */
   unconfirmed?: boolean;
@@ -99,7 +103,11 @@ export function hasLiveClaudeOnActiveCredential(): boolean {
 
 /** Every pane the gate believes is live, newest state first for logging. */
 export function liveClaudeSessions(): LiveClaudeSession[] {
-  return [...live.entries()].map(([id, entry]) => ({ id, ...(entry.account ? { account: entry.account } : {}) }));
+  return [...live.entries()].map(([id, entry]) => ({
+    id,
+    ...(entry.account ? { account: entry.account } : {}),
+    ...(entry.since !== undefined ? { since: entry.since } : {}),
+  }));
 }
 
 /** Called when the last live claude on the keychain login goes away. The
@@ -117,8 +125,8 @@ function notifyIfDrained(hadHolders: boolean): void {
 
 /** A claude pane just started. `account` is the saved profile it was launched
  *  under, the same value accountSourcePrefix exports as CODECAST_CC_ACCOUNT. */
-export function markClaudeSessionLive(id: string, account?: string): void {
-  live.set(id, account ? { account } : {});
+export function markClaudeSessionLive(id: string, account?: string, now = Date.now()): void {
+  live.set(id, { ...(account ? { account } : {}), since: now });
   void persist();
 }
 
@@ -149,7 +157,9 @@ export function reconcileLiveClaudeSessions(alive: readonly LiveClaudeSession[])
   const seen = new Set<string>();
   for (const session of alive) {
     seen.add(session.id);
-    live.set(session.id, session.account ? { account: session.account } : {});
+    // The launch time is this daemon's own record; the tmux list cannot carry it.
+    const since = live.get(session.id)?.since;
+    live.set(session.id, { ...(session.account ? { account: session.account } : {}), ...(since !== undefined ? { since } : {}) });
   }
   for (const id of [...live.keys()]) if (!seen.has(id)) live.delete(id);
   void persist();
@@ -203,8 +213,9 @@ export async function seedLiveClaudeSessions(): Promise<LiveClaudeSession[]> {
   for (const session of Array.isArray(parsed?.sessions) ? parsed.sessions : []) {
     if (!session || typeof session.id !== "string" || !session.id) continue;
     const account = typeof session.account === "string" && session.account ? session.account : undefined;
-    live.set(session.id, { ...(account ? { account } : {}), unconfirmed: true });
-    restored.push({ id: session.id, ...(account ? { account } : {}) });
+    const since = typeof session.since === "number" ? session.since : undefined;
+    live.set(session.id, { ...(account ? { account } : {}), ...(since !== undefined ? { since } : {}), unconfirmed: true });
+    restored.push({ id: session.id, ...(account ? { account } : {}), ...(since !== undefined ? { since } : {}) });
   }
   return restored;
 }
@@ -251,4 +262,22 @@ export async function resetLiveClaudeGate(): Promise<void> {
   drainListeners.clear();
   activeProfileResolver = () => undefined;
   await persist();
+}
+
+/** Whether a claude launched on the fleet store at `launchedAt` runs on the
+ *  account the store carries now. A running Claude Code keeps the credential it
+ *  started with, so a pane launched before the store last changed account still
+ *  spends the old one: a continue into it retries the account it parked on. An
+ *  unknown launch time counts as before the change; an unknown change time
+ *  (an older state file) as no change. */
+export function launchedOnCurrentFleet(launchedAt: number | undefined, state: FleetState | null): boolean {
+  if (state?.profile_since === undefined) return true;
+  return launchedAt !== undefined && launchedAt >= state.profile_since;
+}
+
+/** Whether a live pane runs on the account the fleet store carries now: it
+ *  launched on the store (the live gate's account for it) since the store last
+ *  changed account. A pane the gate has no record of may hold any account. */
+export function paneOnCurrentFleet(pane: { account?: string; since?: number } | undefined, state: FleetState | null): boolean {
+  return pane?.account === FLEET_GATE_ACCOUNT && launchedOnCurrentFleet(pane.since, state);
 }

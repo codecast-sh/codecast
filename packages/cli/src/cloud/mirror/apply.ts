@@ -1,3 +1,4 @@
+import { commandOf, entryArgv } from "../../bunIsolation.js";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -9,7 +10,7 @@ import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
-import { isAgentRuntimePath, isDefaultExcluded } from "./discovery.js";
+import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
 import {
   dropCodecastHooks, filterHookItem, findAllOwnedSections, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
   type HookGroup, type MirrorKind, type TomlTable,
@@ -934,6 +935,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         result.unchanged++;
         continue;
       }
+      if (isHostLinkedCommand(home, file.path)) { result.unchanged++; continue; }
       const dest = destinationRelative(home, file.path, file.kind, projectRoots);
       const abs = path.join(home, dest);
       const current = VERBATIM_KINDS.includes(file.kind) && hashIfRegular(abs) === file.sha256 ? file.bytes : readIfRegular(abs);
@@ -1255,7 +1257,7 @@ export function runHostRefresh(home: string): void {
   const entry = process.argv[1];
   if (entry) {
     const sourceEntry = /\.(?:[cm]?js|ts)$/.test(entry) && !entry.startsWith("/$bunfs/") && !entry.includes("~BUN/");
-    const result = spawnSync(process.execPath, [...(sourceEntry ? [entry] : []), "snippets-refresh"], {
+    const result = spawnSync(...commandOf([...(sourceEntry ? entryArgv(process.execPath, entry) : [process.execPath]), "snippets-refresh"]), {
       env: { ...process.env, HOME: home, CODECAST_NO_AUTO_UPDATE: "1" }, stdio: "ignore", timeout: 120_000,
     });
     if (result.error || result.status !== 0) throw new Error(`snippets-refresh failed (${result.status ?? result.error?.message ?? "signal"})`);

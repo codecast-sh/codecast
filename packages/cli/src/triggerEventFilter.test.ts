@@ -60,6 +60,28 @@ describe("buildEventFilter", () => {
     expect(errors[1]).toContain("--channel only narrows");
   });
 
+  test("mail is narrowed by --from, --mail-thread and --lane, and by nothing else", async () => {
+    expect(await buildEventFilter("mail", { from: " ada@lovelace.org " }, noCheckout)).toEqual({ event_type: "mail", from: "ada@lovelace.org" });
+    expect(await buildEventFilter("mail", { mailThread: "18c2", lane: "primary" }, noCheckout)).toEqual({ event_type: "mail", thread: "18c2", lane: "primary" });
+    expect(await buildEventFilter("mail", {}, noCheckout)).toEqual({ event_type: "mail" });
+    await expect(buildEventFilter("pr_opened", { from: "ada" }, noCheckout)).rejects.toThrow(/exit 1/);
+    expect(errors[0]).toContain("only narrow a mail event");
+    await expect(buildEventFilter("mail", { repo: "a/b" }, noCheckout)).rejects.toThrow(/exit 1/);
+  });
+
+  test("imessage is narrowed by a canonical --from handle and --chat, and by nothing else", async () => {
+    expect(await buildEventFilter("imessage", { from: "(555) 123-0001" }, noCheckout)).toEqual({ event_type: "imessage", from: "+15551230001" });
+    expect(await buildEventFilter("imessage", { from: " Bob@Example.com ", chat: " iMessage;+;chat123 " }, noCheckout)).toEqual({ event_type: "imessage", from: "bob@example.com", chat: "iMessage;+;chat123" });
+    expect(await buildEventFilter("imessage", {}, noCheckout)).toEqual({ event_type: "imessage" });
+    await expect(buildEventFilter("imessage", { from: "bob" }, noCheckout)).rejects.toThrow(/exit 1/);
+    expect(errors[0]).toContain("not a phone number or an email");
+    await expect(buildEventFilter("imessage", { lane: "primary" }, noCheckout)).rejects.toThrow(/exit 1/);
+    await expect(buildEventFilter("mail", { chat: "iMessage;+;chat123" }, noCheckout)).rejects.toThrow(/exit 1/);
+    expect(errors[2]).toContain("--chat only narrows an imessage event");
+    await expect(buildEventFilter("imessage", { repo: "a/b" }, noCheckout)).rejects.toThrow(/exit 1/);
+    expect(narrowingWithoutOn({ chat: "x" })).toBe("--chat");
+  });
+
   test("an event one typo away names the near match", async () => {
     await expect(buildEventFilter("pr_commentz", {}, noCheckout)).rejects.toThrow(/exit 1/);
     expect(errors[0]).toContain("Next step: did you mean pr_comment?");
@@ -73,5 +95,6 @@ describe("narrowingWithoutOn", () => {
     expect(narrowingWithoutOn({ on: "error_new", source: "web" })).toBeUndefined();
     expect(narrowingWithoutOn({})).toBeUndefined();
     expect(narrowingWithoutOn({ channel: "#intake" })).toBe("--channel");
+    expect(narrowingWithoutOn({ from: "ada" })).toBe("--from");
   });
 });

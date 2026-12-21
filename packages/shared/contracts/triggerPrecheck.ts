@@ -129,6 +129,12 @@ export function triggerPrecheckPassed(result: TriggerPrecheckResult): boolean {
   return !result.timedOut && !result.error && result.exitCode === 0;
 }
 
+/** Whether a skipped firing's gate never answered (timed out, could not start,
+ *  was killed, or the shell could not run the command) rather than saying no. */
+export function triggerPrecheckErrored(skip: { timed_out: boolean; exit_code?: number }): boolean {
+  return skip.timed_out || skip.exit_code === undefined || skip.exit_code === 126 || skip.exit_code === 127;
+}
+
 /** One line naming why a run was skipped — the reason stored on the trigger
  *  row and shown by `cast trigger log` and the trigger detail page. */
 export function describeTriggerPrecheckFailure(result: TriggerPrecheckResult): string {
@@ -167,4 +173,13 @@ export function triggerFiringSource(
  *  schedule's own firings spend a session on a guess, so only they are gated. */
 export function triggerPrecheckApplies(source: TriggerFiringSource): boolean {
   return source === "scheduled" || source === "recurring";
+}
+
+/** Whether a precheck gates a trigger's next firing, read from the row before
+ *  anything claims it. Only a machine can run the gate, so the server never
+ *  fires such a firing itself: a daemon claims it and runs the gate first, and
+ *  where no machine can (a hosted session, a project's trigger) the firing is
+ *  refused as a gate that could not run. A gate that has not run never fires. */
+export function triggerFiringGated(task: { precheck?: string | null; schedule_type?: string; requested_run_source?: string | null }): boolean {
+  return !!task.precheck?.trim() && triggerPrecheckApplies(triggerFiringSource(task.schedule_type, task.requested_run_source ?? undefined));
 }

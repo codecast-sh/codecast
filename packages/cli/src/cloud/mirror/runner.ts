@@ -3,9 +3,35 @@ import { isCloudMirrorEnabled } from "../../config/types.js";
 import { reachableRemoteHosts } from "../../browser/cloudHost.js";
 import { listScalewayHosts, type RemoteHost } from "../../remote/session-move.js";
 import { defaultDeps, MIRROR_STAMP_TIMEOUT_MS, pushMirrorToHostAsync, readRemoteMirrorStamp, runMirrorTick } from "./push.js";
-import { readProjectRegistrations, unregisterProjectContext } from "./projectRefresh.js";
+import { readProjectRegistrations, unregisterProjectContext, type ProjectRegistration } from "./projectRefresh.js";
+import { diskScope } from "../../servers/scope.js";
+import { DEFAULT_SERVER, resolveServerForFolder } from "../../servers/rules.js";
+import { readServerStore } from "../../servers/store.js";
 import { startMirrorScheduler } from "./scheduler.js";
 import { watchMirrorParent } from "./process.js";
+
+/**
+ * The projects whose context may go to a cloud host. A cloud host belongs to
+ * the default server's account, so a project under a folder another server's
+ * rule owns is not mirrored to it: the refusal names the server, and the
+ * project keeps its registration for the day the rule changes.
+ */
+export function homeProjectsOnly(rows: ProjectRegistration[], log: (message: string) => void, warned: Set<string> = new Set()): ProjectRegistration[] {
+  const scope = diskScope();
+  if (scope.open) return rows;
+  const rules = readServerStore().rules;
+  return rows.filter((row) => {
+    if (scope.folder(row.sourceRoot)) return true;
+    if (!warned.has(row.sourceRoot)) {
+      warned.add(row.sourceRoot);
+      const owner = resolveServerForFolder(rules, row.sourceRoot);
+      log(`[MIRROR] ${row.sourceRoot} is set to ${owner === DEFAULT_SERVER ? "the default server" : `server ${owner}`}, and cloud hosts belong to the default server, so its context is not mirrored to ${row.host}`);
+    }
+    return false;
+  });
+}
+
+const refusedHomeProjects = new Set<string>();
 
 export function startStandaloneMirror(opts: {
   listHosts?: () => Promise<RemoteHost[]>;
@@ -32,7 +58,7 @@ export function startStandaloneMirror(opts: {
           tick.signal?.throwIfAborted();
           return hosts;
         }),
-        readProjects: (host) => readProjectRegistrations(host, opts.projectsFile),
+        readProjects: (host) => homeProjectsOnly(readProjectRegistrations(host, opts.projectsFile), log, refusedHomeProjects),
         retireProjects: async (host, roots) => { for (const root of roots) await unregisterProjectContext(host, root, { file: opts.projectsFile }); },
         push: (host, bytes) => pushMirrorToHostAsync(host, bytes, { signal: tick.signal, command: opts.pushCommand }),
         readStamp: (host) => readRemoteMirrorStamp(host, MIRROR_STAMP_TIMEOUT_MS, tick.signal, opts.verifyCommand),

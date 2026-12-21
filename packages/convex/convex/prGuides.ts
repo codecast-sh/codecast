@@ -8,6 +8,7 @@ import { v, ConvexError } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { action, internalMutation, query } from "./functions";
 import { internal } from "./_generated/api";
+import { getPullRequest } from "./lib/prParts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessPullRequest } from "./lib/access";
 import { changeGuideStepValidator } from "./lib/changeGuideValidator";
@@ -56,7 +57,7 @@ export const forPr = query({
 export const begin = internalMutation({
   args: { pr_id: v.id("pull_requests"), user_id: v.id("users") },
   handler: async (ctx, args): Promise<{ guide_id: Id<"pr_guides">; team_id: Id<"teams">; input: PrGuideInput }> => {
-    const pr = await ctx.db.get(args.pr_id);
+    const pr = await getPullRequest(ctx, args.pr_id, ["files"]);
     if (!pr || !(await canAccessPullRequest(ctx, args.user_id, pr))) throw new ConvexError("Pull request not found or access denied.");
     const files = pr.files ?? [];
     if (!files.length) throw new ConvexError("No file changes have been synced for this pull request yet.");

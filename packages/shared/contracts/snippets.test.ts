@@ -10,6 +10,7 @@ import {
   GUIDANCE_SECTION_MAX_CHARS,
   renderGuidanceFile,
   stubSectionBody,
+  LIMITS_SNIPPET,
 } from "./snippets";
 import { MESSAGING_POLICIES } from "./messagingPolicy";
 
@@ -107,9 +108,19 @@ describe("delegated worker guidance", () => {
   it("keeps worker briefs and labeled launches out of the inbox", () => {
     expect(FORKS_SNIPPET).toContain("cast spawn --subagent -- - - <<'EOF'");
     const guide = guideText(snippetBySlug("forks")!);
-    expect(guide).toContain('cast spawn --subagent --label rollout "<task>" "<task>"');
     expect(guide).toContain("A label or a task/plan binding does not nest it");
     expect(FORKS_SNIPPET).not.toContain("Use it to hand off self-contained work — a parallel audit");
+  });
+
+  it("labels only what the human asked for or two or more sessions watched together", () => {
+    // Agents coined a label per spawn, mostly for --subagent workers that
+    // label counts skip, and people spent their time deleting labels holding
+    // zero or one session.
+    const guide = guideText(snippetBySlug("forks")!);
+    expect(guide).toContain("two or more independent inbox sessions");
+    expect(guide).toContain("Never label a single session or `--subagent` workers");
+    expect(guide).not.toMatch(/--subagent --label/);
+    expect(FORKS_SNIPPET).not.toContain("--label");
   });
 });
 
@@ -145,5 +156,15 @@ describe("guidance size", () => {
       expect(file.includes(ref.trim())).toBe(false);
       expect(topic.section!.body).toContain(`cast guide ${topic.slug}`);
     }
+  });
+});
+
+describe("usage limits guidance", () => {
+  it("speaks of Claude accounts only: `cast usage --all` also lists other providers, which are not switch targets", () => {
+    expect(LIMITS_SNIPPET).toContain("`cast usage --all` shows the Claude pool's headroom");
+    expect(LIMITS_SNIPPET).toContain("while a Claude account has headroom");
+    expect(LIMITS_SNIPPET).toContain("shows every Claude account spent");
+    expect(LIMITS_SNIPPET).not.toContain("shows every account spent");
+    expect(LIMITS_SNIPPET).not.toContain("shows the pool's headroom");
   });
 });

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { CalendarDays } from "lucide-react";
 import { useAction } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -6,7 +7,7 @@ import { useConnectGesture } from "../../lib/integrations";
 import { useInboxStore } from "../../store/inboxStore";
 import { useCalendarMeetings, useMeetingBotSettings } from "../../hooks/useCalendarMeetings";
 import { useMeetingBots } from "../../hooks/useMeetingBots";
-import { calendarMeetingWanted, MEETING_BOT_FINAL, type CalendarMeeting, type MeetingBot } from "../../store/meetingBotsSlice";
+import { calendarMeetingWanted, choiceAfterToggle, joinAllCovers, MEETING_BOT_FINAL, type CalendarMeeting, type MeetingBot } from "../../store/meetingBotsSlice";
 
 // The viewer's upcoming meetings from their Google Calendar, each with a
 // switch: on, a bot joins it (scheduled a day ahead, convex
@@ -31,6 +32,9 @@ const BOT_WORDS: Partial<Record<string, { words: string; tone: string }>> = {
   failed: { words: "Failed", tone: "text-sol-red" },
 };
 
+/** Meetings listed before "N more": the next few are the ones worth a glance. */
+const SHOWN = 3;
+
 /** "Today 3:00 PM", "Tomorrow 9:30 AM", "Thu 2:00 PM". */
 function whenOf(at: number, now = Date.now()): string {
   const d = new Date(at);
@@ -42,12 +46,14 @@ function whenOf(at: number, now = Date.now()): string {
   return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
-function MeetingRow({ meeting, joinAll, bot }: { meeting: CalendarMeeting; joinAll: boolean; bot: MeetingBot | null }) {
+export function MeetingRow({ meeting, joinAll, bot }: { meeting: CalendarMeeting; joinAll: boolean; bot: MeetingBot | null }) {
   const setChoice = useInboxStore((s) => s.setCalendarMeetingChoice);
   const wanted = calendarMeetingWanted(meeting, joinAll);
   const live = bot && !MEETING_BOT_FINAL.has(bot.status) ? BOT_WORDS[bot.status] : null;
-  // Back to following join-all when the switch lands on what join-all says.
-  const toggle = (on: boolean) => setChoice(meeting._id, on === joinAll ? null : on ? "on" : "off");
+  // Join all is on but leaves this one out: its platform gives the bot no
+  // chat to tell outside attendees they are recorded.
+  const skipped = joinAll && !meeting.choice && !joinAllCovers(meeting.platform);
+  const toggle = (on: boolean) => setChoice(meeting._id, choiceAfterToggle(on, meeting, joinAll));
   return (
     <li className="flex items-center gap-2 text-meta" data-calendar-meeting={wanted ? "on" : "off"}>
       <div className="min-w-0 flex-1">
@@ -59,6 +65,14 @@ function MeetingRow({ meeting, joinAll, bot }: { meeting: CalendarMeeting; joinA
             <span className={`truncate ${live.tone}`}>{live.words}</span>
           ) : (
             <span className="truncate">{PLATFORM[meeting.platform] ?? meeting.platform}</span>
+          )}
+          {!live && skipped && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate" data-tip="Webex and GoTo give the bot no chat to say it is recording. Switch it on to send one anyway.">
+                Off under Join all: no chat notice
+              </span>
+            </>
           )}
         </div>
       </div>
@@ -75,6 +89,7 @@ export function MeetingCalendarList() {
   const setJoinAll = useInboxStore((s) => s.setMeetingBotJoinAll);
   const getGoogleUrl = useAction(api.googleOAuth.getConnectUrl);
   const { busy, error, attempt, openMinted } = useConnectGesture();
+  const [all, setAll] = useState(false);
   if (!settings) return null;
 
   if (!connected) {
@@ -118,9 +133,16 @@ export function MeetingCalendarList() {
         <p className="mt-1.5 text-meta text-sol-text-dim">No meetings with a link this week</p>
       ) : (
         <ul className="mt-2 flex flex-col gap-2">
-          {meetings.slice(0, 12).map((m) => (
+          {meetings.slice(0, all ? 12 : SHOWN).map((m) => (
             <MeetingRow key={m._id} meeting={m} joinAll={joinAll} bot={m.meet_id ? botByMeet.get(m.meet_id) ?? null : null} />
           ))}
+          {meetings.length > SHOWN && (
+            <li>
+              <button type="button" onClick={() => setAll(!all)} className="text-meta text-sol-text-dim hover:text-sol-text">
+                {all ? "Show fewer" : `${Math.min(meetings.length, 12) - SHOWN} more`}
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </div>

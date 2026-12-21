@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import {
+  antigravityLastModel,
   antigravityUserRequest,
   classifyAntigravityTranscriptTail,
   parseAntigravityTranscript,
@@ -9,6 +10,8 @@ import {
 import {
   antigravityCwdFromWorkspaceUris,
   antigravityDataDirFromTranscript,
+  antigravityOpenFileCandidates,
+  antigravitySessionIdFromOpenFile,
   antigravitySessionIdFromPath,
 } from "./antigravityPaths.js";
 import { parseTranscriptFor } from "./parser.js";
@@ -139,6 +142,38 @@ describe("parseAntigravityTranscript", () => {
     expect(antigravityUserRequest("<USER_REQUEST>\n  fix it\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>")).toBe("fix it");
     expect(antigravityUserRequest("plain prompt")).toBe("plain prompt");
   });
+
+  test("normalizes multi-edit, empty-string deletions, update_steps, ask_question, and error/canceled tool results", () => {
+    const content = [
+      row({
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-xhigh",
+        tool_calls: [
+          { name: "edit_file", args: { Path: "/r/a.ts", Edits: [{ Target: "old1", Replacement: "new1" }, { Target: "drop", Replacement: "" }] } },
+          { name: "edit_file", args: { Path: "/r/b.ts", Target: "remove-me", Replacement: "" } },
+          { name: "update_steps", args: { steps: [{ title: "Fix bug", status: "done" }, { title: "Run tests", status: "in_progress" }] } },
+          { name: "ask_question", args: { questions: [{ question: "Which target?", options: ["Web", "Mobile"], is_multi_select: true }] } },
+        ],
+      }),
+      row({ step_index: 1, type: "GENERIC", status: "DONE", content: "ok" }),
+      row({ step_index: 2, type: "GENERIC", status: "ERROR", content: "", error: "file does not exist" }),
+      row({ step_index: 3, type: "GENERIC", status: "CANCELED", content: "Step was canceled" }),
+    ].join("\n") + "\n";
+    const [m] = parseAntigravityTranscript(content);
+    expect(m!.toolCalls!.map(({ name, input }) => ({ name, input }))).toEqual([
+      { name: "MultiEdit", input: { file_path: "/r/a.ts", edits: [{ old_string: "old1", new_string: "new1" }, { old_string: "drop", new_string: "" }] } },
+      { name: "Edit", input: { file_path: "/r/b.ts", old_string: "remove-me", new_string: "" } },
+      { name: "TodoWrite", input: { todos: [{ id: "1", content: "Fix bug", status: "completed" }, { id: "2", content: "Run tests", status: "in_progress" }] } },
+      { name: "AskUserQuestion", input: { questions: [{ question: "Which target?", options: [{ label: "Web" }, { label: "Mobile" }], multiSelect: true }] } },
+    ]);
+    expect(m!.toolResults).toEqual([
+      { toolUseId: "agy-t0-0", content: "ok" },
+      { toolUseId: "agy-t0-1", content: "file does not exist", isError: true },
+      { toolUseId: "agy-t0-2", content: "Step was canceled", isError: true },
+    ]);
+    expect(antigravityLastModel(content)).toBe("gemini-4-neon-xhigh");
+  });
 });
 
 describe("classifyAntigravityTranscriptTail", () => {
@@ -155,7 +190,12 @@ describe("classifyAntigravityTranscriptTail", () => {
     expect(classifyAntigravityTranscriptTail(row({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "notice" }))).toBe("active");
   });
 
-  test("an error ends the turn; nothing readable is unknown", () => {
+  test("a canceled step ends the turn; checkpoints are skipped; an error ends the turn; nothing readable is unknown", () => {
+    expect(classifyAntigravityTranscriptTail(row({ step_index: 0, type: "GENERIC", status: "CANCELED", content: "Step was canceled" }))).toBe("idle");
+    expect(classifyAntigravityTranscriptTail(
+      row({ step_index: 0, type: "PLANNER_RESPONSE", content: "done" }) + "\n" +
+      row({ step_index: 1, source: "SYSTEM", type: "CHECKPOINT", content: "summary" }),
+    )).toBe("idle");
     expect(classifyAntigravityTranscriptTail(row({ step_index: 0, source: "SYSTEM", type: "ERROR_MESSAGE", error: "x" }))).toBe("idle");
     expect(classifyAntigravityTranscriptTail("")).toBe("unknown");
     expect(classifyAntigravityTranscriptTail('{"torn')).toBe("unknown");
@@ -173,6 +213,20 @@ describe("antigravity paths", () => {
     expect(antigravitySessionIdFromPath(`${root}/brain/${id}/.system_generated/logs/chunks/transcript_full/00000000.jsonl`)).toBeNull();
     expect(antigravitySessionIdFromPath(`${root}/brain/x;rm -rf ~/.system_generated/logs/transcript_full.jsonl`)).toBeNull();
     expect(antigravitySessionIdFromPath(`${root}/brain/not-a-uuid/.system_generated/logs/transcript_full.jsonl`)).toBeNull();
+  });
+
+  test("open-file helpers identify live agy presence locks and conversation databases", () => {
+    expect(antigravityOpenFileCandidates(id, "/Users/me")).toEqual([
+      `${root}/presence/${id}.lock`,
+      `${root}/conversations/${id}.db`,
+    ]);
+    expect(antigravityOpenFileCandidates("not-a-uuid", "/Users/me")).toEqual([]);
+    expect(antigravitySessionIdFromOpenFile(`${root}/presence/${id}.lock`)).toBe(id);
+    expect(antigravitySessionIdFromOpenFile(`${root}/conversations/${id}.db`)).toBe(id);
+    expect(antigravitySessionIdFromOpenFile(`${root}/conversations/${id}.db-shm`)).toBe(id);
+    expect(antigravitySessionIdFromOpenFile(`${root}/brain/${id}`)).toBe(id);
+    expect(antigravitySessionIdFromOpenFile(`${root}/conversation_summaries.db`)).toBeNull();
+    expect(antigravitySessionIdFromOpenFile(`/tmp/presence/${id}.lock`)).toBeNull();
   });
 
   test("the data dir is brain's parent, and only under brain", () => {

@@ -60,6 +60,9 @@ describe("resolving", () => {
     const wrong = readEnvFiles(["/w"], files({ "/w": "K=vault://stripe-test/password\n" })).entries;
     expect(unresolvedRefs(wrong, [meta("stripe-test", "key")])).toEqual(["K: stripe-test is a key, which has no password. Use vault://stripe-test/value"]);
     expect(unresolvedRefs(entries, [])[0]).toBe("KEY: no secret stripe-test in your Vault. Ask for it: cast vault request stripe-test --env KEY --why \"<task>\"");
+    // Locked: restricted to others, so the reference names who has it and how to ask.
+    const locked = { ...meta("stripe-test", "key"), status: "locked" as const, access: { team: "none" as const, grants: [{ to: { user: "u2" }, role: "manage" as const, name: "Ana" }] } };
+    expect(unresolvedRefs(entries, [locked])[0]).toBe('KEY: stripe-test is restricted to Ana (managed by Ana): if your task needs it, ask with cast vault request stripe-test --why "<what for>"');
   });
 
   test("a reference to a name in two workspaces stops the run unless the repo's workspace settles it", () => {

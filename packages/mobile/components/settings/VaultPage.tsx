@@ -1,7 +1,8 @@
 // The Vault on the phone: the team's and the viewer's secrets as metadata,
 // open requests on top with a masked field to fill each one, and a sheet with
 // a secret's details and recent activity. A typed value lives in this screen's
-// state and goes straight to secrets.fulfill; it never reaches the store.
+// state and goes straight to secrets.fulfill; it never reaches the store. A
+// secret restricted to others is locked: a lock and who has access, nothing else.
 import React, { useState } from 'react';
 import { Modal, ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
@@ -14,6 +15,27 @@ import { EntityPill } from '@/components/EntityPill';
 import { formatRelativeTime } from '@/components/sessionFormat';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { SettingsScroll, SettingsGroup, settingsStyles } from './SettingsUI';
+import { splitLinks } from '@codecast/shared/contracts/textLinks';
+import { openInBrowser } from '@/lib/links';
+import { accessChip, accessLines, accessWho, isLocked, lockedLast } from '@/lib/vaultAccess';
+
+/** A request's why with the outside pages it names (a host, a URL) pressable: where the key lives opens in the browser. */
+function WhyText({ text }: { text: string }) {
+  const Theme = useTheme();
+  return (
+    <>
+      {splitLinks(text).map((p, i) =>
+        p.href ? (
+          <RNText key={i} style={{ color: Theme.blue, textDecorationLine: 'underline' }} onPress={() => void openInBrowser(p.href!)}>
+            {p.text}
+          </RNText>
+        ) : (
+          <React.Fragment key={i}>{p.text}</React.Fragment>
+        ),
+      )}
+    </>
+  );
+}
 
 const KIND_ICON: Record<SecretKind, React.ComponentProps<typeof Feather>['name']> = { key: 'key', login: 'user', file: 'file-text', signin: 'globe' };
 
@@ -45,10 +67,11 @@ export function VaultPage() {
   // draft) stays until fulfill answers, so a refusal can be shown and retried.
   const [filling, setFilling] = useState<string | null>(null);
   const held = (r: SecretMeta) => r._id === filling;
-  const requests = rows.filter((r) => r.status === 'requested' || held(r));
-  const ready = rows.filter((r) => r.status !== 'requested' && !held(r));
-  const teamRows = ready.filter((r) => r.workspace === team);
-  const mine = ready.filter((r) => r.workspace === personal);
+  // A stored secret an agent asked to have replaced waits on the person too: its fill replaces the value in place.
+  const requests = rows.filter((r) => r.status === 'requested' || !!r.renewal || held(r));
+  const ready = rows.filter((r) => r.status !== 'requested' && !r.renewal && !held(r));
+  const teamRows = lockedLast(ready.filter((r) => r.workspace === team));
+  const mine = lockedLast(ready.filter((r) => r.workspace === personal));
   const openRow = (r: SecretMeta) => setOpenRef(r.short_id || r._id);
 
   return (
@@ -77,25 +100,68 @@ export function VaultPage() {
           </SettingsGroup>
         )}
       </SettingsScroll>
-      <SecretSheet row={open} missing={missing ? openRef : null} scope={open ? (open.workspace === personal ? 'Only me' : teamName) : ''} onClose={() => setOpenRef(null)} />
+      <SecretSheet row={open} missing={missing ? openRef : null} scope={open ? (open.workspace === personal ? 'Only me' : teamName) : ''} teamName={teamName} onClose={() => setOpenRef(null)} />
     </>
+  );
+}
+
+/** A lock in the kind glyph's place: the viewer may not use this secret. */
+function LockGlyph() {
+  const Theme = useTheme();
+  return (
+    <RNView style={[styles.glyph, { backgroundColor: Theme.bgHighlight }]}>
+      <Feather name="lock" size={14} color={Theme.textMuted0} />
+    </RNView>
+  );
+}
+
+/** Who a restricted secret is open to: the first group or person, "+N" for the rest. */
+function AccessChip({ access }: { access: NonNullable<SecretMeta['access']> }) {
+  const Theme = useTheme();
+  const { first, more } = accessChip(access);
+  return (
+    <RNView style={styles.chip}>
+      <Feather name="lock" size={10} color={Theme.textMuted} />
+      <RNText style={styles.chipText} numberOfLines={1}>{first}</RNText>
+      {more > 0 ? <RNText style={[styles.chipText, { color: Theme.textMuted0 }]}>+{more}</RNText> : null}
+    </RNView>
   );
 }
 
 function SecretRow({ row, onPress }: { row: SecretMeta; onPress: () => void }) {
   const Theme = useTheme();
+  if (isLocked(row)) return <LockedRow row={row} onPress={onPress} />;
   const where = whereUsed(row);
   const used = [[...where.named, ...where.implied].join(' '), where.sites.join(', ')].filter(Boolean).join(' · ');
   return (
     <TouchableOpacity style={settingsStyles.row} onPress={onPress} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel={row.name}>
       <KindGlyph kind={row.kind} />
       <RNView style={[settingsStyles.rowText, { marginLeft: Spacing.md }]}>
-        <RNText style={settingsStyles.label} numberOfLines={1}>{row.name}</RNText>
+        <RNView style={styles.nameLine}>
+          <RNText style={[settingsStyles.label, { flexShrink: 1 }]} numberOfLines={1}>{row.name}</RNText>
+          {row.access ? <AccessChip access={row.access} /> : null}
+          {/* People who lost access hold this value: it is rotated on the Vault page. */}
+          {row.exposed ? <RNText style={[styles.chipText, { color: Theme.orange }]} numberOfLines={1}>Old value out</RNText> : null}
+        </RNView>
         {used ? <RNText style={settingsStyles.description} numberOfLines={1}>{used}</RNText> : null}
       </RNView>
       <RNText style={[styles.when, !row.last_used_at && { color: Theme.textMuted0 }]}>
         {row.last_used_at ? formatRelativeTime(row.last_used_at) : 'unused'}
       </RNText>
+    </TouchableOpacity>
+  );
+}
+
+/** A secret restricted to others: dimmed, a lock, and who has access. Its sheet holds only that. */
+function LockedRow({ row, onPress }: { row: SecretMeta; onPress: () => void }) {
+  const Theme = useTheme();
+  return (
+    <TouchableOpacity style={settingsStyles.row} onPress={onPress} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel={`${row.name}, locked`}>
+      <LockGlyph />
+      <RNView style={[settingsStyles.rowText, { marginLeft: Spacing.md }]}>
+        <RNText style={[settingsStyles.label, { color: Theme.textMuted }]} numberOfLines={1}>{row.name}</RNText>
+        {row.access ? <RNText style={settingsStyles.description} numberOfLines={1}>{accessWho(row.access)}</RNText> : null}
+      </RNView>
     </TouchableOpacity>
   );
 }
@@ -133,10 +199,14 @@ function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpen: () =
         <RNText style={[settingsStyles.label, { flex: 1 }]} numberOfLines={1}>{row.name}</RNText>
         <RNText style={styles.when}>{row.requested_by_name ?? ''}{row.requested_by_name ? ' · ' : ''}{formatRelativeTime(row.updated_at)}</RNText>
       </TouchableOpacity>
-      {row.requested_from_conversation || row.request_why ? (
+      {row.renewal ? (
+        <RNView style={styles.why}>
+          <RNText style={[styles.whyText, { color: Theme.orange }]}>New value · <WhyText text={row.renewal.why} /></RNText>
+        </RNView>
+      ) : row.requested_from_conversation || row.request_why ? (
         <RNView style={styles.why}>
           {row.requested_from_conversation ? <EntityPill id={row.requested_from_conversation} type="session" /> : null}
-          {row.request_why ? <RNText style={styles.whyText}>{row.request_why}</RNText> : null}
+          {row.request_why ? <RNText style={styles.whyText}><WhyText text={row.request_why} /></RNText> : null}
         </RNView>
       ) : null}
       {row.kind === 'signin' ? (
@@ -211,7 +281,7 @@ function SecretField({ value, onChange, placeholder, plain, multiline, contentTy
 
 /** A secret's metadata and its latest activity, in a sheet over the list. */
 /** A secret's details, or for a link no workspace of the viewer's holds (`missing`), its name and that it is not there. */
-function SecretSheet({ row, missing, scope, onClose }: { row: SecretMeta | undefined; missing: string | null; scope: string; onClose: () => void }) {
+function SecretSheet({ row, missing, scope, teamName, onClose }: { row: SecretMeta | undefined; missing: string | null; scope: string; teamName: string; onClose: () => void }) {
   const Theme = useTheme();
   return (
     <Modal visible={!!row || !!missing} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
@@ -230,12 +300,22 @@ function SecretSheet({ row, missing, scope, onClose }: { row: SecretMeta | undef
       ) : row ? (
         <RNView style={styles.sheet}>
           <RNView style={styles.sheetHead}>
-            <KindGlyph kind={row.kind} />
+            {isLocked(row) ? <LockGlyph /> : <KindGlyph kind={row.kind} />}
             <RNText style={styles.sheetTitle} numberOfLines={1}>{row.name}</RNText>
             <TouchableOpacity onPress={onClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} accessibilityLabel="Close">
               <Feather name="x" size={20} color={Theme.textMuted} />
             </TouchableOpacity>
           </RNView>
+          {isLocked(row) ? (
+            <ScrollView contentContainerStyle={styles.sheetBody}>
+              <SettingsGroup>
+                <Field label="Kind" value={`${KIND_LOOK[row.kind].label} · locked`} />
+                <Field label="Scope" value={scope} />
+                <Field label="You" value="No access" />
+              </SettingsGroup>
+              {row.access ? <AccessGroup access={row.access} teamName={teamName} /> : null}
+            </ScrollView>
+          ) : (
           <ScrollView contentContainerStyle={styles.sheetBody}>
             <SettingsGroup>
               <Field label="Kind" value={row.status === 'requested' ? `${KIND_LOOK[row.kind].label} · requested` : KIND_LOOK[row.kind].label} />
@@ -254,18 +334,29 @@ function SecretSheet({ row, missing, scope, onClose }: { row: SecretMeta | undef
               />
               <Field label="Reads" value={String(row.use_count ?? 0)} />
             </SettingsGroup>
+            {row.access ? <AccessGroup access={row.access} teamName={teamName} /> : null}
             <Activity row={row} />
           </ScrollView>
+          )}
         </RNView>
       ) : null}
     </Modal>
   );
 }
 
-function Field({ label, value, extra }: { label: string; value: string; extra?: React.ReactNode }) {
+/** Who has access to a restricted secret: everyone in the team, then each group and person, with their role. */
+function AccessGroup({ access, teamName }: { access: NonNullable<SecretMeta['access']>; teamName: string }) {
+  return (
+    <SettingsGroup title="Access">
+      {accessLines(access, teamName).map((l) => <Field key={l.who} label={l.who} value={l.role} wide />)}
+    </SettingsGroup>
+  );
+}
+
+function Field({ label, value, extra, wide }: { label: string; value: string; extra?: React.ReactNode; wide?: boolean }) {
   return (
     <RNView style={settingsStyles.row}>
-      <RNText style={[settingsStyles.label, styles.fieldLabel]}>{label}</RNText>
+      <RNText style={[settingsStyles.label, wide ? { flex: 1 } : styles.fieldLabel]} numberOfLines={1}>{label}</RNText>
       <RNView style={styles.fieldValue}>
         {extra}
         <RNText style={settingsStyles.detail} selectable>{value}</RNText>
@@ -325,6 +416,27 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   when: {
     fontSize: 13,
     color: Theme.textMuted,
+  },
+  nameLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    maxWidth: 140,
+    borderRadius: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.borderLight,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  chipText: {
+    fontSize: 11,
+    color: Theme.textMuted,
+    flexShrink: 1,
   },
   request: {
     paddingHorizontal: Spacing.lg,

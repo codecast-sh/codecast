@@ -1,8 +1,8 @@
-import { isOrphanOrSubagent } from "./inboxMembership";
 // A CLOSED session: the person's Close (web/phone), which stops an agent that
 // has nothing in flight without retiring it. Close writes inbox_closed_at equal
-// to the inbox_dismissed_at it stamps, and nothing else. The equality is the
-// marker: every un-hide clears inbox_dismissed_at and every other dismissal
+// to the inbox_dismissed_at it stamps (a set-aside close, and a closed session
+// a machine woke, write it equal to the stash stamp instead: isClosedHidden).
+// The equality is the marker: every un-hide clears inbox_dismissed_at and every other dismissal
 // writes a new stamp, so neither needs to know this field exists, and a stale
 // inbox_closed_at left behind is inert. A kill (inbox_killed_at) is not a close.
 export type ClosedFields = {
@@ -15,25 +15,89 @@ export function isClosedSession(row: ClosedFields): boolean {
   return row.inbox_closed_at != null && row.inbox_closed_at === row.inbox_dismissed_at && !row.inbox_killed_at;
 }
 
-/** Whether a hide of a lead takes this member of its nested group down: the
- *  one per-child rule the server's cascade, the server's aside scan and the
- *  web's optimistic close all apply (convex cleanup.ts / lib/closeAside, web
- *  store closeInDraft). `queued`: a message waits for it (the server's
- *  has_pending_messages, the web row's has_pending). */
-export function cascadeTakesDownRow(
-  child: ClosedFields & { inbox_stashed_at?: number | null; is_subagent?: boolean | null; parent_conversation_id?: unknown; [k: string]: any },
-  field: "inbox_dismissed_at" | "inbox_stashed_at",
-  opts: { forceKill?: boolean; close?: boolean; queued: boolean },
-): boolean {
-  // A stash takes only the members that are inbox rows of their own.
-  if (field === "inbox_stashed_at" && isOrphanOrSubagent(child as any)) return false;
-  // A quiet re-assert never re-kills.
-  if (child[field] && !opts.forceKill) return false;
-  // A close leaves a killed member alone (it is retired, nothing of it wakes),
-  // and a closed one with nothing queued (already stopped, its wakes kept).
-  if (opts.close && child.inbox_killed_at) return false;
-  if (opts.close && isClosedSession(child) && !opts.queued) return false;
-  return true;
+/** A closed session a machine wake (a trigger, a quiet send, another session's
+ *  message) has run out of sight: a hidden stash stamped with the close's own
+ *  stamp. A set-aside close (one in flight) writes the same shape. A person's
+ *  own "Stash and hide" stamps the stash anew, so it never reads as one. */
+export function isClosedHidden(row: ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null }): boolean {
+  return !!row.inbox_stash_hidden && row.inbox_closed_at != null && row.inbox_closed_at === row.inbox_stashed_at && !row.inbox_killed_at;
+}
+
+/** Either kind of close: one that stopped the agent (isClosedSession) or one
+ *  it runs out of sight under (isClosedHidden). */
+export function isClosedRow(row: ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null }): boolean {
+  return isClosedSession(row) || isClosedHidden(row);
+}
+
+/** A closed session stays in view while its agent waits on the person right
+ *  now: an open question or a permission prompt (the in-flight `awaiting`
+ *  fact). Close set it aside rather than stop it, and hiding the ask would
+ *  hide the one thing it needs. Once answered, the close holds again. */
+export function closeHeldByAsk(input: { awaitingInput: boolean; agentStatus?: string | null; messageCount: number }): boolean {
+  return input.messageCount > 0 && (input.awaitingInput || input.agentStatus === "permission_blocked");
+}
+
+/** Whether a closed session comes back when its woken turn pins done. Every
+ *  closed session comes back when it pins blocked, a trigger run completes
+ *  --needs-attention, or a person writes. An ordinary one also comes back on
+ *  done: it delivered something. A role's own session, a standing anchor or a
+ *  standing trigger's home does not, since its routine runs end done, and
+ *  neither does a fire-and-forget session, whose done is the quiet success it
+ *  was started for (fireAndForget.ts). */
+export function closeReturnsOnDone(row: {
+  persistent?: boolean | null;
+  standing_role_id?: unknown;
+  armed_trigger_kind?: string | null;
+  fire_and_forget?: boolean | null;
+}): boolean {
+  return !row.persistent && !row.standing_role_id && row.armed_trigger_kind !== "standing" && !row.fire_and_forget;
+}
+
+type HideFields = ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null };
+
+/** What a machine wake writes over a closed session (or one person's close of
+ *  a team session): the close becomes a hidden stash stamped with the close,
+ *  so the agent runs out of sight (isClosedHidden), and the close, its undo
+ *  and its adoptions keep their stamp. Null when it is no close. */
+export function closeWakeFields(row: HideFields): { inbox_dismissed_at: undefined; inbox_stashed_at: number; inbox_stash_hidden: true } | null {
+  if (!isClosedSession(row)) return null;
+  // A person's own stash over the close wins and follows the stash rules.
+  if (row.inbox_stashed_at && row.inbox_stashed_at !== row.inbox_closed_at) return null;
+  return { inbox_dismissed_at: undefined, inbox_stashed_at: row.inbox_closed_at!, inbox_stash_hidden: true };
+}
+
+/** What a pinned thread state writes over a hidden session (performSetThreadState,
+ *  on the row and on each person's own triage of a team session). `blocked`
+ *  brings back any stash or dismissal; `done` brings back a closed session a
+ *  machine woke (isClosedHidden) when it returns on done (closeReturnsOnDone).
+ *  Null when the pin brings nothing back. */
+export function pinHideFields(row: HideFields, status: string, returnsOnDone: boolean): { inbox_stashed_at: undefined; inbox_stash_hidden: undefined; inbox_dismissed_at?: undefined } | null {
+  if (row.inbox_killed_at) return null;
+  if (status === "blocked" && (row.inbox_stashed_at || row.inbox_dismissed_at)) return { inbox_stashed_at: undefined, inbox_stash_hidden: undefined, inbox_dismissed_at: undefined };
+  if (status === "done" && returnsOnDone && isClosedHidden(row)) return { inbox_stashed_at: undefined, inbox_stash_hidden: undefined };
+  return null;
+}
+
+/** What a woken turn that ended with no pin writes over a closed session a
+ *  machine woke (isClosedHidden). Nobody classified that turn, and such a
+ *  turn files under Needs You, so it comes back: an ordinary session at the
+ *  settle (it returns on done as well, so whatever the classifier says next,
+ *  it is back), a role's, anchor's or standing trigger's home only once the
+ *  settle classifier says the turn asked the person something (`asked`).
+ *  Null when it stays out of sight. */
+export function settleHideFields(row: HideFields, opts: { returnsOnDone: boolean; asked: boolean }): { inbox_stashed_at: undefined; inbox_stash_hidden: undefined } | null {
+  if (!isClosedHidden(row) || !(opts.returnsOnDone || opts.asked)) return null;
+  return { inbox_stashed_at: undefined, inbox_stash_hidden: undefined };
+}
+
+/** What a stall (an open question, a permission prompt, a dead process)
+ *  writes over one person's own hide of a team session. A teammate's close
+ *  never stops the agent (only a kill ends it for everyone), so every hide
+ *  comes off, a close included: a hidden session may be quiet, never quietly
+ *  stuck. Null when nothing hides it. */
+export function viewerStallHideFields(row: HideFields): { inbox_dismissed_at: undefined; inbox_stashed_at: undefined; inbox_stash_hidden: undefined } | null {
+  if (row.inbox_killed_at || !(row.inbox_dismissed_at || row.inbox_stashed_at)) return null;
+  return { inbox_dismissed_at: undefined, inbox_stashed_at: undefined, inbox_stash_hidden: undefined };
 }
 
 /** A patch (or a row) that IS a close: the two stamps written together. */
@@ -90,4 +154,29 @@ export function closeInFlightReason(f: InFlightFacts): InFlightReason | null {
   if (f.loopFresh) return "loop";
   if (f.limitParked) return "limit";
   return null;
+}
+
+// ── Fire and forget (fireAndForget.ts, docs/architecture/fire-and-forget.md) ──
+// A session born out of sight with the hide a Close a machine woke leaves: every
+// way a closed session comes back applies, done excepted (closeReturnsOnDone),
+// and while the birth hide holds it is in no list.
+export type FireAndForgetRow = {
+  fire_and_forget?: boolean | null;
+  inbox_closed_at?: number | null;
+  inbox_stashed_at?: number | null;
+  inbox_stash_hidden?: boolean | null;
+};
+
+/** The hide a fire-and-forget session is born with: a Close and a hidden stash, stamped together. */
+export function fireAndForgetBirthFields(now: number): { inbox_closed_at: number; inbox_stashed_at: number; inbox_stash_hidden: true } {
+  return { inbox_closed_at: now, inbox_stashed_at: now, inbox_stash_hidden: true };
+}
+
+/**
+ * Whether a fire-and-forget session is still out of sight as it was born: in no inbox list, the stashed and retired
+ * ones included. Anything that brought it back cleared the stash (a block, a stall, an ask, a person's send), and a
+ * person's own stash or close stamps anew, so from then on it lists like any session.
+ */
+export function isFireAndForgetHidden(row: FireAndForgetRow): boolean {
+  return !!row.fire_and_forget && !!row.inbox_stash_hidden && row.inbox_closed_at != null && row.inbox_closed_at === row.inbox_stashed_at;
 }

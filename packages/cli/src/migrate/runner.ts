@@ -25,6 +25,7 @@
 import { mapLimit } from "@codecast/shared/async";
 import { MID_TURN_AGENT_STATUSES } from "@codecast/shared/contracts";
 import type { MoveRehearsal } from "@codecast/shared/contracts/moveRehearsal";
+import { hostUnreachable } from "../hosts/providers/ec2Start.js";
 
 export type RowDirection = "to_cloud" | "to_local";
 
@@ -51,6 +52,8 @@ export interface RunnerBatch {
   cancelled_at: number | null;
   wait_for_idle_ms: number;
   interrupt_on_timeout?: boolean;
+  /** Back from a cloud host: the conversation comes home, the host checkout's files stay. */
+  leave_files?: boolean;
   concurrency: number;
   rows: RunnerRow[];
 }
@@ -117,6 +120,8 @@ export interface RunnerIo {
   enqueueQuiesce(migrationId: string, mode: "idle" | "force"): Promise<{ command_id: string | null; target_device_id: string | null }>;
   commandStatus(commandId: string): Promise<CommandStatus | null>;
   finish(migrationId: string, args: { project_path: string; git_root?: string; verification?: string; source_path?: string }): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
+  /** Hand a move back from a cloud host that cannot wake to the destination, which resumes the server's copy of the conversation. */
+  resumeWithoutSource(migrationId: string, reason: string): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
   confirm(migrationId: string, ok: boolean, detail?: { error?: string; stage?: string }): Promise<void>;
   fail(migrationId: string, error: string, cancelled?: boolean, restore?: boolean): Promise<void>;
   sendNotice(conversationId: string, text: string): Promise<void>;
@@ -138,7 +143,7 @@ export interface RunnerIo {
   /** A dry run of the move on this machine (rehearse.ts), while the session still runs here. */
   rehearse(facts: Extract<BeginResult, { ok: true }>, bring: string[]): Promise<MoveRehearsal>;
   transferToCloud(facts: Extract<BeginResult, { ok: true }>, opts: { skipTree: boolean; pushedHead?: string; bring: string[] }): Promise<TransferResult & { localCwd: string; pushedHead?: string }>;
-  transferToLocal(facts: Extract<BeginResult, { ok: true }>): Promise<TransferResult>;
+  transferToLocal(facts: Extract<BeginResult, { ok: true }>, opts?: { leaveFiles?: boolean }): Promise<TransferResult>;
   /** The reorientation notice for the moved agent, from what the transfer proved and what the rehearsal found. */
   notice(facts: Extract<BeginResult, { ok: true }>, transfer: TransferResult, stoppedOnSource?: Array<{ name: string; via?: string }>, rehearsal?: MoveRehearsal): string | null;
 }
@@ -232,6 +237,16 @@ export class SharedTreeLedger {
   }
 }
 
+/**
+ * What the session reads after it was brought back without its host: the
+ * conversation came from the server, so whatever the host held outside it
+ * (uncommitted edits, files it wrote) did not come along.
+ */
+export function sourceLostNotice(from: string | null | undefined, to: string | null | undefined, projectPath: string | null | undefined): string {
+  const host = from ?? "the cloud host";
+  return `[codecast] This session moved to ${to ?? "this machine"} because ${host} cannot be started. It resumed from the conversation codecast keeps, without copying anything from ${host}: uncommitted changes and files that existed only there${projectPath ? ` (under ${projectPath})` : ""} are not on this machine. Check the working tree here before relying on earlier edits, and redo or recover what is missing.`;
+}
+
 export async function migrateRow(
   io: RunnerIo,
   batch: RunnerBatch,
@@ -255,6 +270,34 @@ export async function migrateRow(
     io.log(`FAILED ${tag}: ${error}${stoppedRunning ? " (restarting it here)" : ""}`);
     await io.fail(id, error, false, stoppedRunning);
     return { migration_id: id, outcome: "failed", detail: error };
+  };
+  // The handoff is done; wait for the destination to take the resume. `stage`
+  // is what the row says once it has.
+  const confirmResume = async (resumeCommandId: string | null, stage: string): Promise<RowOutcome> => {
+    const dest = facts.to_label ?? "the destination";
+    if (resumeCommandId) {
+      const st = await awaitCommand(io, resumeCommandId, RESUME_CONFIRM_TIMEOUT_MS);
+      if (!st && batch.interrupt_on_timeout === false) {
+        const detail = `Moved to ${dest}, where its resume is still queued: that machine has not picked it up yet. It starts there when it does, or with the next message sent to it. Open it on that machine before retrying.`;
+        await io.confirm(id, false, { error: detail });
+        return { migration_id: id, outcome: "failed", detail };
+      }
+      if (st?.error) {
+        const detail = `moved, but the resume on ${dest} failed: ${st.error}`;
+        io.log(`${tag}: ${detail}`);
+        await io.confirm(id, false, { error: detail });
+        return { migration_id: id, outcome: "failed", detail };
+      }
+      await io.confirm(id, true, { stage: st ? stage : `moved to ${dest}; its resume is queued there until that machine picks it up` });
+    } else {
+      if (batch.interrupt_on_timeout === false) {
+        const detail = "The session moved, but no destination resume was queued. Open it on the destination before retrying.";
+        await io.confirm(id, false, { error: detail });
+        return { migration_id: id, outcome: "failed", detail };
+      }
+      await io.confirm(id, true, { stage: `moved to ${dest}` });
+    }
+    return { migration_id: id, outcome: "done" };
   };
   try {
     // ── 1. wait for the turn to end (fenced, so nothing new starts) ─────────
@@ -327,7 +370,21 @@ export async function migrateRow(
     if (facts.direction === "to_local") {
       if (!facts.owner_device_id) return fail("the session has no owner device to bring it back from");
       await io.report(id, { status: "quiescing", stage: `waking ${facts.owner_label ?? "the cloud host"}` });
-      await io.prepareHost(facts.owner_device_id);
+      try {
+        await io.prepareHost(facts.owner_device_id);
+      } catch (err) {
+        if (!hostUnreachable(err)) throw err;
+        // The host will not come back (its account refuses to start it, or it
+        // is gone), so nothing runs there and nothing waits to be stopped. The
+        // destination resumes the conversation the server holds, as Run on
+        // this device does for a laptop gone dark; files only on the host stay there.
+        const why = err instanceof Error ? err.message : String(err);
+        io.log(`${tag}: ${why}; resuming it from the synced conversation instead`);
+        const fin = await io.resumeWithoutSource(id, `${facts.owner_label ?? "the cloud host"} cannot wake (${why.split("\n")[0]})`);
+        if (!fin.ok) return fail(`handoff refused: ${fin.reason}`);
+        await io.sendNotice(facts.conversation_id, sourceLostNotice(facts.owner_label, facts.to_label, facts.project_path));
+        return confirmResume(fin.resume_command_id, `running on ${facts.to_label ?? "the destination"}, resumed from the synced conversation (files on ${facts.owner_label ?? "the cloud host"} were not brought)`);
+      }
       if (!(await awaitDeviceOnline(io, facts.owner_device_id))) {
         return fail(`${facts.owner_label ?? "the cloud host"} never came online`);
       }
@@ -383,7 +440,7 @@ export async function migrateRow(
         throw err;
       }
     } else {
-      transfer = await whileReporting(io, id, "pulling worktree + transcript from the cloud host", () => io.transferToLocal(facts));
+      transfer = await whileReporting(io, id, "pulling worktree + transcript from the cloud host", () => io.transferToLocal(facts, { leaveFiles: !!batch.leave_files }));
     }
     if (small) {
       transfer = { ...transfer, verification: `${transfer.verification}. This host is too small for the repo's real work: ${small}. Expect its whole-program typecheck (cast check) and dev server (cast dev) to run out of memory here; run them through a worker on a bigger machine (cast spawn --subagent) or ask for the host to be resized (cast hosts resize)` };
@@ -403,31 +460,8 @@ export async function migrateRow(
     if (notice) await io.sendNotice(facts.conversation_id, notice);
 
     // ── 5. confirm the resume landed ────────────────────────────────────────
-    if (fin.resume_command_id) {
-      const st = await awaitCommand(io, fin.resume_command_id, RESUME_CONFIRM_TIMEOUT_MS);
-      if (!st && batch.interrupt_on_timeout === false) {
-        const detail = `Moved to ${facts.to_label ?? "the destination"}, but its daemon has not confirmed the resume. Open the session on that machine before retrying.`;
-        await io.confirm(id, false, { error: detail });
-        return { migration_id: id, outcome: "failed", detail };
-      }
-      if (st?.error) {
-        const detail = `moved, but the resume on ${facts.to_label ?? "the destination"} failed: ${st.error}`;
-        io.log(`${tag}: ${detail}`);
-        await io.confirm(id, false, { error: detail });
-        return { migration_id: id, outcome: "failed", detail };
-      }
-      const stage = st
-        ? (forced ? `running on ${facts.to_label ?? "the destination"} (its turn was interrupted to move it)` : `running on ${facts.to_label ?? "the destination"}`)
-        : `moved to ${facts.to_label ?? "the destination"}; its daemon has not confirmed the resume yet`;
-      await io.confirm(id, true, { stage });
-    } else {
-      if (batch.interrupt_on_timeout === false) {
-        const detail = "The session moved, but no destination resume was queued. Open it on the destination before retrying.";
-        await io.confirm(id, false, { error: detail });
-        return { migration_id: id, outcome: "failed", detail };
-      }
-      await io.confirm(id, true, { stage: `moved to ${facts.to_label ?? "the destination"}` });
-    }
+    const confirmed = await confirmResume(fin.resume_command_id, forced ? `running on ${facts.to_label ?? "the destination"} (its turn was interrupted to move it)` : `running on ${facts.to_label ?? "the destination"}`);
+    if (confirmed.outcome !== "done") return confirmed;
     io.log(`done ${tag} → ${transfer.destinationPath}`);
     return { migration_id: id, outcome: "done" };
   } catch (err) {

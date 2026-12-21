@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHECKOUT_PATHS_MAX, levelAskClientId, LEVEL_STUCK_FILE_MS, type CheckoutLevel, type CheckoutTold } from "@codecast/shared/contracts/checkouts";
-import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, nextLevel, reportCheckouts, tellWriters } from "./checkoutReport.js";
+import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_OWNER_MS, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, newestSessionOnMachine, nextLevel, recheckHeld, reportCheckouts, standingParentFor, tellWriters } from "./checkoutReport.js";
 import type { SessionEdits } from "./attribute.js";
 import type { LevelResult } from "./level.js";
 import { updateSyncRecord } from "../syncLedger.js";
@@ -12,11 +12,12 @@ import { updateSyncRecord } from "../syncLedger.js";
 // What a machine reports of its checkouts, and the one ask for help a stuck level makes (ct-98780). Synthetic
 // repositories and sessions only; the config dir is a temp one, so no real transcript is read.
 
-const tmp = (prefix: string) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+const base = fs.mkdtempSync(path.join(os.tmpdir(), "checkout-report-"));
+const tmp = (prefix: string) => fs.mkdtempSync(path.join(base, prefix));
 let configDir: string;
 let savedDir: string | undefined;
 beforeAll(() => { savedDir = process.env.CODECAST_DIR; configDir = tmp("checkout-config-"); process.env.CODECAST_DIR = configDir; });
-afterAll(() => { if (savedDir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = savedDir; });
+afterAll(() => { if (savedDir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = savedDir; fs.rmSync(base, { recursive: true, force: true }); });
 
 const MIN = 60_000;
 // A pass that must not brief anyone: a call is a failed send, never a told writer.
@@ -36,6 +37,20 @@ describe("the level sweep's state on a checkout", () => {
     expect(b.level).toMatchObject({ state: "stuck", since: 1_000, told });
     // Other files: a new episode, asked about again in its own time.
     expect(nextLevel(b.state, refused("/r", ["c.ts"]), 10_000).level).toMatchObject({ since: 10_000, told: [] });
+  });
+
+  test("a hold whose files change while any of them still conflicts keeps its clock and who it told, so a busy checkout still reaches its ask", () => {
+    const told: CheckoutTold[] = [{ at: 5_000, files: 1, to: "session", conversation_id: "conv_a" }];
+    const a = nextLevel({}, refused("/r", ["a.ts"]), 1_000);
+    // Main touched another dirty file, then a writer fixed the first: the same hold all along.
+    const grown = nextLevel({ ...a.state, stuck: { ...a.state.stuck!, told } }, refused("/r", ["a.ts", "b.ts"]), 2_000);
+    expect(grown.level).toMatchObject({ state: "stuck", files: ["a.ts", "b.ts"], since: 1_000, told });
+    const moved = nextLevel(grown.state, refused("/r", ["b.ts", "c.ts"]), 3_000);
+    expect(moved.level).toMatchObject({ files: ["b.ts", "c.ts"], since: 1_000, told });
+    // A refusal naming no file (HEAD moved under the level) says nothing new: the hold and its files stand.
+    const raced = nextLevel(moved.state, refused("/r", []), 4_000);
+    expect(raced.level).toMatchObject({ state: "stuck", files: ["b.ts", "c.ts"], since: 1_000, told });
+    expect(nextLevel(raced.state, refused("/r", ["c.ts"]), 5_000).level).toMatchObject({ since: 1_000, told });
   });
 
   test("a level ends the episode and says when; a skip says why; at upstream reads level", () => {
@@ -106,7 +121,8 @@ describe("a stuck level tells each writer about its own files, once", () => {
     const sends: Array<{ to: string; body: string; clientId: string }> = [];
     const deps = { post: async (p: string, x: any) => { posts.push([p, structuredClone(x)]); return {}; }, sendBrief: async (to: string, body: string, clientId: string) => { sends.push({ to, body, clientId }); return "sent" as const; } };
     const out = await tellWriters(deps, report, level(), { owners }, held, { host: "laptop", now: 7, dir });
-    expect(out).toEqual({ told: [{ at: 7, files: 100, to: "session", conversation_id: "conv_a" }, { at: 7, files: 20, to: "session", conversation_id: "conv_b" }, { at: 7, files: 3, to: "finding" }], unreachable: [], failed: [] });
+    expect(out).toMatchObject({ told: [{ at: 7, files: 100, to: "session", conversation_id: "conv_a" }, { at: 7, files: 20, to: "session", conversation_id: "conv_b" }, { at: 7, files: 3, to: "finding" }], unreachable: [], failed: [] });
+    expect(Object.fromEntries(Object.entries(out.toldFiles).map(([who, f]) => [who, f.length]))).toEqual({ conv_a: 100, conv_b: 20, "": 3 });
     expect(sends.map((s) => s.to)).toEqual(["conv_a", "conv_b"]);
     // Never a person's message: the sessions are reached through the machine wake alone.
     expect(posts.map(([p]) => p)).toEqual(["/cli/signal/add"]);
@@ -125,6 +141,27 @@ describe("a stuck level tells each writer about its own files, once", () => {
     expect(fs.readFileSync(list, "utf-8").trim().split("\n")).toEqual(files.slice(0, 100));
     expect(sends[1].body).toContain("20 of your files");
     expect(posts[0][1]).toMatchObject({ source: "level", project_path: "/work/app", title: "app on laptop: 3 files no session wrote conflict with origin/main" });
+  });
+
+  test("a writer told of some of its files hears again only about a file it was not told of, under a new ask id; so does the finding", async () => {
+    const dir = tmp("level-asks-");
+    const sends: Array<{ to: string; clientId: string }> = [];
+    const findings: string[] = [];
+    const deps = { post: async (_p: string, x: any) => { findings.push(x.fingerprint); return {}; }, sendBrief: async (to: string, _body: string, clientId: string) => { sends.push({ to, clientId }); return "sent" as const; } };
+    const told: CheckoutTold[] = [{ at: 1, files: 99, to: "session", conversation_id: "conv_a" }, { at: 1, files: 20, to: "session", conversation_id: "conv_b" }, { at: 1, files: 2, to: "finding" }];
+    // A was told of all but its last file, B of all of its, the finding of two of the three.
+    const toldAbout = { conv_a: files.slice(0, 99), conv_b: files.slice(100, 120), "": files.slice(120, 122) };
+    const out = await tellWriters(deps, report, level(told), { owners }, held, { dir, toldAbout });
+    expect(sends.map((x) => x.to)).toEqual(["conv_a"]);
+    expect(findings).toHaveLength(1);
+    expect(out.toldFiles).toEqual({ conv_a: files.slice(0, 100), "": files.slice(120) });
+    // Told of everything it holds now: nothing again.
+    const again = await tellWriters(deps, report, level(told), { owners }, held, { dir, toldAbout: { ...toldAbout, ...out.toldFiles } });
+    expect(again.told).toEqual([]);
+    // Only the files past their grace are asked about, and those name the ask: a later ask about more is a new id.
+    await tellWriters(deps, report, level(), { owners }, held, { dir, due: files.slice(0, 50) });
+    expect(sends[1].to).toBe("conv_a");
+    expect(sends[1].clientId).not.toBe(sends[0].clientId);
   });
 
   test("once per episode per writer: a writer already told, by this daemon or an earlier one, or out of reach, hears nothing again", async () => {
@@ -170,6 +207,8 @@ describe("reporting a machine's checkouts", () => {
     const root = fs.realpathSync(tmp("checkout-clone-"));
     sh(root, "init", "-q", "-b", "main");
     fs.writeFileSync(path.join(root, "a.ts"), "one\n");
+    fs.mkdirSync(path.join(root, ".codecast"));
+    fs.writeFileSync(path.join(root, ".codecast/workspace.toml"), "[ship]\nlevel = true\n");
     sh(root, "add", ".");
     sh(root, "commit", "-q", "-m", "init");
     sh(root, "remote", "add", "origin", origin);
@@ -178,6 +217,17 @@ describe("reporting a machine's checkouts", () => {
     sh(root, "remote", "set-head", "origin", "main");
     return root;
   };
+  // Another clone pushes `content` to `file` on origin/main: an edit of the same file here then no longer merges.
+  const pushUpstream = (root: string, file: string, content: string) => {
+    const other = tmp("checkout-other-");
+    sh(other, "clone", "-q", sh(root, "remote", "get-url", "origin"), ".");
+    fs.writeFileSync(path.join(other, file), content);
+    sh(other, "add", ".");
+    sh(other, "commit", "-q", "-m", `upstream ${file}`);
+    sh(other, "push", "-q", "origin", "main");
+    fs.rmSync(other, { recursive: true, force: true });
+  };
+  const noStanding = async () => null;
 
   test("a checkout is sent when it changes, not every pass; the stuck ask goes once past 30 minutes; a removed checkout is gone", async () => {
     const root = repo();
@@ -210,6 +260,29 @@ describe("reporting a machine's checkouts", () => {
     expect(posts[posts.length - 1]).toEqual(["/cli/checkouts/report", { device_id: "dev-1", reports: [], gone: [root] }]);
   });
 
+  test("a file that joins a long hold waits its own 30 minutes, then is asked about; the hold's first ask is not repeated", async () => {
+    const root = repo();
+    const head = sh(root, "rev-parse", "HEAD");
+    for (const f of ["a.ts", "e.ts"]) fs.writeFileSync(path.join(root, f), "edited\n");
+    const findings: string[] = [];
+    const post = async (p: string, b: any) => { if (p === "/cli/signal/add") findings.push(b.detail_md); return {}; };
+    const deps = { post, sendBrief: neverSend, deviceId: "dev-8", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-8.json"), host: "laptop", askDir: configDir };
+    const t0 = 1_000_000;
+    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 });
+    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_STUCK_FILE_MS + MIN });
+    expect(findings).toHaveLength(1);
+    // e.ts joins the hold 40 minutes in: inside its own grace nobody hears of it.
+    const joined = t0 + 40 * MIN;
+    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: joined });
+    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: joined + LEVEL_STUCK_FILE_MS - MIN });
+    expect(findings).toHaveLength(1);
+    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: joined + LEVEL_STUCK_FILE_MS + MIN });
+    expect(findings).toHaveLength(2);
+    expect(findings[1]).toContain("e.ts");
+    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: joined + 2 * LEVEL_STUCK_FILE_MS });
+    expect(findings).toHaveLength(2);
+  });
+
   test("a stuck level whose HEAD moved off the level's base (a raced level, a local commit) asks nobody", async () => {
     const root = repo();
     fs.writeFileSync(path.join(root, "a.ts"), "edited\n");
@@ -218,6 +291,233 @@ describe("reporting a machine's checkouts", () => {
     await reportCheckouts([refused(root, ["a.ts"])], { ...deps, now: 1 });
     await reportCheckouts([refused(root, ["a.ts"])], { ...deps, now: 2 + LEVEL_STUCK_FILE_MS });
     expect(posts.filter((p) => p !== "/cli/checkouts/report")).toEqual([]);
+  });
+
+  test("held past an hour, an agent is started in the checkout to clear it, nested under the file's writer and with no card to a person; a start that failed is tried again later", async () => {
+    const root = repo();
+    const head = sh(root, "rev-parse", "HEAD");
+    pushUpstream(root, "a.ts", "main's a.ts\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
+    const transcript = path.join(configDir, "owner-writer.jsonl");
+    fs.writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), cwd: root, message: { role: "assistant", content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(root, "a.ts") } }] } }) + "\n");
+    updateSyncRecord(transcript, { conversationId: "conv_owner_writer" });
+    const spawns: any[] = [];
+    const paths: string[] = [];
+    let refuse = true;
+    const deps = {
+      post: async (p: string, b: any) => {
+        paths.push(p);
+        if (p !== "/cli/spawn") return {};
+        if (refuse) { refuse = false; throw new Error("the server is down"); }
+        spawns.push(structuredClone(b));
+        return { conversation_id: "conv_clearer", short_id: "jx1" };
+      },
+      sendBrief: async () => "sent" as const,
+      deviceId: "dev-9", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-9.json"), host: "laptop", askDir: configDir,
+      standingParent: noStanding,
+    };
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    await reportCheckouts([outcome], { ...deps, now: t0 });
+    // Past the writers' grace but inside the hour: the writer hears, no agent starts.
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_STUCK_FILE_MS + MIN });
+    expect(spawns).toEqual([]);
+
+    // Past the hour the first start fails, and it is not tried again inside its backoff.
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS });
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN / 2 });
+    expect(spawns).toEqual([]);
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 2 * MIN });
+    expect(spawns).toHaveLength(1);
+    const spawn = spawns[0];
+    // A worker under the writer's session on this machine, in the checkout; nobody is asked.
+    expect(spawn.parent_session).toBe("owner-writer");
+    // Born stashed: a writer that finished ages out of the inbox, and a worker whose parent is gone stands alone there.
+    expect(spawn.stashed).toBe(true);
+    expect(spawn.device).toBe("dev-9");
+    expect(spawn.project_path).toBe(root);
+    expect(paths).not.toContain("/cli/decide");
+    const brief: string = spawn.prompt;
+    expect(brief).toContain(`cast land level --checkout ${root}`);
+    expect(brief).toContain("save the edit first");
+    // It saves and takes main's version without moving the checkout other sessions work in.
+    expect(brief).toContain("never move it: no git switch, checkout, stash, reset, commit or add there");
+    expect(brief).toContain(`git -C ${root} show origin/main:<file> > ${root}/<file>`);
+    const list = brief.match(/all listed in (\S+)\)/)?.[1] ?? "";
+    expect(fs.readFileSync(list, "utf-8")).toBe("a.ts\n");
+
+    // Once an episode.
+    await reportCheckouts([outcome], { ...deps, now: t0 + 2 * LEVEL_OWNER_MS });
+    expect(spawns).toHaveLength(1);
+  });
+
+  test("a checkout no reachable session wrote still gets its clearing agent, under the newest session that worked there; with none it says so once and looks again later", async () => {
+    const root = repo();
+    const head = sh(root, "rev-parse", "HEAD");
+    pushUpstream(root, "a.ts", "main's a.ts\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited by a session long gone\n");
+    const spawns: any[] = [];
+    const lines: string[] = [];
+    let newest: string | null = "gone-soon";
+    let refuse = true;
+    const deps = {
+      post: async (p: string, b: any) => {
+        if (p !== "/cli/spawn") return {};
+        if (refuse) { refuse = false; throw new Error("the server is down"); }
+        spawns.push(structuredClone(b));
+        return { short_id: "jx2" };
+      },
+      sendBrief: async () => "sent" as const,
+      deviceId: "dev-10", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-10.json"), host: "box", askDir: configDir,
+      newestSession: () => newest, log: (l: string) => lines.push(l), standingParent: noStanding,
+    };
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    await reportCheckouts([outcome], { ...deps, now: t0 });
+    // A failed start first, then nobody left to nest under: that is still said, and once.
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS });
+    newest = null;
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 2 * MIN });
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 10 * MIN });
+    expect(spawns).toEqual([]);
+    expect(lines.filter((l) => l.includes("could not start an agent to clear it: the server is down"))).toHaveLength(1);
+    expect(lines.filter((l) => l.includes("no session on this machine worked in it to start a clearing agent under"))).toHaveLength(1);
+
+    newest = "machine-newest";
+    await reportCheckouts([outcome], { ...deps, now: t0 + 3 * LEVEL_OWNER_MS });
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]).toMatchObject({ parent_session: "machine-newest", device: "dev-10", project_path: root });
+  });
+
+  // ct-112030: three of four clearing agents on one checkout started after the conflict had cleared, found nothing to
+  // do, and sat in a person's inbox. The start reads the level again first, and the agent works for a standing session.
+  const holdAnHour = async (root: string, deps: Parameters<typeof reportCheckouts>[1]) => {
+    const head = sh(root, "rev-parse", "HEAD");
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 });
+    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN });
+  };
+
+  test("a level that cleared before its clearing agent was due starts none, and the sweep says why", async () => {
+    // The sweep saw a.ts held; by the start the edit matches main (it shipped), so the checkout levels cleanly.
+    const root = repo();
+    pushUpstream(root, "a.ts", "shipped\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "shipped\n");
+    const spawns: any[] = [];
+    const lines: string[] = [];
+    const post = async (p: string, b: any) => { if (p === "/cli/spawn") spawns.push(structuredClone(b)); return {}; };
+    await holdAnHour(root, { post, sendBrief: async () => "sent" as const, deviceId: "dev-11", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-11.json"), askDir: configDir, log: (l) => lines.push(l), standingParent: noStanding });
+    expect(spawns).toEqual([]);
+    expect(lines.filter((l) => l.includes("cleanly, so the next sweep moves it when its clearing agent was due; started none"))).toHaveLength(1);
+  });
+
+  test("the recheck fetches and moves nothing: a checkout already level, one that levels cleanly, and one still held", async () => {
+    const root = repo();
+    expect(await recheckHeld(root)).toEqual({ why: "it is level with its upstream now" });
+    // Upstream moved, the edit here is elsewhere: a clean level the dry run only reports.
+    const head = sh(root, "rev-parse", "HEAD");
+    pushUpstream(root, "b.ts", "new\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "mine\n");
+    const clean = await recheckHeld(root);
+    expect("why" in clean && clean.why).toContain("cleanly");
+    expect(sh(root, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.existsSync(path.join(root, "b.ts"))).toBe(false);
+    pushUpstream(root, "a.ts", "theirs\n");
+    expect(await recheckHeld(root)).toEqual({ held: ["a.ts"] });
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("mine\n");
+  });
+
+  test("the clearing agent works for the standing session, is told only of the files still held, and pins itself done", async () => {
+    const root = repo();
+    pushUpstream(root, "a.ts", "main's a.ts\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
+    const spawns: any[] = [];
+    const lines: string[] = [];
+    const post = async (p: string, b: any) => { if (p === "/cli/spawn") { spawns.push(structuredClone(b)); return { short_id: "jx3" }; } return {}; };
+    // The sweep saw two files held; by the start e.ts had cleared.
+    const head = sh(root, "rev-parse", "HEAD");
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    const deps = { post, sendBrief: async () => "sent" as const, deviceId: "dev-12", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-12.json"), askDir: configDir, log: (l: string) => lines.push(l), newestSession: () => "a-finished-writer", standingParent: async () => ({ session: "conv_standing", role: "@head-of-people" }) };
+    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: t0 });
+    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN });
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]).toMatchObject({ parent_session: "conv_standing", stashed: true, project_path: root });
+    const brief: string = spawns[0].prompt;
+    expect(brief).toContain("one file holds");
+    expect(fs.readFileSync(brief.match(/all listed in (\S+)\)/)![1], "utf-8")).toBe("a.ts\n");
+    expect(brief).toContain("your last step is `cast state --status done");
+    expect(lines.some((l) => l.includes("started an agent to clear it (jx3), a worker of @head-of-people"))).toBe(true);
+  });
+
+  test("a standing session the server refuses as a parent (a seat adopted a teammate's session) leaves the agent with the writer", async () => {
+    const root = repo();
+    pushUpstream(root, "a.ts", "main's a.ts\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
+    const spawns: any[] = [];
+    const lines: string[] = [];
+    const post = async (p: string, b: any) => {
+      if (p !== "/cli/spawn") return {};
+      spawns.push(structuredClone(b));
+      if (b.parent_session === "conv_standing") throw new Error(`Uncaught Error: Parent session "conv_standing" not found among your sessions`);
+      return { short_id: "jx4" };
+    };
+    const head = sh(root, "rev-parse", "HEAD");
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    const deps = { post, sendBrief: async () => "sent" as const, deviceId: "dev-13", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-13.json"), askDir: configDir, log: (l: string) => lines.push(l), newestSession: () => "a-finished-writer", standingParent: async () => ({ session: "conv_standing", role: "@head-of-people" }) };
+    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 });
+    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN });
+    expect(spawns.map((s) => s.parent_session)).toEqual(["conv_standing", "a-finished-writer"]);
+    expect(lines.some((l) => l.includes("started an agent to clear it (jx4), a worker of a-finished-writer"))).toBe(true);
+  });
+
+  test("the standing session is the whole-workspace role's, in the checkout's workspace, and only one this machine's person hosts", async () => {
+    const root = repo();
+    const reads: Array<[string, any]> = [];
+    let hop: Record<string, unknown> = { _id: "r1", handle: "head-of-people", host_user_id: "u-me", scope: { project_ids: [], plan_ids: [] }, standing: { conversation_id: "conv_hop" } };
+    const post = async (p: string, b: any) => {
+      reads.push([p, structuredClone(b)]);
+      if (p === "/cli/teams/projects") return { projects: [{ path: root, team_id: "team-1" }], mappings: [] };
+      if (p === "/cli/org/roles") return {
+        people: [{ user_id: "u-other" }, { user_id: "u-me", is_me: true }],
+        roles: [
+          { _id: "r2", handle: "eng", host_user_id: "u-me", scope: { project_ids: ["p1"], plan_ids: [] }, standing: { conversation_id: "conv_eng" } },
+          hop,
+        ],
+      };
+      return {};
+    };
+    expect(await standingParentFor(post, root)).toEqual({ session: "conv_hop", role: "@head-of-people" });
+    expect(reads.find(([p]) => p === "/cli/org/roles")?.[1]).toEqual({ team_id: "team-1" });
+    // Hosted by a teammate, the server would refuse it as a parent: none, and the agent nests as before.
+    hop = { ...hop, host_user_id: "u-other" };
+    expect(await standingParentFor(post, root)).toBe(null);
+    hop = { ...hop, host_user_id: "u-me", standing: null };
+    expect(await standingParentFor(post, root)).toBe(null);
+  });
+
+  test("the fallback session is the newest that worked in the checkout, its subfolders or its worktrees, never one elsewhere on the machine", () => {
+    const root = path.join(configDir, "fallback-repo");
+    const name = root.replace(/[^a-zA-Z0-9]/g, "-");
+    // A transcript's project dir is named from its folder; its lines record the folder itself.
+    const seed = (cwd: string, id: string, at: number, dir = cwd.replace(/[^a-zA-Z0-9]/g, "-")) => {
+      const file = path.join(configDir, "projects", dir, `${id}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${JSON.stringify({ type: "summary" })}\n${JSON.stringify({ type: "user", cwd })}\n`);
+      updateSyncRecord(file, { conversationId: `conv_${id}`, lastSyncedAt: at });
+    };
+    const t = Date.now();
+    seed("/home/me/notes", "elsewhere-newest", t + 9);
+    seed(`${root}2`, "sibling-folder", t + 8);
+    // A sibling repository whose name starts with the checkout's (~/code/sit-data beside ~/code/sit) shares its prefix.
+    seed(`${root}-data`, "sibling-repo", t + 7);
+    seed(root, "a-subagent", t + 6, path.join(name, "parent-of-sub", "subagents"));
+    expect(newestSessionOnMachine(root)).toBe(null);
+    seed(root, "in-the-checkout", t + 1);
+    expect(newestSessionOnMachine(root)).toBe("in-the-checkout");
+    seed(path.join(root, ".codecast", "worktrees", "fix"), "in-a-worktree", t + 2);
+    expect(newestSessionOnMachine(root)).toBe("in-a-worktree");
+    seed(path.join(root, "outreach"), "in-a-subfolder", t + 3);
+    expect(newestSessionOnMachine(root)).toBe("in-a-subfolder");
   });
 
   test("past the grace, each writer gets one machine-wake brief about its own files with their merge files, the rest one finding; a failed send is asked again with the same client id", async () => {

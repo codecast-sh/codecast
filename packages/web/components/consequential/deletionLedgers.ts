@@ -1,7 +1,8 @@
 // Permanent deletes in a team whose data is regulated (managed policy
 // regulated_data; convex regulatedDeletion.ts): one session, one page, one
 // call, or the whole team. Each goes through the shared review, which says in
-// structure what goes, that it cannot be undone, and that it is logged.
+// structure what goes, that it cannot be undone, and that it is logged. An
+// ordinary team's delete (deleteTeamLedger) goes through the same review.
 import { parseTeamPolicy } from "@codecast/shared/contracts";
 import type { SwitchFigure, SwitchLedger, SwitchRow } from "./ConsequentialSwitch";
 
@@ -86,6 +87,32 @@ export function destroyTeamLedger(r: { team: string; preview: DestroyPreview }):
     confirm: "Delete team and all data",
     keep: "Keep team",
     ...(r.preview === null ? { blocked: "Only an admin can do this" } : {}),
+  };
+}
+
+/**
+ * A team ended for every member. Its shared work stops being reachable but is
+ * not destroyed (that is destroyTeamLedger, for a regulated team). `members` is
+ * undefined while the roster is unknown; `landsIn` is where the viewer's
+ * workspace moves: the team the store falls back to, or Personal.
+ */
+export function deleteTeamLedger(r: { team: string; members: number | undefined; landsIn: string; admin: boolean }): SwitchLedger {
+  return {
+    name: "Delete team",
+    subject: r.team,
+    shift: null,
+    alert: "Can't be undone",
+    figures: r.members === undefined ? [] : [{ value: String(r.members), label: r.members === 1 ? "member loses access" : "members lose access", tone: "warn" }],
+    rows: [
+      { k: "Closes", v: "For every member", list: ["Shared sessions, tasks, docs", "Team chat and calls", "Invite link", "The team's agent"] },
+      { k: "Personal", v: "Untouched", tone: "ok" },
+      { k: "You move", v: `To ${r.landsIn}` },
+      { k: "Undo", v: "Not possible", tone: "warn" },
+    ],
+    typed: { k: "Team name", expect: r.team },
+    confirm: "Delete team",
+    keep: "Keep team",
+    ...(r.admin ? {} : { blocked: "Only an admin can do this" }),
   };
 }
 

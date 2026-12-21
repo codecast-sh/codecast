@@ -3,7 +3,8 @@
 // full, and the merge of an isolated worker's changes into its parent's
 // checkout when it finishes done.
 //
-// A worker's slot lives on its own row (`subagent_slot`). Three things move it:
+// A running worker's slot is a subagent_slots row; a queued one is "queued" on
+// the worker's conversation (`subagent_slot`). Three things move it:
 //   spawn    spawn.createSessionFromCli files the row queued, then drains the
 //            queue, which starts it at once when its limits have room
 //   end      a done or blocked declaration (cast state, cast task done,
@@ -16,15 +17,23 @@
 // which reports back here; blocked and killed workers keep their worktree, and
 // the parent is told either way.
 import { v } from "convex/values";
-import { mutation, query } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
+import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage, formatSessionMessage } from "./pendingMessages";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "./inboxFilters";
+import { titleWaitingSession } from "./lib/provisionalTitle";
+import { runningSlotOf } from "./lib/fleetSlots";
+export { fleetSlotOf, runningSlotOf } from "./lib/fleetSlots";
 import {
   ACTIVE_AGENT_STATUSES,
+  admit,
   drainQueue,
+  machineLimitOf,
+  NO_SUBAGENT_CAP,
+  type MachineLimits,
   mergeBackNote,
   normalizeSubagentCaps,
   type AgentClientId,
@@ -34,6 +43,7 @@ import {
   type SubagentCaps,
   type SubagentOutcome,
 } from "@codecast/shared/contracts";
+import { distinctShortRef } from "./conversationSessionLookup";
 
 /** Everything a queued row needs to start later exactly as it would have now. */
 export interface QueuedStart {
@@ -45,19 +55,28 @@ export interface QueuedStart {
   model?: string;
   effort?: string;
   ccAccount?: string;
+  ccAccountRequired?: boolean;
   targetDeviceId?: string | null;
   definition?: AgentDefinitionSpec;
+  // Needs no checkout: started without a folder, it runs in the machine's home, a remote one included (a priority session).
+  homeOk?: boolean;
   callerUserId?: string;
   prompt?: string;
   // Who the brief is from, when that is not the caller: the person whose send
   // started the spawning session's turn (actingPersonOf).
   briefFromUserId?: string;
   createdAt: number;
+  // A queued fleet row's start may wait in the work queue when its caller's
+  // would have (spawnSessionCore's `queueable`: a `cast spawn --subagent`
+  // worker). A Ship or a line-chat reply starts as soon as its slot frees.
+  queueable?: boolean;
 }
 
 /** Start a spawned row: the start_session command and its seeded first turn. */
-export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart): Promise<void> {
+export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean } = {}): Promise<void> {
   await enqueueStartSession(ctx, runnerUserId, {
+    queueable: opts.queueable,
+    targetIsDefault: opts.targetIsDefault,
     conversationId,
     agentType: start.agentType,
     projectPath: start.projectPath,
@@ -67,6 +86,8 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
     model: start.model,
     effort: start.effort,
     ccAccount: start.ccAccount,
+    ccAccountRequired: start.ccAccountRequired,
+    homeOk: start.homeOk,
     createdAt: start.createdAt,
     targetDeviceId: start.targetDeviceId ?? null,
     definition: start.definition,
@@ -87,24 +108,93 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
 
 const SLOT_SCAN = 500;
 
-function slotRowOf(doc: any): SlotRow {
+/** A queued worker as the drain reads it: the fields of its conversation row. */
+function queuedSlotRow(doc: any): SlotRow {
   return {
     id: String(doc._id),
     parent: doc.parent_conversation_id ? String(doc.parent_conversation_id) : null,
     device: doc.subagent_slot_device ?? null,
-    slot: doc.subagent_slot,
+    slot: "queued",
     at: doc.subagent_slot_at ?? doc._creationTime ?? 0,
     caps: normalizeSubagentCaps(doc.subagent_caps),
   };
 }
 
+/**
+ * A worker holding a slot. `slotId` is its subagent_slots row; a worker that
+ * took its slot before that table existed has none and keeps "running" on its
+ * conversation row instead.
+ */
+interface RunningSlot {
+  row: SlotRow;
+  conversationId: Id<"conversations">;
+  slotId: Id<"subagent_slots"> | null;
+}
+
+/**
+ * Each of the user's machines that reports its own `subagents.per_machine` (device settings, on every heartbeat).
+ * With `deviceIds`, only those machines: every device row read is one a heartbeat rewrites, and a spawn that reads
+ * it may lose its commit to that heartbeat.
+ */
+export async function machineLimitsOf(ctx: { db: any }, userId: Id<"users">, deviceIds?: Iterable<string>): Promise<MachineLimits> {
+  const devices = deviceIds
+    ? await Promise.all([...new Set(deviceIds)].map((id) => ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", id)).first()))
+    : await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const out: Record<string, number> = {};
+  for (const d of devices) {
+    const n = d?.settings?.subagents_per_machine;
+    if (typeof n === "number" && Number.isInteger(n) && n >= 0) out[d.device_id] = n;
+  }
+  return out;
+}
+
+function queuedDocsOf(ctx: { db: any }, userId: Id<"users">): Promise<any[]> {
+  return ctx.db.query("conversations")
+    .withIndex("by_user_subagent_slot", (q: any) => q.eq("user_id", userId).eq("subagent_slot", "queued"))
+    .take(SLOT_SCAN);
+}
+
+/** Workers that took their slot before subagent_slots existed: "running" on their conversation row. */
+function legacyRunningDocsOf(ctx: { db: any }, userId: Id<"users">): Promise<any[]> {
+  return ctx.db.query("conversations")
+    .withIndex("by_user_subagent_slot", (q: any) => q.eq("user_id", userId).eq("subagent_slot", "running"))
+    .take(SLOT_SCAN);
+}
+
+/**
+ * One user's running workers. Read from subagent_slots, never from the
+ * workers' conversation rows: those change with every transcript sync, so a
+ * spawn that read them lost its commit to every running worker's next message.
+ */
+async function runningSlotsOf(ctx: { db: any }, userId: Id<"users">): Promise<RunningSlot[]> {
+  const slots = await ctx.db.query("subagent_slots").withIndex("by_user", (q: any) => q.eq("user_id", userId)).take(SLOT_SCAN);
+  const legacy = await legacyRunningDocsOf(ctx, userId);
+  return [
+    ...slots.map((s: any) => ({
+      conversationId: s.conversation_id,
+      slotId: s._id,
+      row: {
+        id: String(s.conversation_id),
+        parent: s.parent_conversation_id ? String(s.parent_conversation_id) : null,
+        device: s.device ?? null,
+        slot: "running" as const,
+        at: s.at,
+        caps: normalizeSubagentCaps(s.caps),
+      },
+    })),
+    ...legacy.map((doc: any) => ({ conversationId: doc._id, slotId: null, row: { ...queuedSlotRow(doc), slot: "running" as const } })),
+  ];
+}
+
+/** Give a running worker's slot back. */
+async function freeSlot(ctx: { db: any }, slot: RunningSlot): Promise<void> {
+  if (slot.slotId) await ctx.db.delete(slot.slotId);
+  else await ctx.db.patch(slot.conversationId, { subagent_slot: undefined });
+}
+
 /** One user's running and queued workers. */
-export async function fleetRowsOf(ctx: { db: any }, userId: Id<"users">): Promise<any[]> {
-  const read = (slot: "running" | "queued") =>
-    ctx.db.query("conversations")
-      .withIndex("by_user_subagent_slot", (q: any) => q.eq("user_id", userId).eq("subagent_slot", slot))
-      .take(SLOT_SCAN);
-  return [...(await read("running")), ...(await read("queued"))];
+export async function fleetRowsOf(ctx: { db: any }, userId: Id<"users">): Promise<SlotRow[]> {
+  return [...(await runningSlotsOf(ctx, userId)).map((s) => s.row), ...(await queuedDocsOf(ctx, userId)).map(queuedSlotRow)];
 }
 
 /**
@@ -116,10 +206,21 @@ export const queueStatus = query({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Authentication required");
-    const docs = await fleetRowsOf(ctx, auth.userId);
-    return docs
-      .map((doc) => ({ ...slotRowOf(doc), title: typeof doc.title === "string" ? doc.title : null }))
-      .sort((a, b) => (a.slot === b.slot ? a.at - b.at : a.slot === "running" ? -1 : 1));
+    const rows = await fleetRowsOf(ctx, auth.userId);
+    const machines = await machineLimitsOf(ctx, auth.userId);
+    const running = rows.filter((r) => r.slot === "running");
+    const titled = await Promise.all(rows.map(async (row) => {
+      // What holds a waiting row now: the limit and how many run against it.
+      const verdict = row.slot === "queued" ? admit(row, running, machines) : null;
+      const doc: any = await ctx.db.get(row.id as Id<"conversations">);
+      return {
+        ...row,
+        machine_limit: machineLimitOf(row, machines),
+        held: verdict && !verdict.start ? { full: verdict.full, limit: verdict.limit, running: verdict.running } : null,
+        title: typeof doc?.title === "string" ? doc.title : null,
+      };
+    }));
+    return titled.sort((a, b) => (a.slot === b.slot ? a.at - b.at : a.slot === "running" ? -1 : 1));
   },
 });
 
@@ -133,43 +234,121 @@ export const queueStatus = query({
 /** How long a started worker may take to register its session. */
 const WORKER_START_WINDOW_MS = 15 * 60_000;
 
-async function atRest(ctx: any, doc: any, now: number): Promise<boolean> {
+async function atRest(ctx: any, slot: RunningSlot, now: number): Promise<boolean> {
   const session = await ctx.db
     .query("managed_sessions")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", doc._id))
+    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", slot.conversationId))
     .first();
+  if (session) {
+    const status = session.agent_status;
+    if (!status || ACTIVE_AGENT_STATUSES.has(status) || status === "dormant" || status === "waiting") return false;
+    const since = session.agent_status_updated_at ?? 0;
+    return since > slot.row.at && now - since >= NEEDS_INPUT_IDLE_CHECK_DELAY_MS;
+  }
+  // Still in the work queue (workQueue.ts): it has not started, so its start
+  // window has not begun either.
+  const conv = await ctx.db.get(slot.conversationId);
+  if (conv?.start_queue_key !== undefined) return false;
   // No session row once the start window has passed: the daemon reaped it
   // after its heartbeats stopped, so no agent is running there.
-  if (!session) return now - (doc.subagent_slot_at ?? 0) >= WORKER_START_WINDOW_MS;
-  const status = session.agent_status;
-  if (!status || ACTIVE_AGENT_STATUSES.has(status) || status === "dormant" || status === "waiting") return false;
-  const since = session.agent_status_updated_at ?? 0;
-  return since > (doc.subagent_slot_at ?? 0) && now - since >= NEEDS_INPUT_IDLE_CHECK_DELAY_MS;
+  return now - slot.row.at >= WORKER_START_WINDOW_MS;
 }
 
-/** Start every queued worker the limits now admit. Returns the started ids. */
-export async function drainFleet(ctx: any, userId: Id<"users">): Promise<string[]> {
+/**
+ * Start every queued worker the limits now admit. Returns the started ids.
+ *
+ * `reap: "always"` (a worker ended or settled, a limit changed) first gives
+ * back the slots of running workers whose turn is over. `"when_blocked"` (a
+ * spawn) reads the running workers only when a queued one has a limit, and
+ * their sessions only when a queued one cannot start: every session row it
+ * reads is one a running worker's heartbeat rewrites, and so a commit the
+ * spawn may lose.
+ */
+export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "always" | "when_blocked" } = {}): Promise<string[]> {
+  const reap = opts.reap ?? "always";
   const now = Date.now();
-  const docs: any[] = [];
-  for (const doc of await fleetRowsOf(ctx, userId)) {
-    if (doc.subagent_slot === "running" && (await atRest(ctx, doc, now))) {
-      await ctx.db.patch(doc._id, { subagent_slot: undefined });
-      continue;
+  const queuedDocs = await queuedDocsOf(ctx, userId);
+  const queued = queuedDocs.map(queuedSlotRow);
+  if (reap === "when_blocked" && queued.length === 0) return [];
+  const machines = await machineLimitsOf(ctx, userId, queued.flatMap((r) => (r.device ? [r.device] : [])));
+  const limited = queued.some((r) => r.caps.per_session > NO_SUBAGENT_CAP || machineLimitOf(r, machines) > NO_SUBAGENT_CAP);
+  let running: RunningSlot[] = reap === "always" || limited ? await runningSlotsOf(ctx, userId) : [];
+  const reapAtRest = async () => {
+    const kept: RunningSlot[] = [];
+    for (const slot of running) {
+      if (await atRest(ctx, slot, now)) await freeSlot(ctx, slot);
+      else kept.push(slot);
     }
-    docs.push(doc);
+    running = kept;
+  };
+  if (reap === "always") await reapAtRest();
+  let started = drainQueue([...running.map((s) => s.row), ...queued], machines);
+  if (reap === "when_blocked" && started.length < queued.length) {
+    await reapAtRest();
+    started = drainQueue([...running.map((s) => s.row), ...queued], machines);
   }
-  const byId = new Map(docs.map((d) => [String(d._id), d]));
-  const started = drainQueue(docs.map(slotRowOf));
+  const byId = new Map(queuedDocs.map((d) => [String(d._id), d]));
   for (const id of started) {
     const doc = byId.get(id)!;
     const start = doc.subagent_queued_start as QueuedStart | undefined;
-    await ctx.db.patch(doc._id, { subagent_slot: "running", subagent_slot_at: Date.now(), subagent_queued_start: undefined });
+    await ctx.db.insert("subagent_slots", {
+      user_id: doc.user_id,
+      conversation_id: doc._id,
+      ...(doc.parent_conversation_id ? { parent_conversation_id: doc.parent_conversation_id } : {}),
+      ...(doc.subagent_slot_device ? { device: doc.subagent_slot_device } : {}),
+      caps: normalizeSubagentCaps(doc.subagent_caps),
+      at: Date.now(),
+    });
+    await ctx.db.patch(doc._id, { subagent_slot: undefined, subagent_queued_start: undefined });
     // A row queued before this code knew how to start it has nothing to run;
     // it still takes the slot it was given, and its owner sees it idle.
-    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start);
+    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable });
   }
   return started;
 }
+
+/** A machine reported a new limit: judge the user's queue again. */
+export const drainAfterLimitChange = internalMutation({
+  args: { user_id: v.id("users") },
+  handler: async (ctx, { user_id }) => ({ started: await drainFleet(ctx, user_id) }),
+});
+
+/**
+ * Rows filed before a cross-machine spawn dropped the spawner's machine limit
+ * carry it still. A row's machine limit is its own only when it counts against
+ * the machine its parent runs on; elsewhere it is cleared, and each user's
+ * queue is drained. Idempotent. Run after deploy.sh:
+ *   packages/convex/run.sh subagentFleet:rejudgeForeignLimits            (dry run)
+ *   packages/convex/run.sh subagentFleet:rejudgeForeignLimits '{"dryRun":false,"auto":true}'
+ */
+export const rejudgeForeignLimits = internalMutation({
+  args: { dryRun: v.optional(v.boolean()), cursor: v.optional(v.string()), numItems: v.optional(v.number()), auto: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const dryRun = args.dryRun ?? true;
+    const numItems = args.numItems ?? 100;
+    const page = await ctx.db.query("users").paginate({ cursor: args.cursor ?? null, numItems });
+    const counts = { cleared: 0, started: 0 };
+    for (const user of page.page) {
+      // Rows filed before the fix are queued, or legacy "running" on their conversation row.
+      const docs = [...(await legacyRunningDocsOf(ctx, user._id)), ...(await queuedDocsOf(ctx, user._id))];
+      let cleared = 0;
+      for (const doc of docs) {
+        const caps = normalizeSubagentCaps(doc.subagent_caps);
+        if (caps.per_machine === NO_SUBAGENT_CAP || !doc.subagent_slot_device) continue;
+        const parent = doc.parent_conversation_id ? await ctx.db.get(doc.parent_conversation_id as Id<"conversations">) : null;
+        if (!parent?.owner_device_id || parent.owner_device_id === doc.subagent_slot_device) continue;
+        cleared++;
+        if (!dryRun) await ctx.db.patch(doc._id, { subagent_caps: { ...caps, per_machine: NO_SUBAGENT_CAP } });
+      }
+      counts.cleared += cleared;
+      if (!dryRun && docs.some((d) => d.subagent_slot === "queued")) counts.started += (await drainFleet(ctx, user._id)).length;
+    }
+    if (args.auto && !page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.subagentFleet.rejudgeForeignLimits, { dryRun, cursor: page.continueCursor, numItems, auto: true });
+    }
+    return { dryRun, ...counts, scanned: page.page.length, done: page.isDone, cursor: page.continueCursor };
+  },
+});
 
 /**
  * File a new worker in the fleet and start it if its limits allow, else leave
@@ -188,8 +367,10 @@ export async function admitSubagent(
     ...(opts.device ? { subagent_slot_device: opts.device } : {}),
     subagent_queued_start: opts.start,
   });
-  const started = await drainFleet(ctx, runnerUserId);
-  return { queued: !started.includes(String(conversationId)) };
+  const started = await drainFleet(ctx, runnerUserId, { reap: "when_blocked" });
+  const queued = !started.includes(String(conversationId));
+  if (queued) await titleWaitingSession(ctx, await ctx.db.get(conversationId));
+  return { queued };
 }
 
 /**
@@ -209,8 +390,10 @@ export async function releaseSubagentSlot(ctx: any, conv: any): Promise<any | nu
   if (!conv?.parent_conversation_id) return null;
   const fresh = await ctx.db.get(conv._id);
   if (!fresh) return null;
-  if (fresh.subagent_slot) {
-    await ctx.db.patch(fresh._id, { subagent_slot: undefined, subagent_queued_start: undefined });
+  const slot = await runningSlotOf(ctx, fresh._id);
+  if (slot) await ctx.db.delete(slot._id);
+  if (fresh.subagent_slot || slot) {
+    if (fresh.subagent_slot) await ctx.db.patch(fresh._id, { subagent_slot: undefined, subagent_queued_start: undefined });
     await drainFleet(ctx, fresh.user_id);
   }
   return fresh;
@@ -269,7 +452,7 @@ async function recordMergeBack(ctx: any, worker: any, parent: any, status: Merge
   // the message would bring back a session someone retired.
   if (!note || !parent || parent.inbox_killed_at || parent.status === "completed") return;
   await enqueuePendingMessage(ctx, parent, parent.user_id, {
-    content: formatSessionMessage(worker.short_id ?? String(worker._id).slice(0, 7), note),
+    content: formatSessionMessage(await distinctShortRef(ctx, worker), note),
     from_conversation_id: worker._id,
   });
 }

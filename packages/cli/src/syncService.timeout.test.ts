@@ -140,7 +140,7 @@ describe("SyncService.uploadImage timeout regression", () => {
     globalThis.fetch = (async () => ({ ok: true, json: async () => ({ storageId: "kg123" }) })) as any;
     try {
       const result = await (sync as any).uploadImage(smallPng, "image/png");
-      expect(result).toBe("kg123");
+      expect(result).toEqual({ storageId: "kg123", mediaType: "image/png" });
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -164,7 +164,7 @@ describe("SyncService.offloadImages", () => {
 
   it("replaces data with storageId on successful upload (no raw base64 left)", async () => {
     const sync = make();
-    (sync as any).uploadImage = async () => "kg-stored";
+    (sync as any).uploadImage = async () => ({ storageId: "kg-stored", mediaType: "image/png" });
     const msgs: Array<{
       images?: Array<{ mediaType: string; data?: string; storageId?: string; toolUseId?: string }>;
     }> = [{ images: [{ mediaType: "image/png", data: hugeImg }] }];
@@ -192,7 +192,7 @@ describe("SyncService.offloadImages", () => {
   it("is idempotent: an already-offloaded image is left untouched and not re-uploaded", async () => {
     const sync = make();
     let uploads = 0;
-    (sync as any).uploadImage = async () => { uploads++; return "should-not-happen"; };
+    (sync as any).uploadImage = async () => { uploads++; return { storageId: "should-not-happen", mediaType: "image/png" }; };
     const msgs = [{ images: [{ mediaType: "image/png", storageId: "kg-existing" }] }];
     await sync.offloadImages(msgs);
     expect(uploads).toBe(0);

@@ -76,6 +76,60 @@ export function clearPromptHolds(): void {
   for (const expiry of expiries.values()) clearTimeout(expiry);
   expiries.clear();
   holds.clear();
+  for (const failed of resumeFailures.values()) clearTimeout(failed.wake);
+  resumeFailures.clear();
+}
+
+// A conversation whose resume keeps failing (another process runs the session,
+// the resume dies every time) is PARKED: a hold delays one message, so each
+// queued one resumed on its own clock, forever. Attempts are counted per
+// conversation; past the threshold the scan skips it for a doubling wait.
+export const RESUME_PARK_AFTER = 5;
+export const RESUME_PARK_MAX_MS = 30 * 60_000;
+const RESUME_PARK_STEP_MS = 60_000;
+
+const resumeFailures = new Map<string, { count: number; cause: string; until: number; wake?: ReturnType<typeof setTimeout> }>();
+
+// Count one failed resume. Returns how long the conversation is now parked, 0
+// while it is below the threshold. Logs only when the park starts or its cause
+// changes.
+export function noteResumeFailure(conversationId: string, cause: string, log: (line: string) => void, now: number = Date.now()): number {
+  const prev = resumeFailures.get(conversationId);
+  const count = (prev?.count ?? 0) + 1;
+  const waitMs = count < RESUME_PARK_AFTER ? 0 : Math.min(RESUME_PARK_STEP_MS * 2 ** (count - RESUME_PARK_AFTER + 1), RESUME_PARK_MAX_MS);
+  clearTimeout(prev?.wake);
+  const wake = waitMs ? setTimeout(() => redrive?.(), waitMs) : undefined;
+  wake?.unref?.();
+  resumeFailures.set(conversationId, { count, cause, until: now + waitMs, wake });
+  if (waitMs && (count === RESUME_PARK_AFTER || cause !== prev?.cause)) {
+    log(`PARKED: conv=${conversationId.slice(0, 12)} after ${count} failed resumes: ${cause}; retrying less often, at most every ${RESUME_PARK_MAX_MS / 60_000} min`);
+  }
+  return waitMs;
+}
+
+export function resumeParkRemainingMs(conversationId: string, now: number = Date.now()): number {
+  return Math.max(0, (resumeFailures.get(conversationId)?.until ?? 0) - now);
+}
+
+// A row queued during a park was never attempted, so it has no reason to show
+// its sender: repend it with the park's cause. A row that has a reason is not
+// written again, and one still being delivered is its own attempt's to write.
+export function explainParkedRow(
+  row: { conversation_id: string; delivery_disposition_reason?: string },
+  inFlight: boolean,
+  repend: (holdReason: string) => void,
+): void {
+  const cause = resumeFailures.get(row.conversation_id)?.cause;
+  if (cause && !inFlight && !row.delivery_disposition_reason) repend(cause);
+}
+
+// A message got through, or the session was torn down: start counting again.
+export function clearResumeFailures(conversationId: string, log: (line: string) => void): void {
+  const failed = resumeFailures.get(conversationId);
+  if (!failed) return;
+  clearTimeout(failed.wake);
+  resumeFailures.delete(conversationId);
+  if (failed.count >= RESUME_PARK_AFTER) log(`UNPARKED: conv=${conversationId.slice(0, 12)}`);
 }
 
 // "Send anyway": the person read the screen a message was held on and chose
@@ -91,4 +145,19 @@ export function setForcedPastDialog(messageId: string, forced: boolean): void {
 
 export function isForcedPastDialog(messageId: string | undefined): boolean {
   return !!messageId && forcedPastDialog.has(messageId);
+}
+
+// A message a machine sent (the PR-merged wake, a scheduled task, a `cast send`,
+// any program's queue row: no `human` on the pending row, which the server sets)
+// must not answer a question the agent asked the person. Same route as the
+// forced mark: each scan records it by message id, and the SDK delivery reads it.
+const machineSent = new Set<string>();
+
+export function setMachineSent(messageId: string, machine: boolean): void {
+  if (machine) machineSent.add(messageId);
+  else machineSent.delete(messageId);
+}
+
+export function isMachineSent(messageId: string | undefined): boolean {
+  return !!messageId && machineSent.has(messageId);
 }

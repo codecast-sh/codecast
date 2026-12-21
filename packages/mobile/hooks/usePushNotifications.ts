@@ -15,6 +15,11 @@ import { openAppRoute } from '@/lib/links';
 import { mobileNotificationRoute } from '@/lib/linkRoutes';
 import { goToTab } from '@/lib/tabNavigation';
 import { setDevicePushToken } from '@/lib/devicePushToken';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, otherServerSignedIn, readServerList } from '@/lib/serverConfig';
+import { refreshServerStamps, switchServer } from '@/lib/serverSwitch';
+import { activeStamp, knownServers, pushServerTarget, stampsUnreported, type PushServerTarget } from '@/lib/pushServer';
+import { showNotice } from '@/lib/undoBar';
+import { stashPendingTap, takePendingTap, tapAlreadyHandled } from '@/lib/pendingPushTap';
 import {
   CALL_PUSH_ACTION_DECLINE,
   CALL_PUSH_ACTION_JOIN,
@@ -75,6 +80,12 @@ if (__DEV__) {
   };
 }
 
+/** Which server a push belongs to, against the servers this phone knows now. */
+function serverOf(data: unknown): PushServerTarget {
+  const stamp = (data as { server?: unknown } | null | undefined)?.server;
+  return pushServerTarget(stamp, knownServers(readServerList(), DEFAULT_CONVEX_URL), BOOT_SERVER.convexUrl, otherServerSignedIn());
+}
+
 export function usePushNotifications() {
   const [pushToken, setPushToken] = useState<string | null>(null);
   const [notification, setNotification] = useState<Notifications.Notification | null>(null);
@@ -97,7 +108,7 @@ export function usePushNotifications() {
   const authedRef = useRef(isAuthenticated);
   authedRef.current = isAuthenticated;
   const pendingHuddle = useRef<Notifications.NotificationResponse | null>(null);
-  const handleRef = useRef<(r: Notifications.NotificationResponse) => void>(() => {});
+  const handleRef = useRef<(r: Notifications.NotificationResponse, opts?: { retried?: boolean; finishing?: boolean }) => void>(() => {});
   useEffect(() => {
     if (isAuthenticated && pendingHuddle.current) {
       const r = pendingHuddle.current;
@@ -127,8 +138,47 @@ export function usePushNotifications() {
       })
       .catch((error) => console.error('Failed to get push token:', error));
 
-    const handleNotificationResponse = (response: Notifications.NotificationResponse) => {
+    const handleNotificationResponse = (response: Notifications.NotificationResponse, opts: { retried?: boolean; finishing?: boolean } = {}) => {
       const data = response.notification.request.content.data;
+      // The tap a server switch already opened after its restart, delivered
+      // again. The one that opens it (`finishing`) is the stashed tap itself,
+      // which takePendingTap has just marked as handled.
+      if (!opts.finishing && tapAlreadyHandled(response.notification.request.identifier)) return;
+      // A push from another server the phone is signed in to: switch to it and
+      // finish the tap there once the app is back. It belongs to that server,
+      // so nothing here (catch-up record, routing) acts on it.
+      const target = serverOf(data);
+      if (target.kind === 'unknown') {
+        // A server that has not said who it is yet may own it: ask once and decide again.
+        if (!opts.retried && stampsUnreported(knownServers(readServerList(), DEFAULT_CONVEX_URL), BOOT_SERVER.convexUrl)) {
+          void refreshServerStamps().then(() => handleNotificationResponse(response, { ...opts, retried: true }));
+          return;
+        }
+        // Its ids mean nothing on the server the app is on: open nothing.
+        showNotice(`That notification is from ${target.host}, which this phone does not know`);
+        return;
+      }
+      if (target.kind === 'unstamped') {
+        // An older server sends no stamp, and another server holds a session too: its ids may be either's.
+        showNotice('That notification does not say which server it is from');
+        return;
+      }
+      if (target.kind === 'ambiguous') {
+        // Two servers go by this stamp: its ids may belong to either, so open nothing.
+        showNotice(`That notification could be from more than one server (${target.host})`);
+        return;
+      }
+      if (target.kind === 'switch') {
+        stashPendingTap({
+          id: response.notification.request.identifier,
+          server: String(data.server).toLowerCase(),
+          at: Date.now(),
+          actionIdentifier: response.actionIdentifier,
+          data: data as Record<string, unknown>,
+        });
+        void switchServer(target.isDefault ? null : target.url, target.webOrigin);
+        return;
+      }
       // A tap is proof of delivery even when the app never saw the arrival —
       // the cold-start path is exactly the case the replay must not repeat.
       recordRef.current(data);
@@ -219,10 +269,13 @@ export function usePushNotifications() {
 
     notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
       setNotification(notification);
+      // Another server's push is not in this server's catch-up ring: counting
+      // it would move this server's watermark past rows it never delivered.
+      if (serverOf(notification.request.content.data).kind !== 'here') return;
       recordRef.current(notification.request.content.data);
     });
 
-    responseListener.current = Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
+    responseListener.current = Notifications.addNotificationResponseReceivedListener((r) => handleNotificationResponse(r));
 
     return () => {
       // Subscription.remove() is the whole API now; the old module-level
@@ -231,6 +284,18 @@ export function usePushNotifications() {
       responseListener.current?.remove();
     };
   }, []);
+
+  // The tap a switch to this server was made for (above): finished once the
+  // app is back on the server it named and signed in to it.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const tap = takePendingTap(activeStamp(readServerList(), DEFAULT_CONVEX_URL, BOOT_SERVER.convexUrl));
+    if (!tap) return;
+    handleRef.current({
+      actionIdentifier: tap.actionIdentifier,
+      notification: { request: { identifier: tap.id, content: { data: tap.data } } },
+    } as unknown as Notifications.NotificationResponse, { finishing: true });
+  }, [isAuthenticated]);
 
   return {
     pushToken,

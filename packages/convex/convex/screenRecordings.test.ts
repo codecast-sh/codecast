@@ -140,6 +140,56 @@ describe("sent is a mark, not a search", () => {
   });
 });
 
+describe("a recording attached before its session existed", () => {
+  // The new-session composer: the recording is begun with no session, and the
+  // first message (which creates the session) carries its tag.
+  const unbound = (t: any, ids: any) =>
+    t.run(async (ctx: any) =>
+      ctx.db.insert("transcripts", {
+        room_key: `rec:${crypto.randomUUID()}`, team_id: (await ctx.db.get(ids.sharedConv))!.team_id, started_by: ids.owner, status: "ended",
+        started_at: Date.now() - 1000, transcribe_status: "pending", routes: [], last_seq: 0, short_id: `cl-${Math.floor(Math.random() * 1e6)}`,
+        screen_recording: { r2_key: "k", requested_at: 1, mime: "video/mp4" },
+      } as any));
+  const tag = (r: any) => `<screen-recording call="${r.short_id}" id="${r._id}" duration="0:10">\nA screen recording\n</screen-recording>\n\nfix it`;
+
+  test("its recorder's first sending binds it to that session, which then reads it", async () => {
+    const { t, ids } = await world();
+    const recId = await unbound(t, ids);
+    await t.run(async (ctx) => {
+      const rec = (await ctx.db.get(recId))!;
+      expect(await canReadRoomlessCall(ctx, ids.mate, rec)).toBe(false);
+      await enqueuePendingMessage(ctx as any, (await ctx.db.get(ids.sharedConv))!, ids.owner, { content: tag(rec) });
+      const after = (await ctx.db.get(recId))!;
+      expect(String(after.screen_recording?.conversation_id)).toBe(String(ids.sharedConv));
+      expect(after.screen_recording?.sent_at).toBeGreaterThan(0);
+      expect(await canReadRoomlessCall(ctx, ids.mate, after)).toBe(true);
+    });
+    expect(await t.mutation(internal.screenRecordings.sweepUnsent, { transcript_id: recId })).toEqual({ removed: false });
+  });
+
+  test("a teammate naming it binds nothing", async () => {
+    const { t, ids } = await world();
+    const recId = await unbound(t, ids);
+    await t.run(async (ctx) => {
+      await enqueuePendingMessage(ctx as any, (await ctx.db.get(ids.sharedConv))!, ids.mate, { content: tag((await ctx.db.get(recId))!) });
+      const after = (await ctx.db.get(recId))!;
+      expect(after.screen_recording?.conversation_id).toBeUndefined();
+      expect(after.screen_recording?.sent_at).toBeUndefined();
+    });
+  });
+
+  test("once bound, sending it into another session moves nothing", async () => {
+    const { t, ids } = await world();
+    await t.run(async (ctx) => {
+      const rec = (await ctx.db.get(ids.inPrivate))!;
+      await enqueuePendingMessage(ctx as any, (await ctx.db.get(ids.sharedConv))!, ids.owner, { content: tag(rec) });
+      const after = (await ctx.db.get(ids.inPrivate))!;
+      expect(String(after.screen_recording?.conversation_id)).toBe(String(ids.privateConv));
+      expect(after.screen_recording?.sent_at).toBeUndefined();
+    });
+  });
+});
+
 describe("rate", () => {
   test("a person can open only so many screen recordings an hour", async () => {
     const { t, ids } = await world();

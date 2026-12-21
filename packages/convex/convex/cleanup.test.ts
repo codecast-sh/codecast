@@ -341,7 +341,7 @@ describe("cascadeHideToNestedChildren", () => {
   // A Task subagent files with its parent at read time, so a stash writes no
   // stamp on it: a copy went stale on every restore that reached only the
   // parent, and stranded the children as cards when the parent changed hands.
-  test("stash cascade stamps teammates only — Task subagents stay unstamped, agents stay alive", async () => {
+  test("stash cascade marks teammates as riding the lead's stash, stamps no child, agents stay alive", async () => {
     const tables = mkTables();
     const db = makeFakeDb(tables);
     const lead = tables.conversations[0];
@@ -349,8 +349,11 @@ describe("cascadeHideToNestedChildren", () => {
     const cascaded = await cascadeHideToNestedChildren({ db }, lead, { inbox_stashed_at: 333 });
     expect(cascaded).toBe(1);
     const row = (id: string) => tables.conversations.find((r: any) => r._id === id)!;
-    expect(row("conv_mate").inbox_stashed_at).toBe(333);
+    expect(row("conv_mate").inbox_stash_ride).toBe(333);
+    expect(row("conv_mate").inbox_stashed_at).toBeUndefined();
+    expect(row("conv_mate").inbox_stash_hidden).toBeUndefined();
     expect(row("conv_mate").inbox_killed_at).toBeUndefined();
+    expect(row("conv_sub").inbox_stash_ride).toBeUndefined();
     expect(row("conv_sub").inbox_stashed_at).toBeUndefined();
     expect(row("conv_sub").status).toBeUndefined();
     expect(db._inserted.filter((i: any) => i.table === "daemon_commands")).toHaveLength(0);
@@ -385,8 +388,20 @@ describe("cascadeHideToNestedChildren", () => {
     const { action, cascaded } = await applyHideTransition({ db }, lead, patch);
     expect(action).toBe("none");
     expect(cascaded).toBe(1);
-    expect(tables.conversations.find((r: any) => r._id === "conv_mate")!.inbox_stashed_at).toBe(555);
+    expect(tables.conversations.find((r: any) => r._id === "conv_mate")!.inbox_stash_ride).toBe(555);
+    expect(tables.conversations.find((r: any) => r._id === "conv_mate")!.inbox_stashed_at).toBeUndefined();
     expect(tables.conversations.find((r: any) => r._id === "conv_sub")!.inbox_stashed_at).toBeUndefined();
+  });
+
+  test("a teammate with a stash of its own keeps it; a re-asserted lead stash writes nothing new", async () => {
+    const tables = mkTables();
+    const db = makeFakeDb(tables);
+    const lead = tables.conversations[0];
+    const row = (id: string) => tables.conversations.find((r: any) => r._id === id)!;
+    row("conv_mate").inbox_stashed_at = 100;
+    expect(await cascadeHideToNestedChildren({ db }, lead, { inbox_stashed_at: 777 })).toBe(0);
+    expect(row("conv_mate").inbox_stash_ride).toBeUndefined();
+    expect(row("conv_mate").inbox_stashed_at).toBe(100);
   });
 
   test("cascade: false keeps the per-child transition single-level", async () => {

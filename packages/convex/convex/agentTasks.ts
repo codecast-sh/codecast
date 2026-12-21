@@ -1,4 +1,4 @@
-import { isClosedSession } from "@codecast/shared/contracts";
+import { closeReturnsOnDone } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { normalizeRepository } from "./lib/gitRefs";
@@ -7,47 +7,39 @@ import { internal } from "./_generated/api";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Doc, Id } from "./_generated/dataModel";
-import { extractTitleJson } from "./titleGeneration";
+import { extractTitleJson } from "./lib/titleText";
 import { callModel } from "./lib/anthropic";
-import { isRefusalProse } from "./idleSummary";
+import { isRefusalProse } from "./lib/summaryProse";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { enqueuePush } from "./pushRouter";
+import { focusHolds } from "./lib/priorityFocus";
 import { isTeamMember } from "./privacy";
 import { nextShortId } from "./counters";
 import { eventFilterValidator, type EventFilter, type PendingEvent } from "./lib/eventFilterValidator";
 import { PENDING_EVENTS_CAP, sourceFilterAdmits } from "@codecast/shared/contracts/ingest";
 import { canAccessConversation, canAccessProject, workspaceGrantsAccess } from "./lib/access";
 import { canAccessChannel } from "./chatAccess";
-import { projectChannelRefusal } from "@codecast/shared/contracts";
-import { mainSessionFor, mainSessionRefusal } from "./lib/projectMainSession";
+import { mailFilterAdmits } from "./lib/whiskEvents";
+import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
-import { configuredCloudWakeHosts, getCloudWakeHostForConversation } from "./cloudWake";
-import { enqueuePendingMessage, reachableRole } from "./pendingMessages";
-import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, triggerRunFrame, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, type RoleCard, type RunOutcome, type WaitingSession } from "@codecast/shared/contracts";
-import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
+import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
+import { configuredCloudWakeHosts, getCloudWakeHostForConversation, wakeOfflineDevice } from "./cloudWake";
+import { enqueuePendingMessage } from "./pendingMessages";
+import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
 import { isOrgReviewFocusKey, type OrgReviewFocusKey } from "@codecast/shared/contracts/orgReview";
-import { findRoleEventTrigger, ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor, roleMachineAway, type RoleEventSpec } from "./lib/orgRoutine";
-import { runnerDeviceOf } from "./lib/runnerDevice";
-import { roleServedInitiatives, servedMetricLines } from "./lib/roleInitiatives";
+import { ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor } from "./lib/orgRoutine";
 import { listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
-import { performSetThreadState } from "./conversations";
-import { createDataContext } from "./data";
-import { triggerSourceName } from "./ingest";
-import { canReadCall } from "./transcripts";
-import { armedTriggers, channelTriggers, pageTriggers } from "./lib/triggerMatch";
-import { watchedPageFilter, watcherMayRead } from "./pageState";
+import { performSetThreadState } from "./lib/threadStateWrite";
+import { canReadCall } from "./lib/callReadAccess";
+import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers } from "./lib/triggerMatch";
+import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
-import { nextCadenceRun } from "@platform/assistant/cadence";
-import { startHostedConversationFor } from "./assistant/start";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { isSpawnedWorker } from "./lib/workerSettleTrigger";
-import { roleCharterOf } from "./lib/roleCharter";
-import { type TaskCtx, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, projectQuiet, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
-export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill };
-
-const DEFAULT_MAX_RETRIES = 3;
-const DEFAULT_MAX_RUNTIME_MS = 10 * 60 * 1000; // 10 min
+import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
+export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
 
 // --- Shared core: CLI (api_token) and web (session auth) entry points resolve
@@ -105,33 +97,6 @@ export async function getArmableTask(
   return task;
 }
 
-// Every path that creates or arms a routine (create, an edit to its home or
-// schedule, resume, activate, run now on a paused one) refuses one a hosted
-// conversation does not allow: a routine its owner did not set, or one the
-// owner's plan does not cover (assistant/routines.ts). Arming paths pass the
-// status the routine is moving to.
-async function assertRoutineAllowed(ctx: TaskCtx, routine: HostedRoutine & HostedThreads) {
-  const refusal = await hostedRoutineRefusal(ctx, routine) ?? await hostedThreadRefusal(ctx, routine);
-  if (refusal) throw new Error(refusal);
-}
-
-type HostedThreads = {
-  target_conversation_id?: Id<"conversations"> | string | null;
-  created_by_conversation_id?: Id<"conversations"> | string | null;
-};
-
-// A hosted conversation's transcript is written by its turn engine alone
-// (messages.refuseHostedTranscriptWrite), so a trigger never names one as the
-// thread its results are posted to, and names one as its creator (whose run
-// outcomes it is woken with) only when the trigger's owner owns it.
-async function hostedThreadRefusal(ctx: TaskCtx, routine: HostedThreads & { user_id: Id<"users"> }): Promise<string | null> {
-  const target = routine.target_conversation_id ? await ctx.db.get(routine.target_conversation_id as Id<"conversations">) : null;
-  if (target && isHostedAgentType(target.agent_type)) {
-    return "A run's result cannot be posted into a hosted assistant conversation";
-  }
-  return hostedOwnerRefusal(ctx, routine.user_id, [routine.created_by_conversation_id]);
-}
-
 export async function applyPause(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "scheduled" && task.status !== "running") return false;
   // A pause by hand clears any role's or project's stamp; a role pause stamps after this.
@@ -179,13 +144,6 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
   if (task.status === "paused") await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
   await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, Date.now()), requested_run_source: "manual", requested_run_focus: focus });
   return true;
-}
-
-export function claimRunSourceFields(task: { schedule_type?: string; requested_run_source?: string }) {
-  return {
-    requested_run_source: undefined,
-    last_run_source: triggerFiringSource(task.schedule_type, task.requested_run_source),
-  };
 }
 
 export async function applyCancel(ctx: TaskCtx, task: Doc<"agent_tasks">) {
@@ -340,6 +298,8 @@ async function notifyRunAttention(
     await ctx.db.patch(existing._id, { type, message, conversation_id: conversationId, link, created_at: now });
     return;
   }
+  // "Only my top priorities": a run outside the set lands quiet in the bell.
+  const held = conversationId ? await focusHolds(ctx, user, await ctx.db.get(conversationId)) : false;
   const notificationId = await ctx.db.insert("notifications", {
     recipient_user_id: task.user_id,
     type,
@@ -349,8 +309,9 @@ async function notifyRunAttention(
     link,
     read: false,
     created_at: now,
+    ...(held ? { quiet: true } : {}),
   });
-  if (user.push_token && user.notifications_enabled) {
+  if (!held && user.push_token && user.notifications_enabled) {
     await enqueuePush(ctx as MutationCtx, {
       user,
       notification_id: notificationId,
@@ -420,6 +381,13 @@ async function parkRunAtLimit(
 // the same origin that keeps a hidden stash hidden and never chimes. A killed
 // owner is resurrected for delivery, as a scheduled follow-up into a closed
 // session is — a failure nobody reads is the exact card this replaces.
+// A run asking for attention asks for the person: the session comes back,
+// for each person who hid a team session too (as a blocked pin does).
+async function restoreForAttention(ctx: any, conv: Doc<"conversations">): Promise<void> {
+  await restoreToInbox(ctx, conv);
+  if (!conv.inbox_killed_at) await resurfaceViewerTriageOnPin(ctx, conv, "blocked", closeReturnsOnDone(conv));
+}
+
 async function wakeRunOwner(
   ctx: TaskCtx,
   task: Doc<"agent_tasks">,
@@ -459,155 +427,16 @@ async function wakeRunOwner(
     origin: "scheduler",
     client_id: `run-outcome:${task._id}:${task.run_count}:${outcome}:${now}`,
   });
+  // The notice is a machine wake, which leaves a closed owner out of sight; a
+  // run asking for attention asks for the person, so it comes back.
+  if (outcome === "attention") {
+    const fresh = await ctx.db.get(owner._id);
+    if (fresh) await restoreForAttention(ctx, fresh);
+  }
   return true;
 }
 
 const precheckModeValidator = v.union(v.literal("changes"), v.literal("state"));
-
-interface NewTaskArgs {
-  title: string;
-  prompt: string;
-  context_summary?: string;
-  originating_conversation_id?: string;
-  target_conversation_id?: string;
-  created_by_conversation_id?: string;
-  created_by_session_uuid?: string;
-  project_path?: string;
-  agent_type?: string;
-  model?: string;
-  agent_definition?: string;
-  created_device_id?: string;
-  schedule_type: "once" | "recurring" | "event";
-  run_at?: number;
-  interval_ms?: number;
-  event_filter?: EventFilter;
-  mode?: string;
-  max_runtime_ms?: number;
-  max_retries?: number;
-  precheck?: string;
-  precheck_mode?: "changes" | "state";
-  wake_creator?: boolean;
-  /** The org role whose routine this is. */
-  role_id?: Id<"org_roles">;
-  /** The project this trigger feeds; with project_spawn its runs spawn, else they are turns in its main session. */
-  project_id?: Id<"projects">;
-  project_spawn?: boolean;
-  /** Created paused (org-hire.md H8): a routine a person activates later. Never for event triggers. */
-  status?: "scheduled" | "paused";
-  /** The weekdays (0 is Sunday) a hosted routine runs on, at run_at's time
-   *  of day (assistant/routines.ts hostedWallCadence). */
-  weekdays?: number[];
-  /** A description written for the person (a hosted routine's summary, as
-   *  its approval card showed it). Given, it is the row's display_summary
-   *  and no distillation runs. */
-  display_summary?: string;
-}
-
-export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs) {
-  assertPrecheckModeFits(args.schedule_type, args.precheck?.trim() ? args.precheck_mode : undefined);
-  if (args.schedule_type === "recurring" && !args.interval_ms) {
-    throw new Error("interval_ms required for recurring tasks");
-  }
-  if (args.schedule_type === "event" && !args.event_filter) {
-    throw new Error("event_filter required for event tasks");
-  }
-
-  if (args.status === "paused" && args.schedule_type === "event") {
-    throw new Error("An event trigger cannot be created paused");
-  }
-
-  const now = Date.now();
-  // A row created paused carries no run_at: activation (applyActivate) sets
-  // the first run one interval out, so nothing fires until a person acts.
-  const paused = args.status === "paused";
-  const hosted = !!(await hostedHomeStamp(ctx, args.originating_conversation_id));
-  // A routine said as a time of day keeps it; its first run is the first slot
-  // on or after the one asked for (a weekdays routine asked for on a Saturday
-  // starts Monday).
-  const wall = await hostedWallCadence(ctx, { user_id: userId, hosted, schedule_type: args.schedule_type, interval_ms: args.interval_ms, run_at: args.run_at || now, weekdays: args.weekdays });
-  const run_at = args.schedule_type === "event" || paused ? undefined : (wall?.run_at ?? (args.run_at || now));
-  await assertRoutineAllowed(ctx, {
-    user_id: userId,
-    originating_conversation_id: args.originating_conversation_id,
-    target_conversation_id: args.target_conversation_id,
-    created_by_conversation_id: args.created_by_conversation_id,
-    schedule_type: args.schedule_type,
-    interval_ms: args.interval_ms,
-    status: paused ? "paused" : "scheduled",
-  });
-
-  const event_filter = await storedEventFilter(ctx, userId, args.project_path, args.event_filter);
-  const project = args.project_id ? await ctx.db.get(args.project_id) : null;
-  if (args.project_id && !(project && (await canAccessProject(ctx as any, userId, project)))) throw new Error("Project not found");
-  if (project) await requireProjectMayWatch(ctx, project, event_filter);
-  // A project trigger's inline runs are found at each firing, so it binds no session.
-  const projectInline = !!project && !args.project_spawn;
-  if (project && projectInline) {
-    if (args.mode === "propose") throw new Error("A project trigger's runs are turns in its main session, with that session's permissions, so it cannot be read-only: use --spawn for read-only runs");
-    const refusal = mainSessionRefusal(await mainSessionFor(ctx, project), userId);
-    if (refusal) throw new Error(`${refusal}. Its runner can add this source, or --spawn runs fresh sessions instead`);
-  }
-  const short_id = await nextShortId(ctx.db, "tr");
-
-  const taskId = await ctx.db.insert("agent_tasks", {
-    user_id: userId,
-    short_id,
-    title: args.title,
-    prompt: args.prompt,
-    context_summary: args.context_summary,
-    originating_conversation_id: args.originating_conversation_id && !projectInline
-      ? args.originating_conversation_id as Id<"conversations">
-      : undefined,
-    hosted_home: hosted || undefined,
-    target_conversation_id: args.target_conversation_id
-      ? args.target_conversation_id as Id<"conversations">
-      : undefined,
-    created_by_conversation_id: args.created_by_conversation_id
-      ? args.created_by_conversation_id as Id<"conversations">
-      : undefined,
-    created_by_session_uuid: args.created_by_session_uuid,
-    project_path: args.project_path,
-    agent_type: args.agent_type || "claude",
-    model: args.model || undefined,
-    agent_definition: args.agent_definition || undefined,
-    created_device_id: args.created_device_id,
-    schedule_type: args.schedule_type,
-    run_at,
-    interval_ms: args.interval_ms,
-    cadence: wall?.cadence,
-    event_filter,
-    // Permissive by default: a schedule can act unless it explicitly opts into
-    // safe (read-only) mode. Only an explicit "propose" restricts. Existing
-    // tasks keep their stored mode, so nothing already armed changes.
-    mode: (args.mode === "propose" ? "propose" : "apply") as "propose" | "apply",
-    max_runtime_ms: args.max_runtime_ms || DEFAULT_MAX_RUNTIME_MS,
-    precheck: args.precheck?.trim() || undefined,
-    precheck_mode: args.precheck?.trim() ? args.precheck_mode : undefined,
-    wake_creator: args.wake_creator || undefined,
-    role_id: args.role_id,
-    ...(project ? { project_id: project._id, ...(args.project_spawn ? { project_spawn: true } : {}) } : {}),
-    status: paused ? ("paused" as const) : ("scheduled" as const),
-    retry_count: 0,
-    max_retries: args.max_retries ?? DEFAULT_MAX_RETRIES,
-    run_count: 0,
-    created_at: now,
-    ...(args.display_summary ? { display_summary: args.display_summary, summary_for_person: true } : {}),
-  });
-  if (args.originating_conversation_id && !projectInline) {
-    await refreshArmedTriggerKind(ctx, args.originating_conversation_id as Id<"conversations">);
-  }
-  if (project && !paused) {
-    // Born into a quiet project, it waits with the project's others.
-    const row = await ctx.db.get(taskId);
-    if (row && projectQuiet(project.status)) await patchTask(ctx, row, { status: "paused", paused_by_project_id: project._id });
-    else if (row) await scheduleProjectFire(ctx, row, run_at);
-  }
-  // Distill a readable display_title/display_summary from the prompt (the
-  // summarizer section below) — the stored title is usually prompt.slice(0,60).
-  // A description written for the person already reads; it is kept as is.
-  if (!args.display_summary) await ctx.scheduler?.runAfter(0, internal.agentTasks.generateDisplaySummary, { task_id: taskId });
-  return { id: taskId, short_id };
-}
 
 // Single-task action exposed under both auth schemes.
 // A verb that moves a trigger's status is written to its history.
@@ -846,6 +675,11 @@ export const adminBackfillCreatedBy = internalMutation({
   },
 });
 
+type TriggerStatus = Doc<"agent_tasks">["status"];
+const ARMED_TRIGGER_STATUSES: TriggerStatus[] = ["scheduled", "running", "paused"];
+const FINISHED_TRIGGER_STATUSES: TriggerStatus[] = ["completed", "failed", "cancelled"];
+export const FINISHED_LIST_CAP = 500;
+
 export const listTasks = query({
   args: {
     api_token: v.string(),
@@ -853,10 +687,35 @@ export const listTasks = query({
     // `cast trigger ls --project`: the project's triggers the caller may
     // manage, whoever armed them, instead of the caller's own.
     project_id: v.optional(v.id("projects")),
+    // A narrow read for a caller that knows what it manages (an org template
+    // instance): the triggers armed from one session, plus these ids or short
+    // ids, instead of every trigger the caller ever made.
+    originating_conversation_id: v.optional(v.string()),
+    refs: v.optional(v.array(v.string())),
+    // `cast trigger ls --all`: add finished triggers (completed, failed,
+    // cancelled), the newest FINISHED_LIST_CAP of each. Without it the default
+    // list is the armed ones, which is all `cast trigger ls` shows.
+    include_finished: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+
+    if (args.originating_conversation_id !== undefined || args.refs) {
+      const found = new Map<string, Doc<"agent_tasks">>();
+      const conversationId = args.originating_conversation_id ? ctx.db.normalizeId("conversations", args.originating_conversation_id) : null;
+      if (conversationId) {
+        for (const t of await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q) => q.eq("originating_conversation_id", conversationId)).collect()) found.set(String(t._id), t);
+      }
+      for (const ref of args.refs ?? []) {
+        const id = ctx.db.normalizeId("agent_tasks", ref);
+        const t = id ? await ctx.db.get(id) : await ctx.db.query("agent_tasks").withIndex("by_short_id", (q) => q.eq("short_id", ref)).first();
+        if (t) found.set(String(t._id), t);
+      }
+      const visible: Doc<"agent_tasks">[] = [];
+      for (const t of found.values()) if ((!args.status || t.status === args.status) && (String(t.user_id) === String(auth.userId) || await canViewTask(ctx, auth.userId, t))) visible.push(t);
+      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
+    }
 
     if (args.project_id) {
       const project = await ctx.db.get(args.project_id);
@@ -867,17 +726,21 @@ export const listTasks = query({
       return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
     }
 
-    const tasks = args.status
-      ? await ctx.db
-          .query("agent_tasks")
-          .withIndex("by_user_status", (q) =>
-            q.eq("user_id", auth.userId).eq("status", args.status as any)
-          )
-          .collect()
-      : await ctx.db
-          .query("agent_tasks")
-          .withIndex("by_user_status", (q) => q.eq("user_id", auth.userId))
-          .collect();
+    // Finished triggers pile up for good (4,830 completed on one account by
+    // 2026-12-04), and the whole history crossed Convex's 16 MiB return limit,
+    // which failed every `cast trigger ls`, `show` and `log` for that account.
+    // So the default read is the armed statuses, and a finished status reads
+    // only its newest rows.
+    // A CLI from before the flag sends none and filters finished rows itself
+    // (its `--all` shows them), so a missing flag still gets the capped history.
+    const statuses = args.status
+      ? [args.status as TriggerStatus]
+      : args.include_finished !== false ? [...ARMED_TRIGGER_STATUSES, ...FINISHED_TRIGGER_STATUSES] : ARMED_TRIGGER_STATUSES;
+    const perStatus = await Promise.all(statuses.map((status) => {
+      const q = ctx.db.query("agent_tasks").withIndex("by_user_status", (q) => q.eq("user_id", auth.userId).eq("status", status));
+      return FINISHED_TRIGGER_STATUSES.includes(status) ? q.order("desc").take(FINISHED_LIST_CAP) : q.collect();
+    }));
+    const tasks = perStatus.flat().sort((a, b) => a._creationTime - b._creationTime);
 
     return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks));
   },
@@ -939,10 +802,18 @@ export const resolveTask = query({
 });
 
 // The conversation a trigger fires into from the server rather than from a
-// daemon: a hosted conversation (agent_type "codecast", whose turn engine the
-// enqueue wakes), or one a configured cloud wake host serves. Null leaves the
-// trigger to the owner's daemon (getDueTasks / claimTask).
+// daemon; null leaves it to the owner's daemon (getDueTasks / claimTask). Only
+// a machine runs a precheck, so a firing one gates stays with the daemon on a
+// cloud host too: fired from here it ran ungated (tr-13060, Dec 14).
 async function cloudTriggerConversation(ctx: TaskCtx, task: Doc<"agent_tasks">) {
+  const conversation = await serverHomeOf(ctx, task);
+  return conversation && !isHostedAgentType(conversation.agent_type) && triggerFiringGated(task) ? null : conversation;
+}
+
+// The session a trigger's runs reach from the server: a hosted conversation
+// (agent_type "codecast", whose turn engine the enqueue wakes), or one a
+// configured cloud wake host serves.
+async function serverHomeOf(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (!task.originating_conversation_id) return null;
   const conversation = await ctx.db.get(task.originating_conversation_id);
   if (!conversation) return null;
@@ -954,185 +825,11 @@ async function cloudTriggerConversation(ctx: TaskCtx, task: Doc<"agent_tasks">) 
   return await getCloudWakeHostForConversation(ctx, conversation) ? conversation : null;
 }
 
-// The frame a trigger run arrives in, built in one place for every writer (the
-// cloud dispatch, a role's needs-input firing, and the daemon's local inject
-// through injectFrame): the trigger's prompt with its lifecycle, the role's
-// card when the trigger belongs to a role, the waiting session when one fired
-// it, and a note when the session is stashed out of the person's sight.
-
-export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefined): Promise<RoleCard | null> {
-  const role: any = roleId ? await ctx.db.get(roleId) : null;
-  if (!role || role.status === "retired") return null;
-  const to = role.reports_to;
-  const parent: any = to?.kind === "role" ? await ctx.db.get(to.role_id) : to?.kind === "user" ? await ctx.db.get(to.user_id) : null;
-  const reports_to = to?.kind === "role" ? (parent ? `@${parent.handle}` : "") : (parent?.name ?? "");
-  const charter = await roleCharterOf(ctx, role);
-  const projects: any[] = (await Promise.all((role.scope?.project_ids ?? []).map((id: any) => ctx.db.get(id)))).filter(Boolean);
-  const plans: any[] = (await Promise.all((role.scope?.plan_ids ?? []).map((id: any) => ctx.db.get(id)))).filter(Boolean);
-  const served = await roleServedInitiatives(ctx, role);
-  const firstLine = (t: unknown, n: number) => {
-    const line = String(t ?? "").split("\n")[0].trim();
-    if (line.length <= n) return line;
-    const cut = line.slice(0, n);
-    return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), n / 2)).replace(/[\s,;:.]+$/, "")}…`;
-  };
-  return {
-    handle: role.handle,
-    name: role.name,
-    reports_to,
-    scope: [...projects, ...plans].map((r) => r.title).filter(Boolean),
-    ...(firstLine(charter, 240) ? { charter: firstLine(charter, 240) } : {}),
-    goals: projects.map((p) => firstLine(p.goal, 160)).filter(Boolean).slice(0, 3),
-    // What the area feeds, up to the top level goal, with each number read
-    // against its target: the link from a role's day to the company's goals.
-    ...(served.length ? { initiatives: served.map((i) => ({ short_id: i.short_id, title: i.title, metrics: servedMetricLines(i), chain: i.chain.map((c) => c.title) })) } : {}),
-  };
-}
-
-export async function triggerFrameFor(ctx: TaskCtx, task: Doc<"agent_tasks">, conversation: Doc<"conversations"> | null, waiting?: WaitingSession, change?: AreaChange): Promise<string> {
-  const stashed = !!conversation && !conversation.inbox_killed_at && !!conversation.inbox_stashed_at;
-  return triggerRunFrame(task, { role: await roleCardOf(ctx, task.role_id), waiting, change, stashed });
-}
-
-// The route up (org-staffing.md S28): a session that reports to a role needs
-// input, and the role's own event trigger fires for it. The run is written
-// here rather than armed for the daemon to claim, because an event's run_at
-// carries no payload and two sessions that block together would share one
-// claim: each firing is its own frame, naming the session that waits. Null
-// when nothing fired: the role cannot be reached (reachableRole), or the
-// person paused or cancelled the trigger, which is their control over it.
-/** The role and the armed trigger that would hear a waiting session, or null
- *  when nothing can: no standing session, the org off, the role's machine
- *  away (roleMachineAway), or the person paused or cancelled the trigger. A
- *  seat from before the trigger existed is armed here, on its first event. */
-async function roleHearing(ctx: TaskCtx, roleId: Id<"org_roles">, spec: RoleEventSpec = ROLE_NEEDS_INPUT_SPEC): Promise<{ standing: Doc<"conversations">; task: Doc<"agent_tasks"> } | null> {
-  const reached = await reachableRole(ctx, roleId);
-  if (!reached) return null;
-  if (roleMachineAway(await runnerDeviceOf(ctx, reached.standing), Date.now())) return null;
-  const task = await ctx.db.get((await ensureRoleEventTrigger(ctx, reached.role, reached.standing, spec)).id);
-  return task && task.status === "scheduled" ? { standing: reached.standing, task } : null;
-}
-
-/** The role that hears for a waiting session: its role for a session under
- *  one, the parent role for a role's own standing session, null otherwise. A
- *  worker nested under the session that started it tells that session instead
- *  (workerSettle.tellParent), so no role hears for it. */
-async function routeUpTarget(ctx: TaskCtx, conv: Doc<"conversations">): Promise<{ target: Id<"org_roles"> | null; standingRole: any }> {
-  if (isSpawnedWorker(conv as any)) return { target: null, standingRole: null };
-  const standingRole = conv.standing_role_id ? await ctx.db.get(conv.standing_role_id) : null;
-  const target = standingRole ? (standingRole.reports_to?.kind === "role" ? standingRole.reports_to.role_id : null) : conv.org_role_id ?? null;
-  return { target, standingRole };
-}
-
-/** Whether a waiting session's route up has a listener, without firing it. */
-export async function routeUpHears(ctx: TaskCtx, conv: Doc<"conversations">): Promise<"hears" | "nobody" | "unreachable"> {
-  const { target } = await routeUpTarget(ctx, conv);
-  if (!target) return "nobody";
-  return (await roleHearing(ctx, target)) ? "hears" : "unreachable";
-}
-
-export async function fireRoleNeedsInput(
-  ctx: TaskCtx,
-  roleId: Id<"org_roles">,
-  waiting: WaitingSession,
-  clientId: string,
-): Promise<Id<"pending_messages"> | null> {
-  return fireRoleEvent(ctx, roleId, ROLE_NEEDS_INPUT_SPEC, { waiting }, clientId);
-}
-
-/** One firing of a role's event trigger (S28, S29): the run is written into
- *  the standing session as a frame naming what fired it (a waiting session,
- *  an area change), and the trigger's run count moves as on any run. */
-export async function fireRoleEvent(
-  ctx: TaskCtx,
-  roleId: Id<"org_roles">,
-  spec: RoleEventSpec,
-  about: { waiting?: WaitingSession; change?: AreaChange },
-  clientId: string,
-): Promise<Id<"pending_messages"> | null> {
-  const hearing = await roleHearing(ctx, roleId, spec);
-  if (!hearing) return null;
-  return deliverTriggerRun(ctx, hearing.task, hearing.standing, clientId, about);
-}
-
-/** One run written straight into a session by the server (a role's event, a
- *  project's source): its frame queued as the session's next turn, and the
- *  trigger's run settled as on any run. `pending_events` overrides the row's
- *  when the writer dropped some (a line the session wrote itself). */
-export async function deliverTriggerRun(
-  ctx: TaskCtx,
-  task: Doc<"agent_tasks">,
-  conversation: Doc<"conversations">,
-  clientId: string,
-  about: { waiting?: WaitingSession; change?: AreaChange; pending_events?: PendingEvent[] } = {},
-): Promise<Id<"pending_messages">> {
-  const frameTask = about.pending_events ? { ...task, pending_events: about.pending_events } : task;
-  const id = await enqueuePendingMessage(ctx as any, conversation, task.user_id, {
-    content: await triggerFrameFor(ctx, frameTask, conversation, about.waiting, about.change),
-    origin: "scheduler",
-    client_id: clientId,
-  });
-  await patchTask(ctx, task, { ...completedTaskRunFields(task, Date.now(), { conversation_id: String(conversation._id) }), ...claimRunSourceFields(task) });
-  return id;
-}
-
 /** A firing that could not run (a project trigger with nowhere it may land):
  *  settled as a failed run naming why, and re-armed for its next event. */
 export async function failTriggerFiring(ctx: TaskCtx, task: Doc<"agent_tasks">, why: string): Promise<void> {
   const now = Date.now();
   await patchTask(ctx, task, { ...completedTaskRunFields(task, now, {}), ...claimRunSourceFields(task), last_run_failed: true, last_run_summary: why });
-}
-
-// A session under a role waits: fire the trigger of the role that hears for
-// it, once per ask. A hand tells its role. A role's own standing session tells
-// the role it reports to and speaks as the role; one that reports to a person
-// is that person's own card and tells nobody ("nobody"). The ask is stamped on
-// the row as the message count it was told at and the first line of the
-// pinned state, because the needs-input check runs up to three times per
-// settle and the reason a session waits can change while it waits (it
-// declares blocked, then its process stops): nothing new was said at the same
-// count. A declared block is one ask per pinned line, so a session that works
-// on and declares the same block again has not asked anything new. A hard
-// stall (an open prompt, a stopped process) is one ask per settle, whatever
-// is pinned. "unreachable" means the role could not be told (fireRoleNeedsInput
-// returned null) and the wait is still the person's to hear about.
-export async function routeUpWaitingSession(
-  ctx: TaskCtx,
-  conv: Doc<"conversations">,
-  wait: { why: string; since: number; stuck?: boolean },
-): Promise<"told" | "already" | "nobody" | "unreachable"> {
-  // A killed or closed session's settle is its teardown, not a wait to raise.
-  if (conv.inbox_killed_at || isClosedSession(conv)) return "nobody";
-  const state = String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
-  const count = conv.message_count ?? 0;
-  const [toldAt, ...toldState] = String(conv.hand_wake_notified_key ?? "").split(":");
-  const sameLine = !wait.stuck && conv.thread_state_status === "blocked" && !!state && toldState.join(":") === state;
-  if ((toldAt !== "" && Number(toldAt) === count) || sameLine) return "already";
-  // A session waiting on its own open decision is one ask: posting the
-  // decision told the role (sessionDecisions.tellHearingRole), so the block or
-  // the settle that follows it tells nobody again. A "question" is that
-  // decision itself, routed when its session moves under a role.
-  if (wait.why !== "question") {
-    const openDecision = await ctx.db
-      .query("session_decisions")
-      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending"))
-      .first();
-    if (openDecision) return "already";
-  }
-  const { target, standingRole } = await routeUpTarget(ctx, conv);
-  if (!target) return "nobody";
-  const episode = `${count}:${state}`;
-  const id = await fireRoleNeedsInput(ctx, target, {
-    short_id: conv.short_id ?? String(conv._id).slice(0, 7),
-    title: (conv.title ?? "").slice(0, 80),
-    why: wait.why,
-    since: wait.since,
-    ...(standingRole ? { role: standingRole.handle } : {}),
-    state,
-  }, `session-waits:${conv._id}:${episode}`);
-  if (!id) return "unreachable";
-  await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
-  return "told";
 }
 
 /** Arm the role's needs-input trigger on its standing session, once. A
@@ -1141,23 +838,6 @@ export async function routeUpWaitingSession(
  *  earlier role left in the same session is not this role's (orgRoutine). */
 export async function ensureRoleNeedsInputTrigger(ctx: TaskCtx, role: { _id: Id<"org_roles"> }, standing: Doc<"conversations">): Promise<{ id: Id<"agent_tasks">; short_id?: string; created: boolean }> {
   return ensureRoleEventTrigger(ctx, role, standing, ROLE_NEEDS_INPUT_SPEC);
-}
-
-/** Arm one of a role's event triggers, by the same rule. */
-export async function ensureRoleEventTrigger(ctx: TaskCtx, role: { _id: Id<"org_roles"> }, standing: Doc<"conversations">, spec: RoleEventSpec): Promise<{ id: Id<"agent_tasks">; short_id?: string; created: boolean }> {
-  const found = await findRoleEventTrigger(ctx, standing, spec.event, role);
-  if (found) return { id: found._id, short_id: found.short_id, created: false };
-  const created = await insertTask(ctx, standing.user_id, {
-    title: spec.title,
-    prompt: spec.prompt,
-    originating_conversation_id: String(standing._id),
-    project_path: standing.project_path ?? undefined,
-    schedule_type: "event",
-    event_filter: { event_type: spec.event },
-    mode: "apply",
-    role_id: role._id,
-  });
-  return { ...created, created: true };
 }
 
 /** Every event trigger the role should have (roleEventSpecsFor), armed. */
@@ -1190,7 +870,7 @@ export const dispatchCloudTriggers = internalMutation({
         .paginate({ cursor: args.cursor ?? null, numItems: 50 });
     let dispatched = 0;
     for (const task of page.page) {
-      const conversation = await cloudTriggerConversation(ctx, task);
+      const conversation = await serverHomeOf(ctx, task);
       if (!conversation) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
       // Armed before the owner's plan shrank, before limits existed, or by
@@ -1200,6 +880,14 @@ export const dispatchCloudTriggers = internalMutation({
       if (refusal) {
         await applyPause(ctx, task);
         console.warn("hosted_routine_paused", { task_id: task._id, reason: refusal });
+        continue;
+      }
+      // Only a machine runs a precheck: a daemon claims this firing and runs
+      // the gate, and the machine bound to it (made on, else the session's) is
+      // woken if it powered itself off. A hosted session has no machine.
+      if (triggerFiringGated(task)) {
+        if (isHostedAgentType(conversation.agent_type)) await refuseUnrunGate(ctx, task, "a hosted session has no machine to run it on");
+        else await wakeOfflineDevice(ctx, task.user_id, task.created_device_id ?? conversation.owner_device_id);
         continue;
       }
       const clientId = `cloud-trigger:${task._id}:${task.run_count}`;
@@ -1362,97 +1050,6 @@ export const renewLease = mutation({
     return true;
   },
 });
-
-function completedTaskRunFields(
-  task: Doc<"agent_tasks">,
-  now: number,
-  args: {
-    summary?: string;
-    conversation_id?: string;
-    run_session_uuid?: string;
-    needs_attention?: boolean;
-    rearm_at?: number;
-  },
-  isLateSummary = false,
-): Record<string, any> {
-  const updates: Record<string, any> = {
-    last_run_at: now,
-    last_run_summary: args.summary,
-    last_run_failed: false,
-    retry_count: 0,
-    failed_slots: undefined,
-    last_run_conversation_id: args.conversation_id
-      ? args.conversation_id as Id<"conversations">
-      : undefined,
-    last_run_session_uuid: args.run_session_uuid || undefined,
-    last_run_needs_attention: !!args.needs_attention,
-    lease_holder: undefined,
-    lease_expires_at: undefined,
-    // The focus was for this run; the next one is the routine's own. So was
-    // the precheck's message: paths that build a frame without a claim
-    // (cloud dispatch, role events) must not read it again.
-    requested_run_focus: undefined,
-    precheck_message: undefined,
-  };
-  if (!isLateSummary) {
-    updates.run_count = task.run_count + 1;
-    Object.assign(updates, rearmedAfterRun(task, nextArmingAfterRun(task, now), args.rearm_at));
-  } else if (args.rearm_at !== undefined) {
-    // An inject run reports after the daemon already completed and re-armed
-    // the row at injection; its recheck moves that arming.
-    Object.assign(updates, rearmedAfterRun(task, { status: task.status, run_at: task.run_at }, args.rearm_at));
-  }
-  return updates;
-}
-
-// A run that asked to look again (`cast trigger complete --again-in`): the
-// trigger fires once more at that time, whatever its schedule. A recurring one
-// keeps the slot it would have taken, so the run after the recheck returns to
-// the cadence; a one-shot stays armed instead of finishing; an event trigger
-// with events still waiting takes them at once, as it would have.
-export function rearmedAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type">, next: Record<string, any>, rearmAt: number | undefined): Record<string, any> {
-  if (rearmAt === undefined) return next;
-  if (task.schedule_type === "recurring") return { ...next, status: "scheduled", run_at: rearmAt, cadence_slot_at: next.run_at };
-  if (task.schedule_type === "event" && next.run_at !== undefined) return next;
-  return { ...next, status: "scheduled", run_at: rearmAt };
-}
-
-// When a trigger fires next, once this firing is over. Shared by the completion
-// path and the precheck skip path so a skipped firing re-arms a recurring
-// trigger on its normal cadence instead of leaving it due and re-firing at once.
-//
-// A recurring trigger re-arms on its cadence: the first slot after now, counted
-// from the slot this firing was armed for, never from when the run finished.
-// Counting from the finish slid a daily check later by its own runtime every
-// day, until it landed just past the 24 hour window its evidence had to fall
-// in. A run that outlasts its interval skips the slots it missed, and a manual
-// run ahead of the next slot leaves that slot standing.
-export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type" | "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "pending_events" | "cadence">>, now: number): Record<string, any> {
-  if (task.schedule_type === "recurring" && task.cadence) {
-    const slot = task.cadence_slot_at ?? task.run_at ?? now;
-    return { status: "scheduled", run_at: slot > now ? slot : nextCadenceRun(task.cadence, now), cadence_slot_at: undefined };
-  }
-  if (task.schedule_type === "recurring" && task.interval_ms) {
-    const slot = task.cadence_slot_at ?? task.run_at ?? now;
-    const elapsed = slot > now ? 0 : Math.floor((now - slot) / task.interval_ms) + 1;
-    return { status: "scheduled", run_at: slot + elapsed * task.interval_ms, cadence_slot_at: undefined };
-  }
-  // Disarmed until the next webhook, which sets run_at again. The events this
-  // run was told about are spent here rather than at the claim: an inject run
-  // reads its frame from the row after claiming (injectFrame), so clearing at
-  // the claim would hand it an empty list (external-data.md X4). Events that
-  // fired while this run held the trigger were never shown to it: they stay,
-  // and the trigger is due again at once.
-  if (task.schedule_type === "event") {
-    const late = (task.pending_events ?? []).filter((e) => e.after_claim);
-    return late.length
-      ? { status: "scheduled", run_at: now, pending_events: late }
-      : { status: "scheduled", run_at: undefined, pending_events: undefined };
-  }
-  // A one-shot keeps its run_at: nothing reads it once the status is terminal,
-  // and it is the record of when this trigger actually fired.
-  return { status: "completed" };
-}
 
 // A firing whose retries ran out. A one-shot or an event trigger had its
 // firing and ends failed. A recurring trigger loses only this slot: the run
@@ -1653,7 +1250,7 @@ export const completeTaskRun = mutation({
           : attentionConvId
             ? await ctx.db.get(attentionConvId)
             : null;
-      if (conv && conv.user_id === auth.userId) await restoreToInbox(ctx, conv);
+      if (conv && conv.user_id === auth.userId) await restoreForAttention(ctx, conv);
     }
 
     await patchTask(ctx, task, updates);
@@ -1785,10 +1382,7 @@ export const skipTaskRun = mutation({
     if (!task || task.user_id !== auth.userId) return false;
     if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false;
 
-    const now = Date.now();
-    await ctx.db.insert("agent_task_precheck_skips", {
-      task_id: args.task_id,
-      user_id: auth.userId,
+    await recordPrecheckSkip(ctx, task, {
       command: args.command,
       exit_code: args.exit_code,
       timed_out: args.timed_out,
@@ -1796,32 +1390,21 @@ export const skipTaskRun = mutation({
       output: args.output,
       reason: args.reason,
       source: task.last_run_source ?? args.source ?? triggerFiringSource(task.schedule_type),
-      created_at: now,
-    });
-
-    await patchTask(ctx, task, {
-      ...nextArmingAfterRun(task, now),
-      last_precheck_skip_at: now,
-      last_precheck_skip_reason: args.reason,
-      // A firing that recorded its skip worked: retries count failures in a row,
-      // never across healthy firings. A skip ran no agent, so it says nothing
-      // about the last real run: failed_slots and last_run_failed stand until a
-      // clean run or a re-arm (ct-95585).
-      retry_count: 0,
+    }, {
+      ...nextArmingAfterRun(task, Date.now()),
       ...(args.precheck_state !== undefined && sameGate(task, args.command, args.precheck_mode) ? { precheck_state: args.precheck_state } : {}),
-      lease_holder: undefined,
-      lease_expires_at: undefined,
     });
     return true;
   },
 });
 
-/** A `changes` gate spends its first firing recording what it watches, so a
- *  trigger that fires once would never run. */
-function assertPrecheckModeFits(scheduleType: string | undefined, mode: string | undefined): void {
-  if (mode === "changes" && scheduleType === "once") {
-    throw new Error("--precheck-mode changes needs a trigger that fires more than once (--every): its first firing only records what the command prints");
-  }
+/** A gated firing where no machine can run the gate (a hosted session, a
+ *  project's trigger): refused as a gate that could not run, never run ungated. */
+export async function refuseUnrunGate(ctx: TaskCtx, task: Doc<"agent_tasks">, why: string): Promise<void> {
+  const command = task.precheck ?? "";
+  const reason = describeTriggerPrecheckFailure({ command, timedOut: false, durationMs: 0, error: why });
+  const source = triggerFiringSource(task.schedule_type, task.requested_run_source);
+  await recordPrecheckSkip(ctx, task, { command, timed_out: false, duration_ms: 0, reason, source }, { ...nextArmingAfterRun(task, Date.now()), ...claimRunSourceFields(task) });
 }
 
 /** Whether the gate a daemon ran is still the trigger's: an edit during the
@@ -2101,7 +1684,8 @@ export async function canViewTask(
 async function tasksAnchoredToConversations(
   ctx: TaskCtx,
   userId: Id<"users">,
-  conversationIds: Id<"conversations">[]
+  conversationIds: Id<"conversations">[],
+  { armedOnly = false }: { armedOnly?: boolean } = {}
 ) {
   const seen = new Set<string>();
   const tasks: Doc<"agent_tasks">[] = [];
@@ -2118,6 +1702,7 @@ async function tasksAnchoredToConversations(
       tasksOriginatedBy(ctx, convId),
     ]);
     for (const t of [...created, ...originating]) {
+      if (armedOnly && !(ARMED_TASK_STATUSES as readonly string[]).includes(t.status)) continue;
       if (seen.has(t._id.toString())) continue;
       seen.add(t._id.toString());
       tasks.push(t);
@@ -2162,10 +1747,14 @@ export const webListForConversations = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
+    // Armed only: the one reader (web useSyncForeignTriggers) keeps nothing
+    // else, and a recurring role's finished history made this a 4 MB answer,
+    // re-sent on every run, that every query on the socket waited behind.
     return await tasksAnchoredToConversations(
       ctx,
       userId,
-      args.conversation_ids.slice(0, MAX_ANCHOR_CONVERSATIONS)
+      args.conversation_ids.slice(0, MAX_ANCHOR_CONVERSATIONS),
+      { armedOnly: true }
     );
   },
 });
@@ -2395,7 +1984,7 @@ export const webCreate = mutation({
     // starts that conversation as the routine's home. One transaction: a
     // routine the plan refuses leaves no empty conversation behind.
     if (isHostedAgentType(args.agent_type)) {
-      const home = await startHostedConversationFor(ctx, userId, { title: title.slice(0, HOSTED_TITLE_MAX_CHARS) });
+      const home: { conversation_id: Id<"conversations"> } = await ctx.runMutation(internal.assistant.entry.startHostedHome, { user_id: userId, title: title.slice(0, HOSTED_TITLE_MAX_CHARS) });
       return await insertTask(ctx, userId, {
         ...args,
         title,
@@ -2504,6 +2093,9 @@ type TaskUpdateArgs = {
   // The parent link (`cast trigger update --parent`): attribution only.
   created_by_conversation_id?: Id<"conversations">;
   wake_creator?: boolean;
+  // The machine the trigger runs on (`cast trigger update --device`). Editable
+  // so a trigger follows its work to another machine with its id and history.
+  created_device_id?: string;
 };
 
 // The editable surface — exactly the fields agent_task_revisions.before
@@ -2530,6 +2122,7 @@ const EDITABLE_FIELDS = [
   "target_conversation_id",
   "created_by_conversation_id",
   "wake_creator",
+  "created_device_id",
 ] as const;
 
 function snapshotEditable(task: Doc<"agent_tasks">) {
@@ -2555,6 +2148,7 @@ function snapshotEditable(task: Doc<"agent_tasks">) {
     target_conversation_id: task.target_conversation_id,
     created_by_conversation_id: task.created_by_conversation_id,
     wake_creator: task.wake_creator,
+    created_device_id: task.created_device_id,
   };
 }
 
@@ -2587,6 +2181,7 @@ const RUNNING_SAFE_FIELDS: ReadonlySet<string> = new Set(["interval_ms", "preche
 const RUN_FIELD_WORDS: Partial<Record<(typeof EDITABLE_FIELDS)[number], string>> = {
   precheck: "precheck", precheck_mode: "precheck", originating_conversation_id: "the session it runs in", target_conversation_id: "the thread it posts to",
   prompt: "prompt", agent_type: "agent", model: "model", agent_definition: "agent definition", project_path: "checkout", mode: "permissions",
+  created_device_id: "machine",
 };
 
 async function assertMayRewrite(ctx: TaskCtx, task: Doc<"agent_tasks">, changed: string[], userId: Id<"users">): Promise<void> {
@@ -2607,11 +2202,13 @@ export async function applyTaskUpdate(
   // `person`: a person's edit through a door (web, CLI, the role's tune),
   // held to who may change what the trigger runs (assertMayRewrite).
   actor: { userId: Id<"users">; source: "cli" | "web"; person?: boolean },
-): Promise<{ ok: boolean; changed: string[] }> {
+): Promise<{ ok: boolean; changed: string[]; status?: string }> {
   // `--every` restates the schedule type; one equal to the current one changes nothing.
   const whileRunning = task.status === "running" && Object.entries(args).every(([k, value]) =>
     value === undefined || RUNNING_SAFE_FIELDS.has(k) || (k === "schedule_type" && value === task.schedule_type));
-  if (task.status !== "scheduled" && task.status !== "paused" && !whileRunning) return { ok: false, changed: [] };
+  // The refusal names the status, so the CLI can say what the trigger takes:
+  // a running one takes a few fields, an ended one takes nothing.
+  if (task.status !== "scheduled" && task.status !== "paused" && !whileRunning) return { ok: false, changed: [], status: task.status };
 
   const patch: Record<string, unknown> = {};
   if (args.title !== undefined) patch.title = args.title.trim() || task.title;
@@ -2678,6 +2275,21 @@ export async function applyTaskUpdate(
     patch.target_conversation_id = args.target_conversation_id ?? undefined;
   }
   if (args.wake_creator !== undefined) patch.wake_creator = args.wake_creator || undefined;
+
+  // The machine. A trigger runs only on the device it is bound to
+  // (TaskScheduler.canServeTask), under its owner's account, so the new one
+  // must be the owner's own. Not a RUNNING_SAFE field: a firing in flight
+  // holds its lease on the machine that claimed it.
+  if (args.created_device_id !== undefined && args.created_device_id !== task.created_device_id) {
+    // A role's trigger lives on its seat and follows whoever runs it.
+    if (task.role_id) throw new Error("This trigger belongs to a role and runs where the role's session runs; it cannot move to another machine");
+    const device = await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q: any) => q.eq("user_id", task.user_id).eq("device_id", args.created_device_id))
+      .first();
+    if (!device) throw new Error(`"${args.created_device_id}" is not one of the trigger owner's machines`);
+    patch.created_device_id = args.created_device_id;
+  }
 
   if (args.schedule_type !== undefined) {
     patch.schedule_type = args.schedule_type;
@@ -2772,6 +2384,8 @@ const TASK_UPDATE_ARG_VALIDATORS = {
   originating_conversation_id: v.optional(v.union(v.id("conversations"), v.null())),
   target_conversation_id: v.optional(v.union(v.id("conversations"), v.null())),
   wake_creator: v.optional(v.boolean()),
+  // A device id of the trigger owner's; the CLI resolves --device to it.
+  created_device_id: v.optional(v.string()),
 };
 
 export const webUpdate = mutation({
@@ -2904,81 +2518,6 @@ export const webListRevisions = query({
   },
 });
 
-/**
- * The access key a trigger's runs land in: the workspace its project path
- * resolves to (createDataContext's directory rule), personal when it names
- * none. An ingestion event carries its source's workspace and fires only the
- * triggers whose runs land in that same workspace, so one team's product
- * errors never reach a session the other team can read (external-data.md X4).
- * A path mapped to a team the owner has left resolves to nothing.
- */
-async function triggerWorkspaceKey(ctx: { db: any }, task: Pick<Doc<"agent_tasks">, "user_id" | "project_path">): Promise<string | null> {
-  try {
-    return (await createDataContext(ctx, { userId: task.user_id, project_path: task.project_path })).workspaceKey;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * An event filter as it is stored: a `source` narrowing resolved to the
- * canonical name of a source in the trigger's workspace (ingest.ts
- * triggerSourceName), so `--source src-5` works and a typo is refused at save
- * instead of arming a trigger that never fires. Create and edit both run it.
- */
-export async function storedEventFilter(ctx: TaskCtx, userId: Id<"users">, project_path: string | undefined, filter: EventFilter | undefined): Promise<EventFilter | undefined> {
-  if (filter && isChatTriggerEvent(filter.event_type)) {
-    if (!filter.channel_id?.trim()) throw new Error("A chat_message trigger watches one channel: name it with --channel <#name|id>");
-    filter = { ...filter, channel_id: String((await triggerChannel(ctx, userId, filter.channel_id))._id) };
-  }
-  if (filter && isPageTriggerEvent(filter.event_type)) {
-    if (!filter.page_id?.trim()) throw new Error("A page_state trigger watches one page: name it by slug, URL or path (cast publish watch <page>)");
-    filter = { ...filter, ...(await watchedPageFilter(ctx, userId, filter.page_id, filter.collections)) };
-  }
-  if (!filter || filter.source === undefined) return filter;
-  if (!filter.source.trim()) {
-    const { source: _blank, ...rest } = filter;
-    return rest;
-  }
-  const workspaceKey = await triggerWorkspaceKey(ctx, { user_id: userId, project_path });
-  if (!workspaceKey) throw new Error("Could not resolve the workspace this trigger fires in, so its --source cannot be checked");
-  return { ...filter, source: await triggerSourceName(ctx, userId, workspaceKey, filter.source) };
-}
-
-async function requireProjectMayWatch(ctx: TaskCtx, project: Doc<"projects">, filter: EventFilter | undefined): Promise<void> {
-  const id = filter?.channel_id ? ctx.db.normalizeId("chat_channels", filter.channel_id) : null;
-  const channel = id ? await ctx.db.get(id) : null;
-  const refusal = channel ? projectChannelRefusal(project, channel) : null;
-  if (refusal) throw new Error(refusal);
-}
-
-/**
- * The team channel a chat_message trigger watches, from an id or "#name" (in
- * any team the owner is on; a name two of them hold must be given by id).
- * Only a channel the owner can read; never a direct message room.
- */
-async function triggerChannel(ctx: TaskCtx, userId: Id<"users">, ref: string): Promise<Doc<"chat_channels">> {
-  const trimmed = ref.trim();
-  let found: Doc<"chat_channels">[] = [];
-  if (trimmed.startsWith("#")) {
-    const name = trimmed.slice(1).toLowerCase();
-    const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-    for (const m of memberships) {
-      const ch = await ctx.db.query("chat_channels").withIndex("by_team_name", (q: any) => q.eq("team_id", m.team_id).eq("name", name)).first();
-      if (ch) found.push(ch);
-    }
-  } else {
-    const id = ctx.db.normalizeId("chat_channels", trimmed);
-    const ch = id ? await ctx.db.get(id) : null;
-    if (ch) found = [ch];
-  }
-  const readable: Doc<"chat_channels">[] = [];
-  for (const ch of found) if (ch.kind !== "dm" && !ch.archived_at && (await canAccessChannel(ctx as any, userId, ch))) readable.push(ch);
-  if (readable.length === 0) throw new Error(`No channel you can read matches "${trimmed}" (cast chat channels lists them)`);
-  if (readable.length > 1) throw new Error(`"${trimmed}" names a channel in ${readable.length} of your teams: pass its id (cast chat channels)`);
-  return readable[0];
-}
-
 /** How long a chat_message firing waits for the rest of its burst: every line
  *  inside the window rides the one run (pending_events). */
 export const CHAT_COALESCE_MS = 20_000;
@@ -2988,61 +2527,18 @@ export const CHAT_COALESCE_MS = 20_000;
 export const PAGE_COALESCE_MS = 5_000;
 
 export const matchTaskTriggers = internalMutation({
-  args: {
-    event_type: v.string(),
-    action: v.optional(v.string()),
-    repository: v.optional(v.string()),
-    // Set by the derived PR events (pr_check_failed, pr_approved and the rest),
-    // which are always about one pull request. A trigger that names a pr_number
-    // fires only for that PR; one that does not still fires for every PR in the
-    // repository, which is what the raw GitHub event shorthands rely on.
-    pr_number: v.optional(v.number()),
-    // The team the event belongs to. An event filter is matched on strings a
-    // user chose, and "pr_approved" is a string every team writes, so without
-    // this one team's PR activity fires another team's triggers. When it is set
-    // only members of that team can be woken. It is omitted only when the
-    // webhook could not resolve a team, and then the old behaviour stands.
-    team_id: v.optional(v.id("teams")),
-    // The source name an ingestion event came from (external-data.md X4). A
-    // trigger that names a source fires only for it; one that does not fires
-    // for every source its owner can see, like a repository filter.
-    source: v.optional(v.string()),
-    // The access key of the event's rows. Ingestion events can belong to a
-    // personal workspace, which has no team to scope by, so when this is set
-    // only an owner the key admits can be woken.
-    workspace: v.optional(v.string()),
-    // The call a call event is about. A call is readable by its own rule
-    // (canReadCall: a recording is its creator's, a private huddle its
-    // people's), so only an owner that rule admits can be woken.
-    call_id: v.optional(v.id("transcripts")),
-    // The channel a chat event landed in: only a trigger watching it fires,
-    // and only for an owner who can still read it (canAccessChannel).
-    channel_id: v.optional(v.id("chat_channels")),
-    // The published page a page_state event is about, and the collection the
-    // write landed in: only a trigger watching that page (and, when it names
-    // collections, that one) fires, for an owner who may read it there.
-    page_id: v.optional(v.id("artifacts")),
-    collection: v.optional(v.string()),
-    // The session that wrote the line, when one did: it never wakes itself.
-    origin_conversation_id: v.optional(v.string()),
-    // What fired, appended to each matched trigger's pending_events so the
-    // run knows what woke it. Omitted by the git events, which carry their
-    // context in the session they wake.
-    event_ref: v.optional(v.object({
-      external_event_id: v.optional(v.id("external_events")),
-      group_short_id: v.optional(v.string()),
-      title: v.string(),
-      url: v.optional(v.string()),
-    })),
-  },
+  args: triggerMatchArgs,
   handler: async (ctx, args) => {
     // Only the triggers armed on this name: a firing used to read every
     // scheduled trigger of every user. A running one is read too when the
     // firing carries an event: its run never sees it, so it is held for the
     // run after (nextArmingAfterRun) rather than lost.
     // A chat line reads only the triggers watching its channel.
+    // A personal event reads only its owner's triggers.
     const armed = async (status: "scheduled" | "running"): Promise<Doc<"agent_tasks">[]> =>
-      args.channel_id
+      args.owner_id
+        ? ((await ownerTriggers(ctx, status, args.owner_id, args.event_type).collect()) as Doc<"agent_tasks">[])
+        : args.channel_id
         ? ((await channelTriggers(ctx, status, String(args.channel_id)).collect()) as Doc<"agent_tasks">[]).filter((t) => t.event_filter?.event_type === args.event_type)
         : args.page_id
           ? ((await pageTriggers(ctx, status, String(args.page_id)).collect()) as Doc<"agent_tasks">[]).filter((t) => t.event_filter?.event_type === args.event_type)
@@ -3061,6 +2557,7 @@ export const matchTaskTriggers = internalMutation({
     // triggers is the normal case.
     const ownerVerdicts = new Map<string, boolean>();
     const ownerMayBeWoken = async (userId: Id<"users">): Promise<boolean> => {
+      if (args.owner_id && userId !== args.owner_id) return false;
       if (!args.team_id && !args.workspace && !call && !channel && !page) return true;
       const key = String(userId);
       const known = ownerVerdicts.get(key);
@@ -3070,7 +2567,7 @@ export const matchTaskTriggers = internalMutation({
         (!args.workspace || (await workspaceGrantsAccess(ctx, userId, args.workspace))) &&
         (!call || (await canReadCall(ctx, userId, call))) &&
         (!channel || (await canAccessChannel(ctx as any, userId, channel))) &&
-        (!page || (await watcherMayRead(ctx, page, userId, args.collection)));
+        (!page || (await ctx.runQuery(internal.pageState.watcherMayReadFor, { artifact_id: page._id, user_id: userId, ...(args.collection !== undefined ? { collection: args.collection } : {}) })));
       ownerVerdicts.set(key, verdict);
       return verdict;
     };
@@ -3087,6 +2584,8 @@ export const matchTaskTriggers = internalMutation({
       if (channel && task.event_filter.channel_id !== String(channel._id)) continue;
       if (page && task.event_filter.page_id !== String(page._id)) continue;
       if (page && task.event_filter.collections?.length && !task.event_filter.collections.includes(args.collection ?? "")) continue;
+      if (args.mail && !mailFilterAdmits(task.event_filter, args.mail)) continue;
+      if (args.imessage && !imessageFilterAdmits(task.event_filter, args.imessage)) continue;
       if (args.origin_conversation_id && String(task.originating_conversation_id ?? "") === args.origin_conversation_id) continue;
       // Last, because they are the only checks that read the database.
       if (!(await ownerMayBeWoken(task.user_id))) continue;
@@ -3104,7 +2603,8 @@ export const matchTaskTriggers = internalMutation({
       const runAt = coalesceMs > 0 ? (windowOpen ? task.run_at! : now + coalesceMs) : now;
       const patch: Partial<Doc<"agent_tasks">> = running ? {} : { run_at: runAt };
       if (args.event_ref) {
-        const event: PendingEvent = { ...args.event_ref, event_type: args.event_type, at: now, ...(running ? { after_claim: true } : {}), ...(args.origin_conversation_id ? { origin_conversation_id: args.origin_conversation_id } : {}) };
+        const ref = args.owner_id && args.redacted_event_ref && !(await triggerRunPrivateTo(ctx, task, args.owner_id)) ? args.redacted_event_ref : args.event_ref;
+        const event: PendingEvent = { ...ref, event_type: args.event_type, at: now, ...(running ? { after_claim: true } : {}), ...(args.origin_conversation_id ? { origin_conversation_id: args.origin_conversation_id } : {}) };
         patch.pending_events = [...(task.pending_events ?? []), event].slice(-PENDING_EVENTS_CAP);
       }
       await ctx.db.patch(task._id, patch);

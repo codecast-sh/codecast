@@ -1,16 +1,19 @@
 import '@/lib/polyfills';
 import { ComposeHost } from '@/components/session/NewSessionSheet';
 import { useShareInbox } from '@/lib/shareInbox';
+import { usePhoneHandoff } from '@/lib/phoneHandoff';
 import { UndoBarHost } from '@/components/UndoBar';
 import { PopupHost } from '@/components/PopupHost';
 import { SelectTextHost } from '@/components/SelectTextSheet';
+import { CommentEditorHost } from '@/components/comments/CommentEditor';
 import { BiometricGate } from '@/components/BiometricGate';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments, usePathname } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import * as SecureStore from 'expo-secure-store';
-import { AppState } from 'react-native';
+import { AppState, Platform, TouchableOpacity } from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
 import { StatusBar } from 'expo-status-bar';
 import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode } from 'react';
 import 'react-native-reanimated';
@@ -24,32 +27,45 @@ import { Mono, markLateFacesLoaded, uiFace, useFacesVersion, useLateFacesLoaded 
 import { resolveMobileLook } from '@/lib/mobileLook';
 import { ensureModernFaces } from '@/lib/modernFaces';
 import { followServerUiKey, useInboxStore } from '@codecast/web/store/inboxStore';
+import { normalizeLocale, setActiveLocale } from '@codecast/shared/i18n';
 import { convex } from '@/lib/convex';
+import { BOOT_SERVER } from '@/lib/serverConfig';
+import { api } from '@codecast/convex/convex/_generated/api';
+import { bindCloseAdviceCall } from '@codecast/web/lib/closeAdviceBar';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { TextSizeProvider } from '@/hooks/useTextSize';
 import { convexAuthStorageKey } from '@/lib/cachePrincipal';
+import { createAuthStorage } from '@/lib/authStorage';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { noteRouteSegments } from '@/lib/tabNavigation';
 import { useLiveActivity } from '@/hooks/useLiveActivity';
 import { useViewerIdentity } from '@codecast/web/hooks/useTeamRoster';
-import { initAnalytics, identifyUser, resetUser, trackScreen, wrapRoot } from '@/lib/analytics';
+import { initAnalytics, identifyUser, resetUser, Sentry, trackScreen, wrapRoot } from '@/lib/analytics';
+import { redactAccessHeadersInSentry } from '@/lib/accessHeadersConfig';
 import { startCallKitBridge, republishVoipToken, notifyCallKitAuth } from '@/lib/calls/callKit';
+import { startPhoneScribe } from '@/lib/calls/phoneScribe';
 import { STORE_SHOTS } from '@/lib/storeShots/flag';
 import { bootMark } from '@/lib/bootProfile';
 import { BOOT_FONTS } from '@/lib/bootFonts';
 import { PERF_PROBE, probeTouchEnd, setProbeRoute } from '@/lib/perfProbe';
+import { noteTouch } from '@/lib/lastTouch';
 import { startForegroundSyncTrace } from '@/lib/foregroundSyncTrace';
 import { setForegroundRoute, startForegroundResume } from '@/lib/foregroundResume';
 import * as Font from 'expo-font';
 import { setTaskErrorReporter } from '@codecast/web/lib/taskActions';
 import { StoreSyncBridge } from '@/components/StoreSyncBridge';
+import { useServerBootRecovery, useServerHealth, useServerLinkWhileSignedIn } from '@/lib/serverSwitch';
 import { appAlert } from '@/lib/popups';
+import { getCallSnapshot, subscribeCall } from '@/lib/calls/callManager';
+import { callIsLive, createOtaApplier } from '@/lib/otaApply';
 
 // A task write the server refuses (createTaskAndAdopt drops its stub) says so,
 // as web's toast does.
 setTaskErrorReporter((msg) => appAlert('Task', msg));
 
+const TABS_SCREEN_OPTIONS = { headerShown: false, freezeOnBlur: true };
 const CallOverlay = lazy(() => import('@/components/calls/CallOverlay').then((m) => ({ default: m.CallOverlay })));
+const PhoneAutoScribe = lazy(() => import('@/components/calls/PhoneAutoScribe').then((m) => ({ default: m.PhoneAutoScribe })));
 
 class OverlayErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -58,30 +74,17 @@ class OverlayErrorBoundary extends Component<{ children: ReactNode }, { failed: 
 }
 
 
-// Keychain failures must degrade to "signed out", never hang auth: a rejected
-// getItem propagates into @convex-dev/auth's boot read, which is fired as
-// `void readStateFromStorage()` — the rejection is swallowed, isLoading stays
-// true forever, and the user is soft-locked on the skeleton inbox with no way
-// to reach the login screen.
-const secureStorage = {
-  getItem: async (key: string) => {
-    try {
-      return await SecureStore.getItemAsync(key);
-    } catch {
-      return null;
-    }
+// The keychain-backed token store. AFTER_FIRST_UNLOCK keeps sign-in readable
+// on a locked phone, so a huddle answered from the Lock Screen can join; see
+// lib/authStorage.
+const secureStorage = createAuthStorage(
+  SecureStore,
+  {
+    current: () => AppState.currentState,
+    onChange: (listener) => AppState.addEventListener('change', listener),
   },
-  setItem: async (key: string, value: string) => {
-    try {
-      await SecureStore.setItemAsync(key, value);
-    } catch {}
-  },
-  removeItem: async (key: string) => {
-    try {
-      await SecureStore.deleteItemAsync(key);
-    } catch {}
-  },
-};
+  { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK },
+);
 
 // Dev-only auth injection for simulator e2e harnesses (driven over the Hermes
 // inspector): writes a minted token pair into the SAME storage the auth
@@ -94,6 +97,15 @@ if (__DEV__) {
     return "ok";
   };
 }
+
+// Close advice on the undo bar (web lib/closeAdviceBar): the one server call.
+// In dev, `global.__closeAdviceOverride = (sessions) => ({ results })` answers
+// in its place, for a simulator check that must not ask prod about real rows.
+bindCloseAdviceCall((sessions, gesture) => {
+  const override = __DEV__ ? (global as any).__closeAdviceOverride : undefined;
+  if (typeof override === 'function') return Promise.resolve(override(sessions, gesture));
+  return convex.action(api.closeAdvice.adviseAfterClose, { sessions, gesture });
+});
 
 export {
   ErrorBoundary,
@@ -121,6 +133,7 @@ function RootLayout() {
   // already rendered, so even a failure here cannot trigger a rollback.
   useEffect(() => {
     initAnalytics();
+    redactAccessHeadersInSentry(Sentry);
   }, []);
 
   useEffect(() => {
@@ -142,6 +155,7 @@ function RootLayout() {
   // binaries without the native module (guarded require → no-op).
 
   useEffect(() => { if (!STORE_SHOTS) startCallKitBridge(); }, []);
+  useEffect(() => { if (!STORE_SHOTS) startPhoneScribe(); }, []);
 
   // Splash stays up past fonts. AuthProvider releases it once the SQLite
   // cache has hydrated (clientStateInitialized) and local boot trust is
@@ -173,9 +187,18 @@ function RootLayout() {
     // that yanks the user out of whatever they're typing/scrolling, and an eager
     // unconditional reload maximizes blast radius if an update is bad (see the
     // OTA dep-skew brick-on-launch history). Instead apply the fetched update the
-    // next time the app goes to the background, the standard expo-updates pattern.
-    let updatePending = false;
+    // next time the app goes to the background, and never during a live call
+    // (lib/otaApply).
     let cancelled = false;
+    const ota = createOtaApplier({
+      reload: () => {
+        Promise.resolve()
+          .then(() => (require('expo-updates') as typeof import('expo-updates')).reloadAsync())
+          .catch(() => {});
+      },
+      appState: () => AppState.currentState,
+      inCall: () => callIsLive(getCallSnapshot().phase),
+    });
 
     async function checkForUpdates() {
       if (__DEV__) return;
@@ -187,25 +210,20 @@ function RootLayout() {
         const update = await Updates.checkForUpdateAsync();
         if (cancelled || !update.isAvailable) return;
         await Updates.fetchUpdateAsync();
-        if (!cancelled) updatePending = true;
+        if (!cancelled) ota.updateReady();
       } catch (e) {
         console.log('OTA update check failed:', e);
       }
     }
 
-    const sub = AppState.addEventListener('change', (state) => {
-      if (updatePending && (state === 'background' || state === 'inactive')) {
-        updatePending = false;
-        Promise.resolve()
-          .then(() => (require('expo-updates') as typeof import('expo-updates')).reloadAsync())
-          .catch(() => {});
-      }
-    });
+    const sub = AppState.addEventListener('change', (state) => ota.appStateChanged(state));
+    const unsubCall = subscribeCall(() => ota.callChanged());
 
     checkForUpdates();
     return () => {
       cancelled = true;
       sub.remove();
+      unsubCall();
     };
   }, [loaded]);
 
@@ -273,18 +291,41 @@ function solarizedNavTheme(scheme: ColorScheme, look: Look, late: boolean) {
   } as const;
 }
 
+// iOS 26 with react-native-screens 4.16: a tap on the native back button
+// disables it until the pop lands, and a pop onto a screen that hides its
+// header (a conversation) never turns it back on, so every screen opened from
+// a conversation after the first had a dead Back. This back pops from JS,
+// which skips that path. Drop it once a binary ships react-native-screens
+// 4.17 or later, which removed the disabling.
+const IOS_BACK = Platform.OS === 'ios';
+function backOptions({ navigation, theme }: { navigation: { goBack: () => void }; theme: { colors: { text: string } } }) {
+  if (!IOS_BACK) return {};
+  return {
+    // The native chevron drew in the text colour where a screen set no tint.
+    headerTintColor: theme.colors.text,
+    headerLeft: ({ canGoBack, tintColor }: { canGoBack?: boolean; tintColor?: string }) => canGoBack ? (
+      <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back" testID="header-back" style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+        <Feather name="chevron-left" size={26} color={tintColor} />
+      </TouchableOpacity>
+    ) : null,
+  };
+}
+
 function RootLayoutNav() {
+  useServerBootRecovery();
   const scheme = useActiveScheme();
   const look = useActiveLook();
+  const locale = useInboxStore((s) => normalizeLocale(s.clientState?.ui?.locale));
+  useEffect(() => { setActiveLocale(locale); }, [locale]);
   const lateFaces = useLateFacesLoaded();
   const faces = useFacesVersion();
   const navTheme = useMemo(() => solarizedNavTheme(scheme, look, lateFaces), [scheme, look, lateFaces, faces]);
   const [calls, setCalls] = useState(false);
   useEffect(() => { setCalls(true); }, []);
   return (
-    <GestureHandlerRootView style={{ flex: 1 }} onTouchEndCapture={PERF_PROBE ? probeTouchEnd : undefined}>
+    <GestureHandlerRootView style={{ flex: 1 }} onTouchStartCapture={noteTouch} onTouchEndCapture={PERF_PROBE ? probeTouchEnd : undefined}>
       <ConvexProvider client={convex}>
-        <ConvexAuthProvider client={convex} storage={secureStorage}>
+        <ConvexAuthProvider client={convex} storage={secureStorage} storageNamespace={BOOT_SERVER.authNamespace}>
           <AuthProvider>
             <ThemeProvider value={navTheme}>
               <TextSizeProvider>
@@ -293,8 +334,14 @@ function RootLayoutNav() {
                 <AuthGate>
                   {/* Back is a bare chevron: the tab group has no title, so a labeled
                       back button read "(tabs)" on every pushed screen. */}
-                  <Stack screenOptions={{ headerBackButtonDisplayMode: 'minimal' }}>
-                    <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                  <Stack screenOptions={(props) => ({ headerBackButtonDisplayMode: 'minimal', ...backOptions(props) })}>
+                    {/* Frozen only when two or more screens sit above it (a
+                        conversation, then a task): native-stack on Fabric never
+                        freezes the screen right below the focused one. Behind a
+                        single conversation the inbox is kept quiet by its held
+                        placement (hooks/useHeldMemo), not by this. No feeder
+                        lives in the tabs (StoreSyncBridge is above). */}
+                    <Stack.Screen name="(tabs)" options={TABS_SCREEN_OPTIONS} />
                     <Stack.Screen name="auth/login" options={{ title: 'Login', headerShown: false }} />
                     <Stack.Screen name="auth/signup" options={{ title: 'Sign Up', headerShown: false }} />
                     {/* The session screen draws its own title bar, so the nav
@@ -322,6 +369,9 @@ function RootLayoutNav() {
                     <Stack.Screen name="plan/[id]" options={{ title: 'Plan' }} />
                     <Stack.Screen name="project/[id]" options={{ title: 'Project' }} />
                     <Stack.Screen name="goal/[id]" options={{ title: 'Goal' }} />
+                    <Stack.Screen name="priority/[id]" options={{ title: 'Priority' }} />
+                    {/* Draws its own header, as the Tasks tab does (components/nav/ScreenHeader). */}
+                    <Stack.Screen name="priorities" options={{ title: 'Priorities', headerShown: false }} />
                     <Stack.Screen name="doc/[id]" options={{ title: 'Doc' }} />
                     <Stack.Screen name="org/index" options={{ title: 'Org' }} />
                     {/* A role's page is the session screen on its standing
@@ -338,15 +388,19 @@ function RootLayoutNav() {
                       name="call"
                       options={{ presentation: 'fullScreenModal', headerShown: false, animation: 'slide_from_bottom' }}
                     />
+                    {/* The call's board, over the call screen (opened from its "more" sheet). */}
+                    <Stack.Screen name="call-board" options={{ presentation: 'fullScreenModal', headerShown: false }} />
                   </Stack>
                   <ComposeHost />
                   <UndoBarHost />
                   <PopupHost />
                   <SelectTextHost />
+                  <CommentEditorHost />
                   {calls ? (
                     <OverlayErrorBoundary>
                       <Suspense fallback={null}>
                         <CallOverlay />
+                        <PhoneAutoScribe />
                       </Suspense>
                     </OverlayErrorBoundary>
                   ) : null}
@@ -392,6 +446,9 @@ function RealAuthGate({ children }: { children: React.ReactNode }) {
   usePushNotifications();
   useLiveActivity();
   useShareInbox(isAuthenticated);
+  usePhoneHandoff(isAuthenticated);
+  useServerHealth(isAuthenticated);
+  useServerLinkWhileSignedIn(isAuthenticated, isLoading, () => router.push('/servers' as never));
 
   // The PushKit token often arrives before sign-in on a cold start; publish
   // it once auth is up so invites route through APNs VoIP.

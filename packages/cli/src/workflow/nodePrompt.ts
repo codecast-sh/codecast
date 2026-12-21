@@ -1,10 +1,13 @@
 // What a node reads: its prompt with $vars expanded, the presenter brief for a
-// station that presents a decision, and the model its stylesheet picks.
+// station that presents a decision (or its presenter subagent), the subagents it
+// may start, and the model its stylesheet picks.
 import type { WorkflowGraph, WorkflowNode } from "./types";
 import { contextVar } from "./commandStation";
 import { applyUnattended } from "../unattended.js";
 import presenterBase from "./presenter.md" with { type: "text" };
-import { fenceForeignText } from "@codecast/shared/contracts";
+import { repoAddendum, withAddendum } from "../decideCheck.js";
+import { fenceForeignText, type AgentSubagentSpec } from "@codecast/shared/contracts";
+import { PRESENTER_SUBAGENT, subagentName, subagentNodesOf } from "./subagents";
 
 // Expand $goal and context variables. Unfilled vars are removed (not left as $var).
 // `$scout.output` names a prior node's result (the runner stores every
@@ -55,11 +58,17 @@ export function expandAgentPrompt(template: string, graph: WorkflowGraph, contex
 /** The base presenting brief codecast ships (presenter.md): what a decision put to a person is, on any line. */
 export const PRESENTER_BASE = presenterBase.trim();
 
+/** What a presenter reads before its line's own words: the base, then the addendum of the repository `cwd` sits in. */
+export function presenterBrief(cwd?: string): string {
+  return withAddendum(PRESENTER_BASE, repoAddendum(cwd));
+}
+
 /**
  * Whether `node` presents a decision: some human gate of its graph names it as
  * its asker (`asker=<node>`), so the decision that gate puts to a person is the
- * one this station posts. Such a station reads the base presenter first and
- * its own prompt as the line's addendum, so no graph rewrites what a decision is.
+ * one this station posts. Such a station reads its own prompt and then the base
+ * presenter, or hands the decision to its presenter subagent, which reads the
+ * base and the line's addendum, so no graph rewrites what a decision is.
  */
 export function presentsDecision(node: Pick<WorkflowNode, "id">, graph: WorkflowGraph): boolean {
   for (const n of graph.nodes.values()) if (n.type === "human" && n.asker === node.id) return true;
@@ -81,16 +90,19 @@ export function buildNodePrompt(
   const parts: string[] = [];
   const context = agentFacingContext(rawContext);
 
-  if (goal) {
-    parts.push(`# Goal\n${goal}\n`);
-  }
+  // The work comes first, in plain words: what this is about, then what this station does about it.
+  if (goal) parts.push(`# ${goal}\n`);
+  if (node.prompt) parts.push(expandPromptVars(node.prompt, graph, context));
+  else parts.push(goal ? `Complete this step of the goal: ${node.label}.` : node.label);
 
-  if (node.prompt && presentsDecision(node, graph)) {
-    parts.push(`# Task: ${node.label}\n${PRESENTER_BASE}\n\n# This line\n\n${expandPromptVars(node.prompt, graph, context)}`);
-  } else if (node.prompt) {
-    parts.push(`# Task: ${node.label}\n${expandPromptVars(node.prompt, graph, context)}`);
-  } else {
-    parts.push(`# Task: ${node.label}\n${goal ? `Complete this step of the goal: ${goal}` : node.label}`);
+  const subagents = subagentNodesOf(node, graph);
+  if (presentsDecision(node, graph)) {
+    const presenter = subagents.find((n) => subagentName(n.id) === PRESENTER_SUBAGENT);
+    parts.push(presenter ? `\n${presenterHandoff(context)}` : `\n${presenterBrief()}`);
+  }
+  const helpers = subagents.filter((n) => subagentName(n.id) !== PRESENTER_SUBAGENT);
+  if (helpers.length) {
+    parts.push(`\n## Your subagents\n\n${helpers.map((n) => `- \`${subagentName(n.id)}\`: ${n.label}`).join("\n")}\n\nEach starts fresh with its own instructions (${subagentDir(context)}); hand it everything it needs.`);
   }
 
   // A question typed at the gate this station presents comes back here: the
@@ -128,10 +140,53 @@ export function buildNodePrompt(
   return parts.join("\n");
 }
 
+/** Where a run writes its stations' subagent instructions: a session that lost its subagents (resumed without them) hands the file to a general one. */
+function subagentDir(context: Record<string, string>): string {
+  return context["run_dir"] ? `${context["run_dir"]}/subagents/<name>.md` : "the instructions the flow gives it";
+}
+
 /**
- * What a session station's hand reads on its first turn: the unattended
- * opening, naming the step that started it, then the node's prompt. The runner, `cast
- * line try` and the evals all render a station through here.
+ * What a station with a presenter subagent reads about its decision instead of the whole base presenter: the
+ * subagent writes and posts it as this session's own; this session hands it the work, checks the card, and talks it
+ * over with the person.
+ */
+function presenterHandoff(context: Record<string, string>): string {
+  return [
+    "## Presenting a decision",
+    "",
+    "When the work may need a person's decision, start the `presenter` subagent. Hand it everything it needs to stand alone: the problem and the real cases behind it, what you changed and how you proved it, where your evidence is, the courses you see and which you recommend and why. It first checks that a person is really needed, and when none is, posts nothing and says so. Otherwise it builds the page and the card and posts them as your decision, then returns them to you.",
+    "Two fresh readers check what it posted before anyone sees it, and their findings wake you here: fix each with `cast decide edit` (or start the presenter again with them) until both pass. The person's reply comes back to you here too: answer it from the record, in plain words for someone who has not followed the work, and correct the decision where it is wrong.",
+    `If no presenter subagent is offered to you (a session resumed without it), give a general subagent the presenter's instructions at ${context["run_dir"] ? `${context["run_dir"]}/subagents/presenter.md` : "the path the run names"}.`,
+  ].join("\n");
+}
+
+/**
+ * The subagents a station's session may start (flows.md FL12), each with its instructions as it reads them: its
+ * prompt with $vars expanded; the presenter reads the base presenter first, then the repository's addendum, then its
+ * own prompt as the line's,
+ * and is told it works for the session that started it.
+ */
+export function stationSubagents(node: WorkflowNode, graph: WorkflowGraph, rawContext: Record<string, string>): AgentSubagentSpec[] {
+  const context = agentFacingContext(rawContext);
+  return subagentNodesOf(node, graph).map((n) => {
+    const name = subagentName(n.id);
+    const own = n.prompt ? expandPromptVars(n.prompt, graph, context).trim() : "";
+    const prompt = name === PRESENTER_SUBAGENT
+      ? [PRESENTER_AS_SUBAGENT, presenterBrief(), own ? `# This line\n\n${own}` : ""].filter(Boolean).join("\n\n")
+      : own;
+    return { name, description: n.label, prompt, ...(n.model ? { model: n.model } : {}) };
+  });
+}
+
+const PRESENTER_AS_SUBAGENT = [
+  "You are the presenter for the session that started you. It did the work and hands it to you; you make its decision for a person and post it with `cast decide`, which posts it as that session's own.",
+  "Return what you posted (the question, the answers, the context and where the page is) to that session, with anything the record could not settle. Where the instructions below speak of staying with the person, pinning a report or answering their replies, that is the session's part: you pin no state and end no run.",
+].join("\n");
+
+/**
+ * What a session station's hand reads on its first turn: the node's prompt, the
+ * work first, then how to work, naming the step that started it. The runner,
+ * `cast line try` and the evals all render a station through here.
  */
 export function stationBrief(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>): string {
   const run = context["run_id"] ? ` (run ${context["run_id"]})` : "";

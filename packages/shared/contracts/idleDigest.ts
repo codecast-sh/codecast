@@ -12,6 +12,19 @@ export const IDLE_DIGEST_TYPE = "sessions_need_input";
 /** The type each waiting session writes for itself. */
 export const IDLE_TYPE = "session_idle";
 
+// "Session idle" (a session waiting for input, and its hourly fold-up) is off
+// until a person turns it on. A fleet of agents settles all day and the inbox
+// already files each one under Needs You, so pinging for every settle trained
+// people to ignore the sound. Permission prompts and session errors keep their
+// own switches. A person who watches one session (needs-input or every
+// message) still hears it unless they turned the switch off themselves.
+export const SESSION_IDLE_DEFAULT = false;
+
+/** Whether a person's own "Session idle" switch is on, absent reading as the default. */
+export function sessionIdleOn(prefs: { session_idle?: boolean } | null | undefined): boolean {
+  return prefs?.session_idle ?? SESSION_IDLE_DEFAULT;
+}
+
 // How many sessions the line NAMES before it starts counting. Two names plus a
 // count reads in a phone banner; five names do not.
 const NAMED = 2;

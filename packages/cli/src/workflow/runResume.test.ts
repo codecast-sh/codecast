@@ -4,7 +4,8 @@ import * as path from "path";
 import * as os from "os";
 import { parseWorkflowSource } from "./parser.js";
 import { runWorkflow, type RunOptions } from "./runner.js";
-import { checkpointPath, claimRun, closeDeadRunPanes, DEAD_RUN_PANE_IDLE_S, deadRunPanes, isMidRun, PANE_CLAIM_GRACE_S, paneReplaceable, readCheckpoint, restartsForNewerFlow, resumePoint, runnerPidFile, runPaneLaunchLine, type ResumeRow } from "./runResume.js";
+import { CLAIM_CLOCK_SLACK_MS, checkpointPath, claimRun, clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, DEAD_RUN_PANE_IDLE_S, deadRunPanes, isMidRun, leftoverClaim, liveRunnerPid, PANE_CLAIM_GRACE_S, paneReplaceable, readCheckpoint, restartsForNewerFlow, resumePoint, runAttempt, runnerClaim, runnerPidFile, stopRunner, type ResumeRow } from "./runResume.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { lineRunDir } from "./runner.js";
 import { deviceId } from "../remote/device.js";
 
@@ -16,11 +17,12 @@ const graph = () => parseWorkflowSource(`digraph line {
   start [shape=Mdiamond]
   ground [label="Ground", backend=session, agent=claude, prompt="ground it"]
   build [label="Build", backend=session, agent=claude, prompt="build it"]
-  decide [label="Decide", shape=hexagon]
+  present [label="Present", shape=parallelogram, script="true"]
+  decide [label="Decide", shape=hexagon, asker=present]
   ship [label="Ship", shape=parallelogram, script="mkdir -p $run_dir && echo shipped >> $run_dir/ship.log"]
   reopen [shape=parallelogram, script="true"]
   exit [shape=Msquare]
-  start -> ground -> build -> decide
+  start -> ground -> build -> present -> decide
   decide -> ship [label="[S] Ship"]
   decide -> reopen [label="[R] Revise"]
   reopen -> build
@@ -104,7 +106,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
 
   // Every hand of a run is placed on the machine running it. A shared hand
   // placed by its path alone landed on another host with the same checkout
-  // path and could not read the run's branch (union-line-1 and -3, 2026-10-23).
+  // path and could not read the run's branch (acme-line-1 and -3, 2026-10-23).
   test("every station hand is placed on the runner's own machine, isolated or not", async () => {
     hangOn = "/cli/workflow-runs/gate";
     void runWorkflow(graph(), options());
@@ -201,14 +203,15 @@ describe("workflow/runResume (a run outlives its runner)", () => {
   }, 30000);
 
   // A run's line commands are the repo's profile as it is when a station runs, not as it was when the
-  // run started: union-shared's runs started before a7d2cb4090 kept evaluating in place, on scratch, for days.
+  // run started: acme-shared's runs started before a7d2cb4090 kept evaluating in place, on scratch, for days.
   describe("a line profile changed while a run waits", () => {
     const evalGraph = () => parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]
-      decide [label="Decide", shape=hexagon]
+      present [label="Present", shape=parallelogram, script="true"]
+      decide [label="Decide", shape=hexagon, asker=present]
       eval [label="Eval", shape=parallelogram, script="bash -c $line.commands.eval"]
       exit [shape=Msquare]
-      start -> decide
+      start -> present -> decide
       decide -> eval [label="[S] Ship"]
       eval -> exit
     }`);
@@ -259,7 +262,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
       start [shape=Mdiamond]
       build [label="Build", backend=session, agent=claude, prompt="build it"]
       words [label="Words", backend=session, agent=claude, prompt="word it"]
-      decide [label="Decide", shape=hexagon]
+      decide [label="Decide", shape=hexagon, asker=words]
       exit [shape=Msquare]
       start -> build -> words -> decide
       decide -> exit [label="[S] Ship"]
@@ -384,6 +387,24 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     }, 30000);
   }
 
+  // A done rest files dormant while something the hand holds stays parked (its own run, a blocked task): it finished.
+  test("a station whose hand pinned done and reads dormant under a park is not stopped or started again", async () => {
+    hangOn = "/cli/inbox";
+    void runWorkflow(graph(), options());
+    const runDir = lineRunDir(tmpDir, `line-${runId}`);
+    await until(() => readCheckpoint(runDir, runId)?.context["build.conversation_id"] === "conv_build_2"
+      && calls.some((c) => c.route === "/cli/inbox" && c.body.session_ids?.[0] === "conv_build_2"));
+    calls.length = 0;
+    hangOn = null;
+    handRow = (id) => (id === "conv_build_2" ? { id, work_state: "dormant", thread_state_status: "done", is_live: false } : { id, work_state: "done", is_live: false });
+
+    gateAnswer = "S";
+    const outcome = await runWorkflow(graph(), options({ resume: row({ current_node_id: "build" }), reviveGraceMs: 50 }));
+    expect(outcome).toBe("completed");
+    expect(calls.some((c) => c.route === "/cli/sessions/kill" && c.body.session === "conv_build_2")).toBe(false);
+    expect(calls.some((c) => c.route === "/cli/spawn" && c.body.title === "Build")).toBe(false);
+  }, 30000);
+
   test("a station whose hand died with its runner and was revived in the grace goes on with that hand", async () => {
     hangOn = "/cli/inbox";
     void runWorkflow(graph(), options());
@@ -410,7 +431,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     expect(calls.slice(0, settle).filter((c) => c.route === "/cli/inbox" && c.body.session_ids?.[0] === "conv_build_2").length).toBeGreaterThanOrEqual(6);
   }, 30000);
 
-  // Union's change line: CI (a script) and Review (a session) side by side, joined at Read, which routes on CI's JSON.
+  // Acme's change line: CI (a script) and Review (a session) side by side, joined at Read, which routes on CI's JSON.
   // A daemon restart mid-review resumed the run at Review alone: CI never ran, and Read sent the session a brief
   // for a CI it had not read (ct-98869, 2026-11-21).
   const fanout = () => parseWorkflowSource(`digraph line {
@@ -472,6 +493,14 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     expect(fs.readFileSync(path.join(runDir, "route.log"), "utf-8")).toBe("merged\n");
   }, 30000);
 
+  test("a runner names the attempt of the run it drives in its claim", async () => {
+    hangOn = "/cli/workflow-runs/gate";
+    void runWorkflow(graph(), options({ attempt: 1_797_318_882_902 }));
+    await until(() => calls.some((c) => c.route === "/cli/workflow-runs/gate"));
+    hangOn = null;
+    expect(runnerClaim(runId)).toMatchObject({ pid: process.pid, attempt: 1_797_318_882_902 });
+  });
+
   test("a run a live runner holds is not driven a second time", async () => {
     const other = Bun.spawn(["sleep", "30"]);
     try {
@@ -490,6 +519,117 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     if ("release" in claim) claim.release();
     expect(fs.existsSync(runnerPidFile(runId))).toBe(false);
   }, 30000);
+});
+
+describe("workflow/runResume a runner left over from an attempt that ended", () => {
+  // ct-94073 and ct-97432 (2026-12-15): each was cancelled and resumed within half a minute. Its runner, waiting in
+  // Ready to land, looks for the run's end every 30 s and found it running again, so it held the run on: the daemon
+  // refused the new attempt's runner ("already driven by pid ...") and its sweep passed over a run with a live runner.
+  // Both sat at Cleared for an hour, until their runners were stopped by hand.
+  const made = 1_797_250_000_000;
+  const resumed = 1_797_318_882_902;
+  let stateDir: string;
+  let origDir: string | undefined;
+  let runId: string;
+  const procs: Array<ReturnType<typeof Bun.spawn>> = [];
+
+  beforeEach(() => {
+    stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-leftover-state-"));
+    origDir = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = stateDir;
+    runId = `run-leftover-${Math.random().toString(36).slice(2, 10)}`;
+  });
+
+  afterEach(async () => {
+    for (const p of procs.splice(0)) {
+      p.kill();
+      await p.exited;
+    }
+    if (origDir === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = origDir;
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  /** A runner in a process of its own, holding the run through claimRun as a runner takes it. */
+  async function runnerHolding(attempt: number): Promise<ReturnType<typeof Bun.spawn>> {
+    const script = path.join(stateDir, `runner-${procs.length}.ts`);
+    fs.writeFileSync(script, `import { claimRun } from ${JSON.stringify(path.join(import.meta.dir, "runResume.ts"))};\nclaimRun(${JSON.stringify(runId)}, ${attempt});\nsetInterval(() => {}, 1 << 30);\n`);
+    const p = Bun.spawn([process.execPath, script], { env: { ...process.env, CODECAST_DIR: stateDir }, stdout: "ignore", stderr: "inherit" });
+    procs.push(p);
+    await pollUntil(() => liveRunnerPid(runId) === p.pid, "the runner's claim on the run", { ms: 15_000 });
+    return p;
+  }
+
+  test("the runner the cancelled attempt left is stopped, and the resumed attempt takes the run", async () => {
+    // As on union-line-3: claimed at 07:01:34 by a CLI that wrote no attempt, the run resumed at 07:14:42.
+    const left = Bun.spawn(["sleep", "300"]);
+    procs.push(left);
+    fs.mkdirSync(path.dirname(runnerPidFile(runId)), { recursive: true });
+    fs.writeFileSync(runnerPidFile(runId), JSON.stringify({ pid: left.pid, at: resumed - 788_000 }));
+    // Live, so the daemon took it for the run's runner and refused the new one.
+    expect(liveRunnerPid(runId)).toBe(left.pid);
+    // The sweep resumes the run instead of passing over it, and the launch stops the leftover first.
+    expect(currentRunnerPid(runId, resumed)).toBeNull();
+    expect(await clearWayForAttempt(runId, resumed)).toEqual({ stopped: left.pid });
+    expect(await left.exited).not.toBe(0);
+    expect(left.signalCode).toBe("SIGTERM");
+    // The new attempt's runner takes the run, naming its attempt.
+    const claim = claimRun(runId, resumed);
+    expect("release" in claim).toBe(true);
+    expect(runnerClaim(runId)).toMatchObject({ pid: process.pid, attempt: resumed });
+    if ("release" in claim) claim.release();
+  }, 30_000);
+
+  test("a runner on the attempt the run is on keeps it; one on an earlier attempt gives way", async () => {
+    const current = await runnerHolding(resumed);
+    expect(currentRunnerPid(runId, resumed)).toBe(current.pid);
+    expect(await clearWayForAttempt(runId, resumed)).toEqual({ heldBy: current.pid });
+    expect(liveRunnerPid(runId)).toBe(current.pid);
+    current.kill();
+    await current.exited;
+
+    const earlier = await runnerHolding(made);
+    expect(currentRunnerPid(runId, resumed)).toBeNull();
+    expect(await clearWayForAttempt(runId, resumed)).toEqual({ stopped: earlier.pid });
+    expect(await earlier.exited).not.toBe(0);
+    expect(liveRunnerPid(runId)).toBeNull();
+  }, 30_000);
+
+  test("whether a claim is left over, by the attempt it names or else by when it was taken", () => {
+    const claim = (over: Partial<{ at: number; attempt: number }>) => ({ pid: 1, at: made, ...over });
+    expect(leftoverClaim(claim({ attempt: made }), resumed)).toBe(true);
+    expect(leftoverClaim(claim({ attempt: resumed }), resumed)).toBe(false);
+    // A row that read ahead of its claim, which no resume makes, never stops a runner.
+    expect(leftoverClaim(claim({ attempt: resumed + 1 }), resumed)).toBe(false);
+    // Unread, the run's attempt stops no runner.
+    expect(leftoverClaim(claim({ attempt: made }), undefined)).toBe(false);
+    // A claim an older CLI wrote names no attempt: taken well before the resume, it is left over; inside the clock's
+    // slack, or after, it is the new attempt's.
+    expect(leftoverClaim(claim({ at: resumed - 788_000 }), resumed)).toBe(true);
+    expect(leftoverClaim(claim({ at: resumed - CLAIM_CLOCK_SLACK_MS + 1_000 }), resumed)).toBe(false);
+    expect(leftoverClaim(claim({ at: resumed + 9_000 }), resumed)).toBe(false);
+    expect(leftoverClaim(claim({ at: 0 }), resumed)).toBe(false);
+  });
+
+  test("a run's attempt is when it was last resumed as a new attempt, else when it was made", () => {
+    expect(runAttempt({ created_at: made })).toBe(made);
+    expect(runAttempt({ created_at: made, visits_reset_at: resumed })).toBe(resumed);
+    expect(runAttempt(null)).toBeUndefined();
+  });
+
+  test("stopping a runner that will not exit says which, and stopping none is nothing", async () => {
+    expect(await stopRunner(runId)).toBeNull();
+    // A process that ignores SIGTERM stands in for a runner stuck in its exit, signalled only once it ignores it.
+    const ready = path.join(stateDir, "ignoring");
+    const stuck = Bun.spawn(["sh", "-c", `trap '' TERM; touch '${ready}'; while :; do sleep 1; done`]);
+    procs.push(stuck);
+    await pollUntil(() => fs.existsSync(ready), "the stand-in ignoring SIGTERM");
+    fs.mkdirSync(path.dirname(runnerPidFile(runId)), { recursive: true });
+    fs.writeFileSync(runnerPidFile(runId), JSON.stringify({ pid: stuck.pid, at: made }));
+    await expect(stopRunner(runId, "ct-94073", 300)).rejects.toThrow(`The runner on ct-94073 (pid ${stuck.pid}) did not stop`);
+    expect(await clearWayForAttempt(runId, resumed)).toEqual({ heldBy: stuck.pid });
+    stuck.kill("SIGKILL");
+  }, 30_000);
 });
 
 describe("workflow/runResume restartsForNewerFlow", () => {
@@ -524,12 +664,12 @@ describe("workflow/runResume resumePoint", () => {
   });
 
   test("a runner that died between finishing a node and reporting the next keeps its route", () => {
-    const p = resumePoint(graph(), { status: "running", current_node_id: "build", node_statuses: [{ node_id: "build", status: "completed", outcome: "success" }] }, {
-      run_id: "r", node_id: "decide", started: false, visit_counts: { build: 1 }, completed: ["start", "ground", "build"],
-      node_outcomes: { build: "success" }, context: { "build.outcome": "success" }, at: 1,
+    const p = resumePoint(graph(), { status: "running", current_node_id: "present", node_statuses: [{ node_id: "present", status: "completed", outcome: "success" }] }, {
+      run_id: "r", node_id: "decide", started: false, visit_counts: { build: 1, present: 1 }, completed: ["start", "ground", "build", "present"],
+      node_outcomes: { build: "success", present: "success" }, context: { "build.outcome": "success", "present.outcome": "success" }, at: 1,
     })!;
     expect(p.node_id).toBe("decide");
-    expect(p.visit_counts).toEqual({ build: 1 });
+    expect(p.visit_counts).toEqual({ build: 1, present: 1 });
     // The gate was never asked: the resume asks it.
     expect(p.gate).toEqual({ node_id: "decide", response: null, open: false });
   });
@@ -548,6 +688,14 @@ describe("workflow/runResume resumePoint", () => {
     expect(p.context["start.outcome"]).toBe("partial_success");
     expect(p.visit_counts).toEqual({ start: 1 });
     expect(p.from).toBe("row");
+  });
+
+  test("a station the row records as carried resumes as the success the graph routed it as, still marked carried", () => {
+    const p = resumePoint(graph(), { status: "running", current_node_id: "decide", node_statuses: [{ node_id: "start", status: "completed", outcome: "success", completed_at: 1 }, { node_id: "build", status: "completed", outcome: "carried", completed_at: 2 }] }, null)!;
+    expect(p.node_outcomes.build).toBe("success");
+    expect(p.context["build.outcome"]).toBe("success");
+    expect(p.context["build.carried"]).toBe("true");
+    expect(p.context.outcome).toBe("success");
   });
 
   test("a row stands mid-run once a runner reported past its start, and not before", () => {
@@ -574,54 +722,35 @@ describe("workflow/runResume readCheckpoint", () => {
 describe("workflow/runResume paneReplaceable (one run, one pane)", () => {
   test("a pane running its runner, or created moments ago, is never replaced; a pane back at its shell is", () => {
     expect(paneReplaceable(null, 1000)).toBe(true);
-    expect(paneReplaceable({ command: "bun", createdS: 0 }, 10_000)).toBe(false);
-    expect(paneReplaceable({ command: "bash", createdS: 1000 }, 1000 + PANE_CLAIM_GRACE_S - 1)).toBe(false);
-    expect(paneReplaceable({ command: "-zsh", createdS: 1000 }, 1000 + PANE_CLAIM_GRACE_S)).toBe(true);
+    expect(paneReplaceable({ command: "bun", runner: false, createdS: 0 }, 10_000)).toBe(false);
+    expect(paneReplaceable({ command: "bash", runner: false, createdS: 1000 }, 1000 + PANE_CLAIM_GRACE_S - 1)).toBe(false);
+    expect(paneReplaceable({ command: "-zsh", runner: false, createdS: 1000 }, 1000 + PANE_CLAIM_GRACE_S)).toBe(true);
   });
-});
 
-describe("workflow/runResume runPaneLaunchLine", () => {
-  // A pane whose runner exited used to sit at its shell, holding its own tmux
-  // server forever (247 of them on 2026-10-23).
-  test("the run's pane, and its tmux server, end when the runner exits", async () => {
-    const { execFileSync } = await import("child_process");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "launchline-"));
-    const tmux = (...args: string[]) => execFileSync("tmux", ["-S", path.join(dir, "s"), "-f", "/dev/null", ...args], { encoding: "utf-8" });
-    try {
-      tmux("new-session", "-d", "-s", "wf-test", "/bin/bash", "--norc", "--noprofile");
-      tmux("send-keys", "-t", "wf-test", "-l", runPaneLaunchLine(["true"], "th_test"));
-      tmux("send-keys", "-t", "wf-test", "Enter");
-      const deadline = Date.now() + 10_000;
-      let alive = true;
-      while (alive && Date.now() < deadline) {
-        try { tmux("has-session", "-t", "wf-test"); await new Promise((r) => setTimeout(r, 100)); } catch { alive = false; }
-      }
-      expect(alive).toBe(false);
-    } finally {
-      try { tmux("kill-server"); } catch {}
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  test("a pane started with the runner as its command shows its wrapper's sh, and is never replaced while it stands", () => {
+    expect(paneReplaceable({ command: "sh", runner: true, createdS: 0 }, 10_000)).toBe(false);
   });
 });
 
 describe("workflow/runResume deadRunPanes", () => {
-  test("a run pane back at an idle shell closes; a live runner, a fresh shell and other sessions stay", () => {
+  test("a run pane back at an idle shell closes; a live runner (typed in, or the pane's own command), a fresh shell and other sessions stay", () => {
     const now = 1_800_000_000;
     const old = now - DEAD_RUN_PANE_IDLE_S - 1;
     expect(deadRunPanes([
-      { session: "wf-8h0tdw", command: "bash", activityS: old },
-      { session: "wf-8h0tdw", command: "bash", activityS: old },
-      { session: "wf-8gwa6d", command: "-zsh", activityS: old },
-      { session: "wf-8h01x4", command: "cast", activityS: old },
-      { session: "wf-8h0ek6", command: "bash", activityS: now - 60 },
-      { session: "cc-claude-abc", command: "bash", activityS: old },
+      { session: "wf-8h0tdw", command: "bash", runner: false, activityS: old },
+      { session: "wf-8h0tdw", command: "bash", runner: false, activityS: old },
+      { session: "wf-8gwa6d", command: "-zsh", runner: false, activityS: old },
+      { session: "wf-8h01x4", command: "cast", runner: false, activityS: old },
+      { session: "wf-8h0ek6", command: "bash", runner: false, activityS: now - 60 },
+      { session: "wf-8h0gate", command: "sh", runner: true, activityS: old },
+      { session: "cc-claude-abc", command: "bash", runner: false, activityS: old },
     ], now)).toEqual(["wf-8h0tdw", "wf-8gwa6d"]);
   });
 
   test("closing kills each dead pane's session through the daemon's tmux, and a listing that fails closes nothing", async () => {
     const now = 1_800_000_000;
     const calls: string[][] = [];
-    const tmux = async (args: string[]) => { calls.push(args); return args[0] === "list-panes" ? `wf-aaaaaa|bash|${now - DEAD_RUN_PANE_IDLE_S - 5}\nwf-bbbbbb|cast|${now - 99_999}\n` : ""; };
+    const tmux = async (args: string[]) => { calls.push(args); return args[0] === "list-panes" ? `wf-aaaaaa|${now - DEAD_RUN_PANE_IDLE_S - 5}|bash|0\nwf-bbbbbb|${now - 99_999}|cast|0\nwf-cccccc|${now - 99_999}|sh|1\n` : ""; };
     await closeDeadRunPanes(tmux, () => {}, now);
     expect(calls.slice(1)).toEqual([["kill-session", "-t", "=wf-aaaaaa"]]);
     const none: string[][] = [];

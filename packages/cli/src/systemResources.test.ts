@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { attributeProcesses, collectMachineResources, ioRates, parseLinuxIo, parseLinuxMemory, parseMacIo, parseMacMemory, summarizeProcesses } from "./systemResources";
+import { attributeProcesses, collectMachineResources, ioRates, parseLinuxIo, parseLinuxMemory, parseLinuxPowerSource, parseMacIo, parseMacMemory, parseMacPowerSource, summarizeProcesses } from "./systemResources";
 import { sustainedResourcePressure, type ResourcePoint } from "@codecast/shared/contracts";
 
 describe("machine resource attribution", () => {
@@ -75,7 +75,9 @@ test("pressure recovery has hysteresis and sampling gaps break an incident", () 
   const high = Array.from({ length: 7 }, (_, i) => p(i * 30000, 95));
   expect(sustainedResourcePressure([...high, p(210000, 70)], 210000)).not.toBeNull();
   expect(sustainedResourcePressure([...high, p(210000, 70), p(240000, 70), p(270000, 70)], 270000)).toBeNull();
-  expect(sustainedResourcePressure([...high, p(290000, 95)], 290000)).toBeNull();
+  // The ordinary 60-120 s between stored reports continues an incident; a longer gap breaks it.
+  expect(sustainedResourcePressure([...high, p(300000, 95)], 300000)).not.toBeNull();
+  expect(sustainedResourcePressure([...high, p(340000, 95)], 340000)).toBeNull();
 });
 
 test("a sustained incident escalates when critical memory pressure persists", () => {
@@ -94,6 +96,18 @@ test("process capture failure still yields honest machine telemetry", async () =
   expect(report.limitations.some(s => s.includes("Process capture failed"))).toBe(true);
 }, 60000);
 
+test("a wall clock stepped back during a capture still reports a duration of zero or more", async () => {
+  const realNow = Date.now;
+  let calls = 0;
+  // Each read lands an hour earlier than the one before, as an NTP step back would.
+  Date.now = () => realNow() - 3_600_000 * calls++;
+  try {
+    const report = await collectMachineResources("collector-test", undefined, new Map());
+    expect(report.collectionDurationMs).toBeGreaterThanOrEqual(0);
+  } finally {
+    Date.now = realNow;
+  }
+}, 60000);
 
 test("missing memory pressure probes do not falsely recover an incident", () => {
   const now = 1_000_000;
@@ -117,4 +131,32 @@ test("a simulator's processes go to the session holding it in the pool", () => {
   expect(rows.find((r) => r.pid === 21)?.sessionId).toBe("s1");
   expect(rows.find((r) => r.pid === 20)?.sessionId).toBe("s1");
   expect(rows.find((r) => r.pid === 30)?.sessionId).toBeUndefined();
+});
+
+// Strain parking reads the power source (ct-107595): on battery, idle sessions park.
+describe("power source", () => {
+  test("a Mac drawing from its battery, from pmset -g batt", () => {
+    expect(parseMacPowerSource("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4653155)\t71%; discharging; 3:12 remaining present: true\n")).toBe(true);
+  });
+  test("a Mac on its charger", () => {
+    expect(parseMacPowerSource("Now drawing from 'AC Power'\n -InternalBattery-0 (id=4653155)\t100%; charged; 0:00 remaining present: true\n")).toBe(false);
+  });
+  test("a Mac on a UPS is not on its own battery", () => {
+    expect(parseMacPowerSource("Now drawing from 'UPS Power'\n")).toBe(false);
+  });
+  test("pmset text that names no source cannot say", () => {
+    expect(parseMacPowerSource("")).toBeNull();
+  });
+  test("a Linux laptop unplugged: a battery, mains offline", () => {
+    expect(parseLinuxPowerSource([{ type: "Mains\n", online: "0\n" }, { type: "Battery\n" }])).toBe(true);
+  });
+  test("a Linux laptop plugged in", () => {
+    expect(parseLinuxPowerSource([{ type: "Mains\n", online: "1\n" }, { type: "Battery\n" }])).toBe(false);
+  });
+  test("a server with no power supplies listed cannot say", () => {
+    expect(parseLinuxPowerSource([])).toBeNull();
+  });
+  test("a server with only mains listed is on mains", () => {
+    expect(parseLinuxPowerSource([{ type: "Mains", online: "1" }])).toBe(false);
+  });
 });

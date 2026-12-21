@@ -27,15 +27,21 @@ export interface StepResult {
 
 /**
  * Split a step into arguments, honouring quotes so a typed string may contain
- * spaces: `type #e7 "hello world" --submit`.
+ * spaces: `type #e7 "hello world" --submit`. An apostrophe between two letters
+ * or digits (don't, it's) is text, never a quote: steps are typed prose.
  */
 export function tokenize(line: string): string[] {
   const out: string[] = [];
   let cur = "";
   let quote: '"' | "'" | null = null;
   let has = false;
+  const wordy = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
+    if (ch === "'" && quote !== '"' && wordy(line[i - 1]) && wordy(line[i + 1])) {
+      cur += ch;
+      continue;
+    }
     if (quote) {
       if (ch === quote) quote = null;
       else if (ch === "\\" && line[i + 1] === quote) cur += line[++i];

@@ -14,6 +14,7 @@ import { formatToolName, isEditTool, isWriteTool, toolPathFromInput, toolSummary
 import { CHEAP_MODEL, type SurfaceRequest } from "./anthropic";
 import { citationSpans, spanLines } from "./sessionAskCitations";
 import { clipText, wellFormedString } from "./wellFormed";
+import { comparePosition, type ScanCursor, type ScanPosition } from "./conversationRead";
 import { isCompactionMessage, isNavigableUserMessage, stripContextTags, type FilterableMessage } from "../userMessagesFilter";
 
 export type AskLineKind = "human" | "agent" | "result" | "compaction" | "context";
@@ -185,20 +186,21 @@ export function toAskLine(m: AskMessage, line: number, terms: string[]): AskLine
 /** Longest question accepted; it is embedded in three prompts. */
 export const ASK_MAX_QUESTION_CHARS = 2000;
 
-/** Where a scan step resumes: rows at `creation_time`, of which `skip` were read. */
-export type AskCursor = { creation_time: number; skip: number };
+/** Where a scan step resumes (streamMessageRows' cursor). */
+export type AskCursor = ScanCursor;
 
-export type AskScanLine = AskLine & { id: string; creation_time: number };
+/** A line with its scan position. */
+export type AskScanLine = AskLine & ScanPosition & { id: string };
 
 /**
  * One bounded step of a scan. Newest first ("desc") or oldest first ("asc");
- * an oldest-first step given `stop_after` reads no row created after it and
+ * an oldest-first step given `stop_after` reads no row past that position and
  * says `reached` when it got there.
  */
 export type AskScanStepFn = (step: {
   order: "asc" | "desc";
   after?: AskCursor;
-  stop_after?: number;
+  stop_after?: ScanPosition;
 }) => Promise<{ lines: AskScanLine[]; cursor?: AskCursor; reached?: boolean }>;
 
 export interface AskRead {
@@ -213,7 +215,25 @@ export interface AskRead {
 }
 
 /**
- * Read a session under a step and wall-time budget. The newest lines go
+ * Heap the scan may hold in lines. An action runs in 64 MB, and a held line
+ * costs about 650 bytes of object and arrays plus its text (measured: 934
+ * bytes for a 283-character line), so a 72k-message session's lines alone
+ * came to about 67 MB and the action died out of memory. Past this the read
+ * loses a stretch of its middle, the same as when it runs out of steps.
+ */
+export const ASK_HELD_BYTES = 24_000_000;
+
+/** A held line's heap, over-estimated: object and arrays, and two bytes a character. */
+export function heldLineBytes(l: AskScanLine): number {
+  let chars = l.id.length + l.text.length;
+  for (const s of l.tools) chars += s.length;
+  for (const s of l.results) chars += s.length;
+  for (const s of l.files) chars += s.length;
+  return 700 + 2 * chars;
+}
+
+/**
+ * Read a session under a step, wall-time and held-bytes budget. The newest lines go
  * first, because a later line is what revises an earlier answer: the tail
  * gets up to half the budget, then the start is read forward until it meets
  * the tail or the budget runs out. A session that fits is read whole either
@@ -223,28 +243,32 @@ export interface AskRead {
  */
 export async function readSession(
   step: AskScanStepFn,
-  budget: { maxSteps: number; maxMs: number; now?: () => number },
+  budget: { maxSteps: number; maxMs: number; maxBytes?: number; now?: () => number },
 ): Promise<AskRead> {
   const now = budget.now ?? Date.now;
+  const maxBytes = budget.maxBytes ?? ASK_HELD_BYTES;
   const started = now();
   let steps = 0;
+  let held = 0;
+  const hold = (ls: AskScanLine[]) => { for (const l of ls) held += heldLineBytes(l); };
   const tail: AskScanLine[] = [];
   let cursor: AskCursor | undefined;
   let tailDone = false;
   // The tail stops at half the budget so the start is always read too.
-  while (!tailDone && steps < Math.max(1, Math.floor(budget.maxSteps / 2)) && now() - started < budget.maxMs / 2) {
+  while (!tailDone && steps < Math.max(1, Math.floor(budget.maxSteps / 2)) && now() - started < budget.maxMs / 2 && held < maxBytes / 2) {
     const page = await step({ order: "desc", after: cursor });
     steps++;
     tail.push(...page.lines);
+    hold(page.lines);
     cursor = page.cursor;
     tailDone = !page.cursor;
   }
-  const number = (ls: AskScanLine[]) => ls.map(({ creation_time: _t, ...l }, i) => ({ ...l, line: i + 1 }));
+  const number = (ls: AskScanLine[]) => ls.map(({ creation_time: _c, timestamp: _t, ...l }, i) => ({ ...l, line: i + 1 }));
   if (tailDone) return { lines: number(tail.reverse()), complete: true, headLines: 0, tailLines: 0 };
 
-  // The tail's cursor is its oldest row; rows at that instant it already read are skipped by id.
-  const boundary = cursor!.creation_time;
-  const tailIdsAtBoundary = new Set(tail.filter((l) => l.creation_time === boundary).map((l) => l.id));
+  // The tail's cursor is its oldest row; rows at that position it already read are skipped by id.
+  const boundary: ScanPosition = { timestamp: cursor!.timestamp!, creation_time: cursor!.creation_time };
+  const tailIdsAtBoundary = new Set(tail.filter((l) => comparePosition(l, boundary) === 0).map((l) => l.id));
   const head: AskScanLine[] = [];
   let after: AskCursor | undefined;
   let met = false;
@@ -252,9 +276,10 @@ export async function readSession(
     const page = await step({ order: "asc", after, stop_after: boundary });
     steps++;
     for (const l of page.lines) if (!tailIdsAtBoundary.has(l.id)) head.push(l);
+    hold(page.lines);
     after = page.cursor;
     met = !page.cursor || !!page.reached;
-  } while (!met && steps < budget.maxSteps && now() - started < budget.maxMs);
+  } while (!met && steps < budget.maxSteps && now() - started < budget.maxMs && held < maxBytes);
 
   tail.reverse();
   if (met) return { lines: number([...head, ...tail]), complete: true, headLines: 0, tailLines: 0 };
@@ -268,7 +293,7 @@ export async function readSession(
  * the lines the action would have read.
  */
 export function readRows(rows: Array<AskMessage & { _id: string }>, terms: string[]): Promise<AskRead> {
-  const newestFirst = rows.map((m) => ({ id: m._id, creation_time: m.timestamp, ...toAskLine(m, 0, terms) })).reverse();
+  const newestFirst = rows.map((m, i) => ({ id: m._id, timestamp: m.timestamp, creation_time: i, ...toAskLine(m, 0, terms) })).reverse();
   return readSession(async () => ({ lines: newestFirst }), { maxSteps: 1, maxMs: Infinity });
 }
 

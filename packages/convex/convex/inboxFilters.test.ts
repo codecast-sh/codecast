@@ -841,22 +841,23 @@ describe("classifyWorkState", () => {
     expect(classifyWorkState(wsi({ agentStatus: "idle", isIdle: true, declaredStatus: "blocked", armedTriggerHome: true }))).toBe("needs_input");
     expect(classifyWorkState(wsi({ isIdle: true, declaredStatus: "blocked", armedTriggerHome: true }))).toBe("needs_input");
     expect(classifyWorkState(wsi({ agentStatus: "idle", isIdle: true, declaredStatus: "blocked", armedLoopHome: true }))).toBe("needs_input");
-    // A fresher declaration the daemon carries (dormant / waiting) still parks.
+    // A fresher declaration the daemon carries (dormant) still parks. Waiting
+    // is no declaration, only open background work, so the block holds (jx78b43).
     expect(classifyWorkState(wsi({ agentStatus: "dormant", isIdle: true, declaredStatus: "blocked", armedTriggerHome: true }))).toBe("dormant");
-    expect(classifyWorkState(wsi({ agentStatus: "waiting", isIdle: true, declaredStatus: "blocked" }))).toBe("dormant");
+    expect(classifyWorkState(wsi({ agentStatus: "waiting", isIdle: true, declaredStatus: "blocked" }))).toBe("needs_input");
     // The pin is the agent's claim, so the user's own triage still outranks it.
     expect(classifyWorkState(wsi({ isIdle: true, declaredStatus: "blocked", userRest: "dormant" }))).toBe("dormant");
   });
 
-  test("the settle classifier speaks only for an UNDECLARED settle", () => {
+  test("the settle classifier speaks for an UNDECLARED settle and checks a done claim", () => {
     expect(classifyWorkState(wsi({ isIdle: true, settleVerdict: "done" }))).toBe("done");
     // The classifier never parks a session: dormancy needs a verifiable wake, so
     // a stored "dormant" verdict (pre-rule rows) is ignored.
     expect(classifyWorkState(wsi({ agentStatus: "idle", isIdle: true, settleVerdict: "dormant" }))).toBe("needs_input");
     expect(classifyWorkState(wsi({ isIdle: true, settleVerdict: "needs_input" }))).toBe("needs_input");
-    // A declaration always outranks it.
+    // A declaration outranks it, except a done claim whose final words ask or offer (doneClaimRefuted).
     expect(classifyWorkState(wsi({ agentStatus: "dormant", isIdle: true, settleVerdict: "done" }))).toBe("dormant");
-    expect(classifyWorkState(wsi({ agentStatus: "done", isIdle: true, settleVerdict: "needs_input" }))).toBe("done");
+    expect(classifyWorkState(wsi({ agentStatus: "done", isIdle: true, settleVerdict: "needs_input" }))).toBe("needs_input");
   });
 
   test("deliverable pending work on a live daemon → working", () => {

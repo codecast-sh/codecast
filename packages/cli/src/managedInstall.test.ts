@@ -13,6 +13,14 @@ describe("isManagedInstall", () => {
     expect(isManagedInstall("/x/codecast", () => { throw new Error("ENOENT"); }, "linux")).toBe(false);
   });
 
+  test("a root-owned binary inside the person's home is theirs to update", () => {
+    const root = () => ({ uid: 0 });
+    expect(isManagedInstall("/home/ubuntu/.local/bin/cast", root, "linux", "/home/ubuntu")).toBe(false);
+    expect(isManagedInstall("/usr/local/bin/codecast", root, "darwin", "/Users/a")).toBe(true);
+    expect(isManagedInstall("/home/ubuntu2/.local/bin/cast", root, "linux", "/home/ubuntu")).toBe(true);
+    expect(isManagedInstall("/usr/local/bin/codecast", root, "linux", "/")).toBe(true);
+  });
+
   test("a managed binary in a writable folder still cannot self-update", () => {
     const ch = installChannel("/usr/local/bin/codecast", false, () => true, () => true);
     expect(ch).toEqual({ distribution: "installer", can_self_update: false });

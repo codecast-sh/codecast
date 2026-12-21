@@ -43,11 +43,11 @@ export interface ObservedLaunch {
  * The caller keeps the reference alive for as long as it cares; the child is
  * unref'd, so an observer nobody consults never holds the process open.
  */
-export function spawnObserved(cmd: string, args: string[], logFile: string): ObservedLaunch {
+export function spawnObserved(cmd: string, args: string[], logFile: string, extraEnv?: Record<string, string>): ObservedLaunch {
   const fd = fs.openSync(logFile, "a", 0o600);
   let child: ChildProcess;
   try {
-    child = spawn(cmd, args, { detached: true, stdio: ["ignore", "ignore", fd] });
+    child = spawn(cmd, args, { detached: true, stdio: ["ignore", "ignore", fd], ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}) });
   } finally {
     // The child holds its own dup of the descriptor.
     fs.closeSync(fd);

@@ -235,12 +235,14 @@ export function CallOverlay() {
             {filming ? (
               <LivePulse color={SolarizedLight.red} size={6} />
             ) : (
-              <View style={[styles.liveDot, call.phase === "error" && styles.errorDot]} />
+              <View style={[styles.liveDot, call.reconnecting && { backgroundColor: SolarizedLight.yellow }, call.phase === "error" && styles.errorDot]} />
             )}
             <Text style={styles.pillText} numberOfLines={1}>
               {call.phase === "connecting"
                 ? "connecting…"
-                : call.phase === "error"
+                : call.reconnecting
+                  ? "reconnecting…"
+                  : call.phase === "error"
                   ? "huddle failed"
                   : "in a huddle"}
               {filming && <Text style={styles.pillRec}> · REC</Text>}

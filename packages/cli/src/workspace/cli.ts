@@ -1,7 +1,7 @@
 /**
  * `cast workspace` CLI subcommand wiring.
  *
- * Subcommands: init, acquire, root, path, status, heal, browser, destroy, ls, and the
+ * Subcommands: init, acquire, root, check, install, path, status, heal, browser, destroy, ls, and the
  * `pool` group (status, warm, drain) for the warm worktree pool.
  * Registered via registerWorkspaceCommand(program) called from index.ts.
  */
@@ -13,10 +13,10 @@ import { Option, type Command } from "commander";
 import {
   acquireRootCheckout,
   acquireWorkspace,
+  destroyWorkspace,
   healWorkspace,
   listWorkspaces,
   readWorkspaceState,
-  releaseWorkspace,
   startWorkspaceBrowser,
   stopAllWorkspaceBrowsers,
   stopWorkspaceBrowser,
@@ -31,7 +31,7 @@ import { publishWorktrees } from "../worktreeMirror.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { defaultRegistry } from "./backends/registry.js";
 import type { WorkspaceManifest } from "./types.js";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { defaultConfigDir, readAuthConfig } from "../config/readAuthConfig.js";
 import { formatRelativeTime } from "../formatter.js";
 import { resolveRewind, type ResolvedRewind } from "./rewind.js";
@@ -170,6 +170,8 @@ export function registerWorkspaceCommand(program: Command): void {
             skipHooks: opts.skipHooks,
             skipPool: opts.skipPool,
             noPorts: opts.ports === false,
+            // A caller reading the JSON waits on this process: each step on stderr tells it what it waits on.
+            ...(opts.json ? { onStep: (step: string) => void process.stderr.write(`acquire: ${step}\n`) } : {}),
           });
           const ws = r.workspace;
           const tag = r.created ? "created" : "attached";
@@ -289,6 +291,17 @@ export function registerWorkspaceCommand(program: Command): void {
       process.exitCode = runVerifyCommand(command, process.cwd());
     });
 
+  // -----------------------------------------------------------------------
+  // cast workspace install — the manifest's install step, again, in this tree
+  // -----------------------------------------------------------------------
+  ws.command("install")
+    .description("Run the repo's install step ([setup] install in .codecast/workspace.toml) in the current worktree; with --since, only when what an install reads changed since that commit")
+    .option("--since <rev>", "Install only when the lockfiles, root package.json, patches/ or [run] deps_key, or a file: dependency's folder, changed between this commit and HEAD")
+    .action(async (opts: { since?: string }) => {
+      const { runWsInstall } = await import("./reinstall.js");
+      process.exitCode = await runWsInstall(findRepoRoot(), opts.since);
+    });
+
   ws.command("path <name>")
     .description("Print a workspace's absolute worktree path (for `cd \"$(cast ws path <name>)\"`); looks in every worktree of this repository")
     .option("--repo <path>", "Look in this repository instead of the one the current directory is in")
@@ -362,12 +375,19 @@ export function registerWorkspaceCommand(program: Command): void {
   // cast workspace destroy <name>
   // -----------------------------------------------------------------------
   ws.command("destroy <name>")
-    .description("Tear down a workspace: run teardown, remove worktree, drop state")
-    .action(async (name: string) => {
-      const repoRoot = findRepoRoot();
-      await releaseWorkspace(repoRoot, name);
+    .description("Tear down a workspace: run teardown, remove worktree, drop state; with no record, remove the folder at its name")
+    .option("--despite-runs", "Destroy it even while a live run on this machine works in it (the run fails its next read there)")
+    .action(async (name: string, opts: { despiteRuns?: boolean }) => {
+      // A workspace is recorded under the checkout it was acquired from, so one run from another worktree of the
+      // repository (a change flow's, say) looks in each, as `cast ws path` does.
+      const here = findRepoRoot();
+      const repoRoot = readState(here, name) ? here : locateWorkspace([here, ...linkedCheckouts(here)], name)?.root ?? here;
+      const how = await destroyWorkspace(repoRoot, name, { despiteRuns: opts.despiteRuns }).catch((err: Error) => {
+        console.error(`destroy failed: ${err.message}`);
+        process.exit(1);
+      });
       await publishWorktrees(repoRoot);
-      console.log(`destroyed: ${name}`);
+      console.log(how === "released" ? `destroyed: ${name}` : `destroyed: ${name} (no workspace record; its folder went to the trash)`);
     });
 
   registerPoolCommands(ws);

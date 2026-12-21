@@ -5,52 +5,53 @@
 // report, and the answers right there, or the answer once it is settled.
 // Answering is the store's answerDecision, so the card flips the moment it
 // is pressed and the asking session wakes with the answer.
-import { RUN_OPTION, SKIP_OPTION, approvesPersonsAct, fallbackLine } from '@codecast/shared/contracts/commandRun';
+import { RUN_OPTION, SKIP_OPTION, approveNeedsPresence, fallbackLine } from '@codecast/shared/contracts/commandRun';
 import { approvalButtonLabel } from '@codecast/shared/contracts/assistant';
 import { useCallback, useRef } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import Feather from '@expo/vector-icons/Feather';
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { Text, TextInput } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { MarkdownContent } from '@/components/MarkdownRenderer';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
-import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
-import { openLink } from '@/lib/links';
+import { AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
+import { PageEmbed } from '@/components/PageEmbed';
+import { decisionWords } from '@codecast/shared/contracts/changeCard';
 import { confirmPresence } from '@/lib/presence';
 import { useInboxStore, type DecisionAnswerInput, type SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { heldForWords, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
-import { pageShareUrl } from '@codecast/shared/entities';
+import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
 
 
-/** How a decision that no longer waits reads, or null while it waits. */
+/** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits. */
 function settledOf(row: SessionDecisionItem): string | null {
   return row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}`
     : row.status === 'withdrawn' ? 'Withdrawn by the agent'
     : row.status === 'dismissed' ? 'Dismissed'
+    : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
     : null;
 }
 
 
 /**
- * The answer press for one decision: approving an Ask first read takes Touch
- * ID first (lib/presence), one confirmation at a time; then the store's
+ * The answer press for one decision: approving a passkey secret's read
+ * takes a passkey first (lib/presence), one confirmation at a time; then the store's
  * answer (which adopts a row read by id from outside the viewer's queue).
  * `after` runs once the answer is in.
  */
-export function useDecisionAnswer(source: Parameters<typeof approvesPersonsAct>[0] | undefined, decisionId: string, after?: () => void) {
+export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence>[0] | undefined, decisionId: string, after?: () => void) {
   const confirming = useRef(false);
   return useCallback(async (input: DecisionAnswerInput) => {
-    if (source && 'index' in input && input.index !== undefined && approvesPersonsAct(source, input.index)) {
+    if (source && 'index' in input && input.index !== undefined && approveNeedsPresence(source, input.index)) {
       if (confirming.current) return;
       confirming.current = true;
       try {
@@ -58,7 +59,7 @@ export function useDecisionAnswer(source: Parameters<typeof approvesPersonsAct>[
         if (!presence) return;
         input = { ...input, presence };
       } catch (e) {
-        appAlert('Touch ID', (e as Error).message);
+        appAlert('Passkey', (e as Error).message);
         return;
       } finally {
         confirming.current = false;
@@ -70,18 +71,20 @@ export function useDecisionAnswer(source: Parameters<typeof approvesPersonsAct>[
   }, [source, decisionId, after]);
 }
 
-/** The decision a reference names, from the store first, then its detail feed. */
-function useDecisionRow(ref: string): SessionDecisionItem | undefined {
+/** The decision a reference names, from the store first, then its detail feed, with everything it says about itself
+ *  (its context and its attached document, decisionWords). */
+function useDecisionRow(ref: string): { row: SessionDecisionItem | undefined; words: string } {
   useSyncDecisionDetail(ref);
   const detail = useDecisionDetail(ref);
-  return useInboxStore((s) => s.sessionDecisions[ref] ?? Object.values(s.sessionDecisions).find((d) => d.short_id === ref)) ?? detail?.decision;
+  const row = useInboxStore((s) => s.sessionDecisions[ref] ?? Object.values(s.sessionDecisions).find((d) => d.short_id === ref)) ?? detail?.decision;
+  return { row, words: decisionWords(row?.context_md, detail?.doc?.content) };
 }
 
 export function DecisionCard({ decisionRef, docked = false }: { decisionRef: string; docked?: boolean }) {
   const Theme = useTheme();
   const router = useRouter();
   const now = useCoarseNow(60_000);
-  const row = useDecisionRow(decisionRef);
+  const { row, words } = useDecisionRow(decisionRef);
   const session = useInboxStore((s) => (row ? s.sessions[row.conversation_id] : undefined));
   const item = row?.status === 'pending' ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {})[0] : undefined;
   const decisionId = row?._id ?? decisionRef;
@@ -104,7 +107,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   // question and one-line answers; the reasoning and every other kind of
   // answer are a tap away on the decision's screen.
   // A permission ask (`cast decide --run`): the question and Yes / Not now,
-  // Yes marked with the fingerprint it confirms with, as on the web
+  // each one press, as on the web
   // (components/conversation/PermissionAsk), with the terminal line at its foot.
   if (docked && row.run && !settledOf(row)) {
     const yes = options.findIndex((o) => o.label === RUN_OPTION);
@@ -117,8 +120,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
         </View>
         <View style={[styles.compactRow, { paddingLeft: 44 }]}>
           {yes >= 0 ? (
-            <Pressable accessibilityRole="button" accessibilityHint="Confirms with Touch ID" onPress={() => answer({ index: yes })} style={[styles.compact, styles.permissionYes]}>
-              <Ionicons name="finger-print" size={15} color={Theme.bg} />
+            <Pressable accessibilityRole="button" onPress={() => answer({ index: yes })} style={[styles.compact, styles.permissionYes]}>
               <Text style={[styles.compactText, { color: Theme.bg }]}>{approvalButtonLabel(RUN_OPTION)}</Text>
             </Pressable>
           ) : null}
@@ -129,27 +131,57 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
           ) : null}
         </View>
         <Text style={styles.fallback} numberOfLines={1} selectable>{fallbackLine(row.run)}</Text>
+        {row.run.machine ? <Text style={[styles.fallback, { color: Theme.yellow }]}>on {row.run.machine}</Text> : null}
       </View>
     );
   }
   if (docked && !settledOf(row)) {
-    const inline = (row.kind ?? 'single') === 'single' && options.length > 0 && options.length <= 4;
+    const single = (row.kind ?? 'single') === 'single';
+    const inline = single && options.length > 0 && options.length <= 4;
+    // The person's own words lead here too (CC-design-5); while they hold words, the options wait (heldForWords).
+    // On a run's gate or a change card the box is its Revise note, and one without Revise has none (leadingBox).
+    const box = leadingBox(row);
+    const ownWordsBox = box.field === 'otherText';
+    const dockText = (box.field ? draft[box.field] : '') ?? '';
+    const dockPlaceholder = ownWordsBox ? 'Answer in your own words' : 'What should change? This goes back as Revise.';
+    const sendDock = () => { const input = ownWordsBox ? (dockText.trim() ? { text: dockText.trim() } : null) : reviseAnswer(box.revise, dockText); if (input) answer(input); };
     return (
       <View style={[styles.card, styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
         <Pressable onPress={open} accessibilityRole="button" accessibilityHint="Opens the decision">
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
+        {box.field ? (
+          <View style={styles.dockWords}>
+            <TextInput
+              style={[styles.input, { flex: 1 }]}
+              value={dockText}
+              onChangeText={(t) => patchDraft({ [box.field!]: t })}
+              placeholder={dockPlaceholder}
+              accessibilityLabel={dockPlaceholder}
+              placeholderTextColor={Theme.inputPlaceholder}
+              multiline
+            />
+            {dockText.trim() ? (
+              <Pressable accessibilityRole="button" onPress={sendDock} style={[styles.compact, styles.dockSend]}>
+                <Text style={styles.compactText}>Send</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
         <View style={styles.compactRow}>
           {inline ? options.map((o, i) => (
             <Pressable
               key={`${i}-${o.label}`}
               accessibilityRole="button"
-              accessibilityHint={o.description}
-              onPress={() => answer({ index: i })}
-              style={[styles.compact, i === (row.blocking ? -1 : row.default_option) && { borderColor: Theme.text }]}
+              accessibilityHint={heldForWords(!!dockText.trim(), o) ?? o.description}
+              disabled={!!heldForWords(!!dockText.trim(), o)}
+              accessibilityState={{ disabled: !!heldForWords(!!dockText.trim(), o) }}
+              // Revise sends the words in the box as the builder's note, or opens the decision to write one.
+              onPress={() => { if (!takesReviseNote(o)) answer({ index: i }); else { const input = reviseAnswer(i, dockText); if (input) answer(input); else open(); } }}
+              style={[styles.compact, i === (row.blocking ? -1 : row.default_option) && { borderColor: Theme.text }, !!heldForWords(!!dockText.trim(), o) && styles.held]}
             >
-              {approvesPersonsAct(row, i) ? <Feather name="lock" size={11} color={Theme.textMuted} /> : null}
+              {approveNeedsPresence(row, i) ? <Feather name="lock" size={11} color={Theme.textMuted} /> : null}
               <Text style={styles.compactText} numberOfLines={1}>{o.label}</Text>
             </Pressable>
           )) : (
@@ -163,15 +195,13 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
             <Text style={styles.footerText}>Dismiss</Text>
           </Pressable>
           <Pressable onPress={open} hitSlop={8}>
-            <Text style={styles.footerText}>{row.context_md?.trim() || row.report_slug ? 'Why ›' : 'More ›'}</Text>
+            <Text style={styles.footerText}>{words || row.report_slug ? 'Why ›' : 'More ›'}</Text>
           </Pressable>
         </View>
       </View>
     );
   }
   const kind = row.kind ?? 'single';
-  const otherText = draft.otherText ?? '';
-  const writing = !!draft.otherOpen || !!otherText;
   const settled = settledOf(row);
 
   return (
@@ -183,49 +213,29 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
       </Pressable>
       {settled ? (
         <View style={styles.settled}>
-          <Feather name={row.status === 'answered' ? 'check' : 'minus'} size={13} color={row.status === 'answered' ? Theme.green : Theme.textDim} />
+          <Feather name={row.status === 'answered' ? 'check' : isCheckingDecision(row) ? 'clock' : 'minus'} size={13} color={row.status === 'answered' ? Theme.green : isCheckingDecision(row) ? Theme.blue : Theme.textDim} />
           <Text style={styles.muted}>{settled}</Text>
         </View>
       ) : (
         <>
-          {row.context_md?.trim() ? (
-            <CollapsibleBody fadeColor={fade} height={docked ? 72 : 110}>
-              <MarkdownContent text={row.context_md} baseStyle={styles.context} />
+          {words ? (
+            <CollapsibleBody fadeColor={fade} height={docked ? 72 : 110} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
+              <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
-          {row.report_slug ? (
-            <Pressable onPress={() => openLink(pageShareUrl(row.report_slug!))} hitSlop={6}>
-              <Text style={styles.link}>Open the report ↗</Text>
-            </Pressable>
-          ) : null}
+          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} kicker="Report" height={220} /> : null}
+          {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls
             decisionId={decisionId}
-            decision={{ options, form: row.form, kind }}
+            decision={{ options, form: row.form, kind, workflow_run_id: row.workflow_run_id, card: row.card }}
             onAnswer={answer}
             look={look}
             proceedingWith={row.blocking ? undefined : row.default_option}
-            guarded={(i) => approvesPersonsAct(row, i)}
+            guarded={(i) => approveNeedsPresence(row, i)}
+            ownWords
           />
-          {kind === 'single' && writing ? (
-            <View style={{ gap: 8 }}>
-              <TextInput
-                style={styles.input}
-                value={otherText}
-                onChangeText={(t) => patchDraft({ otherText: t })}
-                placeholder="Your answer"
-                placeholderTextColor={Theme.inputPlaceholder}
-                autoFocus
-                multiline
-              />
-              {otherText.trim() ? <AnswerButton look={look} label="Send" onPress={() => answer({ text: otherText.trim() })} /> : null}
-            </View>
-          ) : null}
           <View style={styles.footer}>
-            {kind === 'single' && !writing ? (
-              <Pressable onPress={() => patchDraft({ otherOpen: true })} hitSlop={8}>
-                <Text style={styles.footerText}>Own words</Text>
-              </Pressable>
-            ) : <View />}
+            <View />
             <View style={styles.footerRight}>
               <Pressable onPress={() => answer({ dismiss: true })} hitSlop={8}>
                 <Text style={styles.footerText}>Dismiss</Text>
@@ -258,7 +268,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   session: { fontSize: 12, color: Theme.textMuted0, marginTop: 3 },
   context: { fontSize: 13.5, lineHeight: 20, color: Theme.textSecondary },
   muted: { fontSize: 13, color: Theme.textMuted },
-  link: { fontSize: 13, color: Theme.blue },
   settled: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   input: {
     minHeight: 48,
@@ -272,6 +281,9 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     textAlignVertical: 'top',
   },
   compactRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  dockWords: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  dockSend: { minHeight: 48, justifyContent: 'center' },
+  held: { opacity: 0.45 },
   compact: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '100%', borderWidth: 1, borderColor: Theme.borderLight, backgroundColor: Theme.card, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
   compactText: { fontSize: 14, fontWeight: '500', color: Theme.text },
   permission: { borderWidth: 1, borderColor: Theme.yellow + '55', gap: 12 },

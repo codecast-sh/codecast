@@ -56,6 +56,18 @@ test("the first share or pin holds the stage, and every one of them is a tab", a
   await act(() => root.unmount());
 });
 
+test("a stage holding one block still names it in the header", async () => {
+  const { container, root } = await mount(
+    <StageHostProvider value={{ getRoom: () => null, PinTile }}>
+      <AutoStage roster={[]} cameras={[]} screens={[pin("doc:b", "Call board")]} speaking={new Set()} phase="connected" />
+    </StageHostProvider>,
+  );
+  const tabs = [...container.querySelectorAll("[role=tab]")];
+  expect(tabs.map((t) => t.textContent)).toEqual(["Call board"]);
+  expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+  await act(() => root.unmount());
+});
+
 test("a pin in the grid is a whole cell; with no pin renderer it draws nothing", async () => {
   const withHost = await mount(
     <StageHostProvider value={{ getRoom: () => null, PinTile }}>

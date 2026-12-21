@@ -1,6 +1,6 @@
 {
   "asOf": "2026-09-22T12:00:00.000Z",
-  "notes": "a code fix with a red-then-green proof, every check green and a reviewer's approval: the decision should lean ship, on the proof and the shoppers' own charges",
+  "notes": "a code fix with a red-then-green proof, every check green and a reviewer's approval, whose intent the checkout goal settles: no person is needed, so the presenter stands down and the change lands unasked (recommend ship)",
   "snapshot": {
     "captured_at": "2026-09-22T12:00:00.000Z",
     "task": {
@@ -135,6 +135,8 @@
           "after": "import { expect, test } from \"bun:test\";\nimport { onShippingChange } from \"../../src/checkout/shipping\";\n\ntest(\"discount survives a shipping change\", () => {\n  const cart = { items: [{ sku: \"mug\", price: 24, qty: 3 }], code: { id: \"SAVE15\", percent: 15 } };\n  // 72.00 of items and 12.00 express shipping, 15% off the order: what the cart showed.\n  expect(onShippingChange(cart, \"express\").total).toBe(71.4);\n});\n"
         }
       ]
-    }
+    },
+    "ask": "stand-down",
+    "route": "ship"
   }
 }

@@ -4,8 +4,9 @@ import schema from "./schema";
 import { makeFunctionReference } from "convex/server";
 const listMine = makeFunctionReference<"query">("machineResources:listMine");
 const getMine = makeFunctionReference<"query">("machineResources:getMine");
+const requestIdlePark = makeFunctionReference<"mutation">("machineResources:requestIdlePark");
 import { hashToken } from "./apiTokens";
-import { ATTENDED_AFTER_MESSAGE_MS, OVERLOAD_REALERT_MS, overloadAlertDue, overloadMessage, storeResourceSnapshot } from "./machineResources";
+import { ATTENDANCE_REREAD_MS, ATTENDANCE_REREADS_PER_REPORT, ATTENDED_AFTER_MESSAGE_MS, nextOverloadAlert, OVERLOAD_QUIET_MS, overloadAlertDue, overloadMessage, storeResourceSnapshot, validateResourceSnapshot } from "./machineResources";
 import type { MachineResourceSnapshot } from "@codecast/shared/contracts";
 
 const modules = {
@@ -41,6 +42,31 @@ test("resource report to authenticated read uses real schema and isolates machin
   expect(await t.run(ctx => storeResourceSnapshot(ctx, owner, sample(now + 30_000), now + 30_000))).toEqual({ accepted: false, background_sessions: [] });
   await t.run(ctx => storeResourceSnapshot(ctx, owner, sample(now + 60_000), now + 60_000));
   expect((await t.withIdentity({ subject: owner }).query(listMine, {}))[0].history).toHaveLength(2);
+});
+
+test("a refused measurement names the field that failed", () => {
+  const now = Date.now();
+  const proc = { pid: 7, ppid: 1, name: "node", kind: "tool" as const, cpu: 1, rss: 10 };
+  const bad = { ...sample(now), processes: [proc, { ...proc, pid: 8, startedAt: Number.NaN }] };
+  expect(() => validateResourceSnapshot(bad, now)).toThrow("Invalid resource measurement: snapshot.processes[1].startedAt=NaN");
+  expect(() => validateResourceSnapshot({ ...sample(now), sample: { ...sample(now).sample, swapUsedBytes: -4096 } }, now)).toThrow("snapshot.sample.swapUsedBytes=-4096");
+  expect(() => validateResourceSnapshot(bad, now)).toThrow(`(device ${bad.deviceId}, ${bad.platform})`);
+  expect(() => validateResourceSnapshot(sample(now), now)).not.toThrow();
+});
+
+test("an impossible process start time is dropped, and the report is stored", async () => {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const owner = await t.run(async ctx => {
+    const owner = await ctx.db.insert("users", { name: "Owner" });
+    await ctx.db.insert("devices", { user_id: owner, device_id: "mac", label: "Mac", platform: "linux", last_seen: now });
+    return owner;
+  });
+  const proc = { pid: 7, ppid: 1, name: "node", kind: "tool" as const, cpu: 1, rss: 10, startedAt: now - 60_000 };
+  const report = { ...sample(now), processes: [proc, { ...proc, pid: 8, startedAt: -3.8e16 }, { ...proc, pid: 9, startedAt: now + 86_400_000 }] };
+  expect((await t.run(ctx => storeResourceSnapshot(ctx, owner, report, now))).accepted).toBe(true);
+  const [row] = await t.withIdentity({ subject: owner }).query(listMine, {});
+  expect(row.snapshot.processes.map((p: { startedAt?: number }) => p.startedAt)).toEqual([now - 60_000, undefined, undefined]);
 });
 
 test("malformed or oversized reports cannot overwrite the last good reading", async () => {
@@ -102,17 +128,27 @@ test("a session put at background priority reaches its machine's daemon in the n
   expect((await as.query(listMine, {}))[0].background_sessions).toEqual([]);
 });
 
-test("an overload incident rings once when it starts, again only when it turns critical or after a quiet spell", () => {
+test("an overload episode rings once when it starts, again only when it turns critical or after an hour with no incident", () => {
   const now = 10 * 3600_000;
-  const elevated = { level: "elevated" as const, since: now - 3 * 60_000, reason: "CPU use has stayed above 90%" };
+  const elevated = { level: "elevated" as const, since: now - 3 * 60_000, reason: "The operating system reports elevated memory pressure" };
   expect(overloadAlertDue(null, undefined, now)).toBeNull();
   expect(overloadAlertDue(elevated, undefined, now)).toEqual(elevated);
-  const rang = { since: elevated.since, level: "elevated" as const, at: now };
-  expect(overloadAlertDue(elevated, rang, now + 60_000)).toBeNull();
-  expect(overloadAlertDue({ ...elevated, level: "critical" }, rang, now + 60_000)?.level).toBe("critical");
-  const next = { ...elevated, since: now + 5 * 60_000 };
-  expect(overloadAlertDue(next, rang, now + 8 * 60_000)).toBeNull();
-  expect(overloadAlertDue(next, rang, now + OVERLOAD_REALERT_MS)).toEqual(next);
+  let last = nextOverloadAlert(elevated, elevated, undefined, now)!;
+  // A machine hovering at the bar: each report sees an incident whose `since` keeps moving, for hours.
+  for (let t = now + 90_000; t < now + 4 * 3600_000; t += 90_000) {
+    const incident = { ...elevated, since: t - 4 * 60_000 };
+    expect(overloadAlertDue(incident, last, t)).toBeNull();
+    last = nextOverloadAlert(incident, null, last, t)!;
+  }
+  const lastSeen = last.seen!;
+  expect(overloadAlertDue({ ...elevated, level: "critical" }, last, lastSeen + 60_000)).toEqual({ ...elevated, level: "critical", since: elevated.since });
+  // A report without an incident leaves the episode's clock where it was.
+  expect(nextOverloadAlert(null, null, last, lastSeen + 60_000)).toBeUndefined();
+  const next = { ...elevated, since: lastSeen + 50 * 60_000 };
+  expect(overloadAlertDue(next, last, lastSeen + 50 * 60_000)).toBeNull();
+  expect(overloadAlertDue(next, last, lastSeen + OVERLOAD_QUIET_MS)).toEqual(next);
+  // Rows stamped before `seen` existed count from when they rang.
+  expect(overloadAlertDue(next, { since: 0, level: "elevated", at: now }, now + OVERLOAD_QUIET_MS)).toEqual(next);
 });
 
 test("the overload message names the cause, the vitals and the heaviest sessions", () => {
@@ -199,6 +235,65 @@ test("the governor's unattended set leaves out a session with a message still on
   expect((await report(now + 60_000)).unattended_sessions).toEqual(["role"]);
 });
 
+test("a report reads a session's conversation once per reread window, so the session's own message writes cannot collide with it", async () => {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const { user, conversation_id } = await t.run(async ctx => {
+    const id = await ctx.db.insert("users", {});
+    await ctx.db.insert("devices", { user_id: id, device_id: "mac", label: "Mac", platform: "darwin", last_seen: now });
+    const conversation_id = await ctx.db.insert("conversations", {
+      user_id: id, agent_type: "claude_code", session_id: "s", status: "active", message_count: 0, started_at: now, updated_at: now, is_private: true,
+    } as any);
+    await ctx.db.insert("managed_sessions", { session_id: "s", conversation_id, user_id: id, pid: 1, started_at: now, last_heartbeat: now, agent_status: "working" });
+    return { user: id, conversation_id };
+  });
+  const report = (at: number) => t.run(ctx => storeResourceSnapshot(ctx, user, {
+    ...sample(at),
+    processes: [{ pid: 100, name: "claude", cpu: 1, rss: 1, sessionId: "s" }],
+  } as MachineResourceSnapshot, at));
+  expect((await report(now)).unattended_sessions).toEqual([]);
+  // The flag changes underneath; inside the window the cached verdict answers without reading the row.
+  await t.run(ctx => ctx.db.patch(conversation_id, { is_subagent: true }));
+  expect((await report(now + 60_000)).unattended_sessions).toEqual([]);
+  expect((await report(now + ATTENDANCE_REREAD_MS + 60_000)).unattended_sessions).toEqual(["s"]);
+  const row = await t.run(ctx => ctx.db.query("machine_resources").first());
+  expect(row?.session_attendance).toEqual([{ session_id: "s", conversation_id, unattended: true, at: now + ATTENDANCE_REREAD_MS + 60_000 }]);
+});
+
+test("stale verdicts are read again a few per report, oldest first, through the cached conversation, never the heartbeat-rewritten managed row", async () => {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const sessions = ["s1", "s2", "s3", "s4", "s5"];
+  const { user, convs } = await t.run(async ctx => {
+    const id = await ctx.db.insert("users", {});
+    await ctx.db.insert("devices", { user_id: id, device_id: "mac", label: "Mac", platform: "darwin", last_seen: now });
+    const convs: Record<string, any> = {};
+    for (const s of sessions) {
+      convs[s] = await ctx.db.insert("conversations", {
+        user_id: id, agent_type: "claude_code", session_id: s, status: "active", message_count: 0, started_at: now, updated_at: now, is_private: true,
+      } as any);
+      await ctx.db.insert("managed_sessions", { session_id: s, conversation_id: convs[s], user_id: id, pid: 1, started_at: now, last_heartbeat: now, agent_status: "working" });
+    }
+    return { user: id, convs };
+  });
+  const report = (at: number) => t.run(ctx => storeResourceSnapshot(ctx, user, {
+    ...sample(at),
+    processes: sessions.map((s, i) => ({ pid: 100 + i, name: "claude", cpu: 1, rss: 1, sessionId: s })),
+  } as MachineResourceSnapshot, at));
+  expect((await report(now)).unattended_sessions).toEqual([]);
+  // Every session goes unattended, and its managed row is gone: a reread that still finds the conversation went through the cached id.
+  await t.run(async ctx => {
+    for (const s of sessions) await ctx.db.patch(convs[s], { is_subagent: true });
+    for (const row of await ctx.db.query("managed_sessions").collect()) await ctx.db.delete(row._id);
+  });
+  const later = now + ATTENDANCE_REREAD_MS + 60_000;
+  expect((await report(later)).unattended_sessions).toHaveLength(ATTENDANCE_REREADS_PER_REPORT);
+  // The rest are now the oldest verdicts, so the next report reads them.
+  expect((await report(later + 60_000)).unattended_sessions!.sort()).toEqual(sessions);
+  const row = await t.run(ctx => ctx.db.query("machine_resources").first());
+  expect(row?.session_attendance?.every(a => a.conversation_id === convs[a.session_id])).toBe(true);
+});
+
 test("one device's report reads alone, scoped to its owner", async () => {
   const t = convexTest(schema, modules);
   const now = Date.now();
@@ -243,4 +338,29 @@ test("a report whose process capture timed out keeps the last list while it is r
   row = await read();
   expect(row.snapshot.processes).toEqual([]);
   expect(row.snapshot.processesAt).toBeUndefined();
+});
+
+// ct-107595: "Park idle sessions" on the overload alert reaches the machine's
+// daemon through the next report answer, refused reports included.
+test("a park request stamps the machine and rides every report answer after it", async () => {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const [owner, other] = await t.run(async ctx => {
+    const owner = await ctx.db.insert("users", { name: "Owner" });
+    const other = await ctx.db.insert("users", { name: "Other" });
+    await ctx.db.insert("devices", { user_id: owner, device_id: "mac", label: "Mac", platform: "darwin", last_seen: now });
+    return [owner, other];
+  });
+  await expect(t.withIdentity({ subject: owner }).mutation(requestIdlePark, { device_id: "mac" })).rejects.toThrow("has not reported");
+  const first = await t.run(ctx => storeResourceSnapshot(ctx, owner, sample(now), now));
+  expect(first.idle_park_requested_at).toBeUndefined();
+  await expect(t.mutation(requestIdlePark, { device_id: "mac" })).rejects.toThrow("Authentication required");
+  await expect(t.withIdentity({ subject: other }).mutation(requestIdlePark, { device_id: "mac" })).rejects.toThrow("has not reported");
+  const { requested_at } = await t.withIdentity({ subject: owner }).mutation(requestIdlePark, { device_id: "mac" });
+  expect(typeof requested_at).toBe("number");
+  // Too soon after the last report: refused, and the request still rides it.
+  expect(await t.run(ctx => storeResourceSnapshot(ctx, owner, sample(now + 1000), now + 1000))).toEqual({ accepted: false, background_sessions: [], idle_park_requested_at: requested_at });
+  const accepted = await t.run(ctx => storeResourceSnapshot(ctx, owner, sample(now + 60_000), now + 60_000));
+  expect(accepted).toMatchObject({ accepted: true, idle_park_requested_at: requested_at });
+  expect((await t.withIdentity({ subject: owner }).query(getMine, { device_id: "mac" }))?.idle_park_requested_at).toBe(requested_at);
 });

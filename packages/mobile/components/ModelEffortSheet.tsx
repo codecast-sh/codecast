@@ -6,6 +6,7 @@ import * as Haptics from 'expo-haptics';
 import { BottomSheet } from '@/components/BottomSheet';
 import type { ModelOption } from '@codecast/shared/contracts';
 import { Theme } from '../constants/Theme';
+import { ClaudeProfileModelSheetRows, ClaudeProfileSheetRows, type ClaudeProfileScope } from '@/components/ClaudeProfileSheetRows';
 
 // The model/effort bottom sheet, shared by the session-header switcher chip
 // (live + blank rails) and the new-session sheet's launch picker. It renders a
@@ -20,6 +21,7 @@ export function ModelEffortSheet({
   // null = the "default" stop (no effort pinned).
   effortKey,
   onSelect,
+  profileScope,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -28,6 +30,10 @@ export function ModelEffortSheet({
   modelKey: string;
   effortKey: string | null;
   onSelect: (sel: { model?: string; effort?: string }) => void;
+  /** New-session sheet, an agent with profiles (Claude Code, Codex) on a
+   *  machine that can start them: a profile list above the models, which then
+   *  become the chosen profile's own. */
+  profileScope?: ClaudeProfileScope;
 }) {
   const Theme = useTheme();
 
@@ -39,8 +45,9 @@ export function ModelEffortSheet({
 
   return (
     <BottomSheet visible={visible} onClose={onClose}>
-      <Text style={styles.sectionLabel}>Model</Text>
-      {models.map((m) => {
+      {profileScope && <ClaudeProfileSheetRows scope={profileScope} />}
+      {profileScope?.profile ? <ClaudeProfileModelSheetRows scope={profileScope} onDone={onClose} /> : <Text style={styles.sectionLabel}>Model</Text>}
+      {!profileScope?.profile && models.map((m) => {
         const active = m.key === modelKey;
         return (
           <TouchableOpacity

@@ -1,0 +1,87 @@
+import { dom, w, restoreGlobals } from "./fixtures/composeDom";
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+
+mock.module("sonner", () => {
+  const noop = () => 1;
+  return { toast: Object.assign(noop, { error: noop, info: noop, success: noop, warning: noop, dismiss: () => {}, loading: noop, custom: noop, promise: (p: any) => p }), Toaster: () => null };
+});
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { ConvexProvider } from "convex/react";
+import { useInboxStore } from "../../store/inboxStore";
+import { closeDomWindow } from "../../test-helpers/domGlobals";
+// Same entry as composerGateSendBatch: closes the ChatMessage markdown cycle on a lazy read.
+import "../chat/ChatMessage";
+import { offlineConvexClient } from "../../test-helpers/offlineConvex";
+
+// A new session with no folder can't be created (ensureSessionCreated refuses
+// a pathless stub), so its composer holds Send: nothing is sent, the text
+// stays in the box, and send is disabled until a folder is picked. Before
+// this, Enter painted the prompt as sent, emptied the box, and the refusal
+// came back as a corner toast while the session sat in the inbox forever
+// with no messages (Lyn, 2026-11-29).
+// Run: bun test components/__tests__/composerFolderHold.mount.test.tsx
+
+afterAll(() => {
+  closeDomWindow(dom);
+  restoreGlobals();
+});
+
+function fakeConvex() {
+  const client = offlineConvexClient("https://example.convex.cloud");
+  (client as any).mutation = async () => null;
+  (client as any).query = async () => null;
+  (client as any).watchQuery = () => ({ onUpdate: () => () => {}, localQueryResult: () => undefined, localQueryLogs: () => undefined, journal: () => undefined });
+  return client;
+}
+
+beforeEach(() => {
+  (useInboxStore.getState() as any)._setDispatch(async () => undefined);
+  useInboxStore.setState({ sessions: {}, conversations: {}, pendingMessages: {}, drafts: {}, reviewComments: {}, currentSessionId: null, currentUser: { _id: "user_folder_test", name: "Tester" } as any } as any);
+});
+
+let run = 0;
+async function submitNewSession(row: Record<string, unknown>) {
+  const stubId = `stubfolder${++run}abcdefghij`; // not a Convex id: a session not created yet
+  useInboxStore.setState({ sessions: { [stubId]: { _id: stubId, agent_type: "claude_code", message_count: 0, ...row } } } as any);
+  const text = "audit the directories on my computer";
+  const { MessageInput } = await import("../MessageInput");
+  const container = w.document.createElement("div");
+  w.document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <ConvexProvider client={fakeConvex()}>
+        <MessageInput conversationId={stubId} status="active" agentType="claude_code" initialDraft={text} />
+      </ConvexProvider>,
+    );
+  });
+  const sendButton = container.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+  const sendDisabled = sendButton?.disabled ?? null;
+  const form = container.querySelector("form")!;
+  await act(async () => { form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true })); });
+  const left = container.querySelector("textarea")?.value ?? null;
+  const pending = (useInboxStore.getState().pendingMessages[stubId] ?? []).length;
+  await act(async () => { root.unmount(); });
+  container.remove();
+  return { text, sendDisabled, left, pending };
+}
+
+test("a new session with no folder holds the send: nothing sent, text kept, send disabled", async () => {
+  const r = await submitNewSession({});
+  expect(r.pending).toBe(0);
+  expect(r.left).toBe(r.text);
+  expect(r.sendDisabled).toBe(true);
+});
+
+test("once a folder is picked the same send goes out", async () => {
+  const r = await submitNewSession({ project_path: "/Users/someone/code/kb" });
+  expect(r.sendDisabled).toBe(false);
+  expect(r.pending).toBe(1);
+  expect(r.left).toBe("");
+});
+
+test("the hosted assistant needs no folder", async () => {
+  const r = await submitNewSession({ agent_type: "codecast" });
+  expect(r.sendDisabled).toBe(false);
+});

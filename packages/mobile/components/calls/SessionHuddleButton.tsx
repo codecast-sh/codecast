@@ -3,34 +3,43 @@ import { useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
-import { CHANNEL_HUDDLE_WARNING_SIZE, parseRoomKey, sessionRoomKey } from "@codecast/shared/contracts";
+import { CHANNEL_HUDDLE_WARNING_SIZE, buzzRecipients, parseRoomKey, sessionRoomKey, type ChannelBuzz } from "@codecast/shared/contracts";
+import { teamMembersOf } from "@codecast/web/lib/activeTeam";
+import { channelBuzzLineFor } from "@codecast/web/lib/calls/channelBuzzNames";
 import { Text } from "@/components/Themed";
 import { Theme, themedStyles, useTheme } from "@/constants/Theme";
 import { joinCall, startHuddle } from "@/lib/calls/callManager";
 import { appAlert } from "@/lib/popups";
+import { callsOnForRoom } from "@/lib/calls/callsGate";
 
 type HuddleTarget = {
   roomKey: string;
   teamId?: string | null;
   ring?: string[];
   anchorTitle?: string;
-  channelMemberCount?: number;
+  /** For a channel: who its buzz reaches (channelBuzzOf). */
+  channelBuzz?: ChannelBuzz;
 };
 
 // What a huddle affordance needs, wherever it is drawn (a header button, a row
 // in an action sheet): whether calling is on for the room's team, who is in the
 // room, a label that reads "join them" when someone is, and the press itself.
-export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelMemberCount }: HuddleTarget) {
+export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelBuzz }: HuddleTarget) {
   const router = useRouter();
   // Both off the store the sync bridge feeds: whether calling is on for the
   // team, and who is in this room (every live room in my teams carries its
   // members), so the affordance paints its final state on the first frame.
-  const enabled = useInboxStore((s) => {
-    const config = s.callConfig as { enabled: boolean; teams?: string[] } | null;
-    return config?.enabled === true && !!teamId && (config.teams ?? []).includes(String(teamId));
-  });
+  const enabled = useInboxStore((s) =>
+    callsOnForRoom(s.callConfig, teamId, ((s.teams ?? []) as any[]).filter(Boolean).map((t) => String(t._id))));
   const inRoom = useInboxStore((s) => s.liveRooms.find((r: any) => r.room_key === roomKey)?.members.length ?? 0);
   const isChannel = parseRoomKey(roomKey)?.kind === "channel";
+  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  // A channel's buzz by name, as web's start dialog says it: a public
+  // channel rings the whole team, including people who never use the room.
+  const buzzLine = useInboxStore((s) => {
+    if (!isChannel || !channelBuzz) return null;
+    return channelBuzzLineFor(channelBuzz, viewerId, teamMembersOf(s));
+  });
   const start = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (inRoom === 0 && (isChannel || ring?.length)) {
@@ -41,11 +50,13 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelMem
     router.push("/call");
   };
   const press = () => {
-    if (inRoom === 0 && isChannel && (channelMemberCount ?? 0) > CHANNEL_HUDDLE_WARNING_SIZE) {
+    // Ringing the whole team, or a big room, asks first and names who.
+    if (inRoom === 0 && isChannel && channelBuzz && buzzLine
+      && (channelBuzz.wholeTeam || buzzRecipients(channelBuzz, viewerId).length >= CHANNEL_HUDDLE_WARNING_SIZE)) {
       appAlert(
-        `Buzz everyone in ${anchorTitle || "this channel"}?`,
-        `This channel has ${channelMemberCount} members. Starting a huddle will buzz all ${channelMemberCount! - 1} other members.`,
-        [{ text: "Cancel", style: "cancel" }, { text: "Start and buzz everyone", onPress: start }],
+        channelBuzz.wholeTeam ? "Buzz the whole team?" : `Buzz everyone in ${anchorTitle || "this channel"}?`,
+        buzzLine,
+        [{ text: "Cancel", style: "cancel" }, { text: "Start and buzz", onPress: start }],
       );
     } else {
       start();
@@ -53,7 +64,9 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelMem
   };
   const label = inRoom > 0
     ? `Join huddle, ${inRoom} in it`
-    : isChannel || ring?.length
+    : isChannel && channelBuzz?.wholeTeam
+      ? "Start a huddle and buzz the whole team"
+      : isChannel || ring?.length
       ? "Start a huddle and ring everyone here"
       : "Start a huddle here";
   return {
@@ -61,7 +74,7 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelMem
     inRoom,
     label,
     press,
-    pressDisabled: isChannel && inRoom === 0 && channelMemberCount === undefined,
+    pressDisabled: isChannel && inRoom === 0 && channelBuzz === undefined,
   };
 }
 
@@ -70,8 +83,8 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelMem
 // thread rings its people). When teammates are already in it, the button
 // shows their count so it reads as "join them", not "start something".
 // Renders nothing when calling is not configured, or when calls are off for
-// the room's team (a per-team opt-in; callConfig lists the caller's teams that
-// have it on) — no dead affordance.
+// the room's team (callsOnForRoom: a room with no team of mine borrows one of
+// my teams with calls on) — no dead affordance.
 export function HuddleButton(target: HuddleTarget) {
   const Theme = useTheme();
   const huddle = useHuddleAction(target);

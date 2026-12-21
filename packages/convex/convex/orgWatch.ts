@@ -20,7 +20,7 @@ import type { Id } from "./_generated/dataModel";
 import { AREA_STATUS_ATTENTION, areaChangeLine, type AreaChange, type AreaStatus } from "@codecast/shared/contracts/orgAreas";
 import { isHeadOfPeopleRole } from "@codecast/shared/contracts/orgLead";
 import { computeOrgHealth, HEALTH_CAPS, HEALTH_WINDOW_7D_MS, healthMembersAndRoles, readHealthDecisions, readWorkTasks, slimWorkTasks, type HealthDecisions, type WorkTasks } from "./orgHealth";
-import { fireRoleEvent } from "./agentTasks";
+import { fireRoleEvent } from "./lib/roleRouteUp";
 import { HEAD_AREA_CHANGE_SPEC } from "./lib/orgRoutine";
 import { UNPLACED_CAPS, type OrgUnplaced } from "./lib/orgCoverage";
 

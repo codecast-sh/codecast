@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
+import { internal } from "./_generated/api";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
 import { publish, request } from "./deployTargets";
@@ -362,4 +364,15 @@ describe("a run of a target's deploy workflow is its deploy", () => {
     expect(await get(`https://github.com/acme/app/actions/runs/1`)).toBeNull();
     expect(await get(`https://github.com/acme/other/actions/runs/${id}`)).toBeNull();
   });
+});
+
+test("a deploy run that ends checks its repository's auto targets at once: commits that passed while it ran wait for no cron", async () => {
+  const w = await world([{ name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "auto", paths: ["web/**"], workflow: "deploy.yml", ci_workflow: "runner:union-ci" }]);
+  const checks: any[] = [];
+  w.ctx.scheduler = { runAfter: async (_ms: number, ref: any, args: any) => { if (getFunctionName(ref) === getFunctionName(internal.deployTargets.autoDeployTargets)) checks.push(args); return null; } };
+  const id = nextRun();
+  await w.deliver(workflowRun(id));
+  expect(checks).toEqual([]);
+  await w.deliver(done(id, "success"));
+  expect(checks).toEqual([{ repository: REPO }]);
 });

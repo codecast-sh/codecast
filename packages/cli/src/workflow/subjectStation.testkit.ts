@@ -43,8 +43,9 @@ export const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C"
 export const CONV = "jx7ssssssssssssssssssssssssssss1";
 
 export let worlds = 0;
-/** A shared checkout where session CONV changed a.txt, its transcript saying so; `edit` writes any file as the session. */
-export function world(content: string) {
+/** A shared checkout where session CONV changed a.txt, its transcript saying so; `edit` writes any file as the session.
+ *  `sessionCwd` is where the session itself runs, when that is another checkout than the one it edits. */
+export function world(content: string, opts: { sessionCwd?: string } = {}) {
   Object.assign(process.env, { CODECAST_DIR: path.join(sandbox, `.codecast-${++worlds}`) });
   const root = path.join(sandbox, `repo-${worlds}`);
   fs.mkdirSync(root);
@@ -59,7 +60,7 @@ export function world(content: string) {
   const lines: object[] = [];
   const edit = (text: string, name = "a.txt") => {
     fs.writeFileSync(path.join(root, name), text);
-    lines.push({ type: "assistant", timestamp: new Date().toISOString(), cwd: root, message: { role: "assistant", content: [{ type: "tool_use", id: `t${lines.length}`, name: "Edit", input: { file_path: path.join(root, name), old_string: "x", new_string: "y" } }] } });
+    lines.push({ type: "assistant", timestamp: new Date().toISOString(), cwd: opts.sessionCwd ?? root, message: { role: "assistant", content: [{ type: "tool_use", id: `t${lines.length}`, name: "Edit", input: { file_path: path.join(root, name), old_string: "x", new_string: "y" } }] } });
     fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
     const ledgerFile = path.join(defaultConfigDir(), "sync-ledger.json");
     fs.mkdirSync(path.dirname(ledgerFile), { recursive: true });
@@ -85,7 +86,7 @@ export const graphIn = (root: string) => parseWorkflowSource(`digraph change {
   start [shape=Mdiamond]
   check [flow="tcheck"]
   fix_check [label="Fix check", backend=subject, max_visits=3, prompt="Check failed on $task_id.\\n\\n$stop_reason"]
-  decide [label="Decide", shape=hexagon, prompt="Ship it?"]
+  decide [label="Decide", shape=hexagon, asker=check, prompt="Ship it?"]
   exit [shape=Msquare, label="Done"]
   start -> check
   check -> decide
@@ -121,8 +122,6 @@ export function server(fix: () => void, play: Play = {}) {
   let briefed = false;
   let lagLeft = 0;
   let owed = 0;
-  // The run's stash puts the row out of sight; a send that is not quiet brings it back.
-  let stashed = false;
   // A message the server already holds under a client_id is not queued again (enqueuePendingMessage).
   const held = new Set<string>();
   let cards = 0;
@@ -135,17 +134,15 @@ export function server(fix: () => void, play: Play = {}) {
     if (route === "/cli/inbox") {
       if (lagLeft > 0) lagLeft--;
       else { messages += owed; owed = 0; }
-      return reply({ sessions: [{ id: CONV, work_state: dormant ? "dormant" : "done", bucket: stashed ? "stashed" : "done", is_live: true, is_killed: false, message_count: messages, ...play.row?.(briefed) }] });
+      return reply({ sessions: [{ id: CONV, work_state: dormant ? "dormant" : "done", bucket: "done", is_live: true, is_killed: false, message_count: messages, ...play.row?.(briefed) }] });
     }
     if (route === "/cli/sessions/state/get" && dormant) return reply({ state: "Fixed it; the run re-checks when this turn ends", status: "dormant", at: play.pinnedAt ?? Date.now() });
-    if (route === "/cli/sessions/dismiss") stashed = true;
     if (route === "/cli/deploys/targets") return reply({ targets: play.targets?.() ?? [] });
     if (route === "/cli/sessions/retire") return reply(play.retire?.() ?? { retired: true, short_id: CONV.slice(0, 7) });
     if (route === "/cli/messages/send") {
       if (play.refuseQuiet && body.quiet) return new Response(JSON.stringify({ error: "ArgumentValidationError: Object contains extra field `quiet`" }), { status: 400 });
       if (body.client_id && held.has(body.client_id)) return reply({ ok: true });
       if (body.client_id) held.add(body.client_id);
-      if (!body.quiet) stashed = false;
       // A brief starts a turn; the run's end and a gate's answer only inform.
       if (/^Check failed/.test(body.body)) {
         briefed = true;
@@ -154,6 +151,13 @@ export function server(fix: () => void, play: Play = {}) {
         owed += 3;
       } else messages += 3;
       return reply({ ok: true });
+    }
+    // A run with no subject gives the brief to a hand of its own (runner.ts executeSubjectNode): it does the fix.
+    if (route === "/cli/spawn") {
+      briefed = true;
+      fix();
+      owed += 3;
+      return reply({ conversation_id: CONV, short_id: CONV.slice(0, 7) });
     }
     if (route === "/cli/workflow-runs/gate") { cards++; return reply({ ok: true }); }
     if (route === "/cli/workflow-runs/poll-gate") return reply({ status: "running", gate_response: play.answers?.[Math.max(0, cards - 1)] ?? "S" });

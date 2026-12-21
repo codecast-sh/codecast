@@ -43,7 +43,12 @@ export interface LineProfile {
   prompting: string;
   size_budget: number;
   watch_days: number;
-  commands: { check: string; prove: string | null; eval: string | null; ship: string | null };
+  /**
+   * The commands each station runs. `preview` brings a run's branch up where a person can use it and prints, as its
+   * last stdout line, a JSON object with at least `url`; `preview_down` frees it once the card is answered (the
+   * prototype line). Both are absent on a profile published by a CLI older than the keys: read them as unset.
+   */
+  commands: { check: string; prove: string | null; eval: string | null; ship: string | null; preview?: string | null; preview_down?: string | null };
   caps: {
     cards: number;
     /**
@@ -134,7 +139,7 @@ export const LINE_PROFILE_DEFAULTS: LineProfile = {
   prompting: CODECAST_PROMPTING,
   size_budget: 400,
   watch_days: 7,
-  commands: { check: "cast ws check", prove: null, eval: null, ship: null },
+  commands: { check: "cast ws check", prove: null, eval: null, ship: null, preview: null, preview_down: null },
   caps: { cards: 5 },
   merge: { auto: false, method: "squash" },
   deploy: LINE_DEPLOY_DEFAULTS,
@@ -147,7 +152,7 @@ export const LINE_SIGNAL_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
  *  less than the window, and every count over the findings says from when (web sourcesView findWindow). */
 export const LINE_SIGNAL_CAP = 1500;
 
-export const COMMAND_KEYS = ["check", "prove", "eval", "ship"] as const;
+export const COMMAND_KEYS = ["check", "prove", "eval", "ship", "preview", "preview_down"] as const;
 export const CAPS_KEYS = ["cards"] as const;
 export const MERGE_KEYS = ["auto", "method"] as const;
 export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;

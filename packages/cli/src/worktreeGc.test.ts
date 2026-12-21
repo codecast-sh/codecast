@@ -12,13 +12,14 @@ import { acquireWorkspace } from "./workspace/lifecycle";
 import { readState, recordWorkspaceSession } from "./workspace/contract";
 
 let savedCodecastDir: string | undefined;
+const repos: string[] = [];
 beforeEach(() => {
   savedCodecastDir = process.env.CODECAST_DIR;
   // The git capability cache is a host file; keep the suite out of the user's.
   process.env.CODECAST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "wtgc-home-"));
 });
 afterEach(() => {
-  fs.rmSync(process.env.CODECAST_DIR!, { recursive: true, force: true });
+  for (const dir of [process.env.CODECAST_DIR!, ...repos.splice(0)]) fs.rmSync(dir, { recursive: true, force: true });
   if (savedCodecastDir === undefined) delete process.env.CODECAST_DIR;
   else process.env.CODECAST_DIR = savedCodecastDir;
 });
@@ -63,6 +64,7 @@ function sh(cwd: string, cmd: string, args: string[]): string {
 /** A repo with an "origin" clone, so origin/main exists and worktrees can be probed. */
 function makeRepo(): { origin: string; repo: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wtgc-"));
+  repos.push(dir);
   const origin = path.join(dir, "origin");
   fs.mkdirSync(origin);
   sh(origin, "git", ["init", "-q", "-b", "main"]);
@@ -330,7 +332,7 @@ function spawnSyncOk(repo: string, args: string[]): boolean {
   try { execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" }); return true; } catch { return false; }
 }
 
-// Two of Union's line hosts filled their disks with 202 and 222 run worktrees
+// Two of Acme's line hosts filled their disks with 202 and 222 run worktrees
 // (agentwatch-ct-N) of failed, dissolved and unmerged runs, each kept for
 // holding work not on origin (2026-10-24).
 describe("line run worktrees: released once no live run or session works in them", () => {
@@ -377,6 +379,27 @@ describe("line run worktrees: released once no live run or session works in them
     expect(await releaseSessionWorktree(wt, () => {}, async () => true, runTreesInUseVia(async () => new Set()))).toMatchObject({ action: "kept", reason: "another session uses this worktree" });
     expect(await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => null))).toMatchObject({ action: "kept", reason: "cannot tell whether a live run works in it" });
     expect(fs.existsSync(wt)).toBe(true);
+  }, 30_000);
+
+  // ct-114604: a session ships from its own tree and is killed once its change lands, while the run's Go live still
+  // waits in that tree for the deploy. Its tree is the run's as long as the run is live.
+  test("a session's tree a live run started from is kept, also when the server cannot say; released once the run ends", async () => {
+    const { repo } = makeRepo();
+    const wt = addWorktree(repo, "session-shipped");
+    const runs = path.join(repo, ".git", "cast-line", "change-ct-7", "runs");
+    fs.mkdirSync(runs, { recursive: true });
+    fs.writeFileSync(path.join(runs, "run_golive.json"), JSON.stringify({ run_id: "run_golive", context: { worktree: "change-ct-7", project_path: wt } }));
+    expect(await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => new Set(["run_golive"])))).toMatchObject({ action: "kept", reason: "a live run started from it" });
+    const pids = path.join(process.env.CODECAST_DIR ?? path.join(os.homedir(), ".codecast"), "workflow-runs");
+    fs.mkdirSync(pids, { recursive: true });
+    fs.writeFileSync(path.join(pids, "run_golive.pid"), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    try {
+      expect(await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => null))).toMatchObject({ action: "kept", reason: "a live run started from it" });
+    } finally {
+      fs.rmSync(path.join(pids, "run_golive.pid"), { force: true });
+    }
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => new Set(["run_other"])))).toMatchObject({ action: "released" });
   }, 30_000);
 
   test("an ordinary session worktree keeps today's rule", async () => {

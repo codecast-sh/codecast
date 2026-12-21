@@ -34,6 +34,10 @@ import { parseWorkspaceKey, workspaceKey } from "./lib/accessKeys";
 import { resumeSourcesOnConnect } from "./lib/sourceHealth";
 import { POSTHOG_PROJECT_ID, SENTRY_SLUG } from "@codecast/shared/contracts/ingest";
 import { internalHostRefusal, jsonOf, tokenHttp, type FetchLike } from "./lib/tokenHttp";
+import { parseEndpointInput, parseStoredEndpoint, serializeEndpoint, type ConnectionEndpoint, type EndpointInput } from "./lib/issueEndpoint";
+import { outboundUrlRefusal, type OutboundGuardOptions } from "./lib/outboundUrlGuard";
+import { ISSUE_ADAPTERS } from "./lib/issueProviders";
+import { validateKaneoKey } from "./lib/issueProviders/kaneoApi";
 
 export type { FetchLike };
 
@@ -85,7 +89,7 @@ export function signedAppAccount(baseUrl: string): { label: string; account_id: 
  * The provider table
  * ========================================================================== */
 
-export type TokenConnectorId = "sentry" | "posthog" | "app";
+export type TokenConnectorId = "sentry" | "posthog" | "app" | "kaneo";
 
 export type TokenConfig = Record<string, string>;
 
@@ -146,7 +150,19 @@ const app: TokenProvider = {
       : null,
 };
 
-export const TOKEN_PROVIDERS: Record<TokenConnectorId, TokenProvider> = { sentry, posthog, app };
+// Kaneo has no fixed host and no settings of its own: the address is the
+// connection's endpoint (S11) and the one live call is made through it, so the
+// fields below are never read (connectWithToken validates it through the endpoint).
+const kaneo: TokenProvider = {
+  id: "kaneo",
+  urlKeys: [],
+  check: () => null,
+  validateUrl: () => "",
+  what: "workspace",
+  account: () => null,
+};
+
+export const TOKEN_PROVIDERS: Record<TokenConnectorId, TokenProvider> = { sentry, posthog, app, kaneo };
 
 export function isTokenConnectorId(value: unknown): value is TokenConnectorId {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(TOKEN_PROVIDERS, value);
@@ -223,6 +239,48 @@ export function parseTokenConfig(
 }
 
 /* ==========================================================================
+ * A connection's own endpoint (issue-sync.md S11)
+ * ========================================================================== */
+
+/**
+ * May a connection of this provider carry a custom base URL and headers? Only
+ * an issue tracker whose adapter says so: the credential is a token a person
+ * pasted for their own server. An OAuth token or an installation is valid at
+ * one host, and a stored override could only send it somewhere else.
+ */
+export function endpointSupported(provider: string): boolean {
+  return Object.prototype.hasOwnProperty.call(ISSUE_ADAPTERS, provider) && (ISSUE_ADAPTERS as Record<string, { customEndpoint: boolean }>)[provider].customEndpoint;
+}
+
+/**
+ * What a person typed as a connection's endpoint, checked and encrypted for
+ * storage. The same address check that runs on every later request runs here
+ * first, so an address inside our network is refused when it is saved, not
+ * on the first sync. The error names the problem, never a header value.
+ * `enc` is absent when nothing was typed.
+ */
+export async function prepareEndpoint(
+  input: EndpointInput | undefined,
+  key: string,
+  guard: OutboundGuardOptions = {},
+): Promise<{ ok: true; enc?: string; endpoint?: ConnectionEndpoint; has?: { base_url: boolean; headers: boolean } } | { ok: false; error: string }> {
+  const parsed = parseEndpointInput(input ?? {});
+  if (!parsed.ok) return parsed;
+  if (!parsed.endpoint) return { ok: true };
+  if (parsed.endpoint.base_url) {
+    const refused = await outboundUrlRefusal(parsed.endpoint.base_url, guard);
+    if (refused) return { ok: false, error: `That base URL cannot be used: ${refused}` };
+  }
+  return {
+    ok: true,
+    enc: await encryptConnectionSecret(serializeEndpoint(parsed.endpoint), key),
+    endpoint: parsed.endpoint,
+    // Which parts are set, kept in the clear so a card can say "set" without decrypting: two booleans, nothing of either.
+    has: { base_url: !!parsed.endpoint.base_url, headers: Object.keys(parsed.endpoint.headers ?? {}).length > 0 },
+  };
+}
+
+/* ==========================================================================
  * Validation (one live call)
  * ========================================================================== */
 
@@ -276,10 +334,22 @@ export const connectWithToken = action({
      */
     team: v.optional(v.string()),
     api_token: v.optional(v.string()),
+    /**
+     * A custom base URL and extra request headers for a self-hosted tracker.
+     * Stored encrypted with the token, replaced with it on a reconnect, and
+     * never read back by a client. Refused for a provider that takes none.
+     */
+    endpoint: v.optional(v.object({
+      base_url: v.optional(v.string()),
+      headers: v.optional(v.record(v.string(), v.string())),
+    })),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; id?: string; label?: string; error?: string }> => {
     if (!isTokenConnectorId(args.provider)) return { ok: false, error: "unknown provider" };
     const descriptor = APP_DESCRIPTORS[args.provider as AppId];
+    if ((args.endpoint?.base_url?.trim() || Object.keys(args.endpoint?.headers ?? {}).length > 0) && !endpointSupported(args.provider)) {
+      return { ok: false, error: `${descriptor.name} connects at its own address: it takes no custom base URL or headers` };
+    }
     const scope: AppConnectionScope = isAppConnectionScope(args.scope) ? args.scope : "team";
     if (!descriptor.scopes.includes(scope)) {
       return { ok: false, error: `${descriptor.name} connects at ${descriptor.scopes.join(" or ")} scope only` };
@@ -316,7 +386,15 @@ export const connectWithToken = action({
     if (!token.ok) return token;
     const parsed = parseTokenConfig(args.provider, args.config ?? {});
     if (!parsed.ok) return parsed;
-    const account = await validateToken(args.provider, token.token, parsed.config);
+    // A self-hosted tracker has no default address to fall back on.
+    if (descriptor.endpoint?.required && !args.endpoint?.base_url?.trim()) {
+      return { ok: false, error: `${descriptor.name} needs the address it is opened at (${descriptor.endpoint.placeholder})` };
+    }
+    const endpoint = await prepareEndpoint(args.endpoint, key);
+    if (!endpoint.ok) return endpoint;
+    const account = args.provider === "kaneo"
+      ? await validateKaneoKey({ token: token.token, endpoint: endpoint.endpoint })
+      : await validateToken(args.provider, token.token, parsed.config);
     if (!account.ok) return account;
 
     const stored = await ctx.runMutation(internal.tokenConnectors.storeTokenConnection, {
@@ -324,6 +402,8 @@ export const connectWithToken = action({
       user_id: String(me.user_id),
       team_id: scope === "team" ? String(me.team_id) : undefined,
       access_token_enc: await encryptConnectionSecret(token.token, key),
+      endpoint_enc: endpoint.enc,
+      endpoint_has: endpoint.has,
       config: parsed.config,
       account_label: account.label,
       account_id: account.account_id,
@@ -386,6 +466,9 @@ export const storeTokenConnection = internalMutation({
     user_id: v.string(),
     team_id: v.optional(v.string()),
     access_token_enc: v.string(),
+    /** The encrypted custom endpoint (prepareEndpoint), when the connection has one. */
+    endpoint_enc: v.optional(v.string()),
+    endpoint_has: v.optional(v.object({ base_url: v.boolean(), headers: v.boolean() })),
     config: v.record(v.string(), v.string()),
     account_label: v.optional(v.string()),
     account_id: v.optional(v.string()),
@@ -398,6 +481,8 @@ export interface StoreConnectionArgs {
   user_id: string;
   team_id?: string;
   access_token_enc: string;
+  endpoint_enc?: string;
+  endpoint_has?: { base_url: boolean; headers: boolean };
   config: Record<string, string>;
   account_label?: string;
   account_id?: string;
@@ -417,6 +502,9 @@ export async function storeConnection(ctx: { db: any; scheduler: any }, args: St
     const credential = {
       connected_by: userId,
       access_token_enc: args.access_token_enc,
+      // A reconnect replaces the endpoint with the credential: none given is none kept.
+      endpoint_enc: args.endpoint_enc,
+      endpoint_has: args.endpoint_has,
       config: args.config,
       account_label: args.account_label,
       account_id: args.account_id,
@@ -490,6 +578,7 @@ export const tokenConnectionRow = internalQuery({
     return {
       provider: row.provider,
       access_token_enc: row.access_token_enc,
+      endpoint_enc: row.endpoint_enc,
       config: (row.config ?? {}) as TokenConfig,
       pending: !!row.pending_confirm_hash,
     };
@@ -507,7 +596,7 @@ export const getTokenCredential = internalAction({
 });
 
 export type TokenCredential =
-  | { ok: true; provider: TokenConnectorId; token: string; config: TokenConfig }
+  | { ok: true; provider: TokenConnectorId; token: string; config: TokenConfig; endpoint?: ConnectionEndpoint }
   | { ok: false; error: string };
 
 /** getTokenCredential's body, for an adapter already running in an action (no action-in-action hop). */
@@ -525,7 +614,16 @@ export async function readTokenCredential(ctx: { runQuery: (...a: any[]) => Prom
   if (!token) {
     return { ok: false, error: `${name} token undecryptable (${CONNECTION_SECRETS_KEY_ENV} rotated?): reconnect ${name}` };
   }
-  return { ok: true, provider: row.provider, token, config: row.config };
+  if (!row.endpoint_enc) return { ok: true, provider: row.provider, token, config: row.config };
+  const plain = await decryptConnectionSecret(row.endpoint_enc, key);
+  // An endpoint that cannot be read is never dropped: the token would then be
+  // sent to the provider's default host, which is not where the person pointed it.
+  if (!plain) {
+    return { ok: false, error: `${name} endpoint undecryptable (${CONNECTION_SECRETS_KEY_ENV} rotated?): reconnect ${name}` };
+  }
+  const endpoint = parseStoredEndpoint(plain);
+  if (!endpoint) return { ok: false, error: `${name} stored endpoint is invalid: reconnect ${name}` };
+  return { ok: true, provider: row.provider, token, config: row.config, endpoint };
 }
 
 /**
@@ -538,7 +636,11 @@ export async function tokenFor(
   provider: TokenConnectorId,
 ): Promise<{ ok: true; token: string; config: TokenConfig } | { ok: false; error: string }> {
   const name = APP_DESCRIPTORS[provider].name;
-  if (!connectionId) return { ok: false, error: `No ${name} connection in this source's workspace: connect it with \`cast integrations connect ${provider} --team <name>\` (or \`--personal\` for a personal source)` };
+  if (!connectionId) {
+    // Kaneo needs a base URL (and maybe headers) the CLI has no flags for, so it connects in Settings only.
+    if (provider === "kaneo") return { ok: false, error: `No ${name} connection in this source's workspace: connect it in Settings, Integrations` };
+    return { ok: false, error: `No ${name} connection in this source's workspace: connect it with \`cast integrations connect ${provider} --team <name>\` (or \`--personal\` for a personal source)` };
+  }
   const cred = await readTokenCredential(ctx, connectionId);
   if (!cred.ok) return cred;
   if (cred.provider !== provider) return { ok: false, error: `The source's connection is ${cred.provider}, not ${name}` };

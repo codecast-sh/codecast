@@ -15,7 +15,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
-import { lockDir, poolStatus, readPool, releaseLock, type PoolEntry } from "./pool.js";
+import { withFileLockSync } from "../lockFile.js";
+import { lockDir, pidAlive, readPool, withUnownedPoolDevice, type PoolEntry } from "./pool.js";
+import { simOperationLockPath } from "./inputTransport.js";
+import { readInputStop } from "./input.js";
 import { hasSimctl, listDevices, shutdown } from "./simctl.js";
 
 export const REAP_GRACE_SECS = 600;
@@ -61,43 +64,94 @@ export interface ReapReport {
   cleared: string[];
 }
 
-export function reapIdleSimulators(opts: { graceSecs?: number; log?: (m: string) => void } = {}): ReapReport {
-  const report: ReapReport = { reaped: [], struck: [], cleared: [] };
-  const pool = readPool();
-  if (!pool.length || !hasSimctl()) return report;
-  const grace = opts.graceSecs ?? REAP_GRACE_SECS;
-  const dir = lockDir();
-  const booted = new Set(listDevices().filter((d) => d.state === "Booted").map((d) => d.udid));
-  const ps = spawnSync("ps", ["-axo", "pid=,pcpu=,etime=,args="], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 }).stdout ?? "";
+/** Device/process observations are injectable; custody and markers stay real files. */
+export interface ReapDeps {
+  available(): boolean;
+  devices(): Array<{ udid: string; state: string }>;
+  processes(): string;
+  watched(): string | undefined;
+  shutdown(udid: string): boolean;
+  now(): number;
+  pidAlive(pid: number): boolean;
+}
+
+function watchedDevice(): string | undefined {
   // lsappinfo, not System Events: asking System Events needs an Automation
   // grant, and on a Mac nobody sits at (a cloud host) its prompt waits forever.
   const asn = spawnSync("lsappinfo", ["front"], { encoding: "utf-8", timeout: 10_000 }).stdout?.trim();
   const front = asn ? /"LSDisplayName"="(.*)"/.exec(spawnSync("lsappinfo", ["info", "-only", "name", asn], { encoding: "utf-8", timeout: 10_000 }).stdout ?? "")?.[1] : undefined;
-  const current = front === "Simulator" ? spawnSync("defaults", ["read", "com.apple.iphonesimulator", "CurrentDeviceUDID"], { encoding: "utf-8" }).stdout?.trim() : undefined;
-  const now = Math.floor(Date.now() / 1000);
-  for (const entry of poolStatus(pool, dir)) {
-    const marker = path.join(dir, `${entry.udid}.orphan-seen`);
-    let seenAt: number | undefined;
-    try { seenAt = parseInt(fs.readFileSync(marker, "utf-8"), 10) || undefined; } catch {}
-    const isBooted = booted.has(entry.udid);
-    const action = reapDecision({ state: entry.state, booted: isBooted, watched: current === entry.udid, busy: isBooted && deviceBusy(ps, entry.udid, grace), seenAt }, now, grace);
-    if (action === "skip" || action === "clear-stale") fs.rmSync(marker, { force: true });
-    if (action === "clear-stale") {
-      releaseLock(entry.udid, dir);
-      report.cleared.push(entry.udid);
-      opts.log?.(`cleared stale lock on ${entry.name} (${entry.udid}), not booted`);
-    } else if (action === "strike") {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(marker, String(now));
-      report.struck.push(entry.udid);
-      opts.log?.(`orphan candidate ${entry.name} (${entry.udid}): booted, lock ${entry.state}, no app activity`);
-    } else if (action === "reap") {
-      if (shutdown(entry.udid)) {
-        report.reaped.push(entry.udid);
-        opts.log?.(`reaped ${entry.name} (${entry.udid}), orphaned ${now - (seenAt ?? now)}s, lock was ${entry.state}`);
-      }
-      if (entry.state === "stale") releaseLock(entry.udid, dir);
-      fs.rmSync(marker, { force: true });
+  return front === "Simulator" ? spawnSync("defaults", ["read", "com.apple.iphonesimulator", "CurrentDeviceUDID"], { encoding: "utf-8" }).stdout?.trim() : undefined;
+}
+
+const realDeps: ReapDeps = {
+  available: hasSimctl,
+  devices: listDevices,
+  processes: () => spawnSync("ps", ["-axo", "pid=,pcpu=,etime=,args="], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 }).stdout ?? "",
+  watched: watchedDevice,
+  shutdown,
+  now: () => Math.floor(Date.now() / 1000),
+  pidAlive,
+};
+
+export function reapIdleSimulators(opts: { graceSecs?: number; log?: (m: string) => void; env?: NodeJS.ProcessEnv } = {}, deps: ReapDeps = realDeps): ReapReport {
+  const report: ReapReport = { reaped: [], struck: [], cleared: [] };
+  const pool = readPool(opts.env);
+  if (!pool.length || !deps.available()) return report;
+  const grace = opts.graceSecs ?? REAP_GRACE_SECS;
+  const dir = lockDir(opts.env);
+  for (const device of pool) {
+    try {
+      // Same file as the CLI's async lock. Never wait or steal a live operation
+      // on the daemon thread. The order is operation -> custody on both paths.
+      const operation = simOperationLockPath(device.udid, opts.env);
+      withFileLockSync(operation, () => {
+        // A dead custody owner does not resolve its last input. Malformed or
+        // unreadable stops throw and take the same skip path, preserving proof.
+        if (readInputStop(path.join(path.dirname(operation), "stop.json"))) return;
+        const marker = path.join(dir, `${device.udid}.orphan-seen`);
+        let action: ReapAction | undefined;
+        let reaped = false;
+        const cleared = withUnownedPoolDevice(device.udid, dir, (lock) => {
+          // The original pool snapshot can also outlive a pool edit.
+          if (!readPool(opts.env).some((d) => d.udid === device.udid)) return false;
+          let seenAt: number | undefined;
+          try {
+            const value = Number(fs.readFileSync(marker, "utf-8").trim());
+            if (Number.isSafeInteger(value) && value >= 0) seenAt = value;
+          } catch {}
+          const now = deps.now();
+          const isBooted = deps.devices().some((d) => d.udid === device.udid && d.state === "Booted");
+          action = reapDecision({
+            state: lock.state, booted: isBooted, watched: deps.watched() === device.udid,
+            busy: isBooted && deviceBusy(deps.processes(), device.udid, grace), seenAt,
+          }, now, grace);
+          if (action === "skip" || action === "clear-stale") fs.rmSync(marker, { force: true });
+          if (action === "clear-stale") return true;
+          if (action === "strike") {
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(marker, String(now));
+            report.struck.push(device.udid);
+            opts.log?.(`orphan candidate ${device.name} (${device.udid}): booted, lock ${lock.state}, no app activity`);
+          } else if (action === "reap") {
+            reaped = deps.shutdown(device.udid);
+            if (reaped) fs.rmSync(marker, { force: true });
+            // Failed shutdown retains both the stale lease and its marker.
+            return reaped;
+          }
+          return false;
+        }, { pidAlive: deps.pidAlive });
+        if (cleared === undefined) fs.rmSync(marker, { force: true });
+        if (action === "clear-stale" && cleared) {
+          report.cleared.push(device.udid);
+          opts.log?.(`cleared stale lock on ${device.name} (${device.udid}), not booted`);
+        }
+        if (reaped) {
+          report.reaped.push(device.udid);
+          opts.log?.(`reaped ${device.name} (${device.udid}), custody revalidated under lock`);
+        }
+      }, { waitMs: 0, staleMs: Infinity });
+    } catch (error) {
+      opts.log?.(`skipped ${device.name} (${device.udid}): ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   return report;

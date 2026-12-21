@@ -33,6 +33,8 @@
  * that preserves behavior (just without the disclaim).
  */
 
+import { CALLER_CWD_ENV } from "./bunIsolation.js";
+
 const POSIX_SPAWN_SETEXEC = 0x0040;
 
 /** Shell prefix that routes an agent launch through the disclaim wrapper.
@@ -56,8 +58,18 @@ export function buildDisclaimShellPrefix(
  *  (never into the C environ), so an environment built from process.env
  *  hands the agent every secret in the project's .env. An ANTHROPIC_API_KEY
  *  there moves Claude off the subscription onto that key: on 2026-11-12, 38
- *  sessions at Union's repo root billed its key until it ran out of credit. */
+ *  sessions at Union's repo root billed its key until it ran out of credit.
+ *
+ *  The from-source launcher sets CODECAST_CALLER_CWD for this one process, and
+ *  bunIsolation removes it only from process.env, so the C environ still holds
+ *  it. Handed on, every `cast` the agent ran chdir'd back to the folder the
+ *  agent was launched in: `cd ~/src/mail && cast check` checked ~/src/whisk. */
 export function inheritedEnvStrings(): string[] | null {
+  const strings = readEnviron();
+  return strings && strings.filter((s) => !s.startsWith(`${CALLER_CWD_ENV}=`));
+}
+
+function readEnviron(): string[] | null {
   try {
     if (process.platform === "linux") {
       return (require("fs") as typeof import("fs")).readFileSync("/proc/self/environ", "utf8").split("\0").filter(Boolean);

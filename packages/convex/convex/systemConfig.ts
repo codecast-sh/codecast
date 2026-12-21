@@ -2,6 +2,13 @@ import { query, mutation } from "./functions";
 import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { isStaff } from "./lib/staff";
+import { effectiveMinCliVersion, getSystemConfig, highestFloor } from "./lib/systemConfigRead";
+import { serverStamp } from "./lib/expoPushMessage";
+
+// The readers moved to lib/systemConfigRead so a module that only needs the
+// floor (devices.ts) does not load this one, with its public functions and the
+// staff and token checks they pull in. They stay importable from here.
+export { effectiveMinCliVersion, getSystemConfig, highestFloor };
 
 // Admin-gated upsert of a single system_config row. Shared by every "minimum
 // version" lever (CLI binary, desktop app) so the auth + upsert lives once.
@@ -44,17 +51,14 @@ async function setSystemConfig(
   return { success: true, version: value };
 }
 
-export async function getSystemConfig(ctx: any, key: string): Promise<string | null> {
-  const config = await ctx.db
-    .query("system_config")
-    .withIndex("by_key", (q: any) => q.eq("key", key))
-    .unique();
-  return config?.value ?? null;
-}
-
+// A daemon that sends its token gets its owner's floor (team floors included);
+// one that predates that sends no args and gets the global floor.
 export const getMinCliVersion = query({
-  args: {},
-  handler: async (ctx) => getSystemConfig(ctx, "min_cli_version"),
+  args: { api_token: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const auth = args.api_token ? await verifyApiToken(ctx, args.api_token) : null;
+    return effectiveMinCliVersion(ctx, auth?.userId);
+  },
 });
 
 export const setMinCliVersion = mutation({
@@ -83,4 +87,36 @@ export const setMinDesktopVersion = mutation({
   },
   handler: async (ctx, args) =>
     setSystemConfig(ctx, "min_desktop_version", args.version, args.api_token),
+});
+
+// The API level this deployment serves. The phone app compares it against the
+// level it needs, so a client newer than its server can say "this server needs
+// an update" instead of breaking screens. Bump it when a change ships functions
+// or behavior the app depends on and a server without them would break the
+// app; additive changes the app already degrades around don't need a bump.
+export const SERVER_API_LEVEL = 1;
+
+// `serverStamp` is the identity this deployment puts on every phone push and
+// call (lib/expoPushMessage serverStamp, the same function). A phone signed in
+// to several servers stores it when the server is added and matches pushes and
+// calls on it, not on the address that was typed, which can be a proxy or an
+// alias. Null when the deployment does not know its own address.
+export type ServerInfo = { apiLevel: number; webOrigin: string | null; serverStamp: string | null };
+
+/** The web origin from a SITE_URL value: trailing slashes stripped, null when unset or blank. */
+export function normalizeWebOrigin(siteUrl: string | undefined | null): string | null {
+  const trimmed = (siteUrl ?? "").trim().replace(/\/+$/, "");
+  return trimmed || null;
+}
+
+// Public and unauthenticated: an app asks it before signing in to learn which
+// API level this server speaks, where its web app lives and what it stamps on
+// its pushes. It reads only the deployment's environment, never a user or a row.
+export const getServerInfo = query({
+  args: {},
+  handler: async (): Promise<ServerInfo> => ({
+    apiLevel: SERVER_API_LEVEL,
+    webOrigin: normalizeWebOrigin(process.env.SITE_URL),
+    serverStamp: serverStamp(),
+  }),
 });

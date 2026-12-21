@@ -11,8 +11,10 @@ import {
 import { rebuildRows, rowHash } from "@codecast/shared/contracts/inboxSplit";
 import {
   INBOX_FACT_FIELDS,
+  INBOX_MODEL_ONLY_ROW_FIELDS,
   INBOX_PROJECTION_VERSION,
   INBOX_ROW_FIELDS,
+  INBOX_OWNER_ROW_FIELDS,
   INBOX_WINDOW_CAPS,
   digestProjection,
   inboxEpoch,
@@ -372,9 +374,10 @@ describe("the row shape is INBOX_ROW_FIELDS plus the facts", () => {
     expect(floor.page.map((r: any) => String(r._id)).sort()).toEqual(["conversations_c", "conversations_p"]);
     const written = new Set<string>();
     for (const r of [...byIds.sessions, ...floor.page]) for (const k of Object.keys(r)) written.add(k);
-    const shape = new Set<string>([...INBOX_ROW_FIELDS, ...INBOX_FACT_FIELDS]);
+    const shape = new Set<string>([...INBOX_ROW_FIELDS, ...INBOX_OWNER_ROW_FIELDS, ...INBOX_FACT_FIELDS]);
     expect([...written].filter((k) => !shape.has(k)).sort()).toEqual([]);
-    expect([...shape].filter((k) => !written.has(k)).sort()).toEqual([]);
+    // Off the owners model (this world has no flagged team) a row omits the model-only fields.
+    expect([...shape].filter((k) => !written.has(k) && !INBOX_MODEL_ONLY_ROW_FIELDS.has(k)).sort()).toEqual([]);
   });
 
   test("the floor lists an adopted child once, as its own top-level row", async () => {
@@ -505,5 +508,24 @@ describe("named sessions read alone classify as the full inbox does", () => {
     expect(out.labels).toEqual([]);
     // Any user wide filing read makes every watch re-run on any label edit.
     expect(indexes.filter((i) => /^(inbox_buckets|bucket_assignments)\.by_user_id$/.test(i))).toEqual([]);
+  }, 120_000);
+
+  test("a listed row whose short id another session shares carries the prefix that reaches it", async () => {
+    const world = genWorld(SEEDS[0], 80, EPOCH, ME);
+    const top = world.conversations.filter((c: any) => !c.is_subagent && !c.parent_conversation_id);
+    const [shared, alone] = [top[0], top[1]];
+    const short = String(shared._id).slice(0, 7);
+    shared.short_id = short;
+    alone.short_id = String(alone._id).slice(0, 7);
+    // A newer session, someone else's, whose id starts with the same 7 chars:
+    // `cast read <short id>` would open it, not the row listed.
+    const twin = { ...clone(shared), _id: `${short}${String(shared._id)[7] === "q" ? "r" : "q"}twin`, user_id: "users_other", short_id: short };
+    world.conversations.push(twin);
+    const ctx = { db: indexedDb(clone(world)), auth: { getUserIdentity: async () => ({ subject: `${ME}|session` }) } };
+    const out = await (inboxForCLI as any)._handler(ctx, { api_token: "t", show_all: true, session_ids: [shared._id, alone._id] });
+    const row = (id: string) => out.sessions.find((r: any) => r.id === id);
+    expect(row(shared._id).short_id).toBe(String(shared._id).slice(0, 8));
+    expect(twin._id.startsWith(row(shared._id).short_id)).toBe(false);
+    expect(row(alone._id).short_id).toBe(alone.short_id);
   }, 120_000);
 });

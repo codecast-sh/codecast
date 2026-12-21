@@ -106,6 +106,20 @@ test("local quiet, offline, overloaded, stalled and draining states surface and 
   expect(syncLabel()).toBeUndefined();
 });
 
+test("a machine gone dark offers its stuck message a move to one that is up (sd-213)", async () => {
+  await mount(); await settle();
+  const rows = healthRows(Date.now());
+  const owner = (min: number) => act(() => useInboxStore.getState().setMachineRoster(rows.map(d => d.device_id === "mini" ? { ...d, last_seen: Date.now() - min * 60_000 } : d)));
+  const move = () => host.querySelector('[data-session="mini"] [data-testid="pending-message-move"]');
+  await owner(8);
+  expect(sessionText("mini")).toContain("quiet");
+  expect(move()).toBeNull();
+  await owner(24 * 60);
+  expect(sessionText("mini")).toContain("Delivery delayed");
+  expect(move()?.textContent).toBe("Move to MacBook");
+  expect(host.querySelector('[data-session="laptop"] [data-testid="pending-message-move"]')).toBeNull();
+});
+
 test("a cut-off app blames its own link for a waiting message, not the daemon", async () => {
   cache(); await mount(); await settle();
   const rows = healthRows(Date.now());

@@ -1,4 +1,10 @@
-import { labelsOf, noteOrgChange, recordSubject, roleSubject, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
+import { labelsOf, noteOrgChange, recordSubject, roleSubject, whereOfBoundary, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
+import { performSetProfile } from "./orgPeople";
+import { readPeopleEvidence } from "./lib/orgPeopleEvidence";
+import { personName } from "./lib/sessionTell";
+import { PROFILE_FIELDS, proposedProfile, type OrgPersonProfileChange } from "@codecast/shared/contracts/orgPersonProfile";
+import type { PersonProfile } from "@codecast/shared/contracts/personProfile";
 import { syncProjectTriggers } from "./lib/agentTaskRows";
 import { applyFile, applyFileSession, looseSessionsOf } from "./lib/orgSessionFiling";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -16,7 +22,7 @@ import { isScopeless, scopeIds } from "./lib/orgScope";
 import { collectOrgSessions, requireWorkspaceCaller, resolveScope, sessionsInScope } from "./org";
 import { sessionsOwnedBy, tasksOwnedBy } from "./lib/orgOwnership";
 import { performRehomeSessions, type RehomeResult } from "./sessionOwnership";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { activitySessionsFromScan, latestEventAnywhere, readActivityCommits, readWorkTasks, reposFromScan, roleActivity, slimWorkTasks, type WorkTasks } from "./orgHealth";
 import { activityPlanOf, computeOrgActivity, isLandedCommit, landingFor, namedTextOf, namesRecord, recordWords, type OrgActivity, type RecordRef } from "./lib/orgActivity";
 import { canAccessChannel, teamRoomsAndDms } from "./chatAccess";
@@ -71,10 +77,11 @@ import { findInitiative } from "./lib/initiativeRef";
 import { applyRoutineTune, performPauseRole, performResumeRole, performSetHiresFreely, performSetKeepsReportsInside, performSetTrust, performUpdateRole, roleCheckOf, standingConversationOf } from "./orgRoles";
 import { roleWakeOf } from "@codecast/shared/contracts/rolePlaybook";
 import { roleRoutineFor } from "./lib/orgRoutine";
-import { insertTask } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 import { charterPatch } from "./lib/orgCharter";
 import { handTask, recalcPlanProgress, resolveStatusWrite } from "./tasks";
 import { afterStatusEdges } from "./taskLinks";
+import { linkedTaskMoved, movesCriticalPath } from "./lib/priorityLinks";
 import { mintProjectShortId } from "./lib/projectShortId";
 
 // Org init and update (docs/architecture/org-init.md O1, O2): the evidence an
@@ -89,6 +96,7 @@ type Ctx = { db: any };
 
 import { ANALYSIS_WINDOW_MS, IDLE_ROLE_DAYS, WAKE_HISTORY_DAYS, ANALYSIS_CAPS, LANDING_WINDOW_MS, LONG_RUNNING_MIN_AGE_MS } from "./lib/orgAnalysisCaps";
 import { roleCharterOf } from "./lib/roleCharter";
+import { isPriorityCard } from "./lib/priorityCardAccess";
 export { ANALYSIS_WINDOW_MS, IDLE_ROLE_DAYS, WAKE_HISTORY_DAYS, ANALYSIS_CAPS, LANDING_WINDOW_MS, LONG_RUNNING_MIN_AGE_MS } from "./lib/orgAnalysisCaps";
 
 const bump = (m: Map<string, number>, k: string, by = 1) => m.set(k, (m.get(k) ?? 0) + by);
@@ -221,9 +229,10 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
     const p = session.project_path ?? "(no path)";
     bump(m.by_path, p);
     perMember.set(owner, m);
-    const rootKey = raw.git_root ?? raw.git_remote_url;
+    const remote = normalizeRemoteAddress(raw.git_remote_url);
+    const rootKey = raw.git_root ?? remote;
     if (rootKey) {
-      const g = gitRoots.get(rootKey) ?? { git_root: raw.git_root ?? rootKey, remote_url: raw.git_remote_url ?? undefined, repo: extractRepoFromRemoteUrl(raw.git_remote_url) ?? undefined, sessions: 0 };
+      const g = gitRoots.get(rootKey) ?? { git_root: raw.git_root ?? rootKey, remote_url: remote ?? undefined, repo: extractRepoFromRemoteUrl(remote) ?? undefined, sessions: 0 };
       g.sessions++;
       gitRoots.set(rootKey, g);
     }
@@ -512,7 +521,7 @@ async function longRunningSessions(ctx: Ctx, scan: OrgScanResult, now: number, w
   for (const { session, raw } of old.slice(0, ANALYSIS_CAPS.long_running)) {
     const startedAt = raw.started_at ?? raw._creationTime;
     const routines: any[] = routinesBySession.get(String(raw._id)) ?? [];
-    const opening: any[] = await ctx.db.query("messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", raw._id)).order("asc").take(8);
+    const opening: any[] = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", raw._id)).order("asc").take(8);
     const first = opening.find((m) => m.role === "user" && typeof m.content === "string" && m.content.trim());
     // Its work share by project (org-eval, 2026-09-23): the tasks it touched
     // in each (filed there, or bound to), joined below with the commits and
@@ -692,7 +701,8 @@ export async function computeAnalysisSignals(ctx: Ctx, userId: Id<"users">, team
   const decisionsByCategory = new Map<string, number>();
   for (const memberId of memberIds) {
     const pending: any[] = await ctx.db.query("session_decisions").withIndex("by_user_status_created", (q: any) => q.eq("user_id", memberId).eq("status", "pending").gte("created_at", cutoff)).order("desc").take(ANALYSIS_CAPS.decisions);
-    for (const d of pending) bump(decisionsByCategory, d.category ?? "uncategorized");
+    // A priority card is its person's, not the team's open decision (lib/priorityCardAccess).
+    for (const d of pending) if (!isPriorityCard(d)) bump(decisionsByCategory, d.category ?? "uncategorized");
   }
   // The roles a person can hire ready made (org-hire.md H3): a release with
   // its files, so a hire change that names one can be carried out.
@@ -766,7 +776,8 @@ export async function computeAnalysisInputs(ctx: Ctx, userId: Id<"users">, teamI
   const evidence = await Promise.all(org.sessions.long_running.rows.map((r: any) => readSessionEvidence(ctx, r.id, r.started_at, now, work.handoff.projects)));
   org.sessions.long_running.rows = withSessionEvidence(org.sessions.long_running.rows, evidence, work.handoff.projects);
   const landing = await readLanding(ctx, userId, teamId, now, activity.repos, landingRecordsOf(activity.activity));
-  return mergeAnalysisInputs(userId, teamId, label, work, org, signals, now, withLanding(activity.activity, landing), withUnplaced(activity.coverage, await readUnplaced(ctx, userId, teamId, now)), await readStatedGoals(await readGoalCandidates(ctx, userId, teamId, now), org.sessions.long_running.rows, label, ask));
+  const people = await readPeopleEvidence(ctx, userId, teamId, now, await readActivityWork(ctx, userId, teamId, now));
+  return { ...mergeAnalysisInputs(userId, teamId, label, work, org, signals, now, withLanding(activity.activity, landing), withUnplaced(activity.coverage, await readUnplaced(ctx, userId, teamId, now)), await readStatedGoals(await readGoalCandidates(ctx, userId, teamId, now), org.sessions.long_running.rows, label, ask)), people };
 }
 
 // One slice per call, so each read stays inside the execution limit on a
@@ -775,7 +786,7 @@ export const analysisPart = query({
   args: {
     api_token: v.optional(v.string()),
     team_id: v.optional(v.id("teams")),
-    part: v.union(v.literal("work"), v.literal("org"), v.literal("signals"), v.literal("activity"), v.literal("worktasks"), v.literal("use"), v.literal("landing"), v.literal("goals")),
+    part: v.union(v.literal("work"), v.literal("org"), v.literal("signals"), v.literal("activity"), v.literal("worktasks"), v.literal("use"), v.literal("landing"), v.literal("goals"), v.literal("people")),
     work: v.optional(v.any()),
     now: v.optional(v.number()),
     session: v.optional(v.id("conversations")),
@@ -805,6 +816,7 @@ export const analysisPart = query({
     if (args.part === "worktasks") return readActivityWork(ctx, userId, args.team_id, now);
     if (args.part === "activity") return computeAnalysisActivity(ctx, userId, args.team_id, now, { work: args.tasks as WorkTasks | undefined });
     if (args.part === "goals") return readGoalCandidates(ctx, userId, args.team_id, now);
+    if (args.part === "people") return readPeopleEvidence(ctx, userId, args.team_id, now, (args.tasks as WorkTasks | undefined) ?? await readActivityWork(ctx, userId, args.team_id, now));
     if (args.part === "landing") return readLanding(ctx, userId, args.team_id, now, args.repos ?? [], (args.records as RecordRef[] | undefined) ?? []);
     if (!args.work) throw new Error("the org slice needs the work slice's handoff");
     return computeAnalysisOrg(ctx, userId, args.team_id, now, args.work as AnalysisHandoff);
@@ -828,10 +840,12 @@ export const analysisInputs = action({
       unplacedOrUnread(ctx.runQuery((api as any).orgUnplaced.part, { ...args, now })),
     ]);
     if (!work) return null;
-    const [org, signals, goalRead] = await Promise.all([
+    const [org, signals, goalRead, people] = await Promise.all([
       ctx.runQuery(part, { ...args, part: "org", now, work: work.handoff }),
       ctx.runQuery(part, { ...args, part: "signals", now, work: work.handoff }),
       ctx.runQuery(part, { ...args, part: "goals", now }),
+      // What each person did, in its own read budget (org-people.md P5).
+      ctx.runQuery(part, { ...args, part: "people", now, tasks }),
     ]);
     if (!org || !signals) return null;
     const { label, user_id, ...rest } = signals;
@@ -845,7 +859,7 @@ export const analysisInputs = action({
       goalRead ? readStatedGoals(goalRead, org.sessions.long_running.rows, label, goalModelAsk(gate)) : undefined,
     ]);
     org.sessions.long_running.rows = withSessionEvidence(org.sessions.long_running.rows, evidence, work.handoff.projects);
-    return mergeAnalysisInputs(user_id, args.team_id, label, work, org, rest, now, activity && landing ? withLanding(activity.activity, landing) : activity?.activity, activity?.coverage ? withUnplaced(activity.coverage, unplaced) : undefined, goals);
+    return { ...mergeAnalysisInputs(user_id, args.team_id, label, work, org, rest, now, activity && landing ? withLanding(activity.activity, landing) : activity?.activity, activity?.coverage ? withUnplaced(activity.coverage, unplaced) : undefined, goals), people };
   },
 });
 
@@ -872,15 +886,20 @@ async function resolveReportsTo(ctx: Ctx, userId: Id<"users">, boundary: Boundar
   if (!trimmed || trimmed.toLowerCase() === "me") return { kind: "user" as const, user_id: userId };
   const role = roleByRef(await rolesInBoundary(ctx, boundary), trimmed);
   if (role) return { kind: "role" as const, role_id: role._id as Id<"org_roles"> };
-  // A person inside the boundary: by id, name or email, else by the handle
-  // the roster shows them under (@ashot), read the way chat mentions read it.
+  const person = await memberByRef(ctx, userId, boundary, trimmed);
+  if (person) return { kind: "user" as const, user_id: person._id as Id<"users"> };
+  throw new Error(`reports_to "${trimmed}" is neither a role nor a member of this workspace`);
+}
+
+/** A person inside the boundary: by id, name or email, else by the handle
+ *  the roster shows them under (@ashot), read the way chat mentions read it. */
+export async function memberByRef(ctx: Ctx, userId: Id<"users">, boundary: Boundary, ref: string): Promise<any | null> {
+  const trimmed = ref.trim();
   const candidates: any[] = (boundary.team_id
     ? await Promise.all((await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", boundary.team_id)).collect()).map((m: any) => ctx.db.get(m.user_id)))
     : [await ctx.db.get(userId)]).filter(Boolean);
   const lc = trimmed.toLowerCase();
-  const person = candidates.find((u) => String(u._id) === trimmed || (u.name ?? "").toLowerCase() === lc || (u.email ?? "").toLowerCase() === lc) ?? matchHandle(candidates, trimmed);
-  if (person) return { kind: "user" as const, user_id: person._id as Id<"users"> };
-  throw new Error(`reports_to "${trimmed}" is neither a role nor a member of this workspace`);
+  return candidates.find((u) => String(u._id) === trimmed || (u.name ?? "").toLowerCase() === lc || (u.email ?? "").toLowerCase() === lc) ?? matchHandle(candidates, trimmed);
 }
 
 async function resolveProposalScope(ctx: Ctx, boundary: Boundary, scope: OrgRoleProposal["scope"]) {
@@ -1042,8 +1061,8 @@ export async function applyRole(ctx: Ctx, userId: Id<"users">, boundary: Boundar
   // reports_to, the parent is the person who runs the session, not whoever
   // accepts the proposal (org-roles-run-work.md R2; the card promises naming
   // changes nothing about how it works).
-  const reports_to = p.seat && !p.reports_to?.trim() ? await seatOwnerOf(ctx, p.seat.existing) : await resolveReportsTo(ctx, userId, boundary, p.reports_to);
-  const role = await performCreateRole(ctx, userId, { name: p.name, handle, team_id: boundary.team_id, scope, reports_to, charter, tenure: p.tenure, avatar: p.avatar, host_user_id: p.seat ? await seatRunnerOf(ctx, p.seat.existing) : undefined });
+  const reports_to = p.seat && !p.reports_to?.trim() ? await seatOwnerOf(ctx, userId, p.seat.existing) : await resolveReportsTo(ctx, userId, boundary, p.reports_to);
+  const role = await performCreateRole(ctx, userId, { name: p.name, handle, team_id: boundary.team_id, scope, reports_to, charter, tenure: p.tenure, avatar: p.avatar, host_user_id: p.seat ? await seatRunnerOf(ctx, userId, p.seat.existing) : undefined });
   // The switch the person approved on the card, when it differs from the hire default.
   if (p.trust && p.trust !== role.trust) await performSetTrust(ctx, userId, { role_id: String(role._id), trust: p.trust, human_decision: opts.human_decision });
   if (p.caps) await performSetCaps(ctx, userId, { role_id: String(role._id), hands: p.caps.hands_per_day, wakes: p.caps.wakes_per_day, tokens: p.caps.tokens_per_day, cards: p.caps.cards, human_decision: opts.human_decision });
@@ -1344,17 +1363,18 @@ export async function applyAdopt(ctx: Ctx, userId: Id<"users">, boundary: Bounda
 class SeatTakenError extends Error {}
 /** The person who runs a session named as a seat: its owner, else the user
  *  who started it. Throws when nothing answers to the ref, so a role is never
- *  created for a session nobody can find. */
-async function seatOwnerOf(ctx: Ctx, ref: string): Promise<{ kind: "user"; user_id: Id<"users"> }> {
-  const conv = await findConversationByAnyRefWhere(ctx, ref.trim(), async () => true);
+ *  created for a session nobody can find. A shared short id resolves to the
+ *  caller's own first, as requireAdoptable seats it. */
+async function seatOwnerOf(ctx: Ctx, userId: Id<"users">, ref: string): Promise<{ kind: "user"; user_id: Id<"users"> }> {
+  const conv = await findConversationByAnyRefWhere(ctx, ref.trim(), async () => true, callerFirst(userId));
   if (!conv) throw new Error(`Session not found: ${ref.trim()}`);
   return { kind: "user", user_id: (conv.owner_user_id ?? conv.user_id) as Id<"users"> };
 }
 /** Who runs the session a role is named on: the role's host (R2). The
  *  runner, not an added owner: the standing session acts under the runner's
  *  token, and the host is who the role's own writes are checked against. */
-async function seatRunnerOf(ctx: Ctx, ref: string): Promise<Id<"users">> {
-  const conv = await findConversationByAnyRefWhere(ctx, ref.trim(), async () => true);
+async function seatRunnerOf(ctx: Ctx, userId: Id<"users">, ref: string): Promise<Id<"users">> {
+  const conv = await findConversationByAnyRefWhere(ctx, ref.trim(), async () => true, callerFirst(userId));
   if (!conv) throw new Error(`Session not found: ${ref.trim()}`);
   return conv.user_id as Id<"users">;
 }
@@ -1414,6 +1434,8 @@ export async function setTaskStatus(
   if (next === "done" && task.started_at) patch.actual_minutes = Math.round((now - task.started_at) / 60000);
   const before = { ...task };
   await ctx.db.patch(task._id, patch);
+  // Every caller is a mutation, whose ctx schedules (this module types ctx as its db alone).
+  if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx as Ctx & { scheduler: any }, task, patch);
   await afterStatusEdges(ctx as any, before, next, release);
   if (closing) {
     for (const convId of task.conversation_ids ?? []) {
@@ -1659,6 +1681,25 @@ export async function applyInitiativeOwner(ctx: Ctx, userId: Id<"users">, bounda
   if (!r) return { status: "applied", note: `${p.owner} already owns ${initiative.short_id} "${initiative.title}"${sources}` };
   return { status: "applied", note: `${p.owner} now owns the goal "${initiative.title}" (${initiative.short_id})${sources}${coverNote(r.scope)}` };
 }
+// A person's profile read from their work (org-people.md P5), through the
+// one profile writer, which lets only the person or a team admin write it.
+export async function applyPersonProfile(ctx: Ctx, userId: Id<"users">, boundary: Boundary, p: OrgPersonProfileChange, _opts: ApplyOpts): Promise<ApplyResult> {
+  const team_id = boundary.team_id;
+  if (!team_id) throw new Error("A profile lives on a team membership; this workspace has no team");
+  const user = (p.user_id ? await ctx.db.get(p.user_id as Id<"users">) : null) ?? (await memberByRef(ctx, userId, boundary, p.person));
+  if (!user) throw new Error(`${p.person} is not a member of this team`);
+  const membership = async () => ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", user._id).eq("team_id", team_id)).first();
+  const was: any = await membership();
+  const r = await performSetProfile(ctx, userId, { team_id, user_id: user._id, ...proposedProfile(p) }, Date.now());
+  const name = personName(user);
+  if (!r.changed) return { status: "applied", note: `${name}'s profile already reads that way` };
+  const now: any = await membership();
+  const moved = PROFILE_FIELDS.filter((k) => JSON.stringify(was?.[k] ?? null) !== JSON.stringify(now?.[k] ?? null));
+  const side = (m: any) => Object.fromEntries(moved.map((k) => [k, m?.[k] ?? null])) as PersonProfile;
+  await noteOrgChange(ctx, userId, whereOfBoundary(boundary, userId), { kind: "person_profile", subject: { type: "person", id: String(was._id), label: name }, before: { profile: side(was) }, after: { profile: side(now) } });
+  return { status: "applied", note: `${name}'s profile: ${moved.join(", ")}` };
+}
+
 /** What the owner role's area gained, and the sessions it took over with it, as the core reported them. */
 const coverNote = (scope: { added: string[]; took_over?: string } | null | undefined) => `${scope?.added.length ? `; the owner now looks after ${scope.added.length} more project${scope.added.length === 1 ? "" : "s"}` : ""}${scope?.took_over ? `; ${scope.took_over}` : ""}`;
 const andListOf = (xs: string[]) => xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
@@ -1697,6 +1738,7 @@ async function applyOrgChangeCore(ctx: Ctx, userId: Id<"users">, boundary: Bound
     case "initiative_projects": return applyInitiativeProjects(ctx, userId, boundary, change, opts);
     case "initiative_owner": return applyInitiativeOwner(ctx, userId, boundary, change, opts);
     case "initiative_shape": return applyInitiativeShape(ctx, userId, boundary, change, opts);
+    case "person_profile": return applyPersonProfile(ctx, userId, boundary, change, opts);
   }
 }
 

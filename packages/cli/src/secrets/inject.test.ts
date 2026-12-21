@@ -12,6 +12,7 @@ import {
   freshTotp,
   getFieldRefusal,
   materialize,
+  ciSecretValue,
   primaryValue,
   readPayload,
   runWith,
@@ -261,6 +262,14 @@ describe("primaryValue", () => {
     expect("error" in primaryValue(file)).toBe(true);
     expect("error" in primaryValue({ ...login, payload: { username: "ci" } })).toBe(true);
     expect("error" in primaryValue(signin)).toBe(true);
+  });
+});
+
+describe("ciSecretValue", () => {
+  test("a CI job gets a file secret's contents, and every other kind's usual value", () => {
+    expect(ciSecretValue(file)).toEqual({ value: (file.payload as { content: string }).content });
+    expect(ciSecretValue(key("k", "v"))).toEqual({ value: "v" });
+    expect("error" in ciSecretValue(signin)).toBe(true);
   });
 });
 

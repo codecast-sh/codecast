@@ -216,6 +216,24 @@ export async function overduePromises(db: any, now: number): Promise<Doc<"review
   return due.filter((r) => !r.resolved && !r.promise_signaled_at).slice(0, PROMISE_SWEEP_BATCH);
 }
 
+/** The signal an overdue deferred finding files (the promises finder, .codecast/line.toml): once per finding. */
+export function promiseSignal(row: Doc<"review_comments">, now: number) {
+  const where = `${row.file_path ?? "?"}${row.line_number ? `:${row.line_number}` : ""}`;
+  return {
+    source: "promise",
+    kind: "bug" as const,
+    fingerprint: `promise:${row._id}`,
+    title: `Deferred finding past due: ${where}`,
+    detail_md: `${row.content}
+
+Deferred on ${new Date(row.updated_at ?? row.created_at).toISOString().slice(0, 10)}, due ${new Date(row.due_at ?? now).toISOString().slice(0, 10)}, still open.`,
+    subject: row.file_path,
+    project_path: row.git_root,
+    role_id: row.owner_role_id,
+    observed_at: now,
+  };
+}
+
 /** The cron's pass over promises (crons.ts, beside close quiet watches). */
 export const sweepOverduePromises = internalMutation({
   args: {},
@@ -228,21 +246,7 @@ export const sweepOverduePromises = internalMutation({
       await ctx.db.patch(row._id, { promise_signaled_at: now });
       const filer = row.owner_user_id ?? row.author_user_id;
       if (!filer) continue;
-      const where = `${row.file_path ?? "?"}${row.line_number ? `:${row.line_number}` : ""}`;
-      await ctx.scheduler.runAfter(0, internal.signals.ingestAs, {
-        user_id: filer,
-        source: "promise",
-        kind: "bug",
-        fingerprint: `promise:${row._id}`,
-        title: `Deferred finding past due: ${where}`,
-        detail_md: `${row.content}
-
-Deferred on ${new Date(row.updated_at ?? row.created_at).toISOString().slice(0, 10)}, due ${new Date(row.due_at ?? now).toISOString().slice(0, 10)}, still open.`,
-        subject: row.file_path,
-        project_path: row.git_root,
-        role_id: row.owner_role_id,
-        observed_at: now,
-      });
+      await ctx.scheduler.runAfter(0, internal.signals.ingestAs, { user_id: filer, ...promiseSignal(row, now) });
     }
     if (due.length === PROMISE_SWEEP_BATCH) await ctx.scheduler.runAfter(0, internal.reviewNotes.sweepOverduePromises, {});
     return { filed: due.length };

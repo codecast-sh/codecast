@@ -104,7 +104,7 @@
   width: 100%;
   padding: 3px 6px;
   border-radius: 4px;
-  font-size: 12.5px;
+  font-size: var(--fs-ui);
   line-height: 1.5;
   color: var(--sol-text-muted);
   text-align: left;
@@ -571,7 +571,7 @@
 }
 
 .ch-msg-author {
-  font-size: 12.5px;
+  font-size: var(--fs-ui);
   font-weight: 600;
   color: var(--sol-text);
   min-width: 0;
@@ -613,8 +613,8 @@
 }
 
 .ch-msg-body {
-  font-size: 13px;
-  line-height: 1.58;
+  font-size: var(--fs-body);
+  line-height: 22px;
   color: var(--sol-text-secondary);
   overflow-wrap: anywhere;
   /* Prose gets a measure. Unbounded, a message ran 150 characters a line at
@@ -638,6 +638,25 @@
   margin-bottom: 0;
 }
 
+/* Lists keep their numbers and bullets, as Slack draws them: Tailwind's reset
+ * strips list-style, which left a typed "1. … 2. …" as bare lines. Nested
+ * levels change marker the way Slack's do. Scoped to class-less lists, which
+ * only markdown produces: the cards a message unfurls draw their own lists. */
+.ch-msg-body :is(ul, ol):not([class]) {
+  margin: 0 0 4px;
+  padding-left: 22px;
+}
+.ch-msg-body :is(ul, ol):not([class]):last-child,
+.ch-msg-body li > :is(ul, ol):not([class]) {
+  margin-bottom: 0;
+}
+.ch-msg-body ul:not([class]) { list-style-type: disc; }
+.ch-msg-body ul:not([class]) ul:not([class]) { list-style-type: circle; }
+.ch-msg-body ul:not([class]) ul:not([class]) ul:not([class]) { list-style-type: square; }
+.ch-msg-body ol:not([class]) { list-style-type: decimal; }
+.ch-msg-body ol:not([class]) ol:not([class]) { list-style-type: lower-alpha; }
+.ch-msg-body ol:not([class]) ol:not([class]) ol:not([class]) { list-style-type: lower-roman; }
+
 /* Plain hyperlinks LOOK like links — the app's amber, underlined. Scoped to
  * class-less anchors: every pill in a message body (entity, mention,
  * published-page) is an <a> that brings its own dress, and only bare markdown
@@ -660,7 +679,7 @@
 }
 
 .ch-msg-deleted {
-  font-size: 12.5px;
+  font-size: var(--fs-ui);
   font-style: italic;
   color: var(--sol-text-muted);
 }
@@ -1034,7 +1053,7 @@ div.ch-reaction-tip {
 }
 
 .ch-call-lead {
-  font-size: var(--fs-meta);
+  font-size: var(--fs-ui);
   color: var(--sol-text-muted);
 }
 
@@ -2018,6 +2037,12 @@ div.ch-reaction-tip {
   top: calc(100% + 4px);
   right: 0;
   z-index: 8;
+}
+
+/* The reaction picker draws a box only when it shows something: in the desktop
+ * app the OS emoji panel is the whole picker, and its field is invisible. */
+.ch-menu,
+.ch-emoji-field-shown {
   padding: 3px;
   border: 1px solid color-mix(in srgb, var(--sol-border) 45%, transparent);
   border-radius: 7px;
@@ -2025,25 +2050,52 @@ div.ch-reaction-tip {
   box-shadow: 0 6px 20px color-mix(in srgb, var(--sol-text) 20%, transparent);
 }
 
-.ch-emoji-picker {
+/* Set by placeToolsPopover when the scroller would cut the popover off below. */
+.ch-emoji-picker[data-up],
+.ch-menu[data-up] {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.ch-emoji-field {
   display: flex;
-  gap: 1px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
 }
 
-.ch-emoji-picker-item {
-  display: grid;
-  place-items: center;
-  width: 26px;
+.ch-emoji-field-input {
+  width: 120px;
   height: 24px;
-  border-radius: 5px;
+  padding: 0 4px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--sol-text);
   font-size: 14px;
-  line-height: 1;
-  transition: background 100ms ease, transform 100ms ease;
 }
 
-.ch-emoji-picker-item:hover {
-  background: color-mix(in srgb, var(--sol-blue) 16%, transparent);
-  transform: translateY(-1px);
+/* Focused, so the OS panel types into it, but never seen: it sits where the
+ * panel should point, under the toolbar's right end. */
+.ch-emoji-field-input-hidden {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ch-emoji-field-input::placeholder {
+  color: var(--sol-text-dim);
+  font-size: 12px;
+}
+
+.ch-emoji-field-keys {
+  display: flex;
+  gap: 2px;
 }
 
 .ch-menu {
@@ -2149,7 +2201,7 @@ div.ch-reaction-tip {
   border-radius: 6px;
   background: var(--sol-card);
   color: var(--sol-text);
-  font-size: 13px;
+  font-size: var(--fs-body);
   line-height: 1.55;
   font-family: inherit;
   resize: vertical;
@@ -4107,6 +4159,30 @@ a.ch-slack-mark:hover { color: var(--sol-text); }
 }
 .ch-community-cta:hover { opacity: 0.9; }
 @media (max-width: 640px) { .ch-community-links { display: none; } }
+
+/* The way back to the page a chat pop-up interrupted (ChatReturnButton). */
+.ch-return {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--sol-border) 45%, transparent);
+  font-size: 12px;
+  color: var(--sol-text-muted);
+  white-space: nowrap;
+}
+.ch-return:hover {
+  color: var(--sol-text);
+  background: color-mix(in srgb, var(--sol-text) 6%, transparent);
+}
+.ch-return-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* Modern (.modern-style): words in the interface sans. */
 .ch-listen-handle:is(.modern-style *), .ch-community-bar:is(.modern-style *) { font-family: var(--font-ui, system-ui, sans-serif); }

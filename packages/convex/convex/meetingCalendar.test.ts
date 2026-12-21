@@ -88,6 +88,39 @@ describe("calendar meetings", () => {
     expect((await bots()).map((b: any) => b.status)).toEqual(["cancelled"]);
   });
 
+  test("join-all leaves out Webex and GoTo, where the bot has no chat to say it records; a hand switch still sends one", async () => {
+    const { file, bots, rows, as, ana } = await seed();
+    await file(String(ana), [
+      meeting("e1", HOUR),
+      { ...meeting("e2", 2 * HOUR, "https://acme.webex.com/meet/ana"), platform: "webex" },
+      { ...meeting("e3", 3 * HOUR, "https://meet.goto.com/123456789"), platform: "goto_meeting" },
+    ]);
+    await as(String(ana)).mutation(api.meetingCalendar.setJoinAll, { join_all: true });
+    expect((await bots()).map((b: any) => b.calendar_event_id)).toEqual(["e1"]);
+    const webex = (await rows(String(ana))).find((r: any) => r.event_id === "e2");
+    await as(String(ana)).mutation(api.meetingCalendar.setMeetingChoice, { id: webex._id, choice: "on" });
+    expect((await bots()).map((b: any) => b.calendar_event_id).sort()).toEqual(["e1", "e2"]);
+  });
+
+  test("a bot that left for another notetaker stays gone: the next calendar pass sends no other; a moved meeting still gets one", async () => {
+    const { t, file, bots, rows, as, ana } = await seed();
+    const started = meeting("e1", -2 * 60_000);
+    await file(String(ana), [started]);
+    await as(String(ana)).mutation(api.meetingCalendar.setMeetingChoice, { id: (await rows(String(ana)))[0]._id, choice: "on" });
+    const [bot] = await bots();
+    await t.run(async (ctx: any) => await ctx.db.patch(bot._id, { bot_id: "bot_x", status: "recording" }));
+    const out = await t.mutation((anyApi as any).meetingBotsPresence.applyParticipantJoin, {
+      meet_id: bot.meet_id, bot_id: "bot_x", participant: { id: 9, name: "Otter.ai" },
+    });
+    expect(out).toEqual({ left: true });
+    await file(String(ana), [started]);
+    await file(String(ana), [started]);
+    expect((await bots()).map((b: any) => b.status)).toEqual(["ended"]);
+    // The same event moved to tomorrow is another occurrence.
+    await file(String(ana), [{ ...started, starts_at: Date.now() + 20 * HOUR, ends_at: Date.now() + 21 * HOUR }]);
+    expect((await bots()).map((b: any) => b.status)).toEqual(["ended", "requested"]);
+  });
+
   test("a moved meeting gets a bot at its new time; a cancelled one loses its bot", async () => {
     const { file, bots, rows, as, ana } = await seed();
     const m = meeting("e1", 2 * HOUR);

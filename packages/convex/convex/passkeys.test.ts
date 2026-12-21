@@ -1,4 +1,4 @@
-// Passkeys and presence grants (vault.md "Touch ID"), driven by a software
+// Passkeys and presence grants (vault.md "Passkeys"), driven by a software
 // authenticator that produces real registration and assertion responses: the
 // first passkey enrolls freely and confirms at once, a second spends a grant,
 // and removing any takes one; an assertion grants one action
@@ -14,7 +14,7 @@ import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 import { softAuthenticator, type SoftAuthenticator } from "./passkeys.testkit";
 import { androidAppOrigin, originsFor } from "./passkeys";
-import { isPresenceRequired, type PresenceAction } from "@codecast/shared/contracts/secrets";
+import { approvesSecretRead, isPresenceRequired, type PresenceAction } from "@codecast/shared/contracts/secrets";
 
 setDefaultTimeout(60_000);
 
@@ -72,6 +72,7 @@ async function confirm(t: any, as: any, auth: SoftAuthenticator, action: Presenc
 async function askFirstSecret(t: any, as: (u: string) => any, ana: string, acme: string, name = "stripe-live") {
   const made = await as(ana).action(api.secrets.create, { name, kind: "key", payload: { value: STRIPE }, team_id: acme });
   await as(ana).mutation(api.secrets.setAskFirst, { ref: name, ask_first: true });
+  await as(ana).mutation(api.secrets.setTouchId, { ref: name, touch_id: true });
   return made.id as string;
 }
 
@@ -91,7 +92,7 @@ test("the first passkey enrolls with no grant and confirms at once; a second spe
   const mails = await scheduledMails(t);
   expect(mails).toHaveLength(1);
   expect(mails[0].args[0]).toMatchObject({ email: "ana@example.com", passkey_name: "MacBook Touch ID" });
-  expect((await notices(t)).map((n: any) => [String(n.recipient_user_id), n.message])).toEqual([[ana, "Touch ID added: MacBook Touch ID"]]);
+  expect((await notices(t)).map((n: any) => [String(n.recipient_user_id), n.message])).toEqual([[ana, "Passkey added: MacBook Touch ID"]]);
 
 
   // A second passkey is one more way to confirm as Ana, so it takes the first.
@@ -156,7 +157,7 @@ test("a first enrollment that a passkey overtook cannot store a second without a
   expect((await as(ana).query(api.passkeys.list, {})).map((p: any) => p.name)).toEqual(["Ana's Mac"]);
 });
 
-test("a first passkey confirms at once, and removing it takes Touch ID like any other", async () => {
+test("a first passkey confirms at once, and removing it takes a passkey like any other", async () => {
   const { t, as, ana, acme } = await seed();
   const mine = await softAuthenticator();
   await enroll(as(ana), mine, "Mine");
@@ -166,7 +167,7 @@ test("a first passkey confirms at once, and removing it takes Touch ID like any 
   expect(isPresenceRequired(await as(ana).mutation(api.passkeys.remove, { id }))).toBe(true);
   const { grant } = await confirm(t, as(ana), mine, "remove_passkey", id);
   expect(await as(ana).mutation(api.passkeys.remove, { id, grant })).toMatchObject({ removed: true });
-  expect((await notices(t)).map((n: any) => n.message)).toContain("Touch ID removed: Mine");
+  expect((await notices(t)).map((n: any) => n.message)).toContain("Passkey removed: Mine");
 });
 
 test("enrollment from a page that is not the web's origin is refused", async () => {
@@ -184,8 +185,8 @@ test("the local dev origins take no ceremony on a deployment that has not opted 
   await enroll(as(ana), auth);
   const live = await askFirstSecret(t, as, ana, acme);
   for (const origin of ["https://local.codecast.sh", "http://localhost:3200"]) {
-    expect((await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live, origin })).error).toMatch(/runs on https:\/\/codecast.sh only/);
-    expect((await as(ana).action(api.passkeys.registrationBegin, { origin })).error).toMatch(/runs on https:\/\/codecast.sh only/);
+    expect((await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live, origin })).error).toMatch(/Passkeys run on https:\/\/codecast.sh only/);
+    expect((await as(ana).action(api.passkeys.registrationBegin, { origin })).error).toMatch(/Passkeys run on https:\/\/codecast.sh only/);
   }
   // An assertion made on local.codecast.sh for a challenge begun on the web is refused.
   const begun = await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live, origin: ORIGIN });
@@ -412,6 +413,20 @@ test("approving an Ask first read takes a grant for that decision; Deny takes no
   expect((await read()).secrets[0].payload).toEqual({ value: STRIPE });
 });
 
+test("an Ask first read is an access decision whatever the asking session is called", async () => {
+  const { t, ana, acme, as } = await seed();
+  await askFirstSecret(t, as, ana, acme);
+  await t.run(async (ctx: any) => {
+    const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", "sess-ana-1")).first();
+    await ctx.db.patch(conv._id, { title: "Deploy and rebase main" });
+  });
+  await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-live"], conversation: "jx7ana1", purpose: "get" });
+  const row = await t.run((ctx: any) => ctx.db.query("session_decisions").order("desc").first());
+  expect(row.question).toBe("Deploy and rebase main asks to use stripe-live");
+  expect(row.category).toBe("access");
+  expect(approvesSecretRead(row, 0)).toBe(true);
+});
+
 test("an Ask first decision cannot be edited by its asker, and only such a decision opens an approve challenge", async () => {
   const { t, as, ana, acme } = await seed();
   const auth = await softAuthenticator();
@@ -444,7 +459,19 @@ test("removing a passkey takes a grant for it; renaming does not", async () => {
   expect((await as(ana).query(api.passkeys.list, {})).map((p: any) => p.name)).toEqual(["MacBook Touch ID"]);
 });
 
-test("pressing Run on a run card opens a Touch ID challenge naming the command, and its grant runs it", async () => {
+test("pressing Run on a run card runs it in one press, with no passkey, and only for the asking session's person", async () => {
+  const { t, as, ana, ben } = await seed();
+  const asked = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "List tasks?", options: [], run: "cast task ls -q 'Inline CLI approval'" });
+  const id = String(asked.id);
+  // Another person cannot press it.
+  await expect(as(ben).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 })).rejects.toThrow();
+  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 });
+  const row = await t.run((ctx: any) => ctx.db.get(id));
+  expect(row.status).toBe("answered");
+  expect(row.run.state).not.toBe("waiting");
+});
+
+test("an older client that still confirms Run with a passkey gets its challenge, and its answer runs the command", async () => {
   const { t, as, ana, ben } = await seed();
   const auth = await softAuthenticator();
   await enroll(as(ana), auth);
@@ -460,6 +487,5 @@ test("pressing Run on a run card opens a Touch ID challenge naming the command, 
   expect(row.run.state).not.toBe("waiting");
   // Another person cannot open a challenge for it.
   await enroll(as(ben), await softAuthenticator());
-  const asked2 = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "Again?", options: [], run: "cast task ls" });
-  expect((await as(ben).action(api.passkeys.presenceBegin, { action: "approve", target: String(asked2.id), origin: ORIGIN })).error).toMatch(/Nothing to confirm/);
+  expect((await as(ben).action(api.passkeys.presenceBegin, { action: "approve", target: id, origin: ORIGIN })).error).toMatch(/Nothing to confirm/);
 });

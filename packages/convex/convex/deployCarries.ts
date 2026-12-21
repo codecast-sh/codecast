@@ -1,12 +1,30 @@
 // What a deploy carried: the shipped fixes a workspace merged over the merge
 // window, and the rule that assigns them to the deploy that sent them out. Read
 // by deploys.ts (a marker's carries, the waiting set) and by deploysBackfill.ts.
+// A deploy that goes live also completes the change runs that stopped at Deploy
+// waiting for it (completeLiveRuns).
 
+import { v } from "convex/values";
+import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { extractTaskShortIds } from "./lib/gitRefs";
 import type { DeployRow } from "@codecast/shared/contracts/causeHistory";
-import { mainAtOf } from "./deployTargetsState";
+import { formatSessionMessage } from "@codecast/shared/contracts";
+import { runSenderName } from "@codecast/shared/contracts/runSender";
+import { commitBySha, mainAtOf } from "./deployTargetsState";
 import { DAY, carriedBy, normalizeDeployTarget, type DeployMerge } from "@codecast/shared/contracts/deploys";
+import { reachOf } from "./deployReach";
+import { workspaceGrantsAccess } from "./lib/access";
+import { runWorkflowOf } from "./lib/runGraph";
+import { patchTask } from "./lib/taskWrite";
+import { enqueuePendingMessage } from "./pendingMessages";
+import { settleRunTask } from "./workflow_runs";
+import { internal } from "./_generated/api";
+import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
+import { HANDED_EXIT } from "@codecast/shared/contracts/mergeOff";
+import { deployStopOf } from "@codecast/shared/contracts/deployStop";
+import { distinctShortRef } from "./conversationSessionLookup";
+import { withdrawWithCard } from "./sessionDecisions";
 
 /** How far back merges are read for the waiting set and a marker's carries. */
 const MERGE_WINDOW_MS = 90 * DAY;
@@ -214,3 +232,340 @@ export async function carriesForMarker(ctx: any, row: Doc<"deploys">, now: numbe
   }
   return carries.sort((a, b) => (a.merged_at ?? 0) - (b.merged_at ?? 0));
 }
+
+// ── runs a later deploy took live ────────────────────────────────────────────
+
+/** How long after it stopped a run at Deploy is still completed by a deploy that carries its change. */
+const STOPPED_RUN_WINDOW_MS = 14 * DAY;
+/**
+ * Commits of a live deploy's range whose runs it reads, newest first. A range is the commits since the target's
+ * previous live deploy, normally a handful; a target's first placed deploy has no lower bound, and past this cap its
+ * oldest commits are left out. The commit at the deploy's own sha is always read.
+ */
+const STOPPED_RUN_COMMITS_MAX = 500;
+
+type StoppedRun = Pick<Doc<"workflow_runs">, "status" | "current_node_id" | "merge" | "node_statuses">;
+
+type GraphShape = { nodes: Array<{ id: string; type: string; script?: string }>; edges: Array<{ from: string; to: string; condition?: string }> };
+
+/**
+ * Where the run would have gone had its Deploy wait seen the change live: the segment's Live and the exit right after
+ * it. Null when the segment's wait is not `cast flow await-deploy`, or Live leads on to a station that never ran.
+ */
+export function liveExitOf(graph: GraphShape, prefix: string): { live: string; exit: string } | null {
+  const wait = graph.nodes.find((n) => n.id === `${prefix}__wait`);
+  if (!wait?.script?.includes("await-deploy")) return null;
+  const live = graph.edges.find((e) => e.from === wait.id && (e.condition ?? "").trim() === "outcome = success")?.to;
+  const liveNode = live ? graph.nodes.find((n) => n.id === live) : null;
+  if (!live || !liveNode) return null;
+  if (liveNode.type === "exit") return { live, exit: live };
+  const next = graph.edges.filter((e) => e.from === live);
+  const exit = next.length === 1 && !next[0].condition ? graph.nodes.find((n) => n.id === next[0].to) : null;
+  return exit?.type === "exit" ? { live, exit: exit.id } : null;
+}
+
+/**
+ * The run as its Deploy wait would have left it had it seen the change live: the wait completed with the live
+ * deploys, the stop it ended at gone, the segment's Live and the exit after it completed.
+ */
+export function liveRunPatch(run: StoppedRun, prefix: string, to: { live: string; exit: string }, line: string, now: number): Pick<Doc<"workflow_runs">, "status" | "current_node_id" | "node_statuses"> {
+  const wait = `${prefix}__wait`;
+  const statuses = run.node_statuses
+    .filter((n) => n.node_id !== run.current_node_id && n.node_id !== to.live && n.node_id !== to.exit)
+    .map((n) => (n.node_id === wait ? { ...n, status: "completed" as const, outcome: "success", result_preview: line, completed_at: now } : n));
+  const done = (node_id: string, result?: string) => ({ node_id, status: "completed" as const, outcome: "success", ...(result ? { result_preview: result } : {}), started_at: now, completed_at: now });
+  // A run whose pull request was merged outside it never reached its Deploy wait: the wait is where it went live.
+  if (!statuses.some((n) => n.node_id === wait)) statuses.push(done(wait, line));
+  statuses.push(done(to.live, to.live === to.exit ? undefined : JSON.stringify({ exit: "live" })));
+  if (to.exit !== to.live) statuses.push(done(to.exit));
+  return { status: "completed", current_node_id: to.exit, node_statuses: statuses };
+}
+
+/**
+ * A deploy went live: every run on its repository, in any workspace, that stopped at Deploy (failed or stuck, its change
+ * merged), or whose pull request was merged outside it (mergedOutside), and whose change is now live on every target it
+ * touches that its owner can read is over at Live, as its wait would have ended had it seen this deploy. Its task settles as a completed run's does, the
+ * blocker its stop left on the task goes, and the session that heard it stop hears that it is over, once. A run that
+ * stopped anywhere else, or whose change some target still lacks, stays as it is. Returns the runs completed.
+ */
+export async function completeLiveRuns(ctx: any, deployId: Id<"deploys">, now = Date.now()): Promise<Id<"workflow_runs">[]> {
+  const d: Doc<"deploys"> | null = await ctx.db.get(deployId);
+  if (!d || d.status !== "live" || !d.sha || !d.repository) return [];
+  const done: Id<"workflow_runs">[] = [];
+  for (const run of await runsMergedInto(ctx, d)) if (await completeRunIfLive(ctx, run, d.repository, d, now)) done.push(run._id);
+  return done;
+}
+
+/**
+ * Where a stopped run goes Live when its merge is live on every target it touches: held by `d` when a deploy is named
+ * (else that deploy is not what took it live, and the one that does answers for it), by any live deploy when none is
+ * (a merge recorded after its deploys already went out). The targets read are the ones the run's owner can read,
+ * whichever workspace the run itself sits in (a run of another team on the repository). Null when it does not go Live.
+ */
+async function runLiveAt(ctx: any, run: Doc<"workflow_runs">, repository: string, d: Doc<"deploys"> | null, now: number) {
+  if (run.updated_at < now - STOPPED_RUN_WINDOW_MS) return null;
+  const stop = deployStopOf(run);
+  // A run a person queued to resume is theirs to finish.
+  if ((!stop && !mergedOutside(run)) || run.resume_queued) return null;
+  const commit = await commitBySha(ctx, repository, run.merge!.sha);
+  if (!commit?.main_at) return null;
+  if (d && !(sameSha(d.sha, commit.sha) || (d.cut_at != null && commit.main_at <= d.cut_at))) return null;
+  const files = commit.files?.map((f) => f.filename) ?? null;
+  const at = { sha: commit.sha, main_at: commit.main_at, merged_at: commit.main_at };
+  const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, run.user_id, w), repository, at, files);
+  if (reach && reach.state !== "live") return null;
+  // No reach is live once on main only when no target at all takes the change out: targets its owner cannot read
+  // still decide, and say nothing, as the run's own wait keeps waiting when no target can answer (awaitDeploy).
+  if (!reach && (await reachOf(ctx, async () => true, repository, at, files))) return null;
+  const graph = await runWorkflowOf(ctx, run);
+  const prefix = stop ?? (graph ? deployPrefixOf(graph as unknown as GraphShape) : null);
+  const to = graph && prefix ? liveExitOf(graph as unknown as GraphShape, prefix) : null;
+  if (!to) return null;
+  const live = reach?.targets.filter((t) => t.state === "live" && t.deploy) ?? [];
+  const line = live.length ? `Live: ${commit.sha.slice(0, 7)} on ${live.map((t) => `${t.target} ${t.deploy!.short_id}`).join(", ")}.` : `Live: ${commit.sha.slice(0, 7)} is on main, and no deploy target takes it out.`;
+  return { stop, graph, prefix: prefix!, to, line };
+}
+
+/** Complete one stopped run at Live when its merge is live on every target it touches (runLiveAt). True when it completed the run. */
+async function completeRunIfLive(ctx: any, run: Doc<"workflow_runs">, repository: string, d: Doc<"deploys"> | null, now: number): Promise<boolean> {
+  const at = await runLiveAt(ctx, run, repository, d, now);
+  if (!at) return false;
+  const { stop, graph, prefix, to, line } = at;
+  const patch = liveRunPatch(run, prefix, to, line, now);
+  await ctx.db.patch(run._id, { ...patch, fail_reason: undefined, updated_at: now });
+  const task = run.task_id ? await ctx.db.get(run.task_id) : null;
+  if (task) {
+    // The stop marked the task blocked with its reason (settleRunTask); that reason no longer stands.
+    await clearStopBlocker(ctx, task, run.fail_reason, now);
+    await settleRunTask(ctx, { ...run, ...patch }, "completed", undefined, now);
+  }
+  const how = stop ? "It had stopped at Deploy; a later deploy took the change live." : `It had ended before its merge, and its pull request was merged outside it${run.merge!.by ? ` by ${run.merge!.by}` : ""}; deploys took the change live.`;
+  await tellStoppedSession(ctx, run, task, graph?.label || graph?.name || "change", line, how, run.workspace ?? "");
+  return true;
+}
+
+/** Drop the blocker a run's stop left on its task (settleRunTask), when the task still names that stop. */
+async function clearStopBlocker(ctx: any, task: Doc<"tasks">, failReason: string | undefined, now: number): Promise<void> {
+  if (!failReason || task.execution_concerns !== failReason) return;
+  await patchTask(ctx, task, { execution_concerns: undefined, ...(task.execution_status === "blocked" ? { execution_status: undefined } : {}), updated_at: now });
+}
+
+// ── runs whose pull request someone else merged ──────────────────────────────
+
+export { HANDED_EXIT };
+
+type UnmergedRun = Pick<Doc<"workflow_runs">, "status" | "current_node_id" | "merge">;
+
+/** A run that ended before its own merge: failed at a stop with no merge recorded, or handed to its role. */
+export const endedBeforeMerge = (run: UnmergedRun): boolean =>
+  !run.merge && (run.status === "failed" || (run.status === "completed" && run.current_node_id === HANDED_EXIT));
+
+/** A run paused on a card before its own merge: merging its pull request elsewhere answers the card (recordOutsideMerge). */
+export const pausedBeforeMerge = (run: Pick<Doc<"workflow_runs">, "status" | "merge" | "gate_decision_id">): boolean =>
+  !run.merge && run.status === "paused" && !!run.gate_decision_id;
+
+/** A run that ended before its own merge whose pull request was then merged outside it (recordOutsideMerge). */
+export const mergedOutside = (run: UnmergedRun): boolean =>
+  !!run.merge?.outside && (run.status === "failed" || (run.status === "completed" && run.current_node_id === HANDED_EXIT));
+
+/** The Deploy segment a run's change goes live through: the change flow's own (`deploy`), else the first one it has. */
+export function deployPrefixOf(graph: GraphShape): string | null {
+  const waits = graph.nodes.filter((n) => n.id.endsWith("__wait") && n.script?.includes("await-deploy")).map((n) => n.id.slice(0, -"__wait".length));
+  return waits.includes("deploy") ? "deploy" : waits[0] ?? null;
+}
+
+/** "Merged by someone else: #349 merged as fec4c95 by ashot; going live.", the last words only for a flow that deploys. */
+export const outsideMergeWords = (pr: { number: number }, sha: string, by?: string, deploys = true) =>
+  `Merged by someone else: #${pr.number} merged as ${sha.slice(0, 7)}${by ? ` by ${by}` : ""}${deploys ? "; going live" : ""}.`;
+
+/** Who merged a pull request, as its merge's webhook event recorded the sender (githubWebhooks processPRClosedEvent). */
+async function mergedByOf(ctx: any, pr: Doc<"pull_requests">): Promise<string | undefined> {
+  const event: Doc<"external_events"> | null = await ctx.db.query("external_events").withIndex("by_dedupe_key", (q: any) => q.eq("dedupe_key", `pr_merged:${pr._id}`)).first();
+  return event?.actor_login ?? undefined;
+}
+
+/** The run a merged pull request's merge is recorded on: the newest run on it, when it ended before its own merge. */
+async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number): Promise<Doc<"workflow_runs"> | null> {
+  if (pr.state !== "merged" || !pr.merge_commit_sha) return null;
+  const run: Doc<"workflow_runs"> | null = await ctx.db
+    .query("workflow_runs")
+    .withIndex("by_pr", (q: any) => q.eq("pr.repository", pr.repository).eq("pr.number", pr.number))
+    .order("desc")
+    .first();
+  if (!run || run.resume_queued || run.updated_at < now - STOPPED_RUN_WINDOW_MS) return null;
+  if (endedBeforeMerge(run)) return run;
+  // A card already answered resumes its run, whose Merge station reads the merged pull request itself.
+  if (!pausedBeforeMerge(run)) return null;
+  const card = await ctx.db.get(run.gate_decision_id!);
+  return card?.status === "pending" ? run : null;
+}
+
+/**
+ * A pull request was merged: the newest run on it, when it ended before its own merge (a stop, or handed to its role),
+ * records that merge as made outside it (merge.outside, and who merged it when GitHub said), reads "Merged by someone
+ * else; going live" in place of its stop, drops the blocker its stop left on the task, and completes at Live at once
+ * when deploys already carry the merge (else the deploy that does completes it, completeLiveRuns). A run still running
+ * sees the merge itself (its Merge station reads a merged pull request), and a run that recorded a merge is left alone.
+ * A run paused on a pending card (sd-5438: a person merged on GitHub instead of answering) has the card withdrawn with
+ * these words, which fails the run at its gate, and then records the merge like a stopped one.
+ */
+export async function recordOutsideMerge(ctx: any, pr: Doc<"pull_requests">, named: string | undefined, now = Date.now()): Promise<Id<"workflow_runs"> | null> {
+  let run = await outsideMergeRun(ctx, pr, now);
+  if (!run || !pr.merge_commit_sha) return null;
+  const by = named ?? (await mergedByOf(ctx, pr));
+  const sha = pr.merge_commit_sha.toLowerCase();
+  const merge = {
+    sha, branch: pr.head_ref ?? "", into: pr.base_ref ?? "main", at: pr.merged_at ?? now,
+    pr_url: `https://github.com/${pr.repository}/pull/${pr.number}`, outside: true, ...(by ? { by } : {}),
+  };
+  // A flow with no Deploy segment never goes live: its words say merged, and nothing waits on a deploy.
+  const graph = await runWorkflowOf(ctx, run);
+  const prefix = graph ? deployPrefixOf(graph as unknown as GraphShape) : null;
+  const words = outsideMergeWords(pr, sha, by, !!(prefix && liveExitOf(graph as unknown as GraphShape, prefix)));
+  if (pausedBeforeMerge(run)) {
+    await withdrawWithCard(ctx, (await ctx.db.get(run.gate_decision_id!))!, words, now);
+    run = (await ctx.db.get(run._id)) as Doc<"workflow_runs">;
+  }
+  await ctx.db.patch(run._id, { merge, ...(run.status === "failed" ? { fail_reason: words } : {}), updated_at: now });
+  const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+  if (task) await clearStopBlocker(ctx, task, run.fail_reason, now);
+  const merged = { ...run, merge, ...(run.status === "failed" ? { fail_reason: words } : {}), updated_at: now } as Doc<"workflow_runs">;
+  await completeRunIfLive(ctx, merged, pr.repository, null, now);
+  return run._id;
+}
+
+/**
+ * The failed runs (and the handed ones whose merge was made outside them) that merged a commit a live deploy carries:
+ * the commit at its own sha, and when it is placed on main the commits after its target's previous live deploy and at
+ * or before its cut, found by merge sha. In any workspace (a run of another team on the repository, or a personal
+ * one): whether the change is live for the run is read with its owner's access (runLiveAt).
+ */
+async function runsMergedInto(ctx: any, d: Doc<"deploys">): Promise<Doc<"workflow_runs">[]> {
+  // A run's merge.sha is the full sha its merge pushed; a deploy's own sha may be short, so each is read as a prefix.
+  const shas = new Set<string>([d.sha!.toLowerCase()]);
+  if (d.cut_at != null) {
+    const from = await previousCut(ctx, d);
+    const range: Doc<"commits">[] = await ctx.db
+      .query("commits")
+      .withIndex("by_repository_main", (q: any) => (from != null ? q.eq("repository", d.repository).gt("main_at", from) : q.eq("repository", d.repository)).lte("main_at", d.cut_at))
+      .order("desc")
+      .take(STOPPED_RUN_COMMITS_MAX);
+    for (const c of range) shas.add(c.sha.toLowerCase());
+  }
+  const runs = new Map<string, Doc<"workflow_runs">>();
+  for (const s of shas) {
+    const rows: Doc<"workflow_runs">[] = await ctx.db
+      .query("workflow_runs")
+      .withIndex("by_merge_sha", (q: any) => q.gte("merge.sha", s).lt("merge.sha", `${s}~`))
+      .take(20);
+    for (const r of rows) if ((!r.pr || r.pr.repository === d.repository) && (deployStopOf(r) || mergedOutside(r))) runs.set(String(r._id), r);
+  }
+  return [...runs.values()];
+}
+
+/**
+ * Tell the session that heard the run stop (the one its runner's end message reached, found by that send's client
+ * id) that the run is over at Live, once. The run's subject, whose change it was, is the one retired when nothing is
+ * left for it, never whichever session heard the stop: its daemon is asked (retireOnLive.retireSessionOnLive), and when
+ * the subject is the one to tell, that judgment sends the tell, at once if it is kept, else once the ask's time is up
+ * if it stays. A killed session is left alone, and a stop that reached nobody tells nobody.
+ */
+async function tellStoppedSession(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null, flow: string, line: string, how: string, workspace: string): Promise<void> {
+  const subject: Doc<"conversations"> | null = run.primary_conversation_id ? await ctx.db.get(run.primary_conversation_id) : null;
+  const named = runSenderName(flow, task?.short_id).replace(/^the /, "The ");
+  // The deploy's line opens with "Live:" itself: the end is said once.
+  const content = `${named} is over: ${/^Live:/.test(line) ? line : `Live. ${line}`} ${how} Nothing more is waiting on this session for it.`;
+  // From the run, as its runner's own messages are: its session when it has one, else the run by the name the runner
+  // signs with (runSender.ts).
+  const from = subject ? await distinctShortRef(ctx, subject) : "unknown";
+  const tell = { content: formatSessionMessage(from, content, subject ? {} : { name: runSenderName(flow, task?.short_id) }), client_id: `run:${run._id}:live`, from_user_id: run.user_id };
+  const told = await stopHeardBy(ctx, run, task);
+  const subjectHeard = !!subject && !!told && String(told._id) === String(subject._id);
+  // Retiring is behind the team's retire_on_live flag; off, the session that heard the stop is told, as before it.
+  const retiring = !!subject && !subject.inbox_killed_at && (await workspaceKeyHasFeature(ctx, workspace, "retire_on_live"));
+  // Judged in its own transaction: the judgment reads the subject's commits and edits, so a deploy completing many
+  // runs would otherwise read them all in this one, past its limits, and complete none.
+  if (retiring && subject) await ctx.scheduler.runAfter(0, internal.retireOnLive.retireSessionOnLive, { conversation: subject._id, workspace, ...(subjectHeard ? { tell } : {}) });
+  if (!told || (subjectHeard && retiring)) return;
+  // A send refused (a hosted session the run's owner does not own) leaves the run completed all the same.
+  await enqueuePendingMessage(ctx, told, run.user_id, { content: tell.content, client_id: tell.client_id }).catch(() => {});
+}
+
+/** The live session that heard the run stop and has not yet heard it is over, or null. */
+async function stopHeardBy(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null): Promise<Doc<"conversations"> | null> {
+  const candidates = [run.spawner_conversation_id, run.primary_conversation_id, task?.created_from_conversation, ...(task?.conversation_ids ?? []).slice(-5)];
+  const ended = `run:${run._id}:end:`;
+  for (const id of new Set(candidates.filter(Boolean).map(String))) {
+    const told = await ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", id).gte("client_id", ended).lt("client_id", `${ended}~`)).first();
+    if (!told) continue;
+    const again = await ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", id).eq("client_id", `run:${run._id}:live`)).first();
+    const conversation = await ctx.db.get(id);
+    return again || !conversation || conversation.inbox_killed_at ? null : conversation;
+  }
+  return null;
+}
+
+/** completeLiveRuns, after the write that took the deploy live (deploys.ts onDeployStatus). */
+export const completeRunsOnLive = internalMutation({
+  args: { deploy: v.id("deploys") },
+  handler: async (ctx, args) => ({ completed: (await completeLiveRuns(ctx, args.deploy)).map(String) }),
+});
+
+/** recordOutsideMerge, after the webhook that saw the pull request merged (githubWebhooks processPRClosedEvent). */
+export const recordOutsideMergeOnPr = internalMutation({
+  args: { pr: v.id("pull_requests"), by: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const pr = await ctx.db.get(args.pr);
+    return { run: pr ? String((await recordOutsideMerge(ctx, pr, args.by)) ?? "") || null : null };
+  },
+});
+
+/**
+ * The runs whose pull request was merged outside them before recordOutsideMerge existed (ct-102786's #349), healed as
+ * the webhook would have, and the runs that recorded such a merge, or stopped at Deploy (deployStopOf), but did not
+ * complete at Live though deploys carry it, and names who merged a run's recorded outside merge when the merge's event
+ * says and the record does not. Idempotent: a run that completed at Live is never healed again. A dry run by
+ * default; one page of runs of `status` (failed; completed: a Deploy stop whose runner lost the exit's stop; or paused on a card),
+ * newest first, and with `auto` each page schedules the next until runs older than the window.
+ *   packages/convex/run.sh deployCarries:healOutsideMerges '{"dry": false, "auto": true}'
+ *   packages/convex/run.sh deployCarries:healOutsideMerges '{"dry": false, "auto": true, "status": "completed"}'
+ *   packages/convex/run.sh deployCarries:healOutsideMerges '{"dry": false, "auto": true, "status": "paused"}'   (a run paused on its card)
+ */
+export const healOutsideMerges = internalMutation({
+  args: { dry: v.optional(v.boolean()), auto: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())), status: v.optional(v.union(v.literal("failed"), v.literal("completed"), v.literal("paused"))) },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const dry = args.dry !== false;
+    const status = args.status ?? "failed";
+    const res = await ctx.db.query("workflow_runs").withIndex("by_status", (q: any) => q.eq("status", status)).order("desc").paginate({ cursor: args.cursor ?? null, numItems: 200 });
+    const healed: string[] = [];
+    const named: string[] = [];
+    for (const run of res.page as Doc<"workflow_runs">[]) {
+      if (!run.pr || run.updated_at < now - STOPPED_RUN_WINDOW_MS) continue;
+      // A merge recorded outside the run with nobody named (the heal before it read the merge's event): who merged it.
+      if (run.merge?.outside && !run.merge.by) {
+        const pr: Doc<"pull_requests"> | null = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", run.pr!.repository).eq("number", run.pr!.number)).first();
+        const by = pr ? await mergedByOf(ctx, pr) : undefined;
+        if (by) {
+          if (!dry) await ctx.db.patch(run._id, { merge: { ...run.merge, by } });
+          named.push(String(run._id));
+        }
+      }
+      // A merge recorded, or a Deploy stop, while its deploys could not be read as live: completed now if they carry it.
+      if (mergedOutside(run) || deployStopOf(run)) {
+        if (dry ? await runLiveAt(ctx, run, run.pr.repository, null, now) : await completeRunIfLive(ctx, run, run.pr.repository, null, now)) healed.push(String(run._id));
+        continue;
+      }
+      if (!(status === "failed" ? endedBeforeMerge(run) : status === "paused" && pausedBeforeMerge(run))) continue;
+      const pr: Doc<"pull_requests"> | null = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", run.pr!.repository).eq("number", run.pr!.number)).first();
+      if (!pr) continue;
+      // The run a real pass records the merge on, which is the pull request's newest, not always the run this page read.
+      const target = dry ? (await outsideMergeRun(ctx, pr, now))?._id : await recordOutsideMerge(ctx, pr, undefined, now);
+      if (target && !healed.includes(String(target))) healed.push(String(target));
+    }
+    const oldest = (res.page as Doc<"workflow_runs">[]).at(-1)?.created_at ?? 0;
+    const next = res.isDone || oldest < now - 2 * STOPPED_RUN_WINDOW_MS ? null : res.continueCursor;
+    if (next && args.auto) await ctx.scheduler.runAfter(0, internal.deployCarries.healOutsideMerges, { dry: args.dry, auto: true, cursor: next, status });
+    return { dry, read: res.page.length, healed, named, next };
+  },
+});

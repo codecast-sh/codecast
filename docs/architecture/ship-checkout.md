@@ -88,11 +88,44 @@ run = "packages/convex/deploy.sh --typecheck=disable"
 stage = "before_push"
 ```
 
-A deploy step runs in the checkout, so it deploys what the checkout holds,
-edits the pass left out included. For Convex here that is deliberate: sessions
-deploy their uncommitted backend work to test it, and deploying only the
-shipped commit would remove functions they are using. A held group that
-touches deployed paths therefore still reaches the backend.
+Without `flow`, a deploy step runs in the checkout, so it deploys what the
+checkout holds, edits the pass left out included: a held group that touches
+deployed paths still reaches the backend. With `flow`, the flow's Merge runs
+the `before_push` steps from the change rebased onto upstream, before it
+merges (flows.md FL4), and its Deploy sends the targets the change touches.
+
+### Telling the role that guards a path
+
+A repository names paths a role reviews after the fact, and every commit a
+ship lands on them goes to that role as one message:
+
+```toml
+[[ship.notify]]
+role = "prompting"                     # a role handle in the checkout's workspace
+paths = ["prompts/", "lib/budget.json", "fixtures/**/*.json"]   # a directory (trailing slash), a file, a glob
+command = "git ls-files -- '*.prompt'"   # optional: prints more paths, one per line, run at the repository root
+```
+
+After the sweep pushes (or opens its pull request), and after a flow's Land
+lands, `land/guardNotify.ts` sends each role one `/cli/role/wake` per landed
+commit that touches its paths. It runs once the ship has released the
+repository's lease, so no other ship waits on it. The rules are the union of
+the manifest before the change and after it, so a commit that removes or
+narrows a rule still notifies for what it changes. A rule's `command` runs in
+the landed tree, so a commit that edits the list it prints is read by its new
+version; name the file the command reads in `paths` too, and a change to the
+list always notifies. The message names the sha, the guarded files, the
+subject and the sessions whose edits they were: a swept commit's group
+session, a Land run's change session (or each file's writer for a checkout's
+change), else the commit's `Codecast-Session` trailer. Only commits this push
+added count: one a teammate pushed while the sweep retried is theirs. The role
+is looked up in the workspace the checkout reads as at session start
+(`directoryWorkspace`): its folder rule, by path or by repository, so a clone
+on another machine finds the same team; the active team is never read. An
+unreadable rule, a failing command or a role that is not there is a warning in
+the log, and the commit stays landed. A cast that predates `notify` refuses to
+ship a manifest that has it (`shipKeyRefusal`), so add the table once the
+machines that ship the repository run a cast that reads it.
 
 ### A pass through a flow
 
@@ -141,7 +174,35 @@ them, and that state used to block every Convex deploy from the tree.
 A level is all or nothing: one file changed here and upstream without a
 clean three-way merge holds the whole checkout where it is, because moving
 HEAD past a file still at its old base's content is the stale copy above.
-The writer of that file is the one who can unblock it. Once the level has
+A file that already carries upstream's change is kept as it is even when its
+own edit sits beside upstream's hunk, where the merge reads a conflict, but
+only beside hunks where upstream added lines and removed none, or when the
+edit only deletes lines. Beside a hunk where upstream removed lines, an added
+line could be an edited copy of what it removed, which no reading of the lines
+tells from an edit to its neighbour; keeping it would revert upstream's change
+on the next ship with nobody told, so the file holds and reaches a person.
+The writer of a held file is the one who can unblock it: they are told to
+copy upstream's change in and keep their own edit at least one line away
+from it.
+
+A change the change flow froze from this checkout's edits lands from its own
+worktree and leaves those edits here. So Land levels the checkout right after
+its push (`levelAfterLand`, `cast ship land`), while the session that wrote
+them is still awake. Before it does, each file of the change whose disk still
+holds exactly the frozen blob gets that blob recorded as its base in
+`.git/codecast/level-bases.json` (`land/levelBases.ts`). A level then merges
+the file from the frozen blob rather than HEAD's: the disk equals the base,
+so main's rebased copy of the edit is written, where a merge from HEAD's
+content conflicted whenever main had also moved nearby (the Nov 26 freeze
+that held a checkout 723 commits behind for 16 days). A file whose disk is
+anything else keeps HEAD's base, so a base is never a guess, and a file put
+back to HEAD's content takes main's version whatever its base. A base applies
+only once the level's target holds the commit that landed, and is dropped
+once HEAD holds it, whatever moved HEAD there. Every level of the checkout
+reads the record the same way (`levelWithRecord`): the sweep, Land and
+`cast land level`. When another file holds the level at Land, Land
+logs it and the record waits for the sweep, which uses it once that file is
+settled; the writers of the holding file hear through the asks below. Once the level has
 refused on the same files for 30 minutes (`LEVEL_STUCK_FILE_MS`), the
 checkout report asks for help (`land/checkoutReport.ts`, `tellWriters`). It
 groups the conflicting files by the session that wrote each last, as the
@@ -184,6 +245,27 @@ deliver to are kept in the daemon's `checkout-state.json`, so a
 restart neither forgets nor asks again. Merge files already made against the
 same upstream commit are left as they are, since the writer may be resolving
 one.
+
+Writers are often finished sessions, and a finding can sit unread, so a level
+held for an hour (`LEVEL_OWNER_MS`) starts an agent to clear it, once per
+episode and with no card to a person, since nothing it does loses work
+(`startClearer` in `land/checkoutReport.ts`). It is spawned through
+`/cli/spawn` on this machine, in the checkout, nested under the session that
+last wrote a held file, else the newest session with work in the checkout,
+else the newest session that worked in the checkout at all
+(`newestSessionOnMachine`: its folder, a folder under it or a worktree,
+confirmed by the folder each transcript records, since a project dir's name
+cannot tell `~/code/sit` from its sibling `~/code/sit-data`), so its result
+reaches that session and not an inbox. A checkout whose writers are long gone
+is the one most in need of clearing, so it is never skipped for want of a
+writer, nor for transcripts not yet read through; with no such session the
+daemon logs that once and looks again on the backoff. Its brief (`ownerBrief`):
+take main's version of an edit already on main, ask a writer still working to
+settle its own file, and save any other edit as a patch under
+`<git common dir>/codecast/saved/` before writing main's version over it,
+never moving the checkout (no switch, checkout, stash, reset, commit or add),
+then run `cast land level` until it levels. A start that fails is tried again
+after 1, 2, 4 ... minutes.
 
 Known limit: a teammate's session gets no brief. The server delivers this
 machine's messages only to its own user's conversations, so such a writer

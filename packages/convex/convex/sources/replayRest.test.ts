@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { REST_SETTLED_MS, SWEEP_ENDED_MS, SWEEP_MAX_AGE_MS, chainLive, restSettled, settleWhole, sweepLane, sweepPage, sweepQueue, sweepWants, tallyPage } from "./replayRest";
+import { REST_SETTLED_MS, REST_STALLED_HOLD_MS, SWEEP_ENDED_MS, SWEEP_MAX_AGE_MS, chainLive, markStalled, restSettled, settleWhole, sweepLane, sweepPage, sweepQueue, sweepWants, tallyPage } from "./replayRest";
 import { REPLAY_REST_NO_MORE } from "@codecast/shared/contracts/replay";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
@@ -85,6 +85,19 @@ describe("which recording the sweep reads next", () => {
     }, { indexes: schemaIndexes(schema as any) });
     const page = await h(sweepPage)({ db: d }, { source_id: "s1", before: null, cursor: null, now });
     expect(page.next).toMatchObject({ external_id: "rp-q", stalled: true });
+  });
+
+  test("a stalled chain is held for days, not the hour a failure waits, so the sweep stops re-running the part that ran out of memory", async () => {
+    const d = makeFakeDb({
+      event_sources: [{ _id: "s1", workspace: "team:t", owner_user_id: "u1", short_id: "src-1", provider: "posthog", name: "ph", promote: [], status: "active", created_at: 1, updated_at: 1 }],
+      replays: [row("rp-q", 5, { import_rest: { gen: 1, next_blob: 1, blobs: 4, carry_key: "c", updated_at: now - REST_STALL_MS - 1 } })],
+    }, { indexes: schemaIndexes(schema as any) });
+    await h(markStalled)({ db: d }, { replay_id: "rp-q" });
+    const r: any = await d.get("rp-q");
+    expect(r.vendor_refresh_after - Date.now()).toBeGreaterThan(REST_STALLED_HOLD_MS - 60_000);
+    const real = Date.now() + 2 * 3_600_000;
+    expect(sweepWants(r, real)).toBe(false);
+    expect(sweepWants(r, r.vendor_refresh_after + 1)).toBe(true);
   });
 
   test("a short recording that ended today reads before the issue backlog; one still recording, or that PostHog has no more of, does not", async () => {

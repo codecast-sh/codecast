@@ -41,7 +41,7 @@ const factFields = {
   prompting: v.string(),
   size_budget: v.number(),
   watch_days: v.number(),
-  commands: v.object({ check: v.string(), prove: nullableString, eval: nullableString, ship: nullableString }),
+  commands: v.object({ check: v.string(), prove: nullableString, eval: nullableString, ship: nullableString, preview: v.optional(nullableString), preview_down: v.optional(nullableString) }),
   caps: v.object({ cards: v.number(), stations: v.optional(v.record(v.string(), v.number())) }),
   merge: v.optional(v.object({ auto: v.boolean(), method: v.union(v.literal("squash"), v.literal("merge"), v.literal("rebase")) })),
   deploy: v.optional(v.object({

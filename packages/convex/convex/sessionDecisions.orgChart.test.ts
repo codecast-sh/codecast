@@ -2,7 +2,7 @@
 // person its line ends at, never whoever started its seat, and the repair that
 // moves cards areas gave away keeps a handed-up card in a person's queue.
 import { describe, expect, test } from "bun:test";
-import { listForUserCore, recommendCore, rerouteChartedDecisionsCore } from "./sessionDecisions";
+import { listForUserCore, recommendCore, rerouteAreaGivenDecisionsCore } from "./sessionDecisions";
 import { BOSS, OWNER2, NOW, seed, askApproach, seated } from "./testDecisions";
 
 const KIM = "users_kim" as any; // a teammate off every line here, as an area owner would be
@@ -55,7 +55,7 @@ describe("the repair for cards areas gave away", () => {
     for (const i of [...tables.decision_inbox]) await ctx.db.delete(i._id);
     await ctx.db.insert("decision_inbox", { decision_id: row._id, user_id: KIM, status: "pending", created_at: NOW });
 
-    const done = await rerouteChartedDecisionsCore(ctx, false, NOW);
+    const done = await rerouteAreaGivenDecisionsCore(ctx, false, NOW);
     expect(done.moved).toEqual([String(row.short_id)]);
     expect([...tables.session_decisions[0].asked_user_ids].map(String).sort()).toEqual(chain);
     expect(tables.decision_inbox.map((i: any) => String(i.user_id)).sort()).toEqual(chain);

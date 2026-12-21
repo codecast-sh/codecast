@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
-import { applyReactivate, applyRunNow, applyTaskUpdate, claimTask, completeTaskRun, failTaskRun, injectFrame, insertTask, passTaskPrecheck, skipTaskRun } from "./agentTasks";
+import { applyReactivate, applyRunNow, applyTaskUpdate, claimTask, completeTaskRun, failTaskRun, injectFrame, passTaskPrecheck, skipTaskRun } from "./agentTasks";
+import { insertTask } from "./lib/triggerInsert";
 
 // `cast trigger add --precheck ... --precheck-mode changes|state`: the daemon
 // keeps what the gate compares against on the trigger row and hands a waking

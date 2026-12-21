@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { enqueueStartSession, planConversationOwnershipClaim } from "./devices";
+import { planConversationOwnershipClaim } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import { makeFakeDb } from "./testDb";
 
@@ -218,7 +219,24 @@ describe("enqueueStartSession Claude account token", () => {
     });
 
     expect(JSON.parse(db._tables.daemon_commands[0].args).cc_account).toBe("account-a");
+    // The machine chose it, so the daemon may leave it for an account with
+    // room when it is spent (ct-111027).
+    expect(JSON.parse(db._tables.daemon_commands[0].args).cc_account_auto).toBe(true);
     expect(db._tables.conversations[0].cc_account).toBe("account-a");
+  });
+
+  test("a person's --account is sent as theirs, so a spent account is kept and named", async () => {
+    const db = seed([{ name: "account-a", email: "a@x.com", token: { stored_at: 1, expires_at: Date.now() + 60_000 } }]);
+
+    await enqueueStartSession({ db } as any, USER, {
+      conversationId: CONVERSATION,
+      agentType: "claude",
+      ccAccount: "account-b",
+    });
+
+    const args = JSON.parse(db._tables.daemon_commands[0].args);
+    expect(args.cc_account).toBe("account-b");
+    expect(args.cc_account_auto).toBeUndefined();
   });
 
   test("falls back to the keychain when the active account has no live token", async () => {

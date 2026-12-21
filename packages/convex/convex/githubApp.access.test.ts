@@ -199,15 +199,20 @@ describe("the webhook lookup is scoped too", () => {
     // this pins is narrower than "never scan by owner": a lookup that RESOLVES
     // A CREDENTIAL must be scoped.
     //
-    // The scan used to sit inline in matchPRToConversation. It now lives in
-    // resolveTeamForRepository, because push ingest and trigger scoping ask the
-    // same question. That is one named place instead of three inline copies, so
-    // what this test pins is where it lives AND what it is allowed to return.
-    const src = await Bun.file(
+    // The scan lives in resolveTeamForRepository (lib/repoTeam.ts, which
+    // githubWebhooks re-exports), because push ingest, trigger scoping and the
+    // repository lease ask the same question. That is one named place instead
+    // of inline copies, so what this test pins is where it lives AND what it is
+    // allowed to return.
+    const webhooks = await Bun.file(
       new URL("./githubWebhooks.ts", import.meta.url).pathname,
     ).text();
     // Count the CODE form. A bare substring search also matches the comment
     // left where the deleted lookup used to be, which explains the fallback.
+    expect(webhooks.match(/\.withIndex\("by_account_login"/g) ?? []).toHaveLength(0);
+    const src = await Bun.file(
+      new URL("./lib/repoTeam.ts", import.meta.url).pathname,
+    ).text();
     const scans = src.match(/\.withIndex\("by_account_login"/g) ?? [];
     expect(scans.length).toBe(1);
     // The surviving scan must live in the attribution resolver, not near a mint.

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { matchTaskTriggers, nextArmingAfterRun } from "./agentTasks";
+import { matchTaskTriggers } from "./agentTasks";
+import { nextArmingAfterRun } from "./lib/roleRouteUp";
 import { PENDING_EVENTS_CAP } from "@codecast/shared/contracts/ingest";
 
 function trigger(_id: string, event_filter: any, status = "scheduled") {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "./ui/button";
-import { Forward, Link as LinkIcon } from "lucide-react";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { Forward, Link as LinkIcon, Users } from "lucide-react";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "./ui/tooltip";
 import { copyText } from "../lib/copyText";
 import { openForwardToChat } from "../lib/forwardToChat";
@@ -13,6 +13,12 @@ interface SharePopoverProps {
   /** Open on mount: the page was reached by a link to its share control
    *  (a call's `?share=open`, from the room's thread). */
   defaultOpen?: boolean;
+  /** Held open by the host (a ⋯ menu's Share item opens it), with no icon of
+   *  its own: the popover hangs from a hidden anchor where it is placed. */
+  menuOpen?: { open: boolean; onOpenChange: (open: boolean) => void };
+  /** A team session: the whole team owns it and reads it whole, so there is
+   *  no level to pick here (taking ownership is in the owners menu). */
+  teamSession?: boolean;
   isPrivate?: boolean;
   teamVisibility?: string | null;
   hasShareToken: boolean;
@@ -93,6 +99,7 @@ const LINK_ACCESS: SegmentedOption<LinkAccess>[] = [
 ];
 
 export function SharePopover({
+  teamSession = false,
   isPrivate = false,
   teamVisibility,
   hasShareToken,
@@ -113,9 +120,12 @@ export function SharePopover({
   access,
   openRefusal,
   defaultOpen = false,
+  menuOpen,
 }: SharePopoverProps) {
   const chatOn = useTeamFeature("chat");
-  const [isOpen, setIsOpen] = useState(defaultOpen);
+  const [ownOpen, setOwnOpen] = useState(defaultOpen);
+  const isOpen = menuOpen ? menuOpen.open : ownOpen;
+  const setIsOpen = menuOpen ? menuOpen.onOpenChange : setOwnOpen;
   const [isUpdatingLink, setIsUpdatingLink] = useState(false);
 
   const currentMode: VisibilityMode = isPrivate ? "private" : (teamVisibility as VisibilityMode || "full");
@@ -152,6 +162,7 @@ export function SharePopover({
 
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
+      {menuOpen ? <PopoverAnchor asChild><span data-share-anchor aria-hidden className="block size-0" /></PopoverAnchor> : (
       <TooltipProvider>
         <Tooltip>
         <TooltipTrigger asChild>
@@ -185,6 +196,7 @@ export function SharePopover({
         <TooltipContent side="bottom">{tooltipLabel}</TooltipContent>
         </Tooltip>
       </TooltipProvider>
+      )}
       <PopoverContent
         align="end"
         className="w-80 bg-sol-bg border-sol-border p-0 overflow-hidden"
@@ -199,7 +211,13 @@ export function SharePopover({
 
         <div className="px-3.5 pb-3.5 pt-2 space-y-3.5 [&>*+*]:border-t [&>*+*]:border-sol-border/60 [&>*+*]:pt-3.5">
           {access}
-          {canManage && hasTeam && (
+          {teamSession ? (
+            <div className="flex items-center gap-2 text-xs text-sol-text" data-share-team-session>
+              <Users className="w-3.5 h-3.5 text-sol-violet" />
+              <span className="flex-1">Team session</span>
+              <span className="text-sol-text-dim">the whole team reads it</span>
+            </div>
+          ) : canManage && hasTeam && (
             <div className="space-y-2">
               <TeamShareModePicker
                 mode={currentMode}

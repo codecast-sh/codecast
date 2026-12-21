@@ -35,10 +35,11 @@ export async function checkRateLimit(
   userId: Id<"users">,
   endpoint: string,
   limit: number = WRITE_LIMIT,
-  count: number = 1
+  count: number = 1,
+  windowMs: number = WINDOW_MS,
+  now: number = Date.now()
 ): Promise<void> {
-  const now = Date.now();
-  const windowStart = now - WINDOW_MS;
+  const windowStart = now - windowMs;
   const shards = rateLimitShards(limit);
   const shard = shards === 1 ? 0 : Math.floor(Math.random() * shards);
   const key = rateLimitShardKey(endpoint, shard);
@@ -70,7 +71,7 @@ export async function checkRateLimit(
   }
 
   if (existing.request_count + count - 1 >= shardLimit) {
-    const secondsRemaining = Math.ceil((existing.window_start + WINDOW_MS - now) / 1000);
+    const secondsRemaining = Math.ceil((existing.window_start + windowMs - now) / 1000);
     throw new RateLimitError(
       `Rate limit exceeded. Please wait ${secondsRemaining} seconds before retrying.`
     );
@@ -79,4 +80,16 @@ export async function checkRateLimit(
   await ctx.db.patch(existing._id, {
     request_count: existing.request_count + count,
   });
+}
+
+/** Give back one count taken at `takenAt`, for work that turned out to cost
+ *  nothing. A window opened since never held it. Only for a limit low enough
+ *  to keep one counter row (rateLimitShards). */
+export async function refundRateLimit(ctx: MutationCtx, userId: Id<"users">, endpoint: string, takenAt: number): Promise<void> {
+  const row = await ctx.db
+    .query("rate_limits")
+    .withIndex("by_user_endpoint", (q) => q.eq("user_id", userId).eq("endpoint", endpoint))
+    .first();
+  if (!row || row.window_start > takenAt || row.request_count <= 0) return;
+  await ctx.db.patch(row._id, { request_count: row.request_count - 1 });
 }

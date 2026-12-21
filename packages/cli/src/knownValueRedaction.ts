@@ -1,35 +1,27 @@
-// Redaction by known value: the second half of transcript redaction.
+// Redaction by known value, the second half of transcript redaction.
 //
-// secretRedaction.ts catches secrets by SHAPE (vendor prefixes, PEM blocks,
-// `NAME_SECRET=…` assignments). A secret with no recognizable shape (a random
-// password, an internal service token) passes those patterns untouched. This
-// module closes that gap the way Delta does: the daemon collects the real
-// secret values present on this machine (its environment, codecast's own
-// config, the standard credential files, and the .env files of live sessions'
-// working directories), plus every Vault value its user can read
-// (secrets/redactionSource.ts), and replaces every exact occurrence before a
-// transcript syncs.
+// secretRedaction.ts catches secrets by SHAPE. A secret with none (a random
+// password, an internal token) passes it, so the daemon collects the secret
+// values on this machine (its environment, codecast's config, the standard
+// credential files, the .env files of live sessions' cwds) plus every Vault
+// value its user can read (secrets/redactionSource.ts), and replaces every
+// exact occurrence before a transcript syncs.
 //
 // Rules:
-//  - Values live only in memory. Nothing here logs, persists or sends a value;
-//    log lines name sources and counts only.
-//  - Only the files listed in CREDENTIAL_FILES, codecast's config dir, and
-//    `.env` / `.env.*` in a tracked cwd (and its git root) are ever read.
-//  - Length floors keep common words from being "secrets": 8 chars minimum,
-//    12 when the value is all digits, 16 when it is letters only (a plain word
-//    or identifier like `development` or `postgres_user`). A Vault value skips
-//    them and needs only SECRET_REDACTION_MIN: a person put it there, which says it
-//    is secret whatever its shape.
-//  - Each value is matched as written and as a JSON string carries it (once
-//    and twice escaped), since tool call input syncs JSON-stringified and a
-//    quote, backslash or newline inside a value would otherwise hide it. A
-//    Vault value is also matched base64 and base64url encoded at each byte
-//    alignment (inside a Basic auth header, `user:pass` and all) and
-//    percent-encoded (a URL's userinfo), since verbose clients under
-//    `cast vault run` print it that way. An encoded form needs MIN_LENGTH.
-//  - Matches are exact, longest first, never overlapping, and each becomes
-//    `[redacted:known]` or `[redacted:known:NAME]`. A value that occurs inside
-//    a marker is dropped, so a second pass is a no-op.
+//  - Values live only in memory. Logs name sources and counts, never a value.
+//  - Only CREDENTIAL_FILES, codecast's config dir, and `.env` / `.env.*` in a
+//    tracked cwd (and its git root) are read.
+//  - Length floors keep words from being "secrets": 8 chars, 12 if all digits,
+//    16 if letters only (`development`, `postgres_user`). A Vault value needs
+//    only SECRET_REDACTION_MIN: a person put it there.
+//  - Each value matches as written and JSON-escaped once and twice (tool input
+//    syncs stringified). A Vault value also matches base64 and base64url at
+//    each byte alignment (Basic auth) and percent-encoded (URL userinfo), as
+//    verbose clients under `cast vault run` print it. Encoded forms need
+//    MIN_LENGTH.
+//  - Matches are exact, longest first, non-overlapping, and become
+//    `[redacted:known]` or `[redacted:known:NAME]`. A value inside a marker is
+//    dropped, so a second pass is a no-op.
 //
 // The store is empty until the daemon calls startKnownValueRedaction, so
 // redactKnownValues is a pass-through in every other process.
@@ -38,6 +30,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mapLimit } from "@codecast/shared/async";
 import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv } from "@codecast/shared/contracts/secretRules";
+
+export const extraSecrets: { of: (() => string[]) | null } = { of: null };
 
 /** `vault`: a Vault value, held to SECRET_REDACTION_MIN only (qualifiesAsKnownValue). */
 export type KnownValue = { value: string; name?: string; vault?: true };
@@ -154,6 +148,27 @@ export function collectFromProviderKeys(text: string): KnownValue[] {
   try { parsed = JSON.parse(text); } catch { return out; }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
   for (const [id, v] of Object.entries(parsed)) if (typeof v === "string") add(out, v, `${id}-key`);
+  return out;
+}
+
+/** ~/.codecast/access-headers.json: `{ servers: { origin: [{ name, value }] } }`, every value an access proxy credential. */
+export function collectFromAccessHeaders(text: string): KnownValue[] {
+  const out: KnownValue[] = [];
+  let parsed: any;
+  try { parsed = JSON.parse(text); } catch { return out; }
+  // Read as written, not validated: a value that fails the send-time rules is still a secret to keep out of a sync.
+  for (const rows of Object.values(parsed?.servers ?? {})) {
+    if (Array.isArray(rows)) for (const row of rows) if (typeof row?.value === "string") add(out, row.value, String(row?.name ?? "access-header"));
+  }
+  return out;
+}
+
+/** ~/.codecast/client-certs.json: `{ servers: { origin: { cert, key } or { p12 }, passphrase? } }`, every passphrase opens a private key. The rest is file paths. */
+export function collectFromClientCerts(text: string): KnownValue[] {
+  const out: KnownValue[] = [];
+  let parsed: any;
+  try { parsed = JSON.parse(text); } catch { return out; }
+  for (const row of Object.values(parsed?.servers ?? {}) as any[]) if (typeof row?.passphrase === "string") add(out, row.passphrase, "client-cert-passphrase");
   return out;
 }
 
@@ -424,6 +439,8 @@ export class KnownValueStore {
     const files = CREDENTIAL_FILES.map(({ rel, collect }) => ({ file: path.join(this.src.home, rel), collect }));
     files.push({ file: path.join(this.src.configDir, "config.json"), collect: collectFromJson });
     files.push({ file: path.join(this.src.configDir, "provider-keys.json"), collect: collectFromProviderKeys });
+    files.push({ file: path.join(this.src.configDir, "access-headers.json"), collect: collectFromAccessHeaders });
+    files.push({ file: path.join(this.src.configDir, "client-certs.json"), collect: collectFromClientCerts });
     for (const list of this.envFiles.values()) for (const file of list) files.push({ file, collect: collectFromDotenv });
     return files;
   }
@@ -502,6 +519,7 @@ export class KnownValueStore {
     for (const { value, name } of this.src.vault?.values() ?? []) add(values, value, name, true);
     values.push(...collectFromEnv(this.src.env()));
     for (const secret of this.src.codecastSecrets?.() ?? []) add(values, secret, "codecast");
+    for (const secret of extraSecrets.of?.() ?? []) add(values, secret, "codecast");
     const seen = new Set<string>();
     for (const { file, collect } of this.files()) {
       seen.add(file);
@@ -601,6 +619,9 @@ export function startKnownValueRedaction(src: KnownValueSources): KnownValueStor
   }
   return store;
 }
+
+export const stopKnownValueRedaction = () => { store?.stop(); store = null; };
+export const rebuildKnownValues = () => store?.rebuild();
 
 /** Tell the running store about a session's working directory. No-op outside the daemon. */
 export function trackKnownValueCwd(cwd: string | undefined | null): void {

@@ -31,8 +31,6 @@ const PUBLIC_CROSS_TEAM = new Map<string, string>([
   ["teams.ts:getUserTeams", "the caller's team list itself; every row is a team"],
   ["teams.ts:getUserTeamsV2", "the caller's team list itself; every row is a team"],
   ["users.ts:getTeamsForCLI", "the caller's team list for the CLI; every row is a team"],
-  ["threads.ts:unreadByWorkspace", "an unread badge per workspace; each row carries team_id"],
-  ["calls.ts:getCallConfig", "which of the caller's teams have calls on; keyed by team id"],
   ["calls.ts:getLiveRooms", "huddles the caller may join in any team; rooms are team-keyed, session titles gated per room"],
   ["anchors.ts:listAnchors", "the workspace agents the caller can reach; each row names its scope and team"],
   ["accountPool.ts:listPool", "shared Claude accounts across the caller's teams; each share carries its team"],
@@ -52,6 +50,8 @@ const SESSION_CROSS_TEAM = new Map<string, string>([
   ["conversations.ts:resolveReadScope", "walks every team only on an explicit all-teams ask; rows labelled by workspaceOf/teamNameOf"],
   ["calls.ts:getLiveRooms", "reads a session only for its room title, after the per-room membership check"],
   ["anchors.ts:listAnchors", "reads each anchor's own seat session for its place, not team content"],
+  ["sessionOwners.ts:teamOwnerRowsForUser", "the team sessions the caller owns as a member of each team (an owner's inbox spans workspaces, as person owner rows do); each row carries team_owner_team_id"],
+  ["priorityPassSweep.ts:sweepCandidates", "internal cron, returns no content: walks a member's teams only to pick the one flagged team that sweeps their personal pair, and reads only that member's own activity"],
 ]);
 
 function convexSources(): Array<{ file: string; src: string }> {

@@ -65,10 +65,32 @@ export interface MachineResourceSnapshot {
   limitations: string[];
   /** Set when the process list is older than the sample: the capture timed out and the server kept the last list it had, captured at this time. */
   processesAt?: number;
+  /** The typecheck asks waiting here for a watcher slot, in the order they are served (cli checkCapacity listQueue). Absent: none. */
+  waitingJobs?: WaitingJob[];
 }
+
+/** One ask waiting on a machine: a `cast check` waiting for a typecheck watcher slot. */
+export interface WaitingJob {
+  kind: "typecheck";
+  project: string;
+  /** The asking session's conversation, when it ran inside one. */
+  conversationId?: string;
+  /** When it joined the queue. */
+  at: number;
+}
+
+/** The most waiting asks one report carries. */
+export const WAITING_JOBS_LIMIT = 32;
 
 export const RESOURCE_PROCESS_LIMIT = 256;
 export const RESOURCE_HISTORY_LIMIT = 120;
+
+/**
+ * How long a press of "Park idle sessions" on an overload alert stays live.
+ * The daemon acts on a request no older than this (it hears it in a report
+ * answer, within a minute), and the button reads as requested for as long.
+ */
+export const IDLE_PARK_REQUEST_FRESH_MS = 30 * 60_000;
 export const RESOURCE_STALE_MS = 120_000;
 
 /** CPU use at which a machine counts as busy: the overload alert's bar, and what a machine chip warns at. */
@@ -81,6 +103,13 @@ export function cpuBusy(p: { cpuPercent?: number }): boolean {
 // How long a reason must hold before it counts as an incident. Short spikes
 // (a build, a test run, an agent fan-out) are normal work, not something to act on.
 const SUSTAIN_MS = 3 * 60_000;
+
+// The widest gap between two stored points that still continues an incident.
+// The daemon samples every 30 s and the server stores at most one report a
+// minute (RESOURCE_REPORT_MIN_MS), so stored points land 60, 90 or (one report
+// lost) 120 s apart. At 90 s the bar sat on the ordinary cadence: a gap of
+// 90,013 ms broke a continuous incident into "new" ones (jb-m2-pro, 2026-12-10).
+const MAX_POINT_GAP_MS = 150_000;
 
 export interface ResourceIncident {
   level: "elevated" | "critical";
@@ -104,7 +133,7 @@ export function sustainedResourcePressure(points: ResourcePoint[], now: number):
   let high: ResourcePoint[] = [], recovery: ResourcePoint[] = [];
   let previous: ResourcePoint | undefined;
   for (const point of recent) {
-    if (previous && point.at - previous.at > 90_000) { incident = null; high = []; recovery = []; }
+    if (previous && point.at - previous.at > MAX_POINT_GAP_MS) { incident = null; high = []; recovery = []; }
     previous = point;
     const why = reason(point);
     if (!incident) {

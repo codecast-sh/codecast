@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { withPrParts } from "./lib/prParts";
 import { getFunctionName } from "convex/server";
 import { apply, refresh } from "./prDetails";
 import { webGet } from "./pull_requests";
@@ -36,7 +37,7 @@ function harness(overrides: Record<string, unknown> = {}, user: string | null = 
       return (apply as any)._handler(ctx, args);
     },
   };
-  return { ctx, db, calls, row: () => db._tables.pull_requests[0] };
+  return { ctx, db, calls, row: () => withPrParts(ctx, db._tables.pull_requests[0]) };
 }
 
 describe("PR detail refresh through the authenticated action, GitHub reader and stored row", () => {
@@ -52,8 +53,8 @@ describe("PR detail refresh through the authenticated action, GitHub reader and 
         ]);
       }) as typeof fetch;
       await (refresh as any)._handler(ctx, { pr_id: "pr1", section: "commits" });
-      expect(row().commits.map((c: any) => c.message)).toEqual(["First", "Second"]);
-      expect(row().commits_count).toBe(2);
+      expect((await row()).commits.map((c: any) => c.message)).toEqual(["First", "Second"]);
+      expect((await row()).commits_count).toBe(2);
     });
   }
 
@@ -66,8 +67,8 @@ describe("PR detail refresh through the authenticated action, GitHub reader and 
       } : { total_count: 1, statuses: [{ context: "Deploy", state: "success", target_url: "https://example.com/deploy" }] });
     }) as typeof fetch;
     await (refresh as any)._handler(ctx, { pr_id: "pr1", section: "checks" });
-    expect(row().checks.map((c: any) => [c.name, c.conclusion])).toEqual([["Tests", "failure"], ["Deploy", "success"]]);
-    expect(row().checks_state).toBe("failure");
+    expect((await row()).checks.map((c: any) => [c.name, c.conclusion])).toEqual([["Tests", "failure"], ["Deploy", "success"]]);
+    expect((await row()).checks_state).toBe("failure");
   });
 
   test("a successful empty check response is persisted as empty", async () => {
@@ -76,8 +77,8 @@ describe("PR detail refresh through the authenticated action, GitHub reader and 
       preconnect: originalFetch.preconnect,
     });
     await (refresh as any)._handler(ctx, { pr_id: "pr1", section: "checks" });
-    expect(row().checks).toEqual([]);
-    expect(row().checks_state).toBe("none");
+    expect((await row()).checks).toEqual([]);
+    expect((await row()).checks_state).toBe("none");
   });
 
   for (const user of [null, "stranger"]) {
@@ -96,7 +97,7 @@ describe("PR detail refresh through the authenticated action, GitHub reader and 
       ? new Response("Resource not accessible by integration", { status: 403 })
       : Response.json({ total_count: 0, statuses: [] })) as typeof fetch;
     await expect((refresh as any)._handler(ctx, { pr_id: "pr1", section: "checks" })).rejects.toThrow("403");
-    expect(row().checks).toEqual(cached);
+    expect((await row()).checks).toEqual(cached);
   });
 
   test("a push during the fetch cannot attach old checks to the new head", async () => {
@@ -106,7 +107,7 @@ describe("PR detail refresh through the authenticated action, GitHub reader and 
       return Response.json({ total_count: 0, check_runs: [], statuses: [] });
     }, { preconnect: originalFetch.preconnect });
     await expect((refresh as any)._handler(ctx, { pr_id: "pr1", section: "checks" })).rejects.toThrow("changed while loading");
-    expect(row().checks).toBeUndefined();
+    expect((await row()).checks).toBeUndefined();
   });
 
   test("a check webhook arriving during a read wins, and known trigger labels survive", async () => {
@@ -118,8 +119,8 @@ describe("PR detail refresh through the authenticated action, GitHub reader and 
       { name: "Tests", external_id: "1", suite_id: "8", status: "in_progress", updated_at: 0 },
       { name: "Lint", external_id: "2", status: "completed", conclusion: "success", updated_at: 0 },
     ] });
-    expect(row().checks.find((c: any) => c.name === "Tests")).toMatchObject({ conclusion: "success", event: "push" });
-    expect(row().checks.find((c: any) => c.name === "Lint").event).toBe("pull_request");
+    expect((await row()).checks.find((c: any) => c.name === "Tests")).toMatchObject({ conclusion: "success", event: "push" });
+    expect((await row()).checks.find((c: any) => c.name === "Lint").event).toBe("pull_request");
   });
 });
 

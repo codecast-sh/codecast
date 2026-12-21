@@ -262,31 +262,31 @@ describe("cast ship checkout, direct mode", () => {
 
   test("a big genuine edit with a stale hunk inside is held and names the commit it reverts; a partial removal from a new file ships", async () => {
     const base = Array.from({ length: 20 }, (_, i) => `export const l${i} = ${i};`);
-    const w = world({ "outreach.ts": base.join("\n") + "\n" }, DIRECT);
+    const w = world({ "server.ts": base.join("\n") + "\n" }, DIRECT);
     const { shared } = w;
     // Upstream replaces one line and inserts a block; another commit creates a file.
     const upstreamVersion = [...base.slice(0, 5), `export const l5 = "prospect";`, ...base.slice(6, 11), "export function prospect() {", "  return findPeopleOutsideNetwork();", "}", ...base.slice(11)];
-    w.upstream({ "outreach.ts": upstreamVersion.join("\n") + "\n" }, "feat: cockpit prospecting");
+    w.upstream({ "server.ts": upstreamVersion.join("\n") + "\n" }, "feat: cockpit prospecting");
     const fresh = Array.from({ length: 5 }, (_, i) => `export const fresh${i} = ${i};`);
     w.upstream({ "fresh.ts": fresh.join("\n") + "\n" }, "feat: fresh file");
     sh(shared, "pull", "-q", "--rebase");
     // A session's large real edit, written on top of the version before the prospecting commit.
     const edited = base.map((l, i) => (i % 3 === 0 && i !== 5 ? l.replace(" = ", " = 100 + ") : l));
-    write(shared, "outreach.ts", [...edited, ...Array.from({ length: 20 }, (_, i) => `export const market${i} = ${i};`)].join("\n") + "\n");
+    write(shared, "server.ts", [...edited, ...Array.from({ length: 20 }, (_, i) => `export const market${i} = ${i};`)].join("\n") + "\n");
     // A real edit to the new file: two of its lines go, one is added.
     write(shared, "fresh.ts", [...fresh.slice(0, 3), "export const fresher = 1;"].join("\n") + "\n");
-    transcript("sess-h", "jx7hhhhhhhhhhhhhhhhhhhhhhhhhhhhh", [edit(shared, "outreach.ts", 30_000), edit(shared, "fresh.ts", 20_000)]);
+    transcript("sess-h", "jx7hhhhhhhhhhhhhhhhhhhhhhhhhhhhh", [edit(shared, "server.ts", 30_000), edit(shared, "fresh.ts", 20_000)]);
 
     const plan = await makePlan(shared, {});
     const stale = plan.groups.find((g) => g.id === "stale")!;
-    expect(stale.paths).toEqual(["outreach.ts"]);
-    expect(stale.note).toMatch(/outreach\.ts: undoes 2 hunk\(s\) of 1 later commit\(s\).*feat: cockpit prospecting/);
+    expect(stale.paths).toEqual(["server.ts"]);
+    expect(stale.note).toMatch(/server\.ts: undoes 2 hunk\(s\) of 1 later commit\(s\).*feat: cockpit prospecting/);
     expect(plan.groups.find((g) => g.id === "s:jx7hhhh")!.paths).toEqual(["fresh.ts"]);
 
     const r = await runPlan(plan);
     expect(r.reason).toBeUndefined();
     expect(r.ok).toBe(true);
-    expect(w.originFile("outreach.ts")).toContain("findPeopleOutsideNetwork");
+    expect(w.originFile("server.ts")).toContain("findPeopleOutsideNetwork");
     expect(w.originFile("fresh.ts")).toContain("fresher");
   });
 
@@ -348,5 +348,88 @@ describe("cast ship checkout, upstream moves mid-ship", () => {
     expect(sh(shared, "rev-parse", "HEAD")).toBe(sh(path.join(shared, "..", "origin.git"), "rev-parse", "main"));
     expect(read(shared, "raced.ts")).toBe("raced\n");
     expect(r.commits[0].sha).toBe(sh(path.join(shared, "..", "origin.git"), "rev-parse", "main"));
+  });
+});
+
+/** The CLI's call as the guard notice uses it: the folder's workspace, its org tree with @prompting, and the wakes. */
+function notifyPost() {
+  const wakes: Array<{ role_id: string; message: string }> = [];
+  const routes: string[] = [];
+  const post = async (route: string, body: Record<string, unknown>) => {
+    routes.push(route);
+    if (route === "/cli/teams/projects") return { projects: [], mappings: [] };
+    if (route === "/cli/workflows/workspace-facts") return null;
+    if (route === "/cli/org/roles") return { roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] };
+    if (route === "/cli/role/wake") { wakes.push(structuredClone(body) as { role_id: string; message: string }); return { short_id: "jx7role" }; }
+    throw new Error(`unexpected route ${route}`);
+  };
+  return { post, wakes, routes };
+}
+
+const GUARDED = `[ship]\nmode = "direct"\ncheck = "true"\ntests = false\n\n[[ship.notify]]\nrole = "@prompting"\npaths = ["prompts/"]\ncommand = "printf 'lib/budget.json\\\\n'"\n`;
+
+describe("cast ship checkout tells the role that guards the files it lands", () => {
+  test("a sweep that commits a guarded path sends the role one message naming the landed sha, the files and the session", async () => {
+    const w = world({ "prompts/broker.njk": "v1\n", "lib/budget.json": "{}\n", "app.ts": "1\n" }, GUARDED);
+    const { shared } = w;
+    write(shared, "prompts/broker.njk", "v2\n");
+    write(shared, "lib/budget.json", "{\"words\": 900}\n");
+    write(shared, "app.ts", "2\n");
+    transcript("sess-g", "jx7gggggggggggggggggggggggggggggg", [edit(shared, "prompts/broker.njk", 30_000), edit(shared, "lib/budget.json", 25_000)]);
+    transcript("sess-h", "jx7hhhhhhhhhhhhhhhhhhhhhhhhhhhhhh", [edit(shared, "app.ts", 20_000)]);
+    const plan = await makePlan(shared, { roster: async () => [{ short_id: "jx7gggg", title: "Tighten the broker prompt", work_state: "idle" }, { short_id: "jx7hhhh", title: "Bump the app", work_state: "idle" }] });
+    const n = notifyPost();
+    const r = await runPlan(plan, { post: n.post });
+    expect(r.reason).toBeUndefined();
+    expect(r.ok).toBe(true);
+    const guarded = r.commits.find((c) => c.group === "s:jx7gggg")!;
+    expect(sh(path.join(shared, "..", "origin.git"), "merge-base", "--is-ancestor", guarded.sha, "main")).toBe("");
+    expect(n.wakes).toHaveLength(1);
+    expect(n.wakes[0].role_id).toBe("role_prompting");
+    expect(n.wakes[0].message).toContain(guarded.sha);
+    expect(n.wakes[0].message).toContain("- lib/budget.json\n- prompts/broker.njk");
+    expect(n.wakes[0].message).toContain("jx7gggg (Tighten the broker prompt)");
+    expect(n.wakes[0].message).not.toContain("app.ts");
+  });
+
+  test("a commit that edits a guarded path and drops the rule guarding it in the same commit still notifies", async () => {
+    const w = world({ "prompts/broker.njk": "v1\n", "app.ts": "1\n" }, GUARDED);
+    const { shared } = w;
+    write(shared, "prompts/broker.njk", "v2\n");
+    write(shared, ".codecast/workspace.toml", GUARDED.slice(0, GUARDED.indexOf("[[ship.notify]]")));
+    transcript("sess-d", "jx7ddddddddddddddddddddddddddddddd", [edit(shared, "prompts/broker.njk", 30_000), edit(shared, ".codecast/workspace.toml", 25_000)]);
+    const n = notifyPost();
+    const r = await runPlan(await makePlan(shared, {}), { post: n.post });
+    expect(r.reason).toBeUndefined();
+    expect(r.commits).toHaveLength(1);
+    expect(sh(shared, "show", `${r.commits[0].sha}:.codecast/workspace.toml`)).not.toContain("ship.notify");
+    expect(n.wakes).toHaveLength(1);
+    expect(n.wakes[0].message).toContain(r.commits[0].sha);
+    expect(n.wakes[0].message).toContain("- prompts/broker.njk");
+  });
+
+  test("a sweep that touches no guarded path sends nothing", async () => {
+    const w = world({ "prompts/broker.njk": "v1\n", "app.ts": "1\n" }, GUARDED);
+    const { shared } = w;
+    write(shared, "app.ts", "2\n");
+    transcript("sess-q", "jx7qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", [edit(shared, "app.ts", 20_000)]);
+    const n = notifyPost();
+    const r = await runPlan(await makePlan(shared, {}), { post: n.post });
+    expect(r.ok).toBe(true);
+    expect(n.wakes).toEqual([]);
+    expect(n.routes).toEqual([]);
+  });
+
+  test("a guarded commit someone else pushed while the sweep ran is not reported as the sweep's", async () => {
+    const race = `${GUARDED}\n[[ship.deploy]]\nname = "race"\nrun = "cd ../other && git pull -q origin main && echo v9 > prompts/broker.njk && git add -A && git -c user.name=t -c user.email=t@t commit -qm 'raced in' && git push -q origin main"\nstage = "before_push"\n`;
+    const w = world({ "prompts/broker.njk": "v1\n", "app.ts": "1\n" }, race);
+    const { shared } = w;
+    write(shared, "app.ts", "2\n");
+    transcript("sess-z", "jx7zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", [edit(shared, "app.ts", 20_000)]);
+    const n = notifyPost();
+    const r = await runPlan(await makePlan(shared, {}), { post: n.post });
+    expect(r.reason).toBeUndefined();
+    expect(w.originLog().split("\n").slice(0, 2)[1]).toBe("raced in");
+    expect(n.wakes).toEqual([]);
   });
 });

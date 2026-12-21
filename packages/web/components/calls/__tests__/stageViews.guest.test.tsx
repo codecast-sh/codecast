@@ -40,3 +40,19 @@ test("without a host (a guest's own page) the views draw and offer nothing", () 
   expect(html).toContain(">guest<");
   expect(html).not.toContain("data-action");
 });
+
+test("beside a share, an agent's strip tile keeps its actions; a person's does not", () => {
+  const track = { attach: () => {}, detach: () => {} } as any;
+  const tile = (identity: string, name: string, kind: "camera" | "screen") => ({ key: `${identity}:${kind}`, identity, name, kind, track, isLocal: false }) as any;
+  const html = draw(
+    <AutoStage
+      roster={[]}
+      cameras={[tile("agent:conv1", "Clover", "camera"), tile("u-sam", "Sam Lee", "camera")]}
+      screens={[tile("u-sam", "Sam Lee", "screen")]}
+      speaking={new Set()}
+      phase="connected"
+    />,
+  );
+  expect(html).toContain('data-action="agent:conv1"');
+  expect(html.match(/data-action="u-sam"/g)?.length ?? 0).toBe(1);
+});

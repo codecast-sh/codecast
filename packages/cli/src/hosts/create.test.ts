@@ -34,16 +34,16 @@ describe("remote machine launch", () => {
     expect(toRemoteHost({ ...host, platform: "darwin" }).remoteBaseDir).toBe("/Users/ec2-user/work");
     expect(toRemoteHost({ ...host, provider: "scaleway-mac", user: "m1" }).homeDir).toBe("/Users/m1");
   });
-  test("Mac setup scripts parse and start an unattended remote daemon without idle shutdown", () => {
-    for (const script of [macBaseScript(), macLoginScript("codecast"), macDesktopScript("codecast"), macDaemonScript({ user: "ec2-user", homeDir: "/Users/ec2-user" }), hostReleaseScript("linux"), hostReleaseScript("darwin")]) {
+  test("Mac setup scripts parse and start the daemon in the login's desktop session without idle shutdown", () => {
+    for (const script of [macBaseScript(), macLoginScript("codecast"), macDesktopScript("codecast"), macDaemonScript({ user: "ec2-user" }), hostReleaseScript("linux"), hostReleaseScript("darwin")]) {
       const result = spawnSync("bash", ["-n"], { input: script, encoding: "utf8" });
       expect(result.stderr).toBe("");
       expect(result.status).toBe(0);
     }
-    const script = macDaemonScript({ user: "ec2-user", homeDir: "/Users/ec2-user" });
-    expect(script).toContain("launchctl bootstrap system");
-    expect(script).toContain("launchctl kickstart -k system/sh.codecast.remote.ec2-user");
-    expect(script).toContain("CODECAST_REMOTE_DEVICE");
+    const script = macDaemonScript({ user: "ec2-user" });
+    expect(script).toContain("sudo launchctl asuser \"$uid\" sudo -n -H -u 'ec2-user'");
+    expect(script).not.toContain("launchctl bootstrap system");
+    expect(script).toContain(".codecast/remote-device");
     expect(script).not.toContain("shutdown");
     expect(() => macDaemonScript({ user: "bad'user" })).toThrow("unsupported");
     expect(() => macLoginScript("bad'user")).toThrow("username");

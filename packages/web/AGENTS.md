@@ -22,4 +22,21 @@ The root `CLAUDE.md` covers the store, the sync host, guard tests for registered
 
 **Tests run uncompiled unless asked.** The Vite build runs React Compiler over the files listed in `plugins/reactCompiler.ts`; `bun test` does not go through Vite. `REACT_COMPILER=1 bun test <file>` loads those files compiled (`test-helpers/reactCompiler.ts`, a preload that does nothing without the variable). When a test of a listed component passes plain and fails compiled, the component reads something the compiler cannot see: `bun scripts/react-compiler-report.ts` names it.
 
+**Flow-run UI tests replay real runner reports, never hand-made node states.** Hand-written fixtures drifted into states the runner never produces (a station `running` beside its finished fix, round 1's result shown as round 2's), and every surface passed against them while real runs drew wrong. Record runs from the cli e2e (`RECORD_PERSONAL_REPORTS=1`, `scripts/record-personal-reports.ts`) and rebuild them the way the server merges reports (`lib/ship/__tests__/replayReports.ts`); `personalReplay.test.ts` is the example. Drawing rules for one flow key off an explicit mark on that flow, never off its graph's shape: a shape guess matched teams' own repo flows (Union's land.cast) that no shipped-flow comparison loads.
+
 **Hot paths have exact-count budgets.** `scripts/perf-budgets.sh` holds what a warm conversation switch, the 5,000-session inbox and a long diff may cost (fetches, subscriptions, store writes, commits, layout reads), and `scripts/perf-bench.sh` times base against head with strobe. When a change moves a count, `perf/README.md` says how to read it and when to update it.
+
+## Interface languages
+
+The interface ships in English and Simplified Chinese; a person picks one in Settings › Appearance, and it follows them to every device (`clientState.ui.locale`). Anything not yet translated shows in English.
+
+**Wrap new copy in `t()`; the Chinese answer is optional.** In a component, `const t = useT()` (`hooks/useI18n.ts`), then wrap what a person reads: `{t("Save changes")}`, `placeholder={t("Your name")}`, `aria-label={t("Close")}`. The English sentence is the key. Wrapping is the expectation. Adding the answer is welcome and never required: a missing one shows in English and never fails CI. Translators find what is left with `bun scripts/i18n-coverage.ts --missing <dir>` (from `packages/web`), which also reports coverage by directory.
+
+- A value goes in as a named argument: `t("Signed in as {email}", { email })`. A count takes a plural: `t("{count, plural, one {# session} other {# sessions}}", { count })`. The syntax lives in `packages/shared/i18n/message.ts`.
+- **Only a fixed sentence goes through `t()`.** A name a person typed (a project, a device, a role, a plan) is rendered as it is, or passed in as an argument. Through `t()` it would be translated if it read like a sentence, and a `{word}` in it would render empty. `components/inbox/SectionHeader.tsx` shows the split: its callers translate the headings the rail always has, and pass names untouched.
+- Code that runs outside a render (an event handler, a toast, a plain formatter) uses `tActive("…")` from `@codecast/shared/i18n`.
+- To add an answer, put it in the domain file under `packages/shared/i18n/catalogs/zh-CN/` (`common.ts`, `settings.ts`, `navigation.ts`, `conversation.ts`, `inboxAndPalette.ts`), keyed by the exact English sentence. `bun test ./packages/shared/i18n` holds the answers that exist to their standard: each one parses, keeps its sentence's arguments, and is given by one file only.
+
+**Time and numbers follow the locale.** `@codecast/shared/time` and `lib/conversationFormat.tsx` read the active locale. Inside `plugins/reactCompiler.ts` files, take `locale` from `useLocale()` and pass it to the locale-explicit helper (`formatRelativeTimeFor`, `relTimeShortFor`, `formatDateFullFor`), so React Compiler invalidates on language switch. Verify with `bun scripts/react-compiler-report.ts`.
+
+**Keep English.** `app/(marketing)` (public site and docs), machine-read strings (CLI commands, palette filter keys, option values), and English search `keywords` in `SettingsModal.tsx`.

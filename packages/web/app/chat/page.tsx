@@ -48,11 +48,12 @@ import { toast } from "sonner";
 import { ChannelMembersButton, DmHeadline } from "../../components/chat/ChannelPeople";
 import { linkSendsOutbound } from "@codecast/convex/convex/lib/slackMirror";
 import { SlackMirrorPill } from "../../components/chat/SlackMirrorPill";
+import { ChatReturnButton } from "../../components/chat/ChatReturnButton";
 import { useChannelSlackLink } from "../../hooks/useChannelSlackLink";
 import { WalkiePttButton } from "../../components/calls/WalkiePtt";
 import { HuddleWithGuest, OccupancyChip } from "../../components/calls/OccupancyChip";
 import { chatViewRoomKey } from "../../lib/chatViews";
-import { channelHuddleMemberIds } from "@codecast/shared/contracts";
+import { channelBuzzOf } from "@codecast/shared/contracts";
 import { NewMessageModal } from "../../components/chat/NewMessageModal";
 import { ChatSearch } from "../../components/chat/ChatSearch";
 import { useShortcutAction } from "../../shortcuts";
@@ -201,8 +202,19 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
   }, [urlChannelId, supersededTo, rail, outOfScopeChannel, isThreadsView]);
   const activeChannel = rail.find((c) => c.id === activeChannelId);
 
+  // ── Permalink target ──────────────────────────────────────────────────────
+  const targetId = search.get("m") || undefined;
+  useEnsureChatMessage(targetId);
+  const targetRow = useChatMessageRow(targetId);
+  // A target in this room's timeline (not a thread reply, which the thread
+  // panel shows) may be older than the newest page: the feed pages back to it.
+  const reachBackTo =
+    targetRow && !targetRow.thread_root_id && String(targetRow.channel_id) === activeChannelId
+      ? targetRow.created_at
+      : undefined;
+
   // ── Data ──────────────────────────────────────────────────────────────────
-  const feed = useChannelMessagesSync(activeChannelId);
+  const feed = useChannelMessagesSync(activeChannelId, reachBackTo);
   // Only the rows the feed has paged to without a gap: a cached row from an
   // earlier visit or a line imported behind the pages waits until paging
   // reaches it, instead of rendering as a hole in the room.
@@ -251,11 +263,6 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
     warmedForRef.current = roomToWarm;
     if (roomToWarm) prewarmRoom(roomToWarm);
   }
-
-  // ── Permalink target ──────────────────────────────────────────────────────
-  const targetId = search.get("m") || undefined;
-  useEnsureChatMessage(targetId);
-  const targetRow = useChatMessageRow(targetId);
 
   // ── Thread panel ──────────────────────────────────────────────────────────
   const [threadRootId, setThreadRootId] = useState<string | undefined>(undefined);
@@ -446,6 +453,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
     setSearchOpen(false);
     setSearchSeed(undefined);
   }, []);
+  const closeThread = useCallback(() => setThreadRootId(undefined), []);
   // Only the chat tab the reader is LOOKING at owns the chord. The tab shell
   // keeps every opened chat page mounted, so an ungated handler in a hidden
   // pane would open a search nobody can see — and, having "handled" the key,
@@ -595,6 +603,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
         ) : activeChannelId ? (
           <>
             <header ref={headTitlebarRef} className="ch-head">
+              <ChatReturnButton channelId={activeChannelId} />
               {activeChannel?.kind === "dm" ? (
                 <DmHeadline channel={activeChannel} />
               ) : (
@@ -650,7 +659,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
                 <HuddleWithGuest
                   roomKey={chatViewRoomKey(activeChannel, viewerId, teamMembers)}
                   anchorTitle={`#${activeChannel.name}`}
-                  channelMemberCount={channelHuddleMemberIds(activeChannel.kind, activeChannel.memberIds, teamMembers)?.length}
+                  channelBuzz={channelBuzzOf(activeChannel.kind, activeChannel.memberIds, teamMembers)}
                   className="shrink-0"
                   compact
                 />
@@ -844,7 +853,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
           targetMessageId={targetRow?.thread_root_id ? targetId : undefined}
           canReportRead={present}
           onReachedBottom={markThreadSeen}
-          onClose={() => setThreadRootId(undefined)}
+          onClose={closeThread}
           onSend={sendReply}
           onReact={react}
           onEdit={editMessage}

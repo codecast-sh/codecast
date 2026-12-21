@@ -40,6 +40,7 @@ export function CommentThread({
   currentUserId,
   composerAutoFocus,
   composerClassName,
+  composerPresence = true,
   composeOnDemand,
   composeSignal,
   onComposerClose,
@@ -65,6 +66,8 @@ export function CommentThread({
   composerAutoFocus?: boolean;
   /** Frame class for the composer — see CommentComposer's `className`. */
   composerClassName?: string;
+  /** False keeps an idle box from announcing presence (a box on every card of a long queue). */
+  composerPresence?: boolean;
   /** The composer stays shut until Reply (or `composeSignal`) opens it. */
   composeOnDemand?: boolean;
   /** Opens the on-demand composer each time it changes to a value ≥ 0. */
@@ -178,7 +181,7 @@ export function CommentThread({
         <CommentComposer
           conversationId={conversationId}
           messageId={anchorKey}
-          enabled
+          enabled={composerPresence}
           authed={authed}
           replyTo={replyTo}
           currentUserId={currentUserId}

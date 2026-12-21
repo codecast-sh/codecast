@@ -46,14 +46,14 @@ import { jsonOf, tokenHttp } from "../lib/tokenHttp";
 import { isTokenRefusal, markConnectionLost } from "../lib/sourceHealth";
 import { claimWebhookDelivery, groupByRef } from "../ingest";
 import { mirrorGroups, type MirroredGroup } from "../lib/groupWrite";
-import { patchSourceStats } from "../lib/sourceStats";
+import { notePoll } from "../lib/sourceStats";
 import { takeFromWindow } from "../ipRateLimit";
 import { linkReplayToGroup } from "../lib/replayWrites";
 import { importVendorRecording, VendorCallError, type ImportOutcome, type VendorRecording } from "./vendorReplay";
 import type { RrwebEvent } from "@codecast/shared/replay";
 import { HOUR_MS } from "../lib/ingestGroups";
 import { auditOutsideCall, grantUrlFor, type OutsideCall } from "./app";
-import { scopeArgs } from "../ingest";
+import { scopeArgs } from "../lib/ingestScopeArgs";
 import { VENDOR_ACTIONS, sentryStatusAction, writeRefusal } from "@codecast/shared/contracts/appConnector";
 import { FETCH_TIMEOUT_MS, type IssueStatus, SENTRY_POLL, type SentryTarget, type SentryWebhookWork, issueProject, issueToMirror, issueUrl, issuesListUrl, latestEventUrl, nextCursor, onWebhookHost, orgPath, projectsUrl, sentryTarget, str, targetReads, time, webhookHost } from "./sentryShape";
 export * from "./sentryShape";
@@ -392,7 +392,7 @@ export const recordPoll = internalMutation({
     // The poll time is a counter (event_source_stats); the source row is
     // written only when something on it changes, so a quiet poll every two
     // minutes does not re-run every query that reads the source.
-    await patchSourceStats(ctx, source, () => ({ last_poll_at: now }), now);
+    await notePoll(ctx, source, now);
     if (args.fatal && args.error) {
       await markConnectionLost(ctx, source, args.error, now);
       return;

@@ -94,11 +94,21 @@ export const MOBILE_COMPOSER_STATUS: Record<string, { color: string; label: stri
   // Both settle verdicts that park the session on a machine wake read as one
   // word, matching the inbox's Dormant section: "waiting" is the daemon's
   // inference from open background work, "dormant" the agent's declaration.
-  waiting: { color: "#268bd2", label: "Dormant" },
-  dormant: { color: "#268bd2", label: "Dormant" },
+  waiting: { color: "#268bd2", label: "Sleeping" },
+  dormant: { color: "#268bd2", label: "Sleeping" },
   permission_blocked: { color: "#cb4b16", label: "Needs You" },
   connected: { color: "#2aa198", label: "Connected" },
 };
+
+/** The composer's status for an agent status, as the web header pill decides
+ *  it (agentStatusPillSpec): a waiting or dormant status reads Sleeping, which
+ *  says who acts next, so where the inbox places the row in another state
+ *  (`placed`: a pinned block over open background work is Needs you, jx78b43)
+ *  it shows nothing. `placed` null: the inbox does not hold the row. */
+export function mobileComposerStatus(agentStatus: string | null | undefined, placed: string | null): { color: string; label: string } | undefined {
+  if ((agentStatus === "waiting" || agentStatus === "dormant") && placed && placed !== "dormant") return undefined;
+  return MOBILE_COMPOSER_STATUS[agentStatus ?? ""];
+}
 
 /** Each agent's tint in the header strip; others take the theme's (grok its text colour, the rest its accent). */
 export const MOBILE_AGENT_TINT: Record<string, string> = {

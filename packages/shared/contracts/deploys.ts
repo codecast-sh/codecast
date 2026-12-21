@@ -13,6 +13,9 @@ export const DAY = 24 * 60 * 60 * 1000;
 export const DEPLOY_SHORT_ID_PREFIX = "dp";
 export const DEPLOY_SHORT_ID_RE = /^dp-\d+$/i;
 
+/** The repository codecast's own CLI is released from: its GitHub releases, and the `cli` deploys that are its releases. */
+export const CLI_RELEASE_REPOSITORY = "codecast-sh/codecast";
+
 /**
  * requested: the line asked for it and no machine has started it yet.
  * running:   the team's deploy path is running it.
@@ -198,12 +201,24 @@ export type DeployPushSummary = {
   drops_count: number;
 };
 
+/**
+ * The runner's output kept on a deploy (ct-112105): the last 4,000 characters, about fifty lines. A deploy script that
+ * stops prints its cause in its last few lines, and `cast line deploy run` adds at most a dozen of its own after it, so
+ * this holds the cause with room to spare. It rides on the deploy row, and list reads load whole rows, so it stays
+ * small; only deploys.get hands it out.
+ */
+export const DEPLOY_OUTPUT_TAIL_MAX = 4000;
+
 /** A deploy as every reader gets it (deploys.list, deploys.get). */
 export type DeployView = {
   _id: string;
   short_id: string;
   /** The store's stub key of a deploy asked for from the web. */
   client_key?: string;
+  /** The team it deployed for: whose fleet a CLI release's finish forces. */
+  team_id?: string | null;
+  /** Its access key (`team:<id>` or `user:<id>`): what the deploy files about itself is readable by the same people. */
+  workspace?: string;
   project_id: string | null;
   target: string;
   status: DeployStatus;
@@ -221,10 +236,13 @@ export type DeployView = {
   /** What a deploy of a target asked for (deploys.md DP13): main's head, an earlier sha again, or the rollback; null for a line's deploy or a marker. */
   action?: "deploy" | "redeploy" | "rollback" | null;
   rollback_of?: string | null;
+  waits_for?: string | null;
   /** Files under its sources that went out uncommitted with the sha. */
   dirty?: number | null;
-  /** The hostname of the machine that pushed it. */
+  /** The machine that pushed it (its hostname), or for a line deploy the one whose daemon claimed it (its name). */
   machine?: string | null;
+  /** The tail of the runner's output when it exited non-zero; deploys.get only, never a list row. */
+  output_tail?: string;
   /** Which push path sent it. */
   pushed_via?: DeployPushedVia | null;
   /** Names it put on the target and took off it (`fn:`, `http:`, `index:`, `table:`); a list row has only their counts (DeployPushSummary). */

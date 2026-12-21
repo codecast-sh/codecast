@@ -11,12 +11,12 @@
 // same path as a target's Deploy button, so each one shows on the Deploys page
 // with its steps. Nothing here names a project's tools.
 
-import { releaseOrder, type DeployTarget } from "@codecast/shared/contracts/deployTargets";
-import { holds, targetState, targetTouches, type DeployTargetRow } from "./workflow/awaitDeploy.js";
+import { isLiveVersionBump, releaseOrder, type DeployTarget, type ReleaseTarget } from "@codecast/shared/contracts/deployTargets";
+import { holds, targetState, targetTouches, type DeployTargetRow, type TargetDeploy } from "./workflow/awaitDeploy.js";
 import { git, gitTry } from "./wipSnapshot.js";
 
 /** A target as the server's targets read lists it: what runs there and who publishes it. */
-export type ServerTarget = DeployTargetRow & { device_id?: string | null; root?: string | null; policy?: string };
+export type ServerTarget = DeployTargetRow & { device_id?: string | null; root?: string | null; policy?: string; live?: (TargetDeploy & { version?: string | null }) | null };
 
 export type PlanStep = {
   target: string;
@@ -40,8 +40,9 @@ export type ReleaseInput = {
   except?: string[];
   /** A change's files: only targets they touch take part. */
   files?: string[];
-  /** Commits after `from` up to the release's sha touching these paths; null when `from` is not in this checkout. */
-  commitsSince: (from: string, paths: string[]) => Promise<number | null>;
+  /** Commits after `from` up to the release's sha touching the target's paths past `unless`, less the release's own
+   *  bump for `liveVersion` (isLiveVersionBump); null when `from` is not in this checkout. */
+  commitsSince: (from: string, t: ReleaseTarget, liveVersion: string | null) => Promise<number | null>;
   /** Whether a deployed sha already holds the release's sha. */
   carries: (deployed: string) => Promise<boolean>;
 };
@@ -56,7 +57,7 @@ export async function planRelease(input: ReleaseInput): Promise<PlanStep[]> {
     const step = (action: PlanStep["action"], why: string, commits: number | null = null): PlanStep => ({ target: t.name, action, why, after: t.after ?? [], commits });
     if (named.size && !named.has(t.name)) { out.push(step("skip", "not named")); continue; }
     if (input.except?.includes(t.name)) { out.push(step("skip", "left out on purpose")); continue; }
-    if (input.files && !targetTouches(t.paths, input.files)) { out.push(step("skip", "the change touches none of its paths")); continue; }
+    if (input.files && !targetTouches(t, input.files)) { out.push(step("skip", t.unless?.length ? "the change touches none of its paths, past what it exempts (tests)" : "the change touches none of its paths")); continue; }
     if (!named.size && t.runs === "here" && t.policy !== "release") {
       out.push(step("skip", t.policy === "auto" ? "the server sends it when CI on main is green" : `goes out on a press: cast deploy ${t.name}`));
       continue;
@@ -65,7 +66,7 @@ export async function planRelease(input: ReleaseInput): Promise<PlanStep[]> {
     const state = await targetState(row, input.carries);
     if (state.state === "live") { out.push(step("skip", `already live (${state.deploy.short_id})`)); continue; }
     const liveSha = row.live?.sha ?? null;
-    const commits = liveSha ? await input.commitsSince(liveSha, t.paths) : null;
+    const commits = liveSha ? await input.commitsSince(liveSha, t, row.live?.version ?? null) : null;
     if (commits === 0) { out.push(step("skip", "nothing waiting: no commit since its live deploy touches it", 0)); continue; }
     const waiting = commits === null ? (liveSha ? "its live deploy is not in this checkout's history" : "nothing recorded live") : `${commits} commit${commits === 1 ? "" : "s"} waiting`;
     if (t.runs === "push") out.push(step("wait", `deploys itself on push; ${waiting}`, commits));
@@ -190,12 +191,24 @@ export function formatResults(results: TargetResult[]): string {
   }).join("\n");
 }
 
-/** Commits after `from` up to `sha` touching any of `paths` (every path when none), read in `cwd`. */
-export async function commitsSince(cwd: string, from: string, sha: string, paths: string[]): Promise<number | null> {
+/**
+ * Commits after `from` up to `sha` touching any of the target's paths (every path when none) past its `unless`, read in
+ * `cwd`. The release's own version bump for `liveVersion`, committed to main after its cut, carries nothing and is not
+ * counted, as the server's queue leaves it out (isLiveVersionBump).
+ */
+export async function commitsSince(cwd: string, from: string, sha: string, t: ReleaseTarget, liveVersion: string | null = null): Promise<number | null> {
+  const paths = t.paths ?? [];
+  const unless = t.unless ?? [];
   if ((await gitTry(cwd, ["cat-file", "-e", `${from}^{commit}`])) === null) return null;
   if ((await gitTry(cwd, ["merge-base", "--is-ancestor", from, sha])) === null) return null;
-  const out = await git(cwd, ["rev-list", "--count", `${from}..${sha}`, ...(paths.length ? ["--", ...paths.map((p) => `:(glob)${p}`)] : [])]);
-  return Number(out.trim()) || 0;
+  const specs = [...paths.map((p) => `:(glob)${p}`), ...unless.map((p) => `:(glob,exclude)${p}`)];
+  // Each commit as `\x00subject\n\nfile...`: the files listed are only those the pathspecs match.
+  const out = await git(cwd, ["log", "--format=%x00%s", "--name-only", `${from}..${sha}`, ...(specs.length ? ["--", ...specs] : [])]);
+  const commits = out.split("\0").slice(1).map((block) => {
+    const [subject, ...files] = block.split("\n");
+    return { subject, files: files.map((f) => f.trim()).filter(Boolean) };
+  });
+  return commits.filter((c) => !isLiveVersionBump(t, c, liveVersion)).length;
 }
 
 export { holds };

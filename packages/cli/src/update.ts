@@ -19,12 +19,12 @@ import {
 } from "@platform/cli-kit/update";
 import { execFileSync, spawnSync } from "./proc.js";
 import { DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING } from "./releaseTrust.js";
-import { getVersion } from "./cliVersion.js";
+import { getVersion, RUNS_FROM_SOURCE } from "./cliVersion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isManagedInstall } from "./managedInstall.js";
 
 export * from "./snippetVersions.js";
-export { getVersion };
+export { getVersion, RUNS_FROM_SOURCE };
 
 const VERSION = getVersion();
 const CONFIG_DIR = defaultConfigDir();
@@ -103,6 +103,13 @@ export function makeDarwinSignatureCheck(opts: { spawn?: SpawnSync; platform?: s
   };
 }
 
+/** How long one read of the release manifest answers `checkForUpdates`. Unless a person presses Update or the CLI
+ *  floor moves (deploys.md DP20), this read is how a machine with automatic update on learns of a release, and its
+ *  next `cast` command installs it. At the package's default of a day, line hosts sat on 1.1.426 through eight
+ *  releases (2026-12-14 to 15). At an hour, a release and any fix for it reach busy machines within the hour, and the
+ *  floor's 8 h soak still decides when machines that do not update themselves move. */
+export const RELEASE_CHECK_INTERVAL_MS = 60 * 60_000;
+
 /** The production updater, with any field overridable for a test. */
 export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): Updater {
   return createUpdater({
@@ -118,6 +125,7 @@ export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): U
     manifestSigning: RELEASE_MANIFEST_SIGNING,
     download: makeCurlDownload(),
     verifyPlatformSignature: makeDarwinSignatureCheck(),
+    checkIntervalMs: RELEASE_CHECK_INTERVAL_MS,
     ...overrides,
   });
 }
@@ -161,6 +169,14 @@ export function recordUpdateFailure(version: string): void {
 /** Printed where an update was asked for on a managed install. */
 export const MANAGED_UPDATE_NOTE = `cast was installed by your organization (${process.execPath}); it updates when your MDM installs a newer Codecast.pkg.`;
 
+/** performUpdate's error when it skipped the round because another process
+ *  is updating this install (updateRetry.ts exclusiveUpdate). */
+export const UPDATE_IN_PROGRESS = "update_in_progress";
+
+/** The update lock sits beside the binary it guards (the updater's `<binary>.new`): two config dirs (a CODECAST_DIR
+ *  override, another HOME) updating one install still meet at it. */
+export const updateLockPath = (execPath = process.execPath): string => `${execPath}.update.lock`;
+
 export async function performUpdate(): Promise<{ success: boolean; error?: string }> {
   // A root-owned binary (Codecast.pkg from an MDM) is not this user's to
   // replace; the organization ships the next version (managedInstall.ts).
@@ -168,10 +184,14 @@ export async function performUpdate(): Promise<{ success: boolean; error?: strin
     console.error(MANAGED_UPDATE_NOTE);
     return { success: false, error: "managed_install" };
   }
-  const result = await updater.performUpdate();
+  if (isDevMode()) return { success: false, error: "dev_mode" };
+  // Loaded here, off the boot graph: only an update needs it.
+  const { exclusiveUpdate, updateWithRetry } = await import("./updateRetry.js");
+  const result = await exclusiveUpdate(updateLockPath(), () => updateWithRetry(() => updater.performUpdate()));
   // Callers print their own "Update failed" line without the reason, so name it
-  // here. Dev mode is a refusal, not a failure, and stays quiet.
-  if (!result.success && result.error && result.error !== "dev_mode") {
+  // here. Dev mode is a refusal, not a failure, and stays quiet; so is a round
+  // skipped because another updater is installing.
+  if (!result.success && result.error && result.error !== "dev_mode" && result.error !== UPDATE_IN_PROGRESS) {
     console.error("Update failed:", result.error);
   }
   return { success: result.success, error: result.error };

@@ -442,6 +442,8 @@ export interface GenericListViewProps<T> {
   flatItems: T[];
 
   renderRow: (item: T, state: ItemRowState) => ReactNode;
+  /** Whether a row can join the selection (its checkbox); every row when absent. */
+  isSelectable?: (item: T) => boolean;
   getItemId: (item: T) => string;
   getItemRoute: (item: T) => string;
   emptyIcon?: ReactNode;
@@ -545,6 +547,7 @@ export function GenericListView<T>({
   groups,
   flatItems,
   renderRow,
+  isSelectable,
   getItemId,
   getItemRoute,
   emptyIcon,
@@ -605,6 +608,10 @@ export function GenericListView<T>({
   };
 
   const [focusIndex, setFocusIndex] = useState(0);
+  // Keyboard focus is drawn only once the person engages the list (a key, a click, an open row). Painted on
+  // arrival, row 0 read as selected: opening Decisions highlighted the first person's first decision.
+  const [focusShown, setFocusShown] = useState(false);
+  const resetFocus = useCallback(() => { setFocusIndex(0); setFocusShown(false); }, []);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const storeOpenPalette = useInboxStore((s) => s.openPalette);
@@ -724,6 +731,19 @@ export function GenericListView<T>({
     }
   }, [visibleItems.length, focusIndex]);
 
+  // Keyboard focus follows the open item, so the row that reads as current is the one on screen, not row 0.
+  // Once per opened item (its row may arrive after the address), so j/k moves freely afterwards.
+  const focusedActiveRef = useRef<string | null>(null);
+  useWatchEffect(() => {
+    if (!activeItemId) { focusedActiveRef.current = null; return; }
+    if (focusedActiveRef.current === activeItemId) return;
+    const idx = visibleItems.findIndex((it) => getItemId(it) === activeItemId);
+    if (idx < 0) return;
+    focusedActiveRef.current = activeItemId;
+    setFocusIndex(idx);
+    setFocusShown(true);
+  }, [activeItemId, visibleItems]);
+
   useWatchEffect(() => {
     if (previewId && focusedItem && getItemId(focusedItem) !== previewId) {
       setPreviewId(getItemId(focusedItem));
@@ -748,12 +768,15 @@ export function GenericListView<T>({
     if (selectedIds.size > 0) {
       return visibleItems.filter((item) => selectedIds.has(getItemId(item)));
     }
-    return focusedItem ? [focusedItem] : [];
-  }, [selectedIds, visibleItems, focusedItem, getItemId]);
+    // A hidden focus targets nothing: a shortcut never acts on a row the person cannot see.
+    return focusShown && focusedItem ? [focusedItem] : [];
+  }, [selectedIds, visibleItems, focusedItem, focusShown, getItemId]);
 
   const openPalette = useCallback((mode: string) => {
+    // A row-aimed picker (actions, status, assign) with no row lit first lights the row it would act on, as j does.
+    if (mode !== "root" && selectedIds.size === 0 && !focusShown && focusedItem) { setFocusShown(true); return; }
     storeOpenPalette({ targets: getTargetItemsForPalette(), targetType: paletteTargetType, mode });
-  }, [storeOpenPalette, getTargetItemsForPalette, paletteTargetType]);
+  }, [storeOpenPalette, getTargetItemsForPalette, paletteTargetType, selectedIds, focusShown, focusedItem]);
 
   const openPaletteForItems = useCallback((items: T[], mode = "root") => {
     storeOpenPalette({ targets: items as any[], targetType: paletteTargetType, mode });
@@ -878,7 +901,7 @@ export function GenericListView<T>({
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) { stop(); openPalette("root"); return; }
       if (matchesAction(e, "list.select")) {
         stop();
-        if (focusedItem) toggleSelect(getItemId(focusedItem));
+        if (focusedItem) { setFocusShown(true); toggleSelect(getItemId(focusedItem)); }
         return;
       }
       if (e.key === "Escape") {
@@ -897,7 +920,7 @@ export function GenericListView<T>({
       if (matchesAction(e, "list.actions")) { stop(); openPalette("actions"); return; }
       if (matchesAction(e, "list.edit") && onItemEdit) {
         stop();
-        if (focusedItem) setEditingId(getItemId(focusedItem));
+        if (focusedItem) { setFocusShown(true); setEditingId(getItemId(focusedItem)); }
         return;
       }
       if (matchesAction(e, "list.selectAll")) {
@@ -907,43 +930,46 @@ export function GenericListView<T>({
       }
       if (matchesAction(e, "list.preview")) {
         stop();
-        if (focusedItem) toggleDetail(focusedItem);
+        if (focusedItem) { setFocusShown(true); toggleDetail(focusedItem); }
         return;
       }
 
       if (matchesAction(e, "list.down") || (e.key === "ArrowDown" && !e.metaKey && !e.ctrlKey)) {
         stop();
+        if (!focusShown) { setFocusShown(true); return; }
         setFocusIndex((i) => Math.min(i + 1, visibleItems.length - 1));
         return;
       }
       if (matchesAction(e, "list.up") || (e.key === "ArrowUp" && !e.metaKey && !e.ctrlKey)) {
         stop();
+        if (!focusShown) { setFocusShown(true); return; }
         setFocusIndex((i) => Math.max(i - 1, 0));
         return;
       }
       if (matchesAction(e, "list.open")) {
         stop();
+        if (!focusShown) { setFocusShown(true); return; }
         if (focusedItem) router.push(getItemRoute(focusedItem));
         return;
       }
       if (matchesAction(e, "list.search") && getSearchText) { stop(); setShowSearch(true); return; }
       if (matchesAction(e, "list.create") && onCreate) { stop(); onCreate(); return; }
-      if (matchesAction(e, "list.first")) { stop(); setFocusIndex(0); return; }
-      if (matchesAction(e, "list.last")) { stop(); setFocusIndex(Math.max(0, visibleItems.length - 1)); return; }
+      if (matchesAction(e, "list.first")) { stop(); setFocusIndex(0); setFocusShown(true); return; }
+      if (matchesAction(e, "list.last")) { stop(); setFocusIndex(Math.max(0, visibleItems.length - 1)); setFocusShown(true); return; }
 
       const tabKeys: Record<string, number> = {};
       tabs.forEach((_, i) => { tabKeys[String(i + 1)] = i; });
       if (tabKeys[e.key] !== undefined && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
         stop();
         onTabChange(tabs[tabKeys[e.key]].key);
-        setFocusIndex(0);
+        resetFocus();
         return;
       }
     };
 
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [paneActive, shortcutsPanelOpen, disableKeyboard, paletteIsOpen, editingId, focusedItem, visibleItems, focusIndex, tabs,
+  }, [paneActive, shortcutsPanelOpen, disableKeyboard, paletteIsOpen, editingId, focusedItem, visibleItems, focusIndex, focusShown, resetFocus, tabs,
     previewId, selectedIds, paletteShortcuts, onTabChange, getItemRoute, getItemId, currentPath,
     onCreate, openPalette, toggleSelect, router, extraKeyHandler, onItemEdit, renderPreview, getSearchText]);
 
@@ -968,7 +994,7 @@ export function GenericListView<T>({
 
   const renderItemRow = (item: T, globalIdx: number, groupKey: string | null) => {
     const id = getItemId(item);
-    const isFocused = focusIndex === globalIdx;
+    const isFocused = focusShown && focusIndex === globalIdx;
     const isSelected = selectedIds.has(id);
     const isEditing = editingId === id;
     const isActive = activeItemId === id;
@@ -1024,8 +1050,8 @@ export function GenericListView<T>({
       isEditing,
       // Click opens the detail in place (space toggles) by driving the URL.
       // While a peek is open a click moves it rather than leaving the list.
-      onClick: () => { setFocusIndex(globalIdx); if (previewId) setPreviewId(id); else openDetail(item); },
-      onSelect: () => toggleSelect(id),
+      onClick: () => { setFocusIndex(globalIdx); setFocusShown(true); if (previewId) setPreviewId(id); else openDetail(item); },
+      onSelect: () => { if (!isSelectable || isSelectable(item)) toggleSelect(id); },
       onContextMenu: (e: React.MouseEvent) => {
         if (contextMenuContent) {
           // The selection travels with the right-click when the clicked row is
@@ -1034,6 +1060,7 @@ export function GenericListView<T>({
             ? visibleItems.filter((it) => selectedIds.has(getItemId(it)))
             : [item];
           setFocusIndex(globalIdx);
+          setFocusShown(true);
           ctxMenu.open(e, targets);
           return;
         }
@@ -1060,6 +1087,7 @@ export function GenericListView<T>({
         inTargetGroup={inTargetGroup}
         gapEdge={gapEdge}
         dragProps={dragProps}
+        selectable={!isSelectable || isSelectable(item)}
       >
         {renderRow(item, state)}
       </ListRowShell>
@@ -1105,7 +1133,7 @@ export function GenericListView<T>({
         syncScope={syncScope}
         tabs={tabs}
         activeTab={activeTab}
-        onTabChange={(key) => { onTabChange(key); setFocusIndex(0); }}
+        onTabChange={(key) => { onTabChange(key); resetFocus(); }}
         toolbar={<>
           {headerExtra}
           {selectedIds.size > 0 && (
@@ -1114,7 +1142,7 @@ export function GenericListView<T>({
           {showSearch && getSearchText && (
             <input
               value={searchQuery}
-              onChange={(e) => { setSearchQuery(e.target.value); setFocusIndex(0); }}
+              onChange={(e) => { setSearchQuery(e.target.value); resetFocus(); }}
               onKeyDown={(e) => {
                 if (e.key === "Escape") { setShowSearch(false); setSearchQuery(""); }
               }}
@@ -1144,15 +1172,15 @@ export function GenericListView<T>({
           <DisplayMenu
             groupBy={groupBy}
             groupOptions={groupOptions}
-            onGroupChange={onGroupChange ? (v) => { onGroupChange(v); setFocusIndex(0); } : undefined}
+            onGroupChange={onGroupChange ? (v) => { onGroupChange(v); resetFocus(); } : undefined}
             subGroupBy={subGroupBy}
             subGroupOptions={subGroupOptions}
-            onSubGroupChange={onSubGroupChange ? (v) => { onSubGroupChange(v); setFocusIndex(0); } : undefined}
+            onSubGroupChange={onSubGroupChange ? (v) => { onSubGroupChange(v); resetFocus(); } : undefined}
             sortBy={sortBy}
             sortOptions={sortOptions}
-            onSortChange={(v) => { onSortChange(v); setFocusIndex(0); }}
+            onSortChange={(v) => { onSortChange(v); resetFocus(); }}
             sortDir={sortDir}
-            onSortDirChange={onSortDirChange ? () => { onSortDirChange(); setFocusIndex(0); } : undefined}
+            onSortDirChange={onSortDirChange ? () => { onSortDirChange(); resetFocus(); } : undefined}
             extra={displayExtra}
             onCopyLink={shareUrl ? copyViewLink : undefined}
           />

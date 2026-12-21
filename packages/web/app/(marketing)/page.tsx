@@ -147,7 +147,7 @@ export default function LandingPage() {
         <style>{ENTRANCE_CSS}</style>
         <div className="text-center max-w-5xl mx-auto">
           <h1 className="mk-rise font-mono font-bold text-[34px] sm:text-[44px] lg:text-[54px] leading-[1.08] tracking-[-0.045em] [text-wrap:balance]" style={{ color: INK, ...rise(0) }}>
-            Your team and its <span className="whitespace-nowrap"><Marker>coding agents</Marker>,</span> in one workspace<span aria-hidden className="inline-block w-[0.46em] h-[0.78em] ml-[0.12em] align-baseline translate-y-[0.06em] motion-safe:animate-pulse" style={{ backgroundColor: ACCENT }} />
+            Run all your <Marker>coding agents</Marker> in one workspace<span aria-hidden className="inline-block w-[0.46em] h-[0.78em] ml-[0.12em] align-baseline translate-y-[0.06em] motion-safe:animate-pulse" style={{ backgroundColor: ACCENT }} />
           </h1>
           <p className="mk-rise mt-6 text-lg sm:text-xl leading-relaxed max-w-2xl mx-auto [text-wrap:pretty]" style={{ ...SANS, color: BODY, ...rise(1) }}>
             Every {AGENTS.slice(0, -1).join(", ")} and {AGENTS[AGENTS.length - 1]} session, on any machine, searchable and
@@ -397,6 +397,10 @@ export default function LandingPage() {
             </li>
           ))}
         </ol>
+        <p className="mt-6 text-sm" style={{ color: BODY }}>
+          Setup, every screen of the app and the guides are in the{" "}
+          <Link href="/documentation" className="underline underline-offset-4 hover:text-[#002b36]">Codecast documentation</Link>.
+        </p>
       </section>
 
       {/* ── The org: the next step ──────────────────────────────────────── */}

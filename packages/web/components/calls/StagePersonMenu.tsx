@@ -1,6 +1,6 @@
 "use client";
 
-import { Unlink, UserMinus } from "lucide-react";
+import { Unlink, UserMinus, Volume2, VolumeX } from "lucide-react";
 import { useAction } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { agentFaceConversationId, callParticipantKind, guestIdFromIdentity } from "@codecast/shared/contracts";
@@ -10,6 +10,9 @@ import { removeGuest } from "../../lib/calls/guestDoorActions";
 import { sayRefusal } from "../../lib/calls/sayRefusal";
 import { serverErrorText } from "../../lib/errorCause";
 import { firstName } from "./speakers";
+import { useInboxStore } from "../../store/inboxStore";
+import { OWN_ROUTE_HELD, ownRouteHeldFrom } from "../../lib/calls/ownRoute";
+import { useAgentControls, useAgentMuted } from "../../hooks/useRoomAgents";
 
 export type StagePerson = { identity: string; name: string };
 
@@ -21,6 +24,7 @@ export function StagePersonMenu({ roomKey, state, selfId }: { roomKey: string; s
   const removeAgent = useAction(api.callFace.removeAgent);
   const putOutOfCall = useAction(api.calls.putOutOfCall);
   const { canInvite } = useGuestLinks(roomKey);
+  const heldRoute = useInboxStore((st) => ownRouteHeldFrom(st, roomKey));
   return (
     <ContextMenu state={state}>
       {({ identity, name }) => {
@@ -30,15 +34,20 @@ export function StagePersonMenu({ roomKey, state, selfId }: { roomKey: string; s
         const kind = callParticipantKind(identity);
         if (kind === "agent") {
           const conversationId = agentFaceConversationId(identity);
+          const held = !!conversationId && conversationId === heldRoute;
           return (
-            <CtxItem
-              icon={UserMinus}
-              danger
-              disabled={!conversationId}
-              onSelect={() => conversationId && void removeAgent({ room_key: roomKey, conversation_id: conversationId }).catch(fail)}
-            >
-              Remove {who} from the call
-            </CtxItem>
+            <>
+              {conversationId && <AgentMuteItem roomKey={roomKey} conversationId={conversationId} who={who} onRefused={refused} />}
+              <CtxItem
+                icon={UserMinus}
+                danger
+                disabled={!conversationId || held}
+                title={held ? OWN_ROUTE_HELD : undefined}
+                onSelect={() => conversationId && void removeAgent({ room_key: roomKey, conversation_id: conversationId }).catch(fail)}
+              >
+                Remove {who} from the call
+              </CtxItem>
+            </>
           );
         }
         if (kind === "guest") {
@@ -67,5 +76,16 @@ export function StagePersonMenu({ roomKey, state, selfId }: { roomKey: string; s
         );
       }}
     </ContextMenu>
+  );
+}
+
+function AgentMuteItem({ roomKey, conversationId, who, onRefused }: { roomKey: string; conversationId: string; who: string; onRefused: (message: string) => void }) {
+  const { muted, canMute } = useAgentMuted(roomKey, conversationId);
+  const { mute } = useAgentControls(roomKey, onRefused);
+  if (!canMute) return null;
+  return (
+    <CtxItem icon={muted ? Volume2 : VolumeX} onSelect={() => mute(conversationId, !muted)}>
+      {muted ? `Unmute ${who}` : `Mute ${who}`}
+    </CtxItem>
   );
 }

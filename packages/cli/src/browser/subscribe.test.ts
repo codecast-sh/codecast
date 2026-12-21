@@ -12,6 +12,7 @@ import {
   modelJudge,
   pageReadScript,
   subscribeToPage,
+  subscriptionSession,
   urlMatches,
   type BrowserSubDeps,
   type Judge,
@@ -172,3 +173,19 @@ describe("subscribe and check", () => {
   });
 });
 
+
+describe("subscriptionSession", () => {
+  test("a Claude Code agent, which exports only its own session id, is a session", () => {
+    const env = { CLAUDE_CODE_SESSION_ID: "3f2a-uuid" } as NodeJS.ProcessEnv;
+    expect(subscriptionSession(() => env.CLAUDE_CODE_SESSION_ID ?? null, env)).toBe("3f2a-uuid");
+  });
+
+  test("the conversation id a codecast-launched agent carries comes first", () => {
+    const env = { CODECAST_CONVERSATION_ID: "conv1", CLAUDE_CODE_SESSION_ID: "3f2a-uuid" } as NodeJS.ProcessEnv;
+    expect(subscriptionSession(() => "3f2a-uuid", env)).toBe("conv1");
+  });
+
+  test("a bare shell has no session", () => {
+    expect(subscriptionSession(() => null, {} as NodeJS.ProcessEnv)).toBeUndefined();
+  });
+});

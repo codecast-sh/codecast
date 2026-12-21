@@ -31,4 +31,18 @@ describe("ShareInbox", () => {
     expect(url.startsWith(`${JSON.parse(readFileSync(join(mobile, "app.json"), "utf8")).expo.scheme}://`)).toBe(true);
     expect(mobileRouteForUrl(url.replace(/^codecast:\/\//, "/"))).toBe("/(tabs)/inbox");
   });
+
+  test("Android lists Codecast in the share sheet for images, and the module answers to the name JS asks for", () => {
+    const filters = JSON.parse(readFileSync(join(mobile, "app.json"), "utf8")).expo.android.intentFilters;
+    for (const action of ["SEND", "SEND_MULTIPLE"]) {
+      const filter = filters.find((f: { action: string }) => f.action === action);
+      expect(filter?.data).toContainEqual({ mimeType: "image/*" });
+      expect(filter?.category).toContain("DEFAULT");
+    }
+    const kotlin = readFileSync(join(here, "android/src/main/java/expo/modules/codecastshareinbox/CodecastShareInboxModule.kt"), "utf8");
+    const swift = readFileSync(join(here, "ios/CodecastShareInboxModule.swift"), "utf8");
+    const name = /Name\("([^"]+)"\)/;
+    expect(name.exec(kotlin)?.[1]).toBe(name.exec(swift)?.[1]);
+    expect(readFileSync(join(here, "index.ts"), "utf8")).toContain(`requireOptionalNativeModule<NativeModule>('${name.exec(swift)?.[1]}')`);
+  });
 });

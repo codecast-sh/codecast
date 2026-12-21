@@ -11,6 +11,8 @@ import { useCallsAvailable } from "../../lib/teamFeatures";
 import { CallStage } from "./CallStage";
 import { FloatingFaceRow } from "../faces/FaceRow";
 import { CallChatChip } from "./CallChatChip";
+import { markSharesSeen } from "../../lib/calls/shareNotice";
+import { ShareNoticeChip } from "./ShareNoticeChip";
 import { CallCardRecordingMark } from "./RoomRecording";
 import { useFrameRelay } from "./useFrameRelay";
 import { EngagementCard } from "../faces/EngagementCard";
@@ -81,6 +83,7 @@ export function VoiceHostPanel({ urlRoom, params }: { urlRoom: string | null; pa
     (st: any) => st.call.camera,
     (st: any) => st.call.sharing,
     (st: any) => st.call.micDenied,
+    (st: any) => st.call.left,
     // The rings, as their ids: the sound is keyed by the invite it is for.
     (st: any) => (st.myCalls?.incoming ?? []).map((i: any) => i._id).join("|"),
     (st: any) => st.currentUser?._id,
@@ -332,9 +335,10 @@ export function VoiceHostPanel({ urlRoom, params }: { urlRoom: string | null; pa
   const tiles = useSyncExternalStore(subscribeCallTiles, getCallTiles, getCallTiles);
   useWatchEffect(() => {
     publishVoiceMirror();
-  }, [call.phase, call.roomKey, call.muted, call.camera, call.micDenied, call.speaking, tiles]);
+  }, [call.phase, call.roomKey, call.muted, call.camera, call.micDenied, call.speaking, call.onOtherDevice, call.left, tiles]);
 
   if (view === "panel") {
+    markSharesSeen(tiles);
     return (
       <>
         <CallStage panel onShrink={shrink} />
@@ -384,6 +388,9 @@ export function VoiceHostPanel({ urlRoom, params }: { urlRoom: string | null; pa
                         call: the mark says who is recording, in words, when a
                         run starts. */}
                     <CallCardRecordingMark tell />
+                    {/* The tiles are this window's call: a float drawing a
+                        call another window holds has none to tell about. */}
+                    {inCall && <ShareNoticeChip tiles={tiles} onOpen={openCall} />}
                     <CallChatChip onOpen={openCall} />
                   </>
                 )

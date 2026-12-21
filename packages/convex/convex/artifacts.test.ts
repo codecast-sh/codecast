@@ -17,7 +17,6 @@ import {
   recordView,
 } from "./artifacts";
 import { kTokenFor, eTokenFor } from "./lib/artifactGates";
-import { brandArtifactHtml } from "./artifactPages";
 import { pageAgentChip, PAGE_AGENT_PICKUP_MS } from "@codecast/shared/contracts";
 import { normalizeAssetPath } from "./artifactsHttp";
 
@@ -48,11 +47,8 @@ function makeCtx(rows: Array<Record<string, any>>, opts: { tokenUser?: string } 
         };
         cb(q);
         filtered = filtered.filter((r) => Object.entries(eqs).every(([k, v]) => r[k] === v));
-        return {
-          first: async () => filtered[0] ?? null,
-          take: async (n: number) => filtered.slice(0, n),
-          collect: async () => filtered,
-        };
+        const reads = { first: async () => filtered[0] ?? null, take: async (n: number) => filtered.slice(0, n), collect: async () => filtered };
+        return { ...reads, order: () => reads };
       },
     };
   };
@@ -292,6 +288,7 @@ describe("upsertFromPublish", () => {
   });
 });
 
+// metaExtras (?meta=1) builds the same rows; its test is in artifactsMeta.test.ts.
 describe("version rows (historyBySlug / ownerPanel)", () => {
   // Multi-version artifact: current row is kind markdown; v1 predates the kind
   // column (falls back to the artifact's kind), v2 carries its own kind.
@@ -309,9 +306,9 @@ describe("version rows (historyBySlug / ownerPanel)", () => {
     const { ctx } = makeCtx([{ ...art }, { ...h1 }, { ...h2 }]);
     const out = await (historyBySlug as any)._handler(ctx, { slug: art.slug });
     expect(out.versions).toEqual([
-      { version: 3, title: "Old title", size: 100, published_at: 2000, edited_by: null, storage_id: "st_old", source_storage_id: "src_cur", kind: "markdown" },
-      { version: 2, title: "T2", size: 20, published_at: 1200, edited_by: null, storage_id: "st_v2", source_storage_id: undefined, kind: "html" },
-      { version: 1, title: "T1", size: 10, published_at: 1100, edited_by: "link editor", storage_id: "st_v1", source_storage_id: "src_v1", kind: "markdown" },
+      { version: 3, title: "Old title", size: 100, published_at: 2000, edited_by: null, storage_id: "st_old", source_storage_id: "src_cur", kind: "markdown", app: null },
+      { version: 2, title: "T2", size: 20, published_at: 1200, edited_by: null, storage_id: "st_v2", source_storage_id: undefined, kind: "html", app: null },
+      { version: 1, title: "T1", size: 10, published_at: 1100, edited_by: "link editor", storage_id: "st_v1", source_storage_id: "src_v1", kind: "markdown", app: null },
     ]);
   });
 
@@ -725,6 +722,23 @@ describe("send to agent: who may steer the page's session", () => {
     expect(patches.map((p) => p.id).sort()).toEqual(["c1", "c2"]);
   });
 
+  // An owner who opened the page signed out and signed in on it holds no
+  // owner key, only their identity token: their unsent comments must not be
+  // stuck. A teammate's token is not the owner's.
+  test("send all takes the owner's signed-in identity in place of the owner key, and no one else's", async () => {
+    const base = { _table: "artifact_comments", artifact_id: "a1", batch_id: "b", version: 3, status: "open", delivered: false };
+    const fixture = () => [...rows(), { ...base, _id: "c1", author_name: "Owner", author_user_id: "u1", author_role: "owner", text: "mine", created_at: 1 }];
+    const teammate = makeCtx(fixture());
+    const refused = await (deliverPendingComments as any)._handler(teammate.ctx, { slug: artRow.slug, identity_token: "tok-sam" });
+    expect(refused.error).toContain("owner");
+    expect(sends).toHaveLength(0);
+    const owner = makeCtx(fixture());
+    const r = await (deliverPendingComments as any)._handler(owner.ctx, { slug: artRow.slug, identity_token: "tok-own" });
+    expect(r).toMatchObject({ delivered: true, count: 1 });
+    expect(sends[0].body).toContain("mine");
+    expect(owner.patches.map((p) => p.id)).toEqual(["c1"]);
+  });
+
   test("send all derives the role of comments from before author_role, by their verified account", async () => {
     const base = { _table: "artifact_comments", artifact_id: "a1", batch_id: "b", version: 3, status: "open", delivered: false };
     const { ctx, patches } = makeCtx([
@@ -918,182 +932,10 @@ describe("view beacon gates", () => {
   });
 });
 
-describe("brandArtifactHtml", () => {
-  const opts = { title: "Q3 <Report>", author: "Ashot", updatedAt: 1700000000000, shareUrl: "https://codecast.sh/a/x1" };
-
-  test("injects the bar after <body> and og meta after <head>", () => {
-    const out = brandArtifactHtml("<html><head><title>T</title></head><body class=\"x\"><h1>hi</h1></body></html>", opts);
-    expect(out.indexOf("og:title")).toBeGreaterThan(out.indexOf("<head>"));
-    expect(out.indexOf("og:title")).toBeLessThan(out.indexOf("<title>"));
-    expect(out.indexOf("__cc_bar")).toBeGreaterThan(out.indexOf("<body"));
-    expect(out.indexOf('id="__cc_bar"')).toBeLessThan(out.indexOf("<h1>"));
-    expect(out).toContain("<title>T</title>");
-  });
-
-  test("escapes the title everywhere it appears", () => {
-    const out = brandArtifactHtml("<body></body>", opts);
-    expect(out).toContain("Q3 &lt;Report&gt;");
-    expect(out).not.toContain("Q3 <Report>");
-  });
-
-  test("prepends the bar when there is no body tag", () => {
-    const out = brandArtifactHtml("<div>fragment</div>", opts);
-    expect(out.startsWith("\n<style id=\"__cc_style\">")).toBe(true);
-    expect(out).toContain("<div>fragment</div>");
-    expect(out).not.toContain("og:title");
-  });
-
-  test("always renders the minimize control and the restore pill", () => {
-    const out = brandArtifactHtml("<body></body>", opts);
-    expect(out).toContain('id="__cc_hide"');
-    expect(out).toContain('id="__cc_pill"');
-  });
-
-  test("a framed page starts minimized unless the viewer restored the bar", () => {
-    // Embeds (conversation, decision queue) frame the page and supply their
-    // own chrome; the bar collapses into the corner pill by default there.
-    const out = brandArtifactHtml("<body></body>", opts);
-    expect(out).toContain("framed=window.self!==window.top");
-    expect(out).toContain('(framed&&minPref!=="0"))setMin(true,false)');
-    // The framed default is not persisted; only a click is remembered.
-    expect(out).toContain("setMin(false,true)");
-  });
-
-  test("session chip renders only when a session is exposed", () => {
-    const shown = brandArtifactHtml("<body></body>", { ...opts, sessionShortId: "jx1abcd", sessionTitle: "My session" });
-    expect(shown).toContain('class="__cc_sess"');
-    expect(shown).toContain("My session");
-    const hidden = brandArtifactHtml("<body></body>", { ...opts, sessionShortId: null });
-    expect(hidden).not.toContain('class="__cc_sess"');
-  });
-
-  test("session chip links the full conversation id, never the colliding short id", () => {
-    const full = "jx7etg8nap9wz7zt0npak20tax8f3k33";
-    const out = brandArtifactHtml("<body></body>", { ...opts, sessionShortId: "jx7etg8", sessionConversationId: full, sessionTitle: "T" });
-    expect(out).toContain(`href="https://codecast.sh/conversation/${full}"`);
-    // A row published before the id was stored still links something.
-    const legacy = brandArtifactHtml("<body></body>", { ...opts, sessionShortId: "jx7etg8", sessionTitle: "T" });
-    expect(legacy).toContain('href="https://codecast.sh/conversation/jx7etg8"');
-  });
-
+describe("accessSummary", () => {
   test("accessSummary reports the session-link toggle", () => {
     const base = { password_hash: undefined, email_gate: undefined, expires_at: undefined, edit_mode: undefined };
     expect(accessSummary({ ...base } as never).show_session).toBe(true);
     expect(accessSummary({ ...base, hide_session: true } as never).show_session).toBe(false);
-  });
-
-  test("carries the share url into the bar config (no copy button on the bar)", () => {
-    const out = brandArtifactHtml("<body></body>", opts);
-    expect(out).toContain('"shareUrl":"https://codecast.sh/a/x1"');
-    expect(out).not.toContain('id="__cc_copy"');
-  });
-
-  test("without metaUrl there is no version chip and no polling config", () => {
-    const out = brandArtifactHtml("<body></body>", opts);
-    expect(out).not.toContain('id="__cc_ver"');
-    expect(out).toContain('"metaUrl":""');
-  });
-
-  test("with metaUrl renders the version chip and embeds versions for the script", () => {
-    const out = brandArtifactHtml("<body></body>", {
-      ...opts,
-      version: 5,
-      currentVersion: 5,
-      metaUrl: "https://convex.codecast.sh/cli/a/x1?meta=1",
-    });
-    expect(out).toContain('id="__cc_ver"');
-    expect(out).toContain(">v5 <svg");
-    expect(out).toContain('"metaUrl":"https://convex.codecast.sh/cli/a/x1?meta=1"');
-    expect(out).toContain('"version":5');
-    expect(out).toContain('"currentVersion":5');
-    expect(out).not.toContain('id="__cc_latest"');
-  });
-
-  test("an old version shows the old marker and the latest link", () => {
-    const out = brandArtifactHtml("<body></body>", {
-      ...opts,
-      version: 2,
-      currentVersion: 5,
-      metaUrl: "https://convex.codecast.sh/cli/a/x1?meta=1",
-    });
-    expect(out).toContain(">v2 (old) <svg");
-    expect(out).toContain('id="__cc_latest"');
-  });
-
-  test("comment chip shows the open count and embeds it in the config", () => {
-    const out = brandArtifactHtml("<body></body>", {
-      ...opts,
-      metaUrl: "https://convex.codecast.sh/cli/a/x1?meta=1",
-      commentCount: 3,
-    });
-    expect(out).toContain('id="__cc_ccount"');
-    expect(out).toContain(">3</span>");
-    expect(out).toContain('"comments":3');
-  });
-
-  test("zero comments renders an empty chip and a zero config count", () => {
-    const out = brandArtifactHtml("<body></body>", {
-      ...opts,
-      metaUrl: "https://convex.codecast.sh/cli/a/x1?meta=1",
-      commentCount: 0,
-    });
-    expect(out).toContain('id="__cc_ccount"></span>');
-    expect(out).toContain('"comments":0');
-  });
-
-  test("interactive bar ships the comments, manage, and history panels", () => {
-    const out = brandArtifactHtml("<body></body>", {
-      ...opts,
-      metaUrl: "https://convex.codecast.sh/cli/a/x1?meta=1",
-    });
-    expect(out).toContain('id="__cc_cpanel"');
-    expect(out).toContain('id="__cc_mgr"');
-    expect(out).toContain('id="__cc_hist"');
-    expect(out).toContain("/cli/artifacts/comment");
-    expect(out).toContain("/cli/artifacts/manage");
-  });
-
-  test("the agent chip ships only on a page with a publishing session, and the script parses", () => {
-    const meta = { ...opts, metaUrl: "https://convex.codecast.sh/cli/a/x1?meta=1" };
-    const withAgent = brandArtifactHtml("<body></body>", { ...meta, hasAgent: true });
-    expect(withAgent).toContain('id="__cc_agent"');
-    expect(withAgent).toContain('"hasAgent":true');
-    expect(brandArtifactHtml("<body></body>", meta)).not.toContain('id="__cc_agent"');
-    const script = withAgent.match(/<script>\(function\(\)\{([\s\S]*?)\}\)\(\);<\/script>/);
-    expect(() => new Function(script![1])).not.toThrow();
-  });
-
-  test("mobile styles: safe-area padding and bottom-sheet panels", () => {
-    const out = brandArtifactHtml("<body></body>", opts);
-    expect(out).toContain("env(safe-area-inset-bottom)");
-    expect(out).toContain("env(safe-area-inset-left)");
-    expect(out).toContain("border-radius: 16px 16px 0 0");
-  });
-
-  test("bar inline script parses as valid JavaScript", () => {
-    const out = brandArtifactHtml("<body></body>", {
-      ...opts,
-      version: 2,
-      currentVersion: 3,
-      metaUrl: "https://convex.codecast.sh/cli/a/x1?meta=1",
-      commentCount: 2,
-    });
-    const scripts = [...out.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-    expect(scripts.length).toBeGreaterThan(0);
-    for (const src of scripts) expect(() => new Function(src)).not.toThrow();
-  });
-
-  // The mutation re-checks the gates, so the page has to hand them back. If
-  // this wiring is dropped, every comment and view on a gated page is refused.
-  test("the bar echoes the gate tokens it was served with on every write", () => {
-    const out = brandArtifactHtml("<body></body>", {
-      ...opts,
-      metaUrl: "https://convex.codecast.sh/cli/a/x1?meta=1&k=tok",
-      commentsEnabled: true,
-    });
-    expect(out).toContain('var gateK=qs.get("k")||"";');
-    expect(out).toContain('var gateE=qs.get("e")||"";');
-    // The view beacon and both comment paths (new batch, threaded reply).
-    expect([...out.matchAll(/k:gateK\|\|undefined,e:gateE\|\|undefined/g)]).toHaveLength(3);
   });
 });

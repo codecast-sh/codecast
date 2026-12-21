@@ -69,9 +69,22 @@ the writer sessions, and links to the pull request, run and deploys.
   branch on its own (at most eight names a conversation), and draws as a
   pushed branch when it has commits main lacks. A pull request or commit
   reference (`owner/repo#N`, `owner/repo@sha`, `#N`) keeps its pill and its
-  hover card, and after its name draws the same track and word the Branches
-  page gives it (`useRefLifecycle`); a commit says only where it stands in
-  production, so it draws them once its deploy reach is read.
+  hover card, and says its state without words. A pull request wears the
+  face its chips wear (`prFace` in `lib/prStateGlyph.ts`, read off its row by
+  `prRowState`): its glyph is open, draft, merged or closed, and after its
+  name a glyph in whose-problem color says what it waits on (checks running,
+  review, changes asked, failing checks, conflicts, behind, ready) or, once
+  merged, how far its deploy got until it is live. A closed one, and a merged
+  one that is live or deploys nothing, dims like an answered decision. The
+  pill's body stays the pull request's green; the chips on inbox cards and
+  above the composer take the state's color whole. A commit, once its deploy
+  reach is read, draws the same track the Branches page gives it, then the
+  now's glyph in its tone (`useRefLifecycle`, `ChangeSegment`). The state's
+  words are the label, the tooltip and the hover card's headline, never text
+  on the line. The
+  same rule holds for every reference in prose: a branch's chip draws its
+  track and glyph, a deploy pill its state icon and, while it moves, its
+  elapsed time.
 - **Branches page**: the lifecycle grid (`ChangeBoard`): a row per change,
   the five stages as columns with one track across them, each cell's two
   words under its slice, grouped by who acts next: Needs attention (red, blue,
@@ -82,12 +95,16 @@ the writer sessions, and links to the pull request, run and deploys.
   never parked. Below the grid, every branch GitHub lists, each with its chip.
 - **Deploys page**: "On its way" in each target's pane: the same grid,
   without Live and Closed, for every change of that repository not yet on
-  main. What has landed and waits to go out is "Waiting on main", below it.
-  One filter row sits over both: Mine keeps the viewer's own changes and
-  commits, and a group's name (Needs attention, Moving, Waiting) narrows the
-  grid to that group. Both ride the address (`mine=1`, `group=you`); a row a
-  link names (its pull request, a commit, its branch, or a session that wrote
-  it) is drawn whatever the filters say. With Mine on, Needs
+  main. What has landed and waits to go out is "Waiting on main", beside it.
+  Each column has its own filter row under its heading. On its way: Mine
+  keeps the viewer's own changes, and a group (Needs attention, Moving,
+  Waiting, each with its count, or the group's name in the grid) narrows the
+  grid to it. Waiting on main: Mine keeps the viewer's own commits, and the
+  ID switch picks which references each commit shows (a task or session by
+  its title, a PR or commit by its ID). All ride the address
+  (`mine=coming,waiting`, `group=you`, `show=`); a row a link names (its pull
+  request, a commit, its branch, or a session that wrote it) is drawn
+  whatever the filters say. With Mine on, Needs
   attention reads Needs you. A change's owner is the strongest fact it joins:
   its pull request's author, else the people whose sessions wrote it, else
   the devices its checkouts sit on, else its commit's author.

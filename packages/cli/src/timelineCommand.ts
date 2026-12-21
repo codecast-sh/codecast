@@ -6,7 +6,7 @@
 import type { Command } from "commander";
 import type { PublishDeps } from "./castApi.js";
 import { JSON_OPTION, TEAM_OPTION, emit, fail, scopedRead } from "./externalDataCli.js";
-import { parseAnsweredSince } from "./decideCommand.js";
+import { parseAnsweredSince } from "./decideStale.js";
 import { boundedCountOption } from "./argChecks.js";
 
 export interface TimelineRow {

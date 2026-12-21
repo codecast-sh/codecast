@@ -105,6 +105,21 @@ export const TRIGGER_EVENT_SHORTHANDS: Record<string, TriggerEventFilter> = {
   // checked at save against what its owner can open) and optionally some of
   // its collections; a burst inside the coalescing window is one run.
   page_state: derived("page_state"),
+
+  // ── Derived mail events ──
+  // Fired once per new incoming message in the owner's own mail, which Whisk
+  // reports server to server (whiskEvents.ts). Only the owner's triggers
+  // fire; `from`, `thread` and `lane` narrow them. A run whose session is
+  // not private to the owner learns only that mail matched (sd-5121).
+  mail: derived("mail"),
+
+  // ── Derived iMessage events ──
+  // Fired once per new incoming text in the owner's own Messages, which the
+  // daemon on their Mac reports as an envelope with no body (imsgEvents.ts).
+  // Only the owner's triggers fire; `from` (a handle) and `chat` (a chat
+  // guid) narrow them. A run whose session is not private to the owner
+  // learns only that a text matched (sd-5121).
+  imessage: derived("imessage"),
 };
 
 /**
@@ -171,6 +186,8 @@ export const TRIGGER_EVENT_LABELS: Record<string, string> = {
   call_ended: "call ended",
   chat_message: "message in a channel",
   page_state: "page data changed",
+  mail: "new mail",
+  imessage: "new text",
   [SESSION_NEEDS_INPUT_EVENT]: "a session under the role needs input",
   [ORG_AREA_CHANGE_EVENT]: "an area of the company changed and it lasted",
 };
@@ -228,6 +245,55 @@ export function isPageTriggerEvent(name: string | undefined): boolean {
   return !!name && PAGE_TRIGGER_EVENTS.includes(name);
 }
 
+/** The events about the owner's own mail. `from`, `thread` and `lane` narrow them. */
+export const MAIL_TRIGGER_EVENTS = ["mail"];
+
+export function isMailTriggerEvent(name: string | undefined): boolean {
+  return !!name && MAIL_TRIGGER_EVENTS.includes(name);
+}
+
+/** The events about the owner's own iMessage. `from` and `chat` narrow them. */
+export const IMESSAGE_TRIGGER_EVENTS = ["imessage"];
+
+export function isImessageTriggerEvent(name: string | undefined): boolean {
+  return !!name && IMESSAGE_TRIGGER_EVENTS.includes(name);
+}
+
+/** The person's own data, read only by their own triggers: mail and texts. */
+export function isPersonalTriggerEvent(name: string | undefined): boolean {
+  return isMailTriggerEvent(name) || isImessageTriggerEvent(name);
+}
+
+/**
+ * An iMessage handle in the form Messages stores it: E.164 for a phone
+ * number (ten digits read as US), lowercase for an email. Anything else is
+ * returned trimmed and lowercased, so a filter and an event still compare.
+ */
+export function canonicalImessageHandle(raw: string): string {
+  const s = raw.trim();
+  if (s.includes("@")) return s.toLowerCase();
+  const digits = s.replace(/\D/g, "");
+  if (s.startsWith("+") && digits.length >= 8 && digits.length <= 15) return `+${digits}`;
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+  return s.toLowerCase();
+}
+
+/** What an iMessage event carries for matching. */
+export type ImessageMatch = { from_handle: string; chat_guid: string };
+
+/**
+ * Whether a trigger's iMessage narrowings admit a text: `from` is a handle
+ * (phone or email, compared canonically), `chat` a chat guid (the same on
+ * every Mac on one Apple ID). A narrowing the trigger does not set admits
+ * everything.
+ */
+export function imessageFilterAdmits(filter: { from?: string; chat?: string }, text: ImessageMatch): boolean {
+  if (filter.from?.trim() && canonicalImessageHandle(filter.from) !== canonicalImessageHandle(text.from_handle)) return false;
+  if (filter.chat?.trim() && filter.chat.trim() !== text.chat_guid) return false;
+  return true;
+}
+
 /**
  * The shorthand a stored filter came from, so a trigger reads back in the same
  * words it was armed with. Falls back to the raw pair for a filter nothing
@@ -263,6 +329,12 @@ export interface TriggerScopeFilter extends TriggerEventFilter {
   collections?: string[];
   /** The page's slug, joined in at read time for display; never stored. */
   page_slug?: string;
+  /** Mail narrowings: a sender (address, "@domain" or a word), a thread id, a Whisk lane. */
+  from?: string;
+  thread?: string;
+  lane?: string;
+  /** iMessage narrowing: one chat, by its guid ("iMessage;-;+1555…", "iMessage;+;chat123…"). `from` is a handle there. */
+  chat?: string;
 }
 
 /** What a trigger is watching, in one line, so nobody has to guess its scope. */
@@ -273,6 +345,14 @@ export function describeEventScope(filter: TriggerScopeFilter): string {
   }
   if (isCallTriggerEvent(filter.event_type)) return `on ${name} for every call you can read`;
   if (isChatTriggerEvent(filter.event_type)) return `on ${name} in ${filter.channel_name ? `#${filter.channel_name}` : "one channel"}`;
+  if (isMailTriggerEvent(filter.event_type)) {
+    const parts = [filter.from && `from ${filter.from}`, filter.thread && `in thread ${filter.thread}`, filter.lane && `in lane ${filter.lane}`].filter(Boolean);
+    return `on ${name} ${parts.length ? parts.join(", ") : "to any of your mailboxes"}`;
+  }
+  if (isImessageTriggerEvent(filter.event_type)) {
+    const parts = [filter.from && `from ${filter.from}`, filter.chat && `in chat ${filter.chat}`].filter(Boolean);
+    return `on ${name} ${parts.length ? parts.join(", ") : "to any of your chats"}`;
+  }
   if (isPageTriggerEvent(filter.event_type)) {
     const page = filter.page_slug ? `page ${filter.page_slug}` : "one page";
     return `on ${name} in ${page}${filter.collections?.length ? ` (${filter.collections.join(", ")})` : ""}`;
@@ -300,8 +380,14 @@ export function eventFilterForSave(eventName: string, prior: TriggerScopeFilter 
     out.page_id = prior.page_id;
     if (prior.collections?.length) out.collections = prior.collections;
   }
+  if (prior && isMailTriggerEvent(eventName)) {
+    for (const key of ["from", "thread", "lane"] as const) if (prior[key]) out[key] = prior[key];
+  }
+  if (prior && isImessageTriggerEvent(eventName)) {
+    for (const key of ["from", "chat"] as const) if (prior[key]) out[key] = prior[key];
+  }
   // --repo narrows every repository event (push, issue_*, pr_*); --pr only pull requests.
-  if (prior && !isIngestTriggerEvent(eventName) && !isCallTriggerEvent(eventName) && !isChatTriggerEvent(eventName) && !isPageTriggerEvent(eventName) && prior.repository) out.repository = prior.repository;
+  if (prior && !isIngestTriggerEvent(eventName) && !isCallTriggerEvent(eventName) && !isChatTriggerEvent(eventName) && !isPageTriggerEvent(eventName) && !isPersonalTriggerEvent(eventName) && prior.repository) out.repository = prior.repository;
   if (prior && isPrTriggerEvent(eventName) && prior.pr_number !== undefined) out.pr_number = prior.pr_number;
   return out;
 }

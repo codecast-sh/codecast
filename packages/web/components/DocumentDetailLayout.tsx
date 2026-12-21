@@ -8,6 +8,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { ContextChatInput } from "./ContextChatInput";
 import { MessageReview } from "./MessageReview";
 import { MarkdownBlocks } from "./tools/MarkdownRenderer";
+import { DOC_MD_REMARK_PLUGINS } from "../lib/markdownPlugins";
 import { DOC_MD_COMPONENTS } from "../lib/docMarkdownComponents";
 import { DocReviewBar } from "./DocReviewBar";
 import { SlotActions } from "./workspace/Slot";
@@ -28,11 +29,12 @@ import { useTabActive } from "../hooks/usePagePresence";
 import { useFollowScroll } from "../hooks/useFollowSurface";
 import { useNavCloseTarget } from "../hooks/useNavTrail";
 import { PageHeader } from "./ui/page-header";
+import { PaneStripSlotCtx, usePaneStripSlot } from "./stage/paneStripSlot";
 // Module-level so MessageReview's memo holds (a fresh inline arrow would defeat
 // it). Renders the doc's markdown as a flat run of blocks — each a direct child
 // of MessageReview's measurement container, so every block is hover-quotable.
 const renderDocBlocks = (content: string) => (
-  <MarkdownBlocks content={content} components={DOC_MD_COMPONENTS} />
+  <MarkdownBlocks content={content} components={DOC_MD_COMPONENTS} remarkPlugins={DOC_MD_REMARK_PLUGINS} />
 );
 
 interface DocumentDetailLayoutProps {
@@ -216,8 +218,11 @@ export function DocumentDetailLayout({
       )
   );
 
+  const outerStrip = usePaneStripSlot();
   return (
     <div className="flex flex-col h-full">
+      {/* A doc drawn inside another page (a role's brief) keeps its header on its own card, not the host pane's strip. */}
+      <PaneStripSlotCtx.Provider value={embedded ? undefined : outerStrip}>
       <PageHeader
         legacy={
           // One fixed-height row. When it runs out of width (a narrow split pane)
@@ -266,6 +271,7 @@ export function DocumentDetailLayout({
         </>}
         share={!embedded ? <SlotActions slot="primary" onClose={navClose} /> : null}
       />
+      </PaneStripSlotCtx.Provider>
 
       {showMeta && metaContent && (
         <div className="px-4 sm:px-10 py-3 border-b border-sol-border/10 flex-shrink-0 max-w-5xl mx-auto w-full">

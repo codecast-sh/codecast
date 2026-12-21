@@ -10,12 +10,6 @@
 // in-memory value for the life of the page. Secrets travel only in URL
 // fragments (#o / #ed / #em), never query strings.
 
-// The codecast mark (components/Logo.tsx paths, 1024 canvas). C follows
-// currentColor via the bar's text color; the coral arrow is theme-stable.
-const LOGO_C =
-  "M484.642334,414.398438 C441.085785,414.100739 407.961426,431.836365 389.038177,470.938019 C359.991791,530.957275 397.919464,599.922302 462.212036,610.452393 C488.377197,614.737732 512.859131,609.315125 534.993835,594.283020 C536.985901,592.930176 538.769653,590.998291 541.395325,590.790649 C542.830750,592.057068 542.358704,593.648865 542.360229,595.064209 C542.383118,615.894470 542.245728,636.725830 542.454224,657.553894 C542.495239,661.645569 540.944946,663.478516 537.347595,664.804260 C457.310547,694.300720 365.884827,658.371399 330.527679,577.853210 C318.822357,551.196838 314.364532,523.336731 317.783875,494.457825 C326.474518,421.058838 381.311096,368.253448 444.614929,354.822266 C476.047852,348.153107 507.120667,349.994629 537.405273,361.541992 C541.135986,362.964569 542.456543,364.823730 542.420715,368.821503 C542.237122,389.316772 542.366028,409.814758 542.335571,430.311707 C542.333191,431.888306 542.886780,433.635895 541.039673,435.579559 C524.470764,423.311615 505.857056,415.935822 484.642334,414.398438z";
-const LOGO_ARROW =
-  "M595.160889,540.159180 C602.995361,532.661072 610.436890,525.255066 618.219727,518.227051 C621.594788,515.179443 621.862915,513.288818 618.369263,510.015167 C605.976135,498.402374 593.950073,486.398682 581.638672,474.697052 C578.746277,471.947968 577.631470,469.026062 577.653381,465.050171 C577.786804,440.902161 577.692810,416.752869 577.674988,392.604004 C577.673828,390.969238 577.674927,389.334503 577.674927,387.822937 C580.475952,386.927032 581.524963,388.753571 582.754211,389.949341 C611.163818,417.584045 639.573853,445.218567 667.919434,472.919006 C680.901062,485.605255 693.661133,498.519287 706.712463,511.132599 C709.948914,514.260376 709.647461,516.128052 706.514099,519.115662 C674.820679,549.334167 643.279907,579.712769 611.649353,609.997375 C601.908936,619.323242 592.027832,628.502197 582.202148,637.738831 C581.252808,638.631287 580.419067,639.758240 578.788452,639.713379 C577.032288,638.391235 577.739929,636.409241 577.736206,634.708374 C577.682861,610.393066 577.748169,586.077332 577.625610,561.762512 C577.608215,558.319458 578.534119,555.799866 581.153076,553.487549 C585.892944,549.302612 590.338135,544.783875 595.160889,540.159180z";
 
 // Paths drawn at more than one size (bar chip + empty state, pin button + pin
 // jump), so the shape lives once and the size is the caller's choice.
@@ -24,31 +18,13 @@ const PIN_PATH = `<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><cir
 
 import { escAttr, escHtml } from "./htmlEscape";
 import { MD_THEME_CSS } from "./artifactMarkdown";
-import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS } from "@codecast/shared/contracts";
+import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
 import { PAGE_GATE_SIGNAL } from "@codecast/shared/render";
 import { PAGE_VIEWS_CSS, PAGE_VIEWS_JS } from "./lib/pageViews";
+import { PAGE_READING_SCRIPT } from "./lib/pageReading";
+import { PAGE_IDENTITY_GLOBAL } from "./lib/castData";
+import { iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
 export { escAttr, escHtml };
-
-// Every icon we inject is built here, and its size rides in an INLINE STYLE,
-// never in the width/height attributes alone. The bar and its panels live in
-// the artifact's own DOM (no shadow root), so the artifact's CSS reaches them —
-// and a width attribute has zero specificity, so one bare rule wins over it.
-// A dashboard that ships `svg{display:block;width:100%;height:auto}` for its
-// charts (a normal thing to write) blew every icon up to panel width. An inline
-// style outranks any host rule short of !important, so the size holds.
-// `display` and `flex` are pinned for the same reason: a host `svg{display:block}`
-// would drop an icon onto its own line inside a text link.
-function iconStyle(size: number): string {
-  return `width:${size}px;height:${size}px;display:inline-block;vertical-align:middle;flex:none;max-width:none;min-width:0`;
-}
-
-function iconSvg(size: number, body: string, opts?: { sw?: number; stroke?: string }): string {
-  return `<svg width="${size}" height="${size}" style="${iconStyle(size)}" viewBox="0 0 24 24" fill="none" stroke="${opts?.stroke ?? "currentColor"}" stroke-width="${opts?.sw ?? 2}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-}
-
-function logoSvg(size = 22): string {
-  return `<svg width="${size}" height="${size}" style="${iconStyle(size)}" viewBox="290 340 440 340" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path fill="currentColor" d="${LOGO_C}"/><path fill="currentColor" d="${LOGO_ARROW}"/></svg>`;
-}
 
 export interface BrandOpts {
   title: string;
@@ -78,9 +54,12 @@ export interface BrandOpts {
   editMode?: string;
   live?: boolean;
   hasThumb?: boolean;
-  // A publishing session exists: comments can be sent to its agent, and the
-  // bar shows the agent's state.
-  hasAgent?: boolean;
+  // hasAgent: a publishing session exists, so comments can go to its agent and the bar shows
+  // its state. card: a live decision card's page, so every steering comment goes to the asker.
+  hasAgent?: boolean; card?: boolean;
+  // The menu offers Install as app (docs/architecture/installed-apps.md):
+  // false when the page's team turned installs off.
+  installable?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -133,7 +112,8 @@ function barHtml(o: BrandOpts): string {
     live: !!o.live,
     editMode: o.editMode ?? "owner",
     gated: o.gated ?? { password: false, email: false },
-    hasAgent: !!o.hasAgent,
+    hasAgent: !!o.hasAgent, card: !!o.card,
+    installable: !!o.installable,
     agentLabels: PAGE_AGENT_LABELS,
     agentPickupMs: PAGE_AGENT_PICKUP_MS,
   };
@@ -229,6 +209,7 @@ function barHtml(o: BrandOpts): string {
   .__cc_panel a { color: inherit; text-decoration: none; }
   .__cc_panel .__cc_row { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; padding: 6px 8px; border-radius: 7px; }
   .__cc_panel .__cc_row:hover { background: var(--cc-hov); }
+  .__cc_panel .__cc_row:focus-visible { background: var(--cc-hov); outline: 2px solid var(--cc-blue); outline-offset: -2px; }
   .__cc_panel .__cc_vlabel { font-weight: 600; color: var(--cc-ink); }
   .__cc_panel a.__cc_cur .__cc_vlabel::after { content: " · current"; font-weight: 400; color: var(--cc-green); }
   .__cc_panel a.__cc_viewing { background: rgba(232,108,93,.12); }
@@ -267,6 +248,7 @@ function barHtml(o: BrandOpts): string {
   .__cc_panel .__cc_dnum { width: 18px; height: 18px; border-radius: 50%; background: #b58900; color: #000000; font-weight: 700;
     font-size: 10px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
   .__cc_panel .__cc_dsnip { color: var(--cc-dim); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .__cc_panel .__cc_dsnip.__cc_dwhole { white-space: normal; overflow-wrap: anywhere; flex: 1; }
   .__cc_panel .__cc_x { all: unset; cursor: pointer; padding: 2px 7px; border-radius: 6px; opacity: .5; font-size: 14px; }
   .__cc_panel .__cc_x:hover { opacity: 1; background: var(--cc-hov); }
   .__cc_panel .__cc_ta { font: inherit; width: 100%; box-sizing: border-box; border: 1px solid var(--cc-inbd); border-radius: 7px;
@@ -449,7 +431,9 @@ ${PAGE_VIEWS_CSS}
   #__cc_notes .__cc_np.__cc_on .__cc_nd { border-color: #ffffff; }
   #__cc_notes .__cc_nl { position: absolute; left: 16px; top: -10px; max-width: 16rem; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; border-radius: 4px; background: rgba(0,0,0,.75); color: rgba(255,255,255,.85); padding: 2px 6px;
-    font-size: 11px; line-height: 16px; }
+    font-size: 11px; line-height: 16px; transition: opacity .15s ease; }
+  #__cc_notes .__cc_np.__cc_away .__cc_nl { opacity: .08; } /* pointer over it: fade so the words beneath read */
+  #__cc_notes .__cc_nd:hover + .__cc_nl { opacity: 1; white-space: normal; width: max-content; max-width: 20rem; background: rgba(0,0,0,.88); color: #fff; }
   #__cc_notes .__cc_ne { position: absolute; width: 288px; box-sizing: border-box; padding: 8px; border-radius: 8px;
     background: var(--cc-card); color: var(--cc-ink); border: 1px solid var(--cc-line); box-shadow: 0 12px 32px var(--cc-shadow);
     pointer-events: auto; cursor: auto; animation: __cc_npop .14s ease; }
@@ -537,10 +521,25 @@ ${PAGE_VIEWS_CSS}
   var ownerKey=frag.get("o")||"";
   var editKey=frag.get("ed")||"";
   var gateEmail=frag.get("em")||"";
-  // Signed-in commenter identity, minted by codecast.sh/pages/auth and carried
-  // back here in the fragment (the sandbox's opaque origin has no storage that
-  // survives navigation, so the fragment IS the session).
+  // Signed-in commenter identity, minted by codecast.sh/pages/auth and handed
+  // over in the fragment. It comes off the address at once, so an address
+  // copied from the bar never signs its reader in as this person. The sandbox's
+  // opaque origin keeps nothing across a reload (no storage, and Chrome drops
+  // its history state), so a reload is signed out again; links this page makes
+  // to itself carry the identity on (navHash). The page's live data client
+  // (lib/castData.ts, cast.state) reads it from the window once it is gone.
   var idTok=frag.get("i")||"";
+  if(idTok)window.${PAGE_IDENTITY_GLOBAL}=idTok;
+  // Unsent drafts carried across that sign-in hop (signinUrl), taken only
+  // with the identity the hop minted: a link holding drafts alone is not
+  // a sign-in coming back, and fills nobody's comment box.
+  var carried=[];
+  if(idTok&&frag.has("dr")){try{var cd=JSON.parse(frag.get("dr")||"");if(Array.isArray(cd))carried=cd;}catch(e){}}
+  if(frag.has("i")||frag.has("dr")){
+    frag.delete("i");frag.delete("dr");
+    try{var fs=frag.toString();history.replaceState(history.state,"",location.pathname+location.search+(fs?"#"+fs:""));}catch(e){}
+  }
+  var navHash=function(){var h=new URLSearchParams(location.hash.replace(/^#/,""));if(idTok)h.set("i",idTok);var s=h.toString();return s?"#"+s:"";};
   // The viewing gates this document cleared, in the query string the origin
   // validated before serving us. Echoed back on every write so the mutation
   // re-checks them: it is reachable without going through this page.
@@ -605,7 +604,7 @@ ${PAGE_VIEWS_CSS}
   // bar inside a 420px frame is mostly bar. The pill still restores it, and
   // an explicit restore ("0") wins over the framed default where storage holds.
   var minKey="__cc_min:"+(CC.slug||location.pathname);
-  var framed=false;try{framed=window.self!==window.top;}catch(e){framed=true;}
+  var framed=${PAGE_HOSTED_JS};
   var setMin=function(on,remember){
     document.documentElement.classList.toggle("__cc_min",on);
     if(remember)sSet(minKey,on?"1":"0");
@@ -745,6 +744,11 @@ ${PAGE_VIEWS_CSS}
       if(!src.sticky)setPin(false,true);
     },true);
     document.addEventListener("keydown",function(e){if(e.key==="Escape"){hideQ();if(on)setPin(false,true);}});
+    // A label under the pointer (8px slack) fades, __cc_away, so what it covers can be read.
+    var px=-1,py=-1,raf=0,away=function(){raf=0;Object.keys(nodes).forEach(function(k){var r=nodes[k].childNodes[1].getBoundingClientRect();
+      nodes[k].classList.toggle("__cc_away",!!r.width&&px>=r.left-8&&px<=r.right+8&&py>=r.top-8&&py<=r.bottom+8);});};
+    var track=function(e){if(e.clientX!=null){px=e.clientX;py=e.clientY;}if(!raf&&layer)raf=requestAnimationFrame(away);};
+    ["pointermove","pointerdown","scroll"].forEach(function(t){window.addEventListener(t,track,{passive:true,capture:true});});
     document.addEventListener("mousedown",function(e){if(qb&&e.target!==qb&&!qb.contains(e.target))hideQ();});
     // A text selection offers a note on those words, pinned at the end of the
     // selection.
@@ -815,11 +819,12 @@ ${PAGE_VIEWS_CSS}
   if(idTok){
     api("/cli/artifacts/identity",{slug:CC.slug,token:idTok}).then(function(r){
       meLoaded=true;
-      if(r&&!r.error&&r.name){me=r;}else{idTok="";}
+      if(r&&!r.error&&r.name){me=r;}else{idTok="";carried=[];}
       // Drafts begun before we knew who this is take the owner's default.
       if(steerRole()==="owner")drafts.forEach(function(d){if(!d.agentSet)d.agent=true;});
+      restoreCarried();
       if(typeof renderC==="function"&&cpanel&&!cpanel.hidden)renderC();
-    },function(){meLoaded=true;});
+    },function(){meLoaded=true;restoreCarried();});
   }
   // Who may send comments to the page's agent: the owner (the #o= key, or the
   // owning account) and verified teammates who can see the page. The server
@@ -828,7 +833,17 @@ ${PAGE_VIEWS_CSS}
   var signinUrl=function(){
     var origin="https://codecast.sh";
     try{origin=new URL(CC.shareUrl).origin;}catch(e){}
-    var back=location.href;try{var bu=new URL(back);keepGates(bu.searchParams);back=bu.href;}catch(e){}return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back);
+    var back=location.pathname+location.search;try{var bu=new URL(location.href);keepGates(bu.searchParams);bu.hash="";back=bu.href;}catch(e){}
+    // Signing in leaves this document, and drafts live only in it. They and
+    // this address's fragment (#o and #ed keys) ride in the relay's fragment,
+    // out of its query and so out of request logs, and the relay hands them
+    // back in the page's. A reader who must sign in with Google or GitHub
+    // first carries them through that redirect too.
+    var rf=new URLSearchParams(location.hash.replace(/^#/,""));
+    var keep=drafts.filter(function(d){return d.text.trim();}).map(function(d){return {text:d.text,anchor:d.anchor};});
+    if(keep.length)rf.set("dr",JSON.stringify(keep));
+    var rs=rf.toString();
+    return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back)+(rs?"#"+rs:"");
   };
   var avatarNode=function(x){
     if(x&&x.avatar){var im=document.createElement("img");im.className="__cc_av";im.src=x.avatar;im.alt="";im.referrerPolicy="no-referrer";return im;}
@@ -842,7 +857,7 @@ ${PAGE_VIEWS_CSS}
   // WHERE tokens live: the query string. If gated bundle assets ever move
   // tokens into the path (e.g. /_k/<tok>/ under a base href), both must
   // change in the same commit or in-page nav strands unlocked viewers.
-  var keepHash=location.hash||"";
+  var keepHash=navHash();
   var keepGates=function(q){if(gateK)q.set("k",gateK);if(gateE)q.set("e",gateE);if(gateM)q.set("m",gateM);if(CC.live)q.set("live","1");};// the tokens read at load: a page that rewrote its query string still links past the gate
   var withQ=function(extra){var q=new URLSearchParams(location.search);var out=new URLSearchParams();
     ["m","k","e","live","view"].forEach(function(p){var val=q.get(p);if(val)out.set(p,val);});
@@ -1233,7 +1248,7 @@ ${PAGE_VIEWS_JS}
   NL.use(draftSrc);
   var enterPin=function(){closeAll();if(!NL.is(draftSrc))NL.use(draftSrc);NL.pin(true,false);};
   document.addEventListener("keydown",function(e){if(e.key==="Escape")closeAll();});
-  var toAgent=function(d){return !!steerRole()&&!!d.agent;};
+  var toAgent=function(d){return !!steerRole()&&(CC.card||!!d.agent);};
   var syncSend=function(){
     var ready=drafts.filter(function(d){return d.text.trim();});
     var n=ready.length,na=ready.filter(toAgent).length;
@@ -1264,21 +1279,21 @@ ${PAGE_VIEWS_JS}
       cpanel.innerHTML="";
       var ok=el("div","__cc_okwrap");
       ok.appendChild(el("div","__cc_okmark","✓"));
-      ok.appendChild(el("div","__cc_okt",(na?"Sent ":"Posted ")+ready.length+(ready.length===1?" comment":" comments")));
-      ok.appendChild(el("div","__cc_oks",na
+      ok.appendChild(el("div","__cc_okt",(na||r.delivered?"Sent ":"Posted ")+ready.length+(ready.length===1?" comment":" comments")));
+      ok.appendChild(el("div","__cc_oks",na||r.delivered
         ?(r.delivered?"The agent has it. This page reloads when it publishes a new version."
-          :"Posted, but the agent's session could not be reached. "+(ownerKey?"Use \\u201CSend all\\u201D later.":"The owner can send it later."))
+          :"Posted, but the agent's session could not be reached. "+(steerRole()==="owner"?"Use \\u201CSend all\\u201D later.":"The owner can send it later."))
         :"Now part of this page's discussion."));
       cpanel.appendChild(ok);
-      if(na&&r.delivered){awaitAgent();}
+      if(r.delivered){awaitAgent();}
       refreshSaved(function(){setTimeout(function(){if(!cpanel.hidden)renderC();},1600);});
     },function(){if(errBox)errBox.textContent="Network error — your drafts are kept";syncSend();});
   };
-  // "Send all" (owner-only): flush the discussion's unsent comments to the
-  // session in one batch message.
+  // "Send all" (owner-only: the #o= key, or the owning account signed in):
+  // flush the discussion's unsent comments to the session in one batch message.
   var sendAll=function(btn){
     btn.disabled=true;btn.textContent="Sending…";
-    api("/cli/artifacts/comment",{slug:CC.slug,deliver_pending:true,owner_key:ownerKey})
+    api("/cli/artifacts/comment",{slug:CC.slug,deliver_pending:true,owner_key:ownerKey||undefined,identity_token:idTok||undefined})
     .then(function(r){
       if(!r||r.error){btn.textContent="Failed";setTimeout(function(){if(!cpanel.hidden)renderC();},1600);return;}
       if(r.delivered)awaitAgent();
@@ -1307,6 +1322,8 @@ ${PAGE_VIEWS_JS}
       head.appendChild(mh);
     }else if(meLoaded){
       var sa=document.createElement("a");sa.className="__cc_signin";sa.href=signinUrl();
+      // Drafts typed since this header drew go too: the address is built at the click.
+      sa.addEventListener("click",function(){sa.href=signinUrl();});
       sa.textContent="Sign in";sa.title="Comment with your codecast profile \\u2014 hops to codecast.sh and comes right back";
       head.appendChild(sa);
     }
@@ -1326,10 +1343,11 @@ ${PAGE_VIEWS_JS}
       var top=el("div","__cc_dtop");
       if(hasSpot(d)){
         top.appendChild(el("span","__cc_dnum",String(i+1)));
-        if(d.anchor&&d.anchor.snippet)top.appendChild(el("span","__cc_dsnip","\\u201C"+d.anchor.snippet.slice(0,60)+(d.anchor.snippet.length>60?"…":"")+"\\u201D"));
+        if(d.anchor&&d.anchor.snippet)top.appendChild(el("span","__cc_dsnip __cc_dwhole","\\u201C"+d.anchor.snippet+"\\u201D"));
         else top.appendChild(el("span","__cc_dlabel","Pinned"));
       }else if(d.anchor&&d.anchor.snippet){
-        top.appendChild(el("span","__cc_dsnip","\\u201C"+d.anchor.snippet.slice(0,60)+(d.anchor.snippet.length>60?"…":"")+"\\u201D"));
+        // The quoted words go to the agent with the draft: shown whole.
+        top.appendChild(el("span","__cc_dsnip __cc_dwhole","\\u201C"+d.anchor.snippet+"\\u201D"));
       }else{
         top.appendChild(el("span","__cc_dlabel","Note"));
       }
@@ -1344,19 +1362,23 @@ ${PAGE_VIEWS_JS}
         top.insertBefore(tb,top.lastChild.previousSibling);
       }
       var ta=document.createElement("textarea");ta.className="__cc_ta";ta.placeholder="Write your comment…";ta.value=d.text;ta.rows=2;
-      ta.addEventListener("input",function(){d.text=ta.value;syncSend();});
+      // A draft shows whole, however long: one that came back from sign-in
+      // may not be the viewer's own, and is sent as written.
+      var grow=function(){if(ta.scrollHeight>0){ta.style.height="auto";ta.style.height=ta.scrollHeight+"px";}};
+      ta.addEventListener("input",function(){d.text=ta.value;grow();syncSend();});
       wireMentions(ta);
       card.appendChild(ta);
       if(steerRole()){
-        var lab=el("label","__cc_toagent"+(d.agent?" __cc_on":""));
-        var cb=document.createElement("input");cb.type="checkbox";cb.checked=!!d.agent;
+        var lab=el("label","__cc_toagent"+(toAgent(d)?" __cc_on":""));
+        var cb=document.createElement("input");cb.type="checkbox";cb.checked=toAgent(d);cb.disabled=!!CC.card;
         cb.addEventListener("change",function(){d.agent=cb.checked;d.agentSet=true;lab.classList.toggle("__cc_on",cb.checked);syncSend();});
-        lab.appendChild(cb);lab.appendChild(document.createTextNode("Send to agent"));
-        lab.title=steerRole()==="owner"?"Deliver this comment to the session that made the page"
+        lab.appendChild(cb);lab.appendChild(document.createTextNode(CC.card?"Goes to the session that asked this card":"Send to agent"));
+        lab.title=CC.card?"Every comment here reaches the session that asked this page's decision card":steerRole()==="owner"?"Deliver this comment to the session that made the page"
           :"Deliver this comment to the owner's agent, marked as your request as their teammate";
         card.appendChild(lab);
       }
       body.appendChild(card);
+      grow();
     });
     var addrow=el("div","__cc_addrow");
     var pinB=iconBtn("__cc_btn",pinSvg,"Pin on page");
@@ -1395,7 +1417,7 @@ ${PAGE_VIEWS_JS}
     // Owner call to action: comments from people who may steer the agent
     // (the owner, teammates) that have not reached it yet.
     var pend=pendingCount();
-    if(pend>0&&ownerKey&&CC.hasAgent){
+    if(pend>0&&steerRole()==="owner"){
       var pr=el("div","__cc_pendrow");
       pr.style.display="flex";pr.style.alignItems="center";pr.style.gap="8px";pr.style.color="var(--cc-dim)";
       pr.appendChild(el("span",null,pend+" not sent to the agent"));
@@ -1446,7 +1468,7 @@ ${PAGE_VIEWS_JS}
           var st=el("span","__cc_stag "+(fixedIn?"__cc_done":"__cc_sent"),fixedIn?"addressed in v"+fixedIn:"sent to agent");
           st.title=fixedIn?"Sent to the agent on v"+c.version+"; v"+fixedIn+" was published after it":"Sent to the agent that made this page";
           hd.appendChild(st);
-        }else if(ownerKey&&CC.hasAgent&&c.role){hd.appendChild(el("span","__cc_stag __cc_pend","unsent"));}
+        }else if(steerRole()==="owner"&&c.role){hd.appendChild(el("span","__cc_stag __cc_pend","unsent"));}
         row.appendChild(hd);
         if(!isReply&&posFor(parseAnchor(c))){
           var jb=el("button","__cc_jump");jb.type="button";jb.innerHTML=jumpSvg;
@@ -1563,6 +1585,35 @@ ${PAGE_VIEWS_JS}
       }
     });
   }
+  // Drafts back from sign-in: in the list again, with the discussion open on
+  // them, once the identity they came with has loaded. They take the same
+  // "Send to agent" default as a draft typed now: an owner signs in to steer
+  // the agent, and drafts that came back unmarked posted as discussion only.
+  // A crafted sign-in link can fill the box, so everything a carried draft
+  // sends the agent is on its card, and nothing posts until the owner presses
+  // the button. Its text box and quoted words show whole. Its anchor keeps the
+  // numbers and an element path this page would write for one of its own
+  // elements. Its view is the address's, which the link sets too, and the
+  // card does not show it: a draft that carries one starts unmarked.
+  var carriedAnchor=function(a){
+    if(!a||typeof a!=="object")return null;
+    var out={};
+    ["x","y","ox","oy","t"].forEach(function(k){if(typeof a[k]==="number"&&isFinite(a[k]))out[k]=a[k];});
+    if(typeof a.sel==="string"&&a.sel){var e=null;try{e=document.querySelector(a.sel);}catch(x){}if(e&&selPath(e)===a.sel)out.sel=a.sel;}
+    if(typeof a.view==="string"&&a.view&&a.view===curView)out.view=a.view;
+    if(typeof a.snippet==="string"&&a.snippet)out.snippet=a.snippet.slice(0,120);
+    return out;
+  };
+  var restoreCarried=function(){
+    var back=carried;carried=[];
+    if(!cpanel)return;
+    back.forEach(function(c){
+      if(!c||typeof c.text!=="string"||!c.text.trim())return;
+      var a=carriedAnchor(c.anchor);
+      drafts.push({id:"d"+(++dSeq),text:c.text,anchor:a,agent:steerRole()==="owner"&&!(a&&a.view)});
+    });
+    if(drafts.length){renderPins();openC(drafts.length-1);syncSend();}
+  };
   // --- manage sheet (owner key only) ---
   var mgr=document.getElementById("__cc_mgr");
   var mgrPw=false;
@@ -1711,6 +1762,37 @@ ${PAGE_VIEWS_JS}
   // --- overflow menu: source, views, edit, manage (owner) ---
   var menuBtn=document.getElementById("__cc_menu");
   var menu=document.getElementById("__cc_menupanel");
+  // Install as app hands the page to the desktop app (codecast://install,
+  // with the gate keys this document cleared), whose install sheet decides
+  // the rest. The page still focused 1.5s later means nothing took it (the app
+  // coming forward takes focus; Chrome flips visibility for a moment even for
+  // a scheme nobody handles, so a passing blur proves nothing), and the menu
+  // offers the desktop app's download instead. The link goes through a hidden
+  // frame, not this document's location: Safari answers a top-level navigation
+  // to a scheme nobody handles with its own "invalid address" alert, which
+  // takes the focus this test reads; a frame's failed navigation is silent.
+  var installApp=function(row){
+    var keys=new URLSearchParams();
+    if(gateK)keys.set("k",gateK);if(gateE)keys.set("e",gateE);if(gateM)keys.set("m",gateM);
+    var ks=keys.toString();
+    var s=row.querySelector("span");if(s)s.textContent="Opening Codecast\u2026";
+    var fr=document.createElement("iframe");fr.style.display="none";fr.setAttribute("aria-hidden","true");
+    fr.src="codecast://install/"+encodeURIComponent(CC.slug)+(ks?"?"+ks:"");
+    document.body.appendChild(fr);setTimeout(function(){fr.remove();},3000);
+    setTimeout(function(){
+      if(document.hidden||!document.hasFocus()){closeAll();return;}
+      menu.innerHTML="";
+      menu.appendChild(el("div","__cc_h2","Get Codecast"));
+      var dl=[["Download for Mac","https://codecast.sh/download/mac"],["Download for Windows","https://codecast.sh/download/windows"]];
+      if(/Win/i.test(navigator.platform||navigator.userAgent||""))dl.reverse();
+      dl.forEach(function(d){
+        var a=el("a","__cc_row");a.href=d[1];a.target="_blank";a.rel="noopener noreferrer";
+        a.appendChild(el("span",null,d[0]));a.addEventListener("click",function(){setTimeout(closeAll,300);});menu.appendChild(a);
+      });
+      show(menu);
+      var first=menu.querySelector("a");if(first)first.focus();
+    },1500);
+  };
   if(menuBtn&&menu){
     menuBtn.addEventListener("click",function(e){
       e.stopPropagation();
@@ -1728,6 +1810,9 @@ ${PAGE_VIEWS_JS}
       add("View source",function(){var x={src:1};if(CC.version!==CC.currentVersion)x.v=CC.version;location.href=withQ(x);});
       if(ownerKey||editKey||CC.editMode==="link"){
         add("Edit this page",function(){location.href=withQ({edit:1});});
+      }
+      if(CC.installable){
+        var ins=add("Install as app",function(){installApp(ins);});
       }
       if(ownerKey){
         add("Manage sharing…",openManage);
@@ -1782,14 +1867,16 @@ function ogMeta(o: BrandOpts): string {
 <meta property="og:description" content="A page published${author} with codecast">
 <meta property="og:url" content="${escAttr(o.shareUrl)}">
 <meta property="og:site_name" content="codecast">
-<meta property="og:type" content="article">${image}
+<meta property="og:type" content="article">
+<meta property="article:published_time" content="${new Date(o.updatedAt).toISOString()}">${image}
 <meta name="robots" content="noindex">`;
 }
 
 /**
- * Inject the codecast header bar (after <body>, else prepended) and og meta
- * (after <head>, when one exists) into an artifact's HTML. The artifact's own
- * markup — including its <title> — is never modified, only added to.
+ * Inject the codecast header bar and the reading copy's script (after <body>,
+ * else prepended) and og meta (after <head>, when one exists) into an
+ * artifact's HTML. The artifact's own markup — including its <title> — is
+ * never modified, only added to.
  */
 export function brandArtifactHtml(html: string, opts: BrandOpts): string {
   let out = html;
@@ -1798,7 +1885,7 @@ export function brandArtifactHtml(html: string, opts: BrandOpts): string {
     const at = out.indexOf(headMatch[0]) + headMatch[0].length;
     out = out.slice(0, at) + ogMeta(opts) + out.slice(at);
   }
-  const bar = barHtml(opts);
+  const bar = barHtml(opts) + PAGE_READING_SCRIPT;
   const bodyMatch = out.match(/<body[^>]*>/i);
   if (bodyMatch) {
     const at = out.indexOf(bodyMatch[0]) + bodyMatch[0].length;
@@ -1811,93 +1898,6 @@ export function brandArtifactHtml(html: string, opts: BrandOpts): string {
 // Standalone pages (gates, source, diff, editor, markdown theme, expired).
 // One shared shell keeps them visually coherent with the bar.
 // ---------------------------------------------------------------------------
-
-function pageShell(title: string, body: string, extra = ""): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="robots" content="noindex">
-<title>${escHtml(title)}</title>
-<style>
-  @import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap");
-  /* Solarized tokens from the web app's globals.css; follows OS scheme. */
-  :root { --ink: #002b36; --mut: #586e75; --dim: rgba(0,43,54,.45); --coral: #e86c5d; --blue: #268bd2; --bg: #fbf5e2; --card: #ffffff; }
-  @media (prefers-color-scheme: dark) {
-    :root { --ink: #fdf6e3; --mut: #93a1a1; --dim: rgba(253,246,227,.45); --blue: #268bd2; --bg: #002b36; --card: #08404e; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--mut);
-    font: 400 14px/1.5 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    -webkit-font-smoothing: antialiased; }
-  ::selection { background: rgba(232,108,93,.25); }
-  .shell { max-width: 860px; margin: 0 auto;
-    padding: 20px calc(16px + env(safe-area-inset-right)) calc(60px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); }
-  .top { display: flex; align-items: center; gap: 10px; padding: 4px 0 18px; }
-  .top a.brand { color: #444; display: inline-flex; }
-  .top .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; }
-  .top a.back { color: var(--blue); text-decoration: none; white-space: nowrap; padding: 6px 0; }
-  .top a.back:hover { text-decoration: underline; }
-  .card { background: var(--card); border-radius: 12px; box-shadow: 0 1px 6px rgba(0,0,0,.08); padding: 20px;
-    animation: __rise .4s cubic-bezier(.2,.7,.3,1) both; }
-  @keyframes __rise { from { opacity: 0; transform: translateY(10px); } }
-  @media (prefers-reduced-motion: reduce) { .card { animation: none; } }
-  button.primary { all: unset; cursor: pointer; background: var(--coral); color: #fff; font: inherit; font-weight: 600;
-    padding: 10px 18px; border-radius: 8px; text-align: center; -webkit-tap-highlight-color: transparent;
-    transition: background .12s ease, transform .06s ease; }
-  button.primary:hover { background: #d85b4c; }
-  button.primary:active { transform: translateY(1px); }
-  button.primary:disabled { opacity: .55; cursor: default; }
-  button.primary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-  button.ghost { all: unset; cursor: pointer; font: inherit; padding: 6px 12px; border-radius: 7px; color: var(--ink);
-    background: rgba(0,0,0,.05); -webkit-tap-highlight-color: transparent; }
-  button.ghost:hover { background: rgba(0,0,0,.1); }
-  input[type=password], input[type=email], input[type=text] { font: inherit; padding: 10px 12px; border: 1px solid var(--dim);
-    border-radius: 8px; width: 100%; background: var(--bg); color: var(--ink); transition: border-color .12s ease, box-shadow .12s ease; }
-  input:focus { outline: none; border-color: var(--coral); box-shadow: 0 0 0 3px rgba(232,108,93,.15); }
-  .err { color: #b3372a; min-height: 1.2em; }
-  .glyph { width: 44px; height: 44px; border-radius: 12px; background: rgba(232,108,93,.1); display: flex;
-    align-items: center; justify-content: center; margin: 0 0 14px; }
-  ${extra}
-</style>
-</head>
-<body>
-<div class="shell">
-${body}
-</div>
-<script>(function(){
-  // Rewrite nav links to stay on THIS origin and carry the gate tokens
-  // (k/e) and live flag: server-built links point at the canonical share
-  // host, which re-runs the gates, and dropping the tokens lands an
-  // unlocked viewer back on the password wall. Each link's own mode params
-  // (edit=1, src=raw) are merged, not replaced, and links without a
-  // fragment inherit location.hash so #o/#ed keys survive into the editor.
-  var q=new URLSearchParams(location.search);
-  document.querySelectorAll("a.back").forEach(function(a){
-    var href=a.getAttribute("href")||"";
-    if(!href||href.charAt(0)==="#")return;
-    var hashAt=href.indexOf("#");
-    var hash=hashAt>=0?href.slice(hashAt):(location.hash||"");
-    var base=hashAt>=0?href.slice(0,hashAt):href;
-    var qAt=base.indexOf("?");
-    var params=new URLSearchParams(qAt>=0?base.slice(qAt+1):"");
-    ["m","k","e","live","view"].forEach(function(p){var v=q.get(p);if(v)params.set(p,v);});
-    var qs=params.toString();
-    a.href=location.pathname+(qs?"?"+qs:"")+hash;
-  });
-})();</script>
-</body>
-</html>`;
-}
-
-function topRow(title: string, shareUrl: string, backLabel = "← Back to page"): string {
-  return `<div class="top">
-  <a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a>
-  <span class="t">${escHtml(title)}</span>
-  <a class="back" href="${escAttr(shareUrl)}">${escHtml(backLabel)}</a>
-</div>`;
-}
 
 const GATE_ICON = { sw: 1.8, stroke: "#e86c5d" };
 const LOCK_SVG = iconSvg(22, `<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>`, GATE_ICON);

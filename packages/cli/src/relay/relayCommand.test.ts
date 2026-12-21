@@ -361,6 +361,40 @@ describe("subscription errors", () => {
     expect(await done).toBe(0);
   });
 
+  test("a full read's spread_next becomes the next subscription's spread_after, once a sweep", async () => {
+    const h = harness({ intervals: { heartbeat: 10_000, retry: 10_000, sweep: 20, resubscribeMin: 5, resubscribeMax: 20, replaceWait: 100, drain: 1_000 } });
+    const done = runRelayCommand({}, h.deps);
+    await pollUntil(() => h.subs.length === 1, "subscription");
+    expect(h.subs[0].args.spread_after).toBeUndefined();
+    h.subs[0].onResult([{ _id: "m1", content: "x", spread_next: "c9" }]);
+    await pollUntil(() => h.subs.length === 2, "subscription past c9");
+    expect(h.subs[0].unsubscribed).toBe(true);
+    expect(h.subs[1].args).toEqual({ api_token: "tok", device_id: "dev", spread_after: "c9" });
+    h.subs[1].onResult([{ _id: "m1", content: "x", spread_next: "c9" }]);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(h.subs).toHaveLength(2);
+    h.subs[1].onResult([]);
+    await pollUntil(() => h.subs.length === 3, "subscription from the bottom");
+    expect(h.subs[2].args.spread_after).toBeUndefined();
+    h.state.signal();
+    expect(await done).toBe(0);
+  });
+
+  test("a subscription error drops spread_after, so a server that rejects it cannot stall every read", async () => {
+    const h = harness({ intervals: { heartbeat: 10_000, retry: 10_000, sweep: 20, resubscribeMin: 5, resubscribeMax: 20, replaceWait: 100, drain: 1_000 } });
+    const done = runRelayCommand({}, h.deps);
+    await pollUntil(() => h.subs.length === 1, "subscription");
+    h.subs[0].onResult([{ _id: "m1", content: "x", spread_next: "c9" }]);
+    await pollUntil(() => h.subs.length === 2, "subscription past c9");
+    h.subs[1].onError(new Error("ArgumentValidationError: Object contains extra field `spread_after`"));
+    await pollUntil(() => h.subs.length === 3, "resubscription");
+    expect(h.subs[2].args.spread_after).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(h.subs).toHaveLength(3);
+    h.state.signal();
+    expect(await done).toBe(0);
+  });
+
   test("what counts as an authentication error", () => {
     expect(isAuthError(new Error("Authentication failed: invalid token or session"))).toBe(true);
     expect(isAuthError(new Error("Unauthorized"))).toBe(true);

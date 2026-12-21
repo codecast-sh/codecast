@@ -2,7 +2,7 @@ import { c, fmt, UNVERIFIABLE_MARK } from "./colors.js";
 import { computeCumulativeFiles, type CumulativeChange } from "@codecast/shared/diff";
 import { structuredPayloadSummary, structuredPayloadKeysFromRaw, toolSummary } from "@codecast/shared/render";
 import { agentDisplayName, threadStateHeadline, parseThreadStateStatus, sessionLivenessVerdict } from "@codecast/shared/contracts";
-import type { AskResult, LivenessVerdict } from "@codecast/shared/contracts";
+import type { LivenessVerdict } from "@codecast/shared/contracts";
 import {
   parseToolInput,
   extractFileChanges,
@@ -131,6 +131,8 @@ interface ContextMessage {
 
 interface SearchConversation extends SessionPresence {
   id: string;
+  /** The prefix that reaches this row: its short id, longer when another session shares it. */
+  short_id?: string;
   title: string;
   project_path: string | null;
   updated_at: string;
@@ -236,7 +238,7 @@ export function formatSearchSessions(result: SearchResult, options: SearchOption
     // A row with no message snippet matched on its title or summary.
     const hits = conv.matches.length === 0 ? "title" : `${conv.matches.length} match${conv.matches.length === 1 ? "" : "es"}`;
     return [
-      `${c.cyan}${truncateId(conv.id)}${c.reset}`,
+      `${c.cyan}${conv.short_id ?? truncateId(conv.id)}${c.reset}`,
       hits.padEnd(10),
       conv.title,
       `${c.dim}${[
@@ -501,7 +503,7 @@ export function formatSearchResults(result: SearchResult, options: SearchOptions
 
     const userDisplay = conv.user?.name || conv.user?.email;
     const meta = [
-      `${c.cyan}${truncateId(conv.id)}${c.reset}`,
+      `${c.cyan}${conv.short_id ?? truncateId(conv.id)}${c.reset}`,
       formatSessionPresence(conv),
       `${c.dim}${conv.message_count} msgs${c.reset}`,
       truncatePath(conv.project_path) ? `${c.dim}${truncatePath(conv.project_path)}${c.reset}` : "",
@@ -543,7 +545,7 @@ export function formatSearchResults(result: SearchResult, options: SearchOptions
         : `${c.green}[assistant]${c.reset}`;
       if (msg.content) {
         lines.push(`  ${role} ${msg.content}`);
-        if (msg.message_id) lines.push(`  ${c.dim}↳ cast read ${truncateId(conv.id)}#${msg.message_id} -c 3${c.reset}`);
+        if (msg.message_id) lines.push(`  ${c.dim}↳ cast read ${conv.short_id ?? truncateId(conv.id)}#${msg.message_id} -c 3${c.reset}`);
       }
       lines.push("");
     }
@@ -567,42 +569,6 @@ export const READ_BACK_MAX = 500;
 
 /** A page `cast read` hands an agent: under the ~30K characters an agent's shell tool shows whole. */
 export const READ_PAGE_CHARS = 24_000;
-
-/** The part of `cast read <id> --ask`'s answer the formatter reads (the shared AskResult contract). */
-export type ReadAskResult = Omit<AskResult, "citations" | "terms" | "prompt">;
-
-/** 3,4,5,9 → "3:5 9", in the range syntax `cast read` takes. */
-export function lineRanges(lines: number[]): string[] {
-  const sorted = [...new Set(lines)].sort((a, b) => a - b);
-  const out: string[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    let j = i;
-    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
-    out.push(j > i ? `${sorted[i]}:${sorted[j]}` : String(sorted[i]));
-    i = j;
-  }
-  return out;
-}
-
-/** The answer first, then where to read it, then what it cost. */
-export function formatAskResult(result: ReadAskResult): string {
-  const conv = result.conversation;
-  const header = `── ${conv.title} `;
-  const out = [header + "─".repeat(Math.max(0, 60 - header.length))];
-  out.push(`   ${fmt.id(conv.short_id)} | ${conv.lines}${result.scan_complete ? "" : "+"} lines | ${fmt.muted(result.question)}`, "");
-  out.push(result.answer.trim(), "");
-  // Lines counted from the end read back the same way: `cast read <id> -12:-10`.
-  const reads = lineRanges(result.cited_lines).map((r) => `cast read ${conv.short_id} ${r}`);
-  if (reads.length) out.push(`${fmt.label("read:")} ${reads.map((r) => fmt.cmd(r)).join("  ")}`);
-  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
-  out.push(fmt.muted([
-    `${result.model.replace(/-\d{8}$/, "")}`,
-    `read ${result.scanned_lines} lines${result.scan_complete ? "" : ` (too long to read whole: msg ${result.unread?.after ?? "?"} to ${result.unread?.before ?? "?"} not read)`}, ${result.matched_lines} matched, showed ${result.shown_lines}`,
-    `${k(result.usage.input_tokens)} in / ${k(result.usage.output_tokens)} out, $${result.usage.cost_usd.toFixed(3)}`,
-    `${(result.took_ms / 1000).toFixed(1)}s`,
-  ].join(" · ")));
-  return out.join("\n");
-}
 
 // One message rendered for the `cast sessions <id> -w` live follow: a timestamped
 // role header + content, with tool calls summarized. Distinct from formatReadResult
@@ -645,6 +611,8 @@ interface FeedPreviewMessage {
 
 interface FeedConversation extends SessionPresence {
   id: string;
+  /** The ref that reaches this row: a longer prefix when its short id is shared. */
+  short_id?: string;
   title: string;
   project_path: string | null;
   updated_at: string;
@@ -737,6 +705,7 @@ export function formatSummary(result: SummaryResult): string {
 
 interface ListConversation {
   id: string;
+  short_id?: string;
   title: string;
   subtitle: string | null;
   project_path: string | null;
@@ -764,7 +733,7 @@ export function formatListResults(result: ListResult, options: ListOptions = {})
   }
 
   for (const conv of result.conversations) {
-    const id = truncateId(conv.id);
+    const id = conv.short_id ?? truncateId(conv.id);
     const date = formatDate(conv.updated_at);
     const link = `https://codecast.sh/conversation/${conv.id}`;
 
@@ -834,7 +803,7 @@ export function formatFeedResults(result: FeedResult, options: FeedOptions = {})
         ? `owner: ${conv.owner.name || conv.owner.email}`
         : "";
     const meta = [
-      truncateId(conv.id),
+      conv.short_id ?? truncateId(conv.id),
       formatSessionPresence({ work_state: "idle", ...conv }),
       `${conv.message_count} msgs`,
       truncatePath(conv.project_path),
@@ -895,7 +864,7 @@ export function formatFeedResults(result: FeedResult, options: FeedOptions = {})
   }
 
   if (result.conversations.length > 0) {
-    const firstId = truncateId(result.conversations[0].id);
+    const firstId = result.conversations[0].short_id ?? truncateId(result.conversations[0].id);
     const page = options.page ?? 1;
     lines.push(`Use: cast read ${firstId} <range>        # read messages by line range`);
     lines.push(`     cast read ${firstId} <line> --full   # expand tool calls for a message`);
@@ -908,8 +877,19 @@ export function formatFeedResults(result: FeedResult, options: FeedOptions = {})
   return lines.join("\n");
 }
 
+export type QueuedResumeRow = { machine: string; queued_at: string; picked_up: boolean };
+
+/** A move in flight, as `cast sessions <id>` says it: queued is not failed. */
+export function queuedResumeWords(q: QueuedResumeRow): string {
+  return q.picked_up
+    ? `${q.machine} picked up the move and is starting it`
+    : `move to ${q.machine} queued ${formatRelativeTime(q.queued_at)}: it starts there once ${q.machine} picks it up`;
+}
+
 interface MonitorSession {
   id: string;
+  /** The ref that reaches this row: a longer prefix when its short id is shared. */
+  short_id?: string;
   session_id: string;
   title: string;
   project_path: string | null;
@@ -918,6 +898,10 @@ interface MonitorSession {
   agent_type?: string;
   agent_status?: string;
   work_state: string;
+  /** Under the owners model, the agent owner answering this wait ("@role" or
+   *  the owning session's id): the person reads it as working, "with <owner>".
+   *  work_state stays the session's own. */
+  with_owner?: string | null;
   /** Retired (inbox_killed_at). Shipped by inboxForCLI; the watch stream reads
    * it to emit a kill as a departure, and the snapshot badges it. */
   is_killed?: boolean;
@@ -931,6 +915,8 @@ interface MonitorSession {
   thread_state_status?: string | null;
   last_user_message: string | null;
   label?: string | null;
+  /** A resume its machine has not run yet (a move in flight); on rows named by id only. */
+  resume_queued?: QueuedResumeRow;
   active_plan: { short_id: string; title: string } | null;
   active_task: { short_id: string; title: string } | null;
   /** Second-party ownership: who RUNS it (when not the caller) / who OWNS it. */
@@ -938,6 +924,10 @@ interface MonitorSession {
   owner?: { name: string | null; email: string | null } | null;
   owned_by_me?: boolean;
   role?: { handle: string; name: string } | null;
+  /** What the row is doing, for the line under it (inboxForCLI): a dormant
+   *  row's rail section (working, shipping, sleeping) and its words, or a
+   *  working row's live tool line. Absent from older servers. */
+  activity?: { state?: string; flavor?: string | null; words?: string } | null;
 }
 
 interface MonitorResult {
@@ -977,13 +967,14 @@ function changeLabel(change: string): string {
 // to === null means the session left the watched set (stopped matching the
 // --state filter, or was dismissed).
 export function formatSessionChangeLine(ch: {
-  id: string; title?: string | null; from?: string | null; to: string | null;
+  id: string; short_id?: string | null; title?: string | null; from?: string | null; to: string | null;
   is_pinned?: boolean; is_live?: boolean;
 }): string {
   const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" });
+  const ref = ch.short_id || truncateId(ch.id);
   if (ch.to == null) {
     const was = String(ch.from ?? "").replace("_", " ");
-    return `${c.dim}${time}${c.reset}  ${c.gray}○${c.reset} ${c.gray}gone${c.reset}  ${c.magenta}${truncateId(ch.id)}${c.reset}  ${ch.title || "New Session"}  ${c.dim}(left the watched set${was ? ` — was ${was}` : ""})${c.reset}`;
+    return `${c.dim}${time}${c.reset}  ${c.gray}○${c.reset} ${c.gray}gone${c.reset}  ${c.magenta}${ref}${c.reset}  ${ch.title || "New Session"}  ${c.dim}(left the watched set${was ? ` — was ${was}` : ""})${c.reset}`;
   }
   const toLabel = WORK_STATE_LABEL[ch.to] ?? ch.to;
   const dot = ch.is_live ? `${c.green}●${c.reset}` : `${c.gray}○${c.reset}`;
@@ -991,8 +982,15 @@ export function formatSessionChangeLine(ch: {
   const delta = ch.from
     ? `${c.dim}(${String(ch.from).replace("_", " ")} → ${toLabel})${c.reset}`
     : `${c.cyan}(new)${c.reset}`;
-  return `${c.dim}${time}${c.reset}  ${dot} ${colorForState(ch.to)}${toLabel}${c.reset}${pin}  ${c.magenta}${truncateId(ch.id)}${c.reset}  ${ch.title || "New Session"}  ${delta}`;
+  return `${c.dim}${time}${c.reset}  ${dot} ${colorForState(ch.to)}${toLabel}${c.reset}${pin}  ${c.magenta}${ref}${c.reset}  ${ch.title || "New Session"}  ${delta}`;
 }
+
+// The rail's three dormant sections, in its order.
+const DORMANT_SPLIT: Array<[string, string]> = [
+  ["working", `${c.green}WORKING${c.reset}`],
+  ["shipping", `${c.magenta}SHIPPING${c.reset}`],
+  ["sleeping", `${c.blue}SLEEPING${c.reset}`],
+];
 
 // The `cast sessions` snapshot: a per-user, most-actionable-first view of every
 // session's work state. Renders flat when a --state filter is set, otherwise
@@ -1067,8 +1065,8 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
   }
 
   const renderRow = (s: MonitorSession) => {
-    const badge = formatStateBadge(s);
-    const idPart = `${c.magenta}${truncateId(s.id)}${c.reset}`;
+    const badge = s.with_owner ? `${formatStateBadge({ ...s, work_state: "dormant" })} ${c.dim}with ${s.with_owner}${c.reset}` : formatStateBadge(s);
+    const idPart = `${c.magenta}${s.short_id ?? truncateId(s.id)}${c.reset}`;
     const mark = changes[s.id] ? `  ${changeLabel(changes[s.id])}` : "";
     // Second-party-owned rows: show who runs it (this inbox shows it because
     // the caller OWNS it), or who it's assigned to when the caller is the runner.
@@ -1085,6 +1083,7 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
     // Label chip is redundant inside a --by-label group header.
     const labelChip = s.label && !options.groupByLabel ? `  ${c.cyan}#${s.label}${c.reset}` : "";
     lines.push(`   ${c.dim}${metaBits}${c.reset}${labelChip}`);
+    if (s.resume_queued) lines.push(`   ${c.yellow}⇢ ${queuedResumeWords(s.resume_queued)}${c.reset}`);
 
     const ctx = s.active_plan
       ? `${c.cyan}${s.active_plan.short_id}${c.reset} ${s.active_plan.title}`
@@ -1096,6 +1095,11 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
     // A pinned state is the agent's own account of where the row stands, so it
     // outranks the generated summary and the last user message. Marked with a
     // pin so a reader can tell the two apart at a glance.
+    // The under-line the rail draws: what its workers do, where its change
+    // ships, or what it sleeps on. A wake nothing will deliver warns.
+    const under = s.activity?.words?.replace(/\s+/g, " ").trim();
+    if (under) lines.push(`   ${s.activity?.flavor === "stalled" ? c.yellow : c.dim}↳ ${under.slice(0, 86)}${c.reset}`);
+
     const pinned = threadStateHeadline(s.thread_state || "");
     if (pinned) {
       // Marker color = the agent's declared status: cyan working, yellow
@@ -1141,10 +1145,22 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
     if (options.all) groups.push(["idle", `${c.gray}IDLE${c.reset}`]);
 
     for (const [ws, label] of groups) {
-      const group = result.sessions.filter((s) => s.work_state === ws);
+      const group = result.sessions.filter((s) => (s.with_owner ? "dormant" : s.work_state) === ws);
       if (group.length === 0) continue;
       lines.push(`${c.bold}${label}${c.reset} ${c.dim}(${group.length})${c.reset}`);
       lines.push("");
+      // DORMANT splits as the rail does: delegated work, a change shipping,
+      // a wait. Rows from a server that sends no activity stay one list.
+      if (ws === "dormant" && group.some((s) => s.activity?.state)) {
+        for (const [state, sub] of DORMANT_SPLIT) {
+          const part = group.filter((s) => (s.activity?.state ?? "sleeping") === state);
+          if (part.length === 0) continue;
+          lines.push(`  ${c.bold}${sub}${c.reset} ${c.dim}(${part.length})${c.reset}`);
+          lines.push("");
+          part.forEach(renderRow);
+        }
+        continue;
+      }
       group.forEach(renderRow);
     }
 
@@ -1792,6 +1808,8 @@ export function formatBlameResults(result: BlameResult): string {
 
 interface ContextSession extends SessionPresence {
   id: string;
+  /** The ref that reaches this row: a longer prefix when its short id is shared. */
+  short_id?: string;
   title: string;
   project_path: string | null;
   updated_at: string;
@@ -1839,7 +1857,7 @@ export function formatContextResults(input: ContextInput): string {
 
   lines.push("## Most Relevant");
   for (const session of sessions.slice(0, 5)) {
-    const shortId = truncateId(session.id);
+    const shortId = session.short_id ?? truncateId(session.id);
     const title = session.title || "Untitled";
 
     lines.push(`[${shortId}] ${formatSessionPresence(session)} - "${title}"${session.facts ? ` ${c.dim}${session.facts}${c.reset}` : ""}`);
@@ -1871,7 +1889,7 @@ export function formatContextResults(input: ContextInput): string {
   }
 
   if (sessions.length > 0) {
-    const firstId = truncateId(sessions[0].id);
+    const firstId = sessions[0].short_id ?? truncateId(sessions[0].id);
     lines.push(`Use: cast read ${firstId} <range>      # read session messages, e.g. 12:20`);
     lines.push(`     cast read ${firstId} --ask "<q>"   # answer from the whole session, with citations`);
   }

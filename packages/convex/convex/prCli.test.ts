@@ -118,6 +118,44 @@ describe("resolving a pull request", () => {
     expect(theirs.pull_request?.id).toBe("pr_other");
   });
 
+  test("a bare number reads only the pull requests with that number", async () => {
+    // A long-lived team's whole history passes the per-call read limit, so the
+    // lookup may not walk it (cast pr shepherd status 42 outside a checkout).
+    const seed = await tables();
+    const history = Array.from({ length: 300 }, (_, i) => ({
+      ...seed.pull_requests[0], _id: `pr_old_${i}`, github_pr_id: 5000 + i, number: 1000 + i, updated_at: 1000 + i,
+    }));
+    const testCtx = await ctx({ pull_requests: [...seed.pull_requests, ...history] });
+    const real = testCtx.db;
+    let read = 0;
+    const counted = (q: any): any => ({
+      ...q,
+      withIndex: (...a: any[]) => counted(q.withIndex(...a)),
+      order: (dir: string) => counted(q.order(dir)),
+      collect: async () => { const rows = await q.collect(); read += rows.length; return rows; },
+      async *[Symbol.asyncIterator]() { for await (const row of q) { read++; yield row; } },
+    });
+    testCtx.db = { ...real, query: (table: string) => (table === "pull_requests" ? counted(real.query(table)) : real.query(table)) };
+
+    const result = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" });
+    expect(result.pull_request?.id).toBe("pr_1");
+    expect(read).toBeLessThan(5);
+  });
+
+  test("a bare number two repositories share names them instead of picking one", async () => {
+    const seed = await tables();
+    const twin = { ...seed.pull_requests[0], _id: "pr_twin", github_pr_id: 902, repository: "codecast-sh/docs", updated_at: 500 };
+    const testCtx = await ctx({ pull_requests: [...seed.pull_requests, twin] });
+    const error = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" }).catch((e: any) => e);
+    expect(error.data?.code).toBe("INVALID");
+    expect(error.data?.message).toContain("codecast-sh/codecast#42");
+    expect(error.data?.message).toContain("codecast-sh/docs#42");
+    expect(error.data?.message).toContain("--repo");
+
+    const named = await call(resolve, testCtx, { api_token: TOKEN, ref: "codecast-sh/docs#42" });
+    expect(named.pull_request?.id).toBe("pr_twin");
+  });
+
   test("a reference the caller typed is parsed on the server too", async () => {
     const result = await call(resolve, await ctx(), {
       api_token: TOKEN,
@@ -191,6 +229,52 @@ describe("listing", () => {
     const rows = [pr(1, "merged", 10), pr(2, "open", 20), pr(3, "merged", 30), pr(4, "open", 40), pr(5, "open", 50)];
     const result = await call(ls, await ctx({ pull_requests: rows }), { api_token: TOKEN, state: "open", limit: 2 });
     expect(result.pull_requests.map((p: any) => p.number)).toEqual([5, 4]);
+  });
+
+  // A team with fewer open pull requests than the page streamed every row it
+  // ever had looking for more, and at ~80 KB a row the default `cast pr ls`
+  // passed the 100 MB read limit (1,351 rows, 2026-12-11). Open pull requests
+  // come from each repository's open set; the closed history is never read.
+  test("open pull requests are read from each repository's open set, never the closed history", async () => {
+    const pr = (n: number, repository: string, state: string, updated_at: number, team_id = TEAM) => ({
+      _id: `pr_${n}`, team_id, github_pr_id: 2000 + n, repository, number: n,
+      title: `PR ${n}`, body: "", state, linked_session_ids: [], created_at: 1, updated_at,
+    });
+    const closed = Array.from({ length: 50 }, (_, i) => pr(100 + i, "codecast-sh/codecast", "merged", 1000 + i));
+    const rows = [
+      ...closed,
+      pr(1, "codecast-sh/codecast", "open", 10),
+      pr(2, "codecast-sh/site", "open", 30),
+      pr(3, "codecast-sh/codecast", "open", 20, OTHER_TEAM),
+    ];
+    const testCtx = await ctx({ pull_requests: rows });
+    let read = 0;
+    const query = testCtx.db.query.bind(testCtx.db);
+    testCtx.db.query = (table: string) => {
+      const q = query(table);
+      if (table !== "pull_requests") return q;
+      const count = (built: any): any => new Proxy(built, {
+        get(target, key) {
+          const value = Reflect.get(target, key);
+          if (key === Symbol.asyncIterator) {
+            return async function* () { for await (const row of target) { read++; yield row; } };
+          }
+          if (key === "first") return async () => { const row = await target.first(); if (row) read++; return row; };
+          return typeof value === "function" ? (...a: any[]) => count(value.apply(target, a)) : value;
+        },
+      });
+      return count(q);
+    };
+
+    const result = await call(ls, testCtx, { api_token: TOKEN, state: "open", limit: 20 });
+    expect(result.pull_requests.map((p: any) => p.number)).toEqual([2, 1]);
+    // Two repository probes, then the three open rows: none of the 50 merged.
+    expect(read).toBeLessThanOrEqual(5);
+
+    const scoped = await call(ls, await ctx({ pull_requests: rows }), {
+      api_token: TOKEN, state: "open", repository: "codecast-sh/codecast",
+    });
+    expect(scoped.pull_requests.map((p: any) => p.number)).toEqual([1]);
   });
 });
 

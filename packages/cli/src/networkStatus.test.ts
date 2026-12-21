@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { lookup } from "node:dns/promises";
 import { collectNetworkStatus, daemonConnectionStatus, networkStatusRows, STATUS_STATE_STALE_MS } from "./networkStatus.js";
 import { cliFetch } from "./cliHttp.js";
+import { ClientCertError } from "./clientCertNet.js";
 
 const config = { convex_url: "https://example.convex.cloud", auth_token: "test-secret" };
 const settings = { sync_mode: "all", sync_projects: [] };
@@ -72,6 +73,24 @@ describe("status network diagnostics", () => {
     } });
     expect(report.api.detail).toBe(detail);
     expect(JSON.stringify(report)).not.toContain("test-secret");
+  });
+
+  test("a TLS handshake failure points at the client certificate setting for the server it probed", async () => {
+    const report = await collectNetworkStatus({ convex_url: "https://convex.example.com", auth_token: "test-secret" }, true, { ...deps, fetch: async () => {
+      throw Object.assign(new Error("test-secret"), { code: "EPROTO" });
+    } });
+    expect(report.api.detail).toBe("TLS handshake failed (if the server asks for a client certificate: cast server cert set --server https://convex.example.com)");
+    expect(JSON.stringify(report)).not.toContain("test-secret");
+  });
+
+  test("a client certificate error says what it says, so a machine with no access headers file sees it too", async () => {
+    const said = new ClientCertError("The client certificate file /keys/me.pem for https://convex.example.com can't be read (ENOENT). Set it again with: cast server cert set --server https://convex.example.com");
+    const report = await collectNetworkStatus({ convex_url: "https://convex.example.com", auth_token: "test-secret" }, true, { ...deps, fetch: async () => { throw said; } });
+    expect(report.api.detail).toBe(said.message);
+    // Wrapped from a reset, the runtime's code is kept on it and its message is still what shows.
+    const reset = new ClientCertError("The socket connection was closed unexpectedly (A client certificate is set for https://convex.example.com.)", { cause: Object.assign(new Error("x"), { code: "ECONNRESET" }) });
+    const again = await collectNetworkStatus({ convex_url: "https://convex.example.com", auth_token: "test-secret" }, true, { ...deps, fetch: async () => { throw reset; } });
+    expect(again.api.detail).toBe(reset.message);
   });
 
   test("an independent DNS failure does not override a successful API request", async () => {

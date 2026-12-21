@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { performSeatRootRoles } from "./orgRootSeat";
-import { routeUpHears, routeUpWaitingSession } from "./agentTasks";
+import { routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
 import { ROLE_MACHINE_AWAY_MS, roleMachineAway } from "./lib/orgRoutine";
 
 // The route up reaches a role only on a machine that is there to hear it

@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { memo, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ShortId } from "../ShortId";
@@ -61,7 +61,7 @@ export function SubtaskRing({ done, total }: { done: number; total: number }) {
 
 export type { TaskPriority } from "../../lib/taskPriority";
 
-export function TaskRow({ task, state, onFilterLabel, triageMode, onTriage, indent = 0, hiddenDescendantCount = 0, progress, collapsed = false, onToggleCollapse, parentChip }: {
+export const TaskRow = memo(function TaskRow({ task, state, onFilterLabel, triageMode, onTriage, indent = 0, hiddenDescendantCount = 0, progress, collapsed = false, onToggleCollapse, parentChip }: {
   task: TaskItem;
   state: ItemRowState;
   onFilterLabel: (label: string) => void;
@@ -306,7 +306,7 @@ export function TaskRow({ task, state, onFilterLabel, triageMode, onTriage, inde
       <span className="text-xs text-sol-text-dim w-8 text-right tabular-nums cq-hide-compact">{ageStr}</span>
     </>
   );
-}
+});
 
 
 function fmtDate(ms: number): string {

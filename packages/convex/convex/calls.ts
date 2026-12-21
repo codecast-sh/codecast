@@ -15,10 +15,6 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
-  CALL_INVITE_TTL_MS,
-  CALL_KNOCK_TTL_MS,
-  CALL_MEMBER_STALE_MS,
-  MAX_ROOM_MEMBERS,
   authorizeRoom,
   authorizeRoomInviter,
   authorizeRoomMembership,
@@ -30,18 +26,27 @@ import {
   upsertRoomState,
   liveSeat,
   openRoomDoor,
-  parseRoomKey,
 } from "./callRooms";
-import { featureVendorRefusal } from "./lib/vendorGuard";
+import {
+  CALL_INVITE_TTL_MS,
+  CALL_KNOCK_TTL_MS,
+  CALL_MEMBER_STALE_MS,
+  MAX_ROOM_MEMBERS,
+  isRecRoomKey,
+  parseRoomKey,
+} from "@codecast/shared/contracts";
+import { callTeamsOf, isOwnerOnlyRoom } from "./callRoomOwnership";
 import { isTeamMember } from "./privacy";
 import { requireUser } from "./lib/requireUser";
 import { channelMemberIds, isRestricted } from "./chatAccess";
 import { bucketTs } from "./presenceState";
 import { inviteAlive, projectMember, roomSeatClass, stampedLanguages } from "./lib/callSeats";
-import { teamFeatureOffMessage, teamHasFeature } from "./teamFeatures";
+import { teamFeatureOffMessage, teamHasFeature } from "./lib/teamFeatureGuard";
 import { ensureOwnRoute, huddleAlive, idleLiveTranscriptsForRoom, resumeOrEndHuddle } from "./transcripts";
-import { liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording } from "./lib/callRecordingRuns";
+import { AUTO_RECORD_DELAY_MS, liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording, teamRecordsHuddles } from "./lib/callRecordingRuns";
 import { liveTranscriptFor, postEvent } from "./callChat";
+import { kickShareFeed } from "./callShareFeed";
+import { grantRoomBoard } from "./callStage";
 import { admittedGuests, guestKnocks, projectGuest } from "./callGuests";
 import { endGuestAdmissions } from "./lib/callGuestAdmission";
 import { signLivekitJwt } from "./lib/livekitJwt";
@@ -61,7 +66,7 @@ export {
   CALL_INVITE_TTL_MS,
   CALL_KNOCK_TTL_MS,
   CALL_MEMBER_STALE_MS,
-} from "./callRooms";
+} from "@codecast/shared/contracts";
 
 // Is calling available to the caller? Two gates: the deployment must have
 // LiveKit configured (the secret never leaves env), and calls are a per-team
@@ -76,19 +81,12 @@ export const getCallConfig = query({
     const configured = livekit !== null;
     const userId = await getAuthUserId(ctx);
     let teams: string[] = [];
-    const off: Record<string, string> = {};
+    let off: Record<string, string> = {};
     if (configured && userId) {
-      const memberships = await ctx.db
-        .query("team_memberships")
-        .withIndex("by_user_id", (q) => q.eq("user_id", userId))
-        .collect();
-      for (const m of memberships) {
-        if (!(await teamHasFeature(ctx, m.team_id, "calls"))) continue;
-        // A regulated team's calls stay off while LiveKit has no BAA; its line says so where the controls would be.
-        const vendorOff = await featureVendorRefusal(ctx, m.team_id, "calls");
-        if (vendorOff) off[String(m.team_id)] = vendorOff;
-        else teams.push(String(m.team_id));
-      }
+      // A regulated team's refusal says so where the controls would be.
+      const mine = await callTeamsOf(ctx, userId);
+      teams = mine.teams.map(String);
+      off = mine.off;
     }
     const enabled = configured && (userId ? teams.length > 0 : true);
     return { enabled, url: enabled ? livekit?.url : undefined, teams, off };
@@ -347,7 +345,9 @@ export const joinRoom = mutation({
     deliberate: v.optional(v.boolean()),
     // Start this huddle private (call_room_state.private). Counts only for
     // the seat that starts a new huddle, and never in a channel's room,
-    // which is that channel's own space with its own wall.
+    // which is that channel's own space with its own wall. Absent means the
+    // room's default: private for a people room of two or more, team
+    // otherwise.
     private: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
@@ -394,8 +394,17 @@ export const joinRoom = mutation({
       // A lock belongs to the huddle that set it, and so do the knocks at its
       // door: the next huddle in this room starts open, with nobody waiting.
       await clearRoomState(ctx, args.room_key);
-      if (args.private && auth.parsed.kind !== "channel") {
+      // A people huddle (a DM or a group DM) starts private unless the
+      // starter chose Team: it is a conversation between the people named
+      // in its key, and a client that says nothing gets the private one.
+      const people = auth.parsed.kind === "dm" && auth.parsed.users.length > 1;
+      if (auth.parsed.kind !== "channel" && (args.private ?? people)) {
         await upsertRoomState(ctx, args.room_key, { team_id: auth.teamId, user_id: userId }, { locked: true, private: true }, now);
+      }
+      // A team that records every huddle films this one once LiveKit has the
+      // person in it (callRecordingStart). A `rec:` room never films.
+      if (!isRecRoomKey(args.room_key) && (await teamRecordsHuddles(ctx, auth.teamId))) {
+        await ctx.scheduler.runAfter(AUTO_RECORD_DELAY_MS, internal.callRecordingStart.autoRecordHuddle, { room_key: args.room_key, team_id: auth.teamId, since: now });
       }
     }
 
@@ -419,6 +428,8 @@ export const joinRoom = mutation({
     // Walking into a room being filmed puts you in its video, so you may
     // watch it afterwards (canReadCall's recorded_people door).
     await noteRecordedPeople(ctx, args.room_key, [userId]);
+    // And sitting down in a private huddle lets you open its board.
+    await grantRoomBoard(ctx, args.room_key, [userId]);
 
     const languages = stampedLanguages(args.languages);
     if (existing) {
@@ -487,6 +498,10 @@ export const heartbeat = mutation({
       // A screen share just began: if the room is recording, its own file
       // should start now rather than at the recording loop's next look.
       if (args.sharing === true && !row.sharing) await nudgeRecordingForShare(ctx, args.room_key);
+      // Every beat of a share keeps the room's fed agents shown the screen
+      // (callShareFeed): a loop is started when none runs and the room is
+      // filmed and feeds one.
+      if (args.sharing ?? row.sharing) await kickShareFeed(ctx, args.room_key);
       const patch: Record<string, unknown> = { last_seen: now };
       if (args.muted !== undefined) patch.muted = args.muted;
       if (args.camera !== undefined) patch.camera = args.camera;
@@ -1207,12 +1222,16 @@ export const getLiveRooms = query({
       const parsed = parseRoomKey(roomKey);
       const redacted = parsed?.kind === "session" && !membership.ok;
       let title: string | undefined;
+      // A private channel's or group thread's room admits its members and
+      // nobody else (openRoomDoor), whatever its door says.
+      let membersOnly = false;
       if (parsed?.kind === "session" && !redacted) {
         const conv = await ctx.db.get(parsed.conversationId as Id<"conversations">);
         title = conv?.title;
       } else if (parsed?.kind === "channel") {
         const channel = await ctx.db.get(parsed.channelId as Id<"chat_channels">);
         title = channel?.name;
+        membersOnly = !!channel && isRestricted(channel);
       }
       // Join or Knock is a question about the VIEWER, not about the room.
       // The lock shuts the OPEN DOOR and nothing else, so a member of the
@@ -1224,17 +1243,34 @@ export const getLiveRooms = query({
       // membership or the room's occupancy does, never with the clock.
       const canJoin = (await authorizeRoom(ctx, userId, roomKey)).ok;
       const state = await readRoomState(ctx, roomKey);
+      const ownerOnly = await isOwnerOnlyRoom(ctx, roomKey);
       // Burst or call, for the people outside the room (roomSeatClass). On
       // the room and on every seat, so a reader holding one row of either
       // shape has the answer without a second lookup.
       const seat = await roomSeatClass(ctx, roomKey, live);
       const recordingRun = await roomRecordingState(ctx, roomKey);
+      // The agents someone in the room muted (callFace.setAgentMuted), as
+      // their conversation ids, sorted and joined: a string, so the client's
+      // localFirst lock on a press reconciles with the push by equality.
+      const agentsMuted = canJoin
+        ? (await ctx.db.query("call_agent_feeds").withIndex("by_room", (q) => q.eq("room_key", roomKey)).collect())
+            .filter((f) => f.muted)
+            .map((f) => String(f.conversation_id))
+            .sort()
+            .join(",")
+        : "";
       out.push({
         room_key: roomKey,
         team_id: live[0].team_id,
         locked: !!state?.locked,
-        // Started private: listed only to the people it admits.
-        private: !!state?.private,
+        // Only its owner may enter (callRoomOwnership.isOwnerOnlyRoom): private
+        // whatever its door says, and no door opens it.
+        owner_only: ownerOnly,
+        // A private channel's room: its members only, and no door opens it.
+        members_only: membersOnly,
+        // Started private, one person's alone, or a private channel's:
+        // listed only to the people it admits.
+        private: !!state?.private || ownerOnly || membersOnly,
         // The huddle said "don't transcribe": what keeps every seated client's
         // auto-scribe from starting it again.
         transcribe_off: !!state?.transcribe_off,
@@ -1265,6 +1301,7 @@ export const getLiveRooms = query({
         // accepted egress or its own scheduled lapse.
         recording_unavailable: recordingUnavailable,
         can_join: canJoin,
+        agents_muted: agentsMuted,
         redacted,
         title,
         seat,
@@ -1332,7 +1369,9 @@ export const putOutOfCall = action({
 });
 
 export const mintAccessToken = action({
-  args: { room_key: v.string() },
+  // `client: "phone"`: the seat transcribes only its own mic, so another phone
+  // in the room never hands its run to it (mobile phoneScribeRule).
+  args: { room_key: v.string(), client: v.optional(v.literal("phone")) },
   handler: async (ctx, args): Promise<{ url: string; token: string }> => {
     const livekit = livekitConfigFromEnv();
     if (!livekit) throw new Error("Calling is not configured");
@@ -1347,7 +1386,10 @@ export const mintAccessToken = action({
       identity: grant.user_id,
       name: grant.name,
       room: args.room_key,
-      metadata: grant.image ? JSON.stringify({ image: grant.image }) : undefined,
+      metadata:
+        grant.image || args.client
+          ? JSON.stringify({ ...(grant.image ? { image: grant.image } : {}), ...(args.client ? { client: args.client } : {}) })
+          : undefined,
       // Short-lived: the SFU trusts the JWT alone, so a long token would keep
       // working after team removal or the session going private. livekit-client
       // reconnects re-mint (callManager), so 15 minutes costs nothing.

@@ -1,0 +1,90 @@
+import { describe, expect, test } from "bun:test";
+import { healAndNotifyStuckMessages, performSessionSend, planStuckSendNotify, STUCK_SEND_NOTIFY_DEADLINE_MS } from "./pendingMessages";
+import { sendWaitNoticeBody } from "./sendWaitNotice";
+import { world } from "./sendWorld.testkit";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+describe("planStuckSendNotify: a send waiting on a busy, offline or stuck target", () => {
+  const now = 5_000_000;
+  const base = {
+    status: "pending",
+    created_at: now - (STUCK_SEND_NOTIFY_DEADLINE_MS + 1),
+    from_conversation_id: "convAlice" as any,
+    from_user_id: "uAlice" as any,
+    owner_user_id: "uBob" as any,
+  };
+
+  test("under 60 minutes old still skips", () => {
+    for (const reach of ["busy", "offline", "stuck"] as const) {
+      expect(planStuckSendNotify({ ...base, created_at: now - HOUR + 1 }, reach, now).kind).toBe("skip");
+    }
+  });
+  test("60 minutes old notifies", () => {
+    for (const reach of ["busy", "offline", "stuck"] as const) {
+      expect(planStuckSendNotify({ ...base, created_at: now - HOUR }, reach, now)).toEqual({ kind: "notify", reach });
+    }
+  });
+  test("sender_notified_at gates a second notice", () => {
+    for (const reach of ["busy", "offline", "stuck"] as const) {
+      expect(planStuckSendNotify({ ...base, created_at: now - HOUR, sender_notified_at: now - 1 } as any, reach, now).kind).toBe("skip");
+    }
+  });
+  test("the 3-minute rule for gone and terminal is unchanged", () => {
+    expect(planStuckSendNotify(base, "gone", now)).toEqual({ kind: "notify", reach: "gone" });
+    expect(planStuckSendNotify(base, "terminal", now)).toEqual({ kind: "notify", reach: "terminal" });
+  });
+});
+
+describe("the notice's text", () => {
+  test("says how long it waited, what the target reads as, and where to look", () => {
+    const body = sendWaitNoticeBody("jxbob01", "busy", 61 * MINUTE, "hello");
+    expect(body).toContain("has waited 61 minutes");
+    expect(body).toContain("reads as busy");
+    expect(body).toContain("stays queued");
+    expect(body).toContain("cast send jxbob01 --status");
+    expect(body).toContain("> hello");
+  });
+  test("counts a long wait in hours", () => {
+    expect(sendWaitNoticeBody("jxbob01", "offline", 5 * HOUR, "x")).toContain("has waited 5 hours");
+  });
+});
+
+describe("a send still waiting after 60 minutes", () => {
+  const targets = [
+    ["offline", { bobLive: false }],
+    ["busy", { bobLive: true, bobIdle: false }],
+    ["stuck", { bobLive: true, bobIdle: true }],
+  ] as const;
+
+  for (const [reach, opts] of targets) {
+    test(`${reach}: tells the sender once and stays queued`, async () => {
+      const now = 1_000_000_000_000;
+      const { ctx, tables } = world({ ...opts, now });
+      await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: `wait ${reach}` });
+      const msg = tables.pending_messages[0];
+      msg.created_at = now - 61 * MINUTE;
+
+      const first = await healAndNotifyStuckMessages(ctx as any, now);
+      const second = await healAndNotifyStuckMessages(ctx as any, now + MINUTE);
+      expect(first.notified).toBe(1);
+      expect(second.notified).toBe(0);
+      expect(msg.status).not.toBe("cancelled");
+      const receipts = tables.pending_messages.filter((m) => m.conversation_id === "convAlice");
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0].content).toContain("61 minutes");
+      expect(receipts[0].content).toContain(`reads as ${reach}`);
+      expect(receipts[0].content).toContain("cast send jxbob01 --status");
+    });
+  }
+
+  test("at 59 minutes tells nobody", async () => {
+    const now = 1_000_000_000_000;
+    const { ctx, tables } = world({ bobLive: false, now });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "not yet" });
+    tables.pending_messages[0].created_at = now - 59 * MINUTE;
+    expect((await healAndNotifyStuckMessages(ctx as any, now)).notified).toBe(0);
+    expect(tables.pending_messages.filter((m) => m.conversation_id === "convAlice")).toHaveLength(0);
+  });
+});

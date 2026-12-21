@@ -54,18 +54,34 @@ describe("mobile result-dependent create callers", () => {
   // sent once the create has a real id, never awaited here.
   test("the sheet's words ride the stub as its first message", () => {
     const submit = sourceBetween("const handleSubmit", "\n  return (");
-    expect(submit).toContain("dispatchComposerSend(stubId, text || IMAGE_ONLY_CONTENT, firstImages, text)");
+    // The words carry a tag per attached file (withAttachments); `text` stays the typed words.
+    expect(submit).toContain("const content = images.withAttachments(text);");
+    expect(submit).toContain("dispatchComposerSend(stubId, content || IMAGE_ONLY_CONTENT, firstImages, text)");
     const composer = readFileSync(`${import.meta.dir}/../components/session/MessageComposer.tsx`, "utf8");
     const send = sourceBetween("export function dispatchComposerSend", "\n}\n", composer);
     expect(send).toContain("store.addOptimisticMessage(conversationId, content");
     expect(send).toContain("sendMessageWhenReady(conversationId, content");
   });
 
+  // A session started from a priority is shared only when the person pressed
+  // the start-link notice's Share summary for the folder and machine picked
+  // now, and then as a summary (web StartLinkNotice): the press is what the
+  // create carries, and a later change of folder or machine drops it
+  // (lib/startLinkShare).
+  test("the start-link notice's Share summary, for the folder and machine picked now, is what shares the create", () => {
+    const submit = sourceBetween("const handleSubmit", "\n  return (");
+    expect(submit).toContain("...(shareSummary ? { team_visibility: 'summary' as const } : {})");
+    expect(sheetSource).toMatch(/const \[sharePressedFor, setSharePressedFor\] = useState<string \| null>\(null\)/);
+    expect(sheetSource).toContain("const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);");
+    expect(sheetSource).toContain("shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)}");
+  });
+
   // A refused create must not vanish silently once the sheet is gone: it is
   // raised with a retry that reuses the stub's session_id. A parked create is
   // durable and needs no prompt.
   test("a refused create raises a retry under the same session_id", () => {
-    const watch = sourceBetween("function watchSessionCreate", "\n}\n");
+    const watchSource = readFileSync(`${import.meta.dir}/../components/session/watchSessionCreate.ts`, "utf8");
+    const watch = sourceBetween("export function watchSessionCreate", "\n}\n", watchSource);
     expect(watch).toContain("mobileCreateFailureDisposition(error)");
     expect(watch).toContain("create(stubId)");
     expect(watch).toContain("trackSessionCreate(stubId, retry)");
@@ -96,11 +112,12 @@ describe("mobile new-session launch options", () => {
   // is not a no-op: a target short-circuits routing past the rung that prefers
   // the machine holding the checkout, and stable_mode overrides `cast stable`.
   test("only explicit non-default picks are stamped", () => {
-    // The folder list is scoped only by intent: an explicit machine pick, else
-    // the machine the person's saved default or last hand pick names. A
-    // heuristic default never scopes it.
+    // The folder list is the person's across every machine. The defaulted
+    // folder fits the machine intent names: an explicit pick, else the
+    // machine the saved default or last hand pick names, never a heuristic.
     expect(sheetSource).toContain("const scopedDeviceId = deviceId ?? intendedDeviceId;");
-    expect(sheetSource).toContain("useScopedRecentProjects({ scopedDeviceId,");
+    expect(sheetSource).toContain("useNewSessionProjects({ machines: rawDevices,");
+    expect(sheetSource).toContain("firstServableProject(rawDevices, recentProjects, scopedDeviceId)");
     // The sheet paints from the store on open: machines and folders are fed
     // app-wide (StoreSyncBridge), never queried when the sheet appears.
     expect(sheetSource).not.toContain("api.devices.listDevices");
@@ -190,10 +207,10 @@ describe("mobile principal outbox binding", () => {
   test("binds trusted-principal storage and immediately replays it", () => {
     expect(authSource).toContain("openPrincipalDispatchOutbox(principalId)");
     expect(authSource).toContain(
-      "store._setOutbox(outbox.enqueue, outbox.remove, outbox.load)",
+      "store._setOutbox(outbox.enqueue, outbox.remove, outbox.load, outbox.update)",
     );
     const install = authSource.indexOf(
-      "store._setOutbox(outbox.enqueue, outbox.remove, outbox.load)",
+      "store._setOutbox(outbox.enqueue, outbox.remove, outbox.load, outbox.update)",
     );
     const ready = authSource.indexOf("setOutboxReadySubject(subject)", install);
     expect(ready).toBeGreaterThan(install);

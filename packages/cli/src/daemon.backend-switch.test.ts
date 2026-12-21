@@ -65,7 +65,7 @@ describe("backend switch hold in the daemon", () => {
     const resume = src.slice(src.indexOf('case "resume_session": {'));
     const hold = resume.indexOf("if (backendSwitchHeld(sessionId, conversationId)) {");
     expect(hold).toBeGreaterThan(-1);
-    expect(hold).toBeLessThan(resume.indexOf("claudeSdkBackend?.owns(conversationId) && !parsed.fork"));
+    expect(hold).toBeLessThan(resume.indexOf("claudeSdkBackend && await claudeSdkBackend.ownsIn(conversationId, parsed.project_path"));
     expect(hold).toBeLessThan(resume.indexOf("force_reconstitute"));
     expect(src).toMatch(/DETACHED_COMMANDS: ReadonlySet<string> = new Set\(\[[^\]]*"switch_claude_backend"/);
   });

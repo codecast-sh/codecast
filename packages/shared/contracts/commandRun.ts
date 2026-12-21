@@ -27,9 +27,11 @@ export interface CommandRun {
   /** The words after `cast`, exactly as the machine runs them. */
   argv: string[];
   state: CommandRunState;
-  /** The machine that runs it: the asking session's. */
+  /** The machine that runs it: the one `--on` named, else the asking session's. */
   device_id?: string;
-  /** Where it runs: the asking session's project folder, so workspace and repo resolve as they would for the agent. */
+  /** That machine's name, set only when it is not the asking session's own, so the card says where Yes runs it. */
+  machine?: string;
+  /** Where it runs: the asking session's project folder when it runs on that session's machine, so workspace and repo resolve as they would for the agent; absent elsewhere. */
   cwd?: string;
   exit_code?: number;
   /** Combined stdout and stderr, the tail when long (MAX_RUN_OUTPUT). */
@@ -61,8 +63,11 @@ export function askToRun(question: string, command: string, on?: string): string
   return `cast decide ${shellArg(question)} --run ${shellArg(command)}${on ? ` --on ${on}` : ""}`;
 }
 
-/** The words of `line` as a run's argv, or why it cannot be one. Takes the line an agent would have pasted for the person (`cast …`, `! cast …`). */
-export function parseRunCommand(line: string): { argv: string[] } | { error: string } {
+/**
+ * The words of `line` as a run's argv, or why it cannot be one. Takes the line an agent would have pasted for the person (`cast …`, `! cast …`).
+ * `commands`, the top-level cast verbs, refuses a line that is not a cast command at ask time: `gh pr merge 5202` otherwise became `cast gh …` and failed only after the person said Yes.
+ */
+export function parseRunCommand(line: string, commands?: ReadonlySet<string>): { argv: string[] } | { error: string } {
   const words = shellWords(line.trim());
   while (words[0] === "!") words.shift();
   if (words[0] === "cast" || words[0] === "codecast") words.shift();
@@ -70,6 +75,7 @@ export function parseRunCommand(line: string): { argv: string[] } | { error: str
   if (words.some((w) => w === "|" || w === ";" || w === "&" || /^\d*[<>]/.test(w))) return { error: "--run is one cast command: no pipes, chains or redirects" };
   if (words.includes("-")) return { error: "--run has no stdin: write the value inline instead of '-'" };
   if (words[0] === "decide") return { error: "--run cannot ask for another cast decide" };
+  if (commands && !commands.has(words[0])) return { error: `--run runs a cast command, and "${words[0]}" is not one (cast --help lists them). A step outside cast, like gh or git, is yours to take: ask with -o options and run it when they answer.` };
   if (words.length > MAX_ARGS || words.join(" ").length > MAX_CHARS) return { error: `--run is at most ${MAX_ARGS} words and ${MAX_CHARS} characters` };
   return { argv: words };
 }
@@ -84,9 +90,14 @@ export function approvesCommandRun(decision: { run?: unknown; options: readonly 
   return !!decision.run && decision.options[index]?.label === RUN_OPTION;
 }
 
-/** Whether pressing option `index` is an act only the person may take: it approves an Ask first read or runs a command. Such a press confirms with Touch ID, and stays held in a tab an agent drives. */
+/** Whether pressing option `index` is an act only the person may take: it approves an Ask first read or runs a command. Such a press stays held in a tab an agent drives. */
 export function approvesPersonsAct(decision: { category?: string; run?: unknown; options: readonly { label: string }[] }, index: number): boolean {
   return approvesSecretRead(decision, index) || approvesCommandRun(decision, index);
+}
+
+/** Whether pressing option `index` confirms with a passkey first: it approves a read of secrets one of which has Passkey on (`touch_id`). Running a command is one press. */
+export function approveNeedsPresence(decision: { category?: string; run?: unknown; touch_id?: boolean; options: readonly { label: string }[] }, index: number): boolean {
+  return !!decision.touch_id && approvesSecretRead(decision, index);
 }
 
 /** The tail of a run's output, at most MAX_RUN_OUTPUT characters. */

@@ -144,6 +144,8 @@ export function variantEdits(raw: RawGraph, own: Map<string, Record<string, Attr
       pruned.push(id);
     }
     edges = edges.filter((e) => !pruned.includes(e.from) && !pruned.includes(e.to));
+    // A subagent goes with the station whose session would start it.
+    for (const [id, a] of nodes) if (typeof a.subagent_of === "string" && pruned.includes(a.subagent_of)) { nodes.delete(id); pruned.push(id); }
   }
 
   // Inserts, in the order written.
@@ -164,7 +166,8 @@ export function variantEdits(raw: RawGraph, own: Map<string, Record<string, Attr
     if (!nodes.has(anchor) && !edges.some((e) => e.from === anchor || e.to === anchor)) throw new Error(`${what}: ${baseName} has no station ${anchor}; its stations: ${stations()}`);
     if (shapeOf(nodes.get(anchor) ?? {}) === "Mdiamond" && anchorKey === "before") throw new Error(`${what}: nothing comes before the start; place ${id} after="${anchor}"`);
     if (isExit(nodes.get(anchor)) && anchorKey === "after") throw new Error(`${what}: ${anchor} ends the flow; place ${id} before="${anchor}"`);
-    if (anchorKey === "before" || !isShape(anchor, "tripleoctagon")) notInFan(anchor, what, `placing ${id} ${anchorKey} it`);
+    // Before a fan-out takes only the edges into it, and after a join only those out of it: neither touches a branch.
+    if (!isShape(anchor, anchorKey === "before" ? "component" : "tripleoctagon")) notInFan(anchor, what, `placing ${id} ${anchorKey} it`);
     // The way back a failure takes: fix=, else the anchor's own (to a station, not an end), else the one the backbone
     // names for a station placed where its anchor has none (graph [fix="brief"]).
     let fix: string | null = null;
@@ -204,6 +207,16 @@ export function variantEdits(raw: RawGraph, own: Map<string, Record<string, Attr
     else edges.push({ from: id, to: on, condition: "outcome = success" });
     if (fix && gate) edges.push({ from: id, to: fix, label: `[N] Send back :: ${labelOf(fix)}` });
     else if (fix) edges.push({ from: id, to: fix, condition: "outcome = failure", label: `${name.toLowerCase()} failed` });
+    // A gate composes no card of its own (parser.ts): a placed one is asked through a presenting station before it,
+    // a session that puts the question to the person under the base presenter and posts the card the gate adopts.
+    if (gate && a.asker === undefined) {
+      const by = `${id}_present`;
+      const question = String(a.prompt ?? name);
+      nodes.set(by, { label: `Present: ${name}`, shape: "tab", backend: "session", agent: "claude", prompt: `This flow asks a person, at its ${name} step: ${question}\n\nPut that to the person who answers for this work, under the presenting brief that follows, and post it with cast decide as your own. An answer opening with Go on lets the work go on${fix ? "; one opening with Send back sends it back" : ""}. Then pin your report with cast state --status done.` });
+      nodes.set(id, { ...nodes.get(id), asker: by });
+      edges = edges.map((e) => (e.to === id ? { ...e, to: by } : e));
+      edges.push({ from: by, to: id, condition: "outcome = success" });
+    }
     edits.push({ op: "add", station: id, label: name, [anchorKey]: anchor, ...(fix && (a.fix !== undefined || flowFix) ? { fix } : {}), ...(!fix ? { ends_on_failure: true as const } : {}) });
   }
 

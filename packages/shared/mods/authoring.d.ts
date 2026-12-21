@@ -69,7 +69,7 @@ declare module "codecast-mod" {
    */
   export type Hook<E, R> = ($: Api, e: Readonly<E>, next: (e?: E) => Promise<R>) => R | Promise<R>;
 
-  /** Which external object to resolve: `object` is the kind's prefix, `id` the other system's id as written after it (8 hex or a whole uuid). */
+  /** Which external object to resolve: `object` is the kind's prefix, `id` the other system's id as written after it (8 hex or a whole uuid; the slug, for a kind with ids: "slug"). */
   export type ResolveEvent = { object: string; id: string; context: Context };
   /** An external object's row. Fields are the kind's declared fields; the page's own drawing still comes from ui.render { object }, with this row as props.object. */
   export type ResolvedObject = { title: string; status?: string; fields?: Record<string, unknown>; body?: string };
@@ -311,6 +311,8 @@ declare module "codecast-mod" {
        * on("object.resolve", { object: "<prefix>" }, ...) hook. No creating, no tracking.
        */
       external?: boolean;
+      /** An external kind's id shape: "uuid" (default) or "slug", `<prefix>-<lowercase words joined by hyphens>`. A slug your hook answers null for stays prose. */
+      ids?: "uuid" | "slug";
     }[];
   };
 

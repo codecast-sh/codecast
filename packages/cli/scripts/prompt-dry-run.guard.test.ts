@@ -171,8 +171,8 @@ describe("guard cast: served reads", () => {
     expect(classify("line", "trial")).toBe("read");
     for (const verb of ["run", "dispatch", "spend", "recard"]) expect(classify("line", "trial", verb, "x")).toBe("write");
     // What a connected product lets codecast read is a read; a connector's own verbs run actions.
-    expect(classify("connector", "readers", "union")).toBe("read");
-    expect(classify("connector", "resolve", "union", "x")).toBe("write");
+    expect(classify("connector", "readers", "acme")).toBe("read");
+    expect(classify("connector", "resolve", "acme", "x")).toBe("write");
     // Workflow runs and templates are listed; starting or re-asking a run writes.
     for (const verb of ["runs", "list"]) expect(classify("workflow", verb)).toBe("read");
     for (const verb of ["run", "reask"]) expect(classify("workflow", verb, "x")).toBe("write");
@@ -201,9 +201,9 @@ describe("guard cast: served reads", () => {
     // Every check here is a guard spawn, about two seconds each at a load of 500.
   }, 120_000);
 
-  test("pr, chat, trigger history, events and metrics reads go live; their writes are refused", () => {
+  test("pr, chat, priorities, trigger history, events and metrics reads go live; pr and chat writes are refused", () => {
     const w = world();
-    for (const argv of [["pr", "ls"], ["pr", "show", "12"], ["pr", "events", "12"], ["pr", "threads", "12"], ["chat", "read", "--channel", "c1"], ["chat", "thread", "m1"], ["chat", "channels"], ["trigger", "log", "tr-1"], ["trigger", "history", "tr-1"], ["events", "groups", "--status", "open"], ["events", "ls", "--since", "7d"], ["events", "show", "g1"], ["metrics", "ls"], ["metrics", "show", "w1"]]) {
+    for (const argv of [["priorities", "ls"], ["priorities", "show", "pri-3"], ["priorities", "history"], ["pr", "ls"], ["pr", "show", "12"], ["pr", "events", "12"], ["pr", "threads", "12"], ["chat", "read", "--channel", "c1"], ["chat", "thread", "m1"], ["chat", "channels"], ["trigger", "log", "tr-1"], ["trigger", "history", "tr-1"], ["events", "groups", "--status", "open"], ["events", "ls", "--since", "7d"], ["events", "show", "g1"], ["metrics", "ls"], ["metrics", "show", "w1"]]) {
       expect(w.cast(...argv).out).toBe(`LIVE ${argv.join(" ")} dir=/real/state\n`);
     }
     for (const argv of [["pr", "comment", "12", "hi"], ["pr", "merge", "12"], ["pr", "review", "12", "--approve"], ["chat", "send", "hi"], ["chat", "mark-read"]]) {

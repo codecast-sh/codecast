@@ -8,6 +8,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
+import { lostRunAgent, markTriggerRun, runPaneFinished } from "./triggerPane.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
@@ -16,7 +17,7 @@ import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags } from "
 import { resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
-import { describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV } from "@codecast/shared/contracts";
+import { describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const _execAsync = promisify(exec);
@@ -24,6 +25,8 @@ const execAsync = (cmd: string, opts?: Record<string, any>) => _execAsync(cmd, {
 
 const POLL_INTERVAL_MS = 30_000;
 const HEARTBEAT_INTERVAL_MS = 60_000;
+/** Two "finished" readings this far apart end a run; beats delayed by a freeze fire back to back. */
+export const FINISH_CONFIRM_MS = 30_000;
 /** Due runs being started at once (claim, precheck, then inject or spawn). Each run starts on its own, so one slow
  *  start holds one place, never the queue: on a lossy link (30-55% packet loss, every backend call near its 60s
  *  timeout, 2026-11-12) a serial poll took 8-15 min and every trigger behind it waited (ct-92447). A cap on LIVE runs
@@ -63,6 +66,8 @@ interface TrackedRun {
 
 interface RunningTask extends TrackedRun {
   heartbeatTimer: ReturnType<typeof setInterval>;
+  /** When the pane first read as finished; the run ends only if the next beat agrees. */
+  finishedSeenAt?: number;
 }
 
 // A run outlives the daemon that spawned it: its tmux pane survives a daemon
@@ -251,43 +256,6 @@ export function buildRunScript(input: {
   ].join("\n");
 }
 
-// A run is over when its pane's shell has no child process: the launch
-// script and the agent under it are both gone, or the pane itself is. Read
-// from the process tree, never from the prompt text: a prompt that ends in
-// anything but $, % or # (this machine's ends in ":") left every finished run
-// sitting until the 10 min cap, where it filed as "Exceeded max runtime" with
-// its work done and cost a retry (tr-887, 2026-09-18). A tmux or pgrep
-// failure answers "not yet"; the cap still bounds the run.
-export async function runPaneFinished(
-  tmuxSession: string,
-  childrenOf: (pid: string) => Promise<string | null> = paneChildren,
-): Promise<boolean> {
-  const panes = await tmuxRunAsync(["list-panes", "-t", tmuxSession, "-F", "#{pane_pid}"], { timeout: 3000 });
-  if (panes.status !== 0) return isTmuxSessionMissingError(panes);
-  const pids = panes.stdout.trim().split(/\s+/).filter(Boolean);
-  if (pids.length === 0) return false;
-  for (const pid of pids) {
-    const children = await childrenOf(pid);
-    if (children === null || children.trim()) return false;
-  }
-  return true;
-}
-
-/**
- * The pids under `pid`, "" when it has none, null when pgrep could not say.
- * pgrep exits 1 for no match; a timeout or a failed fork under load is not
- * that answer, and reading it as one ended a live run 88 s after its launch
- * at a load of 500 (tr-1474, 2026-10-17).
- */
-export async function paneChildren(pid: string, exec: (cmd: string) => Promise<{ stdout: string }> = execAsync): Promise<string | null> {
-  try {
-    return (await exec(`pgrep -P ${pid}`)).stdout;
-  } catch (err) {
-    const e = err as { code?: unknown; killed?: boolean; signal?: unknown };
-    return e.code === 1 && !e.killed && !e.signal ? "" : null;
-  }
-}
-
 export class TaskScheduler {
   private daemonId: string;
   private syncService: SyncService;
@@ -354,6 +322,7 @@ export class TaskScheduler {
     }
     for (const task of this.running.values()) {
       clearInterval(task.heartbeatTimer);
+      markTriggerRun(task, false);
     }
     this.running.clear();
     this.log("Stopped");
@@ -413,9 +382,11 @@ export class TaskScheduler {
       reason = `created on device ${task.created_device_id.slice(0, 8)}, this is ${deviceId().slice(0, 8)}`;
     } else if (task.originating_conversation_id) {
       // Injection tasks (--context current) only enqueue a message; the
-      // server's device routing delivers it, so any daemon can enqueue.
-      eligible = true;
-      reason = "";
+      // server's device routing delivers it, so any daemon can enqueue. A gated
+      // one runs its precheck in its checkout, so only a device that has it may
+      // claim: elsewhere it would run ungated and wake on every firing.
+      eligible = !(task.precheck && task.project_path) || fs.existsSync(task.project_path);
+      reason = `its precheck runs in ${task.project_path}, which does not exist on this device`;
     } else if (task.project_path) {
       // Spawn tasks bind to a checkout: only a device that has it may claim.
       eligible = fs.existsSync(task.project_path);
@@ -592,13 +563,11 @@ export class TaskScheduler {
 
   private track(run: TrackedRun): void {
     const heartbeatTimer = setInterval(() => this.heartbeat(run.taskId), HEARTBEAT_INTERVAL_MS);
-
     this.running.set(run.taskId, { ...run, heartbeatTimer });
-    // Link the run's conversation to the task as soon as it syncs (bounded
-    // retries — the first JSONL write usually lands within seconds). This makes
-    // the schedule strip/badge work DURING the run and folds the previous
-    // completed run of a repeating schedule out of the inbox. completeTaskRun
-    // backfills the link at run end if every attempt here loses the race.
+    markTriggerRun(run, true);
+    // Link the run's conversation to the task as soon as it syncs (bounded retries), so the schedule strip works DURING
+    // the run and the previous completed run of a repeating schedule folds out of the inbox. completeTaskRun backfills
+    // the link at run end if every attempt here loses the race.
     if (run.runSessionUuid) {
       liveRunTasks.set(run.runSessionUuid, { taskId: run.taskId, at: Date.now() });
       this.scheduleRunLink(run.taskId, run.runSessionUuid);
@@ -647,17 +616,23 @@ export class TaskScheduler {
     const source = claimed?.last_run_source ?? triggerFiringSource(task.schedule_type);
     if (!triggerPrecheckApplies(source)) return false;
 
-    // The gate is an optimization, not a fence, so it only speaks where it can
-    // speak truthfully. Run it somewhere else and "has this checkout moved?"
-    // answers about the wrong directory — worse than not asking. The missing
-    // checkout itself is already handled downstream (the spawn path fails
-    // loudly; an inject run is delivered by the server, wherever it lives).
+    // The gate only speaks where it can speak truthfully: run somewhere else and
+    // "has this checkout moved?" answers about the wrong directory. When its
+    // directory is not on this device it fails closed like any gate that could
+    // not run, and the skip names the directory. A trigger bound to one device
+    // with another machine's path (tr-18247: the Mac mini, /home/ubuntu) used to
+    // run ungated here and wake its session on every firing.
     const cwd = task.project_path || process.env.HOME;
-    if (!cwd || !fs.existsSync(cwd)) {
-      this.log(`Precheck for task "${task.title}" has no directory to run in (${task.project_path}) — running ungated`, "warn");
-      return false;
-    }
     const mode = triggerPrecheckMode(gate.precheck_mode);
+    if (!cwd || !fs.existsSync(cwd)) {
+      const missing: TriggerPrecheckResult = {
+        command: gate.precheck,
+        timedOut: false,
+        durationMs: 0,
+        error: `its directory ${cwd ?? "(none)"} does not exist on this device`,
+      };
+      return this.recordPrecheckSkip(task, source, missing, describeTriggerPrecheckFailure(missing), gate.precheck_state, mode);
+    }
     if (mode !== "exit" && triggerFiringContinues(gate)) {
       this.log(`Running "${task.title}" ungated: it continues a firing its precheck already woke`);
       return false;
@@ -681,10 +656,14 @@ export class TaskScheduler {
       return false;
     }
 
-    const reason = verdict.reason ?? describeTriggerPrecheckFailure(result);
+    return this.recordPrecheckSkip(task, source, result, verdict.reason ?? describeTriggerPrecheckFailure(result), verdict.state, mode);
+  }
+
+  /** Records a firing the gate refused; returns true, the caller's "stop here". */
+  private async recordPrecheckSkip(task: any, source: TriggerFiringSource, result: TriggerPrecheckResult, reason: string, state: string | undefined, mode: TriggerPrecheckMode): Promise<true> {
     this.log(`Skipping ${source} run of task "${task.title}": ${reason}`);
     await this.untilAnswered(`record the skip of task ${task._id}`, () =>
-      this.syncService.skipTaskRun(task._id, this.daemonId, result, reason, source, verdict.state, mode),
+      this.syncService.skipTaskRun(task._id, this.daemonId, result, reason, source, state, mode),
     ).catch(() => {});
     return true;
   }
@@ -746,37 +725,59 @@ export class TaskScheduler {
       entry.runSessionUuid = [...liveRunTasks].find(([key, receipt]) =>
         !key.startsWith("prompt:") && receipt.taskId === taskId && receipt.at >= entry.startedAt - 5_000
       )?.[0];
-      if (entry.runSessionUuid) this.saveRuns();
+      if (entry.runSessionUuid) { markTriggerRun(entry, true); this.saveRuns(); }
     }
 
-    // The session is gone only when tmux says so. A probe that timed out or
-    // failed to start says nothing (tr-1474 ended a live run that way at a
-    // high load); the checks below still run, and the runtime cap bounds it.
+    // The session is gone only when tmux says so. A probe that timed out or failed to start says nothing
+    // (tr-1474 ended a live run that way at a high load); the checks below still run, and the runtime cap bounds it.
     const session = await tmuxRunAsync(["has-session", "-t", entry.tmuxSession]);
+    let strandedAgentPid: number | null = null;
     if (session.status !== 0 && isTmuxSessionMissingError(session)) {
-      this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}`);
-      await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent session ended", undefined, entry.runSessionUuid);
-      this.cleanupTask(taskId);
-      return;
+      const lost = entry.runSessionUuid ? await lostRunAgent(entry.runSessionUuid, entry.tmuxSession, entry.startedAt) : {};
+      if (lost.revivedIn) {
+        this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}, but its agent session goes on in ${lost.revivedIn}; following it`);
+        Object.assign(entry, { tmuxSession: lost.revivedIn, finishedSeenAt: undefined });
+        this.saveRuns();
+        return;
+      }
+      // An agent still running in a server tmux lost ends the run by its own report, its exit, or the runtime
+      // cap, whose kill then goes to its pid, since tmux cannot reach it.
+      if (!(strandedAgentPid = lost.pid ?? null)) {
+        this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}`);
+        await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent session ended", undefined, entry.runSessionUuid);
+        this.cleanupTask(taskId);
+        return;
+      }
+      this.log(`tmux says ${entry.tmuxSession} is gone for task ${taskId}, but its agent (pid ${strandedAgentPid}) still runs; watching on`, "warn");
     }
-
-    // Check max runtime
     const elapsed = Date.now() - entry.startedAt;
     if (elapsed > entry.maxRuntimeMs) {
       this.log(`Task ${taskId} exceeded max runtime (${entry.maxRuntimeMs}ms), killing`);
       await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
+      if (strandedAgentPid) try { process.kill(strandedAgentPid, "SIGTERM"); } catch {}
       await this.syncService.failTaskRun(taskId, this.daemonId, `Exceeded max runtime (${Math.round(entry.maxRuntimeMs / 60000)}min)`, entry.runSessionUuid);
       this.cleanupTask(taskId);
       return;
     }
-
+    if (strandedAgentPid) return;
     // Detect if the agent has exited: the pane's shell has nothing under it.
-    if (await runPaneFinished(entry.tmuxSession)) {
-      this.log(`Task ${taskId} returned to shell prompt, cleaning up`);
-      await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
-      await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent exited", undefined, entry.runSessionUuid);
-      this.cleanupTask(taskId);
+    // Killing the pane cannot be undone, so the reading must hold on two beats
+    // in a row: one probe that resolved after a 23 s daemon freeze read three
+    // live runs as finished and killed them mid-command (tr-15620, 2026-12-08).
+    if (!(await runPaneFinished(entry.tmuxSession))) {
+      entry.finishedSeenAt = undefined;
+      return;
     }
+    if (entry.finishedSeenAt === undefined) {
+      entry.finishedSeenAt = Date.now();
+      this.log(`Task ${taskId} pane looks finished; confirming on the next beat`);
+      return;
+    }
+    if (Date.now() - entry.finishedSeenAt < FINISH_CONFIRM_MS) return;
+    this.log(`Task ${taskId} returned to shell prompt, cleaning up`);
+    await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
+    await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent exited", undefined, entry.runSessionUuid);
+    this.cleanupTask(taskId);
   }
 
   private cleanupTask(taskId: string): void {
@@ -784,6 +785,7 @@ export class TaskScheduler {
     if (entry) {
       clearInterval(entry.heartbeatTimer);
       this.running.delete(taskId);
+      markTriggerRun(entry, false);
       this.saveRuns();
     }
   }

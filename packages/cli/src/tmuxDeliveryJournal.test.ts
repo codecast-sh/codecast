@@ -11,7 +11,7 @@ function open(path = file()) { const store = new TmuxDeliveryJournal(path); stor
 afterEach(() => { for (const store of stores.splice(0)) store.close(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const identity = { messageId: "message-a", conversationId: "conversation" };
 const generation = JSON.stringify(["100", "/socket", "%1", "200", "300"]);
-const query = async () => ({ stdout: "100|/socket|%1|200|300" });
+const query = async () => ({ stdout: "100|/socket|%1|200|300|0" });
 
 test("a receipt survives a new connection and keeps an unresolved pane exclusive", () => {
   const path = file();
@@ -45,7 +45,7 @@ test("a replaced pane allows an unsubmitted write only after the old pane is def
     const args = argv[0] === "-S" ? (expect(argv[1]).toBe("/socket"), argv.slice(2)) : argv;
     if (args[0] === "list-panes") return { stdout: "%2\n" };
     if (args[3] === "%1") throw new Error("can't find pane: %1");
-    return { stdout: "100|/socket|%2|201|301" };
+    return { stdout: "100|/socket|%2|201|301|0" };
   };
   const resolved = await prepareTmuxDelivery("new", identity, exec, async () => false, store);
   expect(resolved.prior).toBeNull();
@@ -59,7 +59,7 @@ test("an unreadable old pane and a submit with unknown outcome never authorize r
     const args = argv[0] === "-S" ? (expect(argv[1]).toBe("/socket"), argv.slice(2)) : argv;
     if (args[0] === "list-panes") return { stdout: "%1\n%2\n" };
     if (args[3] === "%1") throw new Error("timeout");
-    return { stdout: "100|/socket|%2|201|301" };
+    return { stdout: "100|/socket|%2|201|301|0" };
   };
   await expect(prepareTmuxDelivery("new", identity, exec, async () => false, store)).rejects.toThrow("timeout");
   store.advance(identity.messageId, "submit");
@@ -78,7 +78,7 @@ test("a pane on a server that is gone counts as gone when the session moved serv
       expect(argv[1]).toBe("/socket");
       throw Object.assign(new Error("no server"), { code: 1, stderr: "no server running on /socket\n" });
     }
-    return { stdout: "900|/own-socket|%0|901|902" };
+    return { stdout: "900|/own-socket|%0|901|902|0" };
   };
   const resolved = await prepareTmuxDelivery("new", identity, exec, async () => false, store);
   expect(resolved.prior).toBeNull();
@@ -96,7 +96,7 @@ test("a confirmed exited agent permits retry only in a replacement terminal", as
   store.advance(identity.messageId, "submit");
   store.recordTerminalExit(identity.messageId);
   expect(() => store.begin(identity, generation, "continue")).toThrow("exited terminal");
-  const resolved = await prepareTmuxDelivery("new", identity, async () => ({ stdout: "100|/socket|%2|201|301" }), async () => false, store);
+  const resolved = await prepareTmuxDelivery("new", identity, async () => ({ stdout: "100|/socket|%2|201|301|0" }), async () => false, store);
   expect(resolved.prior).toBeNull();
   expect(store.begin(identity, resolved.generation, "continue").fresh).toBe(true);
   expect(store.get(identity.messageId)?.terminalExited).toBe(0);
@@ -107,7 +107,7 @@ test("a submit into a pane that is definitively gone replays once the echo windo
   store.begin(identity, generation, "continue");
   store.advance(identity.messageId, "submit");
   // The tmux server restarted on the same socket: every pane of the old one is gone.
-  const restarted = async () => ({ stdout: "101|/socket|%2|201|301" });
+  const restarted = async () => ({ stdout: "101|/socket|%2|201|301|0" });
   const early = await prepareTmuxDelivery("new", identity, restarted, async () => false, store);
   expect(() => store.begin(identity, early.generation, "continue")).toThrow("not been reconciled");
   const settled = await prepareTmuxDelivery("new", identity, restarted, async () => false, store, { settleMs: 0 });
@@ -119,7 +119,7 @@ test("a verification in a pane that is gone vouches for nothing in its replaceme
   const store = open();
   store.begin(identity, generation, "continue");
   store.advance(identity.messageId, "verified");
-  const restarted = async () => ({ stdout: "101|/socket|%2|201|301" });
+  const restarted = async () => ({ stdout: "101|/socket|%2|201|301|0" });
   await expect(prepareTmuxDelivery("new", identity, restarted, async () => false, store)).rejects.toThrow("replaced");
   // The server has its echo: the old pane's verification was right after all.
   expect((await prepareTmuxDelivery("new", identity, restarted, async () => true, store)).prior?.phase).toBe("verified");
@@ -287,4 +287,21 @@ test("a paste an older daemon typed without the delivery id is the same payload 
   expect(open(path).begin(identity, generation, frame).fresh).toBe(true);
   const restarted = open(path);
   expect(restarted.begin(identity, generation, frame.replace('">', '" delivery="message-a">')).fresh).toBe(false);
+});
+
+// tmux 3.8 blanks #{pane_pid} once a pane's process exits, so a dead pane has
+// no generation; read as unverifiable, a dead old pane blocked its replacement.
+test("a dead pane refuses as exited, and a dead old pane counts as gone", async () => {
+  const store = open();
+  const dead = async () => ({ stdout: "100|/socket|%1||300|1" });
+  await expect(prepareTmuxDelivery("target", identity, dead, async () => false, store)).rejects.toThrow("exited terminal");
+  store.begin(identity, generation, "continue");
+  const exec = async (argv: string[]) => {
+    const args = argv[0] === "-S" ? argv.slice(2) : argv;
+    if (args[0] === "list-panes") return { stdout: "%1\n%2\n" };
+    if (args[3] === "%1") return { stdout: "100|/socket|%1||300|1" };
+    return { stdout: "100|/socket|%2|201|301|0" };
+  };
+  const resolved = await prepareTmuxDelivery("new", identity, exec, async () => false, store);
+  expect(resolved.prior).toBeNull();
 });

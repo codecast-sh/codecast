@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import { execFileAsync } from "../proc.js";
 import { isWSL } from "../windowsSupport.js";
 import { isPidAlive } from "../workspace/chrome.js";
+import { humanBrowserOfExecutable, type HumanBrowser } from "./chromiumBrowsers.js";
 
 export interface ChromeDebugPort {
   port: number;
@@ -109,20 +110,21 @@ function executableOf(command: string): string {
 const BROWSER_BINARY = /(^|\/)(Google Chrome( for Testing| Canary| Beta| Dev)?|Chromium|Brave Browser|Microsoft Edge|chrome|chromium(-browser)?|google-chrome(-\w+)?|brave(-browser)?|msedge)$/;
 
 /**
- * The human's own Chrome: a browser binary on its default profile, so no
+ * The human's own Chrome (or `browser`, when named): a browser binary on its default profile, so no
  * `--user-data-dir` and no debugging port — every Chrome an agent launches
  * carries both (focusSentinel.ts isAgentChromeCommand). This is the process
  * the extension bridge lives in, and the one to bring frontmost after the
  * extension has selected a tab. Null when none is running (or the human runs
  * Chrome some other way); the raise is best effort either way.
  */
-export function realChromePid(processes?: BrowserProcess[]): number | null {
+export function realChromePid(processes?: BrowserProcess[], browser?: HumanBrowser): number | null {
   // Inside WSL the human's Chrome is a Windows process, invisible to `ps`.
   if (!processes && isWSL()) return windowsChromePid();
   processes ??= listBrowserProcesses();
   const real = processes.filter(
     (p) =>
       BROWSER_BINARY.test(executableOf(p.command)) &&
+      (!browser || humanBrowserOfExecutable(executableOf(p.command)) === browser) &&
       !/--user-data-dir=/.test(p.command) &&
       !/--remote-debugging-port=/.test(p.command) &&
       !/--headless/.test(p.command),
@@ -131,7 +133,7 @@ export function realChromePid(processes?: BrowserProcess[]): number | null {
   return (real.find((p) => !/for Testing/.test(p.command)) ?? real[0])?.pid ?? null;
 }
 
-let knownChromePid: number | null = null;
+let knownChrome: { pid: number; browser: HumanBrowser | undefined } | null = null;
 let chromePidLookup: Promise<void> | null = null;
 
 /**
@@ -140,11 +142,11 @@ let chromePidLookup: Promise<void> | null = null;
  * does. A missing or dead one starts a lookup in the background and reads
  * null until it lands; the hover probe before a click usually starts it.
  */
-export function knownRealChromePid(): number | null {
-  if (knownChromePid !== null && isPidAlive(knownChromePid)) return knownChromePid;
-  chromePidLookup ??= (isWSL() ? Promise.resolve(windowsChromePid()) : listBrowserProcessesAsync().then((procs) => realChromePid(procs)))
+export function knownRealChromePid(browser?: HumanBrowser): number | null {
+  if (knownChrome && knownChrome.browser === browser && isPidAlive(knownChrome.pid)) return knownChrome.pid;
+  chromePidLookup ??= (isWSL() ? Promise.resolve(windowsChromePid()) : listBrowserProcessesAsync().then((procs) => realChromePid(procs, browser)))
     .then((pid) => {
-      knownChromePid = pid;
+      knownChrome = pid === null ? null : { pid, browser };
     })
     .finally(() => {
       chromePidLookup = null;

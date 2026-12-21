@@ -3,7 +3,7 @@ import { act } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../test-helpers/globals";
 import { useInboxStore, type AppTab } from "../../store/inboxStore";
-import { besideLeafId, seedLeafId } from "../../store/stageSplit";
+import { leavesOf, seedLeafId } from "../../store/stageSplit";
 import { openBeside, stageRenderLayout } from "../../lib/stage";
 import StageSplitView from "../stage/StageSplitView";
 
@@ -11,7 +11,7 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 // A plain tab renders through the flat stage as one solo cell, and the first
 // split keeps that cell: the page in it is never remounted. Pinned at the DOM
 // — the cell element and the wrapper the page renders into must be the SAME
-// nodes before and after an Option-click opens a pane beside them.
+// nodes before and after a pane opens beside them.
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
 const restoreGlobals = replaceGlobals({
@@ -61,23 +61,23 @@ test.skip("the first split keeps the origin cell and the page inside it", async 
     expect(pageSlot).not.toBeNull();
     expect(origin.querySelector("[draggable]")).toBeNull();
 
-    await act(() => { openBeside("/docs/elsewhere/deep", { reuse: true }); });
+    await act(() => { openBeside("/docs/elsewhere/deep"); });
 
-    expect(cells().map((c) => c.dataset.stageLeaf)).toEqual([seedLeafId("t1"), besideLeafId("t1")]);
+    const besideId = leavesOf(activeTab().layout!)[1].id;
+    expect(cells().map((c) => c.dataset.stageLeaf)).toEqual([seedLeafId("t1"), besideId]);
     // Same element, same page wrapper: nothing remounted.
     expect(cells()[0]).toBe(origin);
     expect(origin.querySelector(".flex-1")).toBe(pageSlot);
-    // The cell became a split pane: it got its strip, it kept focus.
+    // The cell became a split pane: it got its strip; focus went to what opened.
     expect(origin.querySelector("[draggable]")).not.toBeNull();
-    expect(origin.className).toBe("stage-cell stage-cell--focused");
-    expect(activeTab().path).toBe("/tasks/nowhere/deep");
+    expect(origin.className).toBe("stage-cell");
+    expect(activeTab().path).toBe("/docs/elsewhere/deep");
 
-    // A second Option-click re-points the target pane; still the same origin.
-    await act(() => { openBeside("/plans/third/deep", { reuse: true }); });
-    expect(cells().length).toBe(2);
+    // A second open adds a pane; still the same origin.
+    await act(() => { openBeside("/plans/third/deep"); });
+    expect(cells().length).toBe(3);
     expect(cells()[0]).toBe(origin);
     expect(origin.querySelector(".flex-1")).toBe(pageSlot);
-    expect(activeTab().layout && (activeTab().layout as any).children[1].path).toBe("/plans/third/deep");
   } finally {
     await act(() => root.unmount());
   }

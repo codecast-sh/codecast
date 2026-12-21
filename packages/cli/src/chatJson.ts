@@ -21,6 +21,12 @@ export type ChatJsonRead = {
   truncated?: boolean;
 };
 
+/** Mirrored IN from Slack. A codecast line posted out to Slack carries an
+ *  `external` stamp too, with direction "outbound". */
+export function isSlackInbound(row: { external?: { provider?: string; direction?: string } }): boolean {
+  return row.external?.provider === "slack" && row.external.direction === "inbound";
+}
+
 /** A paged /cli/chat/read answer: each raw row keeps its fields and gains the common keys. */
 export function chatReadJson(result: { messages?: any[]; authors?: Array<{ _id: string; name?: string; is_bot?: boolean }>; has_more?: boolean; next_cursor?: string | null }): ChatJsonRead {
   const authors = new Map((result.authors ?? []).map((a) => [String(a._id), a]));
@@ -29,10 +35,14 @@ export function chatReadJson(result: { messages?: any[]; authors?: Array<{ _id: 
       ...row,
       id: String(row._id),
       text: row.deleted_at ? "" : String(row.content ?? ""),
-      author_name: row.author_kind === "agent" ? authors.get(String(row.user_id))?.name ?? "anchor" : row.origin_session_title ?? authors.get(String(row.user_id))?.name ?? String(row.user_id),
-      is_agent: row.author_kind === "agent" || !!row.origin_session_title,
+      // A Slack line's user_id is the workspace bridge; external_author names who wrote it.
+      author_name: row.external_author ? row.external_author.name || "Someone"
+        : row.author_kind === "agent" ? authors.get(String(row.user_id))?.name ?? "anchor"
+          : row.origin_session_title ?? authors.get(String(row.user_id))?.name ?? String(row.user_id),
+      is_agent: row.external_author ? !!row.external_author.is_bot : row.author_kind === "agent" || !!row.origin_session_title,
       created_at: row.created_at,
       ...(row.thread_root_id ? { thread_root_id: String(row.thread_root_id) } : {}),
+      ...(isSlackInbound(row) ? { via: "slack" } : {}),
     })),
     has_more: !!result.has_more,
     next_cursor: result.next_cursor ?? null,

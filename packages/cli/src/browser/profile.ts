@@ -48,6 +48,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { defaultConfigDir } from "../config/configDir.js";
 import { OWN_LOGIN_HOSTS, keepsOwnLogin } from "@codecast/shared/contracts/secrets";
+import { browserUserDataRoot, type ChromeChannel } from "./chromiumBrowsers.js";
+
+export type { ChromeChannel };
 
 /** Where managed clones live. Mode 0700 — these hold live session cookies. */
 export function browserHome(): string {
@@ -157,28 +160,12 @@ function preserveOwnLogins(fromDb: string, toDb: string): number {
 
 /** Root of a real Chrome install's user data, by channel. */
 export function chromeUserDataRoot(channel: ChromeChannel = "chrome"): string | null {
-  const home = os.homedir();
-  const roots: Record<ChromeChannel, string[]> =
-    process.platform === "darwin"
-      ? {
-          chrome: [path.join(home, "Library/Application Support/Google/Chrome")],
-          canary: [path.join(home, "Library/Application Support/Google/Chrome Canary")],
-          chromium: [path.join(home, "Library/Application Support/Chromium")],
-        }
-      : {
-          chrome: [path.join(home, ".config/google-chrome")],
-          canary: [path.join(home, ".config/google-chrome-unstable")],
-          chromium: [path.join(home, ".config/chromium")],
-        };
-  for (const r of roots[channel]) {
-    if (fs.existsSync(r)) return r;
-  }
-  return null;
+  return browserUserDataRoot(channel);
 }
 
-export type ChromeChannel = "chrome" | "canary" | "chromium";
-
 export interface RealProfile {
+  /** The browser it belongs to. */
+  browser: ChromeChannel;
   /** Directory name under the user-data root: "Default", "Profile 3", … */
   dir: string;
   /** The name the human gave it in Chrome's profile switcher. */
@@ -197,14 +184,14 @@ export function listRealProfiles(channel: ChromeChannel = "chrome", rootOverride
   const root = rootOverride ?? chromeUserDataRoot(channel);
   if (!root) return [];
   try {
-    return parseLocalState(fs.readFileSync(path.join(root, "Local State"), "utf-8"));
+    return parseLocalState(fs.readFileSync(path.join(root, "Local State"), "utf-8"), channel);
   } catch {
     return [];
   }
 }
 
 /** Split out from file reading so the parsing rules can be tested directly. */
-export function parseLocalState(raw: string): RealProfile[] {
+export function parseLocalState(raw: string, browser: ChromeChannel = "chrome"): RealProfile[] {
   let state: any;
   try {
     state = JSON.parse(raw);
@@ -215,6 +202,7 @@ export function parseLocalState(raw: string): RealProfile[] {
   const lastUsed = state?.profile?.last_used ?? "Default";
   return Object.entries(cache)
     .map(([dir, info]: [string, any]) => ({
+      browser,
       dir,
       name: info?.name || dir,
       email: info?.user_name || null,

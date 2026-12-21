@@ -171,6 +171,11 @@ describe("pendingEventsBlock", () => {
     expect(lines[2]).toContain('check_failed: "Orders balance" "https://x.dev/a"');
   });
 
+  test("a mail event's read command sits outside the quoted title", () => {
+    const block = pendingEventsBlock([{ event_type: "mail", title: "Mail from Ada: notes", read: "whisk read 18c2", at }])!;
+    expect(block.split("\n")[1]).toBe('- 2026-10-03T12:00:00.000Z mail: "Mail from Ada: notes" (read it: `whisk read 18c2`)');
+  });
+
   test("the run frame carries the block between the prompt and the lifecycle", () => {
     const task = { _id: "t1", short_id: "tr-9", title: "On errors", prompt: "Fix new errors.", event_filter: { event_type: "error_new" }, pending_events: [{ event_type: "error_new", title: "Boom", at }] };
     const frame = triggerRunFrame(task, { role: null, stashed: false });

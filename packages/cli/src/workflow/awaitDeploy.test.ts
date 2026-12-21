@@ -2,18 +2,23 @@
 // main, owns the targets the change touches by their policy, and ends live,
 // failed or stuck at a deadline, never waiting out a week. Real git for the
 // merged commit; a fake server, CI and clock for the wait.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DEPLOY_WAIT_CAP_MS, parseDeployTargets } from "@codecast/shared/contracts/deployTargets";
 import type { MainRedPayload } from "@codecast/shared/contracts/mainRed";
+import { checkoutOrMain } from "./checkoutOrMain";
 import { parseWorkflowSource } from "./parser";
-import { awaitDeploy, ciGateOf, deployDuties, holds, landedDuties, lineHeld, mainCiAt, mergedCommit, mergedSha, recordMergedSha, redSinceWords, targetState, targetTouches, type DeployClock, type DeployTargetRow, type DeployWaitIO, type MainCi } from "./awaitDeploy";
+import { RESUME_ENV } from "./stationReexec";
+import { awaitDeploy, ciGateOf, deployDuties, failedWords, sentNothing, holds, landedDuties, lineHeld, mainCiAt, mergedCommit, mergedSha, recordMergedSha, redSinceWords, runAwaitDeploy, targetState, targetTouches, type DeployClock, type DeployTargetRow, type DeployWaitIO, type DeployWaitPlace, type MainCi } from "./awaitDeploy";
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
 let dir = "";
+// Its fixture is a real git clone of a bare remote: fast on an idle machine, past bun's 5s default on a loaded Mac.
+setDefaultTimeout(30_000);
+
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: ENV }).trim();
 const write = (cwd: string, f: string, t: string) => { fs.mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true }); fs.writeFileSync(path.join(cwd, f), t); };
 
@@ -77,9 +82,25 @@ describe("targetState", () => {
   });
 
   test("which targets a change touches", () => {
-    expect(targetTouches(["web/**"], ["api/a.ts"])).toBe(false);
-    expect(targetTouches(["web/**", "shared/**"], ["web/w.ts"])).toBe(true);
-    expect(targetTouches([], ["anything"])).toBe(true);
+    expect(targetTouches({ paths: ["web/**"] }, ["api/a.ts"])).toBe(false);
+    expect(targetTouches({ paths: ["web/**", "shared/**"] }, ["web/w.ts"])).toBe(true);
+    expect(targetTouches({ paths: [] }, ["anything"])).toBe(true);
+    // ct-102468: a target naming a route file as written reaches it. Brackets are literal, as the server reads them.
+    expect(targetTouches({ paths: ["packages/mobile/app/task/[id].tsx"] }, ["packages/mobile/app/task/[id].tsx"])).toBe(true);
+    expect(targetTouches({ paths: ["packages/mobile/app/task/[id].tsx"] }, ["packages/mobile/app/task/i.tsx"])).toBe(false);
+  });
+
+  // ct-102488: a one-test change under the CLI's paths cut a CLI release and force-updated every machine.
+  test("a change of only what a target exempts touches it not", () => {
+    const cli = { paths: ["packages/cli/**", "packages/shared/**"], unless: ["**/*.test.ts", "**/__tests__/**", "**/test-helpers/**", "**/__fixtures__/**"] };
+    expect(targetTouches(cli, ["packages/cli/src/workspace/dev.test.ts"])).toBe(false);
+    expect(targetTouches(cli, ["packages/cli/src/workflow/runner.e2e.test.ts", "packages/cli/src/test-helpers/pollUntil.ts", "packages/shared/contracts/__fixtures__/a.json"])).toBe(false);
+    // One shipped file among the tests ships the target; a test outside its paths never mattered.
+    expect(targetTouches(cli, ["packages/cli/src/workspace/dev.test.ts", "packages/cli/src/workspace/dev.ts"])).toBe(true);
+    expect(targetTouches(cli, ["packages/web/x.ts", "packages/cli/src/a.test.ts"])).toBe(false);
+    // An exemption with no paths: every path but those.
+    expect(targetTouches({ unless: ["**/*.test.ts"] }, ["a/b.test.ts"])).toBe(false);
+    expect(targetTouches({ unless: ["**/*.test.ts"] }, ["a/b.ts"])).toBe(true);
   });
 });
 
@@ -133,6 +154,17 @@ describe("deployDuties", () => {
     const { duties, left } = deployDuties(declared, ["app/a.tsx", "api/b.ts"], { except: ["backend"] });
     expect(duties).toMatchObject([{ target: "mobile", action: "send", after: ["backend"] }]);
     expect(left).toEqual(["backend is held back"]);
+  });
+
+  // ct-102256: an electron test-only fix waited 5.5h at Go live for a person's desktop press.
+  test("a test-only change owes no deploy of the targets that exempt tests", () => {
+    const tests = ["**/*.test.ts", "**/*.test.js"];
+    const targets = parseDeployTargets({ target: [
+      { name: "cli", run: "cut.sh", policy: "release", when: "cli/**", unless: tests },
+      { name: "desktop", run: "release.sh", when: "electron/**", unless: tests },
+    ] }, []);
+    expect(deployDuties(targets, ["cli/a.test.ts", "electron/b.test.js"]).duties).toEqual([]);
+    expect(deployDuties(targets, ["cli/a.test.ts", "electron/b.js"]).duties).toMatchObject([{ target: "desktop", action: "wait", how: "others" }]);
   });
 
   test("a deadline over a day, or one that is no duration, refuses the file", () => {
@@ -209,6 +241,38 @@ describe("awaitDeploy", () => {
     expect(f.lines).toContain("production: waiting for a person to send it (2h of 24h)");
   });
 
+  // Merge sends a target whose ship step runs before_push from the rebased change; Deploy sending it again would
+  // deploy the checkout's working tree, other sessions' uncommitted edits included.
+  const merged = parseDeployTargets({
+    target: [
+      { name: "backend", ship: "convex", policy: "release" },
+      { name: "mobile", run: "ota.sh $sha", policy: "release", after: "backend", when: "app/**" },
+    ],
+  }, [{ name: "convex", when: ["api/**"], run: "deploy.sh", stage: "before_push" }]);
+
+  test("a target Merge sends is only waited on, and holds the targets that go after it until it is live", async () => {
+    const { duties } = deployDuties(merged, ["api/b.ts", "app/a.tsx"]);
+    expect(duties.map((d) => [d.target, d.action, d.how, d.deadlineMs / MIN, d.after])).toEqual([["backend", "wait", "merge", 10, []], ["mobile", "send", "release", 60, ["backend"]]]);
+    const f = fake((tick) => [
+      { name: "backend", history: tick >= 1 ? [dp("dp-1", "live")] : [] },
+      { name: "mobile", history: tick >= 3 ? [dp("dp-2", "live")] : [] },
+    ]);
+    const r = await awaitDeploy({ sha: SHA, base: "main", plan: { duties, left: [] }, intervalMs: MIN }, f.io);
+    expect(f.sends).toEqual([{ targets: ["mobile"], tick: 1 }]);
+    expect(r).toEqual({ code: 0, line: "Live: 1a2b3c4 on backend dp-1, mobile dp-2." });
+  });
+
+  test("a target Merge sent that no deploy carries ends stuck, saying why, and is never sent from the checkout", async () => {
+    const f = fake(() => [{ name: "backend", history: [dp("dp-0", "live", "0".repeat(20))] }]);
+    const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(merged, ["api/b.ts"]), intervalMs: MIN }, f.io);
+    expect(f.sends).toEqual([]);
+    expect(r.code).toBe(5);
+    expect(r.line).toContain("backend is not live with 1a2b3c4 after 10m (last: Merge sent it before the merge, but no recorded deploy carries 1a2b3c4 yet: its send failed or was not recorded");
+    expect(f.blocks).toHaveLength(1);
+    expect(f.blocks[0]).toContain("Deploy backend from a clean tree at 1a2b3c4 on main");
+    expect(f.blocks[0]).not.toContain("cast deploy backend");
+  });
+
   test("sends only the release targets, waits until every owned target is live, and names each dp-N", async () => {
     const f = fake((tick) => [
       { name: "backend", history: tick >= 1 ? [dp("dp-1", "live")] : [] },
@@ -275,6 +339,13 @@ describe("awaitDeploy", () => {
     expect(r).toEqual({ code: 0, line: "Live: 1a2b3c4 on worker dp-9." });
   });
 
+  test("a stop after the targets stopped reading names the last state it saw and how long it has read nothing", async () => {
+    // ct-114604: dp-7313 read as sending, then every read failed (the run's checkout was gone) while it went live.
+    const f = fake((tick) => (tick < 2 ? [{ name: "cli", history: [dp("dp-3", "running")] }] : null));
+    const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, f.io);
+    expect(r).toEqual({ code: 5, line: "Deploy stuck: cli is not live with 1a2b3c4 after 45m (last: dp-3 sending 1a2b3c4; no read of the deploy targets for 44m)." });
+  });
+
   test("a missed deadline posts one blocker naming the target, the sha and its last state, and ends stuck", async () => {
     const f = fake(() => [{ name: "cli", history: [dp("dp-3", "running")] }, { name: "web", history: [dp("dp-4", "live")] }]);
     const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts", "web/d.tsx"]), intervalMs: MIN }, f.io);
@@ -288,13 +359,35 @@ describe("awaitDeploy", () => {
     const f = fake((tick) => (tick === 0 ? [{ name: "web", history: [] }] : null));
     const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["web/d.tsx"]), intervalMs: 10 * MIN }, f.io);
     expect(r.code).toBe(5);
-    expect(r.line).toBe("Deploy stuck: web is not live with 1a2b3c4 after 30m (last: waiting for its push deploy to carry 1a2b3c4).");
+    expect(r.line).toBe("Deploy stuck: web is not live with 1a2b3c4 after 30m (last: waiting for its push deploy to carry 1a2b3c4; no read of the deploy targets for 30m).");
     expect(f.lines[1]).toBe("Cannot read the deploy targets (cast line deploy targets --json, from the server) for web; trying again (10m in).");
   });
 
   test("a failed deploy that would carry it ends the wait at once", async () => {
     const f = fake(() => [{ name: "backend", history: [{ ...dp("dp-7", "failed"), note: "convex push refused\nmore" }] }]);
-    expect(await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["api/b.ts"]), intervalMs: MIN }, f.io)).toEqual({ code: 1, line: "The deploy that carried 1a2b3c4 failed: backend dp-7 (convex push refused)." });
+    expect(await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["api/b.ts"]), intervalMs: MIN }, f.io)).toEqual({ code: 1, line: "The deploy that carried 1a2b3c4 failed: backend dp-7 (convex push refused). A later deploy that takes it live ends this run at Live." });
+  });
+
+  // dp-3789 stopped at Send before anything went out: it never carried the commit, and the stop does not say it did.
+  test("a deploy that stopped at Send sent nothing, and its stop names the cause line", async () => {
+    const note = "Stopped at Send.\nA cut-cli-release.yml run is already in flight: https://github.com/acme/app/actions/runs/9\nexited 1";
+    const f = fake(() => [{ name: "cli", history: [{ ...dp("dp-3", "failed"), note }] }]);
+    expect((await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, f.io)).line)
+      .toBe("No deploy took 1a2b3c4 out: cli dp-3 stopped at Send before sending anything (A cut-cli-release.yml run is already in flight: https://github.com/acme/app/actions/runs/9). A later deploy that takes it live ends this run at Live.");
+    expect(failedWords("1a2b3c4", [{ target: "cli", deploy: { short_id: "dp-3", status: "failed", note: "Stopped at CI: red" } }, { target: "web", deploy: { short_id: "dp-4", status: "failed", note: "Stopped at Live: not answering\nlog" } }]))
+      .toBe("The deploy that carried 1a2b3c4 failed: cli dp-3 stopped at CI before sending anything (red), web dp-4 (Stopped at Live: not answering). A later deploy that takes it live ends this run at Live.");
+  });
+
+  // An OTA loops over channels: the first can be live when the second fails, so only a refusal before any upload is unsent.
+  test("a Send failure that may have sent part of it is the deploy that carried it", () => {
+    expect(sentNothing({ note: "Stopped at Send: An Expo user account is required to proceed.\nlog" })).toBe(true);
+    // ota.sh's own stop when the sending machine has no Expo sign-in.
+    expect(sentNothing({ note: "Stopped at Send.\nnpm warn deprecated glob@10.5.0\nExpo sign-in required on nose: no EXPO_TOKEN here, the Vault's expo-publish-token could not be used (Error: this secret asks first), and no eas login on this machine\nexited 1" })).toBe(true);
+    expect(sentNothing({ note: "Stopped at Send.\nStill waiting for the CLI release in flight (runs 9) after 4800s\nexited 1" })).toBe(true);
+    expect(sentNothing({ note: "Stopped at CI.\nred" })).toBe(true);
+    for (const note of ["Stopped at Send: Error: update to channel production failed", "Stopped at Send.", "Stopped at Gate: refused"]) expect(sentNothing({ note })).toBe(false);
+    expect(failedWords("1a2b3c4", [{ target: "mobile", deploy: { short_id: "dp-5", status: "failed", note: "Stopped at Send: Error: update to channel production failed" } }]))
+      .toBe("The deploy that carried 1a2b3c4 failed: mobile dp-5 (Stopped at Send: Error: update to channel production failed). A later deploy that takes it live ends this run at Live.");
   });
 
   test("a release that ended without sending a target fails it rather than wait for its deadline", async () => {
@@ -302,6 +395,33 @@ describe("awaitDeploy", () => {
     const f = fake(() => [{ name: "backend", live: { ...dp("dp-1", "live", "old"), created_at: -5 } }], { send: async () => ({ code: 1, last: "not published: cast line deploy targets --publish" }) });
     expect(await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["api/b.ts"]), intervalMs: MIN }, f.io)).toEqual({ code: 1, line: "No deploy carries 1a2b3c4: cast deploy sent no deploy of backend (not published: cast line deploy targets --publish)." });
     expect(f.at()).toBe(MIN);
+  });
+
+  // ct-102488: a run on one person's machine stopped with the release's raw FAIL lines for a target only another's sends.
+  test("a target another person's machine sends: the stop names that machine and says the change goes with its next deploy", async () => {
+    const last = "FAIL  cli  cli runs on the machine that published it, which is not yours: ask its owner | -     mobile  not named";
+    const row = { name: "cli", device_id: "publisher-mac", publisher: { name: "Ana", machine: "ana-laptop" }, live: { ...dp("dp-1", "live", "old"), created_at: -5 } };
+    const f = fake(() => [row], { here: "runner-mac", send: async () => ({ code: 1, last }) });
+    expect(await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, f.io)).toEqual({ code: 1, line: "This run could not send cli: cli is sent only from Ana's machine (ana-laptop), not from this machine. 1a2b3c4 is on main and goes out with cli's next deploy." });
+    // An older server names no publisher.
+    const g = fake(() => [{ ...row, publisher: undefined }], { here: "runner-mac", send: async () => ({ code: 1, last }) });
+    expect((await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, g.io)).line).toStartWith("This run could not send cli: cli is sent only from the machine that publishes it, not from this machine.");
+    // Sent from this machine and still unsent: the release's own line for that target, not the others'.
+    const h = fake(() => [{ ...row, device_id: "runner-mac" }], { here: "runner-mac", send: async () => ({ code: 1, last: "FAIL  cli  exited 2 | -     mobile  not named" }) });
+    expect((await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, h.io)).line).toBe("No deploy carries 1a2b3c4: cast deploy sent no deploy of cli (cli exited 2).");
+  });
+
+  test("a sibling target's line (web-preview beside web) is not the target's own", async () => {
+    const f = fake(() => [{ name: "web", device_id: "runner-mac", live: { ...dp("dp-1", "live", "old"), created_at: -5 } }], { here: "runner-mac", send: async () => ({ code: 1, last: "FAIL  web-preview  boom | FAIL  web  exited 3" }) });
+    const plan = deployDuties(parseDeployTargets({ target: [{ name: "web", run: "w.sh", policy: "release", when: "web/**" }] }, []), ["web/a.ts"]);
+    expect((await awaitDeploy({ sha: SHA, base: "main", plan, intervalMs: MIN }, f.io)).line).toBe("No deploy carries 1a2b3c4: cast deploy sent no deploy of web (web exited 3).");
+  });
+
+  test("another machine publishes it but the release failed for another reason: the stop says that reason", async () => {
+    // mobile goes after backend; backend failed, so mobile was never asked for.
+    const rows = () => [{ name: "mobile", device_id: "publisher-mac", publisher: { name: "Ana", machine: "ana-laptop" }, live: { ...dp("dp-1", "live", "old"), created_at: -5 } }];
+    const f = fake(rows, { here: "runner-mac", send: async () => ({ code: 1, last: "FAIL  mobile  not sent: backend did not go live" }) });
+    expect((await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["app/a.tsx"]), intervalMs: MIN }, f.io)).line).toBe("No deploy carries 1a2b3c4: cast deploy sent no deploy of mobile (mobile not sent: backend did not go live).");
   });
 
   test("a deploy that went out without the commit names the sha it sent and the checkout that may be behind", async () => {
@@ -326,7 +446,7 @@ describe("awaitDeploy", () => {
 
   test("a gated send that failed at a green head is a real failure", async () => {
     const f = fake((tick) => [{ name: "cli", history: tick >= 1 ? [{ ...dp("dp-3", "failed"), note: "cut failed" }] : [] }], { send: async () => ({ code: 1, last: "FAIL" }) });
-    expect(await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, f.io)).toEqual({ code: 1, line: "The deploy that carried 1a2b3c4 failed: cli dp-3 (cut failed)." });
+    expect(await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, f.io)).toEqual({ code: 1, line: "The deploy that carried 1a2b3c4 failed: cli dp-3 (cut failed). A later deploy that takes it live ends this run at Live." });
   });
 
   test("a target held by its after target starts its own deadline only once that one is live", async () => {
@@ -356,6 +476,46 @@ describe("awaitDeploy", () => {
     // A clock left from another commit's wait says nothing about this one.
     const other = fake((tick) => [{ name: "cli", history: tick >= 1 ? [dp("dp-3", "live")] : [] }], { clock0: { sha: "f".repeat(40), start: -10 * DEPLOY_WAIT_CAP_MS, since: {} } });
     expect((await awaitDeploy({ sha: SHA, base: "main", plan: cliOnly, intervalMs: MIN }, other.io)).code).toBe(0);
+  });
+
+  // A newer CLI takes the wait over between polls (stationReexec.ts), handed the clock, but never one with a deploy out.
+  test("between polls the wait may move to a newer CLI with its clock, until it has sent a deploy", async () => {
+    const handed: DeployWaitPlace[] = [];
+    const between = async (p: DeployWaitPlace) => { handed.push(structuredClone(p)); };
+    const press = fake((tick) => [{ name: "desktop", history: tick >= 3 ? [dp("dp-6", "live")] : [] }], { between });
+    expect((await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["desktop/f.ts"], { held }), intervalMs: MIN }, press.io)).code).toBe(0);
+    expect(handed).toEqual([0, 1, 2].map(() => ({ clock: { sha: SHA, start: 0, since: { desktop: 0 } }, held: [] })));
+    handed.length = 0;
+    const sends = fake((tick) => [{ name: "cli", history: tick >= 1 ? [dp("dp-3", tick >= 3 ? "live" : "running")] : [] }], { between });
+    expect((await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, sends.io)).code).toBe(0);
+    expect(sends.sends).toHaveLength(1);
+    expect(handed).toEqual([]);
+  });
+
+  // A send that failed at a head main had not passed is held, not failed. The release has ended, so nothing is out and
+  // the wait may move; the newer CLI must still hold that deploy once the head goes green, and send again.
+  test("a deploy held on its own CI step is still held after the wait moves to a newer CLI", async () => {
+    class Moved extends Error { constructor(readonly place: DeployWaitPlace) { super("moved"); } }
+    const older = fake((tick) => [{ name: "cli", history: tick >= 1 ? [dp("dp-3", "failed", HEAD2)] : [] }], {
+      head: (tick) => (tick >= 1 ? HEAD2 : HEAD),
+      ci: (_tick, sha) => (sha === HEAD2 ? RUNNING : GREEN),
+      send: async () => ({ code: 1, last: "FAIL  cli  dp-3" }),
+      between: async (p) => { if (p.held.length) throw new Moved(structuredClone(p)); },
+    });
+    const moved = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, older.io).catch((e) => e);
+    expect(moved).toBeInstanceOf(Moved);
+    const { place } = moved as Moved;
+    expect(place.held).toEqual(["dp-3"]);
+    // On the newer CLI the head is green now.
+    const newer = (held?: string[]) => {
+      const f = fake((tick) => [{ name: "cli", history: tick >= 1 ? [{ ...dp("dp-4", "live", HEAD2), created_at: 2 }, dp("dp-3", "failed", HEAD2)] : [dp("dp-3", "failed", HEAD2)] }], { head: () => HEAD2, clock0: place.clock });
+      return { f, run: awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN, held }, f.io) };
+    };
+    const resumed = newer(place.held);
+    expect(await resumed.run).toEqual({ code: 0, line: "Live: 1a2b3c4 on cli dp-4." });
+    expect(resumed.f.sends).toHaveLength(1);
+    // Without the holds it was handed, that deploy reads as a failure of this change.
+    expect((await newer().run).code).toBe(1);
   });
 
   test("an after target someone else sends holds its dependent unsent until it is live with the commit", async () => {
@@ -393,55 +553,67 @@ describe("awaitDeploy", () => {
     const f = fake((tick) => [{ name: "backend", history: tick >= 2 ? [dp("dp-1", "live")] : [] }]);
     const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["api/b.ts"], { send: false }), intervalMs: MIN }, f.io);
     expect(f.sends).toEqual([]);
-    expect(f.lines[0]).toBe("backend: waiting for a deploy that carries 1a2b3c4 (0m of 60m)");
+    expect(f.lines[0]).toBe("backend: waiting for the next `cast deploy backend` or a change run that sends it (0m of 60m)");
     expect(r.code).toBe(0);
+  });
+
+  test("a target nobody is sending says since when, from its live deploy", async () => {
+    const f = fake((tick) => [{ name: "backend", live: { short_id: "dp-0", status: "live", sha: "0f0f0f0f0f", created_at: 0, live_at: 0 }, history: tick >= 1 ? [dp("dp-1", "live")] : [] }], { carries: async (d) => d === HEAD });
+    await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["api/b.ts"], { send: false }), intervalMs: MIN }, f.io);
+    expect(f.lines[0]).toBe("backend: waiting for the next `cast deploy backend` or a change run that sends it (nobody has sent backend since 0f0f0f0 in dp-0; 0m of 60m)");
+  });
+
+  test("a send waiting on a release in flight says what it waits for", async () => {
+    const f = fake((tick) => [{ name: "cli", history: [{ ...dp("dp-3", tick >= 1 ? "live" : "running"), note: "Waiting for the CLI release in flight (runs 46042822000 )" }] }]);
+    await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["cli/c.ts"]), intervalMs: MIN }, f.io);
+    expect(f.lines[0]).toBe("cli: dp-3 waits for the CLI release in flight (runs 46042822000), then sends 1a2b3c4 (0m of 45m)");
   });
 });
 
-// ct-98114, Nov 20: union-mobile dropped aivery-operator from deploy.toml, and a change landed on top of that removal
+// ct-98114, Nov 20: acme-mobile dropped agent-worker from deploy.toml, and a change landed on top of that removal
 // still waited 23h for it, because the wait read its targets from somewhere other than the commit it landed.
 describe("a target the landed commit no longer declares", () => {
-  const PROD = `[[target]]\nname = "production"\nwhen = ["outreach/backend/**"]\nrun = "./deploy.sh"\nlive = "json:https://api.example.com/health#gitSha"\n`;
-  const AIVERY = `[[target]]\nname = "aivery-operator"\nwhen = ["outreach/backend/**"]\nrun = "./deploy.sh --components aivery"\nlive = "json:https://aivery.example.com/health#gitSha"\n`;
+  const PROD = `[[target]]\nname = "production"\nwhen = ["server/backend/**"]\nrun = "./deploy.sh"\nlive = "json:https://api.example.com/health#gitSha"\n`;
+  const AGENT_WORKER = `[[target]]\nname = "agent-worker"\nwhen = ["server/backend/**"]\nrun = "./deploy.sh --components agent"\nlive = "json:https://agent.example.com/health#gitSha"\n`;
 
   test("the wait's duties come from the landed commit, not a shared checkout's working tree", async () => {
     const repo = path.join(dir, "shared");
     execFileSync("git", ["init", "-q", "-b", "main", repo], { env: ENV });
-    write(repo, ".codecast/deploy.toml", PROD + AIVERY);
-    write(repo, "outreach/backend/a.ts", "a1\n");
+    write(repo, ".codecast/deploy.toml", PROD + AGENT_WORKER);
+    write(repo, "server/backend/a.ts", "a1\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "both targets");
     write(repo, ".codecast/deploy.toml", PROD);
-    git(repo, "commit", "-qam", "remove aivery-operator");
-    write(repo, "outreach/backend/a.ts", "a2\n");
+    git(repo, "commit", "-qam", "remove agent-worker");
+    write(repo, "server/backend/a.ts", "a2\n");
     git(repo, "commit", "-qam", "the change");
     const landed = git(repo, "rev-parse", "HEAD");
     // The shared checkout's files read as they did before the removal (another session's tree, a ref moved under it).
-    write(repo, ".codecast/deploy.toml", PROD + AIVERY);
+    write(repo, ".codecast/deploy.toml", PROD + AGENT_WORKER);
 
-    const plan = await landedDuties(repo, { sha: landed, files: ["outreach/backend/a.ts"] }, {});
+    const plan = await landedDuties(repo, { sha: landed, files: ["server/backend/a.ts"] }, {});
     expect(plan.duties.map((d) => d.target)).toEqual(["production"]);
   });
 
   test("a target the server has no record of is named as unknown, never waited on", async () => {
     const both = deployDuties(parseDeployTargets({ target: [
       { name: "production", run: "p.sh", when: "api/**" },
-      { name: "aivery-operator", run: "a.sh", when: "api/**" },
+      { name: "agent-worker", run: "a.sh", when: "api/**" },
     ] }, []), ["api/b.ts"]);
-    expect(both.duties.map((d) => [d.target, d.action])).toEqual([["production", "wait"], ["aivery-operator", "wait"]]);
+    expect(both.duties.map((d) => [d.target, d.action])).toEqual([["production", "wait"], ["agent-worker", "wait"]]);
     const f = fake((tick) => [{ name: "production", history: tick >= 1 ? [dp("dp-2148", "live")] : [] }]);
     const r = await awaitDeploy({ sha: SHA, base: "main", plan: both, intervalMs: MIN }, f.io);
-    expect(r).toEqual({ code: 0, line: "Live: 1a2b3c4 on production dp-2148. aivery-operator has no record on the server, so nothing says when it is live; not waited on." });
+    expect(r).toEqual({ code: 0, line: "Live: 1a2b3c4 on production dp-2148. agent-worker has no record on the server, so nothing says when it is live; not waited on." });
     expect(f.blocks).toEqual([]);
 
   });
 
   test("with no target that can say it is live (an empty answer, every target unrecorded) it waits and ends stuck, never passes", async () => {
-    const only = deployDuties(parseDeployTargets({ target: [{ name: "aivery-operator", run: "a.sh", when: "api/**" }] }, []), ["api/b.ts"]);
+    const only = deployDuties(parseDeployTargets({ target: [{ name: "agent-worker", run: "a.sh", when: "api/**" }] }, []), ["api/b.ts"]);
     for (const rows of [[], [{ name: "dashboard", history: [] }]]) {
       const f = fake(() => rows);
       const r = await awaitDeploy({ sha: SHA, base: "main", plan: only, intervalMs: 30 * MIN }, f.io);
-      expect(r).toEqual({ code: 5, line: "Deploy stuck: aivery-operator is not live with 1a2b3c4 after 24h (last: no record on the server, so nothing says when it is live)." });
+      expect(r).toEqual({ code: 5, line: "Deploy stuck: agent-worker is not live with 1a2b3c4 after 24h (last: no record on the server, so nothing says when it is live)." });
       expect(f.blocks).toHaveLength(1);
     }
   });
@@ -572,5 +744,54 @@ describe("recordMergedSha", () => {
     posts.length = 0;
     expect(await recordMergedSha({ base: "main" }, SHA, post(null), () => {})).toBeNull();
     expect(posts).toEqual([]);
+  });
+});
+
+// A Deploy station resumed on a newer CLI starts from the merged commit and duties it was handed: in a real run there is
+// no --merge or --sha, and the reads the older CLI made at its start (the run on the server, origin) could fail now.
+describe("runAwaitDeploy resumed on a newer CLI", () => {
+  test("skips reading the merged commit and its duties, and waits on what it was handed", async () => {
+    const env = { cwd: work, cast: async () => { throw new Error("no cast call"); }, post: async () => { throw new Error("the server is not reachable"); } };
+    const opts = { base: "main", interval: "5" };
+    const printed: string[] = [];
+    const log = console.log;
+    console.log = (l: string) => { printed.push(l); };
+    try {
+      // Fresh, with no merged sha anywhere it can read, nothing was merged.
+      expect(await runAwaitDeploy(opts, env)).toBe(4);
+      const ack = path.join(dir, "resume.ack");
+      const merged = { sha: git(work, "rev-parse", "HEAD"), files: ["README.md"] };
+      process.env[RESUME_ENV] = JSON.stringify({ args: process.argv.slice(process.argv[2] === "--" ? 3 : 2), parent: process.ppid, ack, hops: 1, place: { merged, plan: { duties: [], left: [] }, clock: { sha: merged.sha, start: 0, since: {} }, held: [] } });
+      expect(await runAwaitDeploy(opts, env)).toBe(0);
+      expect(fs.existsSync(ack)).toBe(true);
+      expect(printed.at(-1)).toBe(`${merged.sha.slice(0, 7)} is on main; nothing this run deploys ships its files.`);
+    } finally {
+      console.log = log;
+      delete process.env[RESUME_ENV];
+    }
+  });
+});
+
+describe("checkoutOrMain", () => {
+  test("works in the run's checkout while it exists, and in the repository's main checkout once it is gone", () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cast-checkout-or-main-")));
+    try {
+      const main = path.join(root, "main");
+      fs.mkdirSync(main);
+      git(main, "init", "-q", "-b", "main");
+      write(main, "a.txt", "a\n");
+      git(main, "add", "-A");
+      git(main, "commit", "-qm", "a");
+      const tree = path.join(root, "tree");
+      git(main, "worktree", "add", "-q", "-b", "w", tree);
+      const here = checkoutOrMain(tree);
+      expect(here()).toBe(tree);
+      // A session destroys its worktree while the run's station still waits in it.
+      fs.rmSync(tree, { recursive: true, force: true });
+      expect(here()).toBe(main);
+      expect(git(here(), "rev-parse", "--show-toplevel")).toBe(main);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

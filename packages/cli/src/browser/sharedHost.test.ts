@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   addUserRootScript, addUserSelfScript, BASHRC_PATH_MARK, claudeFirstRunScript, enableUserDaemonScript,
-  removeUserRootScript, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, userDaemonUnits,
+  memberGitScript, removeUserRootScript, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, unitRepointScript, userDaemonUnits,
 } from "./sharedHost.js";
 import { daemonUnitScript } from "./provisionLinux.js";
 import { SHARED_HOST_MARKER, SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "../remote/sharedHostGuard.js";
@@ -33,9 +33,9 @@ describe("generated scripts", () => {
   const all: Array<[string, string]> = [
     ["shared host mark", sharedHostMarkScript()],
     ["shared host setup", sharedHostSetupScript()],
-    ["add user (root, github)", addUserRootScript("cam", "cameron417")],
+    ["add user (root, github)", addUserRootScript("cam", "pat417")],
     ["add user (root, no github)", addUserRootScript("cam")],
-    ["add user (root, team join)", addUserRootScript("cam", "cameron417", { lenientKeys: true, owner: "jh7abc123" })],
+    ["add user (root, team join)", addUserRootScript("cam", "pat417", { lenientKeys: true, owner: "jh7abc123" })],
     ["add user (self)", addUserSelfScript({ claude: "2.1.301", codex: "0.150.0" })],
     ["enable daemon", enableUserDaemonScript("cam")],
     ["owner daemon unit (shared)", daemonUnitScript({ shared: true })],
@@ -132,6 +132,61 @@ describe("binaries outside private homes", () => {
     expect(fs.readdirSync(bin).sort()).toEqual(["cast", "node"]);
   });
 
+  // union-team-armen (ct-112580): provisioned as a plain host, then registered as a team machine. The sweep
+  // removed /usr/local/bin/cast while the admin daemon ran from it; the forced update's restart on Dec 8
+  // then failed every start with 203/EXEC for 8 days.
+  function plainHostBox() {
+    const root = tempHome();
+    const dirs = { bin: path.join(root, "bin"), units: path.join(root, "units"), home: path.join(root, "home") };
+    for (const d of [dirs.bin, dirs.units, `${dirs.home}/ubuntu/.local/bin`]) fs.mkdirSync(d, { recursive: true });
+    const real = `${dirs.home}/ubuntu/.local/bin/cast`;
+    fs.writeFileSync(real, "#!/bin/sh\n", { mode: 0o755 });
+    fs.symlinkSync(real, path.join(dirs.bin, "cast"));
+    const unit = daemonUnitScript().match(/<<'UNIT'\n([\s\S]*?)UNIT\n/)![1].replaceAll("/usr/local/bin", dirs.bin);
+    const unitPath = path.join(dirs.units, "codecast-daemon.service");
+    fs.writeFileSync(unitPath, unit);
+    const sweep = sharedHostSetupScript().match(/for l in \/usr\/local\/bin\/\*; do[\s\S]*?\ndone/)![0]
+      .replaceAll("/usr/local/bin", dirs.bin).replaceAll("/home/*", `${dirs.home}/*`).replaceAll("sudo ", "");
+    const repoint = unitRepointScript(dirs).replaceAll("sudo ", "");
+    const execStart = () => fs.readFileSync(unitPath, "utf-8").match(/^ExecStart=(\S+)/m)![1];
+    return { dirs, real, sweep, repoint, execStart };
+  }
+
+  test("the link sweep alone leaves a plain host's daemon unit starting a binary that is gone", () => {
+    const box = plainHostBox();
+    expect(bash(box.sweep).status).toBe(0);
+    expect(fs.existsSync(box.execStart())).toBe(false);
+  });
+
+  test("setup points the daemon unit at the binary its link named before removing the link", () => {
+    const box = plainHostBox();
+    expect(sharedHostSetupScript().indexOf(unitRepointScript())).toBeLessThan(sharedHostSetupScript().indexOf("for l in /usr/local/bin/*"));
+    const r = bash(`set -euo pipefail\n${box.repoint}\n${box.sweep}\necho "[$repointed]"`);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("[ codecast-daemon.service]");
+    expect(fs.existsSync(path.join(box.dirs.bin, "cast"))).toBe(false);
+    expect(box.execStart()).toBe(box.real);
+    expect(fs.readFileSync(path.join(box.dirs.units, "codecast-daemon.service"), "utf-8")).toContain(`ExecStart=${box.real} _daemon`);
+  });
+
+  test("running setup again repairs a unit an earlier sweep already broke", () => {
+    const box = plainHostBox();
+    bash(box.sweep);
+    const r = bash(`set -euo pipefail\n${box.repoint}\necho "[$repointed]"`);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("[ codecast-daemon.service]");
+    expect(box.execStart()).toBe(box.real);
+    // Idempotent: nothing left to repoint, and the per-user template (User=%i) is never touched.
+    fs.writeFileSync(path.join(box.dirs.units, "codecast-daemon-user@.service"), userDaemonUnits().service);
+    expect(bash(`set -euo pipefail\n${box.repoint}\necho "[$repointed]"`).stdout.trim()).toBe("[]");
+  });
+
+  test("setup starts a repointed unit only when it is enabled and down", () => {
+    const s = sharedHostSetupScript();
+    expect(s).toMatch(/for n in \$repointed; do\n  if systemctl is-enabled --quiet "\$n" && ! systemctl is-active --quiet "\$n"; then/);
+    expect(s.indexOf("for n in $repointed")).toBeGreaterThan(s.indexOf("sudo systemctl daemon-reload"));
+  });
+
   test("every step that links a tool into /usr/local/bin first checks the host is not shared", () => {
     const guard = `[ ! -e ${SHARED_HOST_MARKER} ]`;
     for (const script of [agentCliInstallScript({}), nodeInstallSnippet(22), hostReleaseScript("linux")]) {
@@ -148,7 +203,7 @@ describe("binaries outside private homes", () => {
   test("a member runs the box's own cast bundle when it has one, on their own bun", () => {
     const s = addUserSelfScript({});
     expect(s).toContain("if [ -f /usr/local/lib/codecast/index.js ]");
-    expect(s).toContain('exec "$HOME/.bun/bin/bun" /usr/local/lib/codecast/index.js "$@"');
+    expect(s).toContain(`CODECAST_CALLER_CWD="$PWD" exec "$HOME/.bun/bin/bun" --no-env-file --cwd '/usr/local/lib/codecast' '/usr/local/lib/codecast/index.js' "$@"`);
   });
 
   test("a new user's installs run with their own PATH, so a tool linked for the owner is never taken as theirs", () => {
@@ -277,11 +332,11 @@ describe("the steps a person runs", () => {
 
 describe("joining and leaving", () => {
   test("a join from the web tolerates a GitHub account with no keys, and adds the joining laptop's key", () => {
-    const s = addUserRootScript("ashot", "ashot", { pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc ashot@laptop", lenientKeys: true });
+    const s = addUserRootScript("dev", "dev", { pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc dev@laptop", lenientKeys: true });
     expect(s).not.toContain("has no public ssh keys");
-    expect(s).toContain("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc ashot@laptop");
+    expect(s).toContain("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc dev@laptop");
     expect(parses(s)).toBe("");
-    expect(() => addUserRootScript("ashot", undefined, { pubkey: "x'; rm -rf /" })).toThrow("not an ssh public key");
+    expect(() => addUserRootScript("dev", undefined, { pubkey: "x'; rm -rf /" })).toThrow("not an ssh public key");
   });
 
   // F28: a join adopts an existing Linux account only when it was made for
@@ -338,10 +393,10 @@ getent() { echo "cam:x:1001:1001::${home}/cam:/bin/bash"; }
   });
 
   test("a removal stops and disables their daemon and locks the login, and keeps their home", () => {
-    const s = removeUserRootScript("ashot");
-    expect(s).toContain("rm -f /home/ashot/.codecast/daemon.wanted");
-    expect(s).toContain("systemctl disable --now codecast-daemon-user@ashot.path");
-    expect(s).toContain("usermod -L -e 1 ashot");
+    const s = removeUserRootScript("dev");
+    expect(s).toContain("rm -f /home/dev/.codecast/daemon.wanted");
+    expect(s).toContain("systemctl disable --now codecast-daemon-user@dev.path");
+    expect(s).toContain("usermod -L -e 1 dev");
     expect(s).not.toMatch(/userdel|rm -rf \/home/);
     expect(parses(s)).toBe("");
   });
@@ -355,5 +410,47 @@ getent() { echo "cam:x:1001:1001::${home}/cam:/bin/bash"; }
     expect(bash(script, { HOME: dir }).status).toBe(0);
     expect(bash(script, { HOME: dir }).status).toBe(0);
     expect(fs.readFileSync(marker, "utf-8").split("\n").filter(Boolean).sort()).toEqual([`admin=${os.userInfo().username}`, "key=k1", "team=t1"]);
+  });
+});
+
+describe("memberGitScript", () => {
+  // Run the way the join runs it: the whole script on stdin of `bash -s`.
+  const run = (home: string, identity = { name: "Ada Member", email: "ada@example.com" }) => {
+    const bin = path.join(home, ".local", "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, "cast"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    return spawnSync("bash", ["-s"], {
+      input: memberGitScript("armen", identity),
+      encoding: "utf-8",
+      env: { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, GIT_CONFIG_NOSYSTEM: "1" },
+      timeout: 60_000,
+    });
+  };
+  const git = (home: string, ...args: string[]) =>
+    spawnSync("git", ["config", "--global", ...args], { encoding: "utf-8", env: { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" } }).stdout.trim();
+
+  test("routes GitHub https through cast git-credential, with the member's identity, and runs to the end", () => {
+    const home = tempHome();
+    const r = run(home);
+    expect(r.status).toBe(0);
+    // The JSON line is hostGitScript's last output: it ran whole, not cut off at its own `exec </dev/null`.
+    expect(r.stdout).toContain('"v":1');
+    // ssh origins stay ssh, so a granted device key keeps working for repositories outside the App.
+    expect(git(home, "--get-all", "url.https://github.com/.insteadOf")).toBe("");
+    expect(git(home, "--get-all", "credential.https://github.com.helper")).toMatch(/cast git-credential$/);
+    expect(git(home, "--get", "credential.https://github.com.useHttpPath")).toBe("true");
+    expect(git(home, "--get", "user.name")).toBe("Ada Member");
+    expect(git(home, "--get", "user.email")).toBe("ada@example.com");
+  }, 120_000);
+
+  test("a second run stacks nothing", () => {
+    const home = tempHome();
+    expect(run(home).status).toBe(0);
+    expect(run(home).status).toBe(0);
+    expect(git(home, "--get-all", "credential.https://github.com.helper").split("\n")).toHaveLength(1);
+  }, 120_000);
+
+  test("refuses a name that is not a Linux user", () => {
+    expect(() => memberGitScript("bad;name", {})).toThrow();
   });
 });

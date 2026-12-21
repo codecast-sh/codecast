@@ -6,9 +6,9 @@
 //   bun packages/cli/scripts/prompt-dry-run.ts --run <dir> --prompt <file> --model <id>
 //        [--max-turns 80] [--tools Bash,Read,Write,Edit] [--guard <dir>] [--serve <dir>] [--then <file>]
 //        [--account <profile>] [--max-output-tokens N] [--claude-md <file>] [--seed <jsonl>] [--cwd <dir>] [--read-only [--allow-port N]...]
-//        [--fake <bin> [--fake-seed <json>]]
+//        [--fake <bin> [--fake-seed <json>]] [--agents <json file>]
 //   bun packages/cli/scripts/prompt-dry-run.ts --run <dir> --prompt <file> --model <id> --call
-//        [--system <file>] [--max-output-tokens N]
+//        [--system <file>] [--json-schema <file>] [--max-output-tokens N]
 //
 // `--model` is required: an unpinned run takes the account default, and two
 // runs on different accounts are not comparable.
@@ -174,6 +174,10 @@
 // the agent load user-scope sources, so an agent run carries the global
 // instructions under test the way a person's session does. The config dir
 // holds nothing else, so no other user setting reaches the run.
+//
+// `--agents <file>` gives the agent the subagents a flow station's session gets
+// (claude `--agents`, the JSON agentLaunch.ts subagentsJson writes), so a
+// station's brief and its subagents are tried together.
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -188,7 +192,7 @@ import { runExec } from "./prompt-dry-run-exec.ts";
 import { loadFake } from "./prompt-dry-run-fakecall.ts";
 import { PLACEHOLDER_TOKEN, startEgressProxy, startModelProxy } from "./prompt-dry-run-model.ts";
 import { mergeAnswered, reconcileRecord, setTurn, startRecording } from "./prompt-dry-run-record.ts";
-import { gitStoresOf, refuse, scratchIsolationGap, scratchSandbox } from "./prompt-dry-run-sandbox.ts";
+import { claudeExecutable, gitStoresOf, refuse, scratchIsolationGap, scratchSandbox } from "./prompt-dry-run-sandbox.ts";
 import { WATCHDOG, sweepRun } from "./prompt-dry-run-sweep.ts";
 
 function arg(name: string, fallback?: string): string | undefined {
@@ -211,7 +215,7 @@ const runDir = path.resolve(arg("run") ?? "");
 const promptFile = path.resolve(arg("prompt") ?? "");
 
 if (!arg("run") || !arg("prompt") || !fs.existsSync(promptFile)) {
-  refuse("usage: prompt-dry-run.ts --run <dir> --prompt <file> --model <id> [--call [--system <file>]] [--max-output-tokens N] [--max-turns N] [--tools A,B] [--guard <dir>] [--serve <dir>] [--account <profile>] [--then <file>]... [--claude-md <file>] [--seed <jsonl>]");
+  refuse("usage: prompt-dry-run.ts --run <dir> --prompt <file> --model <id> [--call [--system <file>] [--json-schema <file>]] [--max-output-tokens N] [--max-turns N] [--tools A,B] [--guard <dir>] [--serve <dir>] [--account <profile>] [--then <file>]... [--claude-md <file>] [--seed <jsonl>]");
 }
 const model = arg("model");
 if (!model || model.startsWith("--")) refuse("--model is required: an unpinned run takes the account default and cannot be compared");
@@ -221,6 +225,9 @@ if (call) {
 } else if (process.argv.includes("--system")) refuse("--system applies only to --call");
 const systemFile = arg("system") ? path.resolve(arg("system")!) : undefined;
 if (systemFile && !fs.existsSync(systemFile)) refuse(`--system: no such file ${systemFile}`);
+const jsonSchemaFile = arg("json-schema") ? path.resolve(arg("json-schema")!) : undefined;
+if (jsonSchemaFile && !call) refuse("--json-schema applies only to --call");
+if (jsonSchemaFile && !fs.existsSync(jsonSchemaFile)) refuse(`--json-schema: no such file ${jsonSchemaFile}`);
 const maxOutputTokens = arg("max-output-tokens");
 if (maxOutputTokens !== undefined && !/^[1-9]\d*$/.test(maxOutputTokens)) refuse(`--max-output-tokens wants a positive integer (got ${maxOutputTokens})`);
 const maxTurns = call ? "1" : arg("max-turns", "80")!;
@@ -230,6 +237,7 @@ const serveDir = arg("serve") ? path.resolve(arg("serve")!) : undefined;
 const thenFiles = process.argv.flatMap((a, i) => (a === "--then" && process.argv[i + 1] ? [path.resolve(process.argv[i + 1])] : []));
 for (const f of thenFiles) if (!fs.existsSync(f)) refuse(`--then: no such file ${f}`);
 const claudeMdFile = arg("claude-md") ? path.resolve(arg("claude-md")!) : undefined;
+const agentsFile = arg("agents") ? path.resolve(arg("agents")!) : undefined;
 const readOnly = process.argv.includes("--read-only");
 const seedFile = arg("seed") ? path.resolve(arg("seed")!) : undefined;
 if (seedFile && call) refuse("--seed does not apply to --call: a call is one model call with no history");
@@ -248,6 +256,8 @@ if (agentCwd && !fs.existsSync(agentCwd)) refuse(`--cwd: no such directory ${age
 if (readOnly && call) refuse("--read-only does not apply to --call: a call has no tools to write with");
 if (claudeMdFile && call) refuse("--claude-md does not apply to --call: a call carries no CLAUDE.md");
 if (claudeMdFile && !fs.existsSync(claudeMdFile)) refuse(`--claude-md: no such file ${claudeMdFile}`);
+if (agentsFile && call) refuse("--agents does not apply to --call: a call starts no subagents");
+if (agentsFile && !fs.existsSync(agentsFile)) refuse(`--agents: no such file ${agentsFile}`);
 
 fs.mkdirSync(runDir, { recursive: true });
 // One run per run dir. A run started over a live one deletes the live one's
@@ -294,7 +304,7 @@ const isolationGap = call ? null : scratchIsolationGap(runDir, guardDir, agentCw
 if (isolationGap) { fs.rmSync(pidFile, { force: true }); refuse(`an agent run needs its sandbox, and this machine cannot give it one (${isolationGap}): without it the agent could read and write the real machine and reach the network`); }
 const isolation = call ? null : "sandbox-exec";
 
-fs.writeFileSync(path.join(runDir, "args.json"), JSON.stringify({ model, call, maxOutputTokens: maxOutputTokens ? Number(maxOutputTokens) : null, tools, maxTurns: Number(maxTurns), serve: serveDir ?? null, guard: guardDir, isolation, claudeMd: claudeMdFile ?? null, seed: seedFile ?? null, cwd: agentCwd ?? null, readOnly: !call, fake: fakeBin ?? null, fakeSeed: fakeSeed ?? null }, null, 1) + "\n");
+fs.writeFileSync(path.join(runDir, "args.json"), JSON.stringify({ model, call, maxOutputTokens: maxOutputTokens ? Number(maxOutputTokens) : null, tools, maxTurns: Number(maxTurns), serve: serveDir ?? null, guard: guardDir, isolation, claudeMd: claudeMdFile ?? null, agents: agentsFile ?? null, seed: seedFile ?? null, cwd: agentCwd ?? null, readOnly: !call, fake: fakeBin ?? null, fakeSeed: fakeSeed ?? null }, null, 1) + "\n");
 
 // The child env (src/subscriptionCall.ts isolatedEnv): none of the launching
 // session's identity, the login as CLAUDE_CODE_OAUTH_TOKEN alone, and
@@ -383,18 +393,25 @@ function bakeGuard(): void {
     if (/['\n]/.test(v)) refuse(`a path the guard is baked with holds a quote or a line break: ${v}`);
     return `'${v}'`;
   };
-  fs.mkdirSync(agentGuardDir, { recursive: true });
-  for (const f of fs.readdirSync(guardDir)) {
-    const from = path.join(guardDir, f);
-    if (!fs.statSync(from).isFile()) continue;
-    let text = fs.readFileSync(from, "utf8");
-    if (f === "cast") {
-      const line = 'BAKED_BROKER=""; BAKED_SERVE=""; BAKED_FAKE=""';
-      // A launcher's own guard (--guard) without the line runs as it is: it never reaches the broker.
-      text = text.replace(line, `BAKED_BROKER=${quote(env.DRY_RUN_BROKER!)}; BAKED_SERVE=${quote(serveDir ?? "")}; BAKED_FAKE=${quote(fakeBin ? "1" : "")}`);
+  const bake = (fromDir: string, toDir: string, only?: string) => {
+    fs.mkdirSync(toDir, { recursive: true });
+    for (const f of fs.readdirSync(fromDir)) {
+      const from = path.join(fromDir, f);
+      if ((only && f !== only) || !fs.statSync(from).isFile()) continue;
+      let text = fs.readFileSync(from, "utf8");
+      if (f === "cast") {
+        const line = 'BAKED_BROKER=""; BAKED_SERVE=""; BAKED_FAKE=""';
+        // A launcher's own guard (--guard) without the line runs as it is: it never reaches the broker.
+        text = text.replace(line, `BAKED_BROKER=${quote(env.DRY_RUN_BROKER!)}; BAKED_SERVE=${quote(serveDir ?? "")}; BAKED_FAKE=${quote(fakeBin ? "1" : "")}`);
+      }
+      fs.writeFileSync(path.join(toDir, f), text, { mode: 0o755 });
     }
-    fs.writeFileSync(path.join(agentGuardDir, f), text, { mode: 0o755 });
-  }
+  };
+  bake(guardDir, agentGuardDir);
+  // A launcher's own guard that hands calls to the dry run's (line-present-replay-bin) finds it, baked, at std/cast
+  // inside its copy: the sandbox lets the agent run only what sits under the guard dir.
+  const stdDir = path.join(import.meta.dir, "prompt-dry-run-bin");
+  if (path.resolve(guardDir) !== stdDir) bake(stdDir, path.join(agentGuardDir, "std"), "cast");
 }
 if (!call) bakeGuard();
 const portOf = (url: string | undefined) => (url ? Number(new URL(url).port) : 0);
@@ -494,15 +511,17 @@ function runTurn(name: string, promptText?: string, resume?: string): Promise<{ 
     // --strict-mcp-config in an agent run too: a .mcp.json in any parent of the run dir
     // (the home folder's, say) otherwise starts its servers inside every rep.
     const turn = call
-      ? callArgs({ model: model!, ...(systemFile ? { systemFile } : { systemText: NEUTRAL_SYSTEM }) })
+      ? callArgs({ model: model!, ...(systemFile ? { systemFile } : { systemText: NEUTRAL_SYSTEM }), ...(jsonSchemaFile ? { jsonSchema: fs.readFileSync(jsonSchemaFile, "utf8") } : {}) })
       : [
           "--setting-sources", claudeMdFile ? "user,project" : "project",
           ...(resume ? ["--resume", resume] : []), "-p", ...(promptText === undefined ? [] : [promptText]), "--allowedTools", ...tools, "--dangerously-skip-permissions", "--strict-mcp-config",
           "--max-turns", maxTurns,
+          ...(agentsFile ? ["--agents", fs.readFileSync(agentsFile, "utf8")] : []),
           "--model", model!,
           "--output-format", "stream-json", "--verbose",
         ];
-    const command = [...(sandbox?.prefix ?? []), "claude"];
+    // An agent run's HOME is its own, so a launcher script that finds Claude Code through $HOME is looked past (claudeExecutable).
+    const command = [...(sandbox?.prefix ?? []), call ? "claude" : claudeExecutable()];
     // PWD names the real cwd: a shell whose PWD disagrees walks the parent directories to find it, and the sandbox hides those.
     const cwd = fs.realpathSync(agentCwd ?? runDir);
     const child = spawn(command[0], [...command.slice(1), ...turn], { cwd, env: { ...env, PWD: cwd }, stdio: [stdin, out, err], detached: true });

@@ -48,9 +48,9 @@ import {
   isUnsupportedMergeTreeWriteTreeError,
   type GitCapabilityStore,
 } from "./gitCapability.js";
-import { execFileAsync, spawn } from "./proc.js";
+import { execFileAsync } from "./proc.js";
 import { locateWorktree } from "./worktreeEnv.js";
-import { moveToTrash } from "./workspace/trash.js";
+import { deleteInBackground, moveToTrash } from "./workspace/trash.js";
 import { treeGitDir } from "./land/hold.js";
 import { runSide, type SnapshotResult } from "./cloud/syncSide.js";
 import { MERGED_REF_PREFIX, worktreeMatchesMergedBack } from "./mergeBack.js";
@@ -281,6 +281,15 @@ export async function releaseSessionWorktree(
     }
     return removeWorktree(wt.repoRoot, wt.name, worktreePath, log, { keepBranch: true });
   }
+  // A session's own tree is where a run it shipped started from, and that run's Go live waits there for hours after
+  // Land (runDirs.ts treesOfRun). When the server cannot say which runs are live, the runners alive here can.
+  if (runTreesInUse) {
+    const inUse = await runTreesInUse(wt.repoRoot).catch(() => null) ?? runTreesOf(wt.repoRoot, (await import("./workflow/liveRuns.js")).localRunnerIds());
+    if (inUse.has(wt.name)) {
+      log(`[WORKTREE-GC] kept ${wt.name}: a live run started from it`);
+      return { action: "kept", name: wt.name, path: worktreePath, reason: "a live run started from it" };
+    }
+  }
   const reason = await contentKeepReason(worktreePath, wt.repoRoot);
   if (reason) {
     log(`[WORKTREE-GC] kept ${wt.name}: ${reason}`);
@@ -377,15 +386,6 @@ export function lockHolds(reason: string | undefined, isAlive: (pid: number) => 
 
 function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
-}
-
-/** Unlink a trashed tree off this process's loop; the workspace trash sweep catches what this misses. */
-export function deleteInBackground(dir: string): void {
-  try {
-    spawn("rm", ["-rf", dir], { detached: true, stdio: "ignore" }).unref();
-  } catch {
-    /* swept later */
-  }
 }
 
 /** Remove a session's worktree (releaseTree), then its branch unless asked to keep it. */

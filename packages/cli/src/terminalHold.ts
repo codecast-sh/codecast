@@ -29,8 +29,14 @@ export class RunLimitHoldError extends Error {
   }
 }
 
+// A message that can never reach its target, whatever we retry: the delivery
+// loop cancels the row instead of walking the retry ladder (and instead of
+// "undeliverable", which the server re-pends).
+export class UndeliverableMessageError extends Error {}
+
 // A conversation whose agent this daemon cannot start blank (anything but
-// Claude, with no transcript to resume and no registered session). Retrying on
+// Claude, with no transcript to resume and no registered session, or one that
+// runs only in a worktree its start makes: isolatedStart.ts). Retrying on
 // the failure ladder only spends the retry count every five minutes with no
 // reason anyone can see (a Grok role start that failed held its launch prompt
 // 461 times, 2026-11-19). Held with its reason instead; it goes out once the
@@ -40,9 +46,22 @@ export const BLANK_START_HOLD_RECHECK_MS = 5 * 60_000;
 export class BlankStartHoldError extends Error {
   readonly holdReason: string;
   readonly recheckMs = BLANK_START_HOLD_RECHECK_MS;
-  constructor(agent: string) {
-    const reason = `no ${agent} session to resume on this machine; start the conversation again to send it`;
+  constructor(agent: string, why = `no ${agent} session to resume on this machine`) {
+    const reason = `${why}; start the conversation again to send it`;
     super(reason);
     this.holdReason = reason;
+  }
+}
+
+// A message to a subagent a person took over, while the copy inside its
+// parent's process may still run (subagentPromotion.ts). Resuming it now would
+// run a second copy beside it; the parent was told to stop it, and the message
+// goes out once it has.
+export const PROMOTION_HOLD_RECHECK_MS = 10_000;
+
+export class PromotionHoldError extends Error {
+  readonly recheckMs = PROMOTION_HOLD_RECHECK_MS;
+  constructor(readonly holdReason: string) {
+    super(holdReason);
   }
 }

@@ -1,10 +1,12 @@
 import { mutation, query, internalMutation } from "./functions";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { resolveCreationPrivacy } from "./privacy";
+import { isTeamAdmin, resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { adoptedCategory } from "./lib/decisionCategory";
@@ -14,25 +16,32 @@ import { projectLeadRole } from "./lib/orgAccess";
 import { CARD_GATE_NODE_ID, costParts, isLineRun, lineRunOutcome, mergeLeft, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
+import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
-import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
+import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
+import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
+import { releaseEndedRun } from "./lib/runHold";
 import { repairedClosedAt, repairedLineStatus, statusHistory } from "./lib/lineCauseRepair";
 import { moveTaskStatus } from "./tasks";
 import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
-import { gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
+import { gateKeptOn, gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
+import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
+import { adoptedReask, gateReaskNote } from "./lib/gateReask";
+import { stationStay } from "./lib/stationStay";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
-import { resolveOwnerDevice } from "./devices";
+import { resolveOwnerDevice } from "./lib/startQueue";
 import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
-import { libraryOfRun, runFlowVersions } from "./flowVersions";
-import { ingestSnapshotArgs } from "./lib/workflowGraphValidators";
+import { libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
+import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { flowAgents, missingAgentOn } from "./lib/linePlacement";
 import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
+import { withRunnerNames } from "./lib/runnerNames";
 import { placeName, placeRunOnDevice } from "./lib/runDevicePlace";
 import { navPromptField } from "./userMessagesFilter";
 import { retainSessionCreator } from "./sessionLaunch";
@@ -40,7 +49,14 @@ import { isSessionOwner } from "./sessionOwners";
 import { withAgentSessions } from "./lib/runAgentSessions";
 import { changeSessionOf } from "./lib/taskOwner";
 import { closeRunningStations, endRunFields } from "./lib/runEnd";
+import { closeDeployOfStoppedRun } from "./lib/deployRows";
+import { tellSpawnerRunStopped } from "./runStopTell";
 import { graphOfVersion, pinnedVersionOf, repinToReported, rowAtVersion, runWorkflowOf, versionToPin } from "./lib/runGraph";
+import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
+import { isPriorityCard } from "./lib/priorityCardAccess";
+import { workspaceOfArgs } from "./lib/workspaceArg";
+import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
+import { followUpFailure, type WithScheduler } from "./flowStops";
 
 export { withAgentSessions };
 
@@ -97,10 +113,13 @@ export async function canReadRun(ctx: Ctx, userId: Id<"users">, run: any): Promi
 export function runEndStatus(
   taskStatus: string,
   runStatus: "completed" | "failed" | "running",
-  run: Parameters<typeof lineRunOutcome>[0] & { created_at?: number },
+  run: Parameters<typeof lineRunOutcome>[0] & { created_at?: number; current_node_id?: string | null; merge?: { sha?: string | null } | null },
   verdict?: { verdict: string; at: number } | null,
 ): "done" | "open" | "in_review" | null {
   if (runStatus !== "completed" || isTerminalTaskStatus(taskStatus)) return null;
+  // Handed to the role behind it, nothing merged yet: the task waits where it is until the role's merge goes live
+  // (deployCarries.recordOutsideMerge completes the run then, and settles the task again).
+  if (handedUnmerged({ status: runStatus, ...run })) return taskStatus === "in_progress" ? "in_review" : null;
   const end = lineRunOutcome(run)?.kind;
   if (end === "shipped" && !mergeLeft(run ?? {})) return "done";
   if (end === "parked") return taskStatus === "in_progress" ? "open" : null;
@@ -108,14 +127,13 @@ export function runEndStatus(
   return taskStatus === "in_progress" ? "in_review" : null;
 }
 
-/** A run ended: its task's status through the one status path, and the ship notice. */
-async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, runStatus: "completed" | "failed" | "running", failReason: string | undefined, now: number) {
+/** A run ended: its task's status through the one status path, the ship notice, and an open problem let go (lib/runHold.ts). */
+export async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, runStatus: "completed" | "failed" | "running", failReason: string | undefined, now: number) {
   const task = await ctx.db.get(run.task_id);
   if (!task) return;
   if (runStatus === "failed") {
     // A closed problem is not blocked: its run was ended by the close (a person's drop, a merge), which stands.
-    if (isTerminalTaskStatus(task.status)) return;
-    await patchTask(ctx, task, { execution_status: "blocked", ...(failReason ? { execution_concerns: failReason } : {}), updated_at: now });
+    if (!isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { execution_status: "blocked", ...(failReason ? { execution_concerns: failReason } : {}), updated_at: now });
     return;
   }
   const next = runEndStatus(task.status, runStatus, run, task.review_verdict);
@@ -124,11 +142,12 @@ async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, runStat
   const unwatch = runStatus === "completed" && mergeLeft(run) && task.watch_until !== undefined ? { watch_from: undefined, watch_until: undefined } : null;
   if (!next) {
     if (unwatch && !isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { ...unwatch, updated_at: now });
-    return;
+  } else {
+    const end = lineRunOutcome(run);
+    await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, now, runEnd: { ...run, status: runStatus }, ...(next === "done" && end ? { closedAt: end.at } : {}), ...(unwatch ? { extra: unwatch } : {}) });
+    if (next === "done" && end?.kind === "shipped") await noticeChangeShipped(ctx, task, run, task.watch_until);
   }
-  const end = lineRunOutcome(run);
-  await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, now, ...(next === "done" && end ? { closedAt: end.at } : {}), ...(unwatch ? { extra: unwatch } : {}) });
-  if (next === "done" && end?.kind === "shipped") await noticeChangeShipped(ctx, task, run, task.watch_until);
+  if (runStatus === "completed") await releaseEndedRun(ctx, task._id, now, { ...run, status: runStatus });
 }
 
 // ── the-line.md L4: a gate is a decision ─────────────────────────────────────
@@ -139,14 +158,11 @@ function stripGateKey(label: string): string {
   return label.replace(/^\[[^\]]*\]\s*/, "").trim() || label;
 }
 
-// The run panel's free text picks an option when it starts with a gate key
-// (exact, "A:", "A ", "[A]"), the same rule the runner applies to the text.
+// The option a gate key in the run panel's text names. answerGateCore asks it
+// only of text that names a key outright (namesGateKey).
 export function gateChoiceIndex(choices: Array<{ key: string }> | undefined, response: string): number {
-  const r = response.trim().toUpperCase();
-  return (choices ?? []).findIndex((ch) => {
-    const k = ch.key.toUpperCase();
-    return r === k || r.startsWith(k + ":") || r.startsWith(k + " ") || r.startsWith(`[${k}]`);
-  });
+  const hit = matchGateChoice(response, choices ?? []);
+  return hit ? (choices ?? []).indexOf(hit) : -1;
 }
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
@@ -178,18 +194,26 @@ async function taskCommentsOf(ctx: Ctx, taskId: Id<"tasks">) {
   return ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", taskId)).collect();
 }
 
-/** A session's newest decision still waiting and bound to no run: the one it posted for the gate to adopt. */
 /** The session of the station a gate names (`asker=`), by any ref the runner sends (its hand's short id, or a full
- *  session id): the run's own session wins a short-id collision. */
-export async function stationSession(ctx: Ctx, ref: string | undefined, runId: Id<"workflow_runs">): Promise<Doc<"conversations"> | null> {
+ *  session id). A short id is only a 7-char prefix and collides across accounts, so the run's own sessions win: one
+ *  stamped with the run, or a hand nested under the run's session (isRunHand: hands carry no stamp); then a session of
+ *  the run's owner; then any match. Taking the newest match outright sent ct-104807's gate to another account's
+ *  session that shared its Build hand's short id, so the card the hand posted (sd-6274) never stood. */
+export async function stationSession(
+  ctx: Ctx,
+  ref: string | undefined,
+  run: { _id: Id<"workflow_runs">; user_id?: unknown; primary_conversation_id?: unknown },
+): Promise<Doc<"conversations"> | null> {
   if (!ref) return null;
-  return ((await findConversationByAnyRefWhere(ctx as any, ref, (c: any) => String(c.workflow_run_id ?? "") === String(runId)))
-    ?? (await findConversationByAnyRefWhere(ctx as any, ref, () => true))) as Doc<"conversations"> | null;
+  const ofRun = (c: any) => String(c.workflow_run_id ?? "") === String(run._id) || (!!run.primary_conversation_id && isRunHand(c, run));
+  const rank = (c: any) => (ofRun(c) ? 0 : String(c.user_id ?? "") === String(run.user_id ?? "") ? 1 : 2);
+  return (await findConversationByAnyRefWhere(ctx as any, ref, () => true, rank)) as Doc<"conversations"> | null;
 }
 
 export async function openDecisionOf(ctx: Ctx, conversationId: Id<"conversations">) {
-  const rows = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending")).collect();
-  return rows.filter((d: any) => !d.workflow_run_id).sort((a: any, b: any) => b.created_at - a.created_at)[0] ?? null;
+  const rows = (await Promise.all((["pending", "checking"] as const).map((status) => ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect()))).flat();
+  // A priority card sitting in the session is not its question (lib/priorityCardAccess).
+  return rows.filter((d: any) => !d.workflow_run_id && !isPriorityCard(d)).sort((a: any, b: any) => b.created_at - a.created_at)[0] ?? null;
 }
 
 // Pause the run at a gate and ask the person through the one rail every
@@ -200,7 +224,7 @@ export async function openDecisionOf(ctx: Ctx, conversationId: Id<"conversations
 export async function pauseAtGateCore(
   ctx: Ctx,
   auth: { userId: Id<"users"> },
-  args: { run_id: Id<"workflow_runs">; node_id: string; prompt: string; choices: GateChoice[]; doc_md?: string; category?: string; stack?: string; card?: ChangeCard; proposal?: unknown; judge_fix?: unknown; asker_session_id?: string; asker?: string },
+  args: { run_id: Id<"workflow_runs">; node_id: string; prompt: string; choices: GateChoice[]; doc_md?: string; category?: string; stack?: string; card?: ChangeCard; proposal?: unknown; judge_fix?: unknown; asker_session_id?: string; asker?: string; reask_since?: string[] },
 ) {
   const run = await ctx.db.get(args.run_id);
   if (!run || String(run.user_id) !== String(auth.userId)) return { error: "Not found" };
@@ -210,7 +234,7 @@ export async function pauseAtGateCore(
   // run's question, so it goes with the run: a runner from before runOver carries on to here.
   const over = runOver(run);
   if (over) {
-    const station = await stationSession(ctx, args.asker_session_id, run._id);
+    const station = await stationSession(ctx, args.asker_session_id, run);
     const card = station && isRunHand(station, run) ? await openDecisionOf(ctx, station._id) : null;
     const why = over.ended.reason ?? over.ended.status;
     if (card) await withdrawCore(ctx, card as any, now, undefined, `The run that asked it was over (${why}) before its gate took the question up, so an answer would drive nothing.`);
@@ -263,18 +287,19 @@ export async function pauseAtGateCore(
   // wrote it and a person can talk to that session before answering. The gate takes the card that session posted and
   // asks nothing of its own: an answered card is the gate's answer at once, and with no card standing nobody is asked
   // and the run goes back to the station to present one.
-  const station = await stationSession(ctx, args.asker_session_id, run._id);
-  const own = station ? await standingCard(ctx, run, station._id, args.node_id, args.asker_session_id) : null;
-  if (!own && (station || args.asker)) return { error: `${args.asker ?? "the presenting station"} posted no card for this gate`, present_again: true };
+  const station = await stationSession(ctx, args.asker_session_id, run);
+  const own = station ? await standingCard(ctx, run, station._id, args.node_id, { node: args.asker, session: args.asker_session_id }) : null;
+  if (!own && (station || args.asker || !GATE_COMPOSES_CARDS)) return { error: `${args.asker ?? "the presenting station"} posted no card for this gate`, present_again: true };
   if (own) {
-    // A card still waiting joins the gate's stack (a trial's runs gather in one the person opens when they review).
-    const stackRow = stackRef && own.status === "pending" ? await ctx.db.query("decision_stacks").withIndex("by_short_id", (q: any) => q.eq("short_id", stackRef)).first() : null;
+    // A card still waiting (or still with its readers) joins the gate's stack (a trial's runs gather in one the person opens when they review).
+    const stackRow = stackRef && own.status !== "answered" ? await ctx.db.query("decision_stacks").withIndex("by_short_id", (q: any) => q.eq("short_id", stackRef)).first() : null;
     await ctx.db.patch(own._id, {
       workflow_run_id: args.run_id,
       gate_node_id: args.node_id,
       blocking: true,
       // Who may answer: a person's category the station named, else the one the flow declares on the gate, else a person.
       category: adoptedCategory(own.category, args.category),
+      ...(await adoptedReask(ctx, run, args.node_id, own, args.reask_since)), // a re-ask names the answer it follows (lib/gateReask.ts)
       ...(task ? { task_id: task._id, station: task.status_id ?? task.status } : {}),
       ...(stackRow ? await joinStack(ctx, stackRow, own, now) : {}),
       updated_at: now,
@@ -285,14 +310,14 @@ export async function pauseAtGateCore(
     }
     // The session's options in its own order, each keyed to the edge it names (an answer routes by option index).
     const choices = gateMirror(own.options, args.choices);
-    const answered = own.status === "answered" ? { gate_response: gateResponseOf(choices[own.answer_index ?? -1]?.key, own.answer_text, own.options[own.answer_index ?? -1]?.label), status: "running" as const } : {};
+    const answered = own.status === "answered" ? { gate_response: gateResponseOf(choices[own.answer_index ?? -1]?.key, own.answer_text, own.options[own.answer_index ?? -1]?.label, own.answer_index !== undefined), status: "running" as const } : {};
     await ctx.db.patch(args.run_id, { gate_decision_id: own._id, gate_choices: choices, ...answered });
     decision = { id: own._id, short_id: own.short_id };
   }
   // A run no session started (a plain shell, say over ssh on another machine) asks from the session its task's change
   // came from (changeSessionOf, what /cli/work/get names to the CLI), so the card opens where the work is, not on the
   // run's own log. The caller must be able to read it.
-  const made = !run.spawner_conversation_id && task ? await changeSessionOf(ctx, task, await taskCommentsOf(ctx, task._id)) : null;
+  const made = !run.spawner_conversation_id && !run.no_subject && task ? await changeSessionOf(ctx, task, await taskCommentsOf(ctx, task._id)) : null;
   const subject = made && (await canAccessConversation(ctx, auth.userId, made)) ? made._id : null;
   const askerId = station?._id ?? run.spawner_conversation_id ?? subject ?? run.primary_conversation_id;
   const asker = decision ? null : askerId ? await ctx.db.get(askerId) : null;
@@ -300,7 +325,7 @@ export async function pauseAtGateCore(
   if (asker) {
     const [first, ...rest] = args.prompt.split("\n");
     const question = first.trim() || args.node_id;
-    const body = rest.join("\n").trim();
+    const body = [await gateReaskNote(ctx, run, args.node_id, asker._id, args.reask_since), rest.join("\n").trim()].filter(Boolean).join("\n\n");
     // The run asks through its asker, which may be a session another account
     // owns (the project lead's, chosen at create for a run started outside a
     // session): ask as that session's owner, or askCore refuses it as not ours.
@@ -367,9 +392,10 @@ export async function pauseAtGateCore(
   return { ok: true, decision_id: decision?.id, decision_short_id: decision?.short_id };
 }
 
-// Answer the run's open gate with free text (the-line.md L4): text that
-// starts with a gate key picks that option; anything else is the typed
-// answer and routes the run on its unconditional edge. The answer goes
+// Answer the run's open gate with free text (the-line.md L4): text that names a
+// gate key outright (the bare key, "K: note", "[K] note"; namesGateKey) picks
+// that option; any other words are the person's own and pick none, even when
+// they open with a key's letter ("A few concerns" must never approve). The answer goes
 // through finalizeAnswer (first writer wins; settleGateRun writes
 // gate_response and status running). A run paused before gates were
 // decisions has no decision row and is patched directly, as before.
@@ -382,7 +408,7 @@ export async function answerGateCore(ctx: Ctx, run: any, response: string, by: A
     // The run panel answers under the same rule as the decision card: anyone
     // who may read the gate may answer it, and its people hear about it.
     if (by.user_id && !(await userMayRead(ctx as any, by.user_id, decision))) return { error: "Unauthorized: not your decision" };
-    const idx = gateChoiceIndex(run.gate_choices, trimmed);
+    const idx = namesGateKey(trimmed) ? gateChoiceIndex(run.gate_choices, trimmed) : -1;
     const verdict = normalizeVerdict(decision, idx >= 0
       ? { status: "answered", answer_index: idx, answer_text: trimmed }
       : { status: "answered", answer_text: trimmed });
@@ -391,7 +417,7 @@ export async function answerGateCore(ctx: Ctx, run: any, response: string, by: A
     return { ok: true };
   }
   if (decision) return { error: `Gate already ${decision.status}` };
-  await ctx.db.patch(run._id, { gate_response: trimmed, status: "running", updated_at: now });
+  await ctx.db.patch(run._id, { gate_response: gateResponseOf(undefined, trimmed, undefined, false), status: "running", updated_at: now });
   return { ok: true };
 }
 
@@ -400,11 +426,17 @@ export async function answerGateCore(ctx: Ctx, run: any, response: string, by: A
 /**
  * Whether `userId` answers for a run: the account it runs as, or an owner of its session. A role's run placed on a
  * machine of the team's pool runs as that machine's account and is owned by the seat's person (orgLine.startRoleRun),
- * so both may cancel, resume or re-ask it.
+ * so both may cancel, resume or re-ask it. A team's bot account has no person of its own, so an admin of its team
+ * answers for its runs in the team's workspace, as for its machine (devices.setDeviceSshHost): the Aivery bot's onefix
+ * runs on its Mac mini could otherwise be cancelled or resumed only from that machine (Nov 27).
  */
 export async function ownsRun(ctx: Ctx, userId: Id<"users">, run: any): Promise<boolean> {
   if (String(run.user_id) === String(userId)) return true;
-  return !!run.primary_conversation_id && (await isSessionOwner(ctx, run.primary_conversation_id, userId));
+  if (run.primary_conversation_id && (await isSessionOwner(ctx, run.primary_conversation_id, userId))) return true;
+  const ws = parseWorkspaceKey(await resolveWorkspaceKey(ctx, run));
+  if (ws?.type !== "team") return false;
+  const account = await ctx.db.get(run.user_id);
+  return !!account?.is_bot && String(account.team_id) === String(ws.teamId) && (await isTeamAdmin(ctx, userId, ws.teamId));
 }
 
 async function canCancelRun(ctx: Ctx, userId: Id<"users">, run: any): Promise<boolean> {
@@ -413,14 +445,14 @@ async function canCancelRun(ctx: Ctx, userId: Id<"users">, run: any): Promise<bo
   return !!decision && decision.status === "pending" && personMayResolve(decision, userId);
 }
 
-// Cancel a run. Its open gate decision is withdrawn through the shared
-// withdraw path (the-line.md L4) so the queue, the stack and the ladder
-// learn the question is gone.
+// Cancel a run: its open gate is withdrawn (the-line.md L4) so the queue, stack and ladder learn it is gone; its starter is told.
 export async function cancelCore(ctx: Ctx, run: any, now = Date.now(), reason = "Cancelled by user"): Promise<void> {
   if (run.status === "completed" || run.status === "failed") return;
   await withdrawOpenGate(ctx, { ...run, status: "failed", fail_reason: reason }, now);
   await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: reason, updated_at: now });
   await stopStationHands(ctx, run);
+  await closeDeployOfStoppedRun(ctx, run, reason, now);
+  await tellSpawnerRunStopped(ctx, run, reason);
 }
 
 // A station's hand is a session process on a machine, holding the run's
@@ -443,7 +475,7 @@ export async function stopStationHands(ctx: Ctx, run: any, nodeIds?: string[]): 
   let stopped = 0;
   for (const node of run.node_statuses ?? []) {
     if (!node.session_id || (nodeIds && !nodeIds.includes(node.node_id))) continue;
-    const conv: any = await findConversationByAnyRef(ctx as any, node.session_id, run.user_id);
+    const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || conv.inbox_killed_at || !isRunHand(conv, run)) continue;
     await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true });
     stopped++;
@@ -468,10 +500,10 @@ async function withdrawOpenGate(ctx: Ctx, run: any, now: number): Promise<void> 
   const why = `The run that asked it ${run.status === "failed" && run.fail_reason ? `stopped (${run.fail_reason})` : "ended"} before its gate took the question up, so an answer would drive nothing.`;
   for (const node of run.node_statuses ?? []) {
     if (!node.session_id || !askers.has(node.node_id)) continue;
-    const conv: any = await findConversationByAnyRef(ctx as any, node.session_id, run.user_id);
+    const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || !isRunHand(conv, run)) continue;
     const open = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).collect();
-    for (const d of open) if (!d.workflow_run_id) await withdrawCore(ctx, d as any, now, undefined, why);
+    for (const d of open) if (!d.workflow_run_id && !isPriorityCard(d)) await withdrawCore(ctx, d as any, now, undefined, why);
   }
 }
 
@@ -581,6 +613,7 @@ export const create = mutation({
     if (!primaryConvId) {
       const privacy = await resolveCreationPrivacy(ctx, userId, args.project_path);
       primaryConvId = await ctx.db.insert("conversations", {
+        runs_in_parent: false,
         user_id: userId,
         agent_type: "claude_code",
         session_id: `wf-${runId}`,
@@ -711,6 +744,10 @@ export async function createRunCore(
     goal_override?: string;
     project_path?: string;
     spawner_conversation_id?: Id<"conversations">;
+    // The spawner is the project lead's standing session standing in for a session that started the run.
+    spawner_stand_in?: boolean;
+    // Nobody's run: no session stands in for its subject (schema workflow_runs.no_subject).
+    no_subject?: boolean;
     // The role whose line starts this run (orgLine.startRoleRun).
     org_role_id?: Id<"org_roles">;
     // The team the primary session routes to when no directory rule names
@@ -744,6 +781,8 @@ export async function createRunCore(
     plan_id: opts.plan?._id,
     ...scope,
     ...(opts.spawner_conversation_id ? { spawner_conversation_id: opts.spawner_conversation_id } : {}),
+    ...(opts.spawner_conversation_id && opts.spawner_stand_in ? { spawner_stand_in: true } : {}),
+    ...(opts.no_subject ? { no_subject: true } : {}),
     ...(opts.org_role_id ? { org_role_id: opts.org_role_id } : {}),
     status: "pending",
     node_statuses: [],
@@ -768,6 +807,7 @@ export async function createRunCore(
   }
 
   const primaryConvId: Id<"conversations"> = await ctx.db.insert("conversations", {
+    runs_in_parent: false,
     user_id: userId,
     agent_type: "claude_code",
     session_id: `wf-${runId}`,
@@ -784,6 +824,8 @@ export async function createRunCore(
   });
 
   await ctx.db.patch(runId, { primary_conversation_id: primaryConvId });
+  // A person's Ship press in the session that asked for this run is the run's approval (changeApprovals.ts).
+  await claimPress(ctx, runId, opts.spawner_conversation_id, now);
 
   await ctx.db.insert("messages", {
     conversation_id: primaryConvId,
@@ -821,6 +863,8 @@ export const createFromCli = mutation({
     project_path: v.optional(v.string()),
     // Any ref to one of the caller's sessions (see findConversationByAnyRef).
     spawner_session: v.optional(v.string()),
+    // No session started the run (a subagent's, or --no-subject): its gates never ask the task's change session.
+    no_subject: v.optional(v.boolean()),
     force: v.optional(v.boolean()),
     // Execute on this machine's daemon instead of in the calling process
     // (`cast workflow run --detach`), so a caller that cannot wait (a backend
@@ -868,12 +912,12 @@ export const createFromCli = mutation({
       }
     }
     let workflowName = args.workflow_name;
-    // A line run the daemon executes takes the problem's line version
-    // (workflows.lineRouteFor); a run in the calling process runs the graph
-    // that process already chose (cast workflow run asks for the version first).
+    // A line run the daemon executes takes the problem's line version (workflows.lineRouteFor), and a teammate's own
+    // copy of a flow its team keeps in the library takes the team's (flowVersions.teamLibraryFlowFor, sd-6638); a run
+    // in the calling process runs the graph that process already chose (cast workflow run asks for the version first).
     const route = args.detach && isLineRunSlug(args.workflow_name) ? await lineRouteFor(ctx, userId, taskRow) : null;
     if (route?.waiting) throw new Error(`${taskRow?.short_id ?? "this problem"} waits: ${route.waiting} in its team's live flow`);
-    const version = route?.workflow ?? null;
+    const version = route?.workflow ?? (args.detach ? await teamLibraryFlowFor(ctx, userId, workflowDocId, taskRow?.workspace ?? planRow?.workspace) : null);
     if (version) { workflowDocId = version._id; workflowName = version.name; }
     if (!workflowDocId) {
       const wf = await ctx.db.query("workflows")
@@ -907,7 +951,7 @@ export const createFromCli = mutation({
       : args.detach && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
-    const missing = asker ? missingAgentOn(asker, needs) : null;
+    const missing = asker ? missingAgentOn(asker, needs, now) : null;
     const unfit = !asker ? null
       : missing ? `${deviceDisplayName(asker)} has no ${agentDisplayName(missing.agent)} sign-in, which ${workflowName} needs (\`${missing.login}\` there)`
       : lineRun && asker.line_hold ? `${deviceDisplayName(asker)} is held from line runs (${asker.line_hold.why ?? "an operator's hold"})`
@@ -918,11 +962,15 @@ export const createFromCli = mutation({
     // pool machine with the most free runs, in its checkout, never the asking
     // machine. With the pool full nothing starts, and the problem goes back to
     // the line's queue for the sweep to start in rank order.
-    // A machine named outright (`--device`) wins over the pool.
-    const lead = args.detach && lineRun && taskRow && !chosen ? await projectLeadRole(ctx, taskRow) : null;
+    // A machine named outright (`--device`) wins over the pool. A run of any flow on a problem whose asking machine
+    // cannot run it (a Union starter on a box whose Claude was signed out, Dec 19) takes the same pool rather than
+    // dying at its first station there.
+    const lead = args.detach && (lineRun || unfit) && taskRow && !chosen ? await projectLeadRole(ctx, taskRow) : null;
     const room = lead ? await admitRoleRun(ctx, lead, now, undefined, needs) : null;
     // The pool takes the runner's own runs, and anyone's the asking machine cannot run.
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
+    // The sweep starts the line's own flow, so only a line run waits in its queue; any other refuses with the reason.
+    if (pooled && "waiting" in pooled && !lineRun) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${unfit}, and every line machine is full (${pooled.waiting})`);
     if (pooled && "waiting" in pooled) {
       const refusal = await liveRunRefusal(ctx, taskRow, args.force);
       if (refusal) throw new Error(refusal);
@@ -943,6 +991,8 @@ export const createFromCli = mutation({
       goal_override: args.goal_override,
       project_path: place?.project_path ?? chosen?.project_path ?? args.project_path,
       spawner_conversation_id: spawner?._id,
+      ...(!args.spawner_session ? { spawner_stand_in: true } : {}),
+      ...(args.no_subject ? { no_subject: true } : {}),
       ...(place ? { org_role_id: lead._id } : {}),
       force: args.force,
       fresh_branch: args.detach && lineRun,
@@ -1038,23 +1088,32 @@ const LIVE_IDS_MAX = 2000;
 // live forever; the sync host checks each run it holds as live against this
 // answer and asks byIds for any the server no longer holds live
 // (useLiveRunsCheck), so the collection itself never shows an ended run as live.
+// Each workspace gets an even share of the cap, and `workspaces` names only the
+// ones whose live runs fit in it: a workspace holding thousands of stale live
+// runs leaves the others checked, rather than every workspace unchecked.
 export const liveIds = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return { workspaces: [], ids: [], complete: true };
     const teams = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId)).collect();
-    const workspaces = [`user:${userId}`, ...teams.map((m: any) => `team:${m.team_id}`)];
+    const all = [`user:${userId}`, ...teams.map((m: any) => `team:${m.team_id}`)];
+    const share = Math.floor(LIVE_IDS_MAX / all.length);
+    const workspaces: string[] = [];
     const ids: string[] = [];
-    for (const workspace of workspaces) {
+    for (const workspace of all) {
+      const mine: string[] = [];
       for (const status of LIVE_RUN_STATUSES) {
-        if (ids.length >= LIVE_IDS_MAX) break;
-        const rows = await ctx.db.query("workflow_runs").withIndex("by_workspace_status_updated", (q: any) => q.eq("workspace", workspace).eq("status", status)).take(LIVE_IDS_MAX - ids.length);
-        for (const r of rows) ids.push(String(r._id));
+        if (mine.length > share) break;
+        const rows = await ctx.db.query("workflow_runs").withIndex("by_workspace_status_updated", (q: any) => q.eq("workspace", workspace).eq("status", status)).take(share + 1 - mine.length);
+        for (const r of rows) mine.push(String(r._id));
       }
+      if (mine.length > share) continue;
+      workspaces.push(workspace);
+      ids.push(...mine);
     }
-    // A full answer names every live run; a capped one cannot say which held rows ended, and says so.
-    return { workspaces, ids, complete: ids.length < LIVE_IDS_MAX };
+    // `complete`: every workspace is named in full (a client from before `workspaces` named only those trusts no less).
+    return { workspaces, ids, complete: workspaces.length === all.length };
   },
 });
 
@@ -1166,7 +1225,8 @@ export const getForDaemon = mutation({
     if (!auth) return { error: "Unauthorized" };
 
     const run = await ctx.db.get(args.run_id);
-    if (!run || run.user_id !== auth.userId) return { error: "Not found" };
+    // Whoever may resume or cancel the run reads it: `cast workflow resume` checks its station against this graph first.
+    if (!run || !(await ownsRun(ctx, auth.userId, run))) return { error: "Not found" };
 
     const workflow = run.workflow_id ? await ctx.db.get(run.workflow_id) : null;
 
@@ -1220,8 +1280,9 @@ export const updateProgress = mutation({
     cost_usd: v.optional(v.number()),
     // How many times the run has entered the node (its limit is the graph's max_visits).
     visits: v.optional(v.number()),
+    free_visit: v.optional(v.boolean()), // a free entry (no visit spent): one asked again in place keeps its clock (stationStay)
     // The run waits on the session its change came from (flows.md FL4); null once it settled.
-    waiting_on_session: v.optional(v.union(v.null(), v.object({ node_id: v.string(), conversation_id: v.string(), since: v.number(), note: v.string() }))),
+    waiting_on_session: v.optional(v.union(v.null(), v.object({ node_id: v.string(), conversation_id: v.string(), since: v.number(), note: v.string(), blocked: v.optional(v.boolean()) }))),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -1239,9 +1300,7 @@ export const updateProgress = mutation({
     const nodeStatuses = [...run.node_statuses];
     const existing = args.node_id && args.node_status ? nodeStatuses.findIndex((n) => n.node_id === args.node_id) : -1;
     const prev = existing >= 0 ? nodeStatuses[existing] : undefined;
-    // Entering the node (into running, or a new visit) starts its clock and its words; a progress line while it runs
-    // keeps both, so a wait's "since" and deadline count from entry and no earlier visit's line carries over.
-    const entering = args.node_status === "running" && (prev?.status !== "running" || (args.visits !== undefined && args.visits !== prev?.visits));
+    const { entering, asks } = stationStay(prev, args, run); // a new visit starts the clock; an ask in place keeps it
     const nodeEntry = !args.node_id || !args.node_status ? null : {
       node_id: args.node_id,
       status: args.node_status,
@@ -1249,7 +1308,7 @@ export const updateProgress = mutation({
       session_id: args.session_id ?? prev?.session_id,
       result_preview: args.result_preview ?? (entering ? undefined : prev?.result_preview),
       ...(args.cost_usd !== undefined || prev?.cost_usd !== undefined ? { cost_usd: (prev?.cost_usd ?? 0) + (args.cost_usd ?? 0) } : {}),
-      ...(args.visits !== undefined || prev?.visits !== undefined ? { visits: args.visits ?? prev?.visits } : {}),
+      ...(args.visits !== undefined || prev?.visits !== undefined ? { visits: args.visits ?? prev?.visits } : {}), ...(asks !== undefined ? { asks } : {}),
       started_at: entering ? now : (prev?.started_at ?? now),
       completed_at: args.node_status !== "running" ? now : undefined,
     };
@@ -1279,6 +1338,11 @@ export const updateProgress = mutation({
       updated_at: now,
     });
 
+    // The gate went on from its card's answer (an edge's key, or a question back to its presenter): the card is spent (standingCard).
+    if (nodeEntry?.status === "completed" && args.outcome !== "failure" && args.node_id === run.gate_node_id && run.gate_decision_id && run.status === "running") await ctx.db.patch(run.gate_decision_id, { gate_routed_at: now });
+    // The reviewer station finished: its mechanism answer now counts for the approval status (changeApprovals.mechanismOf).
+    if (nodeEntry?.status === "completed" && run.review_verdict?.node_id === args.node_id) await scheduleRunApprovalPost(ctx, run);
+
     // Link the session conversation to this workflow run
     if (args.session_id) {
       const sessionId = args.session_id;
@@ -1306,6 +1370,8 @@ export const updateProgress = mutation({
     // so the withdraw keeps this report's fail_reason.
     if (args.run_status === "completed" || args.run_status === "failed") await withdrawOpenGate(ctx, { ...run, node_statuses: nodeStatuses, status: args.run_status, fail_reason: args.fail_reason ?? run.fail_reason }, now);
     const endsRun = args.run_status === "completed" || args.run_status === "failed";
+    // A personal run's end is the only witness of its deploy (lib/runDeploy.ts), recorded apart from this report.
+    if (endsRun && run.workspace?.startsWith("user:")) await ctx.scheduler.runAfter(0, internal.runDeploys.record, { run_id: args.run_id });
     if (endsRun || (nodeEntry && args.node_status !== "running")) {
       await stopStationHands(ctx, { ...run, node_statuses: nodeStatuses }, endsRun ? undefined : [args.node_id!]);
     }
@@ -1316,6 +1382,8 @@ export const updateProgress = mutation({
       const planId = (run as any).plan_id;
 
       if (taskId) await settleRunTask(ctx, { ...run, node_statuses: nodeStatuses }, args.run_status, args.fail_reason, now);
+      // A stop exit files the stop and a run its machine killed resumes itself, each in its own transaction (flowStops.ts).
+      if (args.run_status === "failed") await followUpFailure(ctx, args.run_id, args.fail_reason);
 
       if (planId) {
         const planUpdates: Record<string, any> = { updated_at: now };
@@ -1435,7 +1503,7 @@ export const ingestSnapshot = mutation({
       workflow_name: args.workflow_name,
       status: runStatus,
       node_statuses,
-      phases: args.phases,
+      phases: args.phases.map(({ title, detail }) => (detail === undefined ? { title } : { title, detail })),
       total_tokens: args.total_tokens,
       agent_count: args.agent_count ?? args.agents.length,
       project_path: args.project_path,
@@ -1574,6 +1642,8 @@ export const pauseAtGate = mutation({
     asker_session_id: v.optional(v.string()),
     /** The station the gate names (`asker=`), sent even before it ran: a gate with a presenter never asks a question of its own. */
     asker: v.optional(v.string()),
+    /** What stopped the run since a gate was last answered (a conflict, a review's findings, a refused approval): a re-asked card names it. */
+    reask_since: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -1626,10 +1696,10 @@ export const admitToStation = mutation({
     const run = await ctx.db.get(args.run_id);
     if (!run || run.user_id !== auth.userId) return { error: "Not found" };
     if (run.station_place?.node_id === args.node_id || !run.workspace) return { admitted: true };
-    const running = await ctx.db.query("workflow_runs")
-      .withIndex("by_workspace_status_updated", (q) => q.eq("workspace", run.workspace!).eq("status", "running"))
-      .collect();
-    const inside = running.filter((r) => r.station_place?.node_id === args.node_id).length;
+    // Only the runs holding a place there: the workspace's running runs are thousands, parked at a queue for weeks.
+    const inside = (await ctx.db.query("workflow_runs")
+      .withIndex("by_workspace_status_place", (q) => q.eq("workspace", run.workspace!).eq("status", "running").eq("station_place.node_id", args.node_id))
+      .take(Math.max(0, Math.ceil(args.cap)))).length;
     if (inside >= args.cap) return { admitted: false, inside, cap: args.cap };
     await ctx.db.patch(run._id, { station_place: { node_id: args.node_id, at: Date.now() } });
     return { admitted: true, inside: inside + 1, cap: args.cap };
@@ -1725,10 +1795,9 @@ export const liveRunsForDevice = mutation({
       const rows = await ctx.db.query("workflow_runs")
         .withIndex("by_runner_device_status", (q) => q.eq("runner_device", args.device).eq("status", status))
         .take(100);
-      runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null })));
+      runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null, attempt: r.visits_reset_at ?? r.created_at })));
     }
-    const failed = await failStrandedPendingRuns(ctx, auth.userId, Date.now());
-    return { runs, failed };
+    return { runs, failed: await failStrandedPendingRuns(ctx, auth.userId, Date.now()) };
   },
 });
 
@@ -1737,39 +1806,22 @@ export const liveRunsForDevice = mutation({
 // pending ten minutes later has no runner and never will (its pane died before
 // the runner claimed it, or a second launch of the same command killed the
 // first). Left alone it sat pending for hours: off the Failed list, holding a
-// live-run slot. It fails here, named, so it can be rerun. A run whose command
-// no machine has taken yet (the machine is offline) stays pending.
+// live-run slot. It fails here, named, as its machine's death, which resumes it
+// (machineDeaths.ts). A run no machine has taken yet (offline) stays pending.
 export const STRANDED_PENDING_MS = 10 * 60_000;
-export async function failStrandedPendingRuns(ctx: Ctx, userId: Id<"users">, now: number): Promise<string[]> {
-  const stale = (await ctx.db.query("workflow_runs").withIndex("by_status", (q: any) => q.eq("status", "pending")).take(200))
-    .filter((r: any) => r.user_id === userId && now - r.updated_at > STRANDED_PENDING_MS);
+export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, now: number): Promise<string[]> {
+  const stale = (await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(200))
+    .filter((r: any) => now - r.updated_at > STRANDED_PENDING_MS);
   const failed: string[] = [];
   for (const run of stale) {
     // The run's command is queued with the run, so it executed after the run was created, or after the resume that
     // put it back to pending as a new attempt (resumeRunAt): a command its first launch took does not count again.
-    const commands = await ctx.db.query("daemon_commands")
-      .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).gte("executed_at", run.visits_reset_at ?? run.created_at))
-      .take(500);
-    const taken = commands.some((c: any) => {
-      if (c.command !== "run_workflow" || !c.args) return false;
-      try { return String(JSON.parse(c.args).workflow_run_id) === String(run._id); } catch { return false; }
-    });
-    if (!taken) continue;
+    if (!(await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at)).length) continue;
     await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - run.updated_at) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
+    await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
     failed.push(String(run._id));
   }
   return failed;
-}
-
-// The machine a run is resumed on: the one whose runner drove it, else (a run
-// from before runners named their machine) the one its last station ran on,
-// since an isolated station's worktree lives there.
-async function runMachine(ctx: Ctx, run: any): Promise<string | undefined> {
-  if (run.runner_device) return run.runner_device;
-  const withSession = [...(run.node_statuses ?? [])].reverse().find((n: any) => n.session_id);
-  if (!withSession) return undefined;
-  const conv = await findConversationByAnyRef(ctx, withSession.session_id, run.user_id);
-  return (conv as any)?.owner_device_id ?? undefined;
 }
 
 // A run whose runner died continues where it stands (cli runResume.ts): its
@@ -1788,7 +1840,7 @@ export async function resumeRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
 }
 /**
  * A run goes back to `node` and its machine's daemon drives it from there, keeping what it made. Nothing it asked
- * stays on the row, nor its graph's clearance to land (merge_cleared), a problem its failure blocked is unblocked, and `fresh_branch` has the machine read the line's
+ * stays on the row (except an answer it already went on from, gateKeptOn), nor its graph's clearance to land (merge_cleared), a problem its failure blocked is unblocked, and `fresh_branch` has the machine read the line's
  * graph as it is now. A decision the run waited on is the caller's to settle after, once the run no longer waits on it.
  * A run no runner took past its start made nothing to keep, and no runner continues it (runStart.ts): it goes back to
  * pending, as a new run is, a new attempt its machine starts from the top. `from_start` says it did.
@@ -1799,11 +1851,12 @@ export async function resumeRunAt(ctx: Ctx, _by: Id<"users">, run: Doc<"workflow
   // A station the run stood at when its runner stopped reads running until a runner reports it again; one the run no
   // longer goes on from never will, so it goes back to pending (ct-97276: Hold read running beside the resumed Guard).
   const node_statuses = (run.node_statuses ?? []).map((n) => (n.status === "running" && (fromStart || n.node_id !== node) ? { ...n, status: "pending" as const, started_at: undefined, activity: undefined } : n));
-  await ctx.db.patch(run._id, { ...at, node_statuses, fail_reason: undefined, fresh_branch: true, gate_node_id: undefined, gate_prompt: undefined, gate_choices: undefined, gate_response: undefined, gate_decision_id: undefined, resume_queued: undefined, merge_cleared: undefined, ...(opts.newAttempt || fromStart ? { visits_reset_at: now } : {}), updated_at: now });
+  const gate = (await gateKeptOn(ctx, run, node)) ?? { gate_node_id: undefined, gate_prompt: undefined, gate_choices: undefined, gate_response: undefined, gate_decision_id: undefined };
+  await ctx.db.patch(run._id, { ...at, node_statuses, fail_reason: undefined, fresh_branch: true, ...gate, resume_queued: undefined, merge_cleared: undefined, ...(opts.newAttempt || fromStart ? { visits_reset_at: now } : {}), updated_at: now });
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task?.execution_status === "blocked") await patchTask(ctx, task, { execution_status: undefined, execution_concerns: undefined });
   // The machine's daemon takes commands for its own account: the run's, whoever asked for the resume.
-  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: run.runner_device!, now });
+  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now });
   return { from_start: fromStart };
 }
 
@@ -1822,12 +1875,17 @@ export async function reaskRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wor
   if (task && isTerminalTaskStatus(task.status)) throw new ConvexError(`${task.short_id} is ${task.status}: a closed problem is not asked again`);
   if (task && (await trialProjectOf(ctx, task))) throw new ConvexError(`${task.short_id} is a trial problem: cast flow trial rerun ${task.short_id} --reask asks it again under the trial's budget`);
   const wf = await runWorkflowOf(ctx, run);
-  const isGate = (id?: string) => !!id && ((wf as any)?.nodes ?? []).some((n: { id?: string; type?: string }) => n.id === id && n.type === "human");
-  const gate = run.status === "paused" ? run.gate_node_id : run.status === "failed" && isGate(run.current_node_id) ? run.current_node_id : undefined;
+  const gates: Array<{ id?: string; asker?: string }> = ((wf as any)?.nodes ?? []).filter((n: { type?: string }) => n.type === "human");
+  // A failed run stood at its gate when it ended at the gate itself, or at the station that presents it (its asker=):
+  // a presenter that parked or was cancelled before posting the card leaves the run there, its question never asked.
+  const failedAt = run.status === "failed" && run.current_node_id
+    ? gates.find((n) => n.id === run.current_node_id) ?? gates.find((n) => n.asker === run.current_node_id)
+    : undefined;
+  const gate = run.status === "paused" ? run.gate_node_id : failedAt?.id;
   if (!gate) throw new ConvexError(`The run is ${run.status}${run.current_node_id ? ` at ${run.current_node_id}` : ""}: it is not waiting on a decision, and did not end at one`);
-  if (!run.runner_device) throw new ConvexError("The run names no machine to pick it up");
+  if (!(await runMachine(ctx, run))) throw new ConvexError("The run names no machine to pick it up");
   const asked = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
-  const node = opts.at?.trim() || opts.asker?.trim() || gate;
+  const node = opts.at?.trim() || opts.asker?.trim() || (failedAt ? run.current_node_id! : gate);
   // `check`: every refusal above, and nothing written, so the CLI stops the old runner only for a run that will move.
   if (opts.check) return { run_id: run._id, task: task?.short_id ?? null, resumed_at: node, replaced: null as string | null };
   await resumeRunAt(ctx, userId, run, node, now);
@@ -1891,14 +1949,19 @@ export const cancel = mutation({
 
 // `cast workflow cancel <ct-N|run>` through /cli/workflow-runs/cancel: the
 // same stop a person makes from the run's page.
+// The stop names the session that ran it and the reason it gave, so a week's cancels can be told apart (superseded,
+// stuck, a wrong start) from the run alone (ct-114124): nearly every cancel is an agent's, never a person's button.
 export const cancelFromCli = mutation({
-  args: { api_token: v.string(), run_id: v.id("workflow_runs") },
+  args: { api_token: v.string(), run_id: v.id("workflow_runs"), from_session: v.optional(v.string()), reason: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
     const run = await ctx.db.get(args.run_id);
     const was = run?.status;
-    await cancelRunByPerson(ctx, auth.userId, args.run_id);
+    const by = args.from_session ? await findConversationByAnyRef(ctx, args.from_session, auth.userId).catch(() => null) : null;
+    const who = by?.short_id ? ` (session ${by.short_id})` : "";
+    const why = args.reason?.trim().slice(0, 300);
+    await cancelRunByPerson(ctx, auth.userId, args.run_id, Date.now(), `Cancelled by user${who}${why ? `: ${why}` : ""}`);
     return { run_id: args.run_id, was, cancelled: was !== "completed" && was !== "failed" };
   },
 });
@@ -1906,13 +1969,13 @@ export const cancelFromCli = mutation({
 /** A person stops a run: the run ends, and its task says so, as when a run
  *  fails, instead of reading in progress with nothing running and nothing to
  *  restart it. */
-export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">, now = Date.now()): Promise<void> {
+export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">, now = Date.now(), reason = "Cancelled by user"): Promise<void> {
   const run = await ctx.db.get(runId);
   if (!run || !(await canReadRun(ctx, userId, run))) throw new Error("Not found");
   if (!(await canCancelRun(ctx, userId, run))) throw new Error("Unauthorized: not your run");
   const live = run.status !== "completed" && run.status !== "failed";
-  await cancelCore(ctx, run, now);
-  if (live && run.task_id) await settleRunTask(ctx, run, "failed", "Cancelled by user", now);
+  await cancelCore(ctx, run, now, reason);
+  if (live && run.task_id) await settleRunTask(ctx, run, "failed", reason, now);
 }
 
 // ── the-line.md L8: the one run list ─────────────────────────────────────────
@@ -2004,17 +2067,19 @@ export function answeredOptionLabel(decision: any): string | undefined {
 export type RunReads = { workflows: Map<string, any>; line: LineMemo };
 export const newRunReads = (): RunReads => ({ workflows: new Map(), line: newLineMemo() });
 
-export async function enrichRun(ctx: Ctx, run: any, reads: RunReads = newRunReads()) {
+/** The graph a run executes, read once per workflow and per version a feed's runs pinned. */
+export async function feedWorkflowOf(ctx: Ctx, run: any, reads: RunReads): Promise<any> {
+  if (!run.workflow_id) return null;
   const workflows = reads.workflows;
-  let workflow: any = null;
-  if (run.workflow_id) {
-    const wid = String(run.workflow_id);
-    if (!workflows.has(wid)) workflows.set(wid, await ctx.db.get(run.workflow_id));
-    // The graph the run executes, read once per version a list's runs pinned.
-    const at = `${wid}@${run.flow_versions?.[0]?.version_id ?? run.graph_version_id ?? ""}`;
-    if (!workflows.has(at)) workflows.set(at, await runWorkflowOf(ctx, run, workflows.get(wid), reads.line.graph));
-    workflow = workflows.get(at);
-  }
+  const wid = String(run.workflow_id);
+  if (!workflows.has(wid)) workflows.set(wid, await ctx.db.get(run.workflow_id));
+  const at = `${wid}@${run.flow_versions?.[0]?.version_id ?? run.graph_version_id ?? ""}`;
+  if (!workflows.has(at)) workflows.set(at, await runWorkflowOf(ctx, run, workflows.get(wid), reads.line.graph));
+  return workflows.get(at);
+}
+
+export async function enrichRun(ctx: Ctx, run: any, reads: RunReads = newRunReads()) {
+  const workflow = await feedWorkflowOf(ctx, run, reads);
   const node = workflow?.nodes?.find((n: any) => n.id === run.current_node_id);
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   const plan = run.plan_id ? await ctx.db.get(run.plan_id) : null;
@@ -2023,6 +2088,9 @@ export async function enrichRun(ctx: Ctx, run: any, reads: RunReads = newRunRead
     ...run,
     task_short_id: task?.short_id,
     task_title: task?.title,
+    // Where the task started (the session it was filed from), so every view of the run can step back to it. Only the
+    // id: whoever reads the run may not read that session, so its title comes from the viewer's own store.
+    task_origin_conversation_id: (task as any)?.created_from_conversation ?? undefined,
     plan_short_id: plan?.short_id,
     workflow_name: run.workflow_name ?? workflow?.name,
     workflow_slug: workflow?.slug,
@@ -2062,6 +2130,175 @@ export const listRuns = query({
   },
 });
 
+// ── the Deploys page's Shipping column ────────────────────────────────────────
+
+/** The statuses of a run still on its way to main. */
+const SHIPPING_STATUSES = ["running", "paused", "failed", "pending"] as const;
+/** Change runs kept per status, the most recently updated first. */
+const SHIPPING_READ = 150;
+/** Runs scanned per status for them: other flows' runs are skipped, so a burst of them cannot crowd a change run out. */
+const SHIPPING_SCAN = 300;
+/** How far back a run's last update, or its merge, may be. */
+const SHIPPING_WINDOW_MS = 30 * 86_400_000;
+/** A task's runs newer than its Ship run read for a later change run; past this, the Ship run stands. */
+const TASK_RUNS_SCAN = 50;
+/** Merged change runs read for who pressed Ship, the most recently merged first. */
+const SHIPPERS_MERGED_READ = 200;
+
+/** Whether a run's change reached main: its merge step recorded the landing, or its Merged station completed. */
+const runMerged = (run: Doc<"workflow_runs">): boolean => !!run.merge || run.node_statuses.some((n) => n.node_id === "land__landed" && n.status === "completed");
+
+/**
+ * A workspace's Ship runs (a team's, or a person's own) still on their way to main (deploys.md, the Shipping column): runs of a flow that takes a change,
+ * not merged, not superseded, on a task still open, and only the newest run of each task (a task's later round
+ * replaces its earlier ones, merged ones included). A run with no task stands alone. Slim rows: no station sessions.
+ * With them, `shippers`: the change runs of the window, unmerged and merged, with the session that pressed Ship on each.
+ */
+export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace: string, now = Date.now()): Promise<ShippingRuns> {
+  if (!(await workspaceGrantsAccess(ctx, userId, workspace))) return { runs: [], shippers: [] };
+  const since = now - SHIPPING_WINDOW_MS;
+  const reads = newRunReads();
+  // Whether a run's flow takes a change: its graph, read once per version (feedWorkflowOf).
+  const takesChange = async (r: Doc<"workflow_runs">) => sourceTakesSessionChange((await feedWorkflowOf(ctx, r, reads))?.source);
+  // Change runs not yet merged, each status's newest; the caps count change runs only.
+  const candidates: Doc<"workflow_runs">[] = [];
+  for (const status of SHIPPING_STATUSES) {
+    let scanned = 0;
+    let kept = 0;
+    for await (const r of ctx.db
+      .query("workflow_runs")
+      .withIndex("by_workspace_status_updated", (q: any) => q.eq("workspace", workspace).eq("status", status).gt("updated_at", since))
+      .order("desc")) {
+      if (++scanned > SHIPPING_SCAN) break;
+      if (runMerged(r) || !(await takesChange(r))) continue;
+      candidates.push(r);
+      if (++kept >= SHIPPING_READ) break;
+    }
+  }
+  const newestPerTask = new Map<string, Doc<"workflow_runs">>();
+  const kept: Doc<"workflow_runs">[] = [];
+  for (const r of candidates) {
+    if (!r.task_id) { kept.push(r); continue; }
+    const had = newestPerTask.get(String(r.task_id));
+    if (!had || r.created_at > had.created_at) newestPerTask.set(String(r.task_id), r);
+  }
+  for (const r of newestPerTask.values()) {
+    // The task's newest change run of any status: a later round, merged or not, replaces this one (runSuperseded
+    // never judges a failed run). Another flow's later run on the task (a build, an eval) replaces nothing.
+    let latest: Doc<"workflow_runs"> | null = null;
+    let scanned = 0;
+    for await (const x of ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", r.task_id)).order("desc")) {
+      if (String(x._id) === String(r._id) || ++scanned > TASK_RUNS_SCAN) break;
+      if (await takesChange(x)) { latest = x; break; }
+    }
+    if (!latest) kept.push(r);
+  }
+
+  const runs: ShippingRun[] = [];
+  for (const run of kept) {
+    const e = await enrichRun(ctx, run, reads);
+    // A later run on the task was judged above among change runs only; the other ways a run goes stale stand.
+    if (e.superseded && e.superseded.why !== "newer_run") continue;
+    if (run.task_id) {
+      const task = await ctx.db.get(run.task_id);
+      if (task && isTerminalTaskStatus(task.status)) continue;
+    }
+    runs.push({
+      _id: run._id,
+      status: run.status as ShippingRun["status"],
+      task_id: run.task_id ?? null,
+      task_short_id: e.task_short_id ?? null,
+      task_title: e.task_title ?? null,
+      workflow_slug: e.workflow_slug ?? null,
+      workflow_label: e.workflow_label ?? null,
+      current_node_id: run.current_node_id ?? null,
+      current_node_label: e.current_node_label ?? null,
+      node_statuses: run.node_statuses.map((n) => ({ node_id: n.node_id, status: n.status, ...(n.started_at != null ? { started_at: n.started_at } : {}) })),
+      pr: run.pr ?? null,
+      fail_reason: run.fail_reason ?? null,
+      // The session a fix station waits on, and whether it waits on a person (the card says so, and links the ask).
+      waiting_on_session: run.waiting_on_session ? { node_id: run.waiting_on_session.node_id, conversation_id: run.waiting_on_session.conversation_id, since: run.waiting_on_session.since, ...(run.waiting_on_session.blocked ? { blocked: true } : {}) } : null,
+      // The stations' own verdicts, which the stepper reads before the station statuses.
+      ci_verdict: run.ci_verdict ? { green: run.ci_verdict.green, head_sha: run.ci_verdict.head_sha, at: run.ci_verdict.at } : null,
+      review_verdict: run.review_verdict ? { verdict: run.review_verdict.verdict, at: run.review_verdict.at, head_sha: run.review_verdict.head_sha } : null,
+      // A verdict binds to the head it read, or one Merge only rebased it onto (shared deployTargets verdictOnHead).
+      ...(run.station_rebases?.length ? { station_rebases: run.station_rebases.map((r) => ({ from: r.from, to: r.to })) } : {}),
+      check_verdict: checkVerdictOf(run),
+      track: shipTrackOf(await feedWorkflowOf(ctx, run, reads), run),
+      merge: run.merge ? { sha: run.merge.sha, branch: run.merge.branch, into: run.merge.into, at: run.merge.at, ...(run.merge.pr_url ? { pr_url: run.merge.pr_url } : {}) } : null,
+      gate_prompt: run.gate_prompt ?? null,
+      gate_node_id: run.gate_node_id ?? null,
+      gate_decision_short_id: e.gate_decision_short_id ?? null,
+      gate_decision_status: e.gate_decision_status ?? null,
+      spawner_conversation_id: run.spawner_conversation_id ?? null,
+      // The project lead's standing session given to a run no session started: not who pressed Ship.
+      stand_in: !!run.spawner_stand_in,
+      primary_conversation_id: run.primary_conversation_id ?? null,
+      project_path: run.project_path ?? null,
+      user_id: run.user_id,
+      created_at: run.created_at,
+      updated_at: run.updated_at,
+    });
+  }
+  runs.sort((a, b) => b.updated_at - a.updated_at);
+
+  // Every change run of the window, merged ones included: who pressed Ship on each, so the page credits a commit on
+  // main to that session (by the merged sha, else by its task) rather than to the flow's own station sessions. The
+  // unmerged ones are the candidates above; the merged ones come off the sparse merge index, merged within the window.
+  const shippers: ShippingShipper[] = [];
+  const merged: Doc<"workflow_runs">[] = await ctx.db
+    .query("workflow_runs")
+    .withIndex("by_workspace_merged", (q: any) => q.eq("workspace", workspace).gt("merge.at", since))
+    .order("desc")
+    .take(SHIPPERS_MERGED_READ);
+  const recent: Doc<"workflow_runs">[] = [...candidates];
+  for (const r of merged) if (await takesChange(r)) recent.push(r);
+  const taskShort = new Map<string, Promise<string | null>>();
+  // Who owns the session that pressed Ship, for a viewer who may read it. The run's own user is the account it runs as,
+  // which for a run placed on a shared machine is that machine's owner, not the caller. Session docs are small; the
+  // pull request rows this query no longer reads were the cost.
+  const owners = new Map<string, Promise<Id<"users"> | null>>();
+  const ownerOf = (id: Id<"conversations"> | undefined) => {
+    if (!id) return Promise.resolve(null);
+    const k = String(id);
+    if (!owners.has(k)) owners.set(k, (async () => {
+      const c = await ctx.db.get(id);
+      return c && (await canAccessConversation(ctx, userId, c)) ? c.user_id : null;
+    })());
+    return owners.get(k)!;
+  };
+  for (const run of recent) {
+    if (!sourceTakesSessionChange((await feedWorkflowOf(ctx, run, reads))?.source)) continue;
+    let task_short_id: string | null = null;
+    if (run.task_id) {
+      const k = String(run.task_id);
+      if (!taskShort.has(k)) taskShort.set(k, ctx.db.get(run.task_id).then((t: any) => t?.short_id ?? null));
+      task_short_id = await taskShort.get(k)!;
+    }
+    shippers.push({
+      run_id: run._id,
+      task_short_id,
+      merged_sha: run.merge?.sha ?? null,
+      spawner_conversation_id: run.spawner_conversation_id ?? null,
+      // A stand-in spawner is the project lead's standing session: the run is its runner's.
+      user_id: run.spawner_stand_in ? run.user_id : await ownerOf(run.spawner_conversation_id),
+      stand_in: !!run.spawner_stand_in,
+      created_at: run.created_at,
+    });
+  }
+  shippers.sort((a, b) => b.created_at - a.created_at);
+  return { runs, shippers };
+}
+
+export const shippingRuns = query({
+  args: { team_id: v.optional(v.id("teams")), workspace: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { runs: [], shippers: [] };
+    return shippingRunsCore(ctx, userId, workspaceOfArgs(args));
+  },
+});
+
 // `cast workflow runs [--task|--plan]` (the-line.md L10) through /cli/workflow-runs/list.
 export const listRunsFromCli = query({
   args: {
@@ -2078,7 +2315,7 @@ export const listRunsFromCli = query({
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
     const { api_token: _t, ...rest } = args;
-    return { runs: await listRunsCore(ctx, auth.userId, rest) };
+    return { runs: await withRunnerNames(ctx, await listRunsCore(ctx, auth.userId, rest)) };
   },
 });
 
@@ -2135,7 +2372,7 @@ export const repairLineCauseStatus = internalMutation({
       const history = await statusHistory(ctx, task._id);
       if (history.some((h: any) => h.created_at > run.updated_at)) { skipped++; continue; }
       moved.push({ task: task.short_id, from: task.status, to: next });
-      if (!args.dry_run) await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, ...(next !== "open" && end ? { closedAt: end.at } : {}) });
+      if (!args.dry_run) await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, runEnd: run, ...(next !== "open" && end ? { closedAt: end.at } : {}) });
     }
     return { scanned: page.page.length, moved, restamped, skipped, cursor: page.continueCursor, done: page.isDone };
   },
@@ -2210,4 +2447,3 @@ export const unmarkRunHosts = internalMutation({
     return { scanned: page.page.length, cleared, cursor: page.continueCursor, done: page.isDone };
   },
 });
-

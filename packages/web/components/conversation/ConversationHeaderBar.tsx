@@ -1,18 +1,22 @@
 import type { ReactNode, Ref } from "react";
 import { TooltipProvider } from "../ui/tooltip";
 import { agentStatusPillSpec } from "./agentStatusPill";
+import type { WorkState } from "@codecast/shared/contracts";
 
 export function AgentStatusPill({
   agentStatus,
   disconnected = false,
   live = false,
+  placed = null,
 }: {
   agentStatus: string | undefined;
   disconnected?: boolean;
   /** The transcript moved recently; stands in for a missing status. */
   live?: boolean;
+  /** The work state the inbox places the row in, when it holds the row. */
+  placed?: WorkState | null;
 }) {
-  const spec = agentStatusPillSpec(agentStatus, { disconnected, live });
+  const spec = agentStatusPillSpec(agentStatus, { disconnected, live, placed });
   if (!spec) return null;
   return (
     <span data-cc-conv-status className={`inline-flex items-center gap-1 px-1 text-meta flex-shrink-0 ${spec.tone}`} title={spec.quiet ? spec.label : undefined}>

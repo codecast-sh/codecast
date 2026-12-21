@@ -16,6 +16,9 @@ setDefaultTimeout(30_000);
 const S0 = 1_760_000_000_000;
 const REPLY = "It capped retries at 8 (msg 5).";
 
+// Only Messages API calls count: the test process is shared with every other
+// file in its CI shard, and a stray fetch from one of them (another file's
+// scheduled work finishing late) would otherwise land here as the "last" body.
 let bodies: string[] = [];
 const realFetch = globalThis.fetch;
 const realKey = process.env.ANTHROPIC_API_KEY;
@@ -24,8 +27,8 @@ let reply: () => Response = () =>
 beforeEach(() => {
   bodies = [];
   process.env.ANTHROPIC_API_KEY = "test-key";
-  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
-    bodies.push(init.body);
+  globalThis.fetch = (async (url: unknown, init: { body: string }) => {
+    if (String(url).endsWith("/v1/messages")) bodies.push(init.body);
     return reply();
   }) as unknown as typeof fetch;
 });
@@ -68,7 +71,7 @@ async function seed() {
   const ask = (u: Id<"users">, question: string, clientId: string) =>
     as(u).mutation(api.dispatch.dispatch, { action: "askSideQuestion", args: [String(ids.conv), question, clientId] });
   const list = (u: Id<"users">) => as(u).query(api.sideAnswers.listForConversation, { conversation_id: String(ids.conv) });
-  const messageCount = () => t.run(async (ctx) => (await ctx.db.query("messages").withIndex("by_conversation_id", (q) => q.eq("conversation_id", ids.conv)).collect()).length);
+  const messageCount = () => t.run(async (ctx) => (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", ids.conv)).collect()).length);
   return { t, ...ids, ask, list, messageCount };
 }
 

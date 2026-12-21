@@ -20,7 +20,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { mintSetupToken } from "@platform/auth/convex";
 import { sha256Hex } from "./lib/awsSigV4";
 import { CAST_MACHINE_LAUNCH_TEMPLATE, CAST_MACHINE_REGION, CAST_MACHINE_TAG, castMachineCapacityLeft, ec2, Ec2Error } from "./lib/castMachineAws";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { CAST_MODEL_PROXY_PATH } from "./castMachineProxy";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 

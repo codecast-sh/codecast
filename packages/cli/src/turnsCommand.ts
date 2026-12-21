@@ -13,7 +13,7 @@ import { diffBetween, ensureSnapshotLocal, labelTurns, snapshotMoment, type Labe
 
 export async function fetchTurnSnapshots(conversationId: string): Promise<TurnSnapshotRow[]> {
   const { convexClient } = await import("./remote/convexClient.js");
-  const { client, token, api } = await convexClient({ timeoutMs: 20_000 });
+  const { client, token, api } = await convexClient({ timeoutMs: 20_000, conversationId });
   const rows: TurnSnapshotRow[] = await client.query(api.treeSnapshots.listForConversation, { api_token: token, conversation_id: conversationId });
   return rows;
 }

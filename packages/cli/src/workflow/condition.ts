@@ -51,10 +51,11 @@ export function pathsTouch(paths: string, globs: string): boolean {
   const files = paths.split(/\s+/).filter(Boolean).map((f) => f.replace(/^\.\//, ""));
   return whenPaths(globs).some((raw) => {
     const g = raw.replace(/^\.\//, "");
-    if (!/[*?[{]/.test(g)) {
-      const dir = g.replace(/\/+$/, "");
-      return files.some((f) => f === dir || f.startsWith(`${dir}/`));
-    }
+    // A path as written comes first: a route file or folder such as app/task/[id].tsx, read only as a glob, is a
+    // character class that matches nothing (ct-102468).
+    const dir = g.replace(/\/+$/, "");
+    if (files.some((f) => f === dir || f.startsWith(`${dir}/`))) return true;
+    if (!/[*?[{]/.test(g)) return false;
     const glob = new Bun.Glob(g.endsWith("/") ? `${g}**` : g);
     return files.some((f) => glob.match(f));
   });
@@ -179,8 +180,8 @@ export function lookupContextVar(context: Record<string, string>, key: string): 
   if (key.startsWith("context.")) return lookupContextVar(context, key.slice("context.".length));
   // A station that has not run in this attempt has made no visits. A resume clears the counts (clearVisits), and
   // unset, `propose.visits < 3` and `propose.visits >= 3` were both false: a build sent back to propose fell through
-  // to its failure edge (ct-62191, Oct 27).
-  if (/^[\w-]+\.visits$/.test(key)) return "0";
+  // to its failure edge (ct-62191, Oct 27). The same for its free visits (`merge.free.visits < 3`).
+  if (/^[\w-]+(\.free)?\.visits$/.test(key)) return "0";
   return undefined;
 }
 

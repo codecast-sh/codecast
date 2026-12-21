@@ -2,47 +2,75 @@
 // server can see, so the inbox classifier counts it as verified with no read
 // (shared/contracts/inboxProjection.ts). "blocker": its active task is held by
 // an open task in its blocked_by, exact because every task write recomputes
-// it. "run": a live routine run the session spawned for its own work on its
-// own machine. "wait": only waits stand, a waiting wait on its active task (a
-// failed wait never clears, so it wakes nothing) or a wait it set on another
-// task (parked_on_task_ids) that still owes it a wake; a wait rests on a
-// webhook or a job that can be lost, so the classifier trusts it for 72h.
-// Blocker beats run beats wait.
+// it. "run": a live routine run the session spawned, on its own machine.
+// "worker": a `cast spawn --subagent` worker it launched still holds its fleet
+// slot (subagent_slot queued or running, subagentFleet.ts): the slot frees
+// when the worker ends (done, blocked, killed, or settled at rest), and that
+// end is what wakes the session, so a worker still waiting for a machine
+// counts as much as one at work. So does a worker that gave its slot up to
+// sleep, pinned dormant on a wake of its own (workerParksLead): that wake
+// runs it again, and its report reaches the session.
+// "priority": a priority's own session whose priority holds it asleep: set
+// aside or quiet (a restore wakes it), snoozed (wakeFromSnooze wakes it when
+// the snooze ends), or evaluating with its next check ahead (wakeForCheck).
+// Exact: every write to the priority's status, snooze, check or session
+// recomputes it, and both scheduled wakes restamp it as time passes them.
+// "spawn": an armed `cast trigger add --spawn` trigger it created
+// (created_by_conversation_id, no originating_conversation_id). Each run is
+// its worker and reports to it, failures included. Exact: every write to the
+// trigger's status or links recomputes it.
+// "wait": only waits stand, a waiting wait on its active task (a failed wait
+// never clears, so it wakes nothing) or a wait it set on another task
+// (parked_on_task_ids) that still owes it a wake, or a dormant pin's wait on
+// an open task, a live session or a person's open card (waiting_on); a wait
+// rests on a webhook or a job that can be lost, so the classifier trusts it for 72h.
+// Priority beats blocker beats run beats worker beats spawn beats wait. The
+// priority comes first because placement treats it as the person's snooze
+// (inboxPlacement prioritySleep), so it must see it whatever else would wake
+// the session.
 // Kept true by makeParkedWakeDb, which every wrapped mutation's db passes
 // through (functions.ts): a write to a run, to a task's blockers, waits or
-// closure, or to a session's binding recomputes the sessions it can change.
+// closure, to a session's binding, to a worker's slot, or to a priority's
+// sleep recomputes the sessions it can change.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { blockersHoldingBack, isTerminalTaskStatus, type TaskWait } from "@codecast/shared/tasks";
 import { taskByRef, taskLookups } from "./taskGraph";
 import { holdsTask } from "./taskHolder";
+import { sessionSettledWhy } from "./sessionSettle";
+import { priorityOfOwnSession } from "./prioritySessionRow";
+import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
+import { ARMED_TRIGGER_STATUSES } from "@codecast/shared/contracts/armedTrigger";
 
-export type ParkedWakeKind = "none" | "run" | "blocker" | "wait";
+export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "priority" | "spawn" | "wait";
 
 // LE1.4: a run that has not ended. Defined here, a leaf functions.ts can
 // import, and re-exported by workflow_runs.ts for its callers.
 export const LIVE_RUN_STATUSES = ["pending", "running", "paused"] as const;
 const RUNS_PER_STATUS = 50;
 
-type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id"> & { parked_wake_kind?: ParkedWakeKind };
+type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind; persistent?: boolean; priority_id?: Id<"priorities"> };
 
 /** How many tasks a session's waits elsewhere are remembered on, newest last. */
 export const PARKED_ON_CAP = 10;
 
-/** A live run parks its spawner when it is a routine run on the spawner's own
- *  work (no task, or the task it holds), and not waiting on the spawner. A
+/** A live run parks its spawner when it is any routine run the spawner started,
+ *  whatever task it ships (a lead shipping a builder's task holds none, or
+ *  another), and not waiting on the spawner. That is safe because the run's end
+ *  is itself the wake: a status change restamps its spawner (runChanged below),
+ *  so the session comes back whether or not the end message reached it. A
  *  paused run waits at a gate on a person, so it parks only while that gate's
  *  card is out (gate_decision_id): with none, nobody sees it. A run counts only
  *  on the spawner's own machine (runner_device unset, or the session's
- *  owner_device_id): the classifier trusts a run only while the spawner's
- *  daemon reports, and a run placed on another machine (`cast flow run
+ *  owner_device_id): that run's end resumes the spawner through its own
+ *  daemon, held until the machine is back and bounded by PARKED_WAKE_TTL_MS
+ *  while it is off, while a run placed on another machine (`cast flow run
  *  --device`, a cloud host) can die there unseen, so the spawner falls back to
  *  the 2h claim window. */
 export function runParksSpawner(run: Doc<"workflow_runs">, conv: Conv): boolean {
   if (run.run_kind === "workflow") return false;
   if (run.runner_device && run.runner_device !== conv.owner_device_id) return false;
   if (run.status === "paused" && !run.gate_decision_id) return false;
-  if (run.task_id && String(run.task_id) !== String(conv.active_task_id ?? "")) return false;
   return run.waiting_on_session?.conversation_id !== String(conv._id);
 }
 
@@ -59,7 +87,7 @@ export const waitOwesSetter = (w: TaskWait, convId: string): boolean =>
  * tasks it set waits on (parked_on_task_ids). `parkedOn` is that list kept to
  * the tasks whose waits still owe this session a wake. A task blocker that parks it is
  * returned in `repairs` when its `blocks` mirror lacks the held task (an edge
- * named before the blocker existed gets none, tasks.patchDepMirror), because
+ * named before the blocker existed gets none, taskEdges.patchDepMirror), because
  * the blocker closing finds the sessions to recompute through that mirror. A
  * session reviewing the task it holds gets no blocker from it: owner wakes
  * pass reviewers over (lib/taskOwner.boundSessionsOf), so nothing would come.
@@ -72,6 +100,7 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
   }
   const reviewing = !!conv.active_task_id && String(conv.review_of_task_id ?? "") === String(conv.active_task_id);
   const held = conv.active_task_id && !reviewing ? await heldTaskBlocker(ctx, conv.active_task_id) : null;
+  if (conv.persistent && priorityHoldsAsleep(await priorityOfOwnSession(ctx, conv), Date.now())) return { kind: "priority", repairs: held?.repairs ?? [], parkedOn };
   if (held?.kind === "blocker") return { kind: "blocker", repairs: held.repairs, parkedOn };
   for (const status of LIVE_RUN_STATUSES) {
     const runs: Doc<"workflow_runs">[] = await ctx.db
@@ -80,7 +109,115 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
       .take(RUNS_PER_STATUS);
     if (runs.some((r) => runParksSpawner(r, conv))) return { kind: "run", repairs: held?.repairs ?? [], parkedOn };
   }
-  return { kind: held || parkedOn.length ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
+  if ((await hasHeldWorker(ctx, conv._id)) || (await hasSleepingWorker(ctx, conv._id))) return { kind: "worker", repairs: held?.repairs ?? [], parkedOn };
+  if (await hasArmedSpawnTrigger(ctx, conv._id)) return { kind: "spawn", repairs: held?.repairs ?? [], parkedOn };
+  return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
+}
+
+/** Whether a priority holds its own session asleep, with a wake coming that no
+ *  row field shows: set aside or quiet (a restore), snoozed (wakeFromSnooze at
+ *  snoozed_until), or evaluating with its next check ahead (wakeForCheck). Only
+ *  a persistent session is read for it, so an ordinary one costs no priority read. */
+export function priorityHoldsAsleep(p: Pick<Doc<"priorities">, "status" | "snoozed_until" | "check_at"> | null, now: number): boolean {
+  if (!p) return false;
+  if (p.status === "set_aside" || p.status === "quiet") return true;
+  if (p.status === "active") return (p.snoozed_until ?? 0) > now;
+  return p.status === "evaluating" && (p.check_at ?? 0) > now;
+}
+
+/** Recompute one session's stamp by id, for what no wrapped write sees: time
+ *  passing a priority's snooze end or check (wakeFromSnooze, wakeForCheck),
+ *  or a worker's own stamp moving (stampParkedWake). */
+export async function restampParkedWake(ctx: { db: any }, convId: Id<"conversations"> | undefined, writeDb: any = ctx.db): Promise<void> {
+  const conv = convId ? await ctx.db.get(convId) : null;
+  if (conv) await stampParkedWake(ctx, writeDb, conv);
+}
+
+/** A worker this session launched still holds a fleet slot, queued or running
+ *  (subagentFleet.ts). A running slot is a subagent_slots row; "running" on a
+ *  conversation is only on workers that took theirs before that table. */
+async function hasHeldWorker(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
+  if (await ctx.db.query("subagent_slots").withIndex("by_parent", (q: any) => q.eq("parent_conversation_id", convId)).first()) return true;
+  for (const slot of ["running", "queued"] as const) {
+    const worker = await ctx.db
+      .query("conversations")
+      .withIndex("by_parent_subagent_slot", (q: any) => q.eq("parent_conversation_id", convId).eq("subagent_slot", slot))
+      .first();
+    if (worker) return true;
+  }
+  return false;
+}
+
+/** How many of a session's slotless children the "worker" stamp reads, newest
+ *  first. Agent-tool children are slotless too, so the read is bounded. A
+ *  running worker reads slotless as well (its slot is a subagent_slots row),
+ *  but the scan only runs when the session has none: hasHeldWorker stamps
+ *  "worker" first. */
+const SLEEPING_WORKER_SCAN = 50;
+
+/** A worker under this session gave its fleet slot up to sleep, pinned dormant
+ *  on a wake of its own (workerParksLead). */
+async function hasSleepingWorker(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
+  const slotless: Doc<"conversations">[] = await ctx.db
+    .query("conversations")
+    .withIndex("by_parent_subagent_slot", (q: any) => q.eq("parent_conversation_id", convId).eq("subagent_slot", undefined))
+    .order("desc")
+    .take(SLEEPING_WORKER_SCAN);
+  return slotless.some(workerParksLead);
+}
+
+/** A child session that keeps its lead parked: pinned dormant, the pin still
+ *  its word on its latest turn, behind a wake the server sees on its own row
+ *  (an armed trigger into it, or a park stamp of its own). Its lead is
+ *  restamped whenever this flips (makeParkedWakeDb, stampParkedWake). */
+export function workerParksLead(c: any): boolean {
+  if (!c?.parent_conversation_id || c.inbox_killed_at || c.inbox_dismissed_at) return false;
+  if (c.thread_state_status !== "dormant" || rowPinStale(c)) return false;
+  return (c.armed_trigger_kind ?? "none") !== "none" || (c.parked_wake_kind ?? "none") !== "none";
+}
+
+/** An armed `--spawn` trigger this session created: it names the session only
+ *  as its creator (no originating_conversation_id, which would make it inject
+ *  instead), and is scheduled or running. A failed or flagged run does not
+ *  disarm it: that run's report already woke the session. */
+async function hasArmedSpawnTrigger(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
+  const created: Doc<"agent_tasks">[] = await ctx.db
+    .query("agent_tasks")
+    .withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", convId))
+    .order("desc")
+    .take(SPAWN_TRIGGER_SCAN);
+  return created.some(isArmedSpawnTrigger);
+}
+/** How many of the triggers a session created the "spawn" stamp reads, newest
+ *  first: the history only grows, and one past it surfaces the session (the
+ *  2h claim window), never hides it. */
+const SPAWN_TRIGGER_SCAN = 100;
+const isArmedSpawnTrigger = (t: any): boolean =>
+  !!t?.created_by_conversation_id && !t.originating_conversation_id && (ARMED_TRIGGER_STATUSES as readonly string[]).includes(t.status);
+
+/** A dormant pin's wait on a task still open or a session not yet settled
+ *  (conversations.waiting_on, lib/waitingOn.ts): the task closing or the
+ *  session settling wakes it and clears the wait, and a target that settled
+ *  without telling holds nothing. A PR wait parks through its armed triggers
+ *  instead; a person's through its open card. */
+async function waitingOnOpen(ctx: { db: any }, conv: Conv): Promise<boolean> {
+  const w = conv.waiting_on;
+  if (w?.kind === "task") {
+    const task: Doc<"tasks"> | null = await taskByRef(ctx, w.ref);
+    return !!task && !isTerminalTaskStatus(task.status);
+  }
+  if (w?.kind === "session") {
+    const id = ctx.db.normalizeId("conversations", w.ref);
+    const target: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;
+    return !!target && !(await sessionSettledWhy(ctx, target, Date.now()));
+  }
+  // A person's wait holds while the card asked of them is open: its answer
+  // wakes the session (lib/personWait.ts).
+  if (w?.kind === "person" && w.decision_id) {
+    const card: Doc<"session_decisions"> | null = await ctx.db.get(w.decision_id);
+    return card?.status === "pending";
+  }
+  return false;
 }
 
 /** What parks the held task's session: "blocker" (an open task in its
@@ -143,6 +280,8 @@ export async function stampParkedWake(ctx: { db: any }, writeDb: any, conv: Conv
         ...(pruned ? { parked_on_task_ids: parkedOn.length ? parkedOn : undefined } : {}),
       });
     }
+    // This stamp is part of the wake a sleeping worker gives its lead.
+    if (changed && workerParksLead(conv) !== workerParksLead({ ...conv, parked_wake_kind: kind })) await restampParkedWake(ctx, (conv as any).parent_conversation_id, writeDb);
   }
   return { changed, repaired: repairs.length };
 }
@@ -150,12 +289,23 @@ export async function stampParkedWake(ctx: { db: any }, writeDb: any, conv: Conv
 // Bound on the sessions holding one task (one, normally) that a write recomputes.
 const BOUND_CAP = 20;
 
-const RUN_FIELDS = ["status", "spawner_conversation_id", "task_id", "waiting_on_session", "run_kind", "gate_decision_id", "runner_device"] as const;
+const RUN_FIELDS = ["status", "spawner_conversation_id", "waiting_on_session", "run_kind", "gate_decision_id", "runner_device"] as const;
 const TASK_FIELDS = ["status", "blocked_by", "waits"] as const;
-const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids", "owner_device_id"] as const;
+const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids", "owner_device_id", "waiting_on"] as const;
 // What makes a session stop holding its task (holdsTask): leaving it, being
 // killed, or turning to review it. Completing does not: a wake resumes it.
 const HOLDER_FIELDS = ["active_task_id", "inbox_killed_at", "review_of_task_id"] as const;
+// A worker's fleet slot, which its parent's "worker" stamp reads: a queued
+// (or legacy running) one on its row; a running one is a subagent_slots row,
+// followed on its insert and delete.
+const SLOT_FIELDS = ["subagent_slot", "parent_conversation_id"] as const;
+// A priority's sleep, which its own session's "priority" stamp reads (priorityHoldsAsleep).
+const PRIORITY_FIELDS = ["status", "snoozed_until", "check_at", "session_id"] as const;
+// A worker's pin and own wake, which its lead's "worker" stamp reads
+// (workerParksLead). Its own parked_wake_kind is followed by stampParkedWake.
+const WORKER_PIN_FIELDS = ["thread_state_status", "thread_state_at", "last_turn_at", "last_turn_origin", "settle_verdict", "settle_verdict_at", "armed_trigger_kind", "inbox_killed_at", "inbox_dismissed_at"] as const;
+// A trigger's arming and links, which its creator's "spawn" stamp reads (isArmedSpawnTrigger).
+const TRIGGER_FIELDS = ["status", "created_by_conversation_id", "originating_conversation_id"] as const;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const runMoved = (a: any, b: any) => RUN_FIELDS.some((f) => !same(a?.[f], b?.[f]));
@@ -250,7 +400,11 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
     async insert(table: string, doc: any) {
       const id = await db.insert(table, doc);
       if (table === "workflow_runs") await runChanged(null, doc);
-      else if (table === "conversations" && (doc?.active_task_id || doc?.parked_on_task_ids?.length)) await restampIds([id]);
+      else if (table === "conversations") {
+        if (doc?.active_task_id || doc?.parked_on_task_ids?.length) await restampIds([id]);
+        if ((doc?.subagent_slot || workerParksLead(doc)) && doc?.parent_conversation_id) await restampIds([doc.parent_conversation_id]);
+      } else if (table === "agent_tasks" && isArmedSpawnTrigger(doc)) await restampIds([doc.created_by_conversation_id]);
+      else if (table === "subagent_slots") await restampIds([doc?.parent_conversation_id]);
       // A new task has no bound session yet. A dependent already naming its
       // short id is not found here (no index holds blocked_by refs).
       return id;
@@ -258,36 +412,48 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
     async patch(id: any, fields: any) {
       const runField = fields && RUN_FIELDS.some((f) => f in fields) && is("workflow_runs", id);
       const taskField = !runField && fields && TASK_FIELDS.some((f) => f in fields) && is("tasks", id);
-      const convField = fields && (CONV_FIELDS.some((f) => f in fields) || HOLDER_FIELDS.some((f) => f in fields)) && is("conversations", id);
-      const before = runField || taskField || convField ? await rawDb.get(id) : null;
+      const convField = fields && (CONV_FIELDS.some((f) => f in fields) || HOLDER_FIELDS.some((f) => f in fields) || SLOT_FIELDS.some((f) => f in fields) || WORKER_PIN_FIELDS.some((f) => f in fields)) && is("conversations", id);
+      const priorityField = !runField && !taskField && !convField && fields && PRIORITY_FIELDS.some((f) => f in fields) && is("priorities", id);
+      const triggerField = !runField && !taskField && !convField && !priorityField && fields && TRIGGER_FIELDS.some((f) => f in fields) && is("agent_tasks", id);
+      const before = runField || taskField || convField || priorityField || triggerField ? await rawDb.get(id) : null;
       const res = await db.patch(id, fields);
       if (!before) return res;
       const after = { ...before, ...fields };
       if (runField) await runChanged(before, after);
       else if (taskField) await taskChanged(before, after);
-      else {
+      else if (priorityField) {
+        if (PRIORITY_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([before.session_id, after.session_id]);
+      } else if (triggerField) {
+        if (isArmedSpawnTrigger(before) !== isArmedSpawnTrigger(after) || !same(before.created_by_conversation_id, after.created_by_conversation_id)) await restampIds([before.created_by_conversation_id, after.created_by_conversation_id]);
+      } else {
+        if (workerParksLead(before) !== workerParksLead(after)) await restampIds([after.parent_conversation_id]);
         if (CONV_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([id]);
         if (!same(before.active_task_id, after.active_task_id)) await holderLeft(before.active_task_id);
         else if (HOLDER_FIELDS.some((f) => !same(before[f], after[f]))) await holderLeft(after.active_task_id);
+        if (SLOT_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([before.parent_conversation_id, after.parent_conversation_id]);
       }
       return res;
     },
     async replace(id: any, doc: any) {
-      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("conversations", id) ? "conv" : null;
+      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("conversations", id) ? "conv" : is("priorities", id) ? "priority" : is("agent_tasks", id) ? "trigger" : null;
       const before = watched ? await rawDb.get(id) : null;
       const res = await db.replace(id, doc);
       if (watched === "run") await runChanged(before, doc);
+      else if (watched === "priority") await restampIds([before?.session_id, doc?.session_id]);
+      else if (watched === "trigger") await restampIds([before?.created_by_conversation_id, doc?.created_by_conversation_id]);
       else if (watched === "task" && before) await taskChanged(before, { ...doc, _id: id });
       // A replace drops a stamp the new doc leaves out: recompute it outright.
-      else if (watched === "conv") await restampIds([id]);
+      else if (watched === "conv") await restampIds([id, before?.parent_conversation_id, doc?.parent_conversation_id]);
       return res;
     },
     async delete(id: any) {
-      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : null;
+      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("agent_tasks", id) ? "trigger" : is("subagent_slots", id) ? "slot" : null;
       const before = watched ? await rawDb.get(id) : null;
       const res = await db.delete(id);
+      if (before && watched === "slot") await restampIds([before.parent_conversation_id]);
       if (before && watched === "run") await runChanged(before, null);
       else if (before && watched === "task") await taskChanged(before, null);
+      else if (before && watched === "trigger" && isArmedSpawnTrigger(before)) await restampIds([before.created_by_conversation_id]);
       return res;
     },
   };

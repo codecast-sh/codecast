@@ -108,7 +108,7 @@ export function variantChanges(base: WorkflowGraph, variant: WorkflowGraph): Var
   const addedIds = [...v].filter((id) => !b.has(id) && !added.has(id));
   const removedIds = [...b].filter((id) => !v.has(id) && !gone.has(id));
   const graph: VariantChanges["graph"] = [];
-  for (const key of ["label", "goal", "serves", "takes", "stack", "on_failure"] as const satisfies ReadonlyArray<keyof WorkflowGraph>) {
+  for (const key of ["label", "goal", "serves", "takes", "stack", "on_failure", "machine_owner"] as const satisfies ReadonlyArray<keyof WorkflowGraph>) {
     const val = (g: WorkflowGraph) => { const x = g[key]; return x == null ? null : Array.isArray(x) ? x.join(" ") : String(x); };
     if (val(base) !== val(variant)) graph.push({ key, from: val(base), to: val(variant) });
   }

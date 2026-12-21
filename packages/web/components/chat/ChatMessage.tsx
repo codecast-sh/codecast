@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useContext, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { SmilePlus, MessageSquare, MoreHorizontal, RotateCw, AlertTriangle, Link2, Pencil, Trash2, Forward, PhoneCall, EyeOff, ExternalLink, Bot } from "lucide-react";
 import { SlackLogo } from "../SlackLogo";
@@ -12,11 +12,12 @@ import { RevealHost } from "../ObjectReveal";
 import { ChatAuthorFace } from "./ChatAuthorFace";
 import { EntityIdPill } from "../EntityIdPill";
 import Link from "next/link";
+import { InertLinks } from "../../lib/inertLinks";
 import { remarkChatMentions, channelNameMap } from "../../lib/remarkChatMentions";
 import { remarkEntityCards } from "../../lib/remarkEntityCards";
 import { compactAge } from "../../lib/threadState";
 import { copyToClipboard, sharePageUrl } from "../../lib/utils";
-import { threadRootOf, type ChatMessageView } from "./chatTypes";
+import { reactorNames, threadRootOf, type ChatMessageView } from "./chatTypes";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { ChatVoiceBubble } from "./ChatVoiceBubble";
 import { ChatAttachments } from "./ChatAttachments";
@@ -31,6 +32,8 @@ import { useInboxStore } from "../../store/inboxStore";
 import { RoundStrip } from "./RoundStrip";
 import { HandToAgentReview } from "./HandToAgent";
 import { isConvexId } from "../../lib/entityLinks";
+import { ReactionEmojiField } from "./ReactionEmojiField";
+import { bridge } from "../../lib/desktop";
 // One chat message.
 //
 // The row is a two column grid: a fixed gutter (--ch-gutter in chat.css) and the body. When a message
@@ -55,6 +58,28 @@ function clockTime(ts: number): string {
   return HOVER_TIME.format(new Date(ts));
 }
 
+/** Ref callback for a toolbar popover (the menu, the emoji picker). They open
+ *  below the toolbar, and the list's scroller clips them: on the last message
+ *  the menu ran under the composer. When the bottom is cut and there is more
+ *  room above, open it upward instead. Runs at commit, before paint. */
+function placeToolsPopover(el: HTMLElement | null) {
+  const toolbar = el?.parentElement;
+  if (!el || !toolbar) return;
+  let top = 0;
+  let bottom = window.innerHeight;
+  for (let p = toolbar.parentElement; p; p = p.parentElement) {
+    if (getComputedStyle(p).overflowY === "visible") continue;
+    const box = p.getBoundingClientRect();
+    top = Math.max(top, box.top);
+    bottom = Math.min(bottom, box.bottom);
+    break;
+  }
+  const bar = toolbar.getBoundingClientRect();
+  if (el.getBoundingClientRect().bottom > bottom && bar.top - top > bottom - bar.bottom) {
+    el.dataset.up = "";
+  }
+}
+
 /** "3:04 PM" for today, "Tue 3:04 PM" for older — the header timestamp carries a
  *  weekday once the message is no longer from today, so a scrolled-back reader
  *  is never guessing. */
@@ -76,17 +101,6 @@ export function relativeReplyTime(ts: number, now: number): string {
 
 /** Reactions the toolbar shows directly, one tap each, no picker. */
 export const TOOLBAR_REACTIONS = ["👍", "👎", "❤️"];
-
-/** The rest of the one-tap set, behind the toolbar's picker. Small on purpose:
- *  a full picker is a different surface. */
-export const QUICK_REACTIONS = ["🎉", "👀", "🚀", "😄"];
-
-/** "Maya" / "Maya and Sam" / "Maya, Sam and Ada" — the reaction tooltip's
- *  who-list. */
-function reactorNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
 
 export type ChatMessageProps = {
   message: ChatMessageView;
@@ -132,6 +146,74 @@ export type ChatMessageProps = {
   contextSessionId?: string;
 };
 
+// Isolated Markdown body so reaction toggles, reply rollups, or timestamp
+// updates on a ChatMessage never re-run ReactMarkdown's remark/rehype pipeline.
+const ChatMessageMarkdown = memo(function ChatMessageMarkdown({
+  persistKey,
+  body,
+  remarkPlugins,
+}: {
+  persistKey: string;
+  body: string;
+  remarkPlugins: any;
+}) {
+  return (
+    <RevealHost persistKey={persistKey}>
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={MESSAGE_MD_REHYPE}
+        components={getChatMdComponents()}
+      >
+        {body}
+      </ReactMarkdown>
+    </RevealHost>
+  );
+});
+
+// `now` only affects the header weekday (changes once a day at midnight) and
+// the relative reply timestamp (only rendered on root rows with replies).
+// Comparing the rendered outputs lets 30-second clock ticks skip untouched rows.
+function sameClockOutput(prev: ChatMessageProps, next: ChatMessageProps): boolean {
+  if (prev.now === next.now) return true;
+  if (!next.grouped || (next.message.call && !next.message.deletedAt)) {
+    const a = new Date(prev.now);
+    const b = new Date(next.now);
+    if (a.getFullYear() !== b.getFullYear() || a.getMonth() !== b.getMonth() || a.getDate() !== b.getDate()) {
+      return false;
+    }
+  }
+  const m = next.message;
+  if (!next.inThread && m.replyCount && m.replyCount > 0 && m.lastReplyAt) {
+    if (relativeReplyTime(m.lastReplyAt, prev.now) !== relativeReplyTime(m.lastReplyAt, next.now)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areChatMessagePropsEqual(prev: ChatMessageProps, next: ChatMessageProps): boolean {
+  return (
+    prev.message === next.message &&
+    prev.grouped === next.grouped &&
+    prev.channelId === next.channelId &&
+    prev.knownHandles === next.knownHandles &&
+    prev.selfHandles === next.selfHandles &&
+    prev.handleNames === next.handleNames &&
+    prev.mine === next.mine &&
+    prev.onOpenThread === next.onOpenThread &&
+    prev.onReact === next.onReact &&
+    prev.onEdit === next.onEdit &&
+    prev.onDelete === next.onDelete &&
+    prev.onRetryAgent === next.onRetryAgent &&
+    prev.onRetrySend === next.onRetrySend &&
+    prev.inThread === next.inThread &&
+    prev.slackOutbound === next.slackOutbound &&
+    prev.onShareToSlack === next.onShareToSlack &&
+    prev.contextSessionId === next.contextSessionId &&
+    sameClockOutput(prev, next)
+  );
+}
+
 export const ChatMessage = memo(function ChatMessage({
   message,
   grouped,
@@ -154,7 +236,10 @@ export const ChatMessage = memo(function ChatMessage({
 }: ChatMessageProps) {
   const { author, agentStatus } = message;
   const [menuOpen, setMenuOpen] = useState(false);
+  const inertLinks = useContext(InertLinks);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Bumped to open the OS emoji panel again on a picker that is already open.
+  const [pickerRound, setPickerRound] = useState(0);
   const [editing, setEditing] = useState(false);
   const [handing, setHanding] = useState(false);
   const [draft, setDraft] = useState(message.content);
@@ -327,10 +412,10 @@ export const ChatMessage = memo(function ChatMessage({
           </div>
         ) : !grouped && (
           <div className="ch-msg-head">
-            {author.session ? (
+            {author.session || (author.standingSessionId && !author.role) ? (
               <a
                 className="ch-msg-author"
-                href={`/conversation/${encodeURIComponent(author.session.id)}`}
+                href={inertLinks ? undefined : `/conversation/${encodeURIComponent(author.session?.id ?? author.standingSessionId!)}`}
                 title={`${author.name} · open session`}
               >
                 {author.name}
@@ -458,16 +543,12 @@ export const ChatMessage = memo(function ChatMessage({
           </div>
         ) : (
           <div className="ch-msg-body">
-            <RevealHost persistKey={message.id}>
-              <ReactMarkdown
-                remarkPlugins={remarkPlugins}
-                rehypePlugins={MESSAGE_MD_REHYPE}
-                components={getChatMdComponents()}
-              >
-                {/* The digest's lead line moved into the header above. */}
-                {callHead ? callHead.body : message.content}
-              </ReactMarkdown>
-            </RevealHost>
+            {/* The digest's lead line moved into the header above. */}
+            <ChatMessageMarkdown
+              persistKey={message.id}
+              body={callHead ? callHead.body : message.content}
+              remarkPlugins={remarkPlugins}
+            />
             {message.attachments && message.attachments.length > 0 && (
               <ChatAttachments messageId={message.id} attachments={message.attachments} />
             )}
@@ -587,7 +668,12 @@ export const ChatMessage = memo(function ChatMessage({
               aria-expanded={pickerOpen}
               onClick={() => {
                 setMenuOpen(false);
-                setPickerOpen((v) => !v);
+                // In the desktop app the picker is the OS panel alone, which
+                // closes on its own (Escape, a pick) while our invisible field
+                // stays open: a press then opens the panel again rather than
+                // closing a picker nobody can see.
+                if (pickerOpen && bridge("call")) setPickerRound((r) => r + 1);
+                else setPickerOpen((v) => !v);
               }}
             >
               <SmilePlus className="w-3.5 h-3.5" />
@@ -623,23 +709,13 @@ export const ChatMessage = memo(function ChatMessage({
           )}
 
           {pickerOpen && (
-            <div className="ch-emoji-picker" role="menu" aria-label="React">
-              {QUICK_REACTIONS.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  className="ch-emoji-picker-item"
-                  title={`React ${emoji}`}
-                  onClick={() => react(emoji)}
-                >
-                  {emoji}
-                </button>
-              ))}
+            <div ref={placeToolsPopover} className="ch-emoji-picker">
+              <ReactionEmojiField key={pickerRound} onPick={react} />
             </div>
           )}
 
           {menuOpen && (
-            <div className="ch-menu" role="menu" aria-label="Message actions">
+            <div ref={placeToolsPopover} className="ch-menu" role="menu" aria-label="Message actions">
               {canHand && (
                 <button
                   type="button"
@@ -760,7 +836,7 @@ export const ChatMessage = memo(function ChatMessage({
       )}
     </div>
   );
-});
+}, areChatMessagePropsEqual);
 
 /** Where this line stands with Slack, as a bare glyph whose title names it:
  *  "From Slack" for a mirrored-in line, "Also in Slack" for ours that crossed

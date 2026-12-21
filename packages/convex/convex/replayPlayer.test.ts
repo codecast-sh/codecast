@@ -139,8 +139,12 @@ describe("DOM chunks", () => {
   test("storeReplayDom uploads only what the bucket lacks and names the clock's epoch", async () => {
     withBucket();
     const calls: string[] = [];
+    // Count only requests to the bucket: a push another test file scheduled through convex-test
+    // can fire while this one awaits and reach the same global fetch.
+    const bucketHost = new URL(process.env.R2_ENDPOINT!).host;
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
-      calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+      const u = new URL(url);
+      if (u.host.endsWith(bucketHost)) calls.push(`${init?.method ?? "GET"} ${u.pathname}`);
       return new Response(null, { status: init?.method === "HEAD" ? 404 : 200 });
     }) as any;
     const events = [{ type: 4, timestamp: 5_000, data: { href: "https://shop.test/" } }, { type: 2, timestamp: 5_001, data: { node: {} } }];

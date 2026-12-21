@@ -15,11 +15,13 @@ import { composerPresenceEnabled, hasCoOwner, typingRows, presenceMember, setCoP
 import { useOwnersFromStore } from "./OwnersBadge";
 import { useInboxStore } from "../store/inboxStore";
 import { isConvexId } from "../lib/entityLinks";
-import { PresenceFacepile } from "./PresenceFacepile";
+import { OverflowFace, PresenceFacepile } from "./PresenceFacepile";
 import { SharedQueue } from "./conversation/SharedQueue";
+import { ReaderFace } from "./conversation/ReadingMarks";
 import { KeyCap } from "./KeyCap";
 import { isMac } from "../shortcuts";
 import { useJointComposer } from "../hooks/useJointComposer";
+import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
 import { armJointSend, composeJointTurn } from "../lib/jointSend";
 import { parseSideQuestion } from "../lib/builtinCommands";
 import { toast } from "sonner";
@@ -28,6 +30,8 @@ import { TypingIndicator } from "./chat/TypingIndicator";
 import { rosterIdentity } from "../hooks/useTeamRoster";
 import type { ChatMember } from "../lib/chatViews";
 import { AvatarImg } from "../lib/avatarCache";
+import { TagRequestCard, TaggedWaiting } from "./SessionTagReview";
+import { bringIntoSession } from "../lib/sessionTagSend";
 import type { ConversationData } from "./conversation/types";
 import type { ReactNode } from "react";
 import { useSharedDraft, useSharedDraftStatus, typingEditors } from "../hooks/useSharedDraft";
@@ -38,6 +42,7 @@ import { roleAuthorOf } from "../lib/sessionIdentity";
 import { useLiveIdentityRow } from "../hooks/useLiveIdentityRow";
 import { useGuestSuggestions, useSessionSuggestions, useSyncMyTeamSuggestions } from "../hooks/useGuestSuggestions";
 import { attendingOwnerId } from "../lib/steering";
+import { FIELD_SIZING_SUPPORTED } from "./composerLayout";
 import { compactDuration, memberDisplayName } from "./presence/memberPresence";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { serverErrorText } from "../lib/errorCause";
@@ -120,7 +125,8 @@ function SendTogether({ candidates, mineEmpty, onSend }: { candidates: JointCand
   );
 }
 
-export function CollabPresenceBar({ present, showHere, boxed = false, joint, shared, chat }: {
+export function CollabPresenceBar({ conversationId, present, showHere, boxed = false, joint, shared, chat }: {
+  conversationId: string;
   present: PresenceRow[];
   showHere: boolean;
   boxed?: boolean;
@@ -137,7 +143,6 @@ export function CollabPresenceBar({ present, showHere, boxed = false, joint, sha
   // A shared draft nobody is typing in is just people with the page open: their
   // faces are already on the header, so the strip waits for someone to type.
   const open = !!writer || typists.length > 0 || !!chat || (showHere && present.length > 0);
-  const names = present.map((p) => p.user_name).join(", ");
   return (
     <div
       data-sv-composer-presence={open ? (writer ? "typing" : "here") : "off"}
@@ -160,9 +165,12 @@ export function CollabPresenceBar({ present, showHere, boxed = false, joint, sha
                 {joint && joint.candidates.length > 0 && <SendTogether {...joint} />}
               </>
             ) : showHere && present.length > 0 ? (
-              // Presence alone is faces, not a sentence: nothing to act on yet.
-              <span className={chat ? "" : "ml-auto"} title={`${names} ${present.length > 1 ? "are" : "is"} here`}>
-                <PresenceFacepile present={present} size={18} />
+              // Presence alone is faces, not a sentence: each opens who it is and takes you to where they read.
+              <span className={`flex -space-x-1.5 ${chat ? "" : "ml-auto"}`}>
+                {present.slice(0, 4).map((p) => (
+                  <ReaderFace key={p.user_id} row={p} onJump={(id) => useInboxStore.getState().requestNavigate(conversationId, { scrollToMessageId: id })} />
+                ))}
+                <OverflowFace count={present.length - 4} size={18} />
               </span>
             ) : null}
             {chat && <span className="ml-auto shrink-0 inline-flex">{chat}</span>}
@@ -213,6 +221,7 @@ export const OwnerComposerPresence = memo(function OwnerComposerPresence({
   return (
     <div ref={rootRef} className="mx-auto conv-col px-2 sm:px-4">
       <CollabPresenceBar
+        conversationId={conversationId}
         present={present}
         showHere={showHere}
         boxed
@@ -294,7 +303,13 @@ export const CollabComposer = memo(function CollabComposer({
   // Margin replies wait in the review batch; the next send carries them.
   const convKey = conversation._id.toString();
   const hasBatch = useInboxStore((s) => (s.reviewComments[convKey]?.length ?? 0) > 0);
+  // @ mentions and # channels complete here as in the owner's composer, from
+  // the session's workspace. No / commands: those are the owner's agent's.
+  const mentionScope = useComposerMentionScope(convKey);
+  const ac = useComposerAutocomplete({ conversationId: convKey, message, setMessage, textareaRef, mentionScope });
+  const expandMentions = useExpandMentions();
   useWatchEffect(() => {
+    if (FIELD_SIZING_SUPPORTED) return;
     const el = textareaRef.current;
     if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; }
   }, [message]);
@@ -360,7 +375,9 @@ export const CollabComposer = memo(function CollabComposer({
     try {
       // direct: a person typed this, not a session — the agent sees
       // <user-message from="Name">, never an unknown-session relay.
-      const res = await sendToSession({ to: convId, body, direct: true, ...(queue ? { queue: true } : {}) });
+      // A joint turn goes as typed: the server checks each part against its author's draft.
+      const sent = together ? body : await expandMentions(body);
+      const res = await sendToSession({ to: convId, body: sent, direct: true, ...(together ? {} : { typed: mine }), ...(queue ? { queue: true } : {}) });
       if (together) claimSent(candidates);
       setMessage("");
       setHintFailed(false);
@@ -413,6 +430,7 @@ export const CollabComposer = memo(function CollabComposer({
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (ac.onKeyDown(e)) return;
     if (e.key === "Enter" && e.altKey && (isMac ? e.metaKey : e.ctrlKey && e.shiftKey) && canSend && !steering && candidates.length > 0) {
       e.preventDefault();
       handleSend(true);
@@ -475,8 +493,10 @@ export const CollabComposer = memo(function CollabComposer({
   return (
     <div className="bg-sol-bg">
       {isConvexId(conversation._id.toString()) && <SharedQueue conversationId={conversation._id.toString()} canSteerQueue={canSend} />}
+      <TaggedWaiting conversationId={conversation._id.toString()} avatar={(r) => <Avatar name={r.grantee_name} image={r.grantee_image} />} />
       {canSend && <MySuggestions rows={mySuggestions} ownerName={steeringName ?? owner} ownerHere={steering} onSendNow={sendNow} />}
       <CollabPresenceBar
+        conversationId={conversation._id.toString()}
         present={present}
         showHere={!!conversation.share_token}
         joint={canSend && !steering ? { candidates, mineEmpty: !message.trim(), onSend: () => handleSend(true) } : undefined}
@@ -504,14 +524,16 @@ export const CollabComposer = memo(function CollabComposer({
               ref={textareaRef}
               data-chat-input
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => { setMessage(e.target.value); ac.onTextChange(e.target.value); }}
               onKeyDown={handleKeyDown}
+              onBlur={ac.close}
               disabled={busy}
               placeholder={canSend ? (steering ? `Suggest to ${steeringName}…` : `Message ${target}…`) : "Write together…"}
               rows={1}
-              className="[grid-area:1/1] w-full bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text"
+              className="[grid-area:1/1] w-full bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text [field-sizing:content]"
             />
             {shared.active && <SharedCarets inputRef={textareaRef} text={message} rows={shared.others} editors={shared.editors} />}
+            {ac.menu}
           </div>
 
           {/* Fork: copy the session and continue as your own (owner or team access). */}
@@ -596,7 +618,12 @@ export const CollabRequestBanner = memo(function CollabRequestBanner({
     <div className="bg-sol-bg pt-1.5">
       <div className="mx-auto conv-col px-2 sm:px-4 pb-1.5 space-y-1.5">
         {suggestions.map((r) => <GuestSuggestionCard key={r._id} suggestion={r} />)}
-        {pending.map((r) => (
+        {pending.filter((r) => r.tagged_by).map((r) => (
+          <TagRequestCard key={r.grant_id} conversationId={conversationId} request={r} meId={meId} avatar={<Avatar name={r.grantee_name} image={r.grantee_image} />} busy={busyId === r.grant_id}
+            onBringIn={() => act(() => bringIntoSession(conversationId, [{ id: String(r.grantee_user_id), name: r.grantee_name || "A teammate" }]), r.grant_id)}
+            onDismiss={() => act(() => decide({ grant_id: r.grant_id, allow: false }), r.grant_id)} />
+        ))}
+        {pending.filter((r) => !r.tagged_by).map((r) => (
           <div key={r.grant_id} className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-sol-cyan/30 bg-sol-cyan/10 shadow-lg">
             <Avatar name={r.grantee_name} image={r.grantee_image} />
             <span className="text-xs text-sol-text flex-1 min-w-0 truncate">

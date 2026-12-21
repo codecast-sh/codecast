@@ -30,8 +30,9 @@ export type StageHost = {
    *  render of the rows that ring the followed face. */
   useFollowLeader?: () => string | null;
   /** What the viewer may do to this participant, beside their name (a
-   *  member putting a guest out). Null for nothing. */
-  personActions?: (p: { identity: string; name: string; variant: "tile" | "row" }) => ReactNode;
+   *  member putting a guest out, muting or removing an agent). Null for
+   *  nothing. `small` is a strip tile beside a share. */
+  personActions?: (p: { identity: string; name: string; variant: "tile" | "row"; small?: boolean }) => ReactNode;
   /** Open what the viewer may do to this participant (put them out of the
    *  call), on a right click of their tile or row. */
   openPersonMenu?: (e: MouseEvent, p: { identity: string; name: string }) => void;
@@ -97,7 +98,9 @@ export const STAGE_CTL_IDLE = "text-sol-text-muted hover:bg-white/10 hover:text-
 // between them is the frame.
 export const SPEAKING_RING = "ring-2 ring-sol-cyan/80 shadow-[0_0_0_5px_rgba(42,161,152,0.16)]";
 
-// The three ways to see a call, for whichever view switch draws them.
+// The ways to see a call, for whichever view switch draws them. The call's
+// board is not a view: it is a block on the stage beside screen shares and
+// other pins, which every view shows.
 export type StageView = "auto" | "speaker" | "grid";
 
 export const STAGE_VIEWS = [

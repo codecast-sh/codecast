@@ -10,6 +10,7 @@ import {
   type RunnerIo,
   type RunnerRow,
 } from "./runner.js";
+import { HostCannotStart, HostGone } from "../hosts/providers/ec2Start.js";
 
 // The runner's sequencing against a scripted world: what it asks for, in what
 // order, and what it tells the server at every step. No SSH, no git, no clock.
@@ -53,6 +54,7 @@ function world(opts: {
   rehearsalMissing?: string[];
   cancelAfterPolls?: number;
   deviceOnline?: boolean;
+  prepareHostError?: Error;
 }) {
   const calls: Call[] = [];
   let now = 1_000_000;
@@ -90,11 +92,17 @@ function world(opts: {
       commands.set(cmdId, opts.resumeNeverExecutes ? { executed_at: null, result: null, error: null } : { executed_at: now + 1, result: "{}", error: opts.resumeError ?? null });
       return { ok: true, resume_command_id: cmdId };
     },
+    resumeWithoutSource: async (id, reason) => {
+      calls.push(["resumeWithoutSource", id, reason]);
+      const cmdId = `r${++commandSeq}`;
+      commands.set(cmdId, { executed_at: now + 1, result: "{}", error: opts.resumeError ?? null });
+      return { ok: true, resume_command_id: cmdId };
+    },
     confirm: async (id, ok, detail) => { calls.push(["confirm", id, ok, detail?.error ?? detail?.stage]); },
     fail: async (id, error, cancelled, restore) => { calls.push(["fail", id, error, !!cancelled]); if (restore) calls.push(["restore", id]); },
     sendNotice: async (convId, text) => { calls.push(["notice", convId, text]); },
     deviceOnline: async (d) => { calls.push(["deviceOnline", d]); return opts.deviceOnline ?? true; },
-    prepareHost: async (d) => { calls.push(["prepareHost", d]); },
+    prepareHost: async (d) => { calls.push(["prepareHost", d]); if (opts.prepareHostError) throw opts.prepareHostError; },
     hostLoginGap: async () => opts.hostLoginGap ?? null,
     hostCastGap: async () => opts.hostCastGap ?? null,
     hostRoom: async () => opts.hostRoom ?? {},
@@ -108,8 +116,9 @@ function world(opts: {
       if (opts.transferError) throw new Error(opts.transferError);
       return { destinationPath: `/home/ubuntu/work/${f.worktree_name}`, gitRoot: `/home/ubuntu/work/${f.worktree_name}`, sourcePath: f.project_path!, verification: "heads match", localCwd: f.project_path!, ...(o.skipTree ? {} : { pushedHead: `snap-${f.session_id}` }) };
     },
-    transferToLocal: async (f) => {
+    transferToLocal: async (f, o) => {
       calls.push(["transferToLocal", f.session_id]);
+      if (o?.leaveFiles) calls.push(["leaveFiles"]);
       if (opts.transferError) throw new Error(opts.transferError);
       return { destinationPath: `/Users/me/src/repo/.codecast/worktrees/${f.worktree_name}`, sourcePath: f.project_path!, verification: "pulled" };
     },
@@ -324,7 +333,7 @@ describe("migrateRow — a session to the cloud", () => {
     const w = world({ statuses: ["idle"], resumeNeverExecutes: true });
     const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
     expect(out.outcome).toBe("done");
-    expect(w.calls.find((c) => c[0] === "confirm")?.[3]).toContain("has not confirmed the resume yet");
+    expect(w.calls.find((c) => c[0] === "confirm")?.[3]).toContain("its resume is queued there until that machine picks it up");
   });
 
   test("safe offload never marks an unconfirmed destination resume successful", async () => {
@@ -333,7 +342,7 @@ describe("migrateRow — a session to the cloud", () => {
     const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
     expect(out.outcome).toBe("failed");
     expect(w.calls.find((c) => c[0] === "confirm")?.[2]).toBe(false);
-    expect(out.detail).toContain("not confirmed the resume");
+    expect(out.detail).toContain("resume is still queued");
   });
 
   test("a refused begin is a skip, not a failure", async () => {
@@ -370,6 +379,17 @@ describe("migrateRow — a session to the cloud", () => {
 });
 
 describe("migrateRow — a session back to the laptop", () => {
+  test("a batch that leaves the files on the host asks the pull for the conversation alone", async () => {
+    const begin = { m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, owner_label: "Linux box", to_device_id: "laptop", to_label: "MacBook", project_path: "/home/ubuntu/work/repo", agent_status: "idle" }) };
+    const w = world({ begin });
+    w.batch.leave_files = true;
+    expect((await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger())).outcome).toBe("done");
+    expect(w.calls.some((c) => c[0] === "leaveFiles")).toBe(true);
+    const plain = world({ begin });
+    await migrateRow(plain.io, plain.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
+    expect(plain.calls.some((c) => c[0] === "leaveFiles")).toBe(false);
+  });
+
   test("wakes the box, stops the session THERE, pulls, flips to this machine", async () => {
     const w = world({ begin: { m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, owner_label: "Linux box", to_device_id: "laptop", to_label: "MacBook", project_path: "/home/ubuntu/work/repo/.codecast/worktrees/a", agent_status: "idle" }) } });
     const out = await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
@@ -377,6 +397,34 @@ describe("migrateRow — a session back to the laptop", () => {
     expect(w.kinds()).toEqual(["begin", "report", "prepareHost", "deviceOnline", "quiesce", "report", "transferToLocal", "report", "finish", "notice", "confirm"]);
     expect(w.calls.find((c) => c[0] === "prepareHost")).toEqual(["prepareHost", "box"]);
     expect(w.calls.find((c) => c[0] === "finish")?.[2]).toMatchObject({ project_path: "/Users/me/src/repo/.codecast/worktrees/a", source_path: "/home/ubuntu/work/repo/.codecast/worktrees/a" });
+  });
+});
+
+describe("migrateRow — back from a cloud host that cannot wake", () => {
+  const backFacts = facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, owner_label: "Mac mini", to_device_id: "laptop", to_label: "MacBook", project_path: "/Users/codecast/src/repo", agent_status: "idle" });
+  const host = { id: "i-0abc", region: "us-east-2" } as any;
+
+  test("an account AWS will not start resumes the synced conversation on the destination", async () => {
+    const w = world({ begin: { m1: backFacts }, prepareHostError: new HostCannotStart(host, "aws: [ERROR]: An error occurred (Blocked) when calling the StartInstances operation") });
+    const out = await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
+    expect(out.outcome).toBe("done");
+    expect(w.kinds()).toEqual(["begin", "report", "prepareHost", "resumeWithoutSource", "notice", "confirm"]);
+    expect(String(w.calls.find((c) => c[0] === "resumeWithoutSource")?.[2])).toContain("Mac mini cannot wake");
+    expect(String(w.calls.find((c) => c[0] === "notice")?.[2])).toContain("/Users/codecast/src/repo");
+    expect(w.calls.find((c) => c[0] === "confirm")?.slice(0, 3)).toEqual(["confirm", "m1", true]);
+  });
+
+  test("a terminated host does the same", async () => {
+    const w = world({ begin: { m1: backFacts }, prepareHostError: new HostGone(host) });
+    expect((await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger())).outcome).toBe("done");
+    expect(w.kinds()).toContain("resumeWithoutSource");
+  });
+
+  test("a wake that fails for any other reason leaves the session where it is", async () => {
+    const w = world({ begin: { m1: backFacts }, prepareHostError: new Error("ssh: connect to host timed out") });
+    const out = await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
+    expect(out.outcome).toBe("failed");
+    expect(w.kinds()).not.toContain("resumeWithoutSource");
   });
 });
 

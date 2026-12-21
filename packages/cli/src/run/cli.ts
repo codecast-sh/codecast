@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { dialsWithoutWakingNow, ensureUp, openCloudHosts, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import { isMacHost } from "../hosts/providers/registry.js";
 import { remoteRepoPath } from "../remote/session-move.js";
@@ -168,6 +168,31 @@ const dialable = async (hosts: CloudHost[]) => {
   return hosts.filter((_, i) => ok[i]);
 };
 
+/** The hosts cast picks among on its own: Linux (the default a cloud session gets; a Mac host is used when named), not reserved for one job. */
+const pickableHosts = async () => (await openCloudHosts()).filter((h) => h.address && !isMacHost(h));
+
+export type HostRoom = { id: string; info?: HostInfoWire; error?: string; stopped?: boolean };
+
+/**
+ * Every host cast would pick on its own, with what it has free: a running one probed (its room, or why it did not
+ * answer), a stopped one listed as stopped (a run named to it wakes it). Probes run at once, so a dead host costs one
+ * timeout, not one each. CAST_RUN_LOCAL_HOST stands in as the one host, as it does for a run.
+ */
+export async function runHostRoom(timeoutMs = 5000): Promise<HostRoom[]> {
+  const local = process.env.CAST_RUN_LOCAL_HOST;
+  if (local) {
+    const d = await probeHostDetail(transportFor({ id: "local", address: "localhost", user: "", keyPath: "", local }), timeoutMs);
+    return [{ id: "local", ...(d.info ? { info: d.info } : { error: d.error }) }];
+  }
+  const all = await pickableHosts();
+  const up = new Set((await dialable(all)).map((h) => h.id));
+  return Promise.all(all.map(async (h): Promise<HostRoom> => {
+    if (!up.has(h.id)) return { id: h.id, stopped: true };
+    const d = await probeHostDetail(transportFor(hostRecord(h)), timeoutMs);
+    return { id: h.id, ...(d.info ? { info: d.info } : { error: d.error ?? "no answer" }) };
+  }));
+}
+
 async function chooseHost(flag: string | true | undefined, needGb: number, log: (m: string) => void, seedCwd: string, opts: { wake?: boolean } = {}): Promise<Chosen> {
   const wake = opts.wake !== false;
   const local = process.env.CAST_RUN_LOCAL_HOST;
@@ -190,9 +215,8 @@ async function chooseHost(flag: string | true | undefined, needGb: number, log: 
       throw new InfraError((e as Error).message, "cast remote hosts lists the registered hosts; the command did not start");
     }
   }
-  // Picking on its own, cast sends runs to Linux hosts (the default a cloud session gets); a Mac host is used when named.
   // A host reserved for one job (devices.reserved_for) takes runs only when named with --host.
-  const cands = await dialable((await openCloudHosts()).filter((h) => h.address && !isMacHost(h)));
+  const cands = await dialable(await pickableHosts());
   const last = listRecords().find((r) => r.seedCwd === seedCwd && !r.host.local);
   // A host this checkout used in the last half hour without a tool failure holds its warm dependencies and slots:
   // go there without probing (the host's own queue handles a full host), so a loaded laptop's slow ssh cannot move the run.

@@ -78,10 +78,19 @@ async function runJob(command: string[], opts: { cwd?: string; stdin?: string },
   const stop = () => { spawnSync("/bin/launchctl", ["bootout", `gui/${uid}/${label}`], { timeout: 10_000 }); };
   const onSignal = () => { stop(); process.exit(EXIT_CANCELLED); };
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, onSignal);
+  // A caller that judges the command by its progress (Land's before-merge steps, land/stepProgress.ts) names a file in
+  // CAST_STEP_PROGRESS_FILE: this relay sits in the caller's process group while the work runs in the job, so its own
+  // polling would read as progress forever. It touches the file when the job shows progress instead: output, or a
+  // change in the job's own processes (one started or ended, or one spent CPU).
+  const progressFile = process.env.CAST_STEP_PROGRESS_FILE || "";
+  const progressed = () => { if (!progressFile) return; try { const t = new Date(); fs.utimesSync(progressFile, t, t); } catch { try { fs.writeFileSync(progressFile, ""); } catch {} } };
+  progressed();
+  let jobSeen = "";
   let offset = 0;
   const relay = () => {
     const size = fs.statSync(logPath).size;
     if (size <= offset) return;
+    progressed();
     const fd = fs.openSync(logPath, "r");
     const buf = Buffer.alloc(size - offset);
     fs.readSync(fd, buf, 0, buf.length, offset);
@@ -120,7 +129,12 @@ async function runJob(command: string[], opts: { cwd?: string; stdin?: string },
       // Off the event loop, so relaying the job's output never waits on launchctl.
       execFileAsync("/bin/launchctl", ["print", `gui/${uid}/${label}`], { encoding: "utf-8", timeout: 3_000 })
         .then((r) => launchdJobState(0, String(r.stdout ?? "")), (err: { code?: unknown; stdout?: string }) => launchdJobState(typeof err.code === "number" ? err.code : null, String(err.stdout ?? "")))
-        .then((state) => {
+        .then(async (state) => {
+          if (progressFile && state.pid) {
+            const seen = await jobTreeSignature(state.pid);
+            if (!seen || seen !== jobSeen) progressed();
+            jobSeen = seen;
+          }
           if (done || state.running || fs.existsSync(exitPath)) return void (goneSince = null);
           goneSince ??= Date.now();
           if (Date.now() - goneSince < JOB_PROBE_MS) return;
@@ -140,14 +154,39 @@ const LAUNCHCTL_NO_SUCH_SERVICE = 113;
  * job or `state = not running` counts as ended: a job still being spawned on
  * a loaded machine shows other states, and must not be failed for it.
  */
-export function launchdJobState(status: number | null, text: string): { running: boolean; detail: string | null } {
+export function launchdJobState(status: number | null, text: string): { running: boolean; detail: string | null; pid?: number } {
   // 113 is launchctl's "could not find service". A timeout (null) or any other failure says nothing.
   if (status === LAUNCHCTL_NO_SUCH_SERVICE) return { running: false, detail: null };
   if (status !== 0) return { running: true, detail: null };
-  if (!/^\s*state = not running\b/m.test(text)) return { running: true, detail: null };
+  const pid = Number(/^\s*pid = (\d+)$/m.exec(text)?.[1]);
+  if (!/^\s*state = not running\b/m.test(text)) return { running: true, detail: null, ...(pid > 0 ? { pid } : {}) };
   const signal = /^\s*last terminating signal = (.+)$/m.exec(text)?.[1]?.trim();
   const code = /^\s*last exit code = (.+)$/m.exec(text)?.[1]?.trim();
   return { running: false, detail: signal ? `last signal: ${signal}` : code ? `last exit code ${code}` : null };
+}
+
+/**
+ * The job's processes, from its wrapper's pid down, as one string of pid and CPU time each (BSD ps -S adds the CPU of
+ * reaped children). Empty when ps cannot be read: the caller counts that as progress, never as a stall.
+ */
+export async function jobTreeSignature(root: number): Promise<string> {
+  try {
+    const r = await execFileAsync("ps", ["-A", "-S", "-o", "pid=,ppid=,time="], { encoding: "utf-8", timeout: 5_000 });
+    return treeSignature(String(r.stdout ?? ""), root);
+  } catch { return ""; }
+}
+
+/** `ps -o pid=,ppid=,time=` output, reduced to the tree under `root`: "pid:time" for each, sorted. */
+export function treeSignature(ps: string, root: number): string {
+  const rows = ps.split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => f.length >= 3 && /^\d+$/.test(f[0]));
+  const kids = new Map<string, string[]>();
+  for (const [pid, ppid] of rows) kids.set(ppid, [...(kids.get(ppid) ?? []), pid]);
+  const time = new Map(rows.map((f) => [f[0], f[2]]));
+  if (!time.has(String(root))) return "";
+  const out: string[] = [];
+  const walk = (pid: string) => { out.push(`${pid}:${time.get(pid)}`); for (const k of kids.get(pid) ?? []) walk(k); };
+  walk(String(root));
+  return out.sort().join(" ");
 }
 
 /**

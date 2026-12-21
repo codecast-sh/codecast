@@ -29,6 +29,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   permission_request: ["permission request", "permission requests"],
   session_error: ["session error", "session errors"],
   session_assigned: ["session ownership update", "session ownership updates"],
+  priority_passed: ["priority passed to you", "priorities passed to you"],
   task_completed: ["task completed", "tasks completed"],
   task_failed: ["task failed", "tasks failed"],
   task_unblocked: ["task unblocked", "tasks unblocked"],
@@ -41,12 +42,15 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   chat_post: ["channel message", "channel messages"],
   daemon_overloaded: ["overloaded daemon", "overloaded daemons"],
   machine_overloaded: ["overloaded machine", "overloaded machines"],
+  daemon_down: ["daemon down", "daemons down"],
   goal_stall: ["stalled focus item", "stalled focus items"],
   device_shared: ["shared machine", "shared machines"],
   card_waiting: ["change card waiting", "change cards waiting"],
   change_shipped: ["change shipped", "changes shipped"],
   cause_reopened: ["problem came back", "problems came back"],
   deploy_dropped_work: ["deploy dropped your work", "deploys dropped your work"],
+  auto_deploy_failed: ["automatic deploy failed", "automatic deploys failed"],
+  production_paused: ["production still paused", "production still paused"],
   decision_answered_for_you: ["decision answered for you", "decisions answered for you"],
   decision_passed: ["decision passed to you", "decisions passed to you"],
   decision_escalated: ["decision escalated to you", "decisions escalated to you"],
@@ -59,6 +63,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   weekly_card: ["weekly card", "weekly cards"],
   metric_alert: ["metric alert", "metric alerts"],
   role_moved: ["role moved machines", "roles moved machines"],
+  agent_notice: ["agent alert", "agent alerts"],
   [CALL_PUSH_TYPE_RING]: ["huddle invite", "huddle invites"],
   [CALL_PUSH_TYPE_MISSED]: ["missed huddle", "missed huddles"],
   [CALL_GUEST_WAITING_PUSH_TYPE]: ["guest waiting to join", "guests waiting to join"],
@@ -67,12 +72,15 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
 
 // The only data keys a stripped push keeps: ids and stamps the app routes and
 // dedupes on. Anything else a sender adds later stays home until it is named here.
-const ROUTING_KEYS = [
+export const ROUTING_KEYS = [
   "type", "count",
   "conversationId", "taskId", "entity_type", "entity_id",
   "channelId", "messageId", "threadRootId",
   "room_key", "invite_id", "recordingId",
   "notificationSeq", "notificationEpoch", "notificationKey",
+  // Which server sent the push (lib/expoPushMessage serverStamp): a phone signed
+  // in to several servers opens a tap on the one it came from. An address, not content.
+  "server",
 ] as const;
 
 export type PushContent = { title: string; subtitle?: string; body: string; data?: Record<string, any> };

@@ -87,7 +87,7 @@ export function mergeRateLedger(r: { name: string; to: "rate" | "count"; bar: nu
 }
 
 /** An issue source that starts a session whenever an outside issue takes its label or assignee. */
-export function issueSpawnLedger(r: { provider: "GitHub" | "Linear"; source: string; label?: string; assignee?: string }): SwitchLedger {
+export function issueSpawnLedger(r: { provider: "GitHub" | "Linear" | "Kaneo"; source: string; label?: string; assignee?: string }): SwitchLedger {
   return {
     name: "Spawn on delegation",
     subject: r.source,
@@ -103,7 +103,7 @@ export function issueSpawnLedger(r: { provider: "GitHub" | "Linear"; source: str
 }
 
 /** An issue source that creates an outside issue for every task born in its project. */
-export function issuePushLedger(r: { provider: "GitHub" | "Linear"; source: string }): SwitchLedger {
+export function issuePushLedger(r: { provider: "GitHub" | "Linear" | "Kaneo"; source: string }): SwitchLedger {
   return {
     name: `Create issues on ${r.provider}`,
     subject: r.source,
@@ -278,6 +278,23 @@ export function agentFullAccessLedger(r: { agent: string; label: string; from: s
   };
 }
 
+/** The person's own sessions reading every direct message they are in. */
+export function sessionDmAccessLedger(): SwitchLedger {
+  return {
+    name: "Sessions read your DMs",
+    subject: "Your sessions",
+    figures: [{ value: "All", label: "your DMs", tone: "warn" }],
+    rows: [
+      { k: "Reads", v: "Codecast and Slack DMs", tone: "warn" },
+      { k: "Lands in", v: "Each reading session's transcript", tone: "warn" },
+      { k: "Applies to", v: "Your own sessions, every machine" },
+      { k: "Never", v: "Workspace agent · role sessions", tone: "ok" },
+    ],
+    stop: "Turn off here",
+    confirm: "Let them read",
+  };
+}
+
 /** Every off agent feature in a group, turned on at once on one machine. */
 export function featuresAllLedger(r: { group: string; machine: string; names: string[]; appliesTo?: string }): SwitchLedger {
   return {
@@ -371,7 +388,7 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
  * `asks`: what a person is asked on every run; `asksIf`: what makes a run ask a person only on some runs (its `asks_if`),
  * or "" when that route has none.
  */
-export function flowRunLedger(r: { flow: string; session: string; count?: number; stages: ReadonlyArray<{ label: string; who: string; loops: ReadonlyArray<{ label: string }> }>; asks: ReadonlyArray<string>; asksIf?: string | null; ends: ReadonlyArray<string>; stations?: ReadonlyArray<string>; stops?: ReadonlyArray<string>; drawn?: boolean; from?: string | null }): SwitchLedger {
+export function flowRunLedger(r: { flow: string; session: string; count?: number; stages: ReadonlyArray<{ label: string; who: string; loops: ReadonlyArray<{ label: string }> }>; asks: ReadonlyArray<string>; asksIf?: string | null; ends: ReadonlyArray<string>; stations?: ReadonlyArray<string>; stops?: ReadonlyArray<string>; drawn?: boolean; from?: string | null; approves?: ReadonlyArray<string> | null }): SwitchLedger {
   const by = (who: string) => r.stages.filter((s) => s.who === who).map((s) => s.label);
   const agents = by("agent");
   const backs = r.stages.filter((s) => s.loops.length).map((s) => s.label);
@@ -393,6 +410,8 @@ export function flowRunLedger(r: { flow: string; session: string; count?: number
     rows: [
       ...(r.from ? [{ k: "From", v: r.from, tone: "bad" as const }] : []),
       { k: "Ships", v: n > 1 ? `Each session's change, one run apiece` : "This session's change" },
+      // A press approves the judged files it lists here, and only those (convex changeApprovals.ts).
+      ...(r.approves?.length ? [{ k: "Approves", v: r.approves.length === 1 ? r.approves[0] : `${r.approves.length} judged files`, tone: "warn" as const, ...(r.approves.length > 1 ? { list: [...r.approves] } : {}) }] : []),
       ...(r.drawn ? [] : [{ k: r.stations ? "Stations" : "Stages", v: path.join(" → ") }]),
       ...(agents.length ? [{ k: "An agent", v: agents.join(", ") }] : []),
       ...r.asks.map((q) => ({ k: "You", v: q })),
@@ -429,7 +448,7 @@ export function teamMachineJoinLedger(r: {
       { k: "Runs as", v: "You · your Claude account" },
       { k: "Root", v: `${r.admin} (admin)`, tone: "warn" },
       { k: "Installs", v: "Your bun, cast, agent CLIs" },
-      { k: "Then", v: "Sign in to Claude" },
+      { k: "Then", v: "Claude from the team pool, or sign in" },
       ...(r.adminOnline ? [] : [{ k: "Starts", v: `When ${r.admin}'s machine is back`, tone: "warn" as const }]),
       { k: "To undo", v: "Leave · your files stay" },
     ],
@@ -753,5 +772,27 @@ export function cardShipLedger(r: { title: string; failing: number }): SwitchLed
     ],
     confirm: alert ? "Ship anyway" : "Ship",
     keep: "Not now",
+  };
+}
+
+/** "Invite Scribe to every huddle" in one workspace: an agent session starts on the person's account in each huddle there. */
+export function autoScribeLedger(r: { workspace: string }): SwitchLedger {
+  return {
+    name: "Invite Scribe to every huddle",
+    subject: r.workspace,
+    figures: [
+      { value: "1", label: "agent a huddle", tone: "warn" },
+      { value: "0", label: "presses to start", tone: "warn" },
+    ],
+    rows: [
+      { k: "Joins", v: `Every huddle in ${r.workspace}` },
+      { k: "Runs on", v: "Your account", tone: "warn" },
+      { k: "Does", v: "Lays out the board" },
+      { k: "Speaks", v: "Never", tone: "ok" },
+      { k: "One call", v: "Scribe chip › Remove" },
+    ],
+    stop: "Settings › Calls › Huddles",
+    confirm: "Invite to every huddle",
+    keep: "Keep off",
   };
 }

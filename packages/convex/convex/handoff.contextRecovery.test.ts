@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { applyContextRecovery, contextRecoveryBlocker, contextRecoveryMode, pickLatestMessages, recoveryInput } from "./handoff";
-import { onFreshApiErrorPark } from "./accountSwitch";
+import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { parkWalk } from "./inboxFilters";
 import { makeFakeDb } from "./testDb";
 import { composeContextRebuildPrompt, composeContextRecoveryPrompt, CONTEXT_RECOVERY_COOLDOWN_MS, CONTEXT_RECOVERY_DELAY_MS } from "@codecast/shared/contracts";

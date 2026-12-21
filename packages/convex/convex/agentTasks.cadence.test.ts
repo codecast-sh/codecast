@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
-import { applyRunNow, applyTaskUpdate, claimTask, completeTaskRun, failTaskRun, nextArmingAfterRun, skipTaskRun } from "./agentTasks";
+import { applyRunNow, applyTaskUpdate, claimTask, completeTaskRun, failTaskRun, skipTaskRun } from "./agentTasks";
+import { nextArmingAfterRun } from "./lib/roleRouteUp";
 
 // A recurring trigger re-arms on its cadence, never from when the run
 // finished: a daily check used to slide later by its own runtime every day and

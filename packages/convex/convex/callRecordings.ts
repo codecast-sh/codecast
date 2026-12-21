@@ -36,15 +36,18 @@
 //              LiveKit egress writing into the bucket that no live row tracks,
 //              so nothing can film a room the app says is not being filmed.
 //
-// Recording is never automatic. A press starts it, every client in the room
-// is told (the indicator reads isRoomRecording; the thread gets a line), and
-// people who join later read the same state.
+// A press starts a run, or, for a team that records every huddle
+// (teams.record_huddles), the huddle starting does (callRecordingStart). Either
+// way every client in the room is told (the indicator reads isRoomRecording;
+// the thread gets a line), people who join later read the same state, and
+// anyone in the room can stop it.
 
 import { ConvexError, v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { deleteShareFrames } from "./lib/shareFrameRows";
 import { CALL_RECORDING_URL_WINDOW_MS, FRAME_SHARE_REFUSED_WORDS, type CallRecordingStopReason, callSpeakerName, guestIdFromIdentity, guestIdentity, isGuestPresent, isRecordingActive, isRecordingFilming, recordingCooling, shareIncludesVideo } from "@codecast/shared/contracts";
 import { callRefId } from "@codecast/shared/entities";
 import { verifyApiToken } from "./apiTokens";
@@ -52,7 +55,11 @@ import { sha256Hex } from "./lib/hash";
 import { authorizeRoom, isRoomTranscribeOff, liveMembers, liveSeat, readRoomState } from "./callRooms";
 import { liveTranscriptFor, postEvent } from "./callChat";
 import { guestBySecret } from "./callGuests";
-import { beginCallRecord, canReadCall, HUDDLE_GRACE_MS, resolveCallRef } from "./transcripts";
+import { beginCallRecord } from "./transcripts";
+import { canReadCall } from "./lib/callReadAccess";
+import { HUDDLE_GRACE_MS } from "./lib/huddleGrace";
+import { resolveCallRef } from "./callReads";
+import { beginRoomRun, recordingRefusal } from "./callRecordingStart";
 
 /** A recording opens to the doors that outlast the call, never the live walk-in door (canReadCall). */
 const RECORDINGS = { liveDoor: false } as const;
@@ -144,11 +151,13 @@ import {
   START_RETRY_LIMIT,
   STOP_RETRY_MS,
   stopRoomRecording,
+  stopTeamRecordings,
   syncCallVideo,
   runStarterName,
   teammateName,
 } from "./lib/callRecordingRuns";
 import { callRecordingErrorKindValidator, callRecordingStopReasonValidator } from "./lib/callValidators";
+import { SHARED_CALL_VIDEO_PATH } from "./lib/httpPaths";
 
 type RecordingRow = Doc<"call_recordings">;
 
@@ -185,83 +194,11 @@ export const startRecording = mutation({
     // to it from outside.
     if (!(await liveSeat(ctx, userId, args.room_key, now))) throw new Error("Only someone in the huddle can start recording");
     if (!recordingConfigured()) throw new Error("Recording is not set up on this server");
-
     const running = await liveRoomRun(ctx, args.room_key);
     if (running) return { recording_id: running._id, transcript_id: running.transcript_id, existing: true };
-    // LiveKit refused for spent minutes a moment ago: refuse here, before
-    // the room is told anything (lib/callRecordingRuns recordingOutage). The
-    // presser reads the reason; nobody else hears a chime for nothing.
-    const outage = await recordingOutage(ctx);
-    if (outage && now - outage.since < RECORDING_OUTAGE_TTL_MS) throw new Error(outage.reason);
-    const justStopped = (await activeRoomRecordings(ctx, args.room_key)).some(
-      (r) => r.kind === "composite" && recordingCooling(r.status, stopRequestedAt(r), now),
-    );
-    if (justStopped) throw new Error("Recording just stopped and is still saving. Try again in a few seconds.");
-
-    const record =
-      (await liveTranscriptFor(ctx, args.room_key)) ??
-      (await ctx.db.get(
-        await beginCallRecord(ctx, {
-          roomKey: args.room_key,
-          teamId: auth.teamId,
-          userId,
-          routes: [],
-          announce: false,
-          // Filming a room that switched transcription off must not feed
-          // (and so summon) its session's agent: the route waits for
-          // transcription to come back on (transcripts.ensureOwnRoute).
-          ownRoute: !(await isRoomTranscribeOff(ctx, args.room_key)),
-          // The presser owns the record but is no scribe: on a phone they
-          // never will be, and holding the seat would leave every other
-          // client observing a transcript nobody writes.
-          scribeOpen: true,
-        }),
-      ))!;
-    // The live notice names the call by its short id and reads it off the
-    // run, never the record (roomRecordingState): a record older than short
-    // ids gets its own now, by the same counter every new record takes.
-    let shortId = record.short_id;
-    if (!shortId) {
-      shortId = await nextShortId(ctx.db, "cl");
-      await ctx.db.patch(record._id, { short_id: shortId });
-    }
-    const file = { transcriptId: String(record._id), kind: "composite" as const, requestedAt: now };
-    const id = await ctx.db.insert("call_recordings", {
-      transcript_id: record._id,
-      room_key: args.room_key,
-      team_id: record.team_id,
-      kind: "composite",
-      status: "starting",
-      r2_key: callRecordingKey(file),
-      live_frame_key: liveFrameKey(callRecordingLiveFramePrefix(file)),
-      started_by: userId,
-      started_by_name: await teammateName(ctx, userId),
-      requested_at: now,
-      call_short_id: shortId,
-      call_started_at: record.started_at,
-      video_shared: runVideoShared(record, { requested_at: now }),
-      updated_at: now,
-    });
-    await syncCallVideo(ctx, record._id);
-    // Everyone seated now is in the video, so everyone seated now may watch
-    // the call: all of it (canReadCall's recorded_people door), every run and
-    // the transcript, not only the stretch they sat through.
-    const seated = liveMembers(
-      await ctx.db
-        .query("call_members")
-        .withIndex("by_room", (q) => q.eq("room_key", args.room_key))
-        .collect(),
-      now,
-    );
-    await noteRecordedPeople(ctx, args.room_key, [userId, ...seated.map((m) => m.user_id)], await ctx.db.get(id));
-    await postEvent(ctx, { room_key: args.room_key, team_id: record.team_id, user_id: userId, event: "record_on", run_id: String(id) });
-    // The loop starts with the press, not with LiveKit's answer: whatever
-    // happens to startRun (it dies, it hangs), the run is looked at within
-    // seconds and a start nobody acknowledged is found or failed.
-    await ctx.db.insert("call_recording_loops", { run_id: id, gen: 1, looked_at: now });
-    await ctx.scheduler.runAfter(0, internal.callRecordings.startRun, { run_id: id });
-    await ctx.scheduler.runAfter(RECORDING_POLL_FAST_MS, internal.callRecordings.reconcileRun, { run_id: id, gen: 1 });
-    return { recording_id: id, transcript_id: record._id, existing: false };
+    const refused = await recordingRefusal(ctx, args.room_key, now);
+    if (refused) throw new Error(refused);
+    return { ...(await beginRoomRun(ctx, { roomKey: args.room_key, teamId: auth.teamId, userId, now })), existing: false };
   },
 });
 
@@ -617,10 +554,6 @@ async function sharedVideoRows(ctx: any, call: Doc<"transcripts">): Promise<Reco
   return sharedVideoRuns(await callRows(ctx, call._id), call.share_video_through).shared;
 }
 
-/** Where the redirect lives: under /cli/, the prefix the proxy in front of
- *  prod forwards to HTTP actions today (http.ts). */
-export const SHARED_CALL_VIDEO_PATH = "/cli/share/call/video";
-
 /** The video of a publicly shared call, for its share page: each finished
  *  room recording with its time 0, so the page can follow the transcript. No
  *  names, no ids, no keys: an entry is told apart by its time 0 (stable when
@@ -694,6 +627,8 @@ export async function deleteRecordingRun(ctx: any, userId: Id<"users">, recordin
     await deleteFrameShares(ctx, r._id);
     await ctx.db.delete(r._id);
   }
+  // The frames of its screen shares that fed agents were shown.
+  await deleteShareFrames(ctx, { runId: runIdOf(row) as Id<"call_recordings"> });
   const loop = await recordingLoop(ctx, runIdOf(row) as Id<"call_recordings">);
   if (loop) await ctx.db.delete(loop._id);
   await scheduleObjectDelete(ctx, runRows, { wholeRun: true });
@@ -965,6 +900,14 @@ export const deleteObjects = internalAction({
 const PURGE_ACTIVE_RETRY_MS = 60 * 60 * 1000;
 
 const PURGE_PAGE = 25;
+
+/** Stop every recording filming in the team's rooms, in the caller's
+ *  transaction. Teams and team features call it through ctx.runMutation so
+ *  their modules do not load the recording machinery on every call. */
+export const stopTeamRecordingsNow = internalMutation({
+  args: { team_id: v.id("teams"), reason: v.optional(callRecordingStopReasonValidator) },
+  handler: async (ctx, args): Promise<number> => stopTeamRecordings(ctx, args.team_id, args.reason),
+});
 
 /** The sweep teams.retireTeam schedules: every call record the team filed,
  *  a page at a time, each call's recordings purged. A team restored before

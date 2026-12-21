@@ -4,7 +4,7 @@
 // new while last_seen is still fresh, which puts the whole throttle on this
 // comparison: a false "unchanged" here silently drops a real device update.
 import { describe, expect, test } from "bun:test";
-import { deviceBeatChanged, sameHeartbeatValue } from "./users";
+import { deviceBeatChanged, sameHeartbeatValue } from "./lib/deviceBeat";
 
 describe("sameHeartbeatValue", () => {
   test("equal primitives match, different ones do not", () => {
@@ -116,5 +116,52 @@ describe("deviceBeatChanged", () => {
     // A machine that has never reported the budget writes it through the first
     // time, so an upgraded daemon's first beat is not swallowed.
     expect(deviceBeatChanged(existing, { ...quietBeat, ...sameBudget })).toBe(true);
+  });
+
+  // A busy daemon's queue ages grow and its counts move on every beat and every
+  // 10s command poll; compared exactly, each call rewrote the row (4 writes a
+  // second across the fleet, 2026-12-15). Only a flip across zero is news now;
+  // the 45s throttle refreshes the numbers.
+  describe("sync queue and loop load", () => {
+    const backlogged = {
+      ...existing,
+      pending_sync_count: 12,
+      oldest_pending_ms: 540_000,
+      pending_sync_messages: 904,
+      pending_sync_conversations: 12,
+      sync_no_progress_ms: 20_000,
+      loop_freeze_ms: 3_000,
+    };
+
+    test("an age that grew and a count that moved are not a change", () => {
+      expect(deviceBeatChanged(backlogged, {
+        ...quietBeat,
+        pending_sync_count: 15,
+        oldest_pending_ms: 550_000,
+        pending_sync_messages: 950,
+        pending_sync_conversations: 14,
+        sync_no_progress_ms: 30_000,
+        loop_freeze_ms: 4_000,
+      })).toBe(false);
+    });
+
+    test("a queue that drains writes through on this beat", () => {
+      expect(deviceBeatChanged(backlogged, { ...quietBeat, pending_sync_count: 0 })).toBe(true);
+      expect(deviceBeatChanged(backlogged, { ...quietBeat, oldest_pending_ms: 0 })).toBe(true);
+      expect(deviceBeatChanged(backlogged, { ...quietBeat, sync_no_progress_ms: 0 })).toBe(true);
+    });
+
+    test("a queue that backs up or a loop that starts freezing writes through on this beat", () => {
+      const idle = { ...backlogged, pending_sync_count: 0, oldest_pending_ms: 0, loop_freeze_ms: 0 };
+      expect(deviceBeatChanged(idle, { ...quietBeat, pending_sync_count: 1 })).toBe(true);
+      expect(deviceBeatChanged(idle, { ...quietBeat, oldest_pending_ms: 2_000 })).toBe(true);
+      expect(deviceBeatChanged(idle, { ...quietBeat, loop_freeze_ms: 1_500 })).toBe(true);
+      expect(deviceBeatChanged(idle, { ...quietBeat, pending_sync_count: 0, loop_freeze_ms: 0 })).toBe(false);
+    });
+
+    test("a row that never held the field writes it the first time", () => {
+      expect(deviceBeatChanged(existing, { ...quietBeat, pending_sync_count: 0 })).toBe(true);
+      expect(deviceBeatChanged(existing, { ...quietBeat, sync_no_progress_ms: 0 })).toBe(true);
+    });
   });
 });

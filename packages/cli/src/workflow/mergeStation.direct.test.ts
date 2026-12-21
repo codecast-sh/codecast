@@ -1,0 +1,213 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { T, setup } from "./mergeStation.testkit";
+import { landExit } from "./mergeStation";
+
+// `cast ship land`: the Merge station with no pull request, a direct repository's ship command. It lands the commit
+// the run checked as a fast forward of main, rebased onto whatever main gained meanwhile, under the same lease,
+// interaction judgement and before-merge steps as a pull request's merge.
+
+describe("cast ship land", () => {
+  test("the checked commit lands as a fast forward of main, with no pull request, CI file or review file", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(s.marked(r.line, head)).toBe(true);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.gh().calls).toEqual([]);
+      expect(JSON.parse(readFileSync(join(s.runDir, "merge.json"), "utf-8"))).toEqual({ sha: r.line, pr: null, url: `https://github.com/o/r/commit/${r.line}` });
+      expect(s.posts.map((p) => p.path)).not.toContain("/cli/line/merge/check");
+      expect(s.posts.find((p) => p.path === "/cli/line/merge/record")!.body).toMatchObject({ sha: r.line, into: "main" });
+    } finally { s.done(); }
+  }, T);
+
+  test("the landing is recorded as observed: the server holds no clearance for a run with no pull request", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      // The server's answer to a merge record no role, stamp or person's Ship authorizes (orgLineMerge personAuthorized).
+      s.answers["/cli/line/merge/record"] = (body) => {
+        if (body.observed !== true) throw new Error("No role started this run, its graph did not clear it to land, and no person answered Ship on a card, so nothing authorizes the merge");
+        return { observed: true };
+      };
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(s.marked(r.line, head)).toBe(true);
+      expect(s.posts.find((p) => p.path === "/cli/line/merge/record")!.body).toMatchObject({ sha: r.line, into: "main", observed: true });
+      expect(s.logged.filter((l) => l.includes("could not be recorded"))).toEqual([]);
+    } finally { s.done(); }
+  }, T);
+
+  test("main gained an unrelated commit since the check: the change goes onto it and lands, history flat", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const theirs = s.advanceMain("other.txt", "theirs\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(r.line).not.toBe(head);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
+      expect(s.git(s.work, "rev-parse", `${r.line}^`)).toBe(theirs);
+      expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("new");
+    } finally { s.done(); }
+  }, T);
+
+  test("main changed the same lines and a model judges the changes interact: check again (exit 3), nothing pushed", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("shared.txt", s.numbered(40, [5, "ours"]));
+      const before = s.advanceMain("shared.txt", s.numbered(40, [30, "theirs"]));
+      s.answers["/cli/model/call"] = () => ({ ok: true, json: { interact: true, why: "both rename the same helper" } });
+      const r = await s.land(head);
+      expect(r.code).toBe(3);
+      expect(r.line).toContain("both rename the same helper");
+      expect(r.line).toContain("checked again");
+      expect(s.originMain()).toBe(before);
+      expect(s.originBranch()).toBe(head);
+    } finally { s.done(); }
+  }, T);
+
+  test("a before-merge step goes out from the rebased tree before main moves, and its target is recorded at the landed sha", async () => {
+    const s = setup();
+    try {
+      s.profile(`git merge-base --is-ancestor origin/main HEAD && git rev-parse HEAD > ${join(s.root, "deployed")}`);
+      const head = s.branch("api/route.ts", "export {}\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(readFileSync(join(s.root, "deployed"), "utf-8").trim()).toBe(r.line);
+      const pass = s.posts.find((p) => p.path === "/cli/deploys/ship-pass")!.body;
+      expect(pass).toMatchObject({ pushed: r.line, deploys: [{ name: "convex", ok: true, target: "backend" }] });
+    } finally { s.done(); }
+  }, T);
+
+  test("main moves under a before-merge step on paths it does not deploy: the refused push goes onto main again and lands", async () => {
+    const s = setup();
+    try {
+      // Another landing pushes while this one's deploy runs. git's refusal is seven lines with the advice hints on, and
+      // the one naming it a non-fast-forward is the second.
+      const other = join(s.root, "other-lander");
+      const once = join(s.root, "moved");
+      s.profile([
+        `if [ ! -e ${once} ]; then touch ${once}`,
+        `git clone -q ${s.origin} ${other} && cd ${other} && echo theirs > other.txt && git add other.txt`,
+        `git -c user.email=t@t -c user.name=t -c advice.pushNonFFCurrent=true commit -qm other && git push -q origin HEAD:main; fi`,
+      ].join("; "));
+      const head = s.branch("api/route.ts", "export {}\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
+      expect(s.git(s.work, "show", `${r.line}:other.txt`)).toBe("theirs");
+      expect(s.git(s.work, "show", `${r.line}:api/route.ts`)).toBe("export {}");
+    } finally { s.done(); }
+  }, T);
+
+  test("GitHub refuses the push because another landing locked main first: another round onto main, and it lands", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      // ct-112206: two pushes reached GitHub together, and the losing one came back "[remote rejected]", not "[rejected]".
+      let raced = false;
+      const exec: typeof s.exec = (cmd, args, cwd, env) => {
+        if (!raced && cmd === "git" && args[0] === "push" && args.at(-1)?.endsWith(":refs/heads/main")) {
+          raced = true;
+          const was = s.main();
+          const now = s.advanceMain("other.txt", "theirs\n");
+          return { status: 1, stdout: "", stderr: `To github.com:o/r.git\n ! [remote rejected]       ${head} -> main (cannot lock ref 'refs/heads/main': is at ${now} but expected ${was})\nerror: failed to push some refs to 'github.com:o/r.git'\n` };
+        }
+        return s.exec(cmd, args, cwd, env);
+      };
+      const r = await s.land(head, { exec });
+      expect(raced).toBe(true);
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
+      expect(s.git(s.work, "show", `${r.line}:other.txt`)).toBe("theirs");
+      expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("new");
+    } finally { s.done(); }
+  }, T);
+
+  test("a failing before-merge step lands nothing (exit 2)", async () => {
+    const s = setup();
+    try {
+      s.profile("echo 'typecheck failed' >&2; exit 4");
+      const main = s.main();
+      const head = s.branch("api/route.ts", "export {}\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("before-merge step convex failed");
+      expect(s.originMain()).toBe(main);
+    } finally { s.done(); }
+  }, T);
+
+  test("a commit main already holds is landed: exit 0 with its sha, nothing pushed again", async () => {
+    const s = setup();
+    try {
+      const head = s.main();
+      const r = await s.land(head);
+      expect(r).toEqual({ code: 0, line: head });
+      expect(s.posts.map((p) => p.path)).not.toContain("/cli/repo-lease");
+    } finally { s.done(); }
+  }, T);
+
+  test("no commit to land refuses (exit 2)", async () => {
+    const s = setup();
+    try {
+      expect((await s.land("")).code).toBe(2);
+      expect((await s.land("abc")).line).toContain("not a full sha");
+    } finally { s.done(); }
+  }, T);
+
+  // A wait in line keeps exit 4 so the flow asks again straight away with its kept place, before the server's minute
+  // of grace runs out; sent round the rebase and check first, it rejoined at the back of the line (ct-112910).
+  test("as a ship command, a conflict goes back round (exit 3); a wait in line, landed and refused stay as they are", () => {
+    expect(landExit({ code: 1, line: "conflicts" })).toEqual({ code: 3, line: "conflicts" });
+    expect(landExit({ code: 4, line: "still in line" })).toEqual({ code: 4, line: "still in line" });
+    expect(landExit({ code: 0, line: "abc" })).toEqual({ code: 0, line: "abc" });
+    expect(landExit({ code: 2, line: "refused" })).toEqual({ code: 2, line: "refused" });
+  });
+});
+
+describe("cast ship land tells the role that guards the files it lands", () => {
+  const notify = `[[ship.notify]]\nrole = "prompting"\npaths = ["prompts/**"]\n`;
+  const answer = (s: ReturnType<typeof setup>) => {
+    s.answers["/cli/teams/projects"] = () => ({ projects: [], mappings: [] });
+    s.answers["/cli/workflows/workspace-facts"] = () => null;
+    s.answers["/cli/org/roles"] = () => ({ roles: [{ _id: "role_prompting", handle: "prompting" }], people: [] });
+    s.answers["/cli/role/wake"] = () => ({ short_id: "jx7role" });
+  };
+
+  test("a landing that changes a guarded path sends the role one message with the landed sha and the change's session", async () => {
+    const s = setup();
+    try {
+      answer(s);
+      s.onMain({ ".codecast/workspace.toml": notify });
+      const head = s.branch("prompts/broker.njk", "v2\n");
+      writeFileSync(join(s.runDir, "change.json"), JSON.stringify({ source: "session", session: "jx7land", base: s.main(), tip: head, branch: "change", worktree: s.work, paths: ["prompts/broker.njk"], shared: [], held: [] }));
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      const wakes = s.posts.filter((p) => p.path === "/cli/role/wake");
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0].body.role_id).toBe("role_prompting");
+      expect(wakes[0].body.message).toContain(r.line);
+      expect(wakes[0].body.message).toContain("- prompts/broker.njk");
+      expect(wakes[0].body.message).toContain("Edits by: jx7land");
+    } finally { s.done(); }
+  }, T);
+
+  test("a landing that touches no guarded path sends nothing", async () => {
+    const s = setup();
+    try {
+      answer(s);
+      s.onMain({ ".codecast/workspace.toml": notify });
+      const head = s.branch("feature.txt", "new\n");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      expect(s.posts.filter((p) => p.path === "/cli/role/wake" || p.path === "/cli/org/roles")).toEqual([]);
+    } finally { s.done(); }
+  }, T);
+});

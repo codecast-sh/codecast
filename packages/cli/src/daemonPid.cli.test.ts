@@ -4,7 +4,16 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { version } from "../package.json";
+import { getVersion } from "./cliVersion";
+import { loadScaledMs } from "./test-helpers/machineLoad.js";
+
+// What the CLI under test reports as its own version: a current daemon is one that wrote the same.
+const version = getVersion();
+
+// A bound on a hang, not on speed: the CLI under test boots from source in about a second when the
+// machine is idle, and took past a fixed 15s on the release Mac while change runs loaded it, which
+// failed three release cuts on Dec 20 (dp-7608, dp-7611, dp-7624) with nothing wrong in the code.
+const cliTimeoutMs = Math.max(60_000, loadScaledMs(15_000));
 
 const roots: string[] = [];
 const cli = fileURLToPath(new URL("./main.ts", import.meta.url));
@@ -80,6 +89,8 @@ globalThis.fetch = async (url, init) => {
   events.push({ kind: "request", pathname, body: JSON.parse(String(init.body)) });
   return Response.json({ short_id: "jx7test", state: "Sandbox boot verified", status: "done" });
 };
+// A compiled CLI carries its build id; one run from source has none and never bounces.
+globalThis.CODECAST_DAEMON_BUILD_ID = "cli-build";
 process.argv = [process.execPath, ${JSON.stringify(cli)}, "state", "show", "jx7test", "--json"];
 await import(${JSON.stringify(cli)});
 `);
@@ -95,9 +106,10 @@ await import(${JSON.stringify(cli)});
     },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 15_000,
+    timeout: cliTimeoutMs,
   });
-  expect(result.status, `${result.error ?? ""}\n${result.stderr}\n${result.stdout}\n${readFileSync(eventsFile, "utf8")}`).toBe(0);
+  const eventsSeen = existsSync(eventsFile) ? readFileSync(eventsFile, "utf8") : "(no events.json: the CLI was killed before it exited)";
+  expect(result.status, `${result.error ?? ""}\n${result.stderr}\n${result.stdout}\n${eventsSeen}`).toBe(0);
   if (mode === "launchd") expect(existsSync(pidFile)).toBe(false);
   else expect(readFileSync(pidFile, "utf8")).toBe("1234\n");
   const events = JSON.parse(readFileSync(eventsFile, "utf8"));
@@ -115,7 +127,7 @@ await import(${JSON.stringify(cli)});
   expect(events.filter((event: { kind: string; pathname: string }) => event.kind === "request" && event.pathname === "/cli/sessions/state/get")).toEqual([
     { kind: "request", pathname: "/cli/sessions/state/get", body: { api_token: "test-only-token", session: "jx7test" } },
   ]);
-}, 20_000);
+}, cliTimeoutMs + 5_000);
 
 test.skipIf(process.platform === "win32")("release builder stops before compiling when the PID regressions fail", () => {
   const root = mkdtempSync(join(tmpdir(), "codecast-pid-release-"));
@@ -134,8 +146,8 @@ test.skipIf(process.platform === "win32")("release builder stops before compilin
     env: { PATH: `${bin}${delimiter}${process.env.PATH}`, PID_RELEASE_TRACE: trace, HOME: root },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 5_000,
+    timeout: cliTimeoutMs,
   });
   expect(result.status, `${result.error ?? ""}\n${result.stderr}`).toBe(37);
   expect(readFileSync(trace, "utf8")).toBe("test src/daemonPid.test.ts src/daemonPid.cli.test.ts\n");
-});
+}, cliTimeoutMs + 5_000);

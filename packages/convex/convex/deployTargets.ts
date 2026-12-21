@@ -25,23 +25,30 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { requireTeamMembership } from "./lib/access";
-import { workspaceGrantsAccess } from "./lib/accessKeys";
+import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 import { normalizeRepository } from "./lib/gitRefs";
-import { deployTeamFor, findDeployTeam } from "./changesDeploy";
+import { deployWorkspaceFor, findDeployTeam } from "./changesDeploy";
 import { resolveTeamForRepository } from "./githubWebhooks";
-import { recordDeployMarker } from "./deploys";
+import { LIVE_READER_SOURCE, recordDeployMarker } from "./deploys";
 import { lineDeployTargets } from "./deployCarries";
 import {
   DEPLOY_TARGET_NAME_RE,
+  canRedeploySha,
+  commitRowFiles,
   commitTouchesTarget,
+  isLiveVersionBump,
+  MAX_DEPLOY_DEADLINE_MS,
   readJsonLive,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
-import { checkSuiteCi, ciOf, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, ciOf, deliveredCi, greenCommitHolding, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
+import { lastTriedDeploy, targetSending } from "./deploySendHold";
 export { requestTargetDeployCore };
+import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
+import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
 import { guardedFetch, RefusedHostError } from "./lib/guardedFetch";
 
@@ -60,18 +67,22 @@ const targetValidator = v.object({
   rollback: v.optional(v.string()),
   policy: v.union(v.literal("press"), v.literal("release"), v.literal("auto")),
   paths: v.array(v.string()),
+  unless: v.optional(v.array(v.string())),
   ship_stage: v.optional(v.union(v.literal("before_push"), v.literal("after_push"), v.literal("press"))),
   workflow: v.optional(v.string()),
+  rollback_inputs: v.optional(v.record(v.string(), v.string())),
+  ci_workflow: v.optional(v.string()),
+  machine: v.optional(v.string()),
+  standby: v.optional(v.array(v.string())),
+  fallback_workflow: v.optional(v.string()),
+  deadline: v.optional(v.number()),
+  start: v.optional(v.literal("merge")),
 });
 
-/** The team a CLI call means: the one it names (a member), else the repository's (deployTeamFor). */
-export async function teamFor(ctx: any, userId: Id<"users">, repository: string, teamId?: Id<"teams">): Promise<Id<"teams">> {
-  if (teamId) {
-    await requireTeamMembership(ctx, userId, teamId);
-    return teamId;
-  }
-  return await deployTeamFor(ctx, userId, repository);
-}
+// Where a published target runs, and which machines take a send it cannot.
+import { placeStandby, placeTarget } from "./deploySenders";
+import { teamFor } from "./lib/repoTeam";
+export { teamFor };
 
 // ── publish ──────────────────────────────────────────────────────────────────
 
@@ -110,8 +121,13 @@ export const publish = mutation({
       if (declared.has(name)) throw new Error(`target ${name} is declared twice`);
       declared.add(name);
       if (t.workflow && args.targets.some((o) => o !== t && o.workflow === t.workflow)) throw new Error(`target ${name}: workflow ${t.workflow} is named by another target; a run of it is one deploy of one target`);
+      if (t.fallback_workflow && args.targets.some((o) => o.workflow === t.fallback_workflow || (o !== t && o.fallback_workflow === t.fallback_workflow))) throw new Error(`target ${name}: fallback_workflow ${t.fallback_workflow} is named by another target; a run of it is one deploy of one target`);
       const readerRefusal = t.live.kind === "json" ? liveReaderUrlRefusal(t.live.url) : null;
       if (readerRefusal) throw new Error(`target ${name}: ${readerRefusal}`);
+      if (t.deadline !== undefined && !(t.deadline > 0 && t.deadline <= MAX_DEPLOY_DEADLINE_MS)) throw new Error(`target ${name}: deadline ${t.deadline} ms is not between 0 and 24h`);
+      const row = existing.find((r) => r.name === name);
+      const from = { device_id: args.device_id, root: args.root };
+      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, row, from) : from;
       const fields = {
         command: t.command,
         runs: t.runs,
@@ -119,17 +135,28 @@ export const publish = mutation({
         rollback: t.rollback,
         policy: t.policy,
         paths: t.paths,
+        unless: t.unless,
         ship_stage: t.ship_stage,
         workflow: t.workflow,
-        device_id: args.device_id,
-        root: args.root,
+        rollback_inputs: t.rollback_inputs,
+        ci_workflow: t.ci_workflow,
+        machine: placed.machine,
+        device_id: placed.device_id,
+        root: placed.root,
+        standby: t.runs === "here" ? placeStandby(t.standby, row?.standby, from, placed) : undefined,
+        // A publish without the key (an older cast reads past it) keeps it; `fallback_workflow = ""` clears it.
+        fallback_workflow: t.runs !== "here" ? undefined : t.fallback_workflow === undefined ? row?.fallback_workflow : t.fallback_workflow || undefined,
+        deadline: t.deadline,
+        start: t.start,
       };
-      const row = existing.find((r) => r.name === name);
       if (row) {
         const changed = JSON.stringify(Object.entries(fields).map(([k, val]) => [k, (row as any)[k]])) !== JSON.stringify(Object.entries(fields).map(([k, val]) => [k, val])) || !!row.retired_at;
         // A changed reader reads afresh.
         const readerChanged = JSON.stringify(row.live) !== JSON.stringify(t.live);
-        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: userId, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}) });
+        // A send runs on the target's machine as its publisher, and only the machine's owner can send it commands: a target
+        // left on another person's machine keeps that person as its publisher.
+        const publisher = placed.kept && row.publisher_user_id ? row.publisher_user_id : userId;
+        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}) });
         out.push({ name, changed });
       } else {
         await ctx.db.insert("deploy_targets", { workspace, team_id: teamId, repository, name, ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: userId, published_at: now, updated_at: now });
@@ -151,29 +178,43 @@ export const ciForCommits = query({
     const repository = repositoryArg(args.repository);
     const out = [];
     for (const sha of args.shas.slice(0, 100)) {
-      const ci = await ciOf(ctx, repository, sha);
+      const ci = await ciOf(ctx, teamKey(args.team_id), repository, sha);
       out.push({ sha, state: ci.state, url: ci.url, runs: ci.runs });
     }
     return out;
   },
 });
 
-/** Every deploy target of a team: live, going out, history and the waiting queue grouped by session (DP12). */
+/**
+ * Every deploy target of a workspace (a team's, or a person's own): live, going out, history and the waiting queue
+ * grouped by session (DP12). Names a team, a workspace, or only a repository (its team's).
+ */
 export const view = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), repository: v.optional(v.string()), target: v.optional(v.string()) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), workspace: v.optional(v.string()), repository: v.optional(v.string()), target: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
-    if (!args.team_id && !args.repository) throw new Error("Name a team or a repository");
+    if (args.team_id && args.workspace) throw new Error("Name a team or a workspace, not both");
+    if (!args.team_id && !args.workspace && !args.repository) throw new Error("Name a team, a workspace or a repository");
     // A repository none of the caller's teams works on has no targets they can see; a
     // flow's deploy wait polls this, so an empty answer lets it pass instead of retrying a throw.
-    const teamId = args.team_id ?? (await findDeployTeam(ctx, userId, repositoryArg(args.repository!)));
-    if (!teamId) return { targets: [] };
-    const workspace = teamKey(teamId);
-    if (!(await workspaceGrantsAccess(ctx, userId, workspace))) return { targets: [] };
+    const named = args.workspace ? null : args.team_id ?? (await findDeployTeam(ctx, userId, repositoryArg(args.repository!)));
+    const workspace = args.workspace ?? (named ? teamKey(named) : null);
+    if (!workspace || !(await workspaceGrantsAccess(ctx, userId, workspace))) return { targets: [] };
+    const ws = parseWorkspaceKey(workspace);
+    const teamId = ws?.type === "team" ? ws.teamId : null;
     const rows = (await targetRows(ctx, workspace, args.repository ? repositoryArg(args.repository) : undefined)).filter((r) => !args.target || r.name === args.target);
+    // A personal workspace has no pause controls: pausing is a team's.
+    const holder = teamId ? await pauseHolderOf(ctx, userId, teamId) : null;
     const targets = [];
-    for (const t of rows) targets.push(await targetState(ctx, t));
-    return { team_id: teamId, targets };
+    for (const t of rows) targets.push(await targetState(ctx, t, userId, !!holder));
+    // Production's controls, once per repository (DP17): its standing pause and whether the viewer may pause, lift
+    // and roll back.
+    const productions: Array<{ repository: string; pause: DeployPauseView | null; can_pause: boolean; can_lift: boolean }> = [];
+    for (const repository of new Set(rows.map((t) => t.repository))) {
+      const p = await activePauseOf(ctx, workspace, repository);
+      productions.push({ repository, pause: p ? await pauseViewOf(ctx, p) : null, can_pause: !!holder, can_lift: !!p && !!holder && mayLift(p, holder) });
+    }
+    return { team_id: teamId, targets, productions };
   },
 });
 
@@ -212,7 +253,9 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
     if (cut != null) patch.cut_at = cut;
   }
   let previous = d.previous_sha ?? null;
-  if (!previous) {
+  // The version live before it: that release's own version bump, committed after its cut, is not among its commits.
+  let previousVersion: string | undefined;
+  if (!previous || !d.commits?.length) {
     // The live deploys created just before this one, however far back it is.
     const earlier: Doc<"deploys">[] = await ctx.db
       .query("deploys")
@@ -221,14 +264,15 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
       .take(30);
     // The deploy that went live last before it.
     const before = liveDeployOf(earlier.filter((x) => x._id !== d._id && x.sha && (x.live_at ?? x.created_at) <= (d.live_at ?? d.created_at)), { repository: d.repository });
-    if (before?.sha && before.sha !== d.sha) previous = patch.previous_sha = before.sha;
+    if (!previous && before?.sha && before.sha !== d.sha) previous = patch.previous_sha = before.sha;
+    if (before?.sha === previous) previousVersion = before?.version;
   }
   if (!d.commits?.length && previous) {
     const t = (await targetRows(ctx, d.workspace, d.repository)).find((r) => r.name === d.target);
     const range = await mainCommitsAfter(ctx, d.repository!, previous, d.sha);
     if (range.known) {
       const commits = await deployCommitsOf(ctx, range.commits
-        .filter((c) => commitTouchesTarget(t?.paths ?? [], (c.files ?? []).map((f) => f.filename)))
+        .filter((c) => commitTouchesTarget(t ?? { paths: [] }, commitRowFiles(c)) && !(t && isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, previousVersion)))
         .reverse()
         .slice(0, COMMITS_MAX));
       if (commits.length) patch.commits = commits;
@@ -273,23 +317,50 @@ export const forDeploy = query({
 });
 
 /**
- * Targets that go out by themselves (policy auto): a deploy of main's head is
- * asked for, as the target's publisher, when commits wait, nothing is going
- * out, CI on the newest waiting commit is green, and the last deploy did not
- * fail on that same head.
+ * Targets that go out by themselves (policy auto): while commits wait and nothing is going out, the newest waiting
+ * commit whose deciding CI passed (the target's `ci_workflow`: our runner, a workflow, or all of GitHub's) is asked
+ * for at that exact sha, as the target's publisher; a commit with no run of its own takes the run of the push that
+ * delivered it and goes out at that push's head (deliveredCi). A newer commit still running or red holds nothing back: the last
+ * green one goes. When the deciding CI is a runner, the newest main commit after the oldest waiting one that passed goes,
+ * though it touches none of the target's paths (greenCommitHolding). A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
+ * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
+ * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
+ * every older one, never a newer commit that passes after it; one that failed before it dispatched anything holds
+ * nothing (lastTriedDeploy). Nothing is asked while the target's own last send on its machine
+ * has not ended (targetSending), so a target's sends never pile up.
+ *
+ * A target that starts at merge (`start = "merge"`) goes before its verdict: the newest waiting commit whose CI is
+ * running or passed (not failed, not infra) is sent at once, and its send waits for the verdict itself. One send at
+ * a time, as for every target.
  */
-export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
+export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
-  const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").take(500)).filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && r.device_id && r.root);
+  const all: Doc<"deploy_targets">[] = await (repository ? ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)) : ctx.db.query("deploy_targets")).take(500);
+  const rows = all.filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && r.device_id && r.root);
   for (const t of rows) {
+    if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
+    const bySha = canRedeploySha(t);
+    const merge = t.start === "merge" && bySha;
     if (s.open || !s.queue.known || !s.queue.commits) continue;
-    const newest = s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at)[0];
-    if (newest?.ci !== "passed") { out.push({ target: t.name, why: `CI on ${newest?.sha.slice(0, 7)} is ${newest?.ci}` }); continue; }
-    const last = s.history[0];
-    if (last?.status === "failed" && (last.created_at >= newest.at)) { out.push({ target: t.name, why: `${last.short_id} failed on this head` }); continue; }
+    const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
+    const pick = merge ? waiting.find((c) => c.ci === "running" || c.ci === "passed") ?? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha))
+      : bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
+    if (!pick) { out.push({ target: t.name, why: merge ? `no waiting commit's CI is running or passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
+    const { last, cooling } = await lastTriedDeploy(ctx, s.history);
+    // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer. A commit that is not
+    // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that
+    // touches none of its paths) is placed by its own place on main; no commit at all (a send that failed before it
+    // reported) is placed by when the deploy was asked for: after the pick landed, it carried the pick or something newer.
+    const failedAt = last?.status !== "failed" ? undefined
+      : last.sha === pick.sha ? pick.at
+      : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
+    if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
+    if (cooling) { out.push({ target: t.name, why: cooling }); continue; }
+    const sending = await targetSending(ctx, t);
+    if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }
     try {
-      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository });
+      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, auto: true, ...(bySha ? { sha: (pick as { send?: string }).send ?? pick.sha } : {}) });
       out.push({ target: t.name, deploy: asked.short_id });
     } catch (err) {
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });
@@ -298,7 +369,7 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
   return out;
 }
 
-export const autoDeployTargets = internalMutation({ args: {}, handler: async (ctx) => autoDeployTargetsCore(ctx) });
+export const autoDeployTargets = internalMutation({ args: { repository: v.optional(v.string()) }, handler: async (ctx, args) => autoDeployTargetsCore(ctx, args.repository) });
 
 // ── a ship pass (DP11) ───────────────────────────────────────────────────────
 
@@ -341,12 +412,11 @@ export const recordShipPass = mutation({
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
     const repository = repositoryArg(args.repository);
-    const teamId = await teamFor(ctx, userId, repository, args.team_id);
-    const workspace = teamKey(teamId);
+    const { workspace, teamId } = await deployWorkspaceFor(ctx, userId, repository, args.team_id);
     const now = Date.now();
     const passId = await ctx.db.insert("ship_passes", {
       workspace,
-      team_id: teamId,
+      ...(teamId ? { team_id: teamId } : {}),
       repository,
       user_id: userId,
       ...(args.device_id ? { device_id: args.device_id } : {}),
@@ -374,7 +444,7 @@ export const recordShipPass = mutation({
       if (step.target && sha) {
         deploy = await recordDeployMarker(ctx, {
           workspace,
-          team_id: teamId,
+          ...(teamId ? { team_id: teamId } : {}),
           target: step.target,
           sha,
           repository,
@@ -435,7 +505,7 @@ export const recordLiveRead = internalMutation({
       sha: args.sha,
       ...(args.version ? { version: args.version } : {}),
       repository: t.repository,
-      source: "live reader",
+      source: LIVE_READER_SOURCE,
       ...(t.live.kind === "json" ? { url: t.live.url } : {}),
       at: now,
     });
@@ -521,10 +591,10 @@ export const reportMainCommits = mutation({
   },
 });
 export const backfillCi = internalMutation({
-  args: { team_id: v.id("teams"), rows: v.array(v.object({ repository: v.string(), sha: v.string(), name: v.string(), kind: v.union(v.literal("workflow"), v.literal("suite")), run_id: v.optional(v.string()), status: v.string(), conclusion: v.optional(v.string()), url: v.optional(v.string()), started_at: v.number() })) },
+  args: { team_id: v.id("teams"), rows: v.array(v.object({ repository: v.string(), sha: v.string(), name: v.string(), kind: v.union(v.literal("workflow"), v.literal("suite")), run_id: v.optional(v.string()), path: v.optional(v.string()), status: v.string(), conclusion: v.optional(v.string()), url: v.optional(v.string()), started_at: v.number() })) },
   handler: async (ctx, args) => {
     let n = 0;
-    for (const r of args.rows) if (await recordCommitCi(ctx, r, args.team_id)) n++;
+    for (const r of args.rows) if (await recordCommitCi(ctx, r, args.team_id, { backfill: true })) n++;
     return n;
   },
 });

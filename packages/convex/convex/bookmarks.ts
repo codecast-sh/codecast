@@ -153,7 +153,7 @@ export const createFromCLI = mutation({
 
     const messages = await ctx.db
       .query("messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation._id))
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation._id))
       .collect();
 
     const sortedMessages = messages.sort((a, b) => a.timestamp - b.timestamp);
@@ -251,7 +251,7 @@ export const listFromCLI = mutation({
 
       const messages = await ctx.db
         .query("messages")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation._id))
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation._id))
         .collect();
       const sortedMessages = messages.sort((a, b) => a.timestamp - b.timestamp);
       const messageIndex = sortedMessages.findIndex((m) => m._id.toString() === message._id.toString()) + 1;

@@ -106,9 +106,13 @@ async function castFlow(cwd: string, args: string[], defaultFlow: string | null 
       throw new Error(`not asked: ${route}`);
     },
     callingSession: () => undefined,
+    subjectSession: async () => undefined,
     realCwd: () => cwd,
     readWorkspace: async (team) => ({ kind: "team", teamId: team ?? "active" }),
-    directoryTeam: async () => { mappedReads++; return mapped ? "dir" : null; },
+    directoryWorkspace: async () => {
+      mappedReads++;
+      return mapped ? { ws: { kind: "team", teamId: "dir" }, ownsDefault: true, personal: false } : { ws: { kind: "team", teamId: "active" }, ownsDefault: false, personal: false };
+    },
     writeWorkspace: async () => ({ kind: "team", teamId: "active" }),
     requireFlows: async (ws) => void gated.push(ws.kind === "team" ? ws.teamId : null),
   };
@@ -133,23 +137,25 @@ async function castFlow(cwd: string, args: string[], defaultFlow: string | null 
 describe("cast flow run with no flow named", () => {
   test("runs the workspace's default and says so (--dry-run)", async () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], "ship-now");
-    expect(r.err).toContain("No flow named: running ship-now, the workspace's default");
+    expect(r.err).toContain("Running ship-now, the workspace's default flow");
+    expect(r.err).not.toContain("No flow named");
     expect(r.out).toMatch(/^Ship now: Review\non branch feature, bound to a new task "Run feature through Ship now"/);
   });
 
   test("runs Change when the workspace set no default", async () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], null);
-    expect(r.err).toContain("running change, the workspace's default");
-    expect(r.out).toContain("on branch feature");
+    expect(r.err).toContain("Running change, the workspace's default flow");
+    // Its stages as the picker and run card name them, never every station its segments expand into.
+    expect(r.out).toMatch(/^Ship: PR → CI \+ Review → Merge → Deploy → Live\non branch feature/);
   });
 
   test("reads the default of the team this directory is mapped to, as session start does, not the active team's", async () => {
     const root = repo();
     const here = await castFlow(root, ["run", "--branch", "feature", "--dry-run"], "ship-now", "change");
     expect(here.poolReads).toEqual(["dir"]);
-    expect(here.err).toContain("running ship-now, the workspace's default");
+    expect(here.err).toContain("Running ship-now, the workspace's default flow");
     const named = await castFlow(root, ["run", "--branch", "feature", "--dry-run", "--team", "active"], "ship-now", "change");
-    expect(named.err).toContain("running change, the workspace's default");
+    expect(named.err).toContain("Running change, the workspace's default flow");
   });
 
   test("checks Flows is on in the team whose pool it reads: the mapped one, not the active one", async () => {
@@ -162,13 +168,13 @@ describe("cast flow run with no flow named", () => {
   test("an unmapped folder reads the active team's pool but takes no team's default, as session start names none", async () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], "ship-now", "ship-now", false);
     expect(r.poolReads).toEqual(["active"]);
-    expect(r.err).toContain("running change, the workspace's default");
+    expect(r.err).toContain("Running change, the workspace's default flow");
   });
 
   test("a mapped team's own published default runs nameless, and ls, show and a named run all find it", async () => {
     const root = repo();
     const nameless = await castFlow(root, ["run", "--branch", "feature", "--dry-run"], "dir-ship", "change");
-    expect(nameless.err).toContain("running dir-ship, the workspace's default");
+    expect(nameless.err).toContain("Running dir-ship, the workspace's default flow");
     expect(nameless.out).toMatch(/^Dir ship: Review\n/);
     const named = await castFlow(root, ["run", "dir-ship", "--branch", "feature", "--dry-run"], "dir-ship", "change");
     expect(named.code).toBeNull();
@@ -188,13 +194,13 @@ describe("cast flow run with no flow named", () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], new Error("network down"));
     expect(r.code).toBe(1);
     expect(r.err).toContain("Could not read the workspace's flows, so its default flow is unknown (network down): name the flow to run (cast flow ls)");
-    expect(r.err).not.toContain("No flow named");
+    expect(r.err).not.toContain("the workspace's default flow");
     expect(r.out).toBe("");
   });
 
   test("a workspace whose default is the retired Quick runs Change", async () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], "quick-change");
-    expect(r.err).toContain("running change, the workspace's default");
+    expect(r.err).toContain("Running change, the workspace's default flow");
     expect(r.out).toContain("on branch feature");
   });
 
@@ -214,12 +220,12 @@ describe("cast flow run with no flow named", () => {
     expect([shown.code, shown.err]).toEqual([1, retired]);
     expect((await castFlow(root, ["ls"], null, null, true, [STORED_QUICK])).out).not.toContain("quick-change");
     const nameless = await castFlow(root, ["run", "--branch", "feature", "--dry-run"], "quick-change", null, true, [STORED_QUICK]);
-    expect(nameless.err).toContain("running change, the workspace's default");
+    expect(nameless.err).toContain("Running change, the workspace's default flow");
   });
 
   test("a flow named still runs that flow, and says nothing of the default", async () => {
     const r = await castFlow(repo(), ["run", "change", "--branch", "feature", "--dry-run"], "ship-now");
-    expect(r.err).not.toContain("No flow named");
+    expect(r.err).not.toContain("the workspace's default flow");
     expect(r.out).not.toContain("Ship now");
     expect(r.out).toContain("on branch feature");
   });
@@ -243,5 +249,11 @@ describe("session start's <flows> line", () => {
     const none = await flowsLine(root, [], null);
     expect(none).toContain("the default is change (");
     expect(none).toContain("`cast flow run` sends this session's own edits through the default");
+  });
+
+  test("asks the session to improve the flow it ships through", async () => {
+    const line = await flowsLine(repo(), [], null);
+    expect(line).toContain("the flow it ships through is part of the work");
+    expect(line).toContain("`cast flow edit`");
   });
 });

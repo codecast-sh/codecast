@@ -8,6 +8,8 @@ import { SEGMENT_SEP, retiredFlowLine, segmentTopOf } from "@codecast/shared/con
 import { Parser, tokenize, inlineRef, isStopExit, mentionsFailure, shapeOf, type Attr, type RawGraph, type ReadFile } from "./rawGraph";
 import { VARIANT_KEYS, applyOverrides, variantEdits, withGuides } from "./variantEdits";
 import { teamFlowFile } from "./teamFlowIndex";
+import { machineSlotProblem } from "../machineSlot.js";
+import { PRESENTER_SUBAGENT, subagentName } from "./subagents";
 
 export type { ReadFile };
 const readDisk: ReadFile = (abs) => (fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null);
@@ -74,7 +76,27 @@ export function parseWorkflowSource(src: string, dir?: string, opts: ParseOption
     }
   }
   if (sources.size) graph.sources = [...sources];
+  if (raw.shipped?.length) graph.shipped = raw.shipped;
   return graph;
+}
+
+/** A brief or script still written as a relative file reference: the parser found no file at it, so it is not the text. */
+const unresolvedRef = (v: unknown): v is string => typeof v === "string" && /^@\S+$/.test(v) && !path.isAbsolute(v.slice(1));
+
+/**
+ * The station files a graph's own source names with `@file`: each station by the id it runs under (a fill's steps under
+ * their slot), the field, and the path as written, relative to the graph's file. Neither a base it extends nor a segment
+ * it names is read.
+ */
+export function stationFileRefs(src: string): Array<{ node: string; field: "prompt" | "script"; rel: string }> {
+  const raw = new Parser(tokenize(src)).parseRaw();
+  const out: Array<{ node: string; field: "prompt" | "script"; rel: string }> = [];
+  const add = (nodes: RawGraph["nodes"], prefix: string) => {
+    for (const [id, a] of nodes) for (const field of ["prompt", "script"] as const) if (unresolvedRef(a[field])) out.push({ node: `${prefix}${id}`, field, rel: String(a[field]).slice(1) });
+  };
+  add(raw.nodes, "");
+  for (const [slot, fill] of raw.fills ?? []) add(fill.nodes, `${slot}${SEGMENT_SEP}`);
+  return out;
 }
 
 /** The base a graph's source names with `extends`, as written. */
@@ -85,6 +107,8 @@ export function graphExtends(src: string): string | undefined {
 
 function loadRaw(src: string, dir: string | undefined, read: ReadFile, chain: string[], resolve: ResolveFlow = resolveFlowSource): RawGraph {
   const raw = new Parser(tokenize(src)).parseRaw();
+  const shipped = shippedSlugOf(src, raw);
+  if (shipped) raw.shipped = [shipped];
   if (dir) {
     // `@file` against the file that wrote it, so a base's stations keep reading the base's files.
     for (const attrs of raw.nodes.values()) {
@@ -106,23 +130,40 @@ function loadRaw(src: string, dir: string | undefined, read: ReadFile, chain: st
     }
     return raw;
   }
-  // A file beside this one, else a flow by name (the repo's, then a shipped one).
-  const asFile = dir ? path.resolve(dir, String(ext)) : null;
+  const found = findBase(String(ext), src, dir, read, chain[chain.length - 1], resolve, here);
+  const key = found.file ?? `flow:${ext}`;
+  if (chain.includes(key)) throw new Error(`${here}: extends="${ext}" comes back to itself`);
+  const base = loadRaw(found.src, found.dir, read, [...chain, key], resolve);
+  return inherit(base, raw, key, here);
+}
+
+/**
+ * The base `extends="<ext>"` names: a file beside the graph, else a flow by name (the repo's, then a shipped one).
+ * `self` is the file whose text `src` is, when the caller knows it.
+ */
+function findBase(ext: string, src: string, dir: string | undefined, read: ReadFile, self: string | undefined, resolve: ResolveFlow, here: string): FlowSource {
+  const asFile = dir ? path.resolve(dir, ext) : null;
   const fileSrc = asFile ? read(asFile) : null;
+  if (fileSrc !== null) return { src: fileSrc, dir: path.dirname(asFile!), file: asFile! };
   // A repo's `change.cast` that extends "change" means the flow it shadows, never itself.
-  const self = chain[chain.length - 1];
-  const bySlug = /^[\w-]+$/.test(String(ext));
+  const bySlug = /^[\w-]+$/.test(ext);
   // Callers that parse a source with only its directory name no file: the file whose text this is, is this file.
   const notSelf: ReadFile = (abs) => {
     const text = read(abs);
     return bySlug && (abs === self || text === src) ? null : text;
   };
-  const found: FlowSource | null = fileSrc !== null ? { src: fileSrc, dir: path.dirname(asFile!), file: asFile! } : resolve(String(ext), dir, notSelf);
-  if (!found) throw new Error(`${here}: extends="${ext}": ${(bySlug && retiredFlowLine(String(ext))) || `no graph at ${asFile ?? ext}, and no flow of that name in the pool`}`);
-  const key = found.file ?? `flow:${ext}`;
-  if (chain.includes(key)) throw new Error(`${here}: extends="${ext}" comes back to itself`);
-  const base = loadRaw(found.src, found.dir, read, [...chain, key], resolve);
-  return inherit(base, raw, key, here);
+  const found = resolve(ext, dir, notSelf);
+  if (!found) throw new Error(`${here}: extends="${ext}": ${(bySlug && retiredFlowLine(ext)) || `no graph at ${asFile ?? ext}, and no flow of that name in the pool`}`);
+  return found;
+}
+
+/** The graph a source's `extends` names, parsed whole, found the way the parser finds it; undefined when it extends none. */
+export function parseWorkflowBase(src: string, dir?: string, file?: string, opts: ParseOptions = {}): WorkflowGraph | undefined {
+  const ext = graphExtends(src);
+  if (ext === undefined) return undefined;
+  const read = opts.read ?? readDisk;
+  const found = findBase(ext, src, dir, read, file, opts.resolveFlow ?? resolveFlowSource, file ?? "graph");
+  return parseWorkflowSource(found.src, found.dir, { ...opts, read }, found.file);
 }
 
 /** `child` written on top of `base` (parseWorkflowSource names the rules). */
@@ -165,6 +206,7 @@ function inherit(base: RawGraph, child: RawGraph, baseFile: string, here: string
     nodes,
     edges: [...base.edges.filter((e) => !routed.has(e.from) && !removed.has(e.from) && !removed.has(e.to)), ...child.edges],
     files: [...(path.isAbsolute(baseFile) ? [baseFile] : []), ...base.files],
+    shipped: [...new Set([...(base.shipped ?? []), ...(child.shipped ?? [])])],
     fills: new Map([...(base.fills ?? [])].filter(([id]) => !removed.has(id)).concat([...(child.fills ?? [])])),
     overrides,
     // What the base gated or took off stays so down a chain; edits are this file's own (cast flow show reads them against its base).
@@ -184,6 +226,7 @@ function buildGraph(raw: RawGraph): WorkflowGraph {
   if (a.join_policy) graph.join_policy = a.join_policy as string;
   if (a.stack) graph.stack = String(a.stack);
   if (a.on_failure === "stop") graph.on_failure = "stop";
+  if (a.machine_owner) graph.machine_owner = String(a.machine_owner).trim();
   if (a.serves) graph.serves = [...new Set(String(a.serves).split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean))];
   if (a.kind === "segment" || a.kind === "line") graph.kind = a.kind;
   if (a.label) graph.label = String(a.label);
@@ -222,7 +265,9 @@ export function resolveFlowSource(slug: string, dir: string | undefined, read: R
       const f = path.join(d, ".codecast", "flows", `${name}.cast`);
       const text = read(f);
       if (text !== null) return { src: text, dir: path.dirname(f), file: f };
-      if (path.dirname(d) === d) break;
+      // A checkout's flows are its own: a worktree nested in another checkout (.codecast/worktrees/<name>) never reads
+      // the outer one's, whose `change.cast` would otherwise be the base of this one's.
+      if (fs.existsSync(path.join(d, ".git")) || path.dirname(d) === d) break;
     }
   }
   const shipped = Object.prototype.hasOwnProperty.call(BUILTIN_WORKFLOW_TEMPLATES, name) ? BUILTIN_WORKFLOW_TEMPLATES[name] : undefined;
@@ -235,20 +280,46 @@ export function resolveFlowSource(slug: string, dir: string | undefined, read: R
   return team && text !== null ? { src: text, dir: path.dirname(team), file: team } : null;
 }
 
+/**
+ * Whether a graph is built from the shipped flow `slug`, as the parser expands it: the graph itself, a base it
+ * extends, or a segment any of them runs (WorkflowGraph.shipped). A graph that does not parse does not run, so it
+ * reaches nothing.
+ */
+export function reachesShippedFlow(src: string, dir: string | undefined, slug: string, read: ReadFile = readDisk): boolean {
+  try {
+    return !!parseWorkflowSource(src, dir, { read }).shipped?.includes(slug);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The shipped flow a source is, by slug: how a parse knows where a graph came from. Its exact text, or, for the
+ * personal Ship, what any copy of it keeps however it was copied (line endings, a stale sync of the repo's own
+ * template): its `own_results=true` graph attribute, or a station reading the template's own `@personal/` files.
+ */
+function shippedSlugOf(src: string, raw: RawGraph): string | null {
+  for (const [slug, text] of Object.entries(BUILTIN_WORKFLOW_TEMPLATES)) if (text === src) return slug;
+  const ownResults = raw.attrs.own_results === true || raw.attrs.own_results === "true";
+  const readsPersonalFiles = [...raw.nodes.values()].some((a) => ["prompt", "script", "guide"].some((f) => typeof a[f] === "string" && (a[f] as string).startsWith("@personal/")));
+  return ownResults || readsPersonalFiles ? "personal" : null;
+}
+
 const STRING_FIELDS = ["prompt", "script", "doc", "card", "stop", "goal", "guide"];
-const ID_FIELDS = ["asker", "answerer", "retry_target"];
+const ID_FIELDS = ["asker", "answerer", "retry_target", "no_slot", "resume", "subagent_of"];
 
 /**
  * A segment's params (`params="except above=50"`): `$except` in its stations
  * and in its edges' conditions reads the composing node's attribute, else the
  * default written after `=`, else nothing. A value lands in a script as
- * written, so it is held to words and names.
+ * written, so it is held to words and names, or one run variable
+ * (`$review_question`), which the run expands as it expands any other.
  */
 function paramSubstitution(spec: Attr | undefined, given: Record<string, Attr>, who: string): (text: string) => string {
   const values = String(spec ?? "").split(/[\s,]+/).filter(Boolean).map((param) => {
     const [name, ...rest] = param.split("=");
     const value = given[name] === undefined ? rest.join("=") : String(given[name]);
-    if (!/^[\w .,:@/+-]*$/.test(value)) throw new Error(`${who} ${name}="${value}" may hold only words, names and paths`);
+    if (!/^[\w .,:@/+-]*$/.test(value) && !/^\$[A-Za-z_][\w.]*$/.test(value)) throw new Error(`${who} ${name}="${value}" may hold only words, names and paths, or one $variable`);
     return { ref: new RegExp(`\\$${name}(?![\\w.])`, "g"), value };
   });
   return (text) => values.reduce((t, { ref, value }) => t.replace(ref, value), text);
@@ -277,6 +348,7 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
   const nodes = new Map(raw.nodes);
   let edges = [...raw.edges];
   const files = [...raw.files];
+  const shipped = new Set(raw.shipped ?? []);
   for (const [id, attrs] of flowNodes) {
     const fill = fills.get(id);
     // A fill is this graph's own steps: no slug to name it by, read where this graph is read.
@@ -293,6 +365,7 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
       if (found.file) files.push(found.file);
     }
     files.push(...seg.files);
+    for (const s of seg.shipped ?? []) shipped.add(s);
     const slot = typeof attrs.slot === "string" ? attrs.slot : attrs.slot === true ? String(attrs.label ?? id) : null;
     const marks: Record<string, Attr> = { ...(slug ? { segment_flow: slug } : {}), ...(fill ? { segment_generated: true } : {}) };
     const starts = [...seg.nodes].filter(([, a]) => shapeOf(a) === "Mdiamond").map(([sid]) => sid);
@@ -334,7 +407,7 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
         const said = String(a.label ?? sid).replace(/[^\w .,:()-]/g, "");
         const exitId = `${p}${sid}`;
         // A routed stop keeps the segment's words for why, read as $stop_reason by whatever the node routes to.
-        nodes.set(exitId, { shape: "parallelogram", label: said, script: `echo '{"exit": "${sid}"}'${failing ? "; exit 1" : ""}`, segment: id, segment_label: segLabel, ...marks, segment_exit: failing ? "stop" : "done", ...(failing ? { stop: rewrite(String(a.stop)) } : {}) });
+        nodes.set(exitId, { shape: "parallelogram", label: said, script: `echo '{"exit": "${sid}"}'${failing ? "; exit 1" : ""}`, segment: id, segment_label: segLabel, ...marks, segment_exit: failing ? "stop" : "done", ...(failing ? { stop: rewrite(String(a.stop)), ...(a.shared !== undefined ? { shared: a.shared } : {}), ...(copy.resume !== undefined ? { resume: copy.resume } : {}) } : {}) });
         // `<node>.exit` in the node's own conditions reads which exit the segment took.
         const which = (c: string) => c.replace(new RegExp(`(^|[^\\w.])${id}\\.exit\\b`, "g"), `$1${exitId}.json.exit`);
         for (const e of out.filter((e) => (failing ? mentionsFailure(e) : !mentionsFailure(e)))) edges.push({ ...e, from: exitId, ...(e.condition ? { condition: which(e.condition) } : {}) });
@@ -344,9 +417,10 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
     }
     // The node itself is the segment's entry: a step that passes straight on, named for the segment.
     nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, segment_entry: true, ...(slot ? { slot } : {}) });
-    for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}) });
+    // A free_visit names the station its edge spends no visit of, by the name the run gives it.
+    for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}), ...(e.free_visit && inner.includes(e.free_visit) ? { free_visit: rename(e.free_visit) } : {}) });
   }
-  return applyOverrides({ ...raw, nodes, edges, files, fills: undefined });
+  return applyOverrides({ ...raw, nodes, edges, files, shipped: [...shipped], fills: undefined });
 }
 
 /**
@@ -421,9 +495,13 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
         errors.push(gone.has(top)
           ? `${node.id} [${f}="${v}"] names ${v}, and this flow skips ${top}: point ${f} at a station that stays, or stop skipping ${top}`
           : `${node.id} [${f}="${v}"] names no station of this flow`);
-      } else if (gated[top] && top !== segmentTopOf(node.id)) {
+      } else if (gated[top] && top !== segmentTopOf(node.id) && f !== "subagent_of") {
         errors.push(`${node.id} [${f}="${v}"] names ${v}, and ${top} ${runsWhen(top)}: point ${f} at a station that always runs, or drop ${top}'s when=`);
       }
+    }
+    // A brief left as the reference itself would reach the station's agent as its whole brief.
+    for (const f of ["prompt", "script"] as const) {
+      if (unresolvedRef(node[f])) errors.push(`${node.id}'s ${f} is ${node[f]}, and no file is there beside the flow: add ${String(node[f]).slice(1)}, or write the ${f} out`);
     }
     for (const f of ["prompt", "script", "doc", "card", "stop"] as const) {
       const text = node[f];
@@ -457,11 +535,40 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
     }
   }
 
+  // A subagent is a helper its station's session starts, never a step: no route reaches it or leaves it, and it has
+  // instructions of its own (the presenter may add none to the base it reads).
+  for (const node of graph.nodes.values()) {
+    if (!node.subagent_of) continue;
+    if (graph.edges.some((e) => e.from === node.id || e.to === node.id)) errors.push(`${node.id} [subagent_of="${node.subagent_of}"] is a subagent, not a step: take it off every edge`);
+    const parent = graph.nodes.get(node.subagent_of);
+    if (parent && parent.type !== "agent" && parent.type !== "prompt") errors.push(`${node.id} [subagent_of="${node.subagent_of}"]: only a session station's session starts subagents`);
+    if (!node.prompt?.trim() && subagentName(node.id) !== PRESENTER_SUBAGENT) errors.push(`${node.id} [subagent_of="${node.subagent_of}"] has no prompt: write what the subagent does`);
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(subagentName(node.id).replace(/_/g, "-"))) errors.push(`${node.id}: a subagent's id is its name, in lowercase letters, digits and - or _`);
+  }
+
+  // A gate composes no card of its own: a session station presents it (presenter.md) and the gate adopts that card.
+  // (An asker= naming no station is refused with the other station references above.)
+  for (const node of graph.nodes.values()) {
+    if (node.type !== "human") continue;
+    if (!node.asker) errors.push(`gate ${node.id} names no asker=: a gate is asked through a presenting station, the session that writes and posts its card`);
+  }
+
   // Check command nodes have scripts
   for (const node of graph.nodes.values()) {
     if (node.type === "command" && !node.script) {
       errors.push(`Command node '${node.id}' has no script attribute`);
     }
+    if (node.machine_slot !== undefined) {
+      if (node.type !== "command") errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: only a command station (shape=parallelogram) takes a machine slot`);
+      else {
+        const problem = machineSlotProblem(node.machine_slot);
+        if (problem) errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: ${problem}`);
+      }
+    }
+    // The name is the incident's key (convex flowStops.ts): one spelling, so two flows naming one breakage meet.
+    if (typeof node.shared === "string" && !/^[a-z0-9_]+$/.test(node.shared)) errors.push(`${node.id} [shared="${node.shared}"]: name the breakage in lowercase letters, digits and _ (shared="main_red"), or shared=true for the exit's own id`);
+    if (node.resume !== undefined && !node.stop) errors.push(`${node.id} [resume="${node.resume}"]: only a stop exit (stop=) says where a run stopped there resumes`);
+    if (node.no_slot !== undefined && node.machine_slot === undefined) errors.push(`${node.id} [no_slot="${node.no_slot}"]: only a station that takes a machine slot (machine_slot=) can end no_slot`);
     if (node.type === "call" && !node.prompt) {
       errors.push(`Call node '${node.id}' has no prompt attribute`);
     }
@@ -485,7 +592,7 @@ const sortedAttrs = (o: object) => Object.fromEntries(Object.entries(o).filter((
 export function graphHash(graph: WorkflowGraph): string {
   const sorted = sortedAttrs;
   // Where the graph was read from is not what it is.
-  const { nodes, edges, sources: _sources, edits: _edits, pruned: _pruned, gated: _gated, ...attrs } = graph;
+  const { nodes, edges, sources: _sources, shipped: _shipped, edits: _edits, pruned: _pruned, gated: _gated, ...attrs } = graph;
   const canonical = JSON.stringify({
     graph: sorted(attrs),
     nodes: [...nodes.values()].sort((a, b) => a.id.localeCompare(b.id)).map(sorted),

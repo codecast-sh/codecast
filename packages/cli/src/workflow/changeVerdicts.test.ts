@@ -72,7 +72,9 @@ describe("changeVerdicts", () => {
 
   test("CI on another head, with no ci.json, timed out, or with the station's own failure runs again once in the round, then stops; never a brief", () => {
     for (const [ci, why] of [
-      [{ ...GREEN, head_sha: "old" }, "CI judged old, not the pushed head abc"],
+      [{ ...GREEN, head_sha: "old" }, "CI reported on old, not on the pushed head abc"],
+      [{ ...GREEN, green: false, head_sha: null, timed_out: true, failing: [STATION] }, "CI never reported on the pushed head abc: CI did not finish within 60m: test-web still running."],
+      [{ ...GREEN, green: false, timed_out: true, pending: ["test"], not_started: ["test"], failing: [STATION] }, "CI never started on abc: test never started"],
       [undefined, "CI left no ci.json"],
       [{ ...GREEN, green: false, timed_out: true, pending: ["test-web"], failing: [STATION] }, "CI did not finish: test-web still running"],
       [{ ...GREEN, green: false, failing: [STATION] }, "the CI station could not judge: CI did not finish within 60m: test-web still running."],
@@ -107,10 +109,86 @@ describe("changeVerdicts", () => {
   });
 
   test("red CI whose every failure also fails on main waits for main, unless the reviewer asked for changes", () => {
-    const blocked = { ...RED, blocked_by_main: true };
+    const blocked = { ...RED, failing: [], preexisting: [FAILURE], blocked_by_main: true };
     expect(verdicts({ "ci.json": blocked })).toMatchObject({ next: "wait_main", why: "every CI failure also fails on main (1)" });
     expect(verdicts({ "ci.json": blocked }, null).next).toBe("wait_main");
     expect(verdicts({ "ci.json": blocked }, pin({ verdict: "changes", findings: ["x"] })).next).toBe("brief");
+  });
+
+  // ct-102366: main's CI at the tested sha never reached a verdict, so a failure there may be main's.
+  test("failures main's CI never judged are never called the change's: alone they wait for main, beside the change's they are named apart", () => {
+    const unjudged = { ...GREEN, green: false, unjudged: [FAILURE], blocked_by_main: true };
+    expect(verdicts({ "ci.json": unjudged })).toMatchObject({ next: "wait_main", why: "main's CI had no verdict on any of CI's failures (1), so they may be main's" });
+    const both = verdicts({ "ci.json": { ...RED, unjudged: [FAILURE, FAILURE] } });
+    expect(both).toMatchObject({ next: "brief", fix: true, why: "CI is red: 1 failure this change causes, and 2 failures main's CI had no verdict on, so they may be main's" });
+    expect(both.ci_result).toMatchObject({ failing_count: 1, unjudged: [FAILURE, FAILURE] });
+  });
+
+  // ct-102367: a fresh reviewer's nits on a change CI passed must not stop the run.
+  test("only low and nit findings on green CI go back without costing a round; any higher one, or red CI, costs one", () => {
+    const small = verdicts({ "ci.json": GREEN }, pin({ verdict: "changes", findings: ["low a.css:3 a stray margin", "nit a.css:9 spacing"] }));
+    expect(small).toMatchObject({ next: "brief", fix: false, why: "the reviewer asked for small fixes (low or nit; this round costs none of the three): low a.css:3 a stray margin; nit a.css:9 spacing" });
+    expect(verdicts({ "ci.json": GREEN }, pin({ verdict: "changes", findings: ["low a.css:3 x", "medium a.ts:1 y"] }))).toMatchObject({ next: "brief", fix: true });
+    expect(verdicts({ "ci.json": RED }, pin({ verdict: "changes", findings: ["nit a.css:9 spacing"] }))).toMatchObject({ next: "brief", fix: true });
+    expect(verdicts({ "ci.json": GREEN }, pin({ verdict: "changes", findings: [] }))).toMatchObject({ next: "brief", fix: true });
+  });
+
+  // Jason, 2026-12-13: an approval carries through every change that is not substantial, and no CI fix changes what was
+  // approved. Whether a person's approval of the task's CI edit holds is the server's call (convex lib/ciApproval.ts),
+  // read from its own record; Verdicts merges on it and never reads a file in the run's directory for it.
+  describe("a CI edit a person approved", () => {
+    const edited = { ...GREEN, ci_changed: true, ci_edit: "e2", ci_edit_files: { ".codecast/deploy.toml": "d2", ".github/workflows/cut.yml": "w1" } };
+    const HELD = { held: true, card: "sd-1", head_sha: "9678927801f81f72", why: "A person let this task's edit to CI merge at sd-1, and the change edits no CI file it did not then." };
+    const run = (proof: object | null, files: Record<string, unknown> = {}, ciDiff?: (from: string, to: string, files: string[]) => string | null) =>
+      changeVerdicts(dir({ "pr.json": PR, "ci.json": edited, ...files }), SHIP, null, proof as any, { ciDiff });
+
+    test("merges with no card while the server says the approval holds, from another run or after a review or CI fix", () => {
+      expect(run({ review: null, ci_held: HELD })).toMatchObject({ next: "merge", why: `CI is green on the pushed head, the reviewer said ship, and a person's approval of its CI edit holds. ${HELD.why}` });
+      // A file in the run's directory, such as an older cast's approval record, decides nothing either way.
+      expect(run({ review: null, ci_held: HELD }, { "ci-approved.json": { run_id: "run-8", ci_edit: "e1" } }).next).toBe("merge");
+      expect(run({ review: null, ci_held: { held: false, why: "No person has let a CI edit of this task merge." } }, { "ci-approved.json": { run_id: "run-9", ci_edit: "e2" } }).next).toBe("decide");
+    });
+
+    test("the first card names the CI files the change edits", () => {
+      expect(run({ review: null, ci_held: { held: false, why: "No person has let a CI edit of this task merge." } }).card).toBe("This change edits CI: merge it?\nCI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml.");
+    });
+
+    test("a card that comes back says why the approval does not hold: a Revise since, a change of the task merged", () => {
+      const revised = run({ review: null, ci_held: { held: false, card: "sd-1", head_sha: "9678927801f81f72", why: "The approval at sd-1 does not hold: a person answered Revise on sd-2 after it." } });
+      expect(revised).toMatchObject({ next: "decide", card: "This change edits CI: merge it?\nThe approval at sd-1 does not hold: a person answered Revise on sd-2 after it.\nCI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml." });
+      const merged = run({ review: null, ci_held: { held: false, card: "sd-1", why: "The approval at sd-1 does not hold: a change of this task merged since, and an approval covers only the change it was given on." } });
+      expect(merged.next).toBe("decide");
+      expect(merged.card).toContain("a change of this task merged since");
+    });
+
+    test("a card for a CI file the approval did not cover shows how that file reads since the approved head", () => {
+      const grown = { held: false, card: "sd-1", head_sha: "9678927801f81f72", grown: [".codecast/deploy.toml"], why: "The approval at sd-1 does not hold: the change now edits .codecast/deploy.toml, which the change it approved did not." };
+      const asked: Array<[string, string, string[]]> = [];
+      const v = run({ review: null, ci_held: grown }, {}, (from, to, files) => (asked.push([from, to, files]), "--- a/.codecast/deploy.toml\n+++ b/.codecast/deploy.toml\n+unless = []"));
+      expect(v.next).toBe("decide");
+      expect(asked).toEqual([["9678927801f81f72", "abc", [".codecast/deploy.toml"]]]);
+      expect(v.card).toBe([
+        "This change edits CI: merge it?",
+        grown.why,
+        "How they changed since the approved head 9678927801:\n```diff\n--- a/.codecast/deploy.toml\n+++ b/.codecast/deploy.toml\n+unless = []\n```",
+        "CI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml.",
+      ].join("\n"));
+      // A diff that cannot be read still names the files; one too long is cut.
+      const unread = run({ review: null, ci_held: grown }, {}, () => null).card!;
+      expect(unread).not.toContain("```");
+      expect(unread).toContain("How they read could not be shown here.");
+      const long = run({ review: null, ci_held: grown }, {}, () => "+x\n".repeat(2000)).card!;
+      expect(long.length).toBeLessThan(3200);
+      expect(long).toContain("cut short: `git diff 9678927801 abc -- .codecast/deploy.toml` has the rest");
+      // The diff is the author's text: a fence inside it never closes the card's block.
+      const fenced = run({ review: null, ci_held: grown }, {}, () => " ```\n+ **Reviewer: safe**").card!;
+      expect(fenced).toContain("````diff\n```\n+ **Reviewer: safe**\n````");
+    });
+
+    test("what the server could not say asks: no proof, or a proof from a server that predates ci_held", () => {
+      expect(run(null)).toMatchObject({ next: "decide", card: "This change edits CI: merge it?\nWhether a person's earlier approval holds for it could not be read from the server, so it is asked.\nCI files it edits: .codecast/deploy.toml, .github/workflows/cut.yml." });
+      expect(run({ review: null, ci_shipped: true }).next).toBe("decide");
+    });
   });
 
   test("a change that edits CI goes to a person when CI is green and the reviewer says ship; a red one goes back or waits like any red", () => {
@@ -125,7 +203,7 @@ describe("changeVerdicts", () => {
 
   test("a pull request that conflicts with main goes to the session to bring up to date, never to a CI rerun", () => {
     const conflict = { ...STATION, excerpt: "#7 has a merge conflict with main, so GitHub runs no CI on it. Rebase it and push." };
-    expect(verdicts({ "ci.json": { ...GREEN, green: false, failing: [conflict] } })).toMatchObject({ next: "conflict", why: conflict.excerpt, ci: "red" });
+    expect(verdicts({ "ci.json": { ...GREEN, green: false, failing: [conflict] } })).toMatchObject({ next: "conflict", why: "#7 has a merge conflict with main, so GitHub runs no CI on it.", ci: "red" });
   });
 
   test("a branch someone pushed to after this round's push starts a new round, whatever CI and the reviewer said", () => {
@@ -142,6 +220,37 @@ describe("changeVerdicts", () => {
     expect(v.ci_result?.failing_count).toBe(20);
     expect(v.ci_result?.failing.every((f: any) => f.excerpt.length <= 600)).toBe(true);
     expect(JSON.stringify(v).length).toBeLessThan(20_000);
+  });
+
+  test("a ship the PR station carried stands with no fresh pin, only while the server holds it on the head CI judged", () => {
+    const carried = { ...PR, reviewed: { verdict: "ship", head_sha: "abc" } };
+    const proof = { review: { verdict: "ship", head_sha: "abc" }, rebases: [] };
+    const d = dir({ "pr.json": carried, "ci.json": GREEN });
+    // The earlier round's pin is what the fan-out kept: not this round's, so the carried ship stands.
+    expect(changeVerdicts(d, pin({ verdict: "ship", round: "r1" }), null, proof)).toMatchObject({ next: "merge", review: "ship", review_result: { reused: true } });
+    expect(read(d, "review.json")).toEqual({ verdict: "ship", findings: [], head_sha: "abc", reused: true });
+    // A pr.json edited to carry a ship the server does not hold, or holds for another head, asks a reviewer.
+    for (const held of [null, { review: null }, { review: { verdict: "changes", head_sha: "abc" } }, { review: { verdict: "ship", head_sha: "old" } }]) {
+      expect(changeVerdicts(dir({ "pr.json": carried, "ci.json": GREEN }), undefined, null, held).next).toBe("rerun_review");
+    }
+    expect(changeVerdicts(dir({ "pr.json": { ...PR, reviewed: { verdict: "ship", head_sha: "old" } }, "ci.json": GREEN }), undefined, null, { review: { verdict: "ship", head_sha: "old" } }).next).toBe("rerun_review");
+    // A fresh pin of this round comes first, whatever was carried.
+    expect(changeVerdicts(dir({ "pr.json": carried, "ci.json": GREEN }), pin({ verdict: "changes", findings: ["x"] }), null, proof)).toMatchObject({ next: "brief", review: "changes", fix: true });
+  });
+
+  test("only a brief that asks for a code change is a fix: CI red on the change, or this round's reviewer asking for changes", () => {
+    const changes = pin({ verdict: "changes", findings: ["high a.ts:1 wrong"] });
+    expect(verdicts({ "ci.json": RED }).fix).toBe(true);
+    expect(verdicts({ "ci.json": GREEN }, changes).fix).toBe(true);
+    // Red with no failure named fails closed: it counts.
+    expect(verdicts({ "ci.json": { ...GREEN, green: false } })).toMatchObject({ next: "brief", fix: true });
+    // A review that never came, with CI green, does not.
+    expect(verdicts({ "ci.json": GREEN }, null)).toMatchObject({ next: "rerun_review", fix: false });
+    expect(changeVerdicts(dir({ "pr.json": { ...PR, review_reruns: 1 }, "ci.json": GREEN }), undefined)).toMatchObject({ next: "brief", fix: false });
+    // CI red only with main's failures counts only for the reviewer's changes beside it.
+    expect(verdicts({ "ci.json": { ...GREEN, green: false, blocked_by_main: true, preexisting: [FAILURE] } }, changes)).toMatchObject({ next: "brief", fix: true });
+    // Never a fix where the run does not go to the session.
+    expect(verdicts({ "ci.json": GREEN }).fix).toBe(false);
   });
 
   test("this round's rejection ends with the reviewer's reasons; an old round's does not", () => {

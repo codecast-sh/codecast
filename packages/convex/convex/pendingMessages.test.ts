@@ -263,7 +263,7 @@ describe("daemon pending-message ownership", () => {
 
     const updated = await updatePendingMessageStatusForDaemon(ctx as any, "m1" as any, "u1" as any, "dev-owner", { status: "injected" });
     expect(updated).toEqual({ updated: true, skipped: false });
-    expect(patches).toEqual([{ id: "m1", patch: { status: "injected" } }]);
+    expect(patches).toEqual([{ id: "m1", patch: { claimed_at: expect.any(Number) } }, { id: "m1", patch: { status: "injected" } }]);
   });
 
   test("a cross-user (team) row is seen/claimed by the OWNER daemon, not the sender", async () => {
@@ -294,10 +294,10 @@ describe("daemon pending-message ownership", () => {
     const claimed = await claimPendingMessageForDaemon(ctx as any, "m1" as any, "u1" as any, "dev-a");
     expect(claimed?._id).toBe("m1");
     expect(records.c1.owner_device_id).toBe("dev-a");
-    expect(patches).toEqual([{ id: "c1", patch: { owner_device_id: "dev-a" } }]);
+    expect(patches).toEqual([{ id: "c1", patch: { owner_device_id: "dev-a" } }, { id: "m1", patch: { claimed_at: expect.any(Number) } }]);
 
     await expect(claimPendingMessageForDaemon(ctx as any, "m1" as any, "u1" as any, "dev-b")).resolves.toBeNull();
-    expect(patches).toHaveLength(1);
+    expect(patches).toHaveLength(2);
   });
 
   test("terminal delivered and cancelled rows cannot be revived by daemon status updates", async () => {
@@ -328,13 +328,23 @@ const createDeliverCtx = (rows: Array<Record<string, any>>, convs: Record<string
       },
       query(_table: string) {
         return {
-          withIndex(indexName: string, builder: (q: any) => unknown) {
+          // Matches every field the range names, whichever index it reads.
+          withIndex(_indexName: string, builder: (q: any) => unknown) {
             const eqs: Record<string, any> = {};
-            const q = { eq(field: string, value: any) { eqs[field] = value; return q; } };
+            const bounds: Array<(r: Record<string, any>) => boolean> = [];
+            const bound = (field: string, test: (a: any) => boolean) => { bounds.push((r) => r[field] !== undefined && test(r[field])); return q; };
+            const q = {
+              eq(field: string, value: any) { eqs[field] = value; return q; },
+              lt: (field: string, value: any) => bound(field, (a) => a < value),
+              lte: (field: string, value: any) => bound(field, (a) => a <= value),
+              gt: (field: string, value: any) => bound(field, (a) => a > value),
+            };
             builder(q);
-            const keyField = indexName === "by_owner_status" ? "owner_user_id" : "from_user_id";
-            const matching = () => rows.filter((r) => r[keyField] === eqs[keyField] && r.status === eqs.status);
+            const matching = () => rows.filter((r) => Object.entries(eqs).every(([f, v]) => r[f] === v) && bounds.every((b) => b(r)));
             return {
+              async first() {
+                return matching().sort((a, b) => (a.conversation_id < b.conversation_id ? -1 : 1))[0] ?? null;
+              },
               async collect() {
                 return matching();
               },
@@ -401,17 +411,21 @@ describe("collectDeliverableForOwner", () => {
   // cost track the pending backlog, so a backend brownout (which grows the backlog) was
   // exactly when the query timed out — wedging the daemon's subscription in a permanent
   // server-side error state. The scan is bounded now; a deep backlog drains in waves.
-  test("bounds the scan so a deep backlog cannot make the query un-executable", async () => {
-    const rows = Array.from({ length: 600 }, (_, i) => ({
-      _id: `m${i}`, conversation_id: `c${i}`, from_user_id: "u1", owner_user_id: "u1", status: "pending",
+  // Each read is bounded on its own: this device's rows by the device they were queued for (200), and rows from
+  // before that stamp through the small account-wide read (50). Index order is oldest first in both.
+  test("bounds every read so a deep backlog cannot make the query un-executable: it drains in waves, oldest first", async () => {
+    const backlog = (stamp?: string) => Array.from({ length: 600 }, (_, i) => ({
+      _id: `m${i}`, conversation_id: `c${i}`, from_user_id: "u1", owner_user_id: "u1", status: "pending", ...(stamp ? { target_device_id: stamp } : {}),
     }));
-    const convs = Object.fromEntries(rows.map((r) => [r.conversation_id, { _id: r.conversation_id, user_id: "u1" }]));
-    const { ctx } = createDeliverCtx(rows, convs);
+    const read = (rows: Array<Record<string, any>>) => collectDeliverableForOwner(
+      createDeliverCtx(rows, Object.fromEntries(rows.map((r) => [r.conversation_id, { _id: r.conversation_id, user_id: "u1" }]))).ctx as any, "u1" as any, "dev1");
 
-    const out = await collectDeliverableForOwner(ctx as any, "u1" as any, "dev1");
-    expect(out.length).toBe(500);
-    // Index order = oldest first, so the oldest slice delivers first.
-    expect(out[0]._id).toBe("m0");
+    const own = await read(backlog("dev1"));
+    expect(own.length).toBe(250);
+    expect(own[0]._id).toBe("m0");
+    const unstamped = await read(backlog());
+    expect(unstamped.length).toBe(50);
+    expect(unstamped[0]._id).toBe("m0");
   });
 
   // ct-56547: a conversation takes one message at a time, so the daemon gets

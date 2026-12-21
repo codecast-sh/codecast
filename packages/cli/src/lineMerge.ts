@@ -4,16 +4,30 @@
 // limit, the line's own switch), checks the branch is green and lands on the
 // default branch without a merge commit (replayed onto it when the default
 // branch has moved on), pushes, and records the merge so the role reports
-// it. Every refusal exits 0 with one line saying why: an approved task whose
-// merge is left to a person is not a failed run.
+// it. A default branch GitHub protects is never pushed to: the change lands
+// through a pull request, the branch's own or one this opens. Every refusal
+// exits 0 with one line saying why: an approved task whose merge is left to
+// a person is not a failed run.
 
 import { spawnSync } from "./proc.js";
+import { withIndexLockRecoverySync } from "./gitIndexLock.js";
 
 export type Exec = (cmd: string, args: string[], cwd: string, env?: Record<string, string>) => { status: number; stdout: string; stderr: string };
 
-export const defaultExec: Exec = (cmd, args, cwd, env) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, ...(env ? { env: { ...process.env, ...env } } : {}) });
-  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+const EXEC_TIMEOUT_MS = 120_000;
+
+export const defaultExec: Exec = (cmd, args, cwd, env) => cmd === "git"
+  ? withIndexLockRecoverySync(cwd, () => execOnce(cmd, args, cwd, env), (r) => (r.status === 0 ? null : r.stderr), env ? { ...process.env, ...env } : undefined)
+  : execOnce(cmd, args, cwd, env);
+
+const execOnce: Exec = (cmd, args, cwd, env) => {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: EXEC_TIMEOUT_MS, ...(env ? { env: { ...process.env, ...env } } : {}) });
+  // A command that never exited (the time limit's kill, the OOM killer, a spawn error) leaves no stderr of its own, and a
+  // caller quoting it said nothing: Land's "git rebase failed: " on a loaded host (ct-111813, ct-112218).
+  const ended = r.status != null ? "" : (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    ? `${cmd} ${args[0] ?? ""} was stopped at its ${EXEC_TIMEOUT_MS / 1000}s limit`
+    : r.signal ? `${cmd} ${args[0] ?? ""} was killed by ${r.signal}` : `${cmd} ${args[0] ?? ""} did not run: ${r.error?.message ?? "no exit status"}`;
+  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: [r.stderr ?? "", ended].filter(Boolean).join("\n") };
 };
 
 export type MergeCheck = {
@@ -28,7 +42,7 @@ export type MergeCheck = {
 };
 
 export type MergeOutcome =
-  | { kind: "merged"; sha: string; into: string; via: "pr" | "push" }
+  | { kind: "merged"; sha: string; into: string; via: "pr" | "push"; pr_url?: string }
   | { kind: "left"; reason: string };
 
 /** The checks a pull request must show before the line merges: every
@@ -48,11 +62,13 @@ export function checksGreen(rollup: unknown): { green: boolean; detail: string }
 /** Merge `branch` into `into`. With a pull request, `mergePullRequest` after
  *  its checks are green; without one, a fast forward push onto the default
  *  branch of what landingCommit says lands, read again when the default branch
- *  moves between the read and the push. */
-export function mergeBranch(args: { cwd: string; branch: string; into: string; pr_url: string | null; exec?: Exec; wait?: Wait }): MergeOutcome {
+ *  moves between the read and the push, unless GitHub protects the default
+ *  branch: then the branch's open pull request merges on the same terms, and
+ *  with none one is opened (titled `title`) and the merge waits for its checks. */
+export function mergeBranch(args: { cwd: string; branch: string; into: string; pr_url: string | null; title?: string; exec?: Exec; wait?: Wait }): MergeOutcome {
   const exec = args.exec ?? defaultExec;
   const { cwd, branch, into } = args;
-  const fetch = exec("git", ["fetch", "origin", branch, into], cwd);
+  const fetch = fetchOrigin(exec, cwd, [branch, into], args.wait);
   if (fetch.status !== 0) return { kind: "left", reason: `git fetch failed: ${(fetch.stderr || fetch.stdout).trim().split("\n")[0]}` };
   const headOf = exec("git", ["rev-parse", `origin/${branch}`], cwd);
   if (headOf.status !== 0) return { kind: "left", reason: `no branch ${branch} on origin` };
@@ -71,7 +87,22 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     if (undone.length) return { kind: "left", reason: undoneReason(branch, into, undone) };
     const merged = mergePullRequest(exec, cwd, { pr: args.pr_url, branch, head: sha, into, wait: args.wait });
     if ("reason" in merged) return { kind: "left", reason: merged.reason };
-    return { kind: "merged", sha: merged.sha, into, via: "pr" };
+    return { kind: "merged", sha: merged.sha, into, via: "pr", pr_url: args.pr_url };
+  }
+  // No pull request, onto a branch GitHub protects: a push would land past its rules (ct-95361's old onefix graph
+  // pushed three commits onto Union's main past its required checks on Nov 28, and one turned it red). A pull request
+  // opened here is not merged in the same step: until its checks register, its rollup reads empty, which is green.
+  const guard = protectedOnGitHub(exec, cwd, into);
+  if (guard) {
+    const open = openPullRequestOf(exec, cwd, branch, into);
+    if ("reason" in open) return { kind: "left", reason: `${guard}, and ${open.reason}` };
+    if (open.url) {
+      const out = mergeBranch({ ...args, pr_url: open.url });
+      return out.kind === "left" ? { kind: "left", reason: `${guard}, so ${branch} lands through ${open.url}: ${out.reason}` } : out;
+    }
+    const opened = createPullRequest(exec, cwd, branch, into, args.title);
+    if ("reason" in opened) return { kind: "left", reason: `${guard}, and ${opened.reason}` };
+    return { kind: "left", reason: `${guard}, so ${branch} lands through ${opened.url}, opened now; it merges once its checks have run green` };
   }
   // No pull request: the push is a fast forward, so history stays flat.
   for (let attempt = 1; ; attempt++) {
@@ -79,7 +110,8 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     if ("reason" in landing) return { kind: "left", reason: landing.reason };
     const undone = undoneChanges(exec, cwd, exec("git", ["rev-parse", `origin/${into}`], cwd).stdout.trim(), landing.sha, { head: sha });
     if (undone.length) return { kind: "left", reason: undoneReason(branch, into, undone) };
-    const push = exec("git", ["push", "origin", `${landing.sha}:refs/heads/${into}`], cwd);
+    // CODECAST_SHIP_PUSH tells the repository's pre-push hook this is the line's own landing, not a hand push.
+    const push = exec("git", ["push", "origin", `${landing.sha}:refs/heads/${into}`], cwd, { CODECAST_SHIP_PUSH: "1" });
     if (push.status === 0) {
       exec("git", ["push", "origin", "--delete", branch], cwd);
       return { kind: "merged", sha: landing.sha, into, via: "push" };
@@ -87,14 +119,61 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     // Another push reached the default branch after the fetch (a merge, a run's record commit): read it again.
     const said = (push.stderr || push.stdout).trim();
     if (attempt >= 3 || !/\[rejected\]|non-fast-forward|fetch first/i.test(said)) return { kind: "left", reason: `git push failed: ${said.split("\n")[0]}` };
-    exec("git", ["fetch", "origin", into], cwd);
+    fetchOrigin(exec, cwd, [into], args.wait);
   }
 }
 
 const firstLine = (r: { stdout: string; stderr: string }) => (r.stderr || r.stdout).trim().split("\n")[0];
 
+/** Why `into` lands only through a pull request: GitHub protects it, or whether it does cannot be read, which holds
+ *  the push the same way. Null for a remote not on GitHub, which has no pull request to use, and for a branch GitHub
+ *  leaves open to pushes. */
+export function protectedOnGitHub(exec: Exec, cwd: string, into: string): string | null {
+  const repo = /github\.com[:/]+([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(exec("git", ["remote", "get-url", "origin"], cwd).stdout.trim())?.[1];
+  if (!repo) return null;
+  const read = exec("gh", ["api", `repos/${repo}/branches/${encodeURIComponent(into)}`, "--jq", ".protected"], cwd);
+  if (read.status !== 0) return `whether GitHub protects ${into} could not be read (${firstLine(read)}), so it lands only through a pull request`;
+  return read.stdout.trim() === "false" ? null : `GitHub protects ${into}`;
+}
+
+/** The branch's open pull request into `into`, or null when it has none. */
+function openPullRequestOf(exec: Exec, cwd: string, branch: string, into: string): { url: string | null } | { reason: string } {
+  const list = exec("gh", ["pr", "list", "--head", branch, "--base", into, "--state", "open", "--json", "url", "--limit", "1"], cwd);
+  if (list.status !== 0) return { reason: `gh pr list failed: ${firstLine(list)}` };
+  try {
+    return { url: (JSON.parse(list.stdout) as { url?: string }[])[0]?.url ?? null };
+  } catch {
+    return { reason: "gh pr list returned no JSON" };
+  }
+}
+
+/** Opens the pull request a protected default branch takes, titled after the task, else the branch's last commit. */
+function createPullRequest(exec: Exec, cwd: string, branch: string, into: string, title?: string): { url: string } | { reason: string } {
+  const subject = title || exec("git", ["log", "-1", "--format=%s", `origin/${branch}`], cwd).stdout.trim() || branch;
+  const body = `The line's merge step opened this pull request: GitHub protects ${into}, so ${branch} lands through a pull request and its checks rather than a push.`;
+  const made = exec("gh", ["pr", "create", "--head", branch, "--base", into, "--title", subject, "--body", body], cwd);
+  if (made.status !== 0) return { reason: `opening a pull request failed: ${firstLine(made)}` };
+  const url = made.stdout.trim().split("\n").pop() ?? "";
+  return /^https?:\/\//.test(url) ? { url } : { reason: `gh pr create named no pull request (${firstLine(made)})` };
+}
+
 export type Wait = (ms: number) => void;
 export const sleepSync: Wait = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/** git's refusal when another process in the same repository holds the ref it is updating. */
+const REF_LOCK_BUSY = /cannot lock ref|\.lock': File exists/;
+
+/** `git fetch origin <refs>` in `cwd`. A merge tree is a worktree of a checkout where every session fetches origin,
+ *  and two fetches updating `refs/remotes/origin/<branch>` at once fail the loser on the ref's lock; that fetch is
+ *  asked again after a short pause, so a station never fails a landing on another process's fetch. */
+export function fetchOrigin(exec: Exec, cwd: string, refs: string[], wait: Wait = sleepSync, tries = 5): ReturnType<Exec> {
+  let r = exec("git", ["fetch", "origin", ...refs], cwd);
+  for (let i = 1; i < tries && r.status !== 0 && REF_LOCK_BUSY.test(r.stderr); i++) {
+    wait(250 * i);
+    r = exec("git", ["fetch", "origin", ...refs], cwd);
+  }
+  return r;
+}
 
 /** The squash commit's body: each of the branch's own commits whole, as a `* ` bullet, the shape GitHub gives a
  *  squash, so every Codecast-Session trailer stays in the trailer block that ends its commit's bullet, where
@@ -138,7 +217,7 @@ export function landedSha(exec: Exec, cwd: string, pr: string, into: string, wai
     try { sha = String(JSON.parse(exec("gh", ["pr", "view", pr, "--json", "mergeCommit"], cwd).stdout)?.mergeCommit?.oid ?? ""); } catch {}
     let reason = `gh says ${pr} is merged, but names no merge commit`;
     if (sha) {
-      const fetch = exec("git", ["fetch", "origin", into], cwd);
+      const fetch = fetchOrigin(exec, cwd, [into], wait);
       if (fetch.status !== 0) reason = `gh says ${pr} merged as ${sha.slice(0, 10)}, but origin/${into} could not be fetched to find it: ${firstLine(fetch)}`;
       else if (exec("git", ["merge-base", "--is-ancestor", sha, `origin/${into}`], cwd).status === 0) return { sha };
       else reason = `gh says ${pr} merged as ${sha.slice(0, 10)}, but origin/${into} does not hold that commit`;
@@ -160,7 +239,8 @@ const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boo
  *  deliberate deletion of any file with fewer than `depth` changes looked like undoing its creation (ct-98089: Union's
  *  ct-97881 replaced two files with one and was refused). A stale tree drops main's new files the same way, but it
  *  sets main's other recent changes back with them. So a deletion passes as the change's own when the branch's own
- *  commits, from where `head` left `onto`, deleted the file and the landing sets nothing else back. */
+ *  commits, from where `head` left `onto`, deleted the file and the landing sets nothing else back. A file set back to
+ *  before a commit the branch's own commits revert (branchReverts) is the branch's own too. */
 export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: string, opts: { head?: string; depth?: number; most?: number } = {}): Array<{ file: string; commit: string }> {
   const { head = landing, depth = 8, most = 5 } = opts;
   const git = (...args: string[]) => exec("git", args, cwd);
@@ -168,16 +248,31 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
   const blob = (rev: string, file: string) => { const r = git("rev-parse", "--verify", "-q", `${rev}:${file}`); return r.status === 0 ? r.stdout.trim() : ""; };
   const setBack: Array<{ file: string; commit: string }> = [];
   const dropped: Array<{ file: string; commit: string }> = [];
+  const reverted = branchReverts(git, onto, head);
   for (const file of lines(git("diff", "--name-only", "--no-renames", onto, landing).stdout)) {
     const mine = blob(landing, file);
     if (mine === blob(onto, file)) continue;
-    const commit = lines(git("log", "--format=%H", "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout).find((c) => blob(`${c}^`, file) === mine);
-    if (commit) (mine ? setBack : dropped).push({ file, commit });
+    const changes = lines(git("log", "--format=%H", "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout);
+    const commit = changes.find((c) => blob(`${c}^`, file) === mine);
+    // A revert excuses its commit only while that commit is still the file's newest change on main: setting the
+    // file back past it would also erase what main changed there since, so that newest change is named instead.
+    if (commit && reverted.has(commit) && commit === changes[0]) continue;
+    if (commit) (mine ? setBack : dropped).push({ file, commit: reverted.has(commit) ? changes[0] : commit });
     if (setBack.length >= most) break;
   }
   if (setBack.length || !dropped.length) return [...setBack, ...dropped].slice(0, most);
   const deleted = branchDeletions(git, onto, head);
   return dropped.filter((d) => !deleted.has(d.file)).slice(0, most);
+}
+
+/** The commits the branch's own commits revert on purpose, from where `head` left `onto`: `git revert` names each in
+ *  its message ("This reverts commit <sha>."). Setting a file back to before one of them is the branch's point, not a
+ *  stale tree, so the guard lets that one commit's undoing through, while it is still the file's newest change on
+ *  main, and still reads every other file. */
+function branchReverts(git: (...args: string[]) => ReturnType<Exec>, onto: string, head: string): Set<string> {
+  const base = git("merge-base", onto, head).stdout.trim();
+  if (!base) return new Set();
+  return new Set([...git("log", "--format=%B", `${base}..${head}`).stdout.matchAll(/This reverts commit ([0-9a-f]{40})/g)].map((m) => m[1]));
 }
 
 /** The files the branch's own commits deleted, from where `head` left `onto`: a branch built before a file existed
@@ -267,12 +362,48 @@ async function mergeStep(
     log(`merge left to a person: ${check.reason}`);
     return { outcome: { kind: "left", reason: check.reason ?? "not allowed" }, check, recorded: null };
   }
-  const outcome = mergeBranch({ cwd: args.cwd, branch: args.branch, into: args.into, pr_url: check.task?.pr_url ?? null, exec: args.exec });
+  const held = await beforeMergeSteps(args.exec ?? defaultExec, args.cwd, args.branch, args.into);
+  if (held) {
+    log(`merge left to a person: ${held}`);
+    return { outcome: { kind: "left", reason: held }, check, recorded: null };
+  }
+  const outcome = mergeBranch({ cwd: args.cwd, branch: args.branch, into: args.into, pr_url: check.task?.pr_url ?? null, title: check.task?.title, exec: args.exec });
   if (outcome.kind === "left") {
     log(`merge left to a person: ${outcome.reason}`);
     return { outcome, check, recorded: null };
   }
-  const recorded = await args.post("/cli/line/merge/record", { run_id: args.run_id, sha: outcome.sha, branch: args.branch, into: outcome.into, ...(check.task?.pr_url ? { pr_url: check.task.pr_url } : {}) });
+  const pr_url = outcome.pr_url ?? check.task?.pr_url;
+  const recorded = await args.post("/cli/line/merge/record", { run_id: args.run_id, sha: outcome.sha, branch: args.branch, into: outcome.into, ...(pr_url ? { pr_url } : {}) });
   log(`merged ${args.branch} into ${outcome.into} at ${outcome.sha.slice(0, 10)} (${recorded.used} of ${recorded.limit} today)`);
   return { outcome, check, recorded };
+}
+
+/** Why the line may not merge this branch itself, or null. The default branch's own workspace.toml can name steps
+ *  that must run before a change lands (a backend deploy ahead of the web build a push starts): this merge runs
+ *  none of them, so a change those steps cover goes through the change flow's Merge, which does. Fails closed: a
+ *  profile or diff it cannot read holds the merge. */
+async function beforeMergeSteps(exec: Exec, cwd: string, branch: string, into: string): Promise<string | null> {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { shipSpec, deploysFor } = await import("./land/shipCheckout.js");
+  const fetch = fetchOrigin(exec, cwd, [branch, into]);
+  if (fetch.status !== 0) return `git fetch failed: ${firstLine(fetch)}`;
+  const toml = exec("git", ["show", `origin/${into}:.codecast/workspace.toml`], cwd);
+  if (toml.status !== 0) return null; // no workspace profile on the default branch: no before-merge steps
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "line-merge-profile-"));
+  try {
+    fs.mkdirSync(path.join(dir, ".codecast"));
+    fs.writeFileSync(path.join(dir, ".codecast", "workspace.toml"), toml.stdout);
+    let steps;
+    try { steps = shipSpec(dir).deploy.filter((s) => s.stage === "before_push"); } catch (err: any) { return `could not read the default branch's ship steps: ${err?.message ?? String(err)}`; }
+    if (!steps.length) return null;
+    const diff = exec("git", ["diff", "--name-only", `origin/${into}...origin/${branch}`], cwd);
+    if (diff.status !== 0) return `could not list the change's files: ${firstLine(diff)}`;
+    const due = deploysFor(steps, diff.stdout.split("\n").filter(Boolean));
+    if (!due.length) return null;
+    return `${due.map((s) => s.name).join(", ")} must run before this change lands, and a line merge runs none; ship it through the change flow (cast flow run change --branch ${branch})`;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }

@@ -7,11 +7,12 @@
 // writes the stage and call settings make, so nothing is decided twice.
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Headphones, Link2, Loader2, Lock, Mic, MicOff, Users, Video, VideoOff, Volume2 } from "lucide-react";
-import { CHANNEL_HUDDLE_WARNING_SIZE } from "@codecast/shared/contracts";
+import { CHANNEL_HUDDLE_WARNING_SIZE, buzzRecipients } from "@codecast/shared/contracts";
+import { channelBuzzLineFor } from "../../lib/calls/channelBuzzNames";
 import { GuestPreview, canPickSpeaker } from "../../lib/calls/guestRoom";
 import { rememberCamera, rememberDeviceCheck, rememberMic } from "../../lib/calls/joinPrefs";
 import { switchDevice } from "../../lib/calls/callManager";
-import { canStartPrivate, closeHuddleStart, declineAnswer, runHuddleStart, type HuddleStartRequest } from "../../lib/calls/huddleStart";
+import { canStartPrivate, startsPrivate, closeHuddleStart, declineAnswer, runHuddleStart, type HuddleStartRequest } from "../../lib/calls/huddleStart";
 import { useInboxStore } from "../../store/inboxStore";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { usePreview } from "../../hooks/useGuestPreview";
@@ -20,7 +21,7 @@ import { Button } from "../ui/button";
 import { SelectBox } from "../ui/select-box";
 import { memberDisplayName } from "../presence/memberPresence";
 import { firstName } from "./speakers";
-import { DeviceOptions } from "./DeviceRows";
+import { BluetoothMicHint, DeviceOptions } from "./DeviceRows";
 import { GuestInvite } from "./GuestDoor";
 import { SegmentedToggle } from "../SegmentedToggle";
 import { teamMembersOf } from "../../lib/activeTeam";
@@ -30,8 +31,8 @@ const DEVICE_KIND = { mic: "audioinput", camera: "videoinput", speaker: "audioou
 const KIND_WORD = { mic: "Microphone", camera: "Camera", speaker: "Speaker" } as const;
 const KIND_ICON = { mic: Mic, camera: Video, speaker: Volume2 } as const;
 
-// Who may see and join the huddle. Team is the default every time: private is
-// a choice made for one huddle, never a remembered setting.
+// Who may see and join the huddle. The room decides where it starts (private
+// for a DM, team elsewhere: startsPrivate), never a remembered setting.
 const SHARING = [
   { key: "team", label: "Team", icon: Users, title: "Teammates see it and can join" },
   { key: "private", label: "Private", icon: Lock, title: "Only people you ring in see it, join it and read its record" },
@@ -39,13 +40,13 @@ const SHARING = [
 
 export default function HuddleStartDialog({ req }: { req: HuddleStartRequest }) {
   const preview = usePreview();
-  const [isPrivate, setPrivate] = useState(false);
+  const [isPrivate, setPrivate] = useState(() => startsPrivate(req));
   const [skipNext, setSkipNext] = useState(false);
   const answering = !!req.answer;
   const go = () => {
     preview?.dispose();
     if (skipNext) rememberDeviceCheck(false);
-    runHuddleStart(req, { private: isPrivate });
+    runHuddleStart(req, canStartPrivate(req) ? { private: isPrivate } : {});
   };
   return (
     <Dialog open onOpenChange={(open) => !open && closeHuddleStart()}>
@@ -96,7 +97,7 @@ export default function HuddleStartDialog({ req }: { req: HuddleStartRequest }) 
 }
 
 // Who the start reaches, as a line of facts: the room, then who hears it.
-function Heading({ req, isPrivate, setPrivate }: { req: HuddleStartRequest; isPrivate: boolean; setPrivate: (on: boolean) => void }) {
+export function Heading({ req, isPrivate, setPrivate }: { req: HuddleStartRequest; isPrivate: boolean; setPrivate: (on: boolean) => void }) {
   const names = useInboxStore((s) =>
     (req.toUserIds ?? [])
       .map((id) => teamMembersOf(s).find((m: any) => String(m?._id) === id))
@@ -104,6 +105,14 @@ function Heading({ req, isPrivate, setPrivate }: { req: HuddleStartRequest; isPr
       .map((m) => firstName(memberDisplayName(m)))
       .join(", "),
   );
+  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  // A channel's buzz by name: a public channel rings the whole team, and a
+  // count alone let people who never use the room appear on the stage as
+  // strangers ringing in.
+  const buzzLine = useInboxStore((s) => {
+    if (!req.ringChannel || !req.channelBuzz) return null;
+    return channelBuzzLineFor(req.channelBuzz, viewerId, teamMembersOf(s));
+  });
   if (req.answer) {
     return (
       <div className="px-4 pb-3 pt-4 pr-10">
@@ -112,9 +121,9 @@ function Heading({ req, isPrivate, setPrivate }: { req: HuddleStartRequest; isPr
       </div>
     );
   }
-  const big = req.ringChannel && (req.channelMemberCount ?? 0) > CHANNEL_HUDDLE_WARNING_SIZE;
+  const big = !!req.ringChannel && !!req.channelBuzz && buzzRecipients(req.channelBuzz, viewerId).length >= CHANNEL_HUDDLE_WARNING_SIZE;
   const reach = req.ringChannel
-    ? `Buzzes ${req.channelMemberCount ? `all ${Math.max(0, req.channelMemberCount - 1)} members` : "everyone"}`
+    ? (buzzLine ?? "Buzzes everyone in the channel")
     : names
       ? `Rings ${names}`
       : isPrivate
@@ -128,10 +137,12 @@ function Heading({ req, isPrivate, setPrivate }: { req: HuddleStartRequest; isPr
           <SegmentedToggle size="sm" value={isPrivate ? "private" : "team"} onChange={(k) => setPrivate(k === "private")} items={SHARING} />
         )}
       </div>
-      <DialogDescription className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-sol-text-muted">
-        {req.anchorTitle && <span className="truncate text-sol-text-secondary">{req.anchorTitle}</span>}
-        {req.anchorTitle && <span className="text-sol-text-dim">·</span>}
-        <span className={`truncate ${big ? "text-sol-orange" : ""}`}>{reach}</span>
+      {/* The reach wraps: for a channel it names everyone the buzz rings,
+          and the last names are the ones a cut-off line would hide. */}
+      <DialogDescription className="mt-1 min-w-0 break-words text-xs text-sol-text-muted">
+        {req.anchorTitle && <span className="text-sol-text-secondary">{req.anchorTitle}</span>}
+        {req.anchorTitle && <span className="text-sol-text-dim"> · </span>}
+        <span className={big ? "text-sol-orange" : ""} data-huddle-reach>{reach}</span>
       </DialogDescription>
     </div>
   );
@@ -253,6 +264,17 @@ export function PreviewBody({ preview, flush }: { preview: GuestPreview; flush?:
           );
         })}
       </div>
+      {! p.asking && (
+        <div className={`${flush ? "" : "mx-4 mb-3 -mt-1"}`}>
+          <BluetoothMicHint
+            mics={p.devices.mic}
+            speakers={p.devices.speaker}
+            chosenMicId={p.choice.micId}
+            chosenSpeakerId={p.choice.speakerId}
+            onUseMic={(id) => choose("mic", id)}
+          />
+        </div>
+      )}
     </>
   );
 }

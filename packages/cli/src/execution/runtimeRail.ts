@@ -246,9 +246,10 @@ export interface DaemonExecutionRuntimeOptions {
   journal?: ExecutionOperationJournal;
   journalDirectory?: string;
   daemonBootId?: string;
-  resolveImage?: (storageId: string) => Promise<string | null>;
+  /** `conversationId` is the conversation the message belongs to: with several servers, the one that conversation syncs to holds the file. */
+  resolveImage?: (storageId: string, conversationId?: string) => Promise<string | null>;
   /** Saves a file attached in the web composer and returns its local path. */
-  resolveFile?: (ref: AttachedFileRef) => Promise<string | null>;
+  resolveFile?: (ref: AttachedFileRef, conversationId?: string) => Promise<string | null>;
   onLog?: (message: string) => void;
 }
 
@@ -431,11 +432,11 @@ export class DaemonExecutionRuntime {
       const input: Array<Delivery["input"][number]> = [];
       try {
         const resolveFile = this.resolveFile;
-        const text = resolveFile ? await materializeFileTags(claim.delivery.content, resolveFile) : claim.delivery.content;
+        const text = resolveFile ? await materializeFileTags(claim.delivery.content, (ref) => resolveFile(ref, binding.conversationId)) : claim.delivery.content;
         input.push({ type: "text", text });
         for (const storageId of claim.delivery.imageStorageIds) {
           if (!this.resolveImage) throw new Error("fenced image resolver is unavailable");
-          const localPath = await this.resolveImage(storageId);
+          const localPath = await this.resolveImage(storageId, binding.conversationId);
           if (!localPath) throw new Error(`could not resolve fenced image ${storageId}`);
           input.push({ type: "local-image", path: localPath });
         }

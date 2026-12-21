@@ -30,6 +30,9 @@ export interface SdkLaunchSpec {
   /** Variables the tmux launch line sets (launch token, stable context, worktree ports). */
   env: Record<string, string>;
   appendSystemPrompt?: string;
+  /** The Claude provider profile the session runs under (claudeProfileLaunch.ts),
+   *  resolved to its config dir at every launch. */
+  claudeProfile?: { id: string; model?: string };
   /** argv prefix for the claude process (the TCC disclaim wrapper), empty for none. */
   spawnPrefix?: string[];
 }

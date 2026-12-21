@@ -11,7 +11,7 @@
 // thing on every surface.
 
 import { promptFileShellWord } from "./launchPrompt.js";
-import { resolveAgentLaunch, type AgentClientId, type AgentDefinitionSpec, type ResolvedAgentLaunch } from "@codecast/shared/contracts";
+import { resolveAgentLaunch, type AgentClientId, type AgentDefinitionSpec, type AgentSubagentSpec, type ResolvedAgentLaunch } from "@codecast/shared/contracts";
 
 // Schedules run permissive by default (`mode: "apply"`); safe mode
 // (`cast trigger add --safe`, stored as mode: "propose", or a definition with
@@ -55,6 +55,19 @@ export interface DefinitionLaunchFlags {
   systemPrompt?: string;
   /** Definition facts this client cannot honor. */
   dropped: string[];
+  /** Claude's `--agents` value: the definition's subagents by name. */
+  agentsJson?: string;
+}
+
+/** Claude's `--agents` JSON for a definition's subagents: name to description, prompt and optional model and tools. */
+export function subagentsJson(subagents: ReadonlyArray<AgentSubagentSpec> | undefined): string | undefined {
+  if (!subagents?.length) return undefined;
+  return JSON.stringify(Object.fromEntries(subagents.map((s) => [s.name, {
+    description: s.description,
+    prompt: s.prompt,
+    ...(s.model ? { model: s.model } : {}),
+    ...(s.tools?.length ? { tools: s.tools } : {}),
+  }])));
 }
 
 /** The argv and prompt fragments a resolved definition adds to a launch on
@@ -70,9 +83,12 @@ export function definitionLaunchFlags(resolved: ResolvedAgentLaunch, agent: Agen
     for (const r of SAFE_MODE_DENY_RULES) if (!disallowed.includes(r)) disallowed.push(r);
   }
 
+  const agentsJson = agent === "claude" ? subagentsJson(resolved.subagents) : undefined;
+  if (agent !== "claude" && resolved.subagents?.length) dropped.push(`subagents (${agent} takes no --agents)`);
   if (agent === "claude") {
     if (resolved.tools?.length) args.push("--allowedTools", resolved.tools.join(","));
     if (disallowed.length) args.push("--disallowedTools", ...disallowed);
+    if (agentsJson) args.push("--agents", agentsJson);
   } else if (agent === "pi") {
     if (resolved.tools?.length) args.push("--tools", resolved.tools.join(","));
     if (disallowed.length) dropped.push(`disallowed tools (${agent} has an allowlist only)`);
@@ -85,7 +101,7 @@ export function definitionLaunchFlags(resolved: ResolvedAgentLaunch, agent: Agen
   let appendSystemPrompt = resolved.appendSystemPrompt;
   if (readOnly) appendSystemPrompt = appendSystemPrompt ? `${appendSystemPrompt}\n\n${SAFE_MODE_MANDATE}` : SAFE_MODE_MANDATE;
 
-  return { args, appendSystemPrompt, systemPrompt: resolved.systemPrompt, dropped };
+  return { args, appendSystemPrompt, systemPrompt: resolved.systemPrompt, dropped, ...(agentsJson ? { agentsJson } : {}) };
 }
 
 /** A one line warning for what a launch dropped, or null when nothing was. */
@@ -108,7 +124,10 @@ export function definitionLaunchFragment(
 ): { fragment: string; warning?: string } {
   const resolved = resolveAgentLaunch(def, { agent }, agent);
   const flags = definitionLaunchFlags(resolved, agent);
-  const parts: string[] = flags.args.map(io.escape);
+  // The subagents' JSON is long and quoted: it rides a file, as the prompt does, never the typed line.
+  const args = flags.agentsJson ? flags.args.filter((a, i, all) => a !== "--agents" && all[i - 1] !== "--agents") : flags.args;
+  const parts: string[] = args.map(io.escape);
+  if (flags.agentsJson) parts.push(`--agents ${promptFileShellWord(io.dir, `${io.key}-agents`, flags.agentsJson)}`);
   const prompt = flags.systemPrompt ?? flags.appendSystemPrompt;
   const dropped = [...flags.dropped];
   if (prompt) {

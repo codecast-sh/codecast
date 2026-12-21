@@ -4,21 +4,26 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
-import { projectFromPlan } from "./lib/planFiling";
+import { releaseEndedRun, type RunEnd } from "./lib/runHold";
+import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
+import { agentPriorityNote } from "./lib/agentPriority";
 import { allRolesInBoundary, liveRoleByHandle, roleByHandleForRead } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
 import { ownerOf } from "@codecast/shared/contracts/orgLead";
 import { matchHandle, teamRoster } from "./lib/mentionResolve";
 import { chainAssignees, roleAssigneeInfo, type AssigneeInfo } from "@codecast/shared/contracts/orgAssignee";
-import { enqueueStartSession } from "./devices";
+import { enqueueStartSession } from "./lib/startQueue";
 import { resolveSpawnDefinition, resolveTaskSpawnDevice } from "./spawn";
 import { resolveDefinitionFor } from "./agentDefinitions";
-import { resolveCallRef } from "./transcripts";
+import { fromCallWorkspace, resolveFromCall } from "./callReads";
+import { linkTaskUnder, priorityForTask } from "./priorityCreate";
+import { linkedTaskMoved } from "./lib/priorityLinks";
 import { outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { formatTaskCommentMessage, fromConvexAgentType, inlineForeignText, toConvexAgentType } from "@codecast/shared/contracts";
 import { blockersHoldingBack, docRelatesToTask, isStaleTask, readinessOf, topologicalOrder } from "@codecast/shared/tasks";
-import { assertDependencyEdges, offFrontierReason, openBlockersOf, orderFrontier, readinessLookups, readyTasks, requireTaskByRef, stampGraphStatus, storedGraphRefs, taskByRef, writeEdges } from "./lib/taskGraph";
+import { assertDependencyEdges, offFrontierReason, openBlockersOf, orderFrontier, readinessLookups, readyTasks, requireTaskByRef, stampGraphStatus, storedGraphRefs, taskByRef } from "./lib/taskGraph";
+import { patchDepMirror, writeEdges } from "./lib/taskEdges";
 import { addWaitsAtCreate, cliCaller, pendingReleases, tellReleased } from "./taskWaits";
 import { commentReaches, executionHintArgs, executionHintPatch, isEphemeralTask } from "./lib/taskExecution";
 import { bySystem, byUser, recordTaskChange, type TaskChangeBy } from "./lib/taskHistory";
@@ -28,6 +33,7 @@ import {
   TASK_STATUS_CATEGORIES,
   TERMINAL_TASK_CATEGORIES,
   buildTaskSpawnPrompt,
+  isTypedTaskLead,
   findTeamTaskStatus,
   invalidTaskStatusMessage,
   isActiveTask,
@@ -39,8 +45,8 @@ import {
   taskStatusAlias,
   taskStatusChoices,
   teamTaskStatuses,
+  type TeamTaskStatus,
 } from "@codecast/shared/tasks";
-import type { TeamTaskStatus } from "@codecast/shared/tasks";
 import { briefGoalRefs, LINE_CATEGORIES, LINE_READINESS, LINE_RISKS } from "@codecast/shared/contracts/goalsBrief";
 import { causeBrief } from "./goals";
 import { Id } from "./_generated/dataModel";
@@ -49,20 +55,20 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { createDataContext, createWorkContext, scopeByProject, explicitWorkspace } from "./data";
 import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
-import { listLiveManagedSessions } from "./lib/liveSessions";
+import { listRunningManagedSessions } from "./lib/liveSessions";
 import { requireInitiative } from "./lib/initiativeRef";
 import { projectTasks, projectTasksIn } from "./lib/projectWork";
 import { taskCommentsWithSessionInfo, type CommentSessionCache } from "./lib/commentSessionInfo";
 import { bucketTs } from "./presenceState";
 import { canSendProductMessage, enqueuePendingMessage, tellRole } from "./pendingMessages";
 import { addConversationToWorkItem, linkConversationToEntityBestEffort, linkedEntityIdsForConversation } from "./conversationLinks";
-import { agentCommentLevelOf, dropThreadRead, taskCommentAuthorKind, taskCommentIsNews, taskThreadParticipants, touchThread, type TaskCommentAuthorKind } from "./threadReads";
+import { agentCommentLevelOf, dropThreadRead, postedByFlowStep, taskCommentAuthorKind, taskCommentIsNews, taskThreadParticipants, touchThread, type TaskCommentAuthorKind } from "./threadReads";
 import { extractMentionHandles } from "@codecast/shared/chat";
 import { resolveTeamForPath } from "./privacy";
 import { watchUntilFor } from "./lib/lineWatch";
 import { isLineRun } from "@codecast/shared/contracts/changeCard";
 import { cancelCore } from "./workflow_runs";
-import { withdrawClosedProblemAsks } from "./sessionDecisions";
+import { withdrawClosedProblemAsks, withdrawClosedTaskAsks } from "./sessionDecisions";
 import { webBaseUrl } from "./lib/slackOAuth";
 import { resolveTaskGitContext, resolveWorkerParentConversation, worktreeNameFor } from "./lib/taskLaunch";
 // Owner-or-team access check for a task. Moved to lib/access.ts (Wave-1
@@ -96,6 +102,7 @@ import { forbidden, notFound } from "./lib/auth";
 import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking, type TaskOwnerRef } from "./lib/taskOwner";
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
+import { nobodyAnswersMessage } from "./lib/assigneeRefusal";
 export { canAccessTask };
 
 // The six status CATEGORIES (see @codecast/shared/tasks/statuses.ts). Teams
@@ -355,7 +362,7 @@ export async function resolveAssigneeStr(
     const role = await roleByHandle(handle);
     if (role) return settle(role);
     const anyone = await resolveAssigneeToUserId(ctx, handle, lookupTeam);
-    if (!anyone) throw new Error(`Nobody answers to @${handle} in this workspace: no teammate and no live role has that handle. Run cast role ls to see the roles here.`);
+    if (!anyone) throw new Error(await nobodyAnswersMessage(ctx, handle, lookupTeam));
     return anyone.toString();
   }
   const lower = assignee.toLowerCase();
@@ -449,31 +456,32 @@ async function closesItself(ctx: any, run: any): Promise<boolean> {
   return next.length > 0 && next.every((e) => exits.has(e.to));
 }
 
-/** What a status move does after its patch, for every writer: the plan's
- *  progress, the status notice, the tasks waiting on it (afterStatusEdges),
- *  and (LE16) a person's close of a cause
- *  stopping its live line run, so the person's decision wins. A move that
- *  changes nothing does none of it. A move with a conversation is a
- *  session's, never a person's. */
+/** What a status move does after its patch, for every writer: the plan's progress, the status notice, the tasks
+ *  waiting on it (afterStatusEdges), (LE16) a person's close of a cause stopping its live line run, so the person's
+ *  decision wins, and a problem back at open letting go of a run that can no longer act on it (lib/runHold.ts;
+ *  `runEnd` is the run whose end made the move). A move that changes nothing does none of it. A move with a
+ *  conversation is a session's, never a person's. */
 export async function afterStatusMove(
   ctx: any,
   task: any,
   next: string | undefined,
   actorUserId: Id<"users">,
   conversationId?: Id<"conversations">,
+  runEnd?: RunEnd,
 ): Promise<void> {
   if (!next || next === task.status) return;
   if (task.plan_id) await recalcPlanProgress(ctx, task.plan_id, task._id, next);
   await notifyTaskStatus(ctx, actorUserId, task, next, conversationId);
   await afterStatusEdges(ctx, task, next, { actorUserId, conversationId });
-  if (task.cause && isTerminalTaskStatus(next)) {
-    const closed = await ctx.db.get(task._id);
-    await withdrawClosedProblemAsks(ctx, task, closed?.cause?.dissolved?.note ?? `the problem was ${next === "done" ? "closed as done" : next}`, Date.now());
+  if (isTerminalTaskStatus(next)) {
+    const closed = task.cause ? await ctx.db.get(task._id) : null; // a plain task's close takes back its sessions' cards (pl-1239)
+    await (task.cause ? withdrawClosedProblemAsks(ctx, task, closed?.cause?.dissolved?.note ?? `the problem was ${next === "done" ? "closed as done" : next}`, Date.now()) : withdrawClosedTaskAsks(ctx, task, next, Date.now()));
   }
   if (!conversationId && isTerminalTaskStatus(next)) {
     const run = await liveLineRun(ctx, task);
     if (run && !(await closesItself(ctx, run))) await cancelCore(ctx, run, Date.now(), `Stopped: the problem was ${next === "dropped" ? "dropped" : "closed"} by a person`);
   }
+  if (next === "open") await releaseEndedRun(ctx, task._id, Date.now(), runEnd);
 }
 
 /**
@@ -489,9 +497,9 @@ export async function moveTaskStatus(
   ctx: any,
   task: any,
   next: (typeof TASK_STATUS_CATEGORIES)[number],
-  // `closedAt`: when the work actually closed, for a writer that records it
-  // after the fact (the line's run end and its repair stamp the ship's time).
-  o: { actorUserId: Id<"users">; actorType?: "user" | "agent" | "system"; now?: number; closedAt?: number; conversationId?: Id<"conversations">; extra?: Record<string, any> },
+  // `closedAt`: when the work actually closed, for a writer that records it after the fact (the line's run end and its
+  // repair stamp the ship's time). `runEnd`: the run whose end makes the move, as its end reports it (lib/runHold.ts).
+  o: { actorUserId: Id<"users">; actorType?: "user" | "agent" | "system"; now?: number; closedAt?: number; conversationId?: Id<"conversations">; extra?: Record<string, any>; runEnd?: RunEnd },
 ): Promise<boolean> {
   const now = o.now ?? Date.now();
   const moved = next !== task.status;
@@ -512,7 +520,7 @@ export async function moveTaskStatus(
   // The fake test db patches the row in place: afterStatusMove reads the old status.
   const before = { ...task };
   await patchTask(ctx, task, updates);
-  await afterStatusMove(ctx, before, next, o.actorUserId, o.conversationId);
+  await afterStatusMove(ctx, before, next, o.actorUserId, o.conversationId, o.runEnd);
   return moved;
 }
 
@@ -578,7 +586,7 @@ async function handoffTaskThread(
 // hands work to a role wants to hear how it went.
 async function announceAssignment(
   ctx: any,
-  o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string },
+  o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string; quiet?: boolean },
 ): Promise<void> {
   if (!o.assignee) return;
   const role = await roleAssigneeOf(ctx, o.assignee);
@@ -597,7 +605,7 @@ async function announceAssignment(
   await subscribeUser(ctx, assigneeId, o.task._id, "assignee", o.via);
   if (o.via === "human") await handoffTaskThread(ctx, o.task._id, o.actorUserId, assigneeId);
   // Ephemeral bookkeeping rings nobody (TG9), and must not touch a fold row either.
-  if (await isEphemeralTask(ctx, "task", String(o.task._id))) return;
+  if (o.quiet || await isEphemeralTask(ctx, "task", String(o.task._id))) return;
   if (await foldMachineAssignment(ctx, assigneeId, o)) return;
   await ctx.runMutation(internal.notificationRouter.emit, {
     event_type: "task_assigned",
@@ -671,10 +679,10 @@ export async function handOpenTasksUpChain(ctx: any, role: any, actorUserId: Id<
  *  row, the patch, and the assignment told the way any assignment is. A
  *  retire's hand back and a takeover's hand over (orgInit.takeOverSessions)
  *  both go through here. */
-export async function handTask(ctx: any, task: any, to: string, actorUserId: Id<"users">, actorName: string, now = Date.now()): Promise<void> {
+export async function handTask(ctx: any, task: any, to: string, actorUserId: Id<"users">, actorName: string, now = Date.now(), opts: { quiet?: boolean } = {}): Promise<void> {
   await recordTaskChange(ctx, task._id, byUser(actorUserId), [["assignee", task.assignee, to]], now);
   await patchTask(ctx, task, { assignee: to, updated_at: now });
-  await announceAssignment(ctx, { task, assignee: to, actorUserId, actorName, via: "human" });
+  await announceAssignment(ctx, { task, assignee: to, actorUserId, actorName, via: "human", quiet: opts.quiet });
 }
 
 export async function recalcPlanProgress(ctx: any, planId: Id<"plans">, updatedTaskId: Id<"tasks">, newStatus: string) {
@@ -698,7 +706,7 @@ export async function recalcPlanProgress(ctx: any, planId: Id<"plans">, updatedT
     // unit of work. New subtasks are kept out of task_ids at create time; this
     // guard also excludes any that landed there before that rule existed, so
     // one agent decomposition can never inflate a plan bar or auto-close it.
-    if (t && !t.parent_id && isSameWorkspace(t, workspaceForResource(plan))) {
+    if (t && t.status !== "dropped" && !t.parent_id && isSameWorkspace(t, workspaceForResource(plan))) {
       total++;
       if (t.status === "done") done++;
       else if (t.status === "in_progress" || t.status === "in_review") in_progress++;
@@ -1137,23 +1145,14 @@ async function defaultSessionOwner(
   return role && !roleAssigneeRefusal(role, boundary) ? String(role._id) : String(userId);
 }
 
-/** A `from_call` write: the call a task was pulled from, named as prose names
- *  it (`cl-42` or a full id) and readable by the writer. Undefined writes
- *  nothing; "" clears the link. */
-async function resolveFromCall(ctx: any, userId: Id<"users">, ref: string | undefined): Promise<Id<"transcripts"> | null | undefined> {
-  if (ref === undefined) return undefined;
-  if (!ref.trim()) return null;
-  const call = await resolveCallRef(ctx, userId, ref);
-  if (!call) notFound(`Call not found: ${ref}`);
-  return call._id;
-}
-
 export const create = mutation({
   args: {
     api_token: v.string(),
     title: v.string(),
     // `cast task create --from-call cl-42`: the call this task came out of.
     from_call: v.optional(v.string()),
+    // `cast task create --under pri-N`: the priority links the task (its own priority decides whether it is critical).
+    under_priority: v.optional(v.string()),
     client_key: v.optional(v.string()),
     // `cast task create --team <name>|personal`: an explicit workspace wins
     // over the session's team and the directory rule (writes are explicit).
@@ -1163,6 +1162,7 @@ export const create = mutation({
     task_type: v.optional(v.string()),
     status: v.optional(v.string()),
     priority: v.optional(v.string()),
+    priority_reason: v.optional(v.string()), // `--because`: an agent's why for high or urgent (lib/agentPriority)
     project_id: v.optional(v.string()),
     parent_id: v.optional(v.string()),
     assignee: v.optional(v.string()),
@@ -1218,11 +1218,13 @@ export const create = mutation({
 
     // The session the task came from links it and, when team visible, hands
     // it its team (createWorkContext).
+    // A task pulled from one person's own huddle is theirs (fromCallWorkspace).
+    const callWorkspace = await fromCallWorkspace(ctx, auth.userId, args.from_call);
     const { db, conversation: originConv } = await createWorkContext(ctx, {
       userId: auth.userId,
       project_path: args.project_path,
-      workspace: args.workspace,
-      team_id: args.team_id,
+      workspace: callWorkspace ?? args.workspace,
+      team_id: callWorkspace ? undefined : args.team_id,
       conversation_id: args.conversation_id,
     });
     const conversation_ids: Id<"conversations">[] | undefined = originConv ? [originConv._id] : undefined;
@@ -1253,9 +1255,15 @@ export const create = mutation({
         .query("plans")
         .withIndex("by_short_id", (q) => q.eq("short_id", args.plan_id!))
         .first();
-      if (!plan || !(await canAccessPlan(ctx, auth.userId, plan))) notFound("Plan not found");
-      requireSameWorkspace(plan, db.workspace, "plan");
-      plan_id = plan._id;
+      const usable = plan && (await canAccessPlan(ctx, auth.userId, plan)) && isSameWorkspace(plan, db.workspace);
+      if (usable) plan_id = plan._id;
+      // A plan-mode TaskCreate names the plan the daemon cached for its session,
+      // a hint that can outlive the plan: the task files without one instead of
+      // failing, which would retry the transcript forever.
+      else if (args.source !== "plan_mode") {
+        if (!plan || !(await canAccessPlan(ctx, auth.userId, plan))) notFound("Plan not found");
+        requireSameWorkspace(plan, db.workspace, "plan");
+      }
     }
 
     // Subtask: `--parent ct-123`. Resolved (not written raw) so the stored
@@ -1269,16 +1277,18 @@ export const create = mutation({
       if (!plan_id && parent.plan_id) plan_id = parent.plan_id;
       if (!project_id && parent.project_id) project_id = parent.project_id;
     }
-    // A task under a plan lives in the plan's project unless it names its own.
-    if (!project_id) project_id = await projectFromPlan(ctx, plan_id);
+    // A task under a plan lives in the plan's project unless it names its own; one from a session with no plan or parent, in the session's.
+    if (!project_id) project_id = plan_id || parent_id ? await projectFromPlan(ctx, plan_id) : await sessionDefaultProject(ctx, auth.userId, originConv, db.workspace);
 
     const from_call = (await resolveFromCall(ctx, auth.userId, args.from_call)) ?? undefined;
+    const underPriority = args.under_priority ? await priorityForTask(ctx, auth.userId, args.under_priority, db.workspaceKey) : null;
     const found_during = await foundDuringForCreate(ctx, auth.userId, { explicit: args.found_during, conversation: originConv, workspace: db.workspace, parent_id, plan_id });
 
     // Creator enrollment is human only when a person decided the task: human
     // or meeting origin, or an explicit promotion to the human board. An
     // agent's own work task enrolls its owner as an agent act.
     const createdHuman = isHumanOrigin({ source: args.source || "human" }) || !!args.promoted;
+    const priorityNote = agentPriorityNote({ agent: !isHumanOrigin({ source: args.source || "human" }), to: args.priority, reason: args.priority_reason }); // refuses before any write
     const boundary = boundaryOfWorkspace(db.workspace);
     const resolvedAssignee = args.assignee
       ? await resolveAssigneeStr(ctx, args.assignee, auth.userId, boundary)
@@ -1292,7 +1302,13 @@ export const create = mutation({
       if (existing) {
         if (!(await canAccessTask(ctx, auth.userId, existing))) notFound("Task not found");
         requireSameWorkspace(existing, db.workspace, "task");
-        if (existing.project_id !== project_id || existing.plan_id !== plan_id || existing.parent_id !== parent_id || existing.created_from_conversation !== created_from_conversation) {
+        // A key names one creation: the session it came from is fixed, but
+        // project, plan and parent are the task's filing, which people,
+        // session filing and plan moves change afterwards (and a plan_mode
+        // plan hint can go stale). Comparing those made every later replay
+        // throw, so the daemon retried the transcript forever (7,057 refusals
+        // in 3.5h on 2026-12-06). The ids this call named were validated above.
+        if (existing.created_from_conversation !== created_from_conversation) {
           throw new Error("Task client key belongs to a different context");
         }
         return { id: existing._id, short_id: existing.short_id };
@@ -1351,7 +1367,9 @@ export const create = mutation({
       await patchDepMirror(ctx, auth.userId, { short_id, workspace: db.workspace }, dep, "blocks", "add");
     }
     if (found_during) await recordTaskChange(ctx, id, { user_id: auth.userId, actor_type: originConv ? "agent" : "user", conversation_id: created_from_conversation }, [["found_during", "", found_during]], now);
+    if (priorityNote) await insertTaskComment(ctx, id, { author: (await resolveActor(ctx, auth.userId, originConv)).name || "unknown", text: priorityNote, comment_type: "note", conversation_id: created_from_conversation }, auth.userId);
     const waits = await addWaitsAtCreate(ctx, auth.userId, short_id, args);
+    if (underPriority) await linkTaskUnder(ctx, underPriority, { short_id }, originConv);
 
     // Subtasks carry plan_id for context but never join plan.task_ids — the
     // parent is the plan's unit of progress, so a decomposition can't inflate
@@ -1373,6 +1391,11 @@ export const create = mutation({
       if (conv && !conv.active_plan_id) {
         await ctx.db.patch(created_from_conversation, { active_plan_id: plan_id });
       }
+    }
+    // A task joining a plan a priority links is on that priority's critical path from now (lib/priorityLinks).
+    if (plan_id) {
+      const created = await ctx.db.get(id as Id<"tasks">);
+      if (created) await linkedTaskMoved(ctx, created);
     }
 
     await subscribeUser(ctx, auth.userId, id, "creator", createdHuman ? "human" : "agent");
@@ -2094,6 +2117,7 @@ export const update = mutation({
     // Team status id refining the category; "" clears back to the default.
     status_id: v.optional(v.string()),
     priority: v.optional(v.string()),
+    priority_reason: v.optional(v.string()), // `--because`: an agent's why for high or urgent (lib/agentPriority)
     title: v.optional(v.string()),
     description: v.optional(v.string()),
     assignee: v.optional(v.string()),
@@ -2165,6 +2189,7 @@ export const update = mutation({
     const conv = args.conversation_id
       ? await resolveSessionConversation(ctx, auth.userId, args.conversation_id)
       : null;
+    const priorityNote = agentPriorityNote({ agent: !!args.conversation_id, from: task.priority, to: args.priority, reason: args.priority_reason }); // refuses before any write
     // A session handing off a task held by a decision (L5): the evidence is
     // recorded and the task stays at its station, where the person's answer
     // moves it. Any other session move of a held task is refused below.
@@ -2433,6 +2458,7 @@ export const update = mutation({
     await recordTaskChange(ctx, task._id, changedBy, trackFields, now);
 
     await patchTask(ctx, task, updates);
+    if (priorityNote) await insertTaskComment(ctx, task._id, { author: actor.name || "unknown", text: priorityNote, comment_type: "note", conversation_id: conv?._id }, auth.userId);
     await schedulePushKeptTask(ctx, task, updates);
     if (hold) await noteMovedPastHold(ctx, task, hold, nextStatus ?? task.status, actor.name || "unknown", auth.userId);
     if (conv && releasedOwners.length) {
@@ -2490,8 +2516,7 @@ export const update = mutation({
     return {
       success: true,
       plan_id: planShortId,
-      // Set when this start handed the task to the caller's role, so the CLI
-      // can say so.
+      // Set when this start handed the task to the caller's role, for the CLI to say.
       assigned_role: startedForRole && updates.assignee !== task.assignee ? { handle: startedForRole.handle, name: startedForRole.name } : undefined,
       // Sessions this start released as the task's owner, so the CLI can say
       // which one lost the binding and whether it was still working.
@@ -2501,6 +2526,7 @@ export const update = mutation({
       open_blockers: nextStatus === "in_progress" ? await openBlockersOf(ctx, task) : undefined,
       // A handoff recorded on a held task, which stayed at its station (L5).
       held: heldHandoff ? { decision: heldHandoff.short_id ?? String(heldHandoff._id), station: heldHandoff.station } : undefined,
+      unbound: conv && !linkedConvId && nextStatus === "in_progress" && !args.review_verdict ? "workspace" as const : undefined,
     };
   },
 });
@@ -2595,10 +2621,10 @@ export async function insertTaskComment(
     const participants = await taskThreadParticipants(ctx, task);
     for (const id of mentioned) if (!participants.some((p) => String(p) === String(id))) participants.push(id);
     const actor = actorId ? await ctx.db.get(actorId) : null;
+    const fromFlowStep = await postedByFlowStep(ctx, fields);
     for (const userId of participants) {
       const author: TaskCommentAuthorKind = taskCommentAuthorKind({ author_user_id: actorId }, actor, userId);
-      const level = agentCommentLevelOf(await ctx.db.get(userId));
-      if (taskCommentIsNews(fields, author, level, mentionedSet.has(String(userId)))) news.push(userId);
+      if (taskCommentIsNews(fields, author, agentCommentLevelOf(await ctx.db.get(userId)), mentionedSet.has(String(userId)), fromFlowStep)) news.push(userId);
     }
     // Ephemeral bookkeeping stays out of the Threads inbox (TG9) unless the
     // comment calls on someone.
@@ -2711,37 +2737,6 @@ export const addComment = mutation({
     return { id };
   },
 });
-
-// create and update accept blocked_by/blocks as raw arrays, and plans
-// insert whole graphs (createFromTemplate, fork); each accepted edge must
-// also land on the referenced task's other side or the stored mirror drifts
-// (addDep/removeDep already keep it for single edges). Same
-// short-id resolution addDep uses, but an unresolvable, inaccessible or
-// cross-workspace reference skips the mirror instead of rejecting a write
-// the caller already made. The mirror may name `self` by its `_id` (a plan's
-// older rows): that form is the same edge, so it is never added twice and
-// is removed with the short id.
-export async function patchDepMirror(
-  ctx: any,
-  userId: Id<"users">,
-  self: { short_id: string; _id?: string; workspace: AuthorizedWorkspace },
-  otherRef: string,
-  mirrorField: "blocks" | "blocked_by",
-  op: "add" | "remove",
-  // Who made the edit: a blocked_by mirror is the other task's own history (TG11).
-  by?: TaskChangeBy,
-) {
-  const other = await taskByRef(ctx, otherRef);
-  if (!other || !(await canAccessTask(ctx, userId, other))) return;
-  if (op === "add" && !isSameWorkspace(other, self.workspace)) return;
-  const mirror: string[] = other[mirrorField] || [];
-  const isSelf = (id: string) => id === self.short_id || (!!self._id && id === self._id);
-  if (op === "add" ? mirror.some(isSelf) : !mirror.some(isSelf)) return;
-  const next = op === "add"
-    ? [...mirror, self.short_id]
-    : mirror.filter((id: string) => !isSelf(id));
-  await writeEdges(ctx, other, mirrorField, next, by ?? bySystem);
-}
 
 export const addDep = mutation({
   args: {
@@ -2989,10 +2984,9 @@ export const context = query({
 // info. The one row builder of the tasks collection: webList (the bootstrap
 // floor), webListPaginated (the reconcile crawl) and webGetByIds (the sync
 // log's refetch) all call it, so every channel returns one row shape for a
-// viewer (tasks.convergence.test.ts). Mutates `result` in
-// place — the spread form `{...t, ...}` doubled peak heap and was a top
-// contributor to TooMuchMemoryCarryOver on these UDFs.
-async function enrichTasks(ctx: any, userId: Id<"users">, result: any[]): Promise<any[]> {
+// viewer once the client takes the thread off (tasks.convergence.test.ts). Mutates
+// `result` in place: a `{...t}` spread doubled peak heap (TooMuchMemoryCarryOver).
+async function enrichTasks(ctx: any, userId: Id<"users">, result: any[], thread: "full" | "count" = "full"): Promise<any[]> {
   const allUserIds = new Set<string>();
   for (const t of result) {
     allUserIds.add(t.user_id.toString());
@@ -3055,16 +3049,17 @@ async function enrichTasks(ctx: any, userId: Id<"users">, result: any[]): Promis
   // system operations" timeouts under load). The live overlay is
   // `webActiveSessions`; the dormant origin badge is `webTaskOrigins`, fetched
   // one-shot by the client (a dormant session's badge data no longer changes).
-  //
-  // Comments are the one join every channel carries, so the bootstrap floor,
-  // the crawl and byIds write one row shape: a row that arrived by a list and
-  // a row refetched by byIds (the sync log's refetch on last_comment_at) are
-  // the same row. Every caller is one-shot (webList is the E8 bootstrap floor,
-  // the crawl and byIds are convex.query calls), so the conversation reads the
-  // session_info join makes re-run nothing. One cache serves the whole list.
+  // byIds sends the thread with session_info; a list ("count") sends only its
+  // length, as the store keeps it: the join passed Convex's 4096 read ranges.
   const sessionInfo: CommentSessionCache = new Map();
   await Promise.all(result.map(async (t) => {
+    if (thread === "count") {
+      const rows = await ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", t._id)).collect();
+      t.comment_count = rows.length;
+      return;
+    }
     t.comments = await taskCommentsWithSessionInfo(ctx, t._id, userId, sessionInfo);
+    t.comment_count = t.comments.length;
   }));
 
   for (const t of result) {
@@ -3100,6 +3095,8 @@ export const webList = query({
     team_id: v.optional(v.id("teams")),
     workspace: v.optional(v.union(v.literal("personal"), v.literal("team"), v.literal("all"))),
     project_path: v.optional(v.string()),
+    // One call's tasks (by_from_call), wherever filed: the call page feeds them in any workspace.
+    from_call: v.optional(v.string()),
     // Delta cursor: when provided, only return tasks with updated_at > since.
     // First subscription omits it (full snapshot); subsequent subscriptions
     // pass the high-water-mark from the prior response. The web client merges
@@ -3149,7 +3146,13 @@ export const webList = query({
           q.eq("assignee", assignee)).order("desc").take(MAX_INITIAL);
 
     let tasks: any[];
-    if (args.project_id) {
+    const fromCall = args.from_call ? ctx.db.normalizeId("transcripts", args.from_call) : null;
+    if (args.from_call) {
+      const rows = fromCall ? await ctx.db.query("tasks").withIndex("by_from_call", (q: any) => q.eq("from_call", fromCall)).take(200) : [];
+      const readable: any[] = [];
+      for (const row of rows) if (await canAccessTask(ctx, userId, row)) readable.push(row);
+      tasks = isDelta ? readable.filter((t: any) => t.updated_at > since!) : readable;
+    } else if (args.project_id) {
       const projectId = ctx.db.normalizeId("projects", args.project_id);
       if (!projectId) notFound("Project not found");
       await requireAccessibleProject(ctx, userId, projectId);
@@ -3289,7 +3292,7 @@ export const webList = query({
       if (typeof t.updated_at === "number" && t.updated_at > cursor) cursor = t.updated_at;
     }
 
-    await enrichTasks(ctx, userId, result);
+    await enrichTasks(ctx, userId, result, "count");
     return { items: result, hasMore: false, cursor, isDelta };
   },
 });
@@ -3399,7 +3402,7 @@ export const webListPaginated = query({
       rows = kept;
     }
     if (args.project_path) rows = scopeByProject(rows, args.project_path);
-    await enrichTasks(ctx, userId, rows);
+    await enrichTasks(ctx, userId, rows, "count");
 
     return { page: rows, isDone: result.isDone, continueCursor: result.continueCursor };
   },
@@ -3467,7 +3470,9 @@ export const webActiveSessions = query({
 });
 
 export async function performWebActiveSessions(ctx: { db: any }, userId: Id<"users">) {
-    const managedSessions = await listLiveManagedSessions(ctx, userId);
+    // Running sessions only: a parked one works no task, and fetching every
+    // parked row's conversation broke the read limit (lib/liveSessions.ts).
+    const managedSessions = await listRunningManagedSessions(ctx, userId);
 
     // started_by = the session owner's display name, last_message_at =
     // conv.updated_at (bumped on every message). Together the badge reads
@@ -4010,6 +4015,9 @@ export async function spawnSessionForTask(
     target_device_id?: string;
     definition?: string;
     caller_user_id?: Id<"users">;
+    // A person pressed Start (assignToAgent): a lead they typed is their send (lib/userSend counts
+    // the lead, not the brief), and the session is theirs, not a worker (resolveWorkerParentConversation).
+    person_start?: boolean;
   } = {},
 ): Promise<{ conversationId: Id<"conversations">; sessionId: string }> {
   const initial_message = opts.initial_message;
@@ -4041,7 +4049,7 @@ export async function spawnSessionForTask(
       workerPlanId = plan._id;
     }
   }
-  const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId);
+  const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId, opts.person_start ? { task } : undefined);
 
   // Without a project_path the daemon has nowhere to launch the session, so the
   // run silently never starts. Resolve it (and git_root/remote) from the task
@@ -4064,7 +4072,7 @@ export async function spawnSessionForTask(
   );
 
   const conversationId = await ctx.db.insert("conversations", {
-    user_id: userId,
+    user_id: userId, runs_in_parent: false,
     agent_type,
     session_id: sessionId,
     project_path,
@@ -4113,7 +4121,7 @@ export async function spawnSessionForTask(
   // Single canonical writer: stamps owner_user_id for the daemon's delivery poll and flips
   // has_pending_messages. The task session is the launcher's own, so owner == sender.
   const taskConversation = await ctx.db.get(conversationId);
-  await enqueuePendingMessage(ctx, taskConversation, userId, { content });
+  await enqueuePendingMessage(ctx, taskConversation, userId, { content, human: (opts.person_start && isTypedTaskLead(initial_message)) || undefined });
 
   await enqueueStartSession(ctx, userId, {
     conversationId,
@@ -4130,23 +4138,21 @@ export async function spawnSessionForTask(
     targetDeviceId: opts.target_device_id,
     definition: asDef.definition,
     callerUserId: opts.caller_user_id,
+    // A brand-new session: it may wait in the work queue (workQueue.ts).
+    queueable: true,
   });
 
-  // S7: tell the provider issue that a session took it, exactly once per
-  // spawn. Written as a normal task comment and pushed outward by the same
-  // schedulePushComment every other outbound comment uses, so the link lands
-  // in both places and there is no second outbound path to keep true.
-  if (task.external) {
-    const commentId = await insertTaskComment(ctx, task._id, {
-      author: "codecast",
-      text: `Codecast session ${shortId} picked this up: ${webBaseUrl()}/conversation/${conversationId}`,
-      comment_type: "note",
-      conversation_id: conversationId,
-    });
-    await schedulePushComment(ctx, task, commentId);
-  }
+  await notePickupOnIssue(ctx, task, conversationId);
 
   return { conversationId, sessionId };
+}
+
+/** S7: tell the provider issue a session took it, once per start (this spawn, or dispatch createSession on a task):
+ *  a task comment pushed outward by the one schedulePushComment path, so the link lands in both places. */
+export async function notePickupOnIssue(ctx: any, task: any, conversationId: Id<"conversations">): Promise<void> {
+  if (!task.external) return;
+  const text = `Codecast session ${conversationId.toString().slice(0, 7)} picked this up: ${webBaseUrl()}/conversation/${conversationId}`;
+  await schedulePushComment(ctx, task, await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "note", conversation_id: conversationId }));
 }
 
 export const assignToAgent = mutation({
@@ -4168,7 +4174,7 @@ export const assignToAgent = mutation({
     if (!task) throw new Error("Task not found");
     if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
 
-    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message });
+    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, person_start: true });
   },
 });
 
@@ -4285,7 +4291,8 @@ export const webCreate = mutation({
 
 /** Create a task as `userId`, the way the web's create does: the hosted
  *  assistant's create_task runs this same path for the person it works for. */
-export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webCreateArgs>) {
+/** `source`: a task the priority pass made for the person (priorityPassLinkWrite writeLinks), not one they made; every other caller is a person's create. */
+export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webCreateArgs>, { source }: { source?: "priority_pass" } = {}) {
   // Idempotency: a retried or replayed create carries the same client_key,
   // so return the row it already made instead of inserting a duplicate.
   if (args.client_key) {
@@ -4402,7 +4409,7 @@ export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
     labels: args.labels,
     assignee: resolvedAssignee,
     from_call,
-    source: "human",
+    source: source ?? "human",
     attempt_count: 0,
     retry_count: 0,
     max_retries: 3,
@@ -4423,11 +4430,16 @@ export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
       await ctx.db.patch(plan_id, { task_ids: [...taskIds, id], updated_at: now });
     }
   }
+  // A task joining a plan a priority links is on that priority's critical path from now (lib/priorityLinks).
+  if (plan_id) {
+    const created = await ctx.db.get(id as Id<"tasks">);
+    if (created) await linkedTaskMoved(ctx, created);
+  }
 
   await ctx.db.insert("task_history", {
     task_id: id,
     user_id: userId,
-    actor_type: "user",
+    actor_type: source ? "system" : "user",
     action: "created",
     created_at: now,
   });

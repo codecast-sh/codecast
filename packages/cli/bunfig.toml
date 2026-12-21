@@ -16,6 +16,14 @@
 # Preloading is the only hook that runs before every test module, so it is the
 # only place this ordering is decidable. messagingHarness.ts checks at pane
 # spawn that it is in force.
+#
+# remoteMarker.ts starts the run as a laptop for the same reason: device.ts reads
+# the host's ~/.codecast/remote-device once per process and the cloud launcher's
+# CODECAST_REMOTE_DEVICE=1 is inherited, so on a cloud host every test that
+# never set its own verdict ran as a remote device.
+#
+# sandboxCodecastDir.ts sets CODECAST_DIR before isolatedTmuxServer.ts chooses
+# a socket directory and before daemon.ts reads it.
 [test]
-preload = ["./src/test-helpers/spawnTrace.ts", "./src/test-helpers/isolatedTmuxServer.ts", "./src/test-helpers/sandboxHarnessLedger.ts", "./src/test-helpers/gitIdentity.ts"]
+preload = ["./src/test-helpers/spawnTrace.ts", "./src/test-helpers/sandboxCodecastDir.ts", "./src/test-helpers/isolatedTmuxServer.ts", "./src/test-helpers/sandboxHarnessLedger.ts", "./src/test-helpers/gitIdentity.ts", "./src/test-helpers/remoteMarker.ts"]
 pathIgnorePatterns = ["**/src/computer/**"]

@@ -18,6 +18,13 @@ export interface RunResult {
   stderr: string;
 }
 
+/** Custody is resolved in CoreSimulator's default set. Never send AXe to an
+ * inherited alternate set while simctl/recovery operates on the default. */
+export function assertDefaultDeviceSet(env = process.env): void {
+  if (env.AXE_DEVICE_SET_PATH?.trim())
+    throw new Error("cast sim requires the default simulator device set; unset AXE_DEVICE_SET_PATH");
+}
+
 export function run(cmd: string, args: string[], opts: { timeoutMs?: number; input?: string } = {}): RunResult {
   const r = spawnSync(cmd, args, {
     encoding: "utf-8",
@@ -31,6 +38,7 @@ export function run(cmd: string, args: string[], opts: { timeoutMs?: number; inp
 }
 
 export function simctl(args: string[], opts?: { timeoutMs?: number; input?: string }): RunResult {
+  assertDefaultDeviceSet();
   return run("xcrun", ["simctl", ...args], opts);
 }
 
@@ -52,7 +60,8 @@ export function axeBin(): string | undefined {
   return undefined;
 }
 
-export function axe(args: string[], opts?: { timeoutMs?: number }): RunResult {
+export function axe(args: string[], opts?: { timeoutMs?: number; input?: string }): RunResult {
+  assertDefaultDeviceSet();
   const bin = axeBin();
   if (!bin) return { ok: false, status: null, stdout: "", stderr: "axe is not installed (brew install cameroncooke/axe/axe, or `cast hosts setup` on a cloud Mac)" };
   return run(bin, args, opts);

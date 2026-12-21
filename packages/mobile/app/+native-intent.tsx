@@ -1,4 +1,6 @@
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
+import { setPendingServerLink } from '@/lib/pendingServerLink';
+import { parseServerLink } from '@/lib/serverUrl';
 
 /**
  * expo-router consults this for every externally delivered URL — universal
@@ -14,6 +16,13 @@ import { mobileRouteForUrl } from '@/lib/linkRoutes';
  */
 export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
   try {
+    // codecast://server?url=... names a self-hosted server. Nothing connects
+    // to it here: the sign-in screen shows it and waits for a confirm.
+    const server = parseServerLink(path);
+    if (server) {
+      setPendingServerLink(server);
+      return '/auth/login';
+    }
     // The app scheme carries the same path vocabulary as codecast.sh URLs
     // (codecast://conversation/<id>, codecast://share/doc/<token>). Strip just
     // that scheme to a plain path so one table answers for both; every other

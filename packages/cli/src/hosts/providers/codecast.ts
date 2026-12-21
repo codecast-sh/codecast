@@ -24,9 +24,49 @@ export interface CodecastMachineDeps {
   post?: (url: string, body: string) => { status: number; text: string };
 }
 
-function curlPost(url: string, body: string): { status: number; text: string } {
-  const r = spawnSync("curl", ["-sS", "--max-time", "90", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", "-w", "\n%{http_code}", url],
-    { input: body, encoding: "utf-8", timeout: 100_000, stdio: ["pipe", "pipe", "pipe"] });
+/** What accessHeadersNet.ts installs on the process when this machine has access headers: the pairs for a URL's exact origin, or null. Read off a symbol so this provider adds nothing to the boot graph. */
+type HeaderLookup = (url: string) => Record<string, string> | null;
+const installedLookup = (): HeaderLookup | undefined => (globalThis as any)[Symbol.for("codecast.accessHeaders.lookup")];
+
+/** What accessHeadersNet.ts installs when this machine has a client certificate: where the identity for a URL's exact origin is, or null. */
+type CertEntry = { cert: string; key: string; passphrase?: string } | { p12: string; passphrase?: string };
+type CertLookup = (url: string) => CertEntry | null;
+const installedCertLookup = (): CertLookup | undefined => (globalThis as any)[Symbol.for("codecast.clientCert.lookup")];
+
+/** curl reads a `cert` value as `file[:password]` for every certificate type, so a colon in the file's path is written `\:`. */
+const curlCertFile = (file: string) => file.replace(/:/g, "\\:");
+
+/** The curl config lines that present `entry`. curl takes files, so these are the stored paths; a .p12's passphrase rides after a colon (`\:` in a path is a literal colon). */
+export function curlCertLines(entry: CertEntry | null): string[] {
+  if (!entry) return [];
+  if ("p12" in entry) return [`cert = ${quoteForCurlConfig(`${curlCertFile(entry.p12)}:${entry.passphrase ?? ""}`)}`, `cert-type = "P12"`];
+  return [`cert = ${quoteForCurlConfig(curlCertFile(entry.cert))}`, `key = ${quoteForCurlConfig(entry.key)}`, ...(entry.passphrase !== undefined ? [`pass = ${quoteForCurlConfig(entry.passphrase)}`] : [])];
+}
+
+/** A value inside a curl config's double quotes, where curl reads \\, \" and the \n \r \t escapes. */
+const quoteForCurlConfig = (value: string) =>
+  `"${value.replace(/[\\"\n\r\t]/g, (c) => ({ "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t" })[c]!)}"`;
+
+/**
+ * curl is a child process, so the fetch wrapper does not reach it. Both the
+ * request body (it holds the sign-in token) and an access proxy's pairs go to
+ * curl as a config on stdin (`-K -`): not in argv, where `ps` would show them,
+ * and not in a file, which a Ctrl-C mid-request would leave behind. A client
+ * certificate's files and passphrase go the same way. `-q` (it must come
+ * first) keeps curl from reading ~/.curlrc, where a `location` line would make
+ * it follow a redirect and send the pairs and the token to another host, and
+ * `--max-redirs 0` refuses a redirect even so.
+ */
+export function curlPost(url: string, body: string, lookup: HeaderLookup | undefined = installedLookup(), certLookup: CertLookup | undefined = installedCertLookup()): { status: number; text: string } {
+  const pairs = lookup?.(url) ?? null;
+  const config = [
+    `header = ${quoteForCurlConfig("Content-Type: application/json")}`,
+    ...Object.entries(pairs ?? {}).map(([name, value]) => `header = ${quoteForCurlConfig(`${name}: ${value}`)}`),
+    ...curlCertLines(certLookup?.(url) ?? null),
+    `data-raw = ${quoteForCurlConfig(body)}`,
+    "",
+  ].join("\n");
+  const r = spawnSync("curl", ["-q", "-sS", "--max-redirs", "0", "--max-time", "90", "-X", "POST", "-K", "-", "-w", "\n%{http_code}", url], { input: config, encoding: "utf-8", timeout: 100_000, stdio: ["pipe", "pipe", "pipe"] });
   if (r.status !== 0) throw new CodecastMachineError(`could not reach codecast (${(r.stderr ?? "").trim().split("\n").pop() || `curl exit ${r.status}`})`);
   const out = r.stdout ?? "";
   const nl = out.lastIndexOf("\n");

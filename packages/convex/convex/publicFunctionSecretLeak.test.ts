@@ -107,7 +107,8 @@ describe("the compile-time guard covers every public function", () => {
   });
 
   test("every table it guards still has the fields it names", () => {
-    const schema = readFileSync(join(import.meta.dir, "schema.ts"), "utf8");
+    // Most tables are in schema.ts, the issue sync ones in issueSyncSchema.ts, a secret's values in secretValuesSchema.ts.
+    const schema = ["schema.ts", "issueSyncSchema.ts", "secretValuesSchema.ts"].map((f) => readFileSync(join(import.meta.dir, f), "utf8")).join("\n");
     for (const [table, fields] of Object.entries(GUARDED)) {
       const start = schema.indexOf(`  ${table}: defineTable(`);
       expect(`${table} in schema: ${start >= 0}`).toBe(`${table} in schema: true`);

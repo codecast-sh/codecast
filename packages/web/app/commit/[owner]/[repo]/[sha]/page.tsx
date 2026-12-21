@@ -27,6 +27,7 @@ import { CodeMenuItem, CodeShareMenu } from "../../../../../components/menus/Cod
 import { copyText } from "../../../../../lib/copyText";
 import { CommitRail } from "../../../../../components/repo/CommitRail";
 import { RepoPageShell } from "../../../../../components/repo/RepoPageShell";
+import { useLocalEditAction } from "../../../../../hooks/useLocalEdit";
 import { RepoWindowControl } from "../../../../../components/repo/RepoWindowControl";
 import { useRepoFamily } from "../../../../../components/repo/useRepoFamily";
 import { FileDiffLayout, type DiffFile, type FileLineThreads } from "../../../../../components/FileDiffLayout";
@@ -35,6 +36,7 @@ import { useFollowScroll } from "../../../../../hooks/useFollowSurface";
 import { LoadingSkeleton } from "../../../../../components/LoadingSkeleton";
 import { PRLineThread } from "../../../../../components/pr/PRThread";
 import { CommitLinks } from "../../../../../components/repo/CommitLinks";
+import { CiMark } from "../../../../../components/ci/CiMark";
 import { Button } from "../../../../../components/ui/button";
 import { useCodeComments, useSyncRefCodeComments } from "../../../../../hooks/useSyncCodeComments";
 import { useAttributedSession, useLineComments } from "../../../../../hooks/useLineComments";
@@ -204,6 +206,7 @@ function CommitHeader({
             style={{ ["--d" as string]: "120ms" }}
           >
             <ShaCopy sha={commit.sha} />
+            <CiMark repository={repository} sha={commit.sha} />
             <span className="flex items-center gap-1.5">
               <CommentAvatar
                 name={commit.author_login || commit.author_name || "?"}
@@ -505,6 +508,12 @@ function CommitContent({
     (path: string) => repoBlobHref(repository, sha, path, family),
     [repository, sha, family],
   );
+  // Each file's "Edit": the file in this machine's checkout, with the
+  // editor's diff against the commit's parent when the checkout sits on this
+  // commit (anywhere else that diff would mix in other commits' changes).
+  const editAction = useLocalEditAction(repository, "", (c) =>
+    c.head && c.head === commit?.sha ? { ref: `${commit.sha}^`, label: "Parent" } : null,
+  );
   const jumpToThread = useCallback(
     (path: string, line?: number) => goTo(path, line ? { side: "RIGHT", lineNumber: line } : undefined),
     [goTo],
@@ -574,7 +583,7 @@ function CommitContent({
               </div>
             </div>
           )}
-          <FileDiffLayout files={files} flow={flow} lineThreads={lineThreads} fileHref={fileHref} />
+          <FileDiffLayout files={files} flow={flow} lineThreads={lineThreads} fileHref={fileHref} fileAction={editAction} />
         </>
       )}
     </div>

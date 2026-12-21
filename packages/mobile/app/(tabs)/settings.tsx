@@ -14,12 +14,17 @@ import {
   useSettingsUser,
   themeLabelOf,
 } from '@/components/settings/SettingsPages';
+import { voiceDetail } from '@/components/settings/VoicePage';
+import { phoneDetail } from '@/components/settings/PhonePage';
+import { useMyPhone } from '@codecast/web/hooks/useMyPhone';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { LANE_COPY, meterWords } from '@codecast/web/components/simple/lane';
 import { usePlanMeter } from '@codecast/web/components/simple/usePlanFigures';
 import { useLaneMailAbilities } from '@codecast/web/components/simple/useLaneMail';
 import { useSecrets } from '@codecast/web/hooks/useSyncSecrets';
 import { appAlert } from '@/lib/popups';
+import { CONVEX_URL } from '@/lib/convex';
+import { hostOf } from '@/lib/serverUrl';
 
 // The settings home is a short list of rows; each opens its own screen
 // (app/settings/[section].tsx), so every switch is one tap deeper and the
@@ -32,6 +37,7 @@ export default function SettingsScreen() {
   const { activeTeam } = useActiveTeamSettings();
   const { devices } = useDevices();
   const storeTheme = useInboxStore((s) => s.clientState?.ui?.theme);
+  const phone = useMyPhone();
   const status = currentStatusOf(currentUser);
   const online = devices.filter((d) => d.online).length;
   const meter = usePlanMeter();
@@ -42,7 +48,7 @@ export default function SettingsScreen() {
   const open = (section: string) => router.push(`/settings/${section}` as never);
 
   const handleSignOut = () => {
-    appAlert('Sign out?', undefined, [
+    appAlert(`Sign out of ${hostOf(CONVEX_URL)}?`, 'Your other servers stay signed in.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Sign Out', style: 'destructive', onPress: signOut },
     ]);
@@ -83,6 +89,7 @@ export default function SettingsScreen() {
 
       <SettingsGroup>
         <NavRow icon="key" label="Accounts" onPress={() => router.push('/accounts' as never)} />
+        <NavRow icon="server" label="Servers" detail={hostOf(CONVEX_URL)} onPress={() => router.push('/servers' as never)} />
         <NavRow
           icon="bell-o"
           label="Notifications"
@@ -96,6 +103,8 @@ export default function SettingsScreen() {
           onPress={() => open('devices')}
         />
         <NavRow icon="shield" label="Vault" detail={vaultAsks ? `${vaultAsks} requested` : undefined} onPress={() => open('vault')} />
+        <NavRow icon="mobile" label="Phone" detail={phoneDetail(phone)} onPress={() => open('phone')} />
+        <NavRow icon="microphone" label="Voice" detail={voiceDetail(currentUser)} onPress={() => open('voice')} />
         <NavRow icon="adjust" label="Appearance" detail={themeLabelOf(storeTheme).label} onPress={() => open('appearance')} />
         <NavRow
           icon="lock"

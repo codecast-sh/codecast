@@ -10,16 +10,40 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { liveRunnerPid, runnerPidFile } from "./runResume.js";
 
-export type LiveRunsOnDevice = { runs?: Array<{ run_id: string; status: string; current_node_id: string | null; updated_at: number; restart_at?: number | null }>; failed?: string[] };
+export type LiveRunsOnDevice = { runs?: Array<{ run_id: string; status: string; current_node_id: string | null; updated_at: number; restart_at?: number | null; attempt?: number }>; failed?: string[] };
 
 // The server answers at most this many runs of a status (workflow_runs.liveRunsForDevice).
 export const LIVE_RUNS_PAGE = 100;
+
+/** The server's live runs on this machine, or null when it cannot be asked or did not answer. */
+export async function readLiveRunsOnDevice(): Promise<LiveRunsOnDevice | null> {
+  const log = console.log;
+  console.log = console.error;
+  try {
+    const { convexClient } = await import("../remote/convexClient.js");
+    const { deviceId } = await import("../remote/device.js");
+    const convex = await convexClient({ timeoutMs: 30_000 });
+    const data = await convex.client.mutation(convex.api.workflow_runs.liveRunsForDevice, { api_token: convex.token, device: deviceId() });
+    return data && !("error" in data) ? data : null;
+  } catch {
+    return null;
+  } finally {
+    console.log = log;
+  }
+}
 
 /** The ids of the live runs, or null when the server could not say or its answer may be cut short. */
 export function liveRunIdsOf(data: LiveRunsOnDevice | null | undefined): Set<string> | null {
   if (!data?.runs) return null;
   for (const status of ["running", "paused"]) if (data.runs.filter((r) => r.status === status).length >= LIVE_RUNS_PAGE) return null;
   const ids = new Set(data.runs.map((r) => String(r.run_id)));
+  for (const id of localRunnerIds()) ids.add(id);
+  return ids;
+}
+
+/** The runs a live runner on this machine holds, read from their pid files alone. */
+export function localRunnerIds(): Set<string> {
+  const ids = new Set<string>();
   try {
     for (const f of fs.readdirSync(path.dirname(runnerPidFile("run")))) {
       const id = f.endsWith(".pid") ? f.slice(0, -4) : null;

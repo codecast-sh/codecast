@@ -39,6 +39,8 @@ export interface WorktreeMirrorOptions {
   /** A session uuid `cast ws acquire` recorded, to its conversation id. */
   resolveSession?: (sessionId: string) => string | undefined;
   now?: () => number;
+  /** Ends the read early: once it aborts, no further worktree is read and the answer is null, never a row half read. */
+  signal?: AbortSignal;
 }
 
 /** The main checkout behind any path inside a repository or one of its worktrees. */
@@ -172,6 +174,7 @@ export async function buildWorktreeMirror(
     .slice(0, WORKTREE_DETAIL_CAP);
   // One worktree at a time: three processes, never three times the cap.
   for (const w of detailed) {
+    if (opts.signal?.aborted) break;
     const [status, counts, last] = await Promise.all([
       // The same read, with the same meaning, as the session header's dirty mark.
       knownDirty.has(w.path) ? (knownDirty.get(w.path) ? "dirty" : "") : run(w.path, ["status", "--porcelain"]).catch(() => undefined),
@@ -187,6 +190,8 @@ export async function buildWorktreeMirror(
     const [at, subject] = (last ?? "").split("\0");
     if (at) Object.assign(w, { committed_at: Number(at) * 1000, subject: subject ?? "" });
   }
+  // Cut short, the row would replace a whole one with most worktrees not inspected.
+  if (opts.signal?.aborted) return null;
 
   const payload: WorktreesPayload = {
     root,
@@ -222,17 +227,29 @@ const PUBLISH_BUDGET_MS = 5000;
  * (`cast ws acquire`, `heal`, `destroy`), so the pages show it at once instead
  * of at the daemon's next sweep. Best effort within a small budget: the
  * command's own work is done, and the sweep repairs a publish that missed.
+ *
+ * The budget ends the git reads, not only the wait for them. A read still
+ * running holds the process open after the command has printed its result, and
+ * where the default branch is thousands of commits from each worktree one `git
+ * cherry` takes 20 seconds: `cast ws destroy` there printed "destroyed" and
+ * stayed alive past 14 minutes, running one comparison after another.
  */
-export async function publishWorktrees(cwd: string): Promise<void> {
+export async function publishWorktrees(cwd: string, budgetMs = PUBLISH_BUDGET_MS, run: GitRunner = runGit): Promise<void> {
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), budgetMs);
+  const spent = new Promise<void>((resolve) => budget.signal.addEventListener("abort", () => resolve(), { once: true }));
+  const git: GitRunner = (dir, args) => run(dir, args, budget.signal);
   const publish = async () => {
     const config = readAuthConfig(defaultConfigDir());
-    const root = await mainRootFor(cwd);
+    const root = await mainRootFor(cwd, git);
     if (!config?.auth_token || !config.convex_url || !root) return;
+    // A checkout under a folder another server's rule owns is not published to this one (servers/scope.ts).
+    if (!(await import("./servers/scope.js")).diskScope(defaultConfigDir()).folder(root)) return;
     const sessions = readLocalConversationMap();
-    const mirror = await buildWorktreeMirror(root, { device_id: deviceId(), device_label: deviceLabel(), resolveSession: (id) => sessions[id] });
+    const mirror = await buildWorktreeMirror(root, { device_id: deviceId(), device_label: deviceLabel(), resolveSession: (id) => sessions[id], signal: budget.signal }, git);
     if (!mirror) return;
     const service = new SyncService({ convexUrl: config.convex_url, authToken: config.auth_token, userId: config.user_id });
     await service.ingestLocalRepo({ root, device_label: deviceLabel(), ...mirror });
   };
-  await Promise.race([publish().catch(() => {}), new Promise((resolve) => setTimeout(resolve, PUBLISH_BUDGET_MS).unref?.())]);
+  await Promise.race([publish().catch(() => {}), spent]).finally(() => clearTimeout(timer));
 }

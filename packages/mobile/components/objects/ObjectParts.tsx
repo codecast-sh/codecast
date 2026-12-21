@@ -15,6 +15,7 @@ import { InboxRowEnvProvider, SessionItem, type SessionData } from '@/components
 import { showActionSheet, type SheetItem } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';
 import { shareLink } from '@/lib/shareLink';
+import { WEB_ORIGIN } from '@/lib/links';
 import { buildEntityUrl, type EntityType } from '@codecast/shared/entities';
 import type { ProjectProgress } from '@codecast/shared/tasks';
 
@@ -23,7 +24,10 @@ type IconName = React.ComponentProps<typeof FontAwesome>['name'];
 /** The nav header every object screen wears: its short id as the title, and
  *  Share (the system sheet with the object's codecast.sh address) beside a
  *  menu of the screen's other verbs. */
-export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
+/** A button on the header's line, before ⋯: drawn like ⋯ (the same glyph size and centre), so the two line up. */
+export type HeaderAction = { icon: IconName; label: string; onPress: () => void; testID: string };
+
+export function ObjectHeader({ type, shortId, refId, link, title, menu, actions, shareInMenu }: {
   /** Null for a page with no entity type (an Ops issue); give it `link`. */
   type: EntityType | null;
   /** What the header shows (a commit's 7-char sha). */
@@ -34,15 +38,20 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
   link?: string;
   title: string;
   menu?: SheetItem[];
+  /** Buttons before ⋯ (a priority's New session). */
+  actions?: HeaderAction[];
+  /** Share is ⋯'s last row ("Share…", the same share sheet) rather than its own button. */
+  shareInMenu?: boolean;
 }) {
   const Theme = useTheme();
   const textSize = useTextSize();
   const ref = refId ?? shortId;
-  const url = link ?? (ref && type ? buildEntityUrl(type, ref) : null);
+  const url = link ?? (ref && type && WEB_ORIGIN ? buildEntityUrl(type, ref, WEB_ORIGIN) : null);
   const items: SheetItem[] = [
     ...(menu ?? []),
     ...(shortId ? [{ label: `Copy ${shortId}`, onPress: () => { void copyToClipboard(shortId); } }] : []),
     ...(url ? [{ label: 'Copy link', onPress: () => { void copyToClipboard(url); } }] : []),
+    ...(url && shareInMenu ? [{ label: 'Share…', onPress: () => shareLink(url) }] : []),
   ];
   return (
     <Stack.Screen
@@ -53,13 +62,18 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
         headerTitleStyle: sizeStyle({ fontSize: 14, fontFamily: uiFace(Mono.semiBold), color: Theme.textMuted }, textSize),
         headerRight: () => (
           <RNView style={styles.headerButtons}>
-            {url && (
-              <TouchableOpacity onPress={() => shareLink(url)} hitSlop={8} accessibilityLabel={`Share ${title}`} testID="object-share">
+            {actions?.map((a) => (
+              <TouchableOpacity key={a.testID} onPress={a.onPress} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={a.label} testID={a.testID}>
+                <FontAwesome name={a.icon} size={18} color={Theme.textMuted} />
+              </TouchableOpacity>
+            ))}
+            {url && !shareInMenu && (
+              <TouchableOpacity onPress={() => shareLink(url)} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={`Share ${title}`} testID="object-share">
                 <FontAwesome name="share-square-o" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             )}
             {items.length > 0 && (
-              <TouchableOpacity onPress={() => showActionSheet(title, items)} hitSlop={8} accessibilityLabel="More" testID="object-menu">
+              <TouchableOpacity onPress={() => showActionSheet(title, items)} style={styles.headerButton} accessibilityRole="button" accessibilityLabel="More" testID="object-menu">
                 <FontAwesome name="ellipsis-h" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             )}
@@ -72,10 +86,11 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
 
 /** A fact as a chip: an icon, a word, its colour. Tappable when it opens or changes something. */
 /** `link`: the press opens another object (a right caret); otherwise a press picks a value here (a down caret). */
-export function FactChip({ icon, label, color, onPress, link, testID }: { icon?: IconName; label: string; color: string; onPress?: () => void; link?: boolean; testID?: string }) {
+/** `mark`: web's glyph for the fact (components/marks), drawn in place of `icon`. */
+export function FactChip({ icon, mark, label, color, onPress, link, testID }: { icon?: IconName; mark?: ReactNode; label: string; color: string; onPress?: () => void; link?: boolean; testID?: string }) {
   const body = (
     <>
-      {icon && <FontAwesome name={icon} size={11} color={color} />}
+      {mark ?? (icon && <FontAwesome name={icon} size={11} color={color} />)}
       <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[chipText, { color }]} numberOfLines={1}>{label}</RNText>
       {onPress && <FontAwesome name={link ? 'angle-right' : 'angle-down'} size={11} color={color} style={{ opacity: 0.7 }} />}
     </>
@@ -174,11 +189,11 @@ export function SessionsBlock({ sessions }: { sessions: SessionData[] }) {
 
 /** A row that opens another object: a glyph, its title, and a fact on the right.
  *  Without `onPress` it has nothing to open: a plain row, no caret. */
-export function LinkRow({ icon, color, title, meta, onPress, testID }: { icon: IconName; color: string; title: string; meta?: string; onPress?: () => void; testID?: string }) {
+export function LinkRow({ icon, mark, color, title, meta, onPress, testID }: { icon?: IconName; mark?: ReactNode; color: string; title: string; meta?: string; onPress?: () => void; testID?: string }) {
   const Theme = useTheme();
   const body = (
     <>
-      <FontAwesome name={icon} size={13} color={color} style={styles.linkIcon} />
+      {mark ? <RNView style={styles.linkIcon}>{mark}</RNView> : <FontAwesome name={icon ?? 'circle-o'} size={13} color={color} style={styles.linkIcon} />}
       <RNText style={styles.linkTitle} numberOfLines={2}>{title}</RNText>
       {meta ? <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.linkMeta} numberOfLines={1}>{meta}</RNText> : null}
       {onPress ? <FontAwesome name="angle-right" size={14} color={Theme.textDim} /> : null}
@@ -204,9 +219,9 @@ export function MoreToggle({ hidden, open, onPress }: { hidden: number; open: bo
 /** A verb the object takes here (Resolve, Pause, Run now), outlined in its colour;
  *  `filled` marks the one a person most often came to press. Consequential
  *  verbs ask first in the caller's onPress. Lay several out in `objectStyles.verbs`. */
-export function ActionButton({ icon, label, color, filled, onPress, testID }: { icon: IconName; label: string; color: string; filled?: boolean; onPress: () => void; testID?: string }) {
+export function ActionButton({ icon, label, color, filled, onPress, disabled, testID }: { icon: IconName; label: string; color: string; filled?: boolean; onPress: () => void; disabled?: boolean; testID?: string }) {
   return (
-    <TouchableOpacity onPress={onPress} activeOpacity={0.7} style={[styles.verb, { borderColor: color + '55' }, filled && { backgroundColor: color + '18' }]} accessibilityRole="button" testID={testID}>
+    <TouchableOpacity onPress={onPress} disabled={disabled} activeOpacity={0.7} style={[styles.verb, { borderColor: color + '55' }, filled && { backgroundColor: color + '18' }, disabled && { opacity: 0.5 }]} accessibilityRole="button" accessibilityState={disabled ? { disabled: true, busy: true } : undefined} testID={testID}>
       <FontAwesome name={icon} size={13} color={color} />
       <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.verbText, { color }]}>{label}</RNText>
     </TouchableOpacity>
@@ -262,7 +277,11 @@ export const objectStyles = themedStyles((Theme) => StyleSheet.create({
 }));
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  headerButtons: { flexDirection: 'row', alignItems: 'center', gap: 20, paddingHorizontal: 4 },
+  // Each header action is a 44pt target around its 18pt icon, side by side. iOS 26 takes touches only inside
+  // the header's glass capsule, which wraps this row, so the boxes may not overlap or overhang it: the capsule
+  // grows to hold them. The vertical margin centres a box on the 36pt header row.
+  headerButtons: { flexDirection: 'row', alignItems: 'center' },
+  headerButton: { width: 44, height: 44, marginVertical: -4, alignItems: 'center', justifyContent: 'center' },
   chip: { gap: 5, maxWidth: 260 },
   labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
   sectionLabel: { fontSize: 12, fontWeight: '600', color: Theme.textMuted0, textTransform: 'uppercase', letterSpacing: 0.5 },

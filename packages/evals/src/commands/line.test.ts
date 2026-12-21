@@ -4,7 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlink
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { borrowNodeModules, checkArgs, dropBaseTree, pinMissingImports, prepareTreeAt } from './line';
+import type { Freeze } from '@platform/evals';
+import type { SurfaceMeta } from '../surface';
+
+import type { SurfaceRun } from '../adapters/runs';
+import { BASE_REUSE_DAYS, borrowNodeModules, checkArgs, chosenFreezes, dropBaseTree, pinMissingImports, prepareTreeAt, reusableBase, skippedSurfaces } from './line';
 
 // The base worktree runs this checkout's eval tool against the base's prod
 // code. A tool import the base cannot satisfy reads this checkout's module; a
@@ -105,6 +109,35 @@ describe('checkArgs', () => {
   });
 });
 
+describe('chosenFreezes', () => {
+  const f = (id: string) => ({ id }) as Freeze;
+  test('no guard: no filter, so every freeze of the surfaces runs beside the proven ones', () => {
+    expect(chosenFreezes([f('p1')], [])).toBeUndefined();
+  });
+  test('any guard: only the proven and guard freezes run, on both sides', () => {
+    expect(chosenFreezes([f('p1')], [f('g1'), f('g2')])).toEqual(['p1', 'g1', 'g2']);
+  });
+});
+
+describe('skippedSurfaces', () => {
+  const f = (id: string, surface: string, snap = true) => ({ id, meta: { surface, snap } }) as unknown as Freeze;
+  const m = (id: string) => ({ id }) as SurfaceMeta;
+  const pool = [f('p1', 'guidance'), f('g1', 'guidance'), f('s1', 'settle'), f('n1', 'notes', false)];
+  const of = (id: string) => pool.filter((x) => (x.meta as { surface: string }).surface === id);
+  const has = (x: Freeze) => Boolean((x.meta as { snap: boolean }).snap);
+  test('with guards, a surface holding none of the chosen freezes is skipped, not run and reported crashed', () => {
+    const skipped = skippedSurfaces([m('guidance'), m('settle')], of, [pool[0]!], ['p1', 'g1'], has);
+    expect([...skipped.keys()]).toEqual(['settle']);
+    expect(skipped.get('settle')).toContain('none of the chosen freezes');
+  });
+  test('a guard-only surface whose guards lack snapshots is skipped', () => {
+    expect([...skippedSurfaces([m('notes')], of, [], ['n1'], has).keys()]).toEqual(['notes']);
+  });
+  test('no guards: a surface with a snapshot freeze runs, one without is skipped', () => {
+    expect([...skippedSurfaces([m('settle'), m('notes')], of, [], undefined, has).keys()]).toEqual(['notes']);
+  });
+});
+
 describe('prepareTreeAt', () => {
   const git = (cwd: string, ...a: string[]) => {
     const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd, encoding: 'utf8' });
@@ -185,5 +218,30 @@ describe('borrowNodeModules', () => {
     expect(read('react/index.js')).toBe('react\n');
     expect(existsSync(join(wt, 'node_modules/react/index.js'))).toBe(true);
     expect(existsSync(join(wt, 'packages/fresh'))).toBe(false);
+  });
+});
+
+describe('reusableBase', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const hour = 3_600_000;
+  const rep = (batch: string, freezeId: string, over: Partial<SurfaceRun> = {}): SurfaceRun =>
+    ({ id: `${batch}-${freezeId}`, scenario: '', title: '', seed: 1, startedAt: '', createdAt: new Date(now - hour).toISOString(), status: 'pass', score: 1, gatesFailed: [], missedFloors: [], sends: 0, costUsd: 0.5, realMs: 1, virtualMs: 0, freezeId, model: 'm', batch, cadence: null, liveReads: 0, dirty: false, sourceHash: 'src', freezeSha: `sha-${freezeId}`, ...over }) as SurfaceRun;
+  const want = (reps = 2, labeledAt = 0) => ({ sourceHash: 'src', freezes: ['f1', 'f2'].map((id) => ({ id, sha: `sha-${id}`, model: 'm', labeledAt })), reps, now });
+  const set = (batch: string, over: Partial<SurfaceRun> = {}) => ['f1', 'f1', 'f2', 'f2'].map((f) => rep(batch, f, over));
+
+  test('the newest set that ran every freeze on the same sources and model, enough times, is reused', () => {
+    const older = set('older', { createdAt: new Date(now - 5 * hour).toISOString() });
+    expect(reusableBase([...older, ...set('newer')], want())).toBe('newer');
+    // Short of reps on one freeze: the older full set wins.
+    expect(reusableBase([...older, ...set('newer').slice(1)], want())).toBe('older');
+  });
+
+  test('anything that changes what the base would run, or how it is graded, rules a set out', () => {
+    for (const over of [{ sourceHash: 'edited' }, { model: 'other' }, { freezeSha: 'resnapshotted' }, { dirty: true }, { status: 'dry' as const }, { status: 'crash' as const }, { cadence: 'fakes' }, { cadence: 'bisect' }, { cadence: 'nightly' }, { cadence: 'nightly+fakes' }, { createdAt: new Date(now - (BASE_REUSE_DAYS + 1) * 24 * hour).toISOString() }]) {
+      expect(reusableBase(set('s', over), want())).toBeNull();
+    }
+    // A label written after the set ran: its verdicts are stale.
+    expect(reusableBase(set('s'), want(2, now - hour / 2))).toBeNull();
+    expect(reusableBase(set('s'), want(3))).toBeNull();
   });
 });

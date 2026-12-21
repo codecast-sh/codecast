@@ -29,11 +29,12 @@ import { readProfileIndexFile } from "./readForUpdate.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
 import { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
+import { attributeFingerprint } from "./ccMintIdentity.js";
 export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint };
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
-export { fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
+import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
+export { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
 import {
   ccCredentialFile,
   ccKeychainWriteItem,
@@ -44,8 +45,9 @@ import {
   type CcKeychainItem,
 } from "./ccKeychain.js";
 import { isRemoteDevice } from "./remote/device.js";
+import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
-import { fallbackProfiles } from "@codecast/shared/contracts";
+import { chooseLaunchAccount, fallbackProfiles, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
 
 const PROFILE_KEYCHAIN_PREFIX = "codecast-cc-account-";
@@ -206,8 +208,10 @@ export function profileMeta(profile: CcProfile): Omit<CcProfileMeta, "name" | "a
   return {
     email: profile.oauthAccount?.emailAddress,
     uuid: profile.oauthAccount?.accountUuid,
-    tier: oauth.rateLimitTier,
-    subscription: oauth.subscriptionType,
+    // Claude Code writes null for these on some accounts; the index and the
+    // heartbeat carry absent, never null.
+    tier: oauth.rateLimitTier ?? undefined,
+    subscription: oauth.subscriptionType ?? undefined,
     saved_at: profile.saved_at,
   };
 }
@@ -1283,72 +1287,6 @@ export function accountLaunchInfo(name: string): AccountLaunchInfo | null {
   return { file, stored_at: meta.stored_at, expires_at: meta.refresh_expires_at };
 }
 
-/** Whether Claude Code at `claudeBin` honors CLAUDE_SECURESTORAGE_CONFIG_DIR.
- *  A version that ignores it silently runs every pinned session on the keychain
- *  login, so the daemon asks once per binary: with the store pointed at an empty
- *  directory, `auth status` must report no login. Cached by binary identity.
- *
- *  Three answers, not two. A binary that reports a login from an empty store is
- *  proved "unsupported"; a probe that crashed, timed out or printed something
- *  other than JSON proves nothing and answers "unknown". Only a proved answer is
- *  cached: a first run of a freshly installed 215MB binary waits on Gatekeeper,
- *  and on 2026-09-17 that timeout was recorded as a permanent "unsupported",
- *  keyed by size+mtime so the binary was never asked again. The daemon then
- *  deleted every profile store on every beat, and each browser sign-in a person
- *  completed was erased seconds later. */
-export type SecureStorageVerdict = "supported" | "unsupported" | "unknown";
-
-export async function probeSecureStorageSupport(
-  claudeBin: string,
-  opts: { env?: NodeJS.ProcessEnv; execImpl?: (bin: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string> } = {},
-): Promise<SecureStorageVerdict> {
-  const cachePath = path.join(defaultConfigDir(), "cc-store", ".support.json");
-  let identity = claudeBin;
-  try {
-    const st = fs.statSync(claudeBin);
-    identity = `${claudeBin}:${st.size}:${Math.floor(st.mtimeMs)}`;
-  } catch {}
-  try {
-    const cached = JSON.parse(fs.readFileSync(cachePath, "utf-8"));
-    if (cached?.identity === identity && typeof cached.supported === "boolean") {
-      return cached.supported ? "supported" : "unsupported";
-    }
-  } catch {}
-  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-probe-"));
-  let verdict: SecureStorageVerdict = "unknown";
-  try {
-    const env = { ...(opts.env ?? process.env), CLAUDE_SECURESTORAGE_CONFIG_DIR: probeDir };
-    const exec =
-      opts.execImpl ??
-      (async (bin: string, args: string[], e: NodeJS.ProcessEnv) => {
-        const { execFile } = await import("./proc.js");
-        // `auth status` exits non-zero when nobody is signed in — which is the
-        // answer we are hoping for — so the output is the verdict, not the code.
-        return new Promise<string>((resolve, reject) => {
-          execFile(bin, args, { env: e, encoding: "utf-8", timeout: 30_000 }, (err, stdout) =>
-            err && !stdout ? reject(err) : resolve(stdout),
-          );
-        });
-      });
-    const out = await exec(claudeBin, ["auth", "status", "--json"], env);
-    const loggedIn = JSON.parse(out)?.loggedIn;
-    // Anything but a real boolean is a binary that answered in a shape we do
-    // not understand — that is an unknown, never a negative.
-    if (loggedIn === false) verdict = "supported";
-    else if (loggedIn === true) verdict = "unsupported";
-  } catch {
-    verdict = "unknown";
-  } finally {
-    fs.rmSync(probeDir, { recursive: true, force: true });
-  }
-  if (verdict === "unknown") return verdict;
-  try {
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true, mode: 0o700 });
-    atomicWriteFile(cachePath, JSON.stringify({ identity, supported: verdict === "supported" }), { mode: 0o600 });
-  } catch {}
-  return verdict;
-}
-
 // A setup-token is a static one-year token in a 0600 file, sourced into one
 // session. It outranks the keychain and the store, nothing rotates, and it
 // can only make model requests. Identity and usage stay on the profile.
@@ -1514,9 +1452,14 @@ function fleetLaunchFile(): string {
   return path.join(defaultConfigDir(), "cc-fleet.env");
 }
 
+/** This machine holds at least one copy from an account pool (ccPool.ts). */
+function holdsPoolCopies(): boolean {
+  return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id);
+}
+
 /** A cloud host holding pool copies (ccPool.ts, accountPool.deviceMayHold). */
 export function drawsPool(): boolean {
-  return isRemoteDevice() && Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id);
+  return isRemoteDevice() && holdsPoolCopies();
 }
 
 /** Sessions on this machine launch on the fleet store. A remote runs a pushed
@@ -1657,8 +1600,12 @@ export async function putFleetOn(name: string, now = Date.now()): Promise<FleetS
     throw new CcAccountError(`Profile "${name}" has no setup-token and no live login to put on the fleet — sign into it again from Settings`);
   }
   if ((await readFleetStoreBlob()) !== bearer.blob) await writeFleetStoreBlob(bearer.blob);
+  const before = readFleetState();
+  // After the write: a pane launched before it holds the old account.
+  const profileSince = before?.profile === name ? before.profile_since : Math.max(now, Date.now());
   const state: FleetState = {
     profile: name, via: bearer.via, expires_at: bearer.expires_at, written_at: now,
+    ...(profileSince !== undefined ? { profile_since: profileSince } : {}),
     ...(bearer.via === "login" && machine ? { keychain: true as const } : {}),
   };
   atomicWriteFile(fleetStatePath(), JSON.stringify(state), { mode: 0o600 });
@@ -1674,14 +1621,22 @@ export async function putFleetOn(name: string, now = Date.now()): Promise<FleetS
  * refreshed by maintainActiveCcToken), and rewrites the store after any
  * rotation. Returns what it did, for the log.
  */
-export async function maintainFleetStore(now = Date.now()): Promise<string | null> {
+export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?: boolean } = {}): Promise<string | null> {
   if (!fleetStoreEnabled()) return null;
   // A host carries only pool copies. Read the launch before launchProfileName
   // drops one whose profile has no share id: the switch meant that email's copy.
   const recorded = isRemoteDevice() ? readLaunchRecord()?.profile : undefined;
   const name = launchProfileName(now) ?? (isRemoteDevice() ? undefined : activeProfileName());
   if (!name) {
-    if (!isRemoteDevice()) return null;
+    // A teammate's user on a team machine, signed into no Claude account of
+    // its own and holding pool copies, starts on the pool as a host does
+    // rather than waiting for someone to sign it in. Only there: team copies
+    // reach every teammate's laptop too, and a laptop whose login read fails
+    // once must never move onto a colleague's account.
+    if (!isRemoteDevice()) {
+      const teamMachine = opts.teamMachine ?? !!teamHostHeartbeat();
+      if (!(teamMachine && holdsPoolCopies() && !(await readActiveCredentialAsync()))) return null;
+    }
     const copy = recorded ? poolCopyForAccount(recorded) : null;
     if (copy) {
       try {
@@ -1742,6 +1697,15 @@ async function failFleetOver(dead: string, login: string | null, now: number): P
   return state && `${why}; moved the ${describeFleetWrite(state)}`;
 }
 
+/** A profile with what deciding where to launch reads beside it: its cached
+ *  usage and its minted setup-token. */
+function withLaunchFacts<P extends { name: string; uuid?: string; email?: string }>(
+  p: P,
+  usage: UsageCache["accounts"],
+): P & { usage: UsageCache["accounts"][string] | undefined; setup_token: ReturnType<typeof accountTokenInfo> } {
+  return { ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) };
+}
+
 /** Fleet onto auto-switch's pick besides `leaving`, else null. */
 export async function moveFleetToFallback(leaving: string | undefined, now: number): Promise<FleetState | null> {
   const { accounts: usage } = readUsageCache();
@@ -1749,7 +1713,7 @@ export async function moveFleetToFallback(leaving: string | undefined, now: numb
     listProfiles()
       // A host's fleet carries only its pool copies (fleetStoreEnabled).
       .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id))
-      .map((p) => ({ ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) })),
+      .map((p) => withLaunchFacts(p, usage)),
     leaving ? readProfileIndex().profiles[leaving]?.email : undefined,
     now,
   );
@@ -1767,10 +1731,6 @@ export function describeFleetWrite(state: FleetState): string {
   return `fleet store on "${state.profile}" via ${state.via}, good until ${new Date(state.expires_at).toISOString()}`;
 }
 
-/** The live gate's account for a pane on the fleet store: it holds no
- *  refreshable grant, so it is neither the keychain's holder nor a profile's.
- *  Not a valid profile name, so it can never collide with one. */
-export const FLEET_GATE_ACCOUNT = "+fleet";
 
 export { STORE_OUTRANKING_ENV };
 
@@ -1786,20 +1746,65 @@ export function storeLaunchPrefix(file: string): string {
   return `${ACCOUNT_LAUNCH_UNSET}${sourceFilePrefix(file)}`;
 }
 
-/** The launch prefix for a Claude session, and the account the live gate
- *  should attribute it to. A pin (a person's `--account`, or a pin the server
- *  kept) sources that profile; no pin runs on the fleet store when it is
- *  ready, else on the launch profile or the keychain. An empty prefix is the
- *  keychain login, attributed as such. */
-export function launchAccountPrefix(pin: string | undefined, warn?: (msg: string) => void): { prefix: string; account?: string } {
-  adoptPushedCredential();
+type LaunchRoute = { prefix: string; account?: string; profile?: string };
+
+/** Where a launch lands as asked, and the saved profile that actually runs
+ *  (`profile`), which the spent check reads. */
+function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void): LaunchRoute {
   if (!pin && fleetStoreLaunches() && fs.existsSync(fleetLaunchFile())) {
-    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT };
+    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: readFleetState()?.profile };
   }
   const account = pin ?? launchProfileName();
   const prefix = accountSourcePrefix(account, warn);
-  if (prefix) return { prefix, account };
-  return { prefix: Object.keys(readProfileIndex().profiles).length ? SUBSCRIPTION_KEY_UNSET : "", account: undefined };
+  if (prefix) return { prefix, account, profile: account };
+  return { prefix: Object.keys(readProfileIndex().profiles).length ? SUBSCRIPTION_KEY_UNSET : "", account: undefined, profile: activeProfileName() };
+}
+
+/** How a launch can run on profile `name` right now, or null: the fleet store
+ *  when it carries that profile, else the profile's own launch credential. */
+function launchRouteOnto(name: string): LaunchRoute | null {
+  if (fleetStoreLaunches() && fs.existsSync(fleetLaunchFile()) && readFleetState()?.profile === name) {
+    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: name };
+  }
+  const prefix = accountSourcePrefix(name);
+  return prefix ? { prefix, account: name, profile: name } : null;
+}
+
+/** The launch prefix for a Claude session, and the account the live gate
+ *  should attribute it to. A pin sources that profile; no pin runs on the
+ *  fleet store when it is ready, else on the launch profile or the keychain.
+ *  An empty prefix is the keychain login, attributed as such. When the
+ *  account that would run is spent, a launch the machine placed (no pin, or
+ *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
+ *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent. */
+export function launchAccountPrefix(
+  pin: string | undefined,
+  warn?: (msg: string) => void,
+  opts: { pinBy?: "person" | "machine"; now?: number } = {},
+): { prefix: string; account?: string } {
+  adoptPushedCredential();
+  const asked = askedLaunchRoute(pin, warn);
+  const now = opts.now ?? Date.now();
+  const profiles = readProfileIndex().profiles;
+  const { accounts: usage } = readUsageCache();
+  const option = (name: string): LaunchOption => withLaunchFacts({ ...profiles[name], name }, usage);
+  const routes = new Map<string, LaunchRoute>();
+  const choice = chooseLaunchAccount({
+    natural: asked.profile && profiles[asked.profile] ? option(asked.profile) : undefined,
+    personPin: !!pin && opts.pinBy !== "machine",
+    others: () => Object.keys(profiles).flatMap((name) => {
+      if (name === asked.profile) return [];
+      const route = launchRouteOnto(name);
+      if (!route) return [];
+      routes.set(name, route);
+      return [option(name)];
+    }),
+    now,
+  });
+  if (choice.note) warn?.(choice.note);
+  const moved = choice.kind === "keep" ? undefined : routes.get(choice.to);
+  const { prefix, account } = moved ?? asked;
+  return { prefix, account };
 }
 
 /** `argv` run under the unpinned launch account (launchAccountPrefix), for a
@@ -1839,57 +1844,6 @@ export function extractSetupToken(text: string): string | null {
   return raw;
 }
 
-// ---------------------------------------------------------------------------
-// Account attribution for a scope-less token. A setup-token can't read its own
-// profile or usage, but every model response carries the account's unified
-// rate-limit windows. Two credentials whose 5h AND 7d reset timestamps match
-// to the second belong to the same account — that is how a freshly minted
-// token is proven to belong to the profile it was minted for before it is
-// stored (the browser may have been signed into a different account; the
-// token itself can't say whose it is).
-// ---------------------------------------------------------------------------
-
-/** Same account iff both reset timestamps are known and identical. Utilization
- *  is deliberately ignored — it moves between two probes seconds apart. */
-export function sameAccountFingerprint(a: RateLimitFingerprint, b: RateLimitFingerprint): boolean {
-  return (
-    a.five_hour_reset != null &&
-    a.seven_day_reset != null &&
-    a.five_hour_reset === b.five_hour_reset &&
-    a.seven_day_reset === b.seven_day_reset
-  );
-}
-
-/** Which SAVED profile a scope-less token belongs to, judged from the usage
- *  snapshots (each carries that account's window reset times, fetched with the
- *  profile's own credential). The 7d reset is stable for a week and must match;
- *  the 5h reset must match too while the snapshot's window is still open (a
- *  closed window has rolled since, so its stale reset proves nothing). Exactly
- *  one hit names the owner; none or several = unknown. */
-export function attributeFingerprint(
-  fp: RateLimitFingerprint,
-  profiles: Record<string, { uuid?: string; email?: string }>,
-  usage: Record<string, CcUsageSnapshot>,
-  now: number,
-): string | null {
-  if (fp.seven_day_reset == null) return null;
-  const near = (ms: number | undefined, s: number | null): boolean =>
-    ms != null && s != null && Math.abs(ms / 1000 - s) <= 2;
-  const hits: string[] = [];
-  for (const [name, meta] of Object.entries(profiles)) {
-    const snap = usage[meta.uuid || meta.email || ""];
-    if (!snap || !near(snap.weekly?.resets_at, fp.seven_day_reset)) continue;
-    const sessionOpen = snap.session?.resets_at != null && snap.session.resets_at > now;
-    if (sessionOpen && !near(snap.session?.resets_at, fp.five_hour_reset)) continue;
-    hits.push(name);
-  }
-  return hits.length === 1 ? hits[0] : null;
-}
-
-export function attributeFingerprintToProfile(fp: RateLimitFingerprint, now: number = Date.now()): string | null {
-  return attributeFingerprint(fp, readProfileIndex().profiles, readUsageCache().accounts, now);
-}
-
 const CC_MESSAGES_URL = process.env.CODECAST_CC_MESSAGES_URL || "https://api.anthropic.com/v1/messages";
 // Haiku 4.5, not 5.5: on a subscription token claude-haiku-5-5 answers a bare
 // call 429 with no window headers (three accounts, 2026-10-07).
@@ -1927,7 +1881,9 @@ export async function fetchRateLimitFingerprint(bearerToken: string, fetchImpl?:
   // A limit-parked account answers 429 — with the same window headers, which
   // is all the fingerprint needs (2026-09-01: a mint for an exhausted account
   // was thrown away because the probe treated its 429 as a failure).
-  if ((status < 200 || status >= 300) && !(fp.five_hour_reset != null && fp.seven_day_reset != null)) {
+  // The 7d reset is the part an identity check needs; an account with no
+  // 5-hour window never sends the 5h one.
+  if ((status < 200 || status >= 300) && fp.seven_day_reset == null) {
     throw new CcAccountError(`Account probe failed: HTTP ${status} ${(await body()).slice(0, 160)}`);
   }
   return fp;
@@ -2052,6 +2008,23 @@ export function accountSourcePrefix(name: string | undefined, warn?: (msg: strin
     warn?.(`cc_account "${name}" saved login is past its refresh lifetime — sign into it again from Settings`);
   }
   return `${storeLaunchPrefix(info.file)}${nameExport}`;
+}
+
+/** Why a session a person asked to run on account `name` cannot, or null. The
+ *  start is refused: accountSourcePrefix would leave it on the keychain login.
+ *  A pool copy is left to the fleet store. */
+export function pinnedAccountProblem(name: string): string | null {
+  if (!VALID_PROFILE_NAME.test(name)) return `"${name}" is not a profile name; see: cast accounts ls`;
+  const profiles = readProfileIndex().profiles;
+  if (profiles[name]?.pool_share_id || accountSourcePrefix(name)) return null;
+  if (profiles[name]) return `account "${name}" has no launch credential on this machine. Sign into it again from Settings, or run: cast accounts token ${name}`;
+  return `no saved account named "${name}" on this machine (saved: ${Object.keys(profiles).sort().join(", ") || "none"}). Sign into it, then run: cast accounts save ${name}`;
+}
+
+/** The daemon's refusal of a start_session. Only a new spawn marks its account
+ *  required: a session restarted later still falls back and comes up. */
+export function startAccountProblem(args: Record<string, unknown>): string | null {
+  return args.cc_account_required === true && typeof args.cc_account === "string" ? pinnedAccountProblem(args.cc_account) : null;
 }
 
 /** Re-snapshot the ACTIVE account into whichever saved profile matches its
@@ -2216,8 +2189,8 @@ export function poolCopyForAccount(name: string): string | null {
   }) ?? null;
 }
 
-/** Switch the fleet: on the fleet store the store is rewritten and every
- *  running session follows it (putFleetOn), the keychain login untouched;
+/** Switch the fleet: on the fleet store the store is rewritten (putFleetOn),
+ *  sessions launched before it restart onto it, the keychain login untouched;
  *  otherwise switchProfile. The one entry point for the daemon and the CLI.
  *  On a pool host, a profile with no share id lands on its pool copy. */
 export async function switchFleetTo(name: string, now = Date.now()): Promise<SwitchResult & { mode: SwitchMode }> {
@@ -3144,9 +3117,10 @@ function accountsPayload(active: ReturnType<typeof activeAccountIdentity>): Acco
       const setup = access_refused_at ? null : accountTokenInfo(name);
       return {
         name,
-        email,
-        tier,
-        subscription,
+        // An index written before profileMeta dropped nulls can still hold them.
+        email: email ?? undefined,
+        tier: tier ?? undefined,
+        subscription: subscription ?? undefined,
         // This machine's probe. The server keeps whichever reading is newer, and the holder's when they tie.
         usage: publishableUsage(usage[uuid || email || ""]),
         ...(tok ? { token: { stored_at: tok.stored_at, expires_at: tok.expires_at } } : {}),
@@ -3260,6 +3234,8 @@ export function migrateLegacyProfileNames(): Array<{ from: string; to: string }>
       Object.keys(index.profiles).filter((n) => n !== name),
     );
     if (desired === name) continue;
+    // Sessions are pinned to this name and run on its store; a rename would log them out.
+    if (fs.existsSync(profileStoreDir(name))) continue;
     const raw = readProfileSecret(name);
     if (raw === null) continue; // index-only row — nothing safe to move
     writeProfileSecret(desired, raw);

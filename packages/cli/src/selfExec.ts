@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { noEnvFileArgs } from "./castInvocation.js";
+import { entryArgv } from "./bunIsolation.js";
+export { commandOf } from "./bunIsolation.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // This module's own extension says whether it runs from source (.ts) or a bundle (.js). Guessing
@@ -22,5 +25,21 @@ export function selfExecInfo(...argv: string[]): { executablePath: string; args:
   const command = argv[0];
   let file = command === "_daemon" ? "daemon" : command === "_watchdog" ? "index" : "main";
   if (file === "main" && !fs.existsSync(path.resolve(here, file + ext))) file = "index";
-  return { executablePath: execPath, args: [path.resolve(here, file + ext), ...argv] };
+  // Under bun a re-exec skips the caller's folder's .env (dp-5502). The daemon's own command is the exception: the
+  // installed launcher must match it line for line (daemonLauncherMatchesCommand gates the watchdog refresh and the
+  // daemon's self-upgrade), and every daemon runs from the filesystem root, where no project .env lives.
+  const flag = command === "_daemon" ? [] : noEnvFileArgs(execPath);
+  return { executablePath: execPath, args: [...flag, path.resolve(here, file + ext), ...argv] };
+}
+
+export function selfExecArgv(...argv: string[]): string[] {
+  const { executablePath, args } = selfExecInfo(...argv);
+  if (args[0] === "--") return [executablePath, ...args];
+  const entry = args.findIndex((a) => !a.startsWith("--"));
+  return [...entryArgv(executablePath, args[entry]!), ...args.slice(entry + 1)];
+}
+
+/** This process's own argv, run again under the same checkout isolation (a daemon replacing itself). */
+export function selfArgv(): string[] {
+  return [...entryArgv(process.execPath, process.argv[1]!), ...process.argv.slice(2)];
 }

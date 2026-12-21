@@ -20,11 +20,15 @@ import { bootMark } from './bootProfile';
 import { STORE_SHOTS } from './storeShots/flag';
 import { setCatchUpToken } from './foregroundResume';
 import { unlockVerdict } from './biometricLock';
+import { BOOT_SERVER, otherServerSignedIn } from './serverConfig';
+import { scopedKey } from './serverList';
 
 const BIOMETRIC_ENABLED_KEY = 'biometric_enabled';
 // The last principal this device verified with the server — the owner of the
 // SQLite cache. Local-first boot trust anchors on it (see lib/authTrust).
-const LAST_PRINCIPAL_KEY = 'last_verified_principal';
+// One per server (lib/serverList scopedKey): another server's principal must
+// never anchor this server's cache, and signing out here leaves theirs.
+const LAST_PRINCIPAL_KEY = scopedKey('last_verified_principal', BOOT_SERVER.ns);
 
 export interface AuthContextType {
   isAuthenticated: boolean;
@@ -167,10 +171,14 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
             enqueue: (entry: any) => void | Promise<void>,
             remove: (id: string) => Promise<void>,
             load: () => Promise<any[]>,
+            update: (id: string, edit: (entry: any) => any) => Promise<void>,
           ): void;
           _drainOutbox(): void;
         };
-        store._setOutbox(outbox.enqueue, outbox.remove, outbox.load);
+        // The update lets the engine rewrite a parked row in place (mark it
+        // acked, trim cells a newer write owns), as web's IndexedDB outbox does.
+        // Without it the engine runs put-only, a mode no soak covers.
+        store._setOutbox(outbox.enqueue, outbox.remove, outbox.load, outbox.update);
         setOutboxReadySubject(subject);
         // Dispatch may already have wired while SQLite was opening. Re-drive
         // immediately so a prior-launch entry does not wait for another bind.
@@ -344,9 +352,12 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     // cleared, so the server sign-out below has to run whatever they do.
     await SecureStore.deleteItemAsync(LAST_PRINCIPAL_KEY).catch(() => {});
     // The lock belongs to the session that turned it on; the next account
-    // (and the login screen) starts without it.
-    setIsBiometricEnabled(false);
-    await SecureStore.deleteItemAsync(BIOMETRIC_ENABLED_KEY).catch(() => {});
+    // (and the login screen) starts without it. While another server stays
+    // signed in the phone still holds a session, so the lock stays.
+    if (!otherServerSignedIn()) {
+      setIsBiometricEnabled(false);
+      await SecureStore.deleteItemAsync(BIOMETRIC_ENABLED_KEY).catch(() => {});
+    }
     // Take this phone off the account while the session can still authenticate
     // the call; otherwise the signed-out account keeps pushing to it. A failure
     // must not block sign-out.

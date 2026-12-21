@@ -28,6 +28,7 @@ import { OWN_LOGIN_REASON, provisionLocalLogins, type ProvisionResult } from "..
 import { readState, type InstanceState } from "../browser/instance.js";
 import { checkUrl, loadMachinePolicy } from "../browser/policy.js";
 import { keepsOwnLogin, listRealProfiles, type ChromeChannel, type RealProfile } from "../browser/profile.js";
+import { bridgeProfile } from "../browser/bridge/realChrome.js";
 import { withCdpTunnel } from "../browser/remote.js";
 import { signInHost } from "../browser/siteGuard.js";
 import type { RemoteHost } from "../remote/session-move.js";
@@ -102,8 +103,11 @@ export function browserSyncArgv(a: BrowserSyncArgs): string[] {
 export function pickLaptopProfile(
   state: InstanceState | null,
   profiles: RealProfile[],
+  bridgeProfile: RealProfile | null = null,
 ): { profileDir: string; channel: ChromeChannel } {
   if (state?.sourceProfile) return { profileDir: state.sourceProfile, channel: state.channel };
+  // The profile agents already work in, in whichever browser holds it; else Chrome's last used.
+  if (bridgeProfile) return { profileDir: bridgeProfile.dir, channel: bridgeProfile.browser };
   return { profileDir: profiles.find((p) => p.lastUsed)?.dir ?? "Default", channel: "chrome" };
 }
 
@@ -185,6 +189,7 @@ export interface CarryDeps {
   loadMachinePolicy: typeof loadMachinePolicy;
   readState: () => InstanceState | null;
   listRealProfiles: (channel: ChromeChannel) => RealProfile[];
+  bridgeProfile: () => RealProfile | null;
 }
 
 const defaultCarryDeps: CarryDeps = {
@@ -194,6 +199,7 @@ const defaultCarryDeps: CarryDeps = {
   loadMachinePolicy,
   readState,
   listRealProfiles: (channel) => listRealProfiles(channel),
+  bridgeProfile,
 };
 
 /**
@@ -224,7 +230,7 @@ export async function carryLoginsToHost(a: BrowserSyncArgs, deps: CarryDeps = de
   }
 
   const state = deps.readState();
-  const source = pickLaptopProfile(state, state?.sourceProfile ? [] : deps.listRealProfiles("chrome"));
+  const source = state?.sourceProfile ? pickLaptopProfile(state, []) : pickLaptopProfile(state, deps.listRealProfiles("chrome"), deps.bridgeProfile());
   try {
     const r = await deps.withCdpTunnel(resolved.host, a.cdpPort, (localPort) => deps.provisionLocalLogins(localPort, a.origin, source));
     return { ok: true, ...r };

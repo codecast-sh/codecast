@@ -46,15 +46,27 @@ export const startConversation = mutation({
   handler: async (ctx, args): Promise<{ conversation_id: Id<"conversations">; short_id: string }> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    return startHostedConversationFor(ctx, userId, args);
+    const { conversation_id, short_id } = await startHostedConversationFor(ctx, userId, args);
+    return { conversation_id, short_id };
   },
 });
 
 export { startHostedConversationFor, type HostedStartArgs } from "./start";
 
+/** A routine's hosted home (agentTasks.createTask), started in the caller's
+ *  transaction through an internal ref so agentTasks.ts does not load the
+ *  hosted assistant and conversation modules. */
+export const startHostedHome = internalMutation({
+  args: { user_id: v.id("users"), title: v.string() },
+  handler: async (ctx, args): Promise<{ conversation_id: Id<"conversations"> }> => {
+    const home = await startHostedConversationFor(ctx, args.user_id, { title: args.title });
+    return { conversation_id: home.conversation_id };
+  },
+});
+
 /** Something gave a hosted conversation new input: a message, a routine, an
  *  answered approval, or the engine itself when input arrived during a turn.
- *  Scheduled by wakeHostedConversation (pendingMessages.ts) whenever a row
+ *  Scheduled by wakeHostedConversation (pendingMessageWrites.ts) whenever a row
  *  becomes pending: an enqueue, a Retry, and the retryStuckMessages backstop
  *  (cause "continue") when a row sat pending past the in-flight window. Never
  *  for a safety-stopped conversation, and only the owner can enqueue.

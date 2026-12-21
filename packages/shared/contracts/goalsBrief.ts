@@ -16,6 +16,10 @@ export const LINE_READINESS = ["ready", "needs_context", "not_actionable"] as co
 export type LineReadiness = (typeof LINE_READINESS)[number];
 /** The goal_ref a cause carries when it threatens no goal in the brief. */
 export const NO_GOAL = "none";
+/** A cause grounding tied to no goal ("none", or none recorded): ground parks it whenever it runs. */
+export const servesNoGoal = (goal: unknown): boolean => { const g = typeof goal === "string" ? goal.trim() : goal; return !g || g === NO_GOAL; };
+/** LE5: ground marked the cause ready and named a goal it serves, so the line may start it (orgLine.isReadyCause). */
+export const readyWithGoal = (t: { readiness?: string | null; goal_ref?: unknown }): boolean => t.readiness === "ready" && !servesNoGoal(t.goal_ref);
 /**
  * The goal_ref of a change to the line itself (category line, line-map.md
  * LX6): the line's own health, measured by its three numbers (the-line-model.md

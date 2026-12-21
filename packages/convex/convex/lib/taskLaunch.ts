@@ -1,5 +1,7 @@
-import { Id } from "../_generated/dataModel";
+import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
+import { Doc, Id } from "../_generated/dataModel";
 import { isViableInboxParent } from "../inboxFilters";
+import { startsOnPriority } from "./priorityLinks";
 import { pickInheritedGitMeta, type GitMetaSource } from "../projectPaths";
 import { resolveTeamForPath } from "../privacy";
 
@@ -10,12 +12,20 @@ import { resolveTeamForPath } from "../privacy";
 // per-worker auto-binding. Returns undefined when there's no plan, no recorded
 // creator, or the creator isn't a renderable inbox parent, in which case the
 // worker stays top-level and the client's plan-grouping fallback handles it.
+//
+// `personStart`: a person started the session on this task (a task's Start,
+// a session composed from a task or plan). Where a priority of theirs links
+// the work, the session is theirs, filed under that priority as it binds,
+// and never a worker, which no priority lists (lib/priorityLinks
+// startsOnPriority).
 export async function resolveWorkerParentConversation(
   ctx: any,
   userId: Id<"users">,
   planId: Id<"plans"> | undefined,
+  personStart?: { task?: Doc<"tasks"> | null },
 ): Promise<Id<"conversations"> | undefined> {
   if (!planId) return undefined;
+  if (personStart && (await startsOnPriority(ctx, userId, { task: personStart.task, planId }))) return undefined;
   let plan;
   try {
     plan = await ctx.db.get(planId);
@@ -98,7 +108,7 @@ export async function resolveTaskGitContext(
   }
   const inherited = pickInheritedGitMeta(sources);
   if (inherited.git_remote_url) {
-    git_remote_url = inherited.git_remote_url;
+    git_remote_url = normalizeRemoteAddress(inherited.git_remote_url);
     // Prefer the real repo root over a foreign full path so the daemon can keep
     // the in-repo subpath when remapping to a local checkout.
     if (inherited.git_root && project_path
@@ -110,6 +120,9 @@ export async function resolveTaskGitContext(
 
   return { project_path, git_root, git_remote_url };
 }
+
+// A task session's first-message brief (withTaskBrief, isBriefOf) lives in lib/taskBrief, a leaf: pendingMessages
+// imports it, and this file's graph would put pendingMessages' entries over their budget (entryClosure.test.ts).
 
 export function worktreeNameFor(identifier: string): string {
   return identifier.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/\.{2,}/g, ".").slice(-64).replace(/^[^a-z0-9]+/, "");
