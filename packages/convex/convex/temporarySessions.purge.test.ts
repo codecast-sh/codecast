@@ -1,9 +1,8 @@
 // What the delete takes out beyond the shared conversation plan: the person's own pointers at the session, the
 // rows keyed by a session id, and the words and ids it left in rows that outlive it.
 import { describe, expect, test } from "bun:test";
-import { HOUR, convOf, row, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
+import { HOUR, convOf, row, setup, sweep, temporary, type World, due } from "./temporarySessions.testkit";
 
-const due = (t: any) => t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000 }); });
 const exists = (w: World, id: unknown) => w.t.run(async (ctx: any) => !!(await ctx.db.get(id)));
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 

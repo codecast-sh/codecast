@@ -103,3 +103,8 @@ export const convOf = (t: any, conv: Id<"conversations">) => t.run((ctx: any) =>
 export const phase = async (t: any, conv: Id<"conversations">) => (await rowOf(t, conv))?.phase;
 export const live = (w: World, conv: Id<"conversations">, status: string, ageMs = 5_000) =>
   w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "s", conversation_id: conv, user_id: w.me, pid: 1, started_at: 1, last_heartbeat: Date.now() - ageMs, agent_status: status }));
+
+/** Every temporary row's day is up. The mark moves to after the rows the test wrote so far: they stand for what existed when the
+ *  session was marked, which the delete's check reads (a row written after the mark is the write hooks' business, not the check's). */
+export const due = (t: any) =>
+  t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000, created_at: Date.now() + 60_000 }); });

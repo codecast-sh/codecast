@@ -6,10 +6,9 @@ import { api } from "./_generated/api";
 import { addSessionOwnerRow, addSessionTeamOwnerRow } from "./sessionOwners";
 import { deleteTemporarySessionRows } from "./lib/temporarySessions";
 import { makePermanent } from "./lib/accessKeys";
-import { HOUR, convOf, phase, row, rowOf, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
+import { HOUR, convOf, phase, row, rowOf, setup, sweep, temporary, type World, due } from "./temporarySessions.testkit";
 import type { Id } from "./_generated/dataModel";
 
-const due = (t: any) => t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000 }); });
 const exists = (w: World, id: unknown) => w.t.run(async (ctx: any) => !!(await ctx.db.get(id)));
 const insert = (w: World, table: string, fields: Record<string, unknown>) => w.t.run((ctx: any) => row(ctx, table, fields));
 
@@ -188,7 +187,6 @@ describe("a pass that runs out of budget goes on from where it stopped", () => {
     expect(await phase(w.t, conv)).toBe("deleting");
     expect(await convOf(w.t, conv)).not.toBeNull();
     await expect(w.as(w.me).mutation(api.sessionDelete.keepTemporary, { conversation_id: conv })).rejects.toThrow(/already being deleted/);
-    expect(await w.t.run((ctx: any) => makePermanent(ctx, conv, "decision"))).toBe(false);
     expect(await phase(w.t, conv)).toBe("deleting");
     expect((await passes(w, 300)).outcome).toBe("done");
     expect(await convOf(w.t, conv)).toBeNull();

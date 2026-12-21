@@ -5,9 +5,8 @@ import { api, internal } from "./_generated/api";
 import { GRACE_MS, deleteTemporarySessionRows } from "./lib/temporarySessions";
 import { isDeletedSession } from "./lib/deletedSessions";
 import { makePermanent } from "./lib/accessKeys";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary } from "./temporarySessions.testkit";
+import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, due } from "./temporarySessions.testkit";
 
-const due = (t: any) => t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000 }); });
 const reread = (w: any, sessionId: string) => w.as(w.me).mutation(api.conversations.createConversation, { user_id: w.me, agent_type: "claude_code", session_id: sessionId } as any);
 
 describe("a session id that changes under a temporary session", () => {

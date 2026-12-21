@@ -36,11 +36,28 @@ function sessionIdFields(v: any, path: string, key: string, out: string[]): void
   }
 }
 
+/** The literals a validator can hold, through unions and optionals. */
+function literals(v: any, out: unknown[] = []): unknown[] {
+  if (!v) return out;
+  if (v.kind === "literal") out.push(v.value);
+  if (v.kind === "union") for (const m of v.members) literals(m, out);
+  return out;
+}
+
+/** A table whose generic `entity_id` string can hold a conversation: its `entity_type` lists "conversation" (or "conversations").
+ *  The id is a plain string beside a type, so neither the id walk nor the name regex above sees it. */
+const entityFields = (t: any): string[] => {
+  const fields = t.validator.fields ?? {};
+  const types = literals(fields.entity_type);
+  return fields.entity_id && (types.includes("conversation") || types.includes("conversations")) ? ["entity_id"] : [];
+};
+
 const named = Object.entries(tables).flatMap(([name, t]) => {
   const conv: string[] = [];
   conversationFields(t.validator, "", conv);
   const sessions: string[] = [];
   sessionIdFields(t.validator, "", "", sessions);
+  sessions.push(...entityFields(t));
   const indexed = t.indexes.filter((i: any) => /conversation|session_id/.test(i.fields[0])).map((i: any) => i.indexDescriptor);
   return conv.length || sessions.length || indexed.length ? [{ name, conv, sessions, indexed }] : [];
 });
@@ -61,6 +78,9 @@ describe("every table that names a session", () => {
     expect(named.find((n) => n.name === "client_state")!.sessions).toContain("current_conversation_id");
     expect(named.find((n) => n.name === "checkouts")!.sessions).toContain("asks[].conversation_id");
     expect(named.find((n) => n.name === "main_reds")!.sessions).toContain("payload.culprit_session");
+    // A generic entity_id beside an entity_type that can be a conversation.
+    for (const t of ["entity_subscriptions", "notifications", "change_log", "sync_actions"]) expect(named.find((n) => n.name === t)!.sessions).toContain("entity_id");
+    expect(named.find((n) => n.name === "entity_conversations")!.sessions).not.toContain("entity_id");
   });
 
   test("is deleted with the session, scrubbed, a trace, or kept on purpose", () => {

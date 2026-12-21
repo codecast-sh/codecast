@@ -173,7 +173,7 @@ describe("the hard delete", () => {
     const seeded: Seeded[] = [];
     // The delete's own plan: it leaves out every trace (a grant, a commit, a page), since a session with one is never deleted.
     // A message of its own still queued would be a trace too, so the seeded ones are delivered.
-    await w.t.run(async (ctx: any) => seedTree(ctx, temporaryPlan([sessionId]), { _id: conv, user_id: w.me }, new Map(), seeded, { pending_messages: { status: "delivered" }, session_owners: { user_id: w.me }, conversation_read_grants: { user_id: w.me } }));
+    await w.t.run(async (ctx: any) => seedTree(ctx, temporaryPlan([sessionId]), { _id: conv, user_id: w.me }, new Map(), seeded, { pending_messages: { status: "delivered" }, session_owners: { user_id: w.me }, conversation_read_grants: { user_id: w.me }, entity_subscriptions: { user_id: w.me } }));
     expect(new Set(seeded.map((s) => s.table)).size).toBeGreaterThan(45);
     const day = Date.UTC(2026, 11, 1);
     await w.t.run((ctx: any) => row(ctx, "usage_pending", { conversation_id: conv, day_start: day, token_hours: [...Array(24)].map((_, i) => (i === 3 ? 700 : 0)), spend_hours: [...Array(24)].map((_, i) => (i === 3 ? 2.5 : 0)) }));

@@ -5,10 +5,9 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { deleteTemporarySessionRows } from "./lib/temporarySessions";
 import { fullTraceCheck } from "./lib/temporaryFullTrace";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
+import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, type World, due } from "./temporarySessions.testkit";
 import type { Id } from "./_generated/dataModel";
 
-const due = (t: any) => t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000 }); });
 const insert = (w: World, table: string, fields: Record<string, unknown>) => w.t.run((ctx: any) => row(ctx, table, fields));
 const pass = (w: World, budget: number) => w.t.run(async (ctx: any) => { const t = await ctx.db.query("temporary_sessions").first(); return deleteTemporarySessionRows(ctx, t, { left: budget }); });
 
@@ -110,7 +109,7 @@ describe("the scrub of project memory", () => {
     const kept: unknown[] = [];
     await w.t.run(async (ctx: any) => {
       for (let i = 0; i < 150; i++) {
-        // Rows 100-104 are the ones a skip that ignores the deletions would never read. Every third other row is the other session's.
+        // Rows 100-104 are ones a page that lost its place to the deletions would never read. Every third other row is the other session's.
         const own = i % 3 !== 1 || (i >= 100 && i < 105);
         const id = await row(ctx, "project_memory", { workspace: `user:${w.me}`, project_path: "/repo", user_id: w.me, conversation_ids: own ? [conv] : [other] });
         if (!own) kept.push(id);
@@ -188,7 +187,7 @@ describe("a message that had not synced before the expiry", () => {
     await sweep(w.t);
     const expired = (await convOf(w.t, conv)).temporary_expired_at as number;
     await w.t.run(async (ctx: any) => { const r = await ctx.db.query("temporary_sessions").first(); await ctx.db.patch(r._id, { phase: "deleting" }); });
-    expect((await send(w, conv, "mid delete", expired - HOUR)).inserted).toBe(0);
+    await expect(send(w, conv, "mid delete", expired - HOUR)).rejects.toThrow(/Session deleted by its owner/);
     await expect(w.as(w.me).mutation(api.messages.addMessage, { conversation_id: conv, role: "user", content: "mid delete", timestamp: expired - HOUR } as any)).rejects.toThrow(/Session deleted by its owner/);
   });
 });
