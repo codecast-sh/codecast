@@ -7,6 +7,7 @@
 // linked to the pull request never lends theirs, to any caller.
 import { afterEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
+import { forgetRevokedGithubToken } from "./githubApi";
 import { getAuthorTokenForPR, processPRSynchronizeEvent, processPROpenedEvent } from "./githubWebhooks";
 import { refreshMergeStates, tokenForPR } from "./prShepherd";
 import { mirrorDeleteToGitHub, mirrorEditToGitHub, mirrorToGitHub } from "./codeComments";
@@ -73,6 +74,7 @@ function setup({ installed, mintFails, access, authorToken, sessions }: Opts) {
       tokensUsed.push(a.github_access_token);
       return { files: [], additions: 0, deletions: 0, changed_files: 0, commits_count: 0, base_ref: "main" };
     },
+    "githubApi:forgetRevokedGithubToken": (a) => call(forgetRevokedGithubToken, { db }, a),
     "pull_requests:setGithubAppAccess": (a) => call(setGithubAppAccess, { db }, a),
     "pull_requests:updatePRFiles": async () => null,
   };
@@ -214,18 +216,21 @@ describe("what a teammate's linked session can reach", () => {
     expect(calls.every((c) => c.auth === `Bearer ${AUTHOR_TOKEN}`)).toBe(true);
   });
 
-  test("a batch reads each pull request with its own author's token, so a second pull request is skipped, not read as the first author", async () => {
+  // Both workers of a two-PR batch miss the cache at once, so that size passes even when the author's token is
+  // cached for the batch. Nine PRs make a fifth read come after the first has answered.
+  test("a batch reads each pull request with its own author's token, so the other pull requests are skipped, not read as the first author", async () => {
     const calls = stubFetch();
     const f = setup({ installed: false, authorToken: true, sessions: [A_SESSION] });
-    f.db._tables.pull_requests.push({
-      _id: "pr_2", team_id: "team_1", github_pr_id: 556, repository: REPO, number: 13, state: "open",
-      author_github_username: "someone-else", linked_session_ids: ["conv_b"], created_at: 1, updated_at: 1,
-    });
     f.db._tables.conversations.push(B_SESSION);
-    await call(refreshMergeStates, f.ctx, { pr_ids: ["pr_1", "pr_2"], attempt: 0 });
-    expect(calls.some((c) => c.url.includes("/pulls/12"))).toBe(true);
-    expect(calls.some((c) => c.url.includes("/pulls/13"))).toBe(false);
-    expect(calls.some((c) => c.auth.includes(MATE_TOKEN))).toBe(false);
+    const others = Array.from({ length: 8 }, (_, i) => ({
+      _id: `pr_${i + 2}`, team_id: "team_1", github_pr_id: 556 + i, repository: REPO, number: 13 + i, state: "open",
+      author_github_username: "someone-else", linked_session_ids: ["conv_b"], created_at: 1, updated_at: 1,
+    }));
+    f.db._tables.pull_requests.push(...others);
+    await call(refreshMergeStates, f.ctx, { pr_ids: ["pr_1", ...others.map((p) => p._id)], attempt: 0 });
+    const pulls = calls.map((c) => c.url.match(/\/pulls\/(\d+)$/)?.[1]).filter(Boolean);
+    expect(pulls).toEqual(["12"]);
+    expect(calls.every((c) => c.auth === `Bearer ${AUTHOR_TOKEN}`)).toBe(true);
   });
 
   test("a batch under an installation shares its token across the pull requests", async () => {
@@ -240,17 +245,21 @@ describe("what a teammate's linked session can reach", () => {
     expect(calls.every((c) => c.auth === `Bearer ${APP_TOKEN}`)).toBe(true);
   });
 
-  test("a comment mirror with no installation posts as the comment's own author, never the teammate", async () => {
+  // The pull request's author holds a token and owns a linked session, the one case the shepherd's read fallback
+  // lends it: a mirror acts as the comment's author or the installation, and never takes it.
+  const withAuthorFallback = { installed: false, authorToken: true, sessions: [B_SESSION, A_SESSION] };
+
+  test("a comment mirror with no installation posts as the comment's own author, never the teammate or the pull request's author", async () => {
     const calls = stubFetch();
-    const f = setup({ installed: false, sessions: [B_SESSION] });
+    const f = setup(withAuthorFallback);
     const out = await call(mirrorToGitHub, f.ctx, { comment_id: "rc_1", pr_id: "pr_1" });
     expect(out.ok).toBe(true);
     expect(calls.map((c) => c.auth)).toEqual([`Bearer ${VIEWER_TOKEN}`]);
   });
 
-  test("a comment mirror whose author has no token posts nothing", async () => {
+  test("a comment mirror whose author has no token posts nothing, though the pull request's author could be borrowed", async () => {
     const calls = stubFetch();
-    const f = setup({ installed: false, sessions: [B_SESSION] });
+    const f = setup(withAuthorFallback);
     const noToken = { ...f.ctx, runQuery: async (ref: any, args: any) => getFunctionName(ref) === "reviews:reviewerFor" ? { github_token: null } : f.ctx.runQuery(ref, args) };
     const out = await call(mirrorToGitHub, noToken, { comment_id: "rc_1", pr_id: "pr_1" });
     expect(out).toEqual({ ok: false, reason: "no_token" });
@@ -259,7 +268,7 @@ describe("what a teammate's linked session can reach", () => {
 
   test("an edit and a delete mirror act as the comment's author too", async () => {
     const calls = stubFetch();
-    const f = setup({ installed: false, sessions: [B_SESSION] });
+    const f = setup(withAuthorFallback);
     const edit = { ...f.ctx, runQuery: async (ref: any, args: any) => getFunctionName(ref) === "codeComments:getComment" ? { _id: "rc_1", content: "x", author_user_id: "viewer", pull_request_id: "pr_1", github_comment_id: 7 } : f.ctx.runQuery(ref, args) };
     await call(mirrorEditToGitHub, edit, { comment_id: "rc_1" });
     await call(mirrorDeleteToGitHub, f.ctx, { pr_id: "pr_1", github_comment_id: 7, user_id: "viewer" });
@@ -269,9 +278,64 @@ describe("what a teammate's linked session can reach", () => {
 
   test("a comment mirror under an installation posts with the installation", async () => {
     const calls = stubFetch();
-    const f = setup({ installed: true, sessions: [B_SESSION] });
+    const f = setup({ ...withAuthorFallback, installed: true });
     await call(mirrorToGitHub, f.ctx, { comment_id: "rc_1", pr_id: "pr_1" });
     expect(calls.map((c) => c.auth)).toEqual([`Bearer ${APP_TOKEN}`]);
+  });
+});
+
+describe("a mirror that GitHub refuses with a revoked token", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+  const refuse = (status: number, message: string) => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ message }), { status })) as typeof fetch;
+  };
+  const edit = (f: ReturnType<typeof setup>) => ({ ...f.ctx, runQuery: async (ref: any, args: any) => getFunctionName(ref) === "codeComments:getComment" ? { _id: "rc_1", content: "x", author_user_id: "viewer", pull_request_id: "pr_1", github_comment_id: 7 } : f.ctx.runQuery(ref, args) });
+  const viewerToken = (f: ReturnType<typeof setup>) => f.db._tables.users.find((u: any) => u._id === "viewer").github_access_token;
+  const forgets = (f: ReturnType<typeof setup>) => f.reads.filter((r) => r === "githubApi:forgetRevokedGithubToken");
+
+  test("forgets the comment author's own token on a 401, for a post, an edit and a delete", async () => {
+    for (const run of [
+      (f: ReturnType<typeof setup>) => call(mirrorToGitHub, f.ctx, { comment_id: "rc_1", pr_id: "pr_1" }),
+      (f: ReturnType<typeof setup>) => call(mirrorEditToGitHub, edit(f), { comment_id: "rc_1" }),
+      (f: ReturnType<typeof setup>) => call(mirrorDeleteToGitHub, f.ctx, { pr_id: "pr_1", github_comment_id: 7, user_id: "viewer" }),
+    ]) {
+      const f = setup({ installed: false, sessions: [B_SESSION] });
+      refuse(401, "Bad credentials");
+      expect((await run(f)).ok).toBe(false);
+      expect(viewerToken(f)).toBeUndefined();
+      expect(f.db._tables.users.find((u: any) => u._id === "mate").github_access_token).toBe(MATE_TOKEN);
+      expect(f.db._tables.users.find((u: any) => u._id === "author").github_access_token).toBeUndefined();
+    }
+  });
+
+  test("keeps the token when the refusal is not a revoked token", async () => {
+    const f = setup({ installed: false, sessions: [B_SESSION] });
+    refuse(403, "Resource not accessible by integration");
+    await call(mirrorToGitHub, f.ctx, { comment_id: "rc_1", pr_id: "pr_1" });
+    refuse(401, "Requires authentication");
+    await call(mirrorEditToGitHub, edit(f), { comment_id: "rc_1" });
+    expect(forgets(f)).toEqual([]);
+    expect(viewerToken(f)).toBe(VIEWER_TOKEN);
+  });
+
+  test("never forgets anyone's token when the installation's own token is refused", async () => {
+    const f = setup({ installed: true, sessions: [B_SESSION] });
+    refuse(401, "Bad credentials");
+    await call(mirrorToGitHub, f.ctx, { comment_id: "rc_1", pr_id: "pr_1" });
+    await call(mirrorDeleteToGitHub, f.ctx, { pr_id: "pr_1", github_comment_id: 7, user_id: "viewer" });
+    expect(forgets(f)).toEqual([]);
+    expect(viewerToken(f)).toBe(VIEWER_TOKEN);
+  });
+
+  test("a token a fresh sign-in replaced meanwhile stays", async () => {
+    const f = setup({ installed: false, sessions: [B_SESSION] });
+    globalThis.fetch = (async () => {
+      f.db._tables.users.find((u: any) => u._id === "viewer").github_access_token = "fresh-" + "token";
+      return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
+    }) as typeof fetch;
+    await call(mirrorToGitHub, f.ctx, { comment_id: "rc_1", pr_id: "pr_1" });
+    expect(viewerToken(f)).toBe("fresh-" + "token");
   });
 });
 
