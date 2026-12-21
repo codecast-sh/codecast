@@ -401,6 +401,7 @@ export const processPROpenedEvent = internalAction({
       title: pr.title,
       body: pr.body || "",
       author_username: pr.user.login,
+      author_github_id: pr.user.id != null ? String(pr.user.id) : undefined,
       author_avatar_url: pr.user.avatar_url,
       head_sha: pr.head?.sha,
       base_sha: pr.base?.sha,
@@ -639,7 +640,7 @@ export const processPRClosedEvent = internalMutation({
       dedupe_key: `pr_${merged ? "merged" : "closed"}:${pr._id}`,
     });
 
-    await recordPRMergedActivity(ctx, pr, existing.state, pr.state);
+    await recordPRMergedActivity(ctx, pr, existing.state, pr.state, prPayload.user?.id);
     // Own transactions: a change run that ended early goes live with this merge, and opted-in people's sessions leave the inbox (prSessionClear.ts).
     await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: pr._id });
     if (merged) await ctx.scheduler.runAfter(0, internal.deployCarries.recordOutsideMergeOnPr, { pr: pr._id, ...(prPayload.merged_by?.login ? { by: String(prPayload.merged_by.login) } : {}) });
@@ -678,7 +679,7 @@ export const processPRMetaEvent = internalMutation({
 
     const action = event.action ?? "";
     const requested = (prPayload.requested_reviewers ?? []).map((r: any) => r.login);
-    const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username);
+    const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, prPayload.user?.id);
     const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, prPayload.title, prPayload.body, prPayload.head?.ref);
 
     const patch: Record<string, any> = {
@@ -1579,7 +1580,9 @@ export const processPushEvent = internalMutation({
     if (!teamId) return { success: true, reason: "No installation for this repository", commits_created: 0 };
 
     const pusher: string | undefined = payload.pusher?.name ?? payload.sender?.login;
-    const pusherId = pusher ? await resolveActorUserIdForTeam(ctx, teamId, pusher) : null;
+    // The sender's id is the pusher's only when the pusher name is the sender's login (a deploy key or a bot names someone else).
+    const senderId = pusher && String(payload.sender?.login).toLowerCase() === pusher.toLowerCase() ? payload.sender?.id : undefined;
+    const pusherId = pusher ? await resolveActorUserIdForTeam(ctx, teamId, pusher, senderId) : null;
     const pusherAvatar: string | undefined = payload.sender?.avatar_url;
     const branchLinks = await resolveTaskLinks(ctx, extractTaskShortIds(branch), { userId: pusherId, teamId });
 
@@ -1843,6 +1846,7 @@ export const matchPRToConversation = internalMutation({
     title: v.string(),
     body: v.string(),
     author_username: v.string(),
+    author_github_id: v.optional(v.string()),
     author_avatar_url: v.optional(v.string()),
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
@@ -1866,7 +1870,7 @@ export const matchPRToConversation = internalMutation({
     // Only sessions the author owns or the team may read. Linked sessions are
     // shown on the pull request and one is named in a public GitHub comment
     // posted with its owner's token.
-    const authorId = await resolveActorUserIdForTeam(ctx, teamId, args.author_username);
+    const authorId = await resolveActorUserIdForTeam(ctx, teamId, args.author_username, args.author_github_id);
     const conversations = await linkableSessionsOnBranch(ctx, args.head_ref, { userId: authorId, teamId }, 50);
 
     // GitHub redelivers, and a reopened pull request arrives as `opened` again.
