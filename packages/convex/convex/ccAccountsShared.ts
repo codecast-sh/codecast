@@ -227,6 +227,15 @@ export function profileHasToken(
   return (!!profile?.token && profile.token.expires_at > now) || profileHasSetupToken(profile, now);
 }
 
+type ProfileCredentials = { login_expired_at?: number | null; token?: { expires_at: number }; setup_token?: { expires_at: number } };
+
+/** The profile can still run sessions: its saved login is not refused, and a
+ *  launch credential it reports is not past its lifetime (a live minted token
+ *  covers both). A keychain login that reports no credential counts as live. */
+export function profileCanRun(profile: ProfileCredentials, now: number): boolean {
+  return !profileNeedsSignIn(profile, now) && (!profile.token || profileHasToken(profile, now));
+}
+
 /** The device-local profile name a session should be PINNED to (its
  * `cc_account`): the account resolved on that device, only when that profile
  * has a launch credential there. Undefined = don't pin; the session follows
@@ -236,7 +245,7 @@ export function tokenBackedProfile(
   target: { profile?: string; email?: string },
   now: number,
 ): string | undefined {
-  const name = resolveDeviceProfile(accounts, target);
+  const name = resolveDeviceProfile(accounts, target, now);
   if (!name) return undefined;
   return profileHasToken(accounts?.profiles.find((p) => p.name === name), now) ? name : undefined;
 }
@@ -901,13 +910,17 @@ export interface AutoSwitchProfile {
  * undefined when the device does not have the account — the caller must treat
  * that device as unable to switch, not send the foreign name anyway. */
 export function resolveDeviceProfile(
-  accounts: { profiles: Array<{ name: string; email?: string }> } | undefined | null,
+  accounts: { profiles: Array<ProfileCredentials & { name: string; email?: string }> } | undefined | null,
   target: { profile?: string; email?: string },
+  now = Date.now(),
 ): string | undefined {
   const profiles = accounts?.profiles ?? [];
   if (target.email) {
-    const byEmail = profiles.find((p) => p.email && p.email === target.email);
-    if (byEmail) return byEmail.name;
+    // A machine can hold the account twice: its own login, dead, and the
+    // pool's live copy. The one that can still run sessions is the account.
+    const byEmail = profiles.filter((p) => p.email && p.email === target.email);
+    const live = byEmail.find((p) => profileCanRun(p, now)) ?? byEmail[0];
+    if (live) return live.name;
   }
   if (target.profile) {
     const byName = profiles.find((p) => p.name === target.profile);

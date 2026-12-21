@@ -388,6 +388,21 @@ describe("the personal pool: every account on every one of the owner's machines"
     expect(await (listPool as any)._handler(as(db, JASON), {})).toHaveLength(0);
   });
 
+  test("a machine whose own login of the account is dead draws the pool's copy; one whose login still works does not", async () => {
+    const db = fixture();
+    const host = db._tables.devices.find((d: any) => d.device_id === "ashot-host");
+    const own = (extra: object) => ({ cc_accounts: { profiles: [{ name: "claude4", email: "claude4@x.com", ...extra }] } });
+    await beat(db);
+    Object.assign(host, own({ token: { stored_at: NOW - 400 * DAY, expires_at: NOW - 30 * DAY } }));
+    expect(await targetsOf(db)).toEqual(["ashot-host", "line-host"]);
+    Object.assign(host, own({ login_expired_at: NOW - DAY }));
+    expect(await targetsOf(db)).toEqual(["ashot-host", "line-host"]);
+    Object.assign(host, own({ token: { stored_at: NOW - DAY, expires_at: NOW + 300 * DAY } }));
+    expect(await targetsOf(db)).toEqual(["line-host"]);
+    Object.assign(host, own({}));
+    expect(await targetsOf(db)).toEqual(["line-host"]);
+  });
+
   test("a heartbeat with the same accounts writes nothing until the hour turns, then restores a lost row", async () => {
     const db = fixture();
     const accounts = laptop(db).cc_accounts;

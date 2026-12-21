@@ -1595,6 +1595,31 @@ describe("account switch restart command", () => {
     expect(args.session_ids).toEqual({ [conversationId]: "session-1" });
     expect(args.continue_blocked).toBe(true);
   });
+
+  test("a machine holding the account twice switches onto the copy that can still run", async () => {
+    // A cloud host's own login of the account, past its lifetime, and the
+    // pool's live copy of the same account: the dead one sorts first by name.
+    const host = {
+      ...device,
+      cc_accounts: {
+        active_email: "old@x.com",
+        profiles: [
+          device.cc_accounts.profiles[0],
+          { name: "jordan", email: "j@x.com", token: { stored_at: 1, expires_at: now - 1 } },
+          { name: "pool-jordan", email: "j@x.com", pool_share_id: "s1", token: { stored_at: 1, expires_at: now + 1 } },
+        ],
+      },
+    } as any;
+    const conversation = { _id: conversationId, session_id: "session-1", owner_device_id: host.device_id, cc_account: "old" } as any;
+    const db = makeFakeDb({ conversations: [conversation], devices: [host], daemon_commands: [] });
+
+    await insertSwitchCommands({ db }, userId, { email: "j@x.com", blocked: [conversation], online: [host], primary: host, continueBlocked: true, now });
+
+    expect(JSON.parse(db._tables.daemon_commands[0].args).profile).toBe("pool-jordan");
+    expect(db._tables.conversations[0].cc_account).toBe("pool-jordan");
+    // With only the dead copy, the lookup still names it (the daemon reports why it cannot run).
+    expect(resolveDeviceProfile({ profiles: [host.cc_accounts.profiles[1]] }, { email: "j@x.com" }, now)).toBe("jordan");
+  });
 });
 
 describe("Codex cyber policy parks (ct-49794)", () => {
