@@ -5,6 +5,7 @@ import { HostedStatusLine } from "./conversation/HostedStatusLine";
 import { useIsHostedConversation } from "../hooks/useConversationAgentType";
 import { useT } from "../hooks/useI18n";
 import { useSendHold } from "../hooks/useSendHold";
+import { requestFolderPick } from "../lib/stubNeedsFolder";
 import { useContext, useLayoutEffect, useRef, useState, useMemo, useCallback, memo, Suspense, type ReactElement } from "react";
 import { RevealInBandCtx } from "../lib/revealHost";
 import { useMountEffect } from "../hooks/useMountEffect";
@@ -307,6 +308,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // A hosted conversation whose month is used up, or a new session with no folder,
   // holds Send rather than letting a message travel only to come back refused.
   const { allowanceOut, sendHeldReason } = useSendHold(hostedConversation, conversationId, !onGateSend && !onWorkflowLaunch);
+  // A send pressed while held says why at the composer (the conversation it
+  // was pressed in); it goes once the hold lifts. Set per press, never per key.
+  const [heldPressIn, setHeldPressIn] = useState<string | null>(null);
+  const heldNotice = heldPressIn === conversationId ? sendHeldReason : null;
   // A pending decision row waits on the person (awaitingOkIds, the one home
   // the inbox and the card read too): the composer points at the card only
   // while there is one, and clears with the optimistic answer.
@@ -1492,7 +1497,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     e.preventDefault();
     // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
     if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
-    if (sendHeldReason) { submitRefusedRef.current = true; return false; }
+    if (sendHeldReason) { setHeldPressIn(conversationId); submitRefusedRef.current = true; return false; }
     // No one is signed in: nothing is emptied or painted, the words stay here.
     if (refuseSignedOutSend()) { submitRefusedRef.current = true; return false; }
     submitRefusedRef.current = false;
@@ -2427,6 +2432,21 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           {caught && (
             <div className={`mx-auto mb-2 ${inline ? "" : "px-4"} ${colWidth} ${lightboxImageIndex !== null ? "hidden" : ""}`}>
               <ComposerCatch text={caught.text} found={caught.found} teamId={composeTeamId ? String(composeTeamId) : null} onSend={releaseCaught} onCancel={cancelCaught} />
+            </div>
+          )}
+          {heldNotice && (
+            <div className={`mx-auto mb-2 ${inline ? "" : "px-4"} ${colWidth} ${lightboxImageIndex !== null ? "hidden" : ""}`}>
+              <div role="status" data-cc-send-held className="flex items-center gap-2 rounded-lg border border-sol-yellow/40 bg-sol-yellow/10 px-3 py-1.5 text-[12px] text-sol-text">
+                <span>{t("Not sent yet")}</span>
+                <span aria-hidden className="text-sol-text-dim">·</span>
+                {allowanceOut ? <span>{allowanceOut}</span> : (
+                  <button
+                    type="button"
+                    onClick={() => { focusComposerBox(); requestFolderPick(conversationId); }}
+                    className="font-medium text-sol-cyan underline underline-offset-2 hover:text-sol-text"
+                  >{t("Pick a folder first")}</button>
+                )}
+              </div>
             </div>
           )}
       </>}
