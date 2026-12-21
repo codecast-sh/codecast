@@ -287,13 +287,20 @@ export async function temporaryRowOf(ctx: Ctx, conversationId: unknown): Promise
 }
 
 /** Make a session permanent. Returns true when it was temporary and now is not; a session that was never temporary is left alone.
+ *  During phase "deleting" nothing changes at once: the reason is recorded on the row and the delete's next pass keeps the
+ *  session instead of finishing (rows its scrub already took out of other rows stay gone), and this returns false.
  *  A session already permanent because the person kept it takes the new trace as its reason, so a later "make it temporary"
  *  is refused (a Keep is no licence to delete what has since been pointed at); that returns false, as it was permanent already.
- *  A session whose delete has started (phase "deleting") cannot be kept: half its rows are gone, so the delete runs on. */
+ *  A session whose delete has started (phase "deleting") cannot be kept by its owner: the person's Keep is refused. */
 export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: PermanentReason): Promise<boolean> {
   if (typeof ctx.db?.patch !== "function") return false;
   const row = await temporaryRowOf(ctx, conversationId);
-  if (!row || row.phase === "deleting") return false;
+  if (!row) return false;
+  // A delete in flight cannot be kept now, but it must not finish over a pointer: the delete reads this before it removes the session.
+  if (row.phase === "deleting") {
+    if (reason !== "kept" && !row.rescue_reason) await ctx.db.patch(row._id, { rescue_reason: reason });
+    return false;
+  }
   if (row.phase === "permanent") {
     if (row.permanent_reason === "kept" && reason !== "kept") await ctx.db.patch(row._id, { permanent_reason: reason });
     return false;

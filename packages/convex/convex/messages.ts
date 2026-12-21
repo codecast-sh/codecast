@@ -64,6 +64,7 @@ import { trustedImageOrigin, latestImagePreviewUrl, listConversationFileChanges 
 import { noteWatchedActivity } from "./lib/sessionWatchers";
 import { publicPersonLabel } from "./lib/personLabel";
 import { publicPersonName, publicTranscriptMessages } from "./sendAttribution";
+import { PLAN_MENTION, TASK_MENTION } from "./lib/workItemMentions";
 import { limitResetsPatch } from "./lib/spendCaps";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
@@ -1373,11 +1374,11 @@ export const addMessage = mutation({
       }
     }
 
-    if (args.role === "assistant" && safeContent?.trim()) await noteWatchedActivity(ctx, conversation);
+    if (args.role === "assistant" && safeContent?.trim() && !isExpiredTemporary(conversation)) await noteWatchedActivity(ctx, conversation);
 
     // Same open-poll trigger as addMessages (the retry-queue drain delivers
     // through this singular path).
-    if (args.role === "assistant" && args.tool_calls?.some((tc) => tc.name === "AskUserQuestion")) {
+    if (args.role === "assistant" && !isExpiredTemporary(conversation) && args.tool_calls?.some((tc) => tc.name === "AskUserQuestion")) {
       await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, {
         conversation_id: args.conversation_id,
       });
@@ -1386,7 +1387,7 @@ export const addMessage = mutation({
     await maybeScheduleTitleGeneration(ctx, conversation, newMessageCount - 1, newMessageCount);
 
     if (args.role === "user" && safeContent) {
-      const planMentions = safeContent.match(/\bpl-[a-z0-9]{3,8}\b/gi);
+      const planMentions = safeContent.match(PLAN_MENTION);
       if (planMentions) {
         const uniquePlanMentions = [...new Set(planMentions.map(m => m.toLowerCase()))];
         for (const mention of uniquePlanMentions) {
@@ -1410,7 +1411,7 @@ export const addMessage = mutation({
         }
       }
 
-      const taskMentions = safeContent.match(/\bct-[a-z0-9]{3,8}\b/gi);
+      const taskMentions = safeContent.match(TASK_MENTION);
       if (taskMentions) {
         const uniqueTaskMentions = [...new Set(taskMentions.map(m => m.toLowerCase()))];
         for (const mention of uniqueTaskMentions) {
@@ -1744,10 +1745,10 @@ export const writeHostedMessages = internalMutation({
 // settle, the conversation patch (counts, previews, usage rollup, banners),
 // and the scheduled projections (agent status, title, docs, needs input).
 export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"conversations">, args: MessageBatch) {
-  // An expired temporary session takes no re-sync of old messages, but a newer one is the person at work: it revives the session.
+  // An expired temporary session stores an old message hidden and revives on a newer one; one being deleted refuses, as addMessage does.
   if (isExpiredTemporary(conversation)) {
     const newest = Math.max(0, ...args.messages.map((m) => m.timestamp ?? 0));
-    if (!(await reviveOnActivity(ctx, conversation, newest))) return { inserted: 0, ids: [], transcript_revision: conversation.transcript_revision ?? 0 };
+    if (!(await reviveOnActivity(ctx, conversation, newest))) throw new Error("Session deleted by its owner");
     conversation = (await ctx.db.get(conversation._id)) ?? conversation;
   }
   // Only a hosted conversation's turn engine writes here with thinking
@@ -2178,13 +2179,14 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   // Subscribers to every message hear assistant text in coalesced batches.
   // Outside the insert block for the same reason: streamed text lands as a
   // patch to a row already synced.
-  if (args.messages.some((m) => m.role === "assistant" && !!m.content?.trim())) {
+  if (args.messages.some((m) => m.role === "assistant" && !!m.content?.trim()) && !isExpiredTemporary(conversation)) {
     await noteWatchedActivity(ctx, conversation);
   }
 
   const newestBatchMsg = args.messages.reduce((a, b) => ((b.timestamp || 0) >= (a.timestamp || 0) ? b : a));
   if (
     newestBatchMsg.role === "assistant" &&
+    !isExpiredTemporary(conversation) &&
     newestBatchMsg.tool_calls?.some((tc) => tc.name === "AskUserQuestion")
   ) {
     await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, {

@@ -15,7 +15,7 @@ import { dropPrioritySession } from "./prioritySessionCount";
 import { priorityOfOwnSession } from "./prioritySessionRow";
 import { purgeChildren, type PurgeBudget, type PurgeCounts } from "./purgeTree";
 import { foldUsage } from "./usageDaily";
-import { makePermanent, temporaryRowOf } from "./accessKeys";
+import { makePermanent, restoreHidden, temporaryRowOf } from "./accessKeys";
 import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
@@ -90,7 +90,7 @@ export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"co
   // Everything else that points at it, indexed or not, as the delete will check it: a decision or a task that predates the mark counts.
   const check = await fullTraceCheck(ctx, conv, sessionIdsOf(conv, existing ? [existing.session_id, ...(existing.earlier_session_ids ?? [])] : []), { left: MARK_CHECK_BUDGET }, undefined);
   if (check.trace) throw new Error(`Something already points at this session (${check.trace}), so it cannot be temporary`);
-  // Private by default (a session with no privacy set yet) is locked, so a later change to it goes through the visibility chokepoint.
+  // A session with no team and no privacy set is private by default, and is locked here so a later change goes through the visibility chokepoint (a legacy row with a team and no flag is not private: shareTrace refused it above).
   if (conv.is_private !== true || conv.team_visibility !== "private") await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
   const fields = { user_id: userId, conversation_id: conv._id, session_id: conv.session_id, phase: "active" as const, created_at: Date.now() };
   if (existing) await ctx.db.replace(existing._id, fields);
@@ -145,6 +145,16 @@ export async function expireTemporary(ctx: Ctx, row: Doc<"temporary_sessions">, 
   return "expired";
 }
 
+/** A delete that has started, stopped by a trace written while it ran (makePermanent records `rescue_reason` and nothing else):
+ *  the session is permanent again, hidden no more, and nothing more is removed. */
+async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise<void> {
+  await ctx.db.patch(row._id, {
+    phase: "permanent", permanent_at: Date.now(), permanent_reason: row.rescue_reason, rescue_reason: undefined,
+    expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined, scrub_scan: undefined,
+  });
+  await restoreHidden(ctx, row);
+}
+
 export type DeleteOutcome = "done" | "more" | "permanent" | "busy";
 
 /** The one function that deletes a temporary session's rows, called at the end of its day and by Delete now once
@@ -162,7 +172,7 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   const ids = sessionIdsOf({ session_id: conv?.session_id ?? row.session_id }, [row.session_id, ...(row.earlier_session_ids ?? [])]);
   if (row.phase !== "deleting") {
     if (conv) {
-      const check = await fullTraceCheck(ctx, conv, ids, budget, row.trace_scan);
+      const check = await fullTraceCheck(ctx, conv, ids, budget, row.trace_scan, row.created_at);
       if (check.trace) { await makePermanent(ctx, conv._id, check.trace); return "permanent"; }
       if (check.more) { await ctx.db.patch(row._id, { trace_scan: check.scan }); return "more"; }
       // The pass that ends the check runs the indexed pointers again: one that has no write hook (a child, a fork, a doc, a page,
@@ -173,6 +183,11 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
       if (await agentIsRunning(ctx, conv, Date.now())) { await ctx.db.patch(row._id, { trace_scan: undefined }); return "busy"; }
     }
     await ctx.db.patch(row._id, { phase: "deleting", session_id: ids[0], earlier_session_ids: ids.slice(1), trace_scan: undefined });
+  }
+  // A pointer written while the delete ran: stop before the conversation goes. Rows the scrub already took out of others stay gone.
+  if (conv && row.rescue_reason) {
+    await rescueDeleting(ctx, row);
+    return "permanent";
   }
   if (conv) {
     const scrub = await scrubDerived(ctx, conv, budget, counts, row.scrub_scan);

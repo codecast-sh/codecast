@@ -59,6 +59,9 @@ const temporarySessionTables = {
     // it (scrub_scan). `step` names the table being read, `after` is the _creationTime it got to, as a string.
     trace_scan: v.optional(v.object({ step: v.string(), after: v.union(v.string(), v.null()) })),
     scrub_scan: v.optional(v.object({ step: v.string(), after: v.union(v.string(), v.null()) })),
+    // A trace written while the delete was running (phase "deleting"): the first reason. The delete stops at its next pass,
+    // before it removes the conversation, and the session is permanent (lib/temporarySessions rescueDeleting).
+    rescue_reason: v.optional(v.string()),
   })
     .index("by_conversation", ["conversation_id"])
     // The tombstone read of an expired session (lib/deletedSessions).
