@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { answerAccountCopyDialog, isAccountCopyDialog, isCopyTitle, sessionOwner, type AccountCopyLaunch } from "./accountCopyResume.js";
+import { ACCOUNT_COPY_HOLD_REASON, answerAccountCopyDialog, isAccountCopyDialog, settleAccountCopyDialog, isCopyTitle, sessionOwner, type AccountCopyLaunch } from "./accountCopyResume.js";
 import { writeProfileIndex } from "./ccAccounts.js";
 import { fleetStatePath } from "./ccFleetState.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -281,4 +281,87 @@ test("only the copy's own suffix on the same title is ignored", () => {
   expect(isCopyTitle("", "Anything (Branch)")).toBe(true);
   expect(isCopyTitle("Fix the parser", "Ship the parser")).toBe(false);
   expect(isCopyTitle(undefined, "Fix the parser (Branch)")).toBe(false);
+});
+
+describe("a message delivered to a pane already showing the dialog", () => {
+  const PROMPT = "❯ \n";
+  class Held extends Error {
+    constructor(readonly reason: string, readonly screen: string) { super(reason); }
+  }
+
+  function setup(enabled: boolean, over: { transcript?: boolean; followTimesOut?: boolean } = {}) {
+    const original = transcript((id) => [ownerRow(id, FIRST)]);
+    const copyId = "44444444-0000-4000-8000-000000000009";
+    const events: string[] = [];
+    const logs: string[] = [];
+    let screen = REFUSED;
+    let paneSession = original.sessionId;
+    const deps = {
+      target: "cc-claude-pane", enabled, skip: false, conversationId: "convA",
+      tmuxExec: async (args: string[]) => {
+        if (args[0] === "capture-pane") return { stdout: screen };
+        return { stdout: `${paneSession}\tsecond\t${base}\n` };
+      },
+      press: async (_target: string, isRow: (line: string) => boolean) => {
+        const row = screen.split("\n").find(isRow);
+        events.push(`pressed ${row?.replace(/^\s*❯?\s*/, "")}`);
+        screen = screen === REFUSED ? CONFIRM : PROMPT;
+        if (screen === PROMPT) fs.writeFileSync(path.join(original.dir, `${copyId}.jsonl`), "{}\n");
+        return true;
+      },
+      findTranscript: async () => (over.transcript === false ? null : { path: original.file }),
+      follow: async (file: string, sessionId: string) => {
+        events.push(`followed ${path.basename(file)} as ${sessionId}`);
+        if (over.followTimesOut) return undefined;
+        paneSession = sessionId;
+        return "convA";
+      },
+      log: (line: string) => logs.push(line),
+      hold: (reason: string, shown: string) => new Held(reason, shown),
+      pollMs: 5, waitMs: 80,
+    };
+    return { deps, events, logs, original, copyId };
+  }
+
+  test("with the setting on it answers both screens, follows the copy, then lets the message in", async () => {
+    const { deps, events, logs, copyId } = setup(true);
+    await settleAccountCopyDialog(deps);
+    expect(events).toEqual([
+      "pressed Copy to your current account and continue",
+      "pressed Continue",
+      `followed ${copyId}.jsonl as ${copyId}`,
+    ]);
+    expect(logs.some((line) => /answered the other-account dialog/.test(line))).toBe(true);
+  });
+
+  test("with the setting off it presses nothing, holds the send with a reason and logs it", async () => {
+    const { deps, events, logs } = setup(false);
+    const held = await settleAccountCopyDialog(deps).catch((e) => e);
+    expect(held).toBeInstanceOf(Held);
+    expect(held.reason).toBe(ACCOUNT_COPY_HOLD_REASON);
+    expect(ACCOUNT_COPY_HOLD_REASON).toBe("waiting on the other-account dialog");
+    expect(held.screen).toBe(REFUSED);
+    expect(events).toEqual([]);
+    expect(logs.some((line) => /claude_account_copy_auto is off/.test(line))).toBe(true);
+  });
+
+  test("a copy that cannot be followed yet holds the message instead of sending it into the old id", async () => {
+    const { deps } = setup(true, { followTimesOut: true });
+    const held = await settleAccountCopyDialog(deps).catch((e) => e);
+    expect(held).toBeInstanceOf(Held);
+  });
+
+  test("a pane without the dialog, and a session without a transcript, are left to the usual guard", async () => {
+    const { deps, events } = setup(true);
+    await settleAccountCopyDialog({ ...deps, tmuxExec: async () => ({ stdout: PROMPT }) });
+    const none = setup(true, { transcript: false });
+    await settleAccountCopyDialog(none.deps);
+    expect([...events, ...none.events]).toEqual([]);
+  });
+
+  test("the daemon makes this one call at the delivery site and stays at its line cap", () => {
+    const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+    expect(source.split("\n").length - 1).toBeLessThanOrEqual(35_600);
+    expect(source.match(/settleAccountCopyDialog\(/g)?.length).toBe(1);
+  });
 });

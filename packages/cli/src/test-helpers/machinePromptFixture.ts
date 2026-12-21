@@ -190,7 +190,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
     holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, isForcedPastDialog, setForcedPastDialog,
-    closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel,
+    closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel, settleCopyDialog: async () => {},
     clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END,
     tmuxExec, execAsync, redactSecrets, stepTimer,
     // The delivery catch also holds a cloud agent's message; a hold re-drives the scan.

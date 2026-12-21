@@ -524,7 +524,7 @@ import { getProviderKeyPublicKey, applyProviderKeyCommand, decryptProviderKeyPay
 import type { LoopFreezeSummary, LoopFreezeState } from "./loopFreezeState.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { readTitleCache, saveTitleCache, type TitleCache } from "./titleCache.js";
-import { answerAccountCopyDialog, followAccountCopy, isAccountCopyDialog, isCopyTitle } from "./accountCopyResume.js";
+import { answerAccountCopyDialog, followAccountCopy, isAccountCopyDialog, isCopyTitle, settleAccountCopyDialog } from "./accountCopyResume.js";
 import { findTmuxSessionsById, matchesTmuxConversation } from "./tmuxSessionLookup.js";
 
 // A file a person changed in the web's config editor. It goes in the change
@@ -12850,8 +12850,7 @@ async function processSessionFilePass(
         }
       }
 
-      if (!conversationId && !subagentTranscript) conversationId = await followAccountCopy(filePath, sessionId, { conversations: conversationCache, titles: titleCache, paneOf: (id) => resumeSessionCache.get(id),
-        rebind: (from, conv, pane) => { rebindConversationSession(from, sessionId, conv, actualProjectPath, conversationCache); registerManagedStartedSession(conv, sessionId, pane); } }) ?? conversationId;
+      if (!conversationId && !subagentTranscript) conversationId = await followCopy(filePath, sessionId, actualProjectPath, conversationCache, titleCache) ?? conversationId;
       let matchedStartedConversation: string | null = null;
       if (!conversationId && !subagentTranscript && !parentConversationId) {
         matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath))?.conversationId ?? null;
@@ -19288,8 +19287,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       return;
     }
   }
-  const beforeInput = inputGuard(async () =>
-    (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", `-${captureLines}`])).stdout, sanitized, pastDialog);
+  const beforeInput = inputGuard(async () => (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", `-${captureLines}`])).stdout, sanitized, pastDialog);
   const exec: typeof tmuxExec = async (args, opts) => {
     if (args[0] === "send-keys" || args[0] === "paste-buffer") await beforeInput();
     return tmuxExec(args, opts);
@@ -19298,10 +19296,10 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // Closed-loop pre-flight: classify the live UI region only (transcript ignored),
   // dispatch the correct clearing key per modal, re-classify until paste-safe.
   if (await closeOwnCommandPanel(target, tmuxExec)) log(`Closed the panel our slash command left open in ${target} before delivering`);
+  if ((agentType ?? "claude") === "claude") await settleCopyDialog(target, pastDialog);
   // A person's message answers an open question menu (typedMenuReply); a machine's waits for one.
   // Only a menu the paste guard would hold on (assertPromptAbsent's reading) is answered.
-  const menuPane = !pastDialog && (agentType ?? "claude") === "claude" && !isMachineDeliveredMessage(content)
-    ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
+  const menuPane = !pastDialog && (agentType ?? "claude") === "claude" && !isMachineDeliveredMessage(content) ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
   const held = menuPane ? parseInteractivePrompt(menuPane, true) : null;
   const menu = held && (parseInteractivePrompt(menuPane) ?? held);
   const reply = menu && !promptIsOwnText(menu, sanitized) ? typedMenuReply(menu, withoutDeliveryId(content)) : null;
@@ -24928,6 +24926,8 @@ async function handleDeadSession(sessionId: string, tmuxSession: string): Promis
   }
 }
 
+const followCopy = (filePath: string, sessionId: string, projectPath: string, conversations: ConversationCache, titles: TitleCache) => followAccountCopy(filePath, sessionId, { conversations, titles, paneOf: (id) => resumeSessionCache.get(id), rebind: (from, conv, pane) => { rebindConversationSession(from, sessionId, conv, projectPath, conversations); registerManagedStartedSession(conv, sessionId, pane); } });
+const settleCopyDialog = (target: string, skip: boolean) => settleAccountCopyDialog({ target, skip, enabled: readConfig()?.claude_account_copy_auto === true, tmuxExec, press: selectHighlightedOption, findTranscript: awaitRecentSessionFile, follow: (file, id, project) => followCopy(file, id, project, conversationCacheRef ?? readConversationCache(), readTitleCache()), log: logDelivery, hold: (reason, screen) => new InputBlockedError("terminal is waiting for a human answer", reason, holdScreen(screen)) });
 export function registerManagedStartedSession(conversationId: string, sessionId: string, tmuxSession: string): void {
   // Track the pane immediately, exactly as a resumed/warm-recovered session is. The periodic
   // health sweep (heartbeatHealthCheck) and the pane-authoritative status reconcile both gate
