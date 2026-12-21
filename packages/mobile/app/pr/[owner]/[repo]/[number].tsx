@@ -37,6 +37,8 @@ import { prDeployRows, prReachHeadline, prRowLine, prRowParts } from '@codecast/
 import { toneColor } from '@/components/EntityPill';
 import { WebIcon } from '@/components/marks';
 import { openInBrowser } from '@/lib/links';
+import { appAlert } from '@/lib/popups';
+import { INSTALL_FAILED_TITLE, installOutcome } from '@/lib/appInstallMint';
 import { REACH_ICON } from '@codecast/web/lib/deploys/deployLook';
 
 const color = (accent: ExternalEventAccent | undefined, Theme: Palette) => solColor(accentVar(accent), Theme);
@@ -216,14 +218,10 @@ function AppAccessChip({ label, color, teamId }: { label: string; color: string;
   const [busy, setBusy] = useState(false);
   const press = async () => {
     setBusy(true);
-    try {
-      const res = await getInstallUrl({ scope: 'team', ...(teamId ? { team_id: teamId as never } : {}) });
-      if (res.ok && res.url) await openInBrowser(res.url);
-    } catch {
-      // The chip stays: a press that could not reach the server can be tried again.
-    } finally {
-      setBusy(false);
-    }
+    const out = await installOutcome(() => getInstallUrl({ scope: 'team', ...(teamId ? { team_id: teamId as never } : {}) }));
+    setBusy(false);
+    if (out.kind === 'open') await openInBrowser(out.url);
+    else appAlert(INSTALL_FAILED_TITLE, out.message);
   };
   return (
     <TouchableOpacity disabled={busy} onPress={() => void press()} accessibilityRole="button" accessibilityLabel={label}>

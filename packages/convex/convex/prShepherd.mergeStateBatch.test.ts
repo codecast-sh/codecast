@@ -27,6 +27,7 @@ const modules = {
 };
 
 const REPO = "acme/app";
+const INSTALL_TOKEN = "install-" + "token";
 const realFetch = globalThis.fetch;
 // Every test leaves refresh jobs scheduled (the push sweep's run 45s out, a
 // batch's retry 15s out) on convex-test's real timers. Left pending, they fire
@@ -101,14 +102,34 @@ describe("merge state refresh after a push to a base branch", () => {
     expect(batches.every((j) => (j.args[0] as any).base === undefined)).toBe(true);
   });
 
+  // The installation's token, already minted: a cached one answers without the App's key.
+  const cacheInstallToken = (t: ReturnType<typeof convexTest>) => t.run(async (ctx) => {
+    await ctx.db.insert("github_installation_tokens", { installation_id: 7, token: INSTALL_TOKEN, expires_at: Date.now() + 3_600_000 });
+  });
+
   // Every push in a window schedules a sweep for its end: only the branch head's lists the PRs.
   test("a sweep whose push is no longer the branch head lists nothing and schedules nothing", async () => {
     const { t, pending } = await setup(25);
+    await cacheInstallToken(t);
     const calls = stubGitHub("newer");
     const count = await t.action(internal.prBaseSweep.sweepBase, { repository: REPO, base: { branch: "main", sha: "older" } });
     expect(count).toBe(0);
     expect(calls.filter((u) => !u.endsWith("/branches/main"))).toHaveLength(0);
+    expect(auths).toEqual([`Bearer ${INSTALL_TOKEN}`]);
     expect((await pending()).filter((j) => j.name.endsWith(":refreshMergeStates"))).toHaveLength(0);
+  });
+
+  // The first PR's author owns a linked session and holds a token, and the sweep still never reads with it: the read
+  // is for the whole repository, so with no installation it skips the check and goes straight to the sweep.
+  test("a sweep with no installation token never reads the branch head with an author's token and goes straight to the sweep", async () => {
+    const { t, pending } = await setup(25);
+    const calls = stubGitHub("newer");
+    const count = await t.action(internal.prBaseSweep.sweepBase, { repository: REPO, base: { branch: "main", sha: "older" } });
+    expect(count).toBe(25);
+    expect(calls).toEqual([]);
+    expect(auths).toEqual([]);
+    const batches = (await pending()).filter((j) => j.name.endsWith(":refreshMergeStates"));
+    expect(batches.flatMap((j) => (j.args[0] as any).pr_ids)).toHaveLength(25);
   });
 
   test("pushes inside one window schedule their sweeps for the same instant, the window's end", async () => {
@@ -140,11 +161,14 @@ describe("merge state refresh after a push to a base branch", () => {
   });
 
   // GitHub's branch head for main is `head`; every PR answers mergeable, 2 behind.
+  let auths: string[] = [];
   function stubGitHub(head: string) {
     const calls: string[] = [];
-    globalThis.fetch = (async (input: any) => {
+    auths = [];
+    globalThis.fetch = (async (input: any, init: any) => {
       const url = String(input);
       calls.push(url);
+      auths.push(init?.headers?.Authorization);
       if (url.endsWith("/branches/main")) return new Response(JSON.stringify({ commit: { sha: head } }));
       const pull = url.match(/\/pulls\/(\d+)$/);
       if (pull) return new Response(JSON.stringify({
