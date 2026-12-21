@@ -75,6 +75,17 @@ function CreateModal({ kind }: { kind: CreateModalKind }) {
 // The address bar is the palette's sibling overlay and rides the same host.
 export function PaletteHost() {
   const open = useInboxStore((s) => s.palette.open);
+  // Preload the palette chunk once on idle so the very first ⌘K or L press
+  // never stalls waiting on a dynamic import.
+  useMountEffect(() => {
+    const preload = () => { void import("../CommandPalette").catch(() => {}); };
+    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+      const id = (window as any).requestIdleCallback(preload, { timeout: 3000 });
+      return () => (window as any).cancelIdleCallback?.(id);
+    }
+    const t = setTimeout(preload, 1200);
+    return () => clearTimeout(t);
+  });
   return (
     <>
       {open && (

@@ -446,6 +446,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
     setSearchOpen(false);
     setSearchSeed(undefined);
   }, []);
+  const closeThread = useCallback(() => setThreadRootId(undefined), []);
   // Only the chat tab the reader is LOOKING at owns the chord. The tab shell
   // keeps every opened chat page mounted, so an ungated handler in a hidden
   // pane would open a search nobody can see — and, having "handled" the key,
@@ -844,7 +845,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
           targetMessageId={targetRow?.thread_root_id ? targetId : undefined}
           canReportRead={present}
           onReachedBottom={markThreadSeen}
-          onClose={() => setThreadRootId(undefined)}
+          onClose={closeThread}
           onSend={sendReply}
           onReact={react}
           onEdit={editMessage}

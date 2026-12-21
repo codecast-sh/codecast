@@ -14,7 +14,7 @@ import { DocTypeMark } from "./docs/DocTypeMark";
 import { useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import { pagePath, palettePages, queryNamesPage } from "../lib/navPages";
-import { useState, useCallback, useDeferredValue, useMemo, useRef, memo, Suspense } from "react";
+import { useState, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, memo, Suspense } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useIdentityPrefs } from "../hooks/useIdentityPrefs";
 import { useShortcuts, isMac, type ShortcutAction } from "../shortcuts";
@@ -433,18 +433,7 @@ function PersonHuddleItem({ person, className, onDone }: { person: PalettePerson
   );
 }
 
-export function ActionSubmenu({
-  mode,
-  targets,
-  targetType,
-  onClose,
-  onBack,
-  enteredViaRoot,
-  teamMembers,
-  currentUser,
-  initialSearch = "",
-  projects: workspaceProjects = [],
-}: {
+export type ActionSubmenuProps = {
   mode: ActionMode;
   initialSearch?: string;
   projects?: any[];
@@ -458,29 +447,107 @@ export function ActionSubmenu({
   enteredViaRoot?: boolean;
   teamMembers?: any[];
   currentUser?: any;
-}) {
-  // Rename seeds the field with the current name, shown the way lists show it.
+};
+
+type ActionSubmenuInjected = {
+  pinnedAgents?: readonly string[];
+  assignPeople?: ReturnType<typeof useRolesAndPeopleOptions>["people"];
+  assignRoles?: ReturnType<typeof useRolesAndPeopleOptions>["roles"];
+  moveTargets?: ReturnType<typeof useMoveTargets>["all"];
+  bulkMove?: ReturnType<typeof useBulkMoveSessions>;
+  taskStatuses?: ReturnType<typeof useTeamTaskStatusList>;
+  dynamicModels?: ReturnType<typeof useDynamicModels>;
+};
+
+const EMPTY_LIST: any[] = [];
+const EMPTY_DYNAMIC_MODELS: ReturnType<typeof useDynamicModels> = { dynamic: false, featured: [], all: [] } as any;
+const NOOP_BULK_MOVE = (async () => {}) as unknown as ReturnType<typeof useBulkMoveSessions>;
+
+function ActionSubmenuDevice(props: ActionSubmenuProps) {
+  const { all: moveTargets } = useMoveTargets();
+  const bulkMove = useBulkMoveSessions();
+  return <ActionSubmenuCore {...props} moveTargets={moveTargets} bulkMove={bulkMove} />;
+}
+
+function ActionSubmenuAssign(props: ActionSubmenuProps) {
+  const storeMembers = useInboxStore((s) => (props.teamMembers !== undefined ? undefined : teamMembersOf(s)));
+  const { user: storeUser } = useCurrentUser();
+  const teamMembers = props.teamMembers ?? storeMembers ?? NO_MEMBERS;
+  const currentUser = props.currentUser !== undefined ? props.currentUser : storeUser;
+  const { people: assignPeople, roles: assignRoles } = useRolesAndPeopleOptions(teamMembers);
+  return <ActionSubmenuCore {...props} teamMembers={teamMembers} currentUser={currentUser} assignPeople={assignPeople} assignRoles={assignRoles} />;
+}
+
+function ActionSubmenuStatus(props: ActionSubmenuProps) {
+  const taskStatuses = useTeamTaskStatusList((props.targets[0] as any)?.team_id);
+  return <ActionSubmenuCore {...props} taskStatuses={taskStatuses} />;
+}
+
+function ActionSubmenuModel(props: ActionSubmenuProps) {
+  const target = props.targets[0] as any;
+  const dynamicModels = useDynamicModels(target?.agent_type, target?.owner_device_id);
+  return <ActionSubmenuCore {...props} dynamicModels={dynamicModels} />;
+}
+
+function ActionSubmenuProject(props: ActionSubmenuProps) {
+  const projectRows = useWorkspaceCollection<any>("projects");
+  return <ActionSubmenuCore {...props} projects={props.projects ?? projectRows} />;
+}
+
+function ActionSubmenuAgent(props: ActionSubmenuProps) {
   const pinnedAgents = usePinnedAgentIds();
+  return <ActionSubmenuCore {...props} pinnedAgents={pinnedAgents} />;
+}
+
+// Mode-gated entry so lightweight pickers (bucket/labels/priority/snooze/rename)
+// never mount unrelated Convex subscriptions (devices, agentBoxes, roles,
+// task statuses, dynamic models, projects).
+export function ActionSubmenu(props: ActionSubmenuProps) {
+  switch (props.mode) {
+    case "device": return <ActionSubmenuDevice {...props} />;
+    case "assign": return <ActionSubmenuAssign {...props} />;
+    case "status": return <ActionSubmenuStatus {...props} />;
+    case "model": return <ActionSubmenuModel {...props} />;
+    case "project": return props.projects ? <ActionSubmenuCore {...props} /> : <ActionSubmenuProject {...props} />;
+    case "agent_run":
+    case "agent_switch":
+    case "agent_fork":
+    case "agent_handoff":
+      return <ActionSubmenuAgent {...props} />;
+    default:
+      return <ActionSubmenuCore {...props} />;
+  }
+}
+
+function ActionSubmenuCore({
+  mode,
+  targets,
+  targetType,
+  onClose,
+  onBack,
+  enteredViaRoot,
+  teamMembers,
+  currentUser,
+  initialSearch = "",
+  projects: workspaceProjects = EMPTY_LIST,
+  pinnedAgents = EMPTY_LIST,
+  assignPeople = EMPTY_LIST,
+  assignRoles = EMPTY_LIST,
+  moveTargets = EMPTY_LIST,
+  bulkMove = NOOP_BULK_MOVE,
+  taskStatuses = EMPTY_LIST as any,
+  dynamicModels = EMPTY_DYNAMIC_MODELS,
+}: ActionSubmenuProps & ActionSubmenuInjected) {
+  // Rename seeds the field with the current name, shown the way lists show it.
   const seedSearch = () => mode !== "rename" ? initialSearch : targetType === "session" ? cleanTitle(targets[0]?.title || "") : targets[0]?.title || "";
   const [search, setSearch] = useState(seedSearch);
   const [highlightIndex, setHighlightIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  // The workspace's roles, for the assign list: read from the store through a
-  // wake signature, so every caller of this menu offers them with no prop.
-  const { roles: orgRoles } = useOrgRoles();
-  // People and roles for the assign mode, from the one list every picker
-  // shares; who is a person is read off the roster row, so a cold deep link
-  // (no org tree yet) still lists no bot as a person.
-  const { people: assignPeople, roles: assignRoles } = useRolesAndPeopleOptions(teamMembers ?? NO_MEMBERS);
 
   // Two-step state for the "Start agent run" mode: pick an agent, then compose
   // the initial message before launching a run per selected task.
   const [agentStep, setAgentStep] = useState<"pick" | "message">("pick");
-  // "Move to machine": the roster and the mover (batch rail for laptop↔cloud,
-  // re-home for laptop→laptop — see components/BulkMoveSessions).
-  const { all: moveTargets } = useMoveTargets();
-  const bulkMove = useBulkMoveSessions();
   const [selectedAgentKey, setSelectedAgentKey] = useState<string | null>(null);
   const [agentMessage, setAgentMessage] = useState(DEFAULT_AGENT_RUN_MESSAGE);
   const messageRef = useRef<HTMLTextAreaElement>(null);
@@ -508,47 +575,44 @@ export function ActionSubmenu({
   const convex = useConvex();
   const updateTask = useInboxStore((s) => s.updateTask);
   const updateDoc = useInboxStore((s) => s.updateDoc);
-  const buckets = useInboxStore((s) => s.buckets);
-  const bucketAssignments = useInboxStore((s) => s.bucketAssignments);
+  const needsBuckets = mode === "bucket" || mode === "view";
+  const needsLayouts = isLayoutMode(mode);
+  const buckets = useInboxStore((s) => (needsBuckets ? s.buckets : EMPTY_BUCKETS));
+  const bucketAssignments = useInboxStore((s) => (needsBuckets ? s.bucketAssignments : EMPTY_BUCKET_ASSIGNMENTS));
   // Exclude-mode chips don't read as "the active view" here — the palette's
   // view rows mark only include filters; picking any row sets include mode.
-  const activeBucketFilter = useInboxStore((s) => (s.chipFilterExclude ? null : s.activeBucketFilter));
-  const activeProjectFilter = useInboxStore((s) => (s.chipFilterExclude ? null : s.activeProjectFilter));
+  const activeBucketFilter = useInboxStore((s) => (mode === "view" && !s.chipFilterExclude ? s.activeBucketFilter : null));
+  const activeProjectFilter = useInboxStore((s) => (mode === "view" && !s.chipFilterExclude ? s.activeProjectFilter : null));
   // Exclude-mode chips don't mark their own row active (masked above), but
   // they DO hide sessions — "All sessions" must not claim the inbox is
   // unfiltered while one is on.
-  const chipFilterExclude = useInboxStore((s) => s.chipFilterExclude);
+  const chipFilterExclude = useInboxStore((s) => (mode === "view" ? s.chipFilterExclude : false));
   const pinDoc = useInboxStore((s) => s.pinDoc);
   const archiveDoc = useInboxStore((s) => s.archiveDoc);
   const router = useRouter();
   const pathname = usePathname();
   // Saved layouts, in the same rail order the ⌥N chords index into.
-  const savedViews = useInboxStore((s) => s.savedViews);
-  const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
-  const activeWorkbenchId = useInboxStore((s) => s.activeWorkbenchId);
+  const savedViews = useInboxStore((s) => (needsLayouts ? s.savedViews : undefined));
+  const activeTeamId = useInboxStore((s) => (needsLayouts ? s.clientState.ui?.active_team_id : undefined));
+  const activeWorkbenchId = useInboxStore((s) => (needsLayouts ? s.activeWorkbenchId : null));
 
   const target = targets[0];
   const currentLabels = target?.labels || [];
-  // The targets' team status vocabulary (per-team custom statuses). A palette
-  // selection is one workspace's rows, so the first target's team speaks for
-  // the set; non-task targets fall back to the defaults harmlessly.
-  const taskStatuses = useTeamTaskStatusList((target as any)?.team_id);
-  // Dynamic-client (opencode/pi) live model inventory for the model mode; the
-  // hook internally skips its query for static clients.
-  const dynamicModels = useDynamicModels(
-    mode === "model" ? (target as any)?.agent_type : undefined,
-    (target as any)?.owner_device_id,
-  );
 
-  useWatchEffect(() => {
-    setSearch(seedSearch());
-    setHighlightIndex(0);
-    setAgentStep("pick");
-    setSelectedAgentKey(null);
-    setAgentMessage(mode === "agent_handoff" ? "" : DEFAULT_AGENT_RUN_MESSAGE);
-    setRenameId(null);
-    const timer = setTimeout(() => { inputRef.current?.focus(); if (mode === "rename") inputRef.current?.select(); }, 0);
-    return () => clearTimeout(timer);
+  const prevModeInitRef = useRef({ mode, initialSearch });
+  useLayoutEffect(() => {
+    const prev = prevModeInitRef.current;
+    if (prev.mode !== mode || prev.initialSearch !== initialSearch) {
+      prevModeInitRef.current = { mode, initialSearch };
+      setSearch(seedSearch());
+      setHighlightIndex(0);
+      setAgentStep("pick");
+      setSelectedAgentKey(null);
+      setAgentMessage(mode === "agent_handoff" ? "" : DEFAULT_AGENT_RUN_MESSAGE);
+      setRenameId(null);
+    }
+    inputRef.current?.focus();
+    if (mode === "rename") inputRef.current?.select();
   }, [mode, initialSearch]);
 
   useWatchEffect(() => {
@@ -790,13 +854,11 @@ export function ActionSubmenu({
     }
     if (mode === "bucket") {
       const convId = target?._id as string | undefined;
+      // O(1) WeakMap-cached lookup instead of O(A) linear scan on every keystroke.
       const currentBucketId = convId
-        ? ((Object.values(bucketAssignments) as BucketAssignmentItem[])
-            .find((a) => a.conversation_id === convId)?.bucket_id ?? null)
+        ? (convBucketMap(bucketAssignments as Record<string, BucketAssignmentItem>)[convId] ?? null)
         : null;
-      const all = (Object.values(buckets) as BucketItem[])
-        .filter((b) => !b.archived_at)
-        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name));
+      const all = sortLabels(buckets as Record<string, BucketItem>);
       const matched: any[] = all
         .filter((b) => b.name.toLowerCase().includes(q))
         .map((b) => ({ key: b._id, label: b.name, active: b._id === currentBucketId, dot: getLabelColor(b.name).dot }));
@@ -860,7 +922,7 @@ export function ActionSubmenu({
       return filtered;
     }
     return [];
-  }, [mode, search, target, targets, currentLabels, teamMembers, currentUser, buckets, bucketAssignments, viewChipData, activeBucketFilter, activeProjectFilter, chipFilterExclude, dynamicModels, taskStatuses, myLayouts, renameId, activeWorkbenchId, workspaceProjects, moveTargets, orgRoles, assignPeople, assignRoles, pinnedAgents]);
+  }, [mode, search, target, targets, currentLabels, teamMembers, currentUser, buckets, bucketAssignments, viewChipData, activeBucketFilter, activeProjectFilter, chipFilterExclude, dynamicModels, taskStatuses, myLayouts, renameId, activeWorkbenchId, workspaceProjects, moveTargets, assignPeople, assignRoles, pinnedAgents]);
 
   useWatchEffect(() => { setHighlightIndex(0); }, [search]);
 
@@ -1384,6 +1446,7 @@ export function ActionSubmenu({
         <Search className="w-4 h-4 text-sol-text-dim flex-shrink-0" />
         <input
           ref={inputRef}
+          autoFocus
           value={search}
           aria-label={modeLabel}
           type={mode === "deadline" ? "date" : "text"}
@@ -1547,6 +1610,107 @@ const EMPTY_VAULT_FILES: Record<string, { dir?: boolean; mtime: number }> = {};
 
 const MARKDOWN_RE = /\.(md|markdown)$/i;
 
+function paletteContextLabel(targets: any[], targetType: PaletteTargetType | null | undefined): string {
+  if (!targets.length || !targetType) return "";
+  const target = targets[0] as any;
+  if (targets.length === 1) {
+    if (targetType === "person") return (target as PalettePerson).name;
+    if (targetType === "session") return sessionCardTitle(target as InboxSession);
+    if (isTask(target)) return `${target.short_id} \u00B7 ${target.title}`;
+    return target.display_title || target.title || "Untitled";
+  }
+  return `${targets.length} ${targetType}s selected`;
+}
+
+// Fast-path shell for deep-linked action submenus (L for labels/bucket, M for
+// model, S for status/snooze, P for priority, A for assign, E for rename, etc.):
+// mounts ONLY ActionSubmenu on frame 1 without mounting RootCommandPalette or
+// indexing thousands of sessions/tasks/docs or opening listRecentSessions.
+function DirectActionSubmenuDialog({
+  mode,
+  initialSearch,
+  targets,
+  targetType,
+  standalone,
+  onClose,
+}: {
+  mode: ActionMode;
+  initialSearch: string;
+  targets: any[];
+  targetType: PaletteTargetType;
+  standalone: boolean;
+  onClose: () => void;
+}) {
+  useWatchEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (standalone && isElectron()) window.__CODECAST_ELECTRON__?.paletteHide?.();
+        else onClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => document.removeEventListener("keydown", handleKeyDown, true);
+  }, [standalone, onClose]);
+
+  const contextLabel = !TARGETLESS_MODES.has(mode) ? paletteContextLabel(targets, targetType) : "";
+  const paletteContent = (
+    <div className={paletteClass}>
+      {contextLabel && (
+        <div className="px-4 pt-3 pb-0">
+          <div className="text-xs font-mono modern:[font-family:inherit] text-sol-text-dim truncate">{contextLabel}</div>
+        </div>
+      )}
+      <ActionSubmenu
+        mode={mode}
+        initialSearch={initialSearch}
+        targets={targets}
+        targetType={targetType}
+        onClose={onClose}
+        onBack={onClose}
+        enteredViaRoot={false}
+      />
+    </div>
+  );
+
+  if (standalone) return paletteContent;
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Command menu" className="fixed inset-0 z-[9999]">
+      <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="absolute inset-0 flex items-start justify-center pt-[min(20vh,160px)]">
+        {paletteContent}
+      </div>
+    </div>
+  );
+}
+
+function CommandPaletteShell({ standalone = false }: { standalone?: boolean }) {
+  const { open: paletteOpen, targets, targetType, initialMode, initialQuery } = useInboxStore((s) => s.palette);
+  const closePalette = useInboxStore((s) => s.closePalette);
+  const open = standalone || paletteOpen;
+  if (!open) return null;
+  if (targetType === "decision" && targets.length > 0) {
+    return <DecisionPalette targets={targets} mode={initialMode} standalone={standalone} onClose={closePalette} />;
+  }
+  const directMode = initialMode && initialMode !== "root" && initialMode !== "actions"
+    ? (initialMode as ActionMode)
+    : null;
+  if (directMode && ((targets.length > 0 && targetType) || TARGETLESS_MODES.has(directMode))) {
+    return (
+      <DirectActionSubmenuDialog
+        mode={directMode}
+        initialSearch={initialQuery || ""}
+        targets={targets}
+        targetType={targetType ?? "session"}
+        standalone={standalone}
+        onClose={closePalette}
+      />
+    );
+  }
+  return <CommandPaletteImpl standalone={standalone} />;
+}
+
 // Memoized: in the main window it mounts only while open (DashboardLayout's
 // PaletteHost); in the desktop's own palette window it is always mounted,
 // keyed per show (app/palette). Its only prop (`standalone`) is stable, so memo
@@ -1632,9 +1796,13 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // index samples each team first, so the person's own to-dos and notes come
   // from the store. Captured at open (already pre-synced) so a closed palette
   // ignores entity-sync churn and an open one doesn't re-render on it.
+  // Build the merged task/doc/plan index lazily: empty Cmd+K renders zero
+  // task/doc/plan rows (unless pick mode browses them), so scanning 20k+ rows
+  // before the user types a character wasted tens of milliseconds on open.
+  const needsMentionIndex = open && (rankQuery.trim().length > 0 || (picking && (pickAllows("task") || pickAllows("doc") || pickAllows("plan"))));
   const mentionIndex = useMemo(
-    () => (open ? searchIndexOf(useInboxStore.getState()) : EMPTY_MENTION_INDEX),
-    [open],
+    () => (needsMentionIndex ? searchIndexOf(useInboxStore.getState()) : EMPTY_MENTION_INDEX),
+    [needsMentionIndex],
   );
   // Workspace scoping uses the active-team pointer alone: an unset pointer IS
   // the personal workspace, so falling back to the user's default team here
@@ -1964,7 +2132,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       setActionMode(initialMode !== "root" && initialMode !== "actions" ? initialMode as ActionMode : null);
       setEnteredViaRoot(false);
       setPickChosen(null);
-      useInboxStore.getState().clearDraft(PALETTE_PICK_DRAFT);
+      const st = useInboxStore.getState();
+      if (st.drafts[PALETTE_PICK_DRAFT]) st.clearDraft(PALETTE_PICK_DRAFT);
     }
   }, [open, initialMode, paletteInitialQuery]);
 
@@ -3705,4 +3874,4 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   );
 }
 
-export const CommandPalette = memo(CommandPaletteImpl);
+export const CommandPalette = memo(CommandPaletteShell);

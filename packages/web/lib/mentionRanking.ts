@@ -167,16 +167,79 @@ export function collapseSameTitle<T>(rows: Iterable<T>, keyOf: (row: T) => strin
 const CONTEXT_LIFT = 1.5;
 
 export function mergeMentionSuggestions(local: MentionItem[], remote: MentionItem[], times: Map<string, number>, perTypeLimit = Infinity, query = "", prefs: IdentityPrefs = DEFAULT_IDENTITY_PREFS, context?: MentionContext): MentionItem[] {
-  const byId = new Map<string, MentionItem>();
-  for (const item of [...local, ...remote]) {
-    const key = `${item.type}:${item.id}`;
-    if (byId.has(key)) continue;
-    const timed = withMentionViewTime(item, times);
-    const contextAt = mentionContextPosition(item, context);
-    byId.set(key, contextAt ? { ...timed, contextAt } : timed);
-  }
-  const ranked = [...byId.values()];
   const hasQuery = query.trim().length > 0;
+  // Fast bounded selection for empty-query popup open (e.g. typing `@`):
+  // instead of cloning & O(N log N)-sorting 10,000+ items just to keep top 6
+  // per type, maintain a small top-K per type in one O(N) pass (keeping all
+  // context-mentioned items) and sort only the ~50 survivors.
+  if (!hasQuery && Number.isFinite(perTypeLimit) && perTypeLimit <= 32 && local.length + remote.length > 256) {
+    const byId = new Map<string, MentionItem>();
+    const contextItems: MentionItem[] = [];
+    const byType = new Map<string, MentionItem[]>();
+    const hasTimes = times.size > 0;
+    const better = (a: MentionItem, b: MentionItem) =>
+      (Number(Boolean(b.awake)) - Number(Boolean(a.awake))) || compareMentionRecency(a, b);
+    // Keep a small buffer over perTypeLimit so duplicate worker titles that
+    // collapseSameTitle drops don't under-fill the type.
+    const keepPerType = perTypeLimit * 3;
+    const consider = (raw: MentionItem) => {
+      const key = `${raw.type}:${raw.id}`;
+      if (byId.has(key)) return;
+      const timed = hasTimes ? withMentionViewTime(raw, times) : raw;
+      const contextAt = context ? (mentionContextPosition(timed, context) || timed.contextAt || 0) : (timed.contextAt ?? 0);
+      const item = contextAt && timed.contextAt !== contextAt ? { ...timed, contextAt } : timed;
+      byId.set(key, item);
+      if (contextAt) {
+        contextItems.push(item);
+        return;
+      }
+      let bucket = byType.get(item.type);
+      if (!bucket) { bucket = [item]; byType.set(item.type, bucket); return; }
+      if (bucket.length < keepPerType) {
+        bucket.push(item);
+        if (bucket.length === keepPerType) bucket.sort(better);
+        return;
+      }
+      // Compare against worst kept item (bucket is kept sorted best-first).
+      if (better(item, bucket[bucket.length - 1]) < 0) {
+        bucket[bucket.length - 1] = item;
+        // Insertion bubble up (bucket is tiny: <= 96 items).
+        for (let i = bucket.length - 1; i > 0 && better(bucket[i], bucket[i - 1]) < 0; i--) {
+          const tmp = bucket[i - 1]; bucket[i - 1] = bucket[i]; bucket[i] = tmp;
+        }
+      }
+    };
+    for (let i = 0; i < local.length; i++) consider(local[i]);
+    for (let i = 0; i < remote.length; i++) consider(remote[i]);
+    const pool: MentionItem[] = [...contextItems];
+    for (const bucket of byType.values()) pool.push(...bucket);
+    pool.sort((a, b) => (Number(Boolean(b.contextAt)) - Number(Boolean(a.contextAt))) || (b.contextAt ?? 0) - (a.contextAt ?? 0)
+      || Number(Boolean(b.awake)) - Number(Boolean(a.awake))
+      || compareMentionRecency(a, b));
+    const counts = new Map<string, number>();
+    return collapseSameTitle(pool, (item) => (item.worker ? `worker:${item.label}` : null))
+      .filter((item) => {
+        const count = counts.get(item.type) ?? 0;
+        counts.set(item.type, count + 1);
+        return count < perTypeLimit;
+      });
+  }
+
+  const byId = new Map<string, MentionItem>();
+  const hasTimes = times.size > 0;
+  const ingest = (list: MentionItem[]) => {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      const key = `${item.type}:${item.id}`;
+      if (byId.has(key)) continue;
+      const timed = hasTimes ? withMentionViewTime(item, times) : item;
+      const contextAt = context ? mentionContextPosition(timed, context) : 0;
+      byId.set(key, contextAt ? { ...timed, contextAt } : timed);
+    }
+  };
+  ingest(local);
+  ingest(remote);
+  const ranked = [...byId.values()];
   const ranks = hasQuery ? new Map<MentionItem, number>() : null;
   if (ranks) for (const item of ranked) ranks.set(item, mentionMatchRank(item, query, prefs) - (item.contextAt ? CONTEXT_LIFT : 0));
   const counts = new Map<string, number>();

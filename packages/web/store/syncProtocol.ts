@@ -83,12 +83,75 @@ export function applySyncTable<T extends { _id: string }>(
   });
 }
 
+// WeakMap index over `pending` so `applySyncRecord` skips cloning the whole
+// pending map (often 1,000+ entries) when no pending lock touches (table, id).
+type PendingRecordIndex = {
+  exact: Set<string>;
+  multiColonByTable: Map<string, string[]>;
+};
+const pendingRecordIndexCache = new WeakMap<object, PendingRecordIndex>();
+
+function pendingRecordIndex(pending: Record<string, PendingEntry>): PendingRecordIndex {
+  let idx = pendingRecordIndexCache.get(pending);
+  if (idx) return idx;
+  const exact = new Set<string>();
+  const multiColonByTable = new Map<string, string[]>();
+  for (const key in pending) {
+    if (!Object.hasOwn(pending, key)) continue;
+    const entry = pending[key];
+    if (!entry) continue;
+    if (entry.type === "exclude") {
+      exact.add(key);
+      continue;
+    }
+    if (entry.type !== "field") continue;
+    const first = key.indexOf(":");
+    if (first <= 0) continue;
+    const last = key.lastIndexOf(":");
+    if (last <= first) continue;
+    const mid = key.indexOf(":", first + 1);
+    if (mid === last) {
+      // Common `table:id:field` shape (no colon in id or field).
+      exact.add(key.slice(0, last));
+    } else {
+      // Colon in id or field (e.g. `threadInbox:task:123:unread`).
+      const table = key.slice(0, first);
+      let list = multiColonByTable.get(table);
+      if (!list) { list = []; multiColonByTable.set(table, list); }
+      list.push(key);
+    }
+  }
+  idx = { exact, multiColonByTable };
+  pendingRecordIndexCache.set(pending, idx);
+  return idx;
+}
+
+function hasPendingForRecord(
+  pending: Record<string, PendingEntry>,
+  tableName: string,
+  id: string,
+): boolean {
+  const idx = pendingRecordIndex(pending);
+  const target = `${tableName}:${id}`;
+  if (idx.exact.has(target)) return true;
+  const extra = idx.multiColonByTable.get(tableName);
+  if (!extra) return false;
+  const prefix = `${target}:`;
+  for (let i = 0; i < extra.length; i++) {
+    if (extra[i].startsWith(prefix)) return true;
+  }
+  return false;
+}
+
 export function applySyncRecord(
   tableName: string,
   id: string,
   incoming: Record<string, any>,
   pending: Record<string, PendingEntry>,
 ): { record: Record<string, any>; pending: Record<string, PendingEntry> } {
+  if (!hasPendingForRecord(pending, tableName, id)) {
+    return { record: incoming, pending };
+  }
   return engineApplySyncRecord(tableName, id, incoming, pending, OPTIONAL_INBOX_TIMESTAMPS);
 }
 

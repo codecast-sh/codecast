@@ -1193,56 +1193,55 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
 // filed (defaults to the focused bucket chip). Click opens the same palette
 // picker the Ctrl+Shift+M chord uses.
 function NewSessionBucketPill({ conversation }: { conversation: ConversationData }) {
-  const buckets = useInboxStore((st) => st.buckets);
-  const bucketAssignments = useInboxStore((st) => st.bucketAssignments);
+  const convId = conversation._id;
+  // Narrow scalar selectors: labeling any unrelated session never wakes this pill.
+  const hasVisibleBuckets = useInboxStore((st) => {
+    for (const id in st.buckets) if (!(st.buckets[id] as BucketItem).archived_at) return true;
+    return false;
+  });
+  const assignedName = useInboxStore((st) => {
+    const bucketId = convBucketMap(st.bucketAssignments)[convId];
+    const b = bucketId ? (st.buckets[bucketId] as BucketItem | undefined) : undefined;
+    return b && !b.archived_at ? b.name : null;
+  });
   // Auto-filing applies only to an INCLUDE label chip — an excluded label must
   // never claim new blanks.
   const activeBucketFilter = useInboxStore((st) => (st.chipFilterExclude ? null : st.activeBucketFilter));
-  const convId = conversation._id;
-
-  const visibleBuckets = useMemo(
-    () => (Object.values(buckets) as BucketItem[]).filter((b) => !b.archived_at),
-    [buckets],
-  );
-  const assigned = useMemo(() => {
-    const bucketId = convBucketMap(bucketAssignments)[convId];
-    return bucketId ? (buckets[bucketId] ?? null) : null;
-  }, [bucketAssignments, buckets, convId]);
 
   // A pre-warmed blank opened while a bucket chip is focused files itself there
   // (the create-time stamp in beginOptimisticSession covers fresh creates; this
   // covers blanks that existed before the filter was set).
   useWatchEffect(() => {
-    if (!activeBucketFilter || assigned) return;
+    if (!activeBucketFilter || assignedName) return;
     const store = useInboxStore.getState();
     const real = store.getConvexId(convId) ?? convId;
     if (!isConvexId(real)) return;
-    if (Object.values(store.bucketAssignments).some((row) => row.conversation_id === real)) return;
+    if (convBucketMap(store.bucketAssignments)[real]) return;
     withoutUndo(() => store.assignSessionToBucket(real, activeBucketFilter));
-  }, [convId, activeBucketFilter, assigned]);
+  }, [convId, activeBucketFilter, assignedName]);
 
-  if (visibleBuckets.length === 0) return null;
+  if (!hasVisibleBuckets) return null;
 
   const openPicker = () => {
     const store = useInboxStore.getState();
     const session = store.sessions[convId];
     if (session) store.openPalette({ targets: [session], targetType: "session", mode: "bucket" });
   };
-  const color = assigned ? getLabelColor(assigned.name) : null;
+  const color = assignedName ? getLabelColor(assignedName) : null;
   return (
     <button
       onClick={openPicker}
       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-meta leading-4 transition-colors ${
-        assigned && color
+        assignedName && color
           ? "border-sol-border/40 bg-sol-bg-alt/40 hover:border-sol-border/70"
           : "border-dashed border-sol-border/50 text-sol-text-dim/60 hover:text-sol-cyan hover:border-sol-cyan/40 hover:bg-sol-cyan/5"
       }`}
       title="Choose a label for this session"
     >
-      {assigned && color ? (
+      {assignedName && color ? (
         <>
           <span className={`w-1.5 h-1.5 rounded-[2px] ${color.dot}`} />
-          <span className={color.text}>{assigned.name}</span>
+          <span className={color.text}>{assignedName}</span>
         </>
       ) : (
         <span>+ label</span>

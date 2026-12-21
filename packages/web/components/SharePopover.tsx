@@ -152,7 +152,7 @@ export function SharePopover({
 
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
-      <TooltipProvider>
+      <TooltipProvider delayDuration={200}>
         <Tooltip>
         <TooltipTrigger asChild>
           <span className="inline-flex">

@@ -809,7 +809,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   },
   adoptVault: (vault) =>
     set((s) => {
-      if (s.vaults.some((v) => v.id === vault.id)) return {};
+      if (s.vaults.some((v) => v.id === vault.id)) return s;
       const vaults = [...s.vaults, vault];
       writeCachedVaults(vaults);
       return { vaults };

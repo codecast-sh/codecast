@@ -1,7 +1,6 @@
 import { useState, useCallback, useMemo, useRef } from "react";
-import { useQuery } from "convex/react";
-import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { createTaskAndAdopt } from "../lib/taskActions";
+import { useActiveMentionScope, useMentionQuery } from "../hooks/useMentionQuery";
 import { useImageUpload } from "../hooks/useImageUpload";
 import { useWorkspaceArgs } from "../hooks/useWorkspaceArgs";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -25,8 +24,6 @@ import {
   Search,
   CheckSquare,
 } from "lucide-react";
-
-const api = _api as any;
 
 const CREATE_PRIORITY_OPTIONS = [
   { key: "urgent", label: "Urgent", icon: AlertTriangle, color: "text-sol-red" },
@@ -214,24 +211,7 @@ export function CreateTaskModal({ onClose, teamMembers, currentUser, defaults }:
 
   const titleRef = useRef<HTMLInputElement>(null);
 
-  const mentionResults = useQuery(api.docs.mentionSearch, { query: "", limit: 20 });
-  const mentionResultsRef = useRef<MentionItem[]>([]);
-  if (mentionResults) mentionResultsRef.current = mentionResults;
-
-  const handleMentionQuery = useCallback(
-    async (query: string): Promise<MentionItem[]> => {
-      const results = mentionResultsRef.current;
-      if (!results.length) return [];
-      const q = query.toLowerCase();
-      if (!q) return results;
-      return results.filter(
-        (r: MentionItem) =>
-          r.label.toLowerCase().includes(q) ||
-          (r.sublabel && r.sublabel.toLowerCase().includes(q))
-      );
-    },
-    []
-  );
+  const handleMentionQuery = useMentionQuery(useActiveMentionScope());
 
   // Shared uploader (handles client-side compression + storage round-trip).
   const handleImageUpload = useImageUpload();

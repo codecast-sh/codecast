@@ -58,8 +58,9 @@ await test("switch", "a warm conversation switch fetches no history and opens th
       convexQueries: 0, convexActions: 0, asked: [],
       // The destination's live queries (tail, meta, watermark, pane chrome).
       convexSubscribes: 15,
-      // Two writes that change no key: each wakes every subscriber for nothing.
-      storeWrites: 2,
+      // Warm switch writes nothing to the store (setCommentRailWidth returns `s`
+      // on no-op instead of `{}` so CommentDock cleanup/mount wakes no subscribers).
+      storeWrites: 0,
       // The pane swaps its subtrees; nothing else on the page moves. Six rows
       // of overscan each side (ConversationView) set how many it mounts.
       domMutations: 21,

@@ -78,10 +78,16 @@ function slotRegistry(storageKey: string, n: number) {
       }
     } catch {}
   }
+  let saveQueued = false;
   const save = () => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(assignedSlot)));
-    } catch {}
+    if (saveQueued) return;
+    saveQueued = true;
+    queueMicrotask(() => {
+      saveQueued = false;
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(assignedSlot)));
+      } catch {}
+    });
   };
   return (lower: string): number => {
     const natural = fnv1a(lower) % n;

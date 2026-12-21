@@ -1221,7 +1221,7 @@ function RetryStoppedButton({ rows }: { rows: InboxSession[] }) {
   );
 }
 
-function CardBars({ session, mode, scheduleRows, activeSessionId, wake, onOpen, onOpenSchedule }: {
+const CardBars = memo(function CardBars({ session, mode, scheduleRows, activeSessionId, wake, onOpen, onOpenSchedule }: {
   session: InboxSession;
   mode: CardBarsMode;
   scheduleRows: TriggerRow[];
@@ -1268,7 +1268,7 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, onOpen, 
       {dormantRow}
     </>
   );
-}
+});
 
 // The TRIGGERS section. Expanded: one TriggerRowItem per armed schedule.
 // Collapsed: the header itself is the briefing — count, soonest next fire, and
@@ -1652,6 +1652,35 @@ const SECTION_DECLARED_STATUS: Record<string, ThreadStateStatus | undefined> = {
   needs_input: "blocked", done: "done", new_results: "done", dormant: "dormant",
 };
 
+const EMPTY_TRIGGER_ROWS: TriggerRow[] = [];
+const EMPTY_SESSIONS: InboxSession[] = [];
+const EMPTY_TRIGGER_VIEW: { triggerGroups: ReturnType<typeof groupSessionsByTrigger>["triggerGroups"]; projectGroups: ReturnType<typeof groupSessionsForLabelView>["projectGroups"] } = {
+  triggerGroups: [],
+  projectGroups: [],
+};
+
+// Narrow UI-pref signature for SessionListPanelImpl: wakes only on preferences
+// this panel reads, never on unrelated clientState.ui edits (pane resize, theme,
+// comments rail, chat prefs, etc.).
+function panelUiSig(ui: any): string {
+  if (!ui) return "";
+  return `${ui.inbox_scope ?? ""}|${ui.inbox_view_mode ?? ""}|${ui.inbox_flat_view ? 1 : 0}|${ui.show_subagents ?? ""}|${ui.inbox_show_old ?? ""}|${ui.card_bars ?? ""}|${ui.show_triggers ?? ""}|${ui.inbox_stale_prompt_snoozed_at ?? 0}|${ui.schedules_seen_at ?? 0}|${ui.active_team_id ?? ""}|${nestsWorkers(ui) ? 1 : 0}`;
+}
+
+// WeakMap-backed wake sigs so background ~1s heartbeats never force full O(5,000)
+// scans in staleSessions/blockedSessions when an unrelated key (e.g. a label
+// click) wakes SessionListPanelImpl.
+const staleSessionsWakeSig = makeCollectionSig<InboxSession>((sess) => {
+  if (isSessionHidden(sess) || sess.is_pinned || sess.inbox_snoozed_until || !sess.updated_at) return null;
+  return String(Math.floor(sess.updated_at / 86_400_000));
+});
+
+const blockedSessionsWakeSig = makeCollectionSig<InboxSession>((sess) => {
+  if (isSessionHidden(sess)) return null;
+  if (!sess.pending_api_error && !(sess as any).safety_blocked) return null;
+  return `${sess.pending_api_error ? 1 : 0}|${sess.pending_api_error_kind ?? ""}|${sess.pending_api_error_at ?? 0}|${sess.agent_type ?? ""}|${(sess as any).safety_blocked ? 1 : 0}|${(sess as any).safety_blocked_at ?? 0}`;
+});
+
 function SessionListPanelImpl({
   onSessionSelect,
   activeSessionId,
@@ -1660,7 +1689,8 @@ function SessionListPanelImpl({
   activeSessionId?: string | null;
 }) {
   const s = useTrackedStore([
-    s => s.clientState.ui,
+    s => panelUiSig(s.clientState.ui),
+    s => s.clientState.ui?.inbox_manual_order,
     // Team-mode active set + viewer identity — gate the scope pre-filter below.
     s => teamInboxIdsOf(s),
     s => s.currentUser?._id,
@@ -1674,7 +1704,7 @@ function SessionListPanelImpl({
     s => sessionsWakeSig(s.sessions),
     s => s.sessionsWithQueuedMessages,
     s => s.blockedReviveRequestedAt,
-    s => s.pendingMessages,
+    s => pendingSendWakeSig(s.pendingMessages),
     s => s.activeProjectFilter,
     s => s.activeBucketFilter,
     s => s.chipFilterExclude,
@@ -1885,9 +1915,9 @@ function SessionListPanelImpl({
   const forkColorKeyOf = useCallback(
     (session: InboxSession) =>
       session.forked_from || globalForksByParent.has(session._id)
-        ? forkTreeRootId(session, s.sessions)
+        ? forkTreeRootId(session, useInboxStore.getState().sessions)
         : undefined,
-    [s.sessions, globalForksByParent],
+    [globalForksByParent],
   );
 
   const activeSessions = useMemo(() => [...pinned, ...newSessions, ...needsInput, ...done, ...dormant, ...working], [pinned, newSessions, needsInput, done, dormant, working]);
@@ -1939,13 +1969,18 @@ function SessionListPanelImpl({
   // just summoned inside a focused bucket doesn't vanish before assignment.
   // A matching row nested under a card the chip drops stands in its place
   // (chipFilterSection, which the keyboard order shares).
+  const hasBucketFilter = !!s.activeBucketFilter || (s.extraBucketFilters?.length ?? 0) > 0;
+  const activeBucketByConv = hasBucketFilter ? bucketByConv : null;
   const filterByChip = useCallback(
     (items: InboxSession[]) => {
-      const opts = chipFilterOpts(s, bucketByConv);
+      const opts = chipFilterOpts(s, activeBucketByConv ?? bucketByConv);
       if (!opts.projectFilters?.length && !opts.bucketFilters?.length) return items;
       return chipFilterSection(items, globalSubByParent, (sess) => chipMatchesSession(sess, opts));
     },
-    [s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, globalSubByParent],
+    // Only depend on bucketByConv when a label filter is active, so labeling a
+    // session in the unfiltered inbox does not re-filter/re-sort every section.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, activeBucketByConv, globalSubByParent],
   );
 
   // The Stashed / Killed buckets' open state is ephemeral and closed by
@@ -2107,22 +2142,41 @@ function SessionListPanelImpl({
   // ones it originates (inject, any type), the spawn triggers it created
   // (attribution, not routing), plus, for a run card, the schedule that
   // spawned it. Keyed off partition.rows so bars share the unread state.
-  const scheduleBarRowsFor = useCallback((sess: InboxSession): TriggerRow[] => {
-    const rows = schedulePartitionRef.current.rows;
-    const out: TriggerRow[] = [];
-    for (const r of rows) {
-      // Loop rows attach like inject triggers — they name this card's
-      // standing intent.
-      if (
-        r.task.originating_conversation_id === sess._id ||
-        r.task.created_by_conversation_id === sess._id ||
-        (!!sess.agent_task_id && r.task._id === sess.agent_task_id)
-      ) {
-        out.push(r);
+  // Pre-index schedule bars by conversation id & task id so each card lookup is
+  // O(1) and returns a memo-stable array (EMPTY_TRIGGER_ROWS for 99% of cards),
+  // letting memo(CardBars) skip every untouched card on label/filter changes.
+  const scheduleBarIndex = useMemo(() => {
+    const byConv = new Map<string, TriggerRow[]>();
+    const byTask = new Map<string, TriggerRow[]>();
+    for (const r of schedulePartition.rows) {
+      const orig = r.task.originating_conversation_id;
+      const created = r.task.created_by_conversation_id;
+      if (orig) {
+        let list = byConv.get(orig);
+        if (!list) { list = []; byConv.set(orig, list); }
+        list.push(r);
       }
+      if (created && created !== orig) {
+        let list = byConv.get(created);
+        if (!list) { list = []; byConv.set(created, list); }
+        list.push(r);
+      }
+      let tlist = byTask.get(r.task._id);
+      if (!tlist) { tlist = []; byTask.set(r.task._id, tlist); }
+      tlist.push(r);
     }
-    return out;
-  }, []);
+    return { byConv, byTask };
+  }, [schedulePartition.rows]);
+  const scheduleBarRowsFor = useCallback((sess: InboxSession): TriggerRow[] => {
+    const direct = scheduleBarIndex.byConv.get(sess._id);
+    const byTask = sess.agent_task_id ? scheduleBarIndex.byTask.get(sess.agent_task_id) : undefined;
+    if (!byTask) return direct ?? EMPTY_TRIGGER_ROWS;
+    if (!direct) return byTask;
+    const seen = new Set(direct.map((r) => r.task._id));
+    const merged = [...direct];
+    for (const r of byTask) if (!seen.has(r.task._id)) merged.push(r);
+    return merged;
+  }, [scheduleBarIndex]);
   const filteredDismissed = useMemo(() => {
     // Only surface dismissed sessions ACTIVE within the window — keyed on last
     // activity (updated_at), NOT when they were dismissed. A bulk cleanup dismisses
@@ -2164,6 +2218,7 @@ function SessionListPanelImpl({
   // cheap pass) so the nav bridge and the view switcher know whether triggers
   // exist before the user ever enters the mode.
   const triggerView = useMemo(() => {
+    if (scheduleRowsView.length === 0) return EMPTY_TRIGGER_VIEW;
     // Pinned flows into the pool like everything else — this view has exactly
     // two tiers, triggers then other sessions, with no status/pinned chrome.
     const { triggerGroups, rest } = groupSessionsByTrigger(
@@ -2202,6 +2257,7 @@ function SessionListPanelImpl({
   // Sorted newest-first so the borderline ones (the sessions most worth a
   // second look before a sweep) lead the review list.
   const staleCutoff = coarseNow - STALE_SESSION_MS;
+  const staleSig = staleSessionsWakeSig(s.sessions);
   const staleSessions = useMemo(() => {
     return (Object.values(s.sessions) as InboxSession[])
       .filter(
@@ -2214,7 +2270,8 @@ function SessionListPanelImpl({
           !!sess.updated_at && sess.updated_at < staleCutoff,
       )
       .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
-  }, [s.sessions, activeSessionId, staleCutoff]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- staleSig covers every field read above without waking on ~1s heartbeats
+  }, [staleSig, activeSessionId, staleCutoff]);
   // The snooze is a persisted pref, not component state: a "Not now" used to
   // evaporate on every reload, so the prompt kept coming back.
   const stalePromptSnoozedAt = s.clientState.ui?.inbox_stale_prompt_snoozed_at ?? 0;
@@ -2235,6 +2292,7 @@ function SessionListPanelImpl({
   // never count — claude only, dismissed excluded), plus the same window
   // (isCurrentBlock, judged on when the block landed), so the count shown
   // always matches what a revive would act on.
+  const blockedSig = blockedSessionsWakeSig(s.sessions);
   const blockedSessions = useMemo(() => {
     const now = Date.now();
     // A session the user just told to continue/switch (fresh revive stamp) is
@@ -2251,7 +2309,8 @@ function SessionListPanelImpl({
     ).map(withSafetyBlock).filter(
       (sess) => isBlockedConversation(sess.agent_type != null ? sess : { ...sess, agent_type: "claude_code" }),
     );
-  }, [s.sessions, s.blockedReviveRequestedAt, coarseNow]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- blockedSig covers every block/hidden field without waking on ~1s heartbeats
+  }, [blockedSig, s.blockedReviveRequestedAt, coarseNow]);
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
   // It gets the quiet pill instead, the way back to the banner after its X.
@@ -2353,17 +2412,20 @@ function SessionListPanelImpl({
   const recentFreezeOrder = s.recentFreezeOrder;
   const flatList = useMemo(
     () =>
-      flatViewSessions(sortedSessions, globalSubByParent, {
-        mode: viewMode === "recent" ? "recent" : "time",
-        showSubagents,
-        nestWorkers,
-        focusedId: activeSessionId,
-        manualOrder,
-        freezeOrder: viewMode === "recent" ? recentFreezeOrder : null,
-        chipMatches: (sess) =>
-          chipMatchesSession(sess, chipFilterOpts(s, bucketByConv)),
-      }),
-    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv],
+      !flatView
+        ? EMPTY_SESSIONS
+        : flatViewSessions(sortedSessions, globalSubByParent, {
+            mode: viewMode === "recent" ? "recent" : "time",
+            showSubagents,
+            nestWorkers,
+            focusedId: activeSessionId,
+            manualOrder,
+            freezeOrder: viewMode === "recent" ? recentFreezeOrder : null,
+            chipMatches: (sess) =>
+              chipMatchesSession(sess, chipFilterOpts(s, activeBucketByConv ?? bucketByConv)),
+          }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [flatView, sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, activeBucketByConv],
   );
   const totalSubagentCount = useMemo(() => {
     let count = 0;
@@ -2429,7 +2491,8 @@ function SessionListPanelImpl({
   // set, regrouped by what the work is filed under or which report runs it.
   // Shared with the store's visualOrder so Ctrl+J/K walks this layout.
   const lensSig = orgLensWakeSig(s);
-  const lensSources = useMemo(() => orgLensSourcesOf(s), [lensSig, s.sessions]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- lensSig already covers every field orgLensSourcesOf reads
+  const lensSources = useMemo(() => orgLensSourcesOf(s), [lensSig]);
   const orgLensView = useMemo(() => {
     if (!isOrgLensMode(viewMode)) return null;
     return { mode: viewMode, ...groupSessionsForOrgLens(viewMode, lensRows, lensSources) };
@@ -2786,15 +2849,23 @@ function SessionListPanelImpl({
     // predicate as the card's green dot (isLive) so header and rows can't
     // disagree; coarseNow keeps the live derivation on the panel's ticker.
     const isBucketLive = (sess: InboxSession) => sessionLiveAt(sess, coarseNow);
-    const liveCount = items.filter(isBucketLive).length;
-    const { topLevel, subsByTop: subMap } = hiddenBucketTree(items);
-    // Activity floats: running rows (or idle parents with a running subagent)
-    // sort to the top of the opened bucket, so background work is one glance
-    // away instead of buried under newest-stashed-first. Stable sort keeps the
-    // existing newest-first order within each half.
-    const rowLive = (sess: InboxSession) =>
-      isBucketLive(sess) || (subMap.get(sess._id) ?? []).some(isBucketLive);
-    if (variant !== "snoozed") topLevel.sort((a, b) => Number(rowLive(b)) - Number(rowLive(a)));
+    let liveCount = 0;
+    for (const sess of items) if (isBucketLive(sess)) liveCount++;
+    // Only build the nested tree and sort when the hidden bucket is actually expanded.
+    let topLevel: InboxSession[] = EMPTY_SESSIONS;
+    let subMap = new Map<string, InboxSession[]>();
+    if (expanded) {
+      const tree = hiddenBucketTree(items);
+      topLevel = tree.topLevel;
+      subMap = tree.subsByTop;
+      // Activity floats: running rows (or idle parents with a running subagent)
+      // sort to the top of the opened bucket, so background work is one glance
+      // away instead of buried under newest-stashed-first. Stable sort keeps the
+      // existing newest-first order within each half.
+      const rowLive = (sess: InboxSession) =>
+        isBucketLive(sess) || (subMap.get(sess._id) ?? []).some(isBucketLive);
+      if (variant !== "snoozed") topLevel.sort((a, b) => Number(rowLive(b)) - Number(rowLive(a)));
+    }
     return (
       <div className="border-t border-sol-border/30">
         <div data-sv-hidden-head className="w-full bg-sol-bg border-b border-sol-border/30 flex items-center">
@@ -3121,7 +3192,7 @@ function SessionListPanelImpl({
                 <CardBars
                   session={session}
                   mode={cardBars}
-                  scheduleRows={viewMode !== "trigger" || key === "dormant" ? scheduleBarRowsFor(session) : []}
+                  scheduleRows={viewMode !== "trigger" || key === "dormant" ? scheduleBarRowsFor(session) : EMPTY_TRIGGER_ROWS}
                   activeSessionId={activeSessionId}
                   wake={key === "dormant" ? "parked" : key === "needs_input" ? "claim" : undefined}
                   onOpen={handleSelect}

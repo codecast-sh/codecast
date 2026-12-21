@@ -77,7 +77,7 @@ export function useContextMenu<T = void>(): ContextMenuState<T> {
 const SURFACE = cn(
   "min-w-[228px] max-w-[320px] p-1 rounded-xl",
   "border border-[color-mix(in_srgb,var(--sol-border)_50%,transparent)]",
-  "bg-[color-mix(in_srgb,var(--sol-card)_94%,transparent)] backdrop-blur-md",
+  "bg-[color-mix(in_srgb,var(--sol-card)_98%,transparent)]",
   "shadow-[0_14px_40px_-10px_rgba(0,0,0,0.35),0_3px_10px_rgba(0,0,0,0.10)]",
   "text-sol-text",
 );

@@ -1,5 +1,5 @@
 "use client";
-import { useState, useRef } from "react";
+import { memo, useLayoutEffect, useMemo, useState, useRef } from "react";
 import { CreateChipCaret, createChipClass, createMenuItemClass, CREATE_MENU_CLASS, CREATE_MENU_SEARCH_CLASS, CREATE_MENU_SECTION_CLASS } from "./CreateDialog";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { Bot, User, Search, Check, X } from "lucide-react";
@@ -17,12 +17,17 @@ type AssigneeOption = {
 };
 
 const NO_MEMBERS: any[] = [];
+const AGENT_OPTIONS: readonly AssigneeOption[] = [
+  { id: "agent:claude_code", name: "Claude Code", type: "agent", section: "Agents" },
+  { id: "agent:codex", name: "Codex", type: "agent", section: "Agents" },
+  { id: "agent:gemini", name: "Gemini", type: "agent", section: "Agents" },
+];
 
 // The assignee picker of the create task modal. People and roles come from
 // the one list every picker shares (hooks/useRolesAndPeopleOptions), so a
 // role's bot user never shows as a person and roles are offered under their
 // own heading.
-export function AssigneeSelect({
+export const AssigneeSelect = memo(function AssigneeSelect({
   value,
   valueInfo,
   onChange,
@@ -40,9 +45,12 @@ export function AssigneeSelect({
   const ref = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  useLayoutEffect(() => {
+    if (open) inputRef.current?.focus();
+  }, [open]);
+
   useWatchEffect(() => {
     if (!open) return;
-    setTimeout(() => inputRef.current?.focus(), 0);
     const handler = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
@@ -50,26 +58,23 @@ export function AssigneeSelect({
     return () => document.removeEventListener("mousedown", handler);
   }, [open]);
 
-  const agentOptions: AssigneeOption[] = [
-    { id: "agent:claude_code", name: "Claude Code", type: "agent", section: "Agents" },
-    { id: "agent:codex", name: "Codex", type: "agent", section: "Agents" },
-    { id: "agent:gemini", name: "Gemini", type: "agent", section: "Agents" },
-  ];
-
   const { people, roles } = useRolesAndPeopleOptions(teamMembers ?? NO_MEMBERS);
-  const memberOptions: AssigneeOption[] = [...people, ...roles].map((o) => ({
-    id: o.key,
-    name: currentUser && o.key === currentUser._id ? `${o.label} (you)` : o.hint ? `${o.label} ${o.hint}` : o.label,
-    type: "user" as const,
-    info: o.info,
-    section: o.section,
-  }));
+  const currentUserId = currentUser?._id;
+  const allOptions = useMemo<AssigneeOption[]>(() => {
+    const memberOptions: AssigneeOption[] = [...people, ...roles].map((o) => ({
+      id: o.key,
+      name: currentUserId && o.key === currentUserId ? `${o.label} (you)` : o.hint ? `${o.label} ${o.hint}` : o.label,
+      type: "user" as const,
+      info: o.info,
+      section: o.section,
+    }));
+    return [...AGENT_OPTIONS, ...memberOptions];
+  }, [people, roles, currentUserId]);
 
-  const allOptions: AssigneeOption[] = [...agentOptions, ...memberOptions];
-
-  const filtered = search.trim()
-    ? allOptions.filter((o) => o.name.toLowerCase().includes(search.toLowerCase()))
-    : allOptions;
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? allOptions.filter((o) => o.name.toLowerCase().includes(q)) : allOptions;
+  }, [allOptions, search]);
 
   const select = (opt: AssigneeOption | null) => {
     onChange(opt?.id ?? null, opt ? (opt.info ?? { name: opt.name }) : null);
@@ -85,9 +90,13 @@ export function AssigneeSelect({
     return <AssigneeFace info={opt.info ?? { name: opt.name.replace(" (you)", "") }} size={16} hover={false} />;
   };
 
-  const currentOpt = value
-    ? allOptions.find((o) => o.id === value) || (valueInfo ? { id: value, name: valueInfo.name, info: valueInfo, type: "user" as const } : null)
-    : null;
+  const currentOpt = useMemo(
+    () =>
+      value
+        ? allOptions.find((o) => o.id === value) || (valueInfo ? { id: value, name: valueInfo.name, info: valueInfo, type: "user" as const } : null)
+        : null,
+    [value, allOptions, valueInfo],
+  );
 
   return (
     <div ref={ref} className="relative">
@@ -152,4 +161,4 @@ export function AssigneeSelect({
       )}
     </div>
   );
-}
+});

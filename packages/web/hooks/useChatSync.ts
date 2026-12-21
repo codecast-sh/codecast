@@ -40,7 +40,22 @@ import {
   type ChatRailChannel,
   type ChatRailScope,
 } from "../store/inboxStore";
-import { channelsSig, messagesSig, railMessagesSig, railSig, reactionsSig, readsSig, seatSig, sessionOriginSig, slackLinksSig } from "../store/chatWakeSigs";
+import {
+  channelsSig,
+  channelMessagesSig,
+  channelReactionsSig,
+  channelThreadSummariesSig,
+  messagesSig,
+  railMessagesSig,
+  railSig,
+  reactionsSig,
+  readsSig,
+  seatSig,
+  sessionOriginSig,
+  slackLinksSig,
+  threadMessagesSig,
+  threadReactionsSig,
+} from "../store/chatWakeSigs";
 import { memberListSig } from "./useTeamRoster";
 import { roleRowsOf, roleRowsSig } from "../lib/roleRows";
 import { identityRowOf, roleOfUser, sessionIdentity, withLiveRole, type IdentityPrefs, type RoleRows } from "../lib/sessionIdentity";
@@ -484,11 +499,22 @@ export function useChatRail(scope: ChatRailScope = "team"): ChatRailChannel[] {
     (s: any) => s.currentUser?._id,
     activeTeamIdOf,
   ]);
+  const chSig = channelsSig(s.chatChannels);
+  const rdSig = readsSig(s.chatReads);
+  const rlSig = railSig(s.chatRail);
+  const rmSig = railMessagesSig(s.chatMessages);
+  const slSig = slackLinksSig(s.chatSlackLinks);
+  const viewerId = String(s.currentUser?._id ?? "");
   // The active workspace as this platform scopes it (lib/activeTeam).
   // No currentUser.team_id fallback: undefined MEANS the personal workspace, and
   // falling back to a team would resurrect team rooms the user left.
   const teamId = activeTeamIdOf(s);
-  return selectChatRail(s as any, String(s.currentUser?._id ?? ""), teamId ? String(teamId) : undefined, scope, railLive);
+  const teamKey = teamId ? String(teamId) : undefined;
+  return useMemo(
+    () => selectChatRail(s as any, viewerId, teamKey, scope, railLive),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- wake signatures stand in for the raw maps
+    [chSig, rdSig, rlSig, rmSig, slSig, viewerId, teamKey, scope, railLive],
+  );
 }
 
 /** The session that typed a chat line, as its lines show it: its title and
@@ -554,6 +580,36 @@ export function useChatAuthorLookups(): { sessionFor: (sessionId: string) => Ses
   return useMemo(() => ({ sessionFor, seatFor }), [sessionFor, seatFor]);
 }
 
+// Structural equality for plain ChatMessageView snapshots so reacting to or
+// editing one message reuses every other message's object reference (keeping
+// memo(ChatMessage) rows quiet across the rest of the timeline).
+function sameViewValue(a: any, b: any): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!sameViewValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const ak = Object.keys(a);
+  if (ak.length !== Object.keys(b).length) return false;
+  for (let i = 0; i < ak.length; i++) {
+    const k = ak[i];
+    if (!Object.hasOwn(b, k) || !sameViewValue(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+const EMPTY_MESSAGE_ROWS: ChatMessageRow[] = [];
+const EMPTY_MESSAGE_VIEWS: ChatMessageView[] = [];
+const EMPTY_THREAD_RESULT: { root: ChatMessageView | null; replies: ChatMessageView[] } = {
+  root: null,
+  replies: EMPTY_MESSAGE_VIEWS,
+};
+
 export function useMessageViews(
   rows: ChatMessageRow[],
   reactionRows: Record<string, ChatReactionRow>,
@@ -563,7 +619,14 @@ export function useMessageViews(
   summaries?: Record<string, any>,
 ): ChatMessageView[] {
   const { sessionFor, seatFor } = useChatAuthorLookups();
+  const prevByIdRef = useRef<Map<string, ChatMessageView>>(new Map());
+  const prevListRef = useRef<ChatMessageView[]>(EMPTY_MESSAGE_VIEWS);
   return useMemo(() => {
+    if (rows.length === 0) {
+      prevByIdRef.current = new Map();
+      prevListRef.current = EMPTY_MESSAGE_VIEWS;
+      return EMPTY_MESSAGE_VIEWS;
+    }
     const rollups = threadRollups(Object.values(rollupSource));
     const byMessage = new Map<string, ChatReactionRow[]>();
     for (const id in reactionRows) {
@@ -573,7 +636,7 @@ export function useMessageViews(
       else byMessage.set(r.message_id, [r]);
     }
     const nameOf = (userId: string) => seatFor(userId)?.name ?? memberName(byId.get(userId));
-    return toMessageViews(rows, {
+    const fresh = toMessageViews(rows, {
       members: byId,
       viewerId,
       rollups,
@@ -586,6 +649,23 @@ export function useMessageViews(
         return list ? foldReactions(list, viewerId, nameOf) : undefined;
       },
     });
+    const prevById = prevByIdRef.current;
+    const nextById = new Map<string, ChatMessageView>();
+    const prevList = prevListRef.current;
+    let allSame = fresh.length === prevList.length;
+    const stabilized = new Array<ChatMessageView>(fresh.length);
+    for (let i = 0; i < fresh.length; i++) {
+      const item = fresh[i];
+      const prev = prevById.get(item.id);
+      const kept = prev && sameViewValue(prev, item) ? prev : item;
+      stabilized[i] = kept;
+      nextById.set(kept.id, kept);
+      if (allSame && prevList[i] !== kept) allSame = false;
+    }
+    prevByIdRef.current = nextById;
+    if (allSame) return prevList;
+    prevListRef.current = stabilized;
+    return stabilized;
   }, [rows, reactionRows, byId, viewerId, rollupSource, summaries, sessionFor, seatFor]);
 }
 
@@ -609,17 +689,16 @@ export function windowRows<T extends { created_at: number; pending?: unknown }>(
 export function useChannelMessages(channelId: string | undefined, floor?: number | null): ChatMessageView[] {
   const { byId, viewerId } = useChatMembers();
   const s = useTrackedStore([
-    (s: any) => messagesSig(s.chatMessages),
-    (s: any) => reactionsSig(s.chatReactions),
-    // Ref identity: syncTable's no-change bail keeps it stable, so this wakes
-    // only when a delivery actually changed some root's rollup.
-    (s: any) => s.chatThreadSummaries,
+    (s: any) => channelMessagesSig(s.chatMessages, channelId),
+    (s: any) => channelReactionsSig(s.chatReactions, s.chatMessages, channelId),
+    (s: any) => channelThreadSummariesSig(s.chatThreadSummaries, s.chatMessages, channelId),
   ]);
+  const msgSig = channelMessagesSig(s.chatMessages, channelId);
   const rows = useMemo(
-    () => (channelId ? windowRows(selectChannelMessages(s as any, channelId), floor) : []),
-    // The signature is the real dep: the raw map ref flips on every push.
+    () => (channelId ? windowRows(selectChannelMessages(s as any, channelId), floor) : EMPTY_MESSAGE_ROWS),
+    // The channel-scoped signature stands in for the raw map ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [channelId, floor, messagesSig(s.chatMessages)],
+    [channelId, floor, msgSig],
   );
   return useMessageViews(rows, s.chatReactions, byId, viewerId, s.chatMessages, s.chatThreadSummaries);
 }
@@ -631,21 +710,25 @@ export function useThreadMessages(rootId: string | undefined): {
 } {
   const { byId, viewerId } = useChatMembers();
   const s = useTrackedStore([
-    (s: any) => messagesSig(s.chatMessages),
-    (s: any) => reactionsSig(s.chatReactions),
+    (s: any) => threadMessagesSig(s.chatMessages, rootId),
+    (s: any) => threadReactionsSig(s.chatReactions, s.chatMessages, rootId),
   ]);
+  const msgSig = threadMessagesSig(s.chatMessages, rootId);
   const rows = useMemo(() => {
-    if (!rootId) return [] as ChatMessageRow[];
+    if (!rootId) return EMPTY_MESSAGE_ROWS;
     const rootRow = (s.chatMessages as Record<string, ChatMessageRow>)[rootId];
     return [...(rootRow ? [rootRow] : []), ...selectThreadReplies(s as any, rootId)];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootId, messagesSig(s.chatMessages)]);
+  }, [rootId, msgSig]);
   const views = useMessageViews(rows, s.chatReactions, byId, viewerId, s.chatMessages);
-  const rootRow = rootId ? (s.chatMessages as Record<string, ChatMessageRow>)[rootId] : undefined;
-  return {
-    root: rootRow ? views[0] ?? null : null,
-    replies: rootRow ? views.slice(1) : views,
-  };
+  const hasRoot = !!(rootId && (s.chatMessages as Record<string, ChatMessageRow>)[rootId]);
+  return useMemo(() => {
+    if (!rootId) return EMPTY_THREAD_RESULT;
+    return {
+      root: hasRoot ? views[0] ?? null : null,
+      replies: hasRoot ? views.slice(1) : views,
+    };
+  }, [rootId, hasRoot, views]);
 }
 
 /**

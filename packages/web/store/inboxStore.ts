@@ -80,6 +80,95 @@ export function syncLogScopeMetaKey(scopeKey: string): string {
   return `${SYNC_LOG_META_PREFIX}${scopeKey}`;
 }
 
+// Unwrap a mutative draft to its immutable base object for read-only scans and
+// WeakMap lookups. Scanning `Object.values(draft.<coll>)` allocates a child
+// Proxy per entry (10k+ Proxies for tasks/sessions) and misses every WeakMap
+// cache keyed on the immutable collection reference.
+const baseOf = <T,>(v: T): T => (isDraft(v) ? (original(v) as T) : v);
+const EMPTY_STRINGS: readonly string[] = [];
+
+const taskShortIdIndex = new WeakMap<object, Map<string, string[]>>();
+function taskKeysForShortId(
+  tasks: Record<string, TaskItem> | undefined,
+  shortId: string,
+): readonly string[] {
+  if (!tasks || !shortId) return EMPTY_STRINGS;
+  let map = taskShortIdIndex.get(tasks);
+  if (!map) {
+    map = new Map();
+    for (const key in tasks) {
+      if (!Object.hasOwn(tasks, key)) continue;
+      const sid = tasks[key]?.short_id;
+      if (!sid) continue;
+      const list = map.get(sid);
+      if (list) list.push(key);
+      else map.set(sid, [key]);
+    }
+    taskShortIdIndex.set(tasks, map);
+  }
+  return map.get(shortId) ?? EMPTY_STRINGS;
+}
+
+const convAssignmentIndex = new WeakMap<object, Map<string, string>>();
+function assignmentRowIdForConv(
+  assignments: Record<string, BucketAssignmentItem> | undefined,
+  conversationId: string,
+): string | undefined {
+  if (!assignments || !conversationId) return undefined;
+  let map = convAssignmentIndex.get(assignments);
+  if (!map) {
+    map = new Map();
+    for (const key in assignments) {
+      if (!Object.hasOwn(assignments, key)) continue;
+      const cid = assignments[key]?.conversation_id;
+      if (cid && !map.has(cid)) map.set(cid, key);
+    }
+    convAssignmentIndex.set(assignments, map);
+  }
+  return map.get(conversationId);
+}
+
+function samePendingMap(
+  a: Record<string, PendingEntry>,
+  b: Record<string, PendingEntry>,
+): boolean {
+  if (a === b) return true;
+  const ak = Object.keys(a);
+  if (ak.length !== Object.keys(b).length) return false;
+  for (let i = 0; i < ak.length; i++) {
+    const k = ak[i];
+    if (!Object.is(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+// Read-only view for `computeVisualOrder` when only view/filter/focus fields
+// have changed on `draft` (collections untouched): keeps all WeakMap caches in
+// `placeInboxRows` / `convBucketMap` / `orgLensSourcesOf` warm and avoids
+// allocating thousands of mutative child Proxies.
+function plainVisualOrderState(draft: any): any {
+  if (!isDraft(draft)) return draft;
+  const base = original(draft) as any;
+  return {
+    ...base,
+    activeProjectFilter: draft.activeProjectFilter,
+    activeProjectPath: draft.activeProjectPath,
+    extraProjectFilters: draft.extraProjectFilters,
+    activeBucketFilter: draft.activeBucketFilter,
+    chipFilterExclude: draft.chipFilterExclude,
+    extraBucketFilters: draft.extraBucketFilters,
+    showFavorites: draft.showFavorites,
+    currentSessionId: draft.currentSessionId,
+    sidePanelSessionId: draft.sidePanelSessionId,
+    viewingDismissedId: draft.viewingDismissedId,
+    collapsedSections: draft.collapsedSections,
+    recentFreezeOrder: draft.recentFreezeOrder,
+    clientState: draft.clientState,
+    scheduleNavSets: draft.scheduleNavSets,
+    questionResolutions: draft.questionResolutions,
+  };
+}
+
 // Reverse of the registry's storeKey→server-table dispatch map, for stamping
 // sync-log acks onto the pending entries a dispatched patch created (one server
 // table can back several store keys — conversations backs both `sessions` and
@@ -1839,13 +1928,26 @@ const sessionUnreadSigs = new WeakMap<object, WeakMap<object, WeakMap<object, st
 // of the server's cascadeClose, so a "close subtasks too" choice renders
 // instantly. Statuses are raw fields and reconcile cleanly with the echo.
 function cascadeCloseDraft(draft: { tasks: Record<string, TaskItem> }, parentId: string, status: string) {
-  const all = Object.values(draft.tasks) as any[];
+  const base = baseOf(draft.tasks);
+  const byParent = new Map<string, string[]>();
+  for (const id in base) {
+    if (!Object.hasOwn(base, id)) continue;
+    const pid = (base[id] as any)?.parent_id;
+    if (!pid) continue;
+    const key = String(pid);
+    const list = byParent.get(key);
+    if (list) list.push(id);
+    else byParent.set(key, [id]);
+  }
   const queue = [String(parentId)];
   let guard = 0;
   while (queue.length > 0 && guard++ < 500) {
     const cur = queue.shift()!;
-    for (const t of all) {
-      if (!t.parent_id || String(t.parent_id) !== cur) continue;
+    const children = byParent.get(cur);
+    if (!children) continue;
+    for (const id of children) {
+      const t = draft.tasks[id] as any;
+      if (!t) continue;
       queue.push(String(t._id));
       // Only stamp `status` — the render reads status alone. A locally-stamped
       // closed_at/updated_at would become a pending field lock the server's own
@@ -8710,8 +8812,16 @@ function assignSessionBucketDraft(draft: Draft, conversationId: string, bucketId
   };
   clearSupersededIntent(draft.sessions[conversationId]);
   clearSupersededIntent(draft.conversations[conversationId]);
-  const existing = (Object.values(draft.bucketAssignments) as BucketAssignmentItem[])
-    .find(a => a.conversation_id === conversationId);
+  const baseAssignments = baseOf(draft.bucketAssignments);
+  const baseRowId = assignmentRowIdForConv(baseAssignments, conversationId);
+  const stubId = `bucketassign-${conversationId}`;
+  const existing =
+    (baseRowId && draft.bucketAssignments[baseRowId]?.conversation_id === conversationId
+      ? draft.bucketAssignments[baseRowId]
+      : undefined)
+    ?? (draft.bucketAssignments[stubId]?.conversation_id === conversationId
+      ? draft.bucketAssignments[stubId]
+      : undefined);
   const previous = existing
     ? {
         rowId: String(existing._id),
@@ -8723,7 +8833,6 @@ function assignSessionBucketDraft(draft: Draft, conversationId: string, bucketId
     existing.bucket_id = bucketId ?? undefined;
     existing.updated_at = now;
   } else {
-    const stubId = `bucketassign-${conversationId}`;
     draft.bucketAssignments[stubId] = {
       _id: stubId,
       conversation_id: conversationId,
@@ -8735,7 +8844,7 @@ function assignSessionBucketDraft(draft: Draft, conversationId: string, bucketId
     conversationId,
     bucketId,
     previous,
-    optimisticRowId: String(existing?._id ?? `bucketassign-${conversationId}`),
+    optimisticRowId: String(existing?._id ?? stubId),
   };
 }
 
@@ -8755,8 +8864,8 @@ function resumePostCreateBucketIntentFor(
   // a stale closure recreate an older filing after that marker changed.
   if (explicitBucketId && explicitBucketId !== bucketId) return;
 
-  const assignment = (Object.values(store.bucketAssignments) as BucketAssignmentItem[])
-    .find((row) => row.conversation_id === convexId);
+  const assignmentKey = assignmentRowIdForConv(store.bucketAssignments, convexId);
+  const assignment = assignmentKey ? store.bucketAssignments[assignmentKey] : undefined;
   if (assignment && isConvexId(String(assignment._id))) {
     // Any authoritative row is newer proof than this create-time marker. It may
     // match the original bucket, or it may represent a later manual move/unfile
@@ -9246,10 +9355,11 @@ function hideSessionInDraft(
   // (shared cascadeTakesDownRow), so an already-closed or killed child is
   // neither re-stamped nor torn down again.
   close = false,
+  sessionsDirty = false,
 ): HideResult {
   const field = mode === "kill" ? "inbox_dismissed_at" : "inbox_stashed_at";
   const stashHiddenValue = mode === "stash" && stashHidden ? true : null;
-  const sessionValues = Object.values(draft.sessions) as InboxSession[];
+  const readSessions: Record<string, InboxSession> = sessionsDirty ? draft.sessions : baseOf(draft).sessions;
   // The removed set must match what the card visually contains, so the sweep
   // uses the SAME nesting definition the renderer does (nestParentIdOf): Task
   // subagents (parent_conversation_id) AND agent-team teammates (spawned_by +
@@ -9257,16 +9367,19 @@ function hideSessionInDraft(
   // behind as loose top-level needs-input cards — a teammate with an absent
   // lead deliberately floats first-class, so the categorizer can't hide it;
   // the cascade is the only place the group can be taken down together.
-  const groupIds = sessionValues
-    .filter((s) => s._id !== id && nestParentIdOf(s) === id)
-    .map((s) => s._id);
+  const groupIds: string[] = [];
+  for (const key in readSessions) {
+    if (!Object.hasOwn(readSessions, key)) continue;
+    const s = readSessions[key];
+    if (s && s._id !== id && nestParentIdOf(s) === id) groupIds.push(s._id);
+  }
   // A stash leaves nested children (isOrphanOrSubagent) unstamped: they file
   // with their parent at read time (placeInboxRows), so restoring the parent
   // brings them back with it. A kill still takes every child down.
   const childIds = mode === "stash"
-    ? groupIds.filter((cid) => !isOrphanOrSubagent(draft.sessions[cid]))
+    ? groupIds.filter((cid) => !isOrphanOrSubagent(readSessions[cid]))
     : close
-      ? groupIds.filter((cid) => cascadeTakesDownRow(draft.sessions[cid], field, { forceKill: true, close: true, queued: !!draft.sessions[cid]?.has_pending }))
+      ? groupIds.filter((cid) => cascadeTakesDownRow(readSessions[cid], field, { forceKill: true, close: true, queued: !!readSessions[cid]?.has_pending }))
       : groupIds;
   const allIds = [id, ...childIds];
   // The viewer. A session whose user_id isn't ours was injected into this cache
@@ -9275,7 +9388,7 @@ function hideSessionInDraft(
   const hidden: string[] = [];
   const forgotten: string[] = [];
   const writes: HideResult["writes"] = {};
-  const newSessionId = sessionPastRemoved(draft, [id, ...groupIds]);
+  const newSessionId = sessionPastRemoved(draft, [id, ...groupIds], sessionsDirty);
   for (const sid of allIds) {
     // A local-only stub (optimistic create that never landed server-side)
     // can't be hidden durably: the server never knew it, so the reconcile's
@@ -9352,9 +9465,10 @@ function hideSessionInDraft(
 // The session to show once `removedIds` leave the list: the current one if it
 // survives, else the next in the order the user is LOOKING at (active view
 // mode, same as j/k), not the default grouped layout's order.
-function sessionPastRemoved(draft: any, removedIds: string[]): string | null {
+function sessionPastRemoved(draft: any, removedIds: string[], sessionsDirty = false): string | null {
   if (!draft.currentSessionId || !removedIds.includes(draft.currentSessionId)) return draft.currentSessionId;
-  const next = nextSessionPastRemoved(computeVisualOrder(draft), draft.currentSessionId, new Set(removedIds));
+  const orderState = sessionsDirty ? draft : plainVisualOrderState(draft);
+  const next = nextSessionPastRemoved(computeVisualOrder(orderState), draft.currentSessionId, new Set(removedIds));
   return next?._id ?? null;
 }
 
@@ -9383,7 +9497,7 @@ function evictFocusOutsideOrderInDraft(draft: Draft, focusKind: SessionFocusKind
   const usesPanel = focusKind === "panel";
   const focusedId = usesPanel ? draft.sidePanelSessionId : (draft.viewingDismissedId ?? draft.currentSessionId);
   if (!focusedId) return;
-  const ordered = computeVisualOrder(draft);
+  const ordered = computeVisualOrder(plainVisualOrderState(draft));
   if (ordered.some((s) => s._id === focusedId)) return;
   const top = ordered[0]?._id ?? null;
   if (usesPanel) {
@@ -9441,7 +9555,7 @@ function setBucketFilterHeadInDraft(draft: Draft, bucketId: string | null, exclu
     draft.activeProjectFilter = null;
     draft.activeProjectPath = null;
     draft.extraProjectFilters = [];
-    if (!exclude) recordVisitInDraft(draft, { kind: "view", key: `label:${bucketId}`, label: (draft.buckets as any)[bucketId]?.name });
+    if (!exclude) recordVisitInDraft(draft, { kind: "view", key: `label:${bucketId}`, label: (baseOf(draft).buckets as any)[bucketId]?.name });
   }
   commitChipFilterChange(draft, prev);
 }
@@ -9468,8 +9582,9 @@ function setProjectFilterHeadInDraft(draft: Draft, name: string | null, path?: s
     draft.extraBucketFilters = [];
     // An exclusion isn't a "view" you revisit — only include mode records.
     if (!exclude) {
-      const roster = draft.machineRoster as unknown as Array<DeviceNameSource & { device_id: string }>;
-      const label = projectAxisLabel(name, draft.projects, (id) => roster.find((d) => d.device_id === id));
+      const base = baseOf(draft);
+      const roster = base.machineRoster as unknown as Array<DeviceNameSource & { device_id: string }>;
+      const label = projectAxisLabel(name, base.projects, (id) => roster.find((d) => d.device_id === id));
       recordVisitInDraft(draft, { kind: "view", key: `project:${name}`, label, path: path ?? undefined });
     }
   }
@@ -9657,15 +9772,18 @@ function closeInDraft(draft: any, ids: string[]): { aside: string[] } {
   // A lead any member of whose nested group is in flight is set aside whole: a
   // close of it would take the group down with it (hideSessionInDraft and the
   // server's cascade), killing that member's turn or wake.
-  const rows = Object.values(draft.sessions) as InboxSession[];
+  const base = baseOf(draft);
+  const rows = Object.values(base.sessions) as InboxSession[];
   const aside = ids.filter((id) => {
-    const row = draft.sessions[id] ?? draft.conversations[id];
-    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(draft.pendingMessages?.[id], now), nestedInFlightOf(rows, id, now)));
+    const row = base.sessions[id] ?? base.conversations[id];
+    return !!row && closeSetsAside(closeFactsOf(row, 0, now, convHasPendingSend(base.pendingMessages?.[id], now), nestedInFlightOf(rows, id, now)));
   });
+  let sessionsDirty = false;
   const merge = (mode: "stash" | "kill", list: string[]) => {
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };
     for (const id of list) {
-      const r = hideSessionInDraft(draft, id, mode, now, false, mode === "kill");
+      const r = hideSessionInDraft(draft, id, mode, now, false, mode === "kill", sessionsDirty);
+      sessionsDirty = true;
       merged.hidden.push(...r.hidden);
       merged.forgotten.push(...r.forgotten);
       Object.assign(merged.writes, r.writes);
@@ -10316,7 +10434,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   setThreadsCursor: (cursor: ThreadsCursor) => set({ threadsCursor: cursor }),
   setCommentRailWidth: (conversationId: string, w: number) =>
     set((s: any) => {
-      if ((s.commentRailWidth[conversationId] ?? 0) === w) return {};
+      if ((s.commentRailWidth[conversationId] ?? 0) === w) return s;
       const next = { ...s.commentRailWidth };
       if (w) next[conversationId] = w;
       else delete next[conversationId];
@@ -11314,8 +11432,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // held a value the server would never echo, and so would never retire.
     const now = Date.now();
     const merged: HideResult = { hidden: [], forgotten: [], writes: {}, ts: now };
+    let sessionsDirty = false;
     for (const id of ids) {
-      const r = hideSessionInDraft(this, id, "kill", now);
+      const r = hideSessionInDraft(this, id, "kill", now, false, false, sessionsDirty);
+      sessionsDirty = true;
       merged.hidden.push(...r.hidden);
       merged.forgotten.push(...r.forgotten);
       Object.assign(merged.writes, r.writes);
@@ -11705,9 +11825,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // kill-clear at all, and what `cast undismiss` writes.
   restoreSession: action(function (this: Draft, id: string) {
     const now = Date.now();
-    const childIds = Object.values(this.sessions as Record<string, InboxSession>)
-      .filter((s) => isSessionHidden(s) && s.parent_conversation_id === id)
-      .map((s) => s._id);
+    const baseSessions = baseOf(this.sessions) as Record<string, InboxSession>;
+    const childIds: string[] = [];
+    for (const key in baseSessions) {
+      if (!Object.hasOwn(baseSessions, key)) continue;
+      const s = baseSessions[key];
+      if (s && isSessionHidden(s) && s.parent_conversation_id === id) childIds.push(s._id);
+    }
     const allIds = [id, ...childIds];
     for (const sid of allIds) {
       if (this.sessions[sid]) {
@@ -11734,8 +11858,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   snoozeSession: action(function (this: Draft, id: string, until: number) {
-    const ids = [id, ...Object.values(this.sessions).filter((row) => nestParentIdOf(row) === id).map((row) => row._id)];
-    const next = nextSessionPastRemoved(computeVisualOrder(this), id, new Set(ids));
+    const baseSessions = baseOf(this.sessions) as Record<string, InboxSession>;
+    const ids = [id];
+    for (const key in baseSessions) {
+      if (!Object.hasOwn(baseSessions, key)) continue;
+      const row = baseSessions[key];
+      if (row && nestParentIdOf(row) === id) ids.push(row._id);
+    }
+    const next = nextSessionPastRemoved(computeVisualOrder(plainVisualOrderState(this)), id, new Set(ids));
     if (!setSessionSnoozeInDraft(this, id, until)) return;
     for (const sid of ids.slice(1)) setSessionSnoozeInDraft(this, sid, until);
     if (ids.includes(this.currentSessionId ?? "")) {
@@ -11750,8 +11880,15 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   wakeSnoozedSession: action(function (this: Draft, id: string) {
     const now = Math.floor(Date.now() / 60_000) * 60_000;
+    const baseSessions = baseOf(this.sessions) as Record<string, InboxSession>;
+    const childIds: string[] = [];
+    for (const key in baseSessions) {
+      if (!Object.hasOwn(baseSessions, key)) continue;
+      const row = baseSessions[key];
+      if (row && nestParentIdOf(row) === id && row.inbox_snoozed_until) childIds.push(row._id);
+    }
     if (!setSessionSnoozeInDraft(this, id, now)) return;
-    for (const sid of Object.values(this.sessions).filter((row) => nestParentIdOf(row) === id && row.inbox_snoozed_until).map((row) => row._id)) {
+    for (const sid of childIds) {
       setSessionSnoozeInDraft(this, sid, now);
     }
   }),
@@ -12195,8 +12332,15 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   markAllNotificationsRead: action(function (this: Draft) {
-    for (const n of Object.values(this.notifications) as any[]) {
-      if (!n.read) n.read = true;
+    const base = baseOf(this.notifications) as Record<string, any>;
+    const unreadIds: string[] = [];
+    for (const id in base) {
+      if (!Object.hasOwn(base, id)) continue;
+      if (base[id] && !base[id].read) unreadIds.push(id);
+    }
+    for (const id of unreadIds) {
+      const n = (this.notifications as any)[id];
+      if (n && !n.read) n.read = true;
     }
   }),
 
@@ -13279,21 +13423,27 @@ const inboxStoreConfig = (set: any, get: any) => ({
   },
 
   applySyncRecordRow: sync(function (this: Draft, field: string, id: string, record: any) {
-    // Apply pending protection: local-first field values win over server
+    // Apply pending protection: local-first field values win over server.
+    // Read `pending` via `plain(...)` and only write back when it actually
+    // changed — otherwise a no-op record push mutates `this.pending` and
+    // defeats the equality bailout below (writing the whole pending map to IDB).
+    const basePending = baseOf(this.pending);
     const { record: protectedRecord, pending: newPending } =
-      applySyncRecord(field, id, record, this.pending);
-    this.pending = newPending as any;
+      applySyncRecord(field, id, record, basePending);
+    if (newPending !== basePending && !samePendingMap(basePending, newPending)) {
+      this.pending = newPending as any;
+    }
 
     // Exclude pending — entire record blocked from sync
     const excludeKey = `${field}:${id}`;
-    if (this.pending[excludeKey]?.type === "exclude") {
+    if (newPending[excludeKey]?.type === "exclude") {
       // A prune excludes both twins, but reopening the session (injectSession)
       // puts back only the sessions row, and its include lock replaces only
       // the sessions exclude. The conversations exclude left behind blinds the
       // view to its own meta for good (no machine, no runner). A sessions row
       // held and not excluded proves the prune was undone: lift it.
-      const revived = field === "conversations" && !!this.sessions[id]
-        && this.pending[`sessions:${id}`]?.type !== "exclude";
+      const revived = field === "conversations" && !!baseOf(this.sessions)[id]
+        && newPending[`sessions:${id}`]?.type !== "exclude";
       if (!revived) return;
       delete this.pending[excludeKey];
     }
@@ -13675,7 +13825,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   markKilling: action(function (this: Draft, id: string) {
     let newSessionId = this.currentSessionId;
     if (this.currentSessionId === id) {
-      const next = nextSessionPastRemoved(computeVisualOrder(this), id, new Set([id]));
+      const next = nextSessionPastRemoved(computeVisualOrder(plainVisualOrderState(this)), id, new Set([id]));
       newSessionId = next?._id ?? null;
     }
     delete this.sessions[id];
@@ -14428,8 +14578,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // patching one copy leaves whichever copy a view happens to render frozen at
   // the old status while the detail shows the new one.
   updateTaskStatus: action(function (this: Draft, shortId: string, status: string, subtaskResolution?: "cascade" | "only_parent") {
-    const copies = Object.values(this.tasks).filter((t: any) => t.short_id === shortId) as TaskItem[];
-    for (const task of copies) {
+    const baseTasks = baseOf(this.tasks);
+    const copyKeys = taskKeysForShortId(baseTasks, shortId);
+    const copies: TaskItem[] = [];
+    for (const k of copyKeys) {
+      const task = this.tasks[k];
+      if (!task || task.short_id !== shortId) continue;
+      copies.push(task);
       // Category change orphans a custom-status refinement (server rule in
       // tasks.resolveStatusWrite); mirror it so the row re-renders honestly.
       if (status !== task.status) (task as any).status_id = undefined;
@@ -14443,14 +14598,27 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   updateTask: action(function (this: Draft, shortId: string, fields: Record<string, any>) {
-    const copies = Object.values(this.tasks).filter((t: any) => t.short_id === shortId) as TaskItem[];
+    const baseTasks = baseOf(this.tasks);
+    const copyKeys = taskKeysForShortId(baseTasks, shortId);
+    const copies: TaskItem[] = [];
+    for (const k of copyKeys) {
+      const t = this.tasks[k];
+      if (t && t.short_id === shortId) copies.push(t);
+    }
     // `parent` is a short id (or "" to detach) for the server; the draft
     // mirrors it onto parent_id so the row re-nests instantly. The caller
     // (setTaskParent) has already run the shared cycle/workspace guards.
     const { parent, subtask_resolution, ...rest } = fields;
-    const parentRow = parent
-      ? (Object.values(this.tasks).find((t: any) => t.short_id === parent || t._id === parent) as TaskItem | undefined)
-      : undefined;
+    let parentRow: TaskItem | undefined;
+    if (parent) {
+      const direct = baseTasks[parent];
+      if (direct && (direct.short_id === parent || direct._id === parent)) {
+        parentRow = direct;
+      } else {
+        const pKey = taskKeysForShortId(baseTasks, parent)[0];
+        parentRow = pKey ? baseTasks[pKey] : undefined;
+      }
+    }
     // Mirror the server's custom-status rules (tasks.resolveStatusWrite):
     // "" clears the refinement, and a category change without an explicit
     // refinement clears the stale one — else the row would keep rendering
@@ -14531,7 +14699,16 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // to Convex (it delegates to plans.webUpdate for progress recalc + doc sync).
   // Keyed by short_id to match the server mutation and the picker call sites.
   updatePlan: action(function (this: Draft, shortId: string, fields: Record<string, any>) {
-    const plan = Object.values(this.plans).find((p: any) => p.short_id === shortId || p._id === shortId) as any;
+    const basePlans = baseOf(this.plans) as Record<string, any>;
+    let planKey: string | undefined = basePlans[shortId]?._id === shortId ? shortId : undefined;
+    if (!planKey) {
+      for (const k in basePlans) {
+        if (!Object.hasOwn(basePlans, k)) continue;
+        const p = basePlans[k];
+        if (p && (p.short_id === shortId || p._id === shortId)) { planKey = k; break; }
+      }
+    }
+    const plan = planKey ? (this.plans as any)[planKey] : undefined;
     if (plan) writeAsServerShape(plan, fields);
   }),
 
@@ -15134,14 +15311,22 @@ const inboxStoreConfig = (set: any, get: any) => ({
   resolveCommentThread: action(function (this: Draft, conversationId: string, anchor: { messageId?: string; filePath?: string; lineNumber?: number }, resolved: boolean) {
     const me = (this as any).currentUser;
     const now = Date.now();
-    for (const comment of Object.values(this.comments) as CommentRow[]) {
-      if (comment.conversation_id !== conversationId) continue;
+    const baseComments = baseOf(this.comments) as Record<string, CommentRow>;
+    const matchKeys: string[] = [];
+    for (const key in baseComments) {
+      if (!Object.hasOwn(baseComments, key)) continue;
+      const comment = baseComments[key];
+      if (!comment || comment.conversation_id !== conversationId) continue;
       const inThread = anchor.messageId
         ? comment.message_id === anchor.messageId
         : anchor.filePath
           ? !comment.message_id && comment.file_path === anchor.filePath && comment.line_number === anchor.lineNumber
           : !comment.message_id && !comment.file_path;
-      if (!inThread) continue;
+      if (inThread) matchKeys.push(key);
+    }
+    for (const key of matchKeys) {
+      const comment = (this.comments as Record<string, CommentRow>)[key];
+      if (!comment) continue;
       comment.resolved_at = resolved ? now : undefined;
       comment.resolved_by = resolved ? me?._id : undefined;
     }
@@ -15289,8 +15474,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
       if (typeof stubId !== "string") return false;
       for (const assignment of localResult.deferredAssignments ?? []) {
         const conversationId = get().getConvexId(assignment.conversationId) ?? assignment.conversationId;
-        const current = (Object.values(this.bucketAssignments) as BucketAssignmentItem[])
-          .find((row) => row.conversation_id === conversationId);
+        const rowId = assignmentRowIdForConv(baseOf(this.bucketAssignments), conversationId);
+        const current = (rowId ? this.bucketAssignments[rowId] : undefined)
+          ?? this.bucketAssignments[`bucketassign-${conversationId}`];
         if (current?.bucket_id === stubId) {
           assignSessionBucketDraft(this, conversationId, assignment.previous?.bucketId ?? null, true);
           setTimeout(() => resumePostCreateBucketIntentFor(conversationId), 0);
@@ -15475,7 +15661,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   addTaskComment: action(function (this: Draft, shortId: string, text: string, commentType?: string, imageIds?: string[]) {
-    const task = Object.values(this.tasks).find((t: any) => t.short_id === shortId) as any;
+    const baseTasks = baseOf(this.tasks);
+    const key = taskKeysForShortId(baseTasks, shortId)[0];
+    const task = key ? (baseTasks[key] as any) : undefined;
     if (task) {
       // The thread lives in taskComments (lib/detailRows). A task nothing has
       // opened yet has no row there: start one so the optimistic comment
@@ -16045,7 +16233,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     set((s: any) => ({ callKnocked: { ...s.callKnocked, [roomKey]: Date.now() } })),
   clearKnock: (roomKey: string) =>
     set((s: any) => {
-      if (!(roomKey in s.callKnocked)) return {};
+      if (!(roomKey in s.callKnocked)) return s;
       const next = { ...s.callKnocked };
       delete next[roomKey];
       return { callKnocked: next };

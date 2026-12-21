@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { showUndoToast } from "../store/undoStack";
@@ -58,7 +58,7 @@ type ChipCtxPayload =
 // vertically in the popover.
 const REORDER_GAP = 14;
 
-export function LabelChipsRow({
+export const LabelChipsRow = memo(function LabelChipsRow({
   bucketCounts,
   projectCounts,
   projectPathByName,
@@ -191,7 +191,14 @@ export function LabelChipsRow({
   const [popHint, setPopHint] = useState<{ index: number; y: number } | null>(null);
   const [dragOverBucketId, setDragOverBucketId] = useState<string | null>(null);
 
+  const rowMetricsRef = useRef<Array<{ index: number; midX: number; x: number }> | null>(null);
+  const rowEndXRef = useRef(0);
+  const popMetricsRef = useRef<Array<{ index: number; midY: number; y: number }> | null>(null);
+  const popEndYRef = useRef(0);
+
   const clearDragState = useCallback(() => {
+    rowMetricsRef.current = null;
+    popMetricsRef.current = null;
     setDraggingLabelId(null);
     setRowHint(null);
     setPopHint(null);
@@ -294,28 +301,31 @@ export function LabelChipsRow({
   }, [visibleBuckets, rowBucketIds, axisChips, hiddenKeys, labelFilters, projectFilters]);
 
   // ── Row-level reorder dragover: insertion index from chip midpoints ──────
+  // Geometry is snapshotted once on the first dragover of a drag gesture (zero
+  // per-frame getBoundingClientRect/offsetLeft layout reads at 60Hz).
   const rowDragOver = useCallback((e: React.DragEvent) => {
     if (!e.dataTransfer.types.includes("codecast/label-id")) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
-    const labels = sortLabels(useInboxStore.getState().buckets);
-    let index = labels.length;
-    for (let i = 0; i < labels.length; i++) {
-      const el = chipEls.current.get(`label:${labels[i]._id}`);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      if (e.clientX < rect.left + rect.width / 2) { index = i; break; }
-    }
-    // Line x in the outer (relative) wrapper's space: the insertion boundary
-    // is the target chip's UNSHIFTED left edge (transforms don't move offsets),
-    // or just past the last chip when inserting at the end.
-    let x: number;
-    if (index < labels.length) {
-      const el = chipEls.current.get(`label:${labels[index]._id}`);
-      x = el ? el.offsetLeft + REORDER_GAP / 2 - 4 : 0;
-    } else {
+    let metrics = rowMetricsRef.current;
+    if (!metrics) {
+      const labels = sortLabels(useInboxStore.getState().buckets);
+      metrics = [];
+      for (let i = 0; i < labels.length; i++) {
+        const el = chipEls.current.get(`label:${labels[i]._id}`);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        metrics.push({ index: i, midX: rect.left + rect.width / 2, x: el.offsetLeft + REORDER_GAP / 2 - 4 });
+      }
       const last = chipEls.current.get(`label:${labels[labels.length - 1]?._id}`);
-      x = last ? last.offsetLeft + last.offsetWidth + 3 : 0;
+      rowEndXRef.current = last ? last.offsetLeft + last.offsetWidth + 3 : 0;
+      rowMetricsRef.current = metrics;
+    }
+    const labelCount = sortLabels(useInboxStore.getState().buckets).length;
+    let index = labelCount;
+    let x = rowEndXRef.current;
+    for (const m of metrics) {
+      if (e.clientX < m.midX) { index = m.index; x = m.x; break; }
     }
     setRowHint((cur) => (cur?.index === index && cur.x === x ? cur : { index, x }));
   }, []);
@@ -420,24 +430,26 @@ export function LabelChipsRow({
     if (!e.dataTransfer.types.includes("codecast/label-id")) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
-    const labels = sortLabels(useInboxStore.getState().buckets);
-    let index = labels.length;
-    for (let i = 0; i < labels.length; i++) {
-      const el = popRowEls.current.get(labels[i]._id);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      if (e.clientY < rect.top + rect.height / 2) { index = i; break; }
-    }
-    let y: number;
-    if (index < labels.length) {
-      const el = popRowEls.current.get(labels[index]._id);
-      y = el ? el.offsetTop + REORDER_GAP / 2 - 4 : 0;
-    } else {
-      // Trailing labels can be tucked away (collapsed empties) — anchor the
-      // end-of-list line on the last row that is actually rendered.
+    let metrics = popMetricsRef.current;
+    if (!metrics) {
+      const labels = sortLabels(useInboxStore.getState().buckets);
+      metrics = [];
       let last: HTMLElement | undefined;
-      for (let i = labels.length - 1; i >= 0 && !last; i--) last = popRowEls.current.get(labels[i]._id);
-      y = last ? last.offsetTop + last.offsetHeight + 3 : 0;
+      for (let i = 0; i < labels.length; i++) {
+        const el = popRowEls.current.get(labels[i]._id);
+        if (!el) continue;
+        last = el;
+        const rect = el.getBoundingClientRect();
+        metrics.push({ index: i, midY: rect.top + rect.height / 2, y: el.offsetTop + REORDER_GAP / 2 - 4 });
+      }
+      popEndYRef.current = last ? last.offsetTop + last.offsetHeight + 3 : 0;
+      popMetricsRef.current = metrics;
+    }
+    const labelCount = sortLabels(useInboxStore.getState().buckets).length;
+    let index = labelCount;
+    let y = popEndYRef.current;
+    for (const m of metrics) {
+      if (e.clientY < m.midY) { index = m.index; y = m.y; break; }
     }
     setPopHint((cur) => (cur?.index === index && cur.y === y ? cur : { index, y }));
   }, []);
@@ -984,4 +996,4 @@ export function LabelChipsRow({
       </ContextMenu>
     </div>
   );
-}
+});

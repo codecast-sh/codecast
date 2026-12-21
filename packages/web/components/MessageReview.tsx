@@ -165,6 +165,14 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
   const railRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const hoverClear = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHoverTargetRef = useRef<EventTarget | null>(null);
+  const lastHoverElRef = useRef<HTMLElement | null>(null);
+  const lastHoverIndexRef = useRef<number | null>(null);
+  const engagedRef = useRef(engaged);
+  engagedRef.current = engaged;
+  const lastGutterLRef = useRef<string | null>(null);
+  const lastGutterRRef = useRef<string | null>(null);
+  const lastMeasuredDimsRef = useRef<{ elW: number; elH: number; regionW: number; regionH: number; scrollerW: number } | null>(null);
 
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [hoverTop, setHoverTop] = useState(0);
@@ -175,6 +183,8 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
   const [flashBlock, setFlashBlock] = useState<number | null>(null);
   const chatOn = useTeamFeature("chat");
   const [rects, setRects] = useState<Rect[]>([]);
+  const rectsRef = useRef<Rect[]>(rects);
+  rectsRef.current = rects;
   const [stackTops, setStackTops] = useState<Record<string, number>>({});
   // Bottom of the last stacked card, reserved as the inline rail's height.
   const [railBottom, setRailBottom] = useState(0);
@@ -230,63 +240,91 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
   const measure = useCallback(() => {
     const el = contentRef.current;
     if (!el) return;
+    // Batch EVERY DOM geometry read before ANY style write so Blink resolves
+    // layout at most once instead of thrashing between reads and CSS custom
+    // property writes.
     // Layout-space offsets (offsetTop/offsetHeight), not bounding rects, so the
     // rail cards + hover handle stay aligned under browser zoom — see unitTop.
     const units = getQuoteUnits(el);
     const next = units.map((u) => ({ top: unitTop(el, u), height: u.offsetHeight }));
+    rectsRef.current = next;
+    // `innerText` forces a synchronous layout per block and is only consumed by
+    // prose anchor placement when the left review rail actually has quotes.
+    const texts = engagedRef.current ? units.map((u) => u.innerText ?? u.textContent ?? "") : null;
+
+    const elRect = el.getBoundingClientRect();
+    const region = containerRef.current;
+    let inMargin = false;
+    let nextRailPx = RAIL_MAX_PX;
+    let inMarginR = false;
+    let nextRightW = RIGHT_MAX_PX;
+    let nextReserveH = 0;
+    let gutterL: string | null = null;
+    let gutterR: string | null = null;
+    if (region) {
+      const scroller = scrollerOf(region);
+      const rr = region.getBoundingClientRect();
+      const sr = scroller ? scroller.getBoundingClientRect() : null;
+      lastMeasuredDimsRef.current = {
+        elW: Math.round(elRect.width),
+        elH: Math.round(elRect.height),
+        regionW: Math.round(rr.width),
+        regionH: Math.round(rr.height),
+        scrollerW: sr ? Math.round(sr.width) : -1,
+      };
+      const left = sr ? sr.left : 0;
+      const avail = rr.left - left - RAIL_GAP_PX;
+      inMargin = avail >= RAIL_MIN_PX;
+      if (inMargin) nextRailPx = Math.min(RAIL_MAX_PX, Math.round(avail));
+
+      const clipRight = sr && scroller ? sr.left + scroller.clientLeft + scroller.clientWidth : window.innerWidth;
+      gutterL = Math.max(0, Math.round(rr.left - left)) + "px";
+      gutterR = Math.max(0, Math.round(clipRight - rr.right)) + "px";
+
+      const availR = (sr ? sr.right : window.innerWidth) - rr.right - RAIL_GAP_PX;
+      inMarginR = availR >= RIGHT_MIN_PX;
+      if (inMarginR) nextRightW = Math.min(RIGHT_MAX_PX, Math.round(availR));
+      const railEl = inMarginR ? (region.querySelector(".cc-rright") as HTMLElement | null) : null;
+      nextReserveH = railEl ? railEl.offsetHeight : 0;
+    }
+
+    // All reads complete — now apply style writes (only when changed) and state updates.
+    if (region && gutterL !== null && gutterR !== null) {
+      if (lastGutterLRef.current !== gutterL) {
+        lastGutterLRef.current = gutterL;
+        region.style.setProperty("--cc-gutter-l", gutterL);
+      }
+      if (lastGutterRRef.current !== gutterR) {
+        lastGutterRRef.current = gutterR;
+        region.style.setProperty("--cc-gutter-r", gutterR);
+      }
+      setRailInMargin(inMargin);
+      if (inMargin) setRailPx(nextRailPx);
+      setRightMode(inMarginR ? "margin" : "below");
+      if (inMarginR) setRightW(nextRightW);
+      setRightReserveH(nextReserveH);
+    }
+
     setRects((prev) =>
       prev.length === next.length && prev.every((r, i) => r.top === next[i].top && r.height === next[i].height)
         ? prev
         : next,
     );
-    const texts = units.map((u) => u.innerText ?? u.textContent ?? "");
-    setBlockTexts((prev) => (prev.length === texts.length && prev.every((t, i) => t === texts[i]) ? prev : texts));
-    // Empty space to the left of the content, inside the scroll viewport. Use it
-    // for the rail (at whatever width fits) so the text column keeps full width;
-    // fall back to shrinking inline only when the margin is too small to be useful.
-    const region = containerRef.current;
-    if (region) {
-      const scroller = scrollerOf(region);
-      const rr = region.getBoundingClientRect();
-      const sr = scroller ? scroller.getBoundingClientRect() : null;
-      const left = sr ? sr.left : 0;
-      const avail = rr.left - left - RAIL_GAP_PX;
-      const inMargin = avail >= RAIL_MIN_PX;
-      setRailInMargin(inMargin);
-      if (inMargin) setRailPx(Math.min(RAIL_MAX_PX, Math.round(avail)));
-
-      // Publish the visible gutter on each side so the hover handles can clamp
-      // to it: the scroller clips (left) or grows scrollable overflow (right)
-      // past these edges. Simple view flattens the pl-8 indent the handles'
-      // fixed offsets assumed, so their CSS reads these to hug the edge instead
-      // of getting cut or covering text.
-      region.style.setProperty("--cc-gutter-l", Math.max(0, Math.round(rr.left - left)) + "px");
-      const clipRight = sr && scroller ? sr.left + scroller.clientLeft + scroller.clientWidth : window.innerWidth;
-      region.style.setProperty("--cc-gutter-r", Math.max(0, Math.round(clipRight - rr.right)) + "px");
-
-      // Mirror on the right: float in the empty right margin when it fits (the
-      // text keeps full width, exactly like the left quote rail). When there's no
-      // margin — the right edge already carries the toolbar + "files changed" chip
-      // and a squeezed column would collide with them — drop clean cards below so
-      // the message stays readable. (column mode kept in the union for later.)
-      const availR = (sr ? sr.right : window.innerWidth) - rr.right - RAIL_GAP_PX;
-      const inMarginR = availR >= RIGHT_MIN_PX;
-      setRightMode(inMarginR ? "margin" : "below");
-      if (inMarginR) setRightW(Math.min(RIGHT_MAX_PX, Math.round(availR)));
-      // Reserve the floating margin rail's height so it can't overflow below the
-      // message (see rightReserveH). Only margin mode floats — "below" is in-flow
-      // and already measured, so it needs no reservation.
-      const railEl = region.querySelector(".cc-rright") as HTMLElement | null;
-      setRightReserveH(inMarginR && railEl ? railEl.offsetHeight : 0);
+    if (texts !== null) {
+      setBlockTexts((prev) => (prev.length === texts.length && prev.every((t, i) => t === texts[i]) ? prev : texts));
     }
   }, []);
 
   // Measure block offsets only while needed (rail open, keyboard nav, or hovering).
   // Idle messages — the common case — do no measurement work; the ResizeObserver
   // below keeps rects fresh against reflow for the whole time the handle is shown.
+  // Also clears cached hover element refs when content changes so new DOM nodes
+  // re-resolve on the next pointer move.
   useLayoutEffect(() => {
+    lastHoverTargetRef.current = null;
+    lastHoverElRef.current = null;
     if (measureActive) measure();
-  }, [content, measureActive, measure]);
+  }, [content, measureActive, engaged, measure]);
 
   useWatchEffect(() => {
     if (!measureActive) return;
@@ -300,19 +338,38 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
     // for the margin. Its height changes on every composer growth and can't move
     // the rail, so re-measure only when its WIDTH changes.
     const scroller = scrollerOf(containerRef.current);
-    let scrollerW = -1;
+    // Seed with the dimensions `useLayoutEffect`'s synchronous `measure()`
+    // just observed so initial `ro.observe(...)` callbacks with unchanged sizes
+    // don't re-run `measure()` immediately on every hover enter.
+    const seen = new WeakMap<Element, { w: number; h: number }>();
+    const initial = lastMeasuredDimsRef.current;
+    if (initial) {
+      seen.set(el, { w: initial.elW, h: initial.elH });
+      if (containerRef.current) seen.set(containerRef.current, { w: initial.regionW, h: initial.regionH });
+      if (scroller) seen.set(scroller, { w: initial.scrollerW, h: -1 });
+    }
     const ro = new ResizeObserver((entries) => {
-      if (scroller && entries.every((e) => e.target === scroller)) {
-        const w = entries[entries.length - 1].contentRect.width;
-        if (w === scrollerW) return;
-        scrollerW = w;
+      let changed = false;
+      for (const e of entries) {
+        const w = Math.round(e.contentRect.width);
+        const h = Math.round(e.contentRect.height);
+        const prev = seen.get(e.target);
+        if (e.target === scroller) {
+          if (!prev || prev.w !== w) {
+            seen.set(e.target, { w, h: -1 });
+            changed = true;
+          }
+        } else if (!prev || prev.w !== w || prev.h !== h) {
+          seen.set(e.target, { w, h });
+          changed = true;
+        }
       }
+      if (!changed) return;
       measure();
     });
     ro.observe(el);
     if (containerRef.current) ro.observe(containerRef.current);
     if (scroller) ro.observe(scroller);
-    getQuoteUnits(el).forEach((u) => ro.observe(u));
     // Re-reserve when the comment thread itself grows/shrinks: the rail floats
     // absolutely, so its size changes don't resize containerRef on their own.
     const railEl = containerRef.current?.querySelector(".cc-rright");
@@ -443,20 +500,38 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
 
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
     cancelClear();
+    const target = e.target as HTMLElement | null;
+    if (!target || target === lastHoverTargetRef.current) return;
+    if (lastHoverElRef.current && lastHoverElRef.current.contains(target)) {
+      lastHoverTargetRef.current = target;
+      return;
+    }
     const content = contentRef.current;
     if (!content) return;
     // Over the rail / a card / the + button → keep the current hover target.
-    if (railRef.current?.contains(e.target as Node)) return;
-    const hit = quoteUnitAt(content, e.target as HTMLElement);
-    if (hit) {
+    if (railRef.current?.contains(target)) return;
+    const hit = quoteUnitAt(content, target);
+    lastHoverTargetRef.current = target;
+    lastHoverElRef.current = hit?.el ?? null;
+    if (hit && hit.index !== lastHoverIndexRef.current) {
+      lastHoverIndexRef.current = hit.index;
       setHoverIndex(hit.index);
-      setHoverTop(unitTop(content, hit.el));
+      // Once `measure()` has populated `rects`, the gutter button renders at
+      // `rects[i].top` directly — skip the extra `unitTop` layout read.
+      if (!rectsRef.current[hit.index]) {
+        setHoverTop(unitTop(content, hit.el));
+      }
     }
   }, [cancelClear]);
 
   const handleMouseLeave = useCallback(() => {
     cancelClear();
-    hoverClear.current = setTimeout(() => setHoverIndex(null), 140);
+    hoverClear.current = setTimeout(() => {
+      lastHoverTargetRef.current = null;
+      lastHoverElRef.current = null;
+      lastHoverIndexRef.current = null;
+      setHoverIndex(null);
+    }, 140);
   }, [cancelClear]);
 
   // ----- keyboard nav (only while this message is the review target) -----

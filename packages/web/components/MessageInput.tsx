@@ -63,7 +63,8 @@ import { isRecordingFile, useScreenRecordingAttach } from "../hooks/useScreenRec
 import { useFileAttach } from "../hooks/useFileAttach";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
 import type { ComposeEditorHandle } from "./editor/ComposeEditor";
-import { useMentionQuery, useMentionServerSearch, sessionMentionTeamId, SERVER_MENTION_TYPES, matchScore, filterMentionItems, channelMentionItems } from "../hooks/useMentionQuery";
+import { buildMentionItems, useMentionQuery, useMentionServerSearch, sessionMentionTeamId, SERVER_MENTION_TYPES, matchScore, filterMentionItems, channelMentionItems } from "../hooks/useMentionQuery";
+import { mentionContextPosition } from "../lib/mentionContext";
 import { mentionContextFor } from "../lib/mentionContext";
 import { parseChatDraftKey } from "../lib/chatDraftKey";
 import { inFlightPending, isAliveIdleStatus, pendingRowHoldReason, type LiveAgentStatus } from "../lib/pendingBanner";
@@ -165,6 +166,7 @@ const ForkReplyInput = memo(function ForkReplyInput({ userName, userAvatar, onFo
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useMountEffect(() => { if (autoFocusInput && textareaRef.current && !hasOpenModal(textareaRef.current)) textareaRef.current.focus(); });
   useWatchEffect(() => {
+    if (FIELD_SIZING_SUPPORTED) return;
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
       textareaRef.current.style.height = textareaRef.current.scrollHeight + "px";
@@ -206,7 +208,7 @@ const ForkReplyInput = memo(function ForkReplyInput({ userName, userAvatar, onFo
             disabled={isForking}
             placeholder="Reply to fork this session..."
             rows={1}
-            className="flex-1 bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text"
+            className="flex-1 bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text [field-sizing:content]"
           />
           <button
             type="submit"
@@ -350,7 +352,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const uid = mentionUser?._id ? String(mentionUser._id) : "";
     return uid ? { kind: "personal" as const, userId: uid } : { kind: "any" as const };
   }, [mentionTeamId, composeTeamId, composePath, memberTeams, mentionUser?._id]);
-  const composeMentionQuery = useMentionQuery(mentionScope);
   const [pendingMessageId, setPendingMessageId] = useState<Id<"pending_messages"> | null>(null);
   const [sentAt, setSentAt] = useState<number | null>(null);
   // A hosted conversation has no machine to resume or restart: its turn
@@ -440,6 +441,15 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   type AutocompleteTrigger = { type: "/" | "@" | "#"; startPos: number } | null;
   type AcItem = Omit<MentionItem, "id"> & { id?: string; description?: string };
   const [acTrigger, setAcTrigger] = useState<AutocompleteTrigger>(null);
+  const acTriggerRef = useRef<AutocompleteTrigger>(null);
+  acTriggerRef.current = acTrigger;
+  const setAcTriggerStable = useCallback((next: AutocompleteTrigger) => {
+    setAcTrigger((prev) => {
+      if (prev === next) return prev;
+      if (prev && next && prev.type === next.type && prev.startPos === next.startPos) return prev;
+      return next;
+    });
+  }, []);
   const [acIndex, setAcIndex] = useState(0);
   // The popup floats in a portal, fixed just above the composer's box and
   // capped at the room up to the top of the window. Composers sit inside
@@ -449,44 +459,47 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // @ itself, measured from the @'s pixel position inside the textarea, and
   // keeps it within the box (a reply thread narrower than the popup caps it).
   const [acBox, setAcBox] = useState<{ left: number; width: number; bottom: number; maxHeight: number } | null>(null);
+  const acTriggerType = acTrigger?.type ?? null;
+  const acTriggerStartPos = acTrigger?.startPos ?? -1;
   useLayoutEffect(() => {
     const ta = textareaRef.current;
     const field = ta?.closest("form")?.firstElementChild;
-    if (!acTrigger || !ta || !field) return;
+    if (!acTriggerType || acTriggerStartPos < 0 || !ta || !field) return;
     const place = () => {
       const box = field.getBoundingClientRect();
       let left = box.left;
       let width = box.width;
       if (chatMentionMode) {
         width = Math.min(CHAT_AC_WIDTH, box.width);
-        if (acTrigger.type !== "/") {
-          const caret = textareaCaretRect(ta, acTrigger.startPos);
+        if (acTriggerType !== "/") {
+          const caret = textareaCaretRect(ta, acTriggerStartPos);
           left = Math.max(box.left, Math.min(ta.getBoundingClientRect().left + caret.left - ta.scrollLeft, box.right - width));
         }
       }
-      setAcBox({ left, width, bottom: window.innerHeight - box.top + 6, maxHeight: Math.max(160, box.top - 18) });
+      const next = { left, width, bottom: window.innerHeight - box.top + 6, maxHeight: Math.max(160, box.top - 18) };
+      setAcBox((prev) =>
+        prev && prev.left === next.left && prev.width === next.width && prev.bottom === next.bottom && prev.maxHeight === next.maxHeight
+          ? prev
+          : next,
+      );
     };
     place();
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
-  }, [chatMentionMode, acTrigger]);
+  }, [chatMentionMode, acTriggerType, acTriggerStartPos]);
   const filePathsRef = useRef(filePaths);
   filePathsRef.current = filePaths;
 
-  // Embedded composers (the new-session popup) have no ConversationView parent
-  // to build mention items, so @ would only surface the server-searched types.
-  // Fall back to the team-scoped mention query (mentionScope above) so people,
-  // tasks, docs, and plans resolve there too — people stay bounded to the team.
+  // Embedded composers (the new-session popup, chat, comments) have no
+  // ConversationView parent to build mention items, so build synchronously
+  // from the local store on @ open (no async Promise tick or double sort).
+  const composeMentionQuery = useMentionQuery(mentionScope);
   const localMentionItemsRef = useRef<MentionItem[]>([]);
-  const [, setLocalMentionTick] = useState(0);
   const effectiveMentionItemsRef = mentionItemsRef ?? localMentionItemsRef;
   const queryMentions = useCallback((q: string) => {
     if (mentionItemsRef) { onMentionQuery?.(q); return; }
-    void composeMentionQuery(q).then((items) => {
-      localMentionItemsRef.current = items;
-      setLocalMentionTick((t) => t + 1);
-    });
-  }, [mentionItemsRef, onMentionQuery, composeMentionQuery]);
+    localMentionItemsRef.current = buildMentionItems(useInboxStore.getState(), mentionScope);
+  }, [mentionItemsRef, onMentionQuery, mentionScope]);
 
   const acQuery = useMemo(() => {
     if (!acTrigger) return "";
@@ -532,7 +545,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const recentMentionVisits = mentionState.recentVisits;
   const lastMentionViews = mentionState._lastViewedAt;
   const acCandidates = useMemo(() => {
-    if (acTrigger?.type !== "@") return [];
+    if (acTriggerType !== "@") return [];
     const roleItems: MentionItem[] = (mentionRoles ?? [])
       .filter((r: any) => r.status !== "retired")
       .map((r: any) => ({
@@ -546,35 +559,60 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const roleBots = new Set((mentionAnchors ?? [])
       .filter((a: any) => a.org_role_id && offered.has(String(a.org_role_id)))
       .map((a: any) => String(a.bot_user_id)));
+    const base = localMentionItems ?? [];
     const people = roleBots.size
-      ? (localMentionItems ?? []).filter((m) => !(m.type === "person" && roleBots.has(m.id)))
-      : localMentionItems ?? [];
-    return mergeMentionSuggestions(
-      [...roleItems, ...people], acServerItems,
-      mentionViewTimes({ recentVisits: recentMentionVisits, _lastViewedAt: lastMentionViews }), Infinity, "", identityPrefsNow(), acContext,
-    );
-  }, [acTrigger?.type, mentionRoles, mentionAnchors, localMentionItems, acServerItems, recentMentionVisits, lastMentionViews, acContext]);
+      ? base.filter((m) => !(m.type === "person" && roleBots.has(m.id)))
+      : base;
+    // Stamp contextAt only on the few items actually cited in this thread —
+    // avoids allocating a 10,000-entry Map and sorting all items a second time
+    // before filterMentionItems narrows them in acItems.
+    const stamp = (item: MentionItem): MentionItem => {
+      if (!acContext) return item;
+      const pos = mentionContextPosition(item, acContext);
+      return pos && item.contextAt !== pos ? { ...item, contextAt: pos } : item;
+    };
+    if (roleItems.length === 0 && acServerItems.length === 0) {
+      return acContext ? people.map(stamp) : people;
+    }
+    const out: MentionItem[] = [];
+    for (let i = 0; i < roleItems.length; i++) out.push(stamp(roleItems[i]));
+    for (let i = 0; i < people.length; i++) out.push(stamp(people[i]));
+    if (acServerItems.length > 0) {
+      const seen = new Set<string>();
+      for (let i = 0; i < out.length; i++) seen.add(`${out[i].type}:${out[i].id}`);
+      for (let i = 0; i < acServerItems.length; i++) {
+        const sItem = acServerItems[i];
+        if (!seen.has(`${sItem.type}:${sItem.id}`)) out.push(stamp(sItem));
+      }
+    }
+    return out;
+  }, [acTriggerType, mentionRoles, mentionAnchors, localMentionItems, acServerItems, acContext]);
+
+  const mentionViewTimeMap = useMemo(
+    () => (acTriggerType === "@" ? mentionViewTimes({ recentVisits: recentMentionVisits, _lastViewedAt: lastMentionViews }) : new Map<string, number>()),
+    [acTriggerType, recentMentionVisits, lastMentionViews],
+  );
 
   const acItems: AcItem[] = useMemo(() => {
-    if (!acTrigger) return [];
-    if (acTrigger.type === "#") {
+    if (!acTriggerType) return [];
+    if (acTriggerType === "#") {
       const channels = channelMentionItems(useInboxStore.getState(), mentionScope)
         .filter((c) => matchScore(c.label, acQuery) !== Infinity || (!!c.sublabel && matchScore(c.sublabel, acQuery) !== Infinity));
       return orderMentionItems(mergeMentionSuggestions(channels, [], new Map(), 12, acQuery, identityPrefsNow(), acContext));
     }
-    if (acTrigger.type === "/") {
+    if (acTriggerType === "/") {
       // `/btw` opening the message is a side question (onSideQuestion); anywhere else it is the agent's command.
-      const sideQuestion = !!onSideQuestion && !messageRef.current.slice(0, acTrigger.startPos).trim();
+      const sideQuestion = !!onSideQuestion && !messageRef.current.slice(0, acTriggerStartPos).trim();
       return matchSlashSkills(sideQuestion ? withSideQuestionCommand(skills) : skills, acQuery)
         .map(s => ({ label: s.name, description: s.description, type: "skill" as string }));
     }
-    if (acTrigger.type === "@") {
+    if (acTriggerType === "@") {
       // Chat mode's own vocabulary (docs/architecture/agent-channels.md C2):
       // the org roles of the active workspace answer to @handle, and a
       // session is inserted as its short id (chatMentionOffers decides which
       // ones the room is offered).
       const candidates = filterMentionItems(acCandidates, acQuery, chatMentionMode);
-      const items: AcItem[] = mergeMentionSuggestions(candidates, [], new Map(), acQuery ? 10 : 6, acQuery, identityPrefsNow());
+      const items: AcItem[] = mergeMentionSuggestions(candidates, [], mentionViewTimeMap, acQuery ? 10 : 6, acQuery, identityPrefsNow());
 
       // Files this session already touched lead, then the project's own files
       // on disk (useFileSearch), both as paths relative to the folder the
@@ -595,7 +633,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       return orderMentionItems(items);
     }
     return [];
-  }, [acTrigger, acQuery, skills, onSideQuestion, acCandidates, chatMentionMode, acContext, mentionScope, fileRoot, diskFiles]);
+  }, [acTriggerType, acTriggerStartPos, acQuery, skills, onSideQuestion, acCandidates, mentionViewTimeMap, chatMentionMode, acContext, mentionScope, fileRoot, diskFiles]);
 
   const clampedAcIndex = acItems.length > 0 ? Math.min(acIndex, acItems.length - 1) : 0;
 
@@ -1192,10 +1230,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const slashMatch = (skills?.length ?? 0) > 0 || onSideQuestion ? textBefore.match(SLASH_TRIGGER_RE) : null;
     const hashMatch = slashMatch ? null : textBefore.match(CHANNEL_TRIGGER_RE);
     if (slashMatch) {
-      setAcTrigger({ type: "/", startPos: cursorPos - slashMatch[1].length - 1 });
+      setAcTriggerStable({ type: "/", startPos: cursorPos - slashMatch[1].length - 1 });
       setAcIndex(0);
     } else if (hashMatch) {
-      setAcTrigger({ type: "#", startPos: cursorPos - hashMatch[1].length - 1 });
+      setAcTriggerStable({ type: "#", startPos: cursorPos - hashMatch[1].length - 1 });
       setAcIndex(0);
     } else {
       const atMatch = textBefore.match(MENTION_TRIGGER_RE);
@@ -1203,18 +1241,21 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       const dead = mentionDeadEndRef.current;
       if (atMatch && dead && dead.startPos === startPos && (atMatch[1] || "").trim().length > dead.len) {
         // Still extending a mention that already settled on nothing.
-        setAcTrigger(null);
+        setAcTriggerStable(null);
       } else if (atMatch) {
         mentionDeadEndRef.current = null;
-        setAcTrigger({ type: "@", startPos });
+        // Refresh the mention corpus once when opening a new @ token, never on
+        // every subsequent keystroke inside the same token.
+        const opening = !acTriggerRef.current || acTriggerRef.current.type !== "@" || acTriggerRef.current.startPos !== startPos;
+        if (opening) queryMentions(atMatch[1] || "");
+        setAcTriggerStable({ type: "@", startPos });
         setAcIndex(0);
-        queryMentions(atMatch[1] || "");
       } else {
         // No active @-mention: don't rebuild the mention index. buildMentionItems
         // (in the parent) sorts/maps every session/task/doc/plan, and it only
         // matters once the @ dropdown is open — doing it on every normal keystroke
         // was pure waste on the typing hot path.
-        setAcTrigger(null);
+        setAcTriggerStable(null);
       }
     }
     if (!sendingRef.current) {
@@ -1226,7 +1267,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         commitDraftText(conversationId, val);
       });
     }
-  }, [conversationId, skills, onSideQuestion, queryMentions, cancelPendingDraft]);
+  }, [conversationId, skills, onSideQuestion, queryMentions, cancelPendingDraft, setAcTriggerStable]);
 
   const isSelectionActive = !!(selectedMessageContent && selectedMessageUuid);
   const savedDraftRef = useRef<string | null>(null);
@@ -1326,7 +1367,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       setMessage(md);
       setComposeMode(false);
       setComposeHasContent(false);
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
     } else {
       // Seed from the text carried in: TipTap's onUpdate only fires on edits, so
       // without this the send/fork controls stay disabled until the first keystroke.
@@ -1728,7 +1769,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   };
   const cancelCaught = () => {
     setCaught(null);
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
   };
   // The hosted assistant reads no images. Intake already refuses a new one,
   // but a restored draft can still carry some: a send holding any is refused
@@ -1945,7 +1986,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     useInboxStore.getState().clearDraftFinal(conversationId);
     if (composeMode) { composeRef.current?.clear(); setComposeMode(false); setComposeHasContent(false); }
     sendingRef.current = false;
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
     onMessageSent?.();
 
     // Common send tail: expand mentions, resolve the (possibly still-creating)
@@ -2383,7 +2424,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         setQueuedMessages(prev => prev.filter((_, i) => i !== selectedQueueIndex));
         setSelectedQueueIndex(null);
         setMessage(text);
-        requestAnimationFrame(() => textareaRef.current?.focus());
+        requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
         return;
       }
     }

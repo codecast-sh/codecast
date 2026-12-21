@@ -1,6 +1,7 @@
+import { memo } from "react";
 import { Bot, CheckSquare, FileText, FolderOpen, Hash, Lock, MessageSquare, Shield, Slash, Tag, Target, User, Calendar } from "lucide-react";
 import type { MentionItem } from "./MentionList";
-import { useInboxStore, placeInboxRows, rankVerdictOf } from "../../store/inboxStore";
+import { useInboxStore, railRowPlacement, rankVerdictOf } from "../../store/inboxStore";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { AvatarImg } from "../../lib/avatarCache";
 import { SlackLogo } from "../SlackLogo";
@@ -45,13 +46,22 @@ function useLiveMention(item: SuggestionItem) {
     if (item.type === "session" && s.sessions[id]) {
       const row = s.sessions[id];
       const live = deriveLiveAt(liveFactsOf(row), now);
-      const verdict = rankVerdictOf({ ...row, ...live, agent_status: (live.agent_status ?? undefined) as typeof row.agent_status, is_connected: live.daemon_alive }, placeInboxRows(s, { now }).placements.get(id));
+      // Single-row O(1) placement instead of whole-inbox placeInboxRows(s, { now })
+      // (which missed GlobalSessionPanel's focused cache slot and scanned all
+      // 5,000+ sessions for every visible mention row on every store write).
+      const verdict = rankVerdictOf(
+        { ...row, ...live, agent_status: (live.agent_status ?? undefined) as typeof row.agent_status, is_connected: live.daemon_alive },
+        { work_state: railRowPlacement(row, now).state },
+      );
       const status = !verdict.idle ? "working" : verdict.waiting ? verdict.rest : "idle";
+      // Quantize updatedAt to minutes (visitTimeAgo only displays minutes/hours/days),
+      // so ~1s heartbeats never re-render every open mention row.
+      const updatedMin = row.updated_at ? Math.floor(row.updated_at / 60_000) * 60_000 : undefined;
       return JSON.stringify({
         label: row.title || "Untitled Session", status, messageCount: row.message_count,
         identity: identityRowOf(row as never),
         projectPath: row.git_root || row.project_path, agentType: row.agent_type,
-        model: row.model ?? undefined, idleSummary: row.idle_summary, updatedAt: row.updated_at,
+        model: row.model ?? undefined, idleSummary: row.idle_summary, updatedAt: updatedMin,
       });
     }
     if (item.type === "task" && s.tasks[id]) {
@@ -168,7 +178,7 @@ function StatusDot({ status }: { status?: string }) {
 }
 
 /** One dense row of the popup: glyph, name, a dim meta run, the id and age. */
-export function MentionSuggestion({ item, query }: { item: SuggestionItem; query?: string }) {
+export const MentionSuggestion = memo(function MentionSuggestion({ item, query }: { item: SuggestionItem; query?: string }) {
   const live = useLiveMention(item);
   const { current, status, name, meta, token, time, timeLabel } = live;
   return (
@@ -187,7 +197,7 @@ export function MentionSuggestion({ item, query }: { item: SuggestionItem; query
       {time ? <span className="shrink-0 min-w-[2.5rem] whitespace-nowrap text-right text-meta text-sol-text-dim tabular-nums" title={`${timeLabel} ${new Date(time).toLocaleString()}`}>{visitTimeAgo(time)}</span> : null}
     </>
   );
-}
+});
 
 /** The highlighted item in full: the whole name, what it is, and its summary. */
 export function MentionDetail({ item }: { item: SuggestionItem }) {

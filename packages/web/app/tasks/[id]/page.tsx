@@ -338,7 +338,9 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
   const linkedIds = useMemo(() => taskLinkedConversationIds(data), [data?.created_from_conversation, (data as any)?.conversation_ids]);
   const linkedSig = useInboxStore((s) => linkedIds.map((cid) => {
     const r = s.sessions[cid];
-    if (r) return `${cid}:${r.title}:${r.is_idle}:${r.updated_at}:${r.message_count}:${r.active_task?._id ?? ""}`;
+    // Omit `updated_at` (which ticks on ~1s heartbeats) so active sessions don't
+    // re-render the task detail page and its TipTap editor every second.
+    if (r) return `${cid}:${r.title}:${r.is_idle}:${r.message_count}:${r.active_task?._id ?? ""}`;
     return s.taskOriginBadges[cid] ? `${cid}:badge` : "";
   }).join("|"));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- linkedSig stands in for the churny sessions ref
