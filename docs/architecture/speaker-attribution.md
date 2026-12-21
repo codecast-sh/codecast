@@ -23,7 +23,7 @@ Plan: pl-1081. Measurements and the lab that produced them: `packages/evals/spee
 { key: "spk:0",
   user_id?: Id<"users">,      // a teammate
   name?: string,              // someone outside the team, typed by a person
-  source: "voice" | "person", // a voice match suggested it, or a person said so
+  source: "voice" | "person" | "track", // a voice match suggested it, a person said so, or the recorder's own input
   score?: number,             // the voice match score, for "voice"
   by?: Id<"users">, at?: number }  // server only: never sent to a client
 ```
@@ -51,6 +51,14 @@ When something fails:
 The summary prompt has three kinds: a huddle (attribution exact), an undiarized recording (voices not separated, attribute only from the words), and a diarized recording (named voices are attributable, a `Speaker N` is never given a guessed name).
 
 Candidates for voice matching are the members of the recording's team who turned recognition on and have at least one voiceprint. A suggestion stands only above the engine's threshold and clear of the runner-up; otherwise the speaker stays `Speaker <n+1>`. A confident wrong name costs more than an honest unknown, and the tuning objective weights it so (`right - 2 x wrong`).
+
+## The recorder's own voice
+
+The desktop recorder hears a meeting through two inputs: the microphone (the person at the computer and anyone in the room) and the computer's own audio (the far end of a Slack huddle or a Zoom call). The audio file mixes them, because one file is what a person listens to and what Scribe diarizes (Scribe's multichannel mode treats each channel as one speaker, which would merge everyone in a room). Beside the file, the recorder logs how loud each input was every 50 ms (`packages/web/lib/calls/trackLevels.ts`), uploads the log when it captured the computer's audio, and `attachRecording` stores it as `transcripts.track_levels_storage_id`.
+
+After the lines are built, the pass reads the log against them (`recorderVoiceKey`, `lib/trackLevels.ts`). A hop is speech on an input when it is 15 dB above that input's own quiet (its 10th percentile) and above -60 dBFS. Each voice's hops count as the far end's when the computer carried speech, else as the room's when the microphone did. A voice with at least 3 s counted and at least 80% in the room is in the room; when exactly one voice is, it is the recorder, written `{ key, user_id: <recorder>, source: "track" }`. Two voices in the room (people sharing a laptop on a call), no computer audio (a meeting in a room, a browser) or under 5 s of far-end speech, and the log names nobody. A voice match naming the recorder for another voice is dropped.
+
+A `track` entry renders as a name, not a suggestion, needs no recognition switch (nothing is learned from the voice) and counts as the person's in expectation grounding, like a huddle's track. `writeSpeechPass` accepts it only for the recording's own `started_by`.
 
 ## Enrollment and consent
 

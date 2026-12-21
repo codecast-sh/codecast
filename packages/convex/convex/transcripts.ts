@@ -1041,6 +1041,9 @@ export const attachRecording = mutation({
   args: {
     transcript_id: v.id("transcripts"),
     storage_id: v.id("_storage"),
+    // The desktop recorder's per-input loudness log (lib/trackLevels.ts),
+    // when it captured the computer's audio beside the microphone.
+    track_levels_storage_id: v.optional(v.id("_storage")),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -1055,7 +1058,10 @@ export const attachRecording = mutation({
     if (!isRecRoomKey(t.room_key)) throw new Error("Not a recording");
     // An upload retried with the same file schedules nothing twice.
     if (t.recording_storage_id === args.storage_id) return;
-    await ctx.db.patch(t._id, { recording_storage_id: args.storage_id });
+    await ctx.db.patch(t._id, {
+      recording_storage_id: args.storage_id,
+      ...(args.track_levels_storage_id ? { track_levels_storage_id: args.track_levels_storage_id } : {}),
+    });
     // A team with voice note speakers on reads EVERY voice note again from its
     // audio (Scribe words on their speakers, our voices named), replacing the
     // live lines. Everyone else keeps the whisper path below.
@@ -1787,11 +1793,16 @@ export const writeSpeechPass = internalMutation({
       await ctx.db.insert("transcript_segments", { transcript_id: t._id, seq, ...s });
     }
     // Consent is read again at the write: a suggestion stands only for a
-    // person who still has recognition on and is still on the team.
+    // person who still has recognition on and is still on the team. The
+    // recorder's own voice, known from the microphone it came through
+    // ("track"), learns nothing from the voice and needs no recognition.
     const speakers: SpeakerRow[] = [];
     for (const sp of args.speakers) {
       const user = sp.user_id ? await ctx.db.get(sp.user_id) : null;
-      const allowed = !!user && user.voice_id_enabled === true && (await isTeamMember(ctx, sp.user_id!, t.team_id));
+      const allowed =
+        sp.source === "track"
+          ? !!user && String(sp.user_id) === String(t.started_by)
+          : !!user && user.voice_id_enabled === true && (await isTeamMember(ctx, sp.user_id!, t.team_id));
       speakers.push(sp.user_id && !allowed ? { key: sp.key, source: sp.source } : sp);
     }
     await ctx.db.patch(t._id, {
@@ -1933,6 +1944,8 @@ const WHISPER_MAX_BYTES = 24 * 1024 * 1024;export const getForTranscription = in
     const meta = t.recording_storage_id ? await ctx.db.system.get(t.recording_storage_id) : null;
     return {
       storage_id: t.recording_storage_id ?? null,
+      track_levels_storage_id: t.track_levels_storage_id ?? null,
+      started_by: t.started_by ?? null,
       size: meta?.size ?? null,
       content_type: meta?.contentType ?? null,
       started_at: t.started_at,
