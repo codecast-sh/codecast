@@ -255,6 +255,9 @@ export default defineSchema({
     github_username: v.optional(v.string()),
     github_avatar_url: v.optional(v.string()),
     github_access_token: v.optional(v.string()),
+    // Scopes GitHub granted that token. Absent on a token stored before this was
+    // recorded: that one was granted the wide set (shared/contracts/githubScopes).
+    github_scopes: v.optional(v.array(v.string())),
     // May this account send and read receipts through codecast.sh's push relay.
     // Absent is off; only the internal setPushRelayEnabled mutation writes it.
     push_relay_enabled: v.optional(v.boolean()),

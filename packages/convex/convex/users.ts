@@ -25,6 +25,7 @@ import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { reissueWaitingMigrations, settleLateResume } from "./lib/migrationReissue";
 import { fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { githubGrantedScopes, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { adminChangesZones, recutChangesDays } from "./lib/changesDirty";
 import { normalizeTimezone } from "./lib/teamDay";
 import { startedBefore } from "./pathStats";
@@ -114,16 +115,22 @@ async function getCurrentUserRow(ctx: QueryCtx, userId: Id<"users">) {
     email_unsub_token: _unsubToken,
     ...rest
   } = user;
-  return rest;
+  // What the token may do, so a screen can offer the connect step without
+  // ever seeing the token: the recorded scopes, or the wide grant a token from
+  // before scopes were recorded holds. None without a token.
+  return { ...rest, github_scopes: githubGrantedScopes(user) };
 }
 
-/** The signed-in caller's GitHub token, for actions that call GitHub as them. */
+/**
+ * The signed-in caller's GitHub token, for actions that call GitHub as them: null without a token and
+ * for a token that lacks `need` (`repo` unless the caller says `read:org`).
+ */
 export const githubTokenForCaller = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<string | null> => {
+  args: { need: v.optional(v.union(v.literal("repo"), v.literal("read:org"))) },
+  handler: async (ctx, args): Promise<string | null> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
-    return (await ctx.db.get(userId))?.github_access_token ?? null;
+    return githubTokenFor(await ctx.db.get(userId), args.need ?? "repo");
   },
 });
 
@@ -2260,6 +2267,7 @@ export const unlinkGitHub = mutation({
       github_username: undefined,
       github_avatar_url: undefined,
       github_access_token: undefined,
+      github_scopes: undefined,
     });
     return userId;
   },
