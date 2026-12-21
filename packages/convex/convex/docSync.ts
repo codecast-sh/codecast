@@ -6,7 +6,8 @@ import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { packSnapshotContent, readSnapshotContent } from "./lib/docSnapshot";
 import { requireAccessibleDoc } from "./lib/access";
-import { checkConversationAccess } from "./privacy";
+import { checkConversationAccess, type AccessLevel } from "./privacy";
+import { publicPersonLabel } from "./lib/personLabel";
 import { notFound } from "./lib/auth";
 import { afterRoleDocWrite } from "./orgRoles";
 import { canSendProductMessage } from "./pendingMessages";
@@ -28,11 +29,13 @@ async function requireAuth(ctx: any): Promise<Id<"users">> {
 // (which also allow ":<messageId>" suffixes). The OT buffer and presence
 // drafts ARE that entity's content, so every endpoint gates on access to it.
 // Unknown id shapes fail closed.
-async function requireSyncableEntity(ctx: any, userId: Id<"users">, id: string): Promise<void> {
+// It answers with the viewer's access to the conversation a synthetic id
+// names (null for a doc), so a read can tell a share-link redeemer.
+async function requireSyncableEntity(ctx: any, userId: Id<"users">, id: string): Promise<AccessLevel | null> {
   const docId = ctx.db.normalizeId("docs", id);
   if (docId) {
     await requireAccessibleDoc(ctx, userId, docId);
-    return;
+    return null;
   }
   const synthetic = id.match(/^(compose|comment):([^:]+)/);
   if (synthetic) {
@@ -42,8 +45,9 @@ async function requireSyncableEntity(ctx: any, userId: Id<"users">, id: string):
     // Both namespaces follow the conversation's full access ladder: a
     // share-link redeemer or an assigned session owner co-writes in the collab
     // composer and comments on threads, so their presence belongs there too.
-    if ((await checkConversationAccess(ctx, userId, conversation)) === "denied") notFound();
-    return;
+    const level = await checkConversationAccess(ctx, userId, conversation);
+    if (level === "denied") notFound();
+    return level;
   }
   notFound();
 }
@@ -665,20 +669,27 @@ export const getPresence = query({
   })),
   handler: async (ctx, args) => {
     const userId = await requireAuth(ctx);
-    await requireSyncableEntity(ctx, userId, args.doc_id);
+    const level = await requireSyncableEntity(ctx, userId, args.doc_id);
     const now = Date.now();
     const staleThreshold = now - 30_000;
     const presences = await ctx.db
       .query("doc_presence")
       .withIndex("by_doc", (q: any) => q.eq("doc_id", args.doc_id))
       .collect();
-    return presences
-      .filter((p: any) => p.user_id !== userId && p.updated_at > staleThreshold)
+    // A share-link redeemer is outside the team: the rows are stored with the
+    // name the team sees (the address when there is no name), so each is named
+    // again from its account the way any public view names a person.
+    const publicNames = new Map<string, string>();
+    const others = presences.filter((p: any) => p.user_id !== userId && p.updated_at > staleThreshold);
+    if (level === "shared") {
+      for (const p of others) publicNames.set(String(p.user_id), publicPersonLabel(await ctx.db.get(p.user_id)));
+    }
+    return others
       .map((p: any) => {
         const claims = (p.claims ?? []).filter((c: any) => c.at > now - CLAIM_TTL_MS);
         return {
           user_id: p.user_id,
-          user_name: p.user_name,
+          user_name: publicNames.get(String(p.user_id)) ?? p.user_name,
           user_color: p.user_color,
           user_image: p.user_image,
           cursor_pos: p.cursor_pos,
