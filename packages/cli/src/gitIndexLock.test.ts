@@ -120,6 +120,27 @@ describe("stale index.lock in a run worktree", () => {
     expect(sh(tree, "status", "--porcelain")).toBe("");
   });
 
+  // The kernel refuses an exiting or unreaped process's fd list with EACCES, as if it were another user's. Any such git
+  // on the machine once read as "can't tell" and kept every stale lock in place.
+  test.if(process.platform === "linux")("a dead git its parent has not reaped does not keep a stale lock", async () => {
+    const pidFile = path.join(root, "zombie.pid");
+    // The shell becomes sleep, which never waits for the git it inherited.
+    const parent = spawn("sh", ["-c", `git --version >/dev/null & echo $! > '${pidFile}'; exec sleep 60`], { stdio: "ignore" });
+    try {
+      await pollUntil(() => {
+        try { return /\(git\) Z /.test(fs.readFileSync(`/proc/${fs.readFileSync(pidFile, "utf-8").trim()}/stat`, "utf-8")); } catch { return false; }
+      }, "the zombie git");
+      leaveLock(STALE_INDEX_LOCK_MS + 60_000);
+      expect(lockInUse(lock, [tree, path.dirname(lock)])).toBe(false);
+      await git(tree, ["reset", "--quiet", "--hard", "HEAD"]);
+      expect(fs.existsSync(lock)).toBe(false);
+      expect(errors).toHaveLength(1);
+    } finally {
+      parent.kill("SIGKILL");
+      await childDone(parent);
+    }
+  });
+
   test("a failure that is not the worktree's index lock is not retried", () => {
     const r = defaultExec("git", ["checkout", "-q", "no-such-ref"], tree);
     expect(r.status).not.toBe(0);

@@ -24,6 +24,20 @@ const within = (p: string, dirs: string[]) => dirs.some((d) => p === d || p.star
 const realOr = (p: string) => { try { return fs.realpathSync(p); } catch { return p; } };
 
 /**
+ * Whether a process is gone or on its way out (PF_EXITING in /proc/<pid>/stat, which a zombie keeps). Its code has
+ * stopped, so it works on no lock, yet the kernel refuses its fd list with EACCES as if it were another user's.
+ */
+function exiting(pid: string): boolean {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf-8");
+    // After "(comm) ": state, ppid, pgrp, session, tty, tpgid, flags.
+    return (Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[6]) & 0x4) !== 0;
+  } catch (err) {
+    return ["ENOENT", "ESRCH"].includes((err as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+/**
  * Whether `lock` is in use: a process has it open, or a git process is working in one of `dirs` (the worktree and its
  * git dir). The second matters because git does not keep its lock open the whole time it needs it: `git commit` closes
  * the fd before running a pre-commit hook and leaves the file, and removing it then fails that commit with "unable to
@@ -41,11 +55,11 @@ export function lockInUse(lock: string, dirs: string[]): boolean | null {
       try { comm = fs.readFileSync(`/proc/${pid}/comm`, "utf-8").trim(); } catch { continue; } // gone
       const isGit = comm === "git" || comm.startsWith("git-");
       if (isGit) {
-        try { if (within(fs.readlinkSync(`/proc/${pid}/cwd`), places)) return true; } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") unreadableGit = true; }
+        try { if (within(fs.readlinkSync(`/proc/${pid}/cwd`), places)) return true; } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT" && !exiting(pid)) unreadableGit = true; }
       }
       let fds: string[];
       // Another user's process can't be read. Only a git one could be working on this lock, and then we can't tell.
-      try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch (err) { if (isGit && (err as NodeJS.ErrnoException).code !== "ENOENT") unreadableGit = true; continue; }
+      try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch (err) { if (isGit && (err as NodeJS.ErrnoException).code !== "ENOENT" && !exiting(pid)) unreadableGit = true; continue; }
       for (const fd of fds) {
         try { if (fs.readlinkSync(`/proc/${pid}/fd/${fd}`) === real) return true; } catch { /* closed meanwhile */ }
       }
