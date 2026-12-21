@@ -14,7 +14,7 @@ import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { githubConnectLedger } from "../consequential/githubConnectLedger";
 import { useConnectGesture } from "../../lib/integrations";
 import { CONNECTOR_FAILED } from "@codecast/shared/contracts/connectorReasons";
-import { Button } from "../ui/button";
+import { Button, buttonVariants } from "../ui/button";
 
 type GithubUser = { github_id?: string | null; github_username?: string | null; github_scopes?: readonly string[] | null };
 
@@ -68,5 +68,24 @@ export function GithubConnectControl({
         />
       )}
     </>
+  );
+}
+
+/**
+ * For a person who already holds repo access: the way to approve more organizations. GitHub keeps that on its
+ * authorized apps page, which is not ours, so it opens in a new tab.
+ */
+export function GithubReviewAccessLink() {
+  return (
+    <a
+      href="https://github.com/settings/applications"
+      target="_blank"
+      rel="noopener noreferrer"
+      data-github-review-access
+      title="Approve more organizations, or revoke access, on GitHub"
+      className={buttonVariants({ variant: "outline", size: "sm" })}
+    >
+      Review access on GitHub
+    </a>
   );
 }

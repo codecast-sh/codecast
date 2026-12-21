@@ -13,7 +13,7 @@ import { useCodecastSignOut } from "../../../hooks/useCodecastSignOut";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { SettingsPanel, SettingsRow, SettingsSection } from "../../../components/settings/ui";
-import { GithubConnectControl } from "../../../components/settings/GithubAccess";
+import { GithubConnectControl, GithubReviewAccessLink } from "../../../components/settings/GithubAccess";
 import { useGithubConnectReturn } from "../../../lib/githubConnectReturn";
 import { githubConnectOffer } from "@codecast/shared/contracts/githubScopes";
 
@@ -132,6 +132,7 @@ function AccountsContent() {
           {hasGitHub ? (
             <>
               <GithubConnectControl user={user} need="repo" returnTo="/settings/accounts" label="Allow repo access" />
+              {hasRepoAccess && <GithubReviewAccessLink />}
               <Button
                 variant="outline"
                 size="sm"

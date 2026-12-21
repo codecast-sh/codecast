@@ -18,7 +18,7 @@ const getUrl = async (args: any) => { minted.push(args); return { ok: false, err
 const convex = await import("convex/react");
 mock.module("convex/react", () => ({ ...convex, useAction: () => getUrl }));
 mock.module("next/navigation", () => ({ useRouter: () => ({ replace() {}, push() {} }), useSearchParams: () => new URLSearchParams() }));
-const { GithubConnectControl } = await import("./GithubAccess");
+const { GithubConnectControl, GithubReviewAccessLink } = await import("./GithubAccess");
 const { describeReturnReason, CONNECTOR_FAILED } = await import("@codecast/shared/contracts/connectorReasons");
 
 let root: Root;
@@ -68,6 +68,17 @@ describe("GithubConnectControl", () => {
   test("a user holding the grant gets no link either", async () => {
     await render(<GithubConnectControl user={wide} need="repo" returnTo="/settings/accounts" label="Allow repo access" />);
     expect(document.querySelector("a[data-github-link]")).toBeNull();
+  });
+});
+
+describe("GithubReviewAccessLink", () => {
+  test("opens GitHub's authorized apps page in a new tab, detached from this one", async () => {
+    await render(<GithubReviewAccessLink />);
+    const link = document.querySelector("a[data-github-review-access]")!;
+    expect(link.textContent).toBe("Review access on GitHub");
+    expect(link.getAttribute("href")).toBe("https://github.com/settings/applications");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 });
 
