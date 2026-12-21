@@ -18,7 +18,7 @@ export const rebuildPage = internalQuery({
   args: { source_id: v.id("event_sources"), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, args) => {
     const page = await ctx.db.query("replays").withIndex("by_source_started", (q) => q.eq("source_id", args.source_id)).paginate({ cursor: args.cursor, numItems: PAGE });
-    return { sums: [...foldTallies(page.page).values()], cursor: page.continueCursor, done: page.isDone };
+    return { sums: [...foldTallies(page.page.filter((r) => r.opted_out_at === undefined)).values()], cursor: page.continueCursor, done: page.isDone };
   },
 });
 

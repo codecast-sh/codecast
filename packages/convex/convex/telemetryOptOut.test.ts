@@ -89,7 +89,9 @@ describe("the ingest door: /cli/ingest", () => {
     const res = await post(t, key, [err("quiet failure", { id: String(quiet) }), { type: "replay", replay_id: "rp-1", user: { id: String(quiet) }, started_at: Date.now() }]);
     expect(res.status).toBe(202);
     expect(await groups(t)).toEqual([]);
-    expect(await t.run(async (ctx) => (await ctx.db.query("replays").collect()).length)).toBe(0);
+    // Only the bare stub that refuses the chunks to come is left (telemetryOptOut.replays.test.ts).
+    const kept = await t.run(async (ctx) => await ctx.db.query("replays").collect());
+    expect(kept.map((r) => [r.external_id, r.workspace, r.user, r.chunk_keys])).toEqual([["rp-1", "opted-out", undefined, []]]);
   });
 
   test("a mixed batch keeps what names nobody, what names someone else and a user id that is no users row", async () => {

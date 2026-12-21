@@ -527,6 +527,8 @@ export const ingestTables = {
     person_key: v.optional(v.string()),
     /** True while the copy stops well short of the recording (shared replayCutAt), kept by patchReplay: the partly imported list and tally read it by index. */
     rest_cut: v.optional(v.boolean()),
+    /** Set on the bare stub left for a recording whose person opted out of telemetry (lib/replayWrites.ts dropOptedOutReplay): the chunk sign answers it with no upload URL. Such a row names no person and no chunk, sits under workspace OPTED_OUT_REPLAY_WORKSPACE (no reader's key) and is skipped by the tallies. */
+    opted_out_at: v.optional(v.number()),
     created_at: v.number(),
     updated_at: v.number(),
   })

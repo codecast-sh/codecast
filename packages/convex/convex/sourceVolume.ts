@@ -81,7 +81,7 @@ export const rebuildSourceVolume = internalMutation({
       .query("replays")
       .withIndex("by_source_started", (q: any) => q.eq("source_id", source._id).gte("started_at", now - SOURCE_STAT_DAYS * DAY_MS))
       .paginate({ cursor: args.cursor ?? null, numItems: PAGE });
-    for (const r of page.page) addPoint(days, hours, r.started_at, recordingVolume(r), now);
+    for (const r of page.page.filter((x: any) => x.opted_out_at === undefined)) addPoint(days, hours, r.started_at, recordingVolume(r), now);
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.sourceVolume.rebuildSourceVolume, { source_id: source._id, cursor: page.continueCursor, days_json: JSON.stringify(days), hours_json: JSON.stringify(hours), now });
       return { done: false };

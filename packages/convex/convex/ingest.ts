@@ -1019,7 +1019,7 @@ export const applyBatch = internalMutation({
     if (!source || source.status === "paused") return { accepted: 0, dropped: sent.length, transitions: 0, folded: 0 };
     // What a person who opted out of telemetry sent is neither stored nor counted as the source's drops: answered
     // as accepted, so the SDK that posted it does not retry (lib/ingestOptOut.ts).
-    const items = await withoutOptedOut(ctx, sent);
+    const items = await withoutOptedOut(ctx, source, sent, Date.now());
     if (!items.length) return { accepted: sent.length, dropped: 0, transitions: 0, folded: 0 };
     const now = Date.now();
     const envelope = { release: args.release, environment: args.environment };

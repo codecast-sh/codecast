@@ -12,6 +12,7 @@ import { INGEST_SHORT_ID_PREFIX, type IngestItem, type SourceProvider } from "@c
 import { REPLAY_DOM_LIMITS, REPLAY_STYLE_LIMITS, type ReplayChunkKind } from "@codecast/shared/contracts/replayPlayer";
 import { patchReplay } from "./replayIndex";
 import { moveTally } from "./replayTallies";
+import { sourceOwnerOptedOut } from "./telemetryOptOut";
 
 type ReplayItem = Extract<IngestItem, { type: "replay" }>;
 type Db = { db: any };
@@ -77,6 +78,52 @@ export async function ensureReplay(ctx: Db, source: Doc<"event_sources">, extern
   return { ...row, _id: id, _creationTime: now } as Doc<"replays">;
 }
 
+/** The workspace of the stub left for a recording whose person opted out: no viewer's key matches it, so no list or search shows the row. */
+export const OPTED_OUT_REPLAY_WORKSPACE = "opted-out";
+/** Chunks put into the bucket just before the recording was dropped can still land for as long as their signed URL lives; a second sweep removes them. */
+const LATE_UPLOAD_SWEEP_MS = REPLAY_LIMITS.signed_url_ttl_s * 1000 + 60_000;
+
+/**
+ * The manifest of a person who opted out of telemetry was refused at the door (lib/ingestOptOut.ts). Whatever of
+ * that recording is already here goes: the row is replaced by a bare stub that names no person, no url and no
+ * chunk, its cached timeline is blanked and its tally goes, and its chunks are removed from the bucket
+ * (replays.deleteChunks). The stub (`opted_out_at`) is what a later chunk sign finds, so it answers with no
+ * upload URL and writes nothing.
+ */
+export async function dropOptedOutReplay(ctx: WriteCtx, source: Doc<"event_sources">, externalId: string, now: number): Promise<void> {
+  const row = await findReplay(ctx, source._id, externalId);
+  if (row?.opted_out_at !== undefined) return;
+  if (!row && !(await takeFromWindow(ctx.db, `replay-new:${source._id}`, REPLAYS_NEW_PER_HOUR, 3600_000, 1)).granted) return;
+  const stub = {
+    workspace: OPTED_OUT_REPLAY_WORKSPACE,
+    source_id: source._id,
+    short_id: row?.short_id ?? (await nextShortId(ctx.db, INGEST_SHORT_ID_PREFIX.replay)),
+    provider: replayProviderFor(source.provider),
+    external_id: externalId,
+    started_at: now,
+    counts: { clicks: 0, errors: 0, failed_requests: 0 },
+    group_ids: [],
+    chunk_keys: [],
+    opted_out_at: now,
+    created_at: row?.created_at ?? now,
+    updated_at: now,
+  };
+  if (!row) {
+    await ctx.db.insert("replays", stub);
+    return;
+  }
+  await moveTally(ctx, { workspace: row.workspace, source_id: row.source_id }, row, null, now);
+  // The cached timeline is blanked in place, not deleted: this path runs inside the ingest batch, which dispatch
+  // actions reach, and a delete there would make every one of them a row-deleting action (deleteActions.guard).
+  for (const t of await ctx.db.query("replay_timelines").withIndex("by_replay", (q: any) => q.eq("replay_id", row._id)).collect()) await ctx.db.patch(t._id, { timeline_md: "", updated_at: now });
+  // The stylesheets are shared by content across a source's recordings of a day, so they stay.
+  const keys = [...row.chunk_keys, ...(row.dom_chunk_keys ?? [])];
+  await ctx.db.replace(row._id, stub);
+  if (!keys.length) return;
+  await ctx.scheduler.runAfter(0, internal.replays.deleteChunks, { keys, attempt: 0 });
+  await ctx.scheduler.runAfter(LATE_UPLOAD_SWEEP_MS, internal.replays.deleteChunks, { keys, attempt: 0 });
+}
+
 /**
  * A `replay` ingest item (X2): what the SDK knows about the recording. Counts
  * from the SDK stand until the chunks are assembled, which recounts them from
@@ -84,7 +131,7 @@ export async function ensureReplay(ctx: Db, source: Doc<"event_sources">, extern
  */
 export async function upsertReplayManifest(ctx: WriteCtx, source: Doc<"event_sources">, item: ReplayItem, now: number): Promise<Id<"replays"> | null> {
   const row = await ensureReplay(ctx, source, item.replay_id, now);
-  if (!row) return null;
+  if (!row || row.opted_out_at !== undefined) return null;
   const patch: Partial<Doc<"replays">> = { updated_at: now };
   if (item.url) patch.url = item.url;
   if (item.user) patch.user = item.user;
@@ -130,11 +177,21 @@ export function shouldQueueAssembly(row: Pick<Doc<"replays">, "chunk_keys" | "ch
  */
 export async function linkReplayToGroup(ctx: Db, source: Doc<"event_sources">, externalId: string, groupId: Id<"event_groups">, now: number): Promise<Id<"replays"> | null> {
   const row = await ensureReplay(ctx, source, externalId, now);
-  if (!row) return null;
+  if (!row || row.opted_out_at !== undefined) return null;
   if (!row.group_ids.some((g) => g === groupId) && row.group_ids.length < REPLAY_GROUP_LINKS_MAX) {
     await patchReplay(ctx, row, { group_ids: [...row.group_ids, groupId], updated_at: now });
   }
   return row._id;
+}
+
+/**
+ * Whether a chunk or stylesheet sign must write nothing: the recording is the stub of a person who opted out, or
+ * it is new and the source is that person's own (workspace `user:<id>`). The sign answers with no upload URL.
+ */
+async function signRefused(ctx: Db, source: Doc<"event_sources">, externalId: string): Promise<boolean> {
+  const existing = await findReplay(ctx, source._id, externalId);
+  if (existing) return existing.opted_out_at !== undefined;
+  return await sourceOwnerOptedOut(ctx, source.workspace);
 }
 
 /**
@@ -157,11 +214,12 @@ export async function recordReplayChunk(
   now: number,
   kind: ReplayChunkKind = "events",
   replaceUnlanded?: string,
-): Promise<{ ok: true; replay_id: Id<"replays">; held?: string } | { ok: false; reason: string }> {
+): Promise<{ ok: true; replay_id: Id<"replays"> | null; held?: string; opted_out?: true } | { ok: false; reason: string }> {
   const max = kind === "dom" ? REPLAY_DOM_LIMITS.max_chunks_per_replay : REPLAY_LIMITS.max_chunks_per_replay;
   if (!Number.isInteger(seq) || seq < 0 || seq >= max) {
     return { ok: false, reason: `seq must be 0 to ${max - 1}` };
   }
+  if (await signRefused(ctx, source, externalId)) return { ok: true, replay_id: null, opted_out: true };
   const row = await ensureReplay(ctx, source, externalId, now);
   if (!row) return { ok: false, reason: `this source opened ${REPLAYS_NEW_PER_HOUR} recordings in the last hour; try again later` };
   // The DOM capture the player plays is listed apart from the stream, so the
@@ -192,7 +250,8 @@ export async function recordReplayStyle(
   href: string,
   key: string,
   now: number,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<{ ok: true; opted_out?: true } | { ok: false; reason: string }> {
+  if (await signRefused(ctx, source, externalId)) return { ok: true, opted_out: true };
   const row = await ensureReplay(ctx, source, externalId, now);
   if (!row) return { ok: false, reason: `this source opened ${REPLAYS_NEW_PER_HOUR} recordings in the last hour; try again later` };
   const current = row.dom_styles ?? [];

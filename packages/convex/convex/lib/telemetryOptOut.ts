@@ -28,3 +28,10 @@ export async function optedOutAmong(ctx: Reader, ids: Iterable<string | undefine
   }
   return out;
 }
+
+/** Whether the person a personal source (workspace `user:<id>`) belongs to has opted out. A team source names nobody. */
+export async function sourceOwnerOptedOut(ctx: Reader, workspace: string): Promise<boolean> {
+  if (!workspace.startsWith("user:")) return false;
+  const id = ctx.db.normalizeId("users", workspace.slice("user:".length));
+  return id ? await userOptedOut(ctx, id) : false;
+}
