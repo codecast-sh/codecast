@@ -13,7 +13,6 @@ import type { TeamFeatureKey } from "./teamFeatures";
 export const VENDORS = {
   anthropic: { name: "Anthropic", receives: "content", feature: "AI features" },
   openai: { name: "OpenAI", receives: "content", feature: "AI features" },
-  // The model calls' fallback when Anthropic refuses for credit or capacity (lib/anthropic).
   openrouter: { name: "OpenRouter", receives: "content", feature: "AI features" },
   livekit: { name: "LiveKit", receives: "content", feature: "Calls" },
   // Agent faces in calls (infra/call-face-worker): Tavus speaks the session's
