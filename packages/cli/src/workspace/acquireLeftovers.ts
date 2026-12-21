@@ -92,31 +92,16 @@ export async function pruneWorktrees(repoRoot: string): Promise<void> {
   await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
 }
 
-/**
- * Take a workspace's record away, freeing its ports: renamed aside under the reservation lock, for the caller to delete
- * after it (null when there was none). `finish` runs before the lock is let go, and when it fails the record is back
- * in place with its ports never offered to another workspace.
- */
-export async function retireRecord(repoRoot: string, name: string, finish: () => Promise<void> = async () => {}): Promise<string | null> {
+/** Remove a workspace's record, freeing its ports: renamed aside under the reservation lock, deleted after it. */
+export async function dropRecord(repoRoot: string, name: string): Promise<void> {
   const stateDir = path.join(repoRoot, WORKSPACES_STATE_DIR, name);
   const retiredDir = path.join(repoRoot, WORKSPACES_STATE_DIR, `_released-${randomUUID()}`);
-  return withPortReservations(repoRoot, async () => {
-    const recorded = fs.existsSync(stateDir);
-    if (recorded) fs.renameSync(stateDir, retiredDir);
-    try {
-      await finish();
-    } catch (err) {
-      if (recorded) fs.renameSync(retiredDir, stateDir);
-      throw err;
-    }
-    return recorded ? retiredDir : null;
+  const moved = await withPortReservations(repoRoot, async () => {
+    if (!fs.existsSync(stateDir)) return false;
+    fs.renameSync(stateDir, retiredDir);
+    return true;
   });
-}
-
-/** Remove a workspace's record (retireRecord) and its files. */
-export async function dropRecord(repoRoot: string, name: string): Promise<void> {
-  const retired = await retireRecord(repoRoot, name);
-  if (retired) await fs.promises.rm(retired, { recursive: true, force: true });
+  if (moved) await fs.promises.rm(retiredDir, { recursive: true, force: true });
 }
 
 /** The hidden seed ref namespace (cloud/transfer.ts CLOUD_SEED_REF_PREFIX). */

@@ -178,7 +178,7 @@ describe("trash of a tree destroyed under a kept worktree", () => {
 describe("a destroy that fails after its tree left its place", () => {
   const bare = { skipSetup: true, skipHooks: true, skipPool: true };
 
-  test("puts a recorded tree back as a working checkout, uncommitted work and all, and a retry destroys it", async () => {
+  test("puts the tree back with its uncommitted work when its record cannot be dropped, and a retry destroys it", async () => {
     const { workspace } = await acquireWorkspace(repoRoot, "held", bare);
     fs.writeFileSync(path.join(workspace.path, "wip.txt"), "only here");
     const rename = fs.renameSync;
@@ -192,11 +192,37 @@ describe("a destroy that fails after its tree left its place", () => {
       fault.mockRestore();
     }
     expect(trash()).toEqual([]);
-    expect(execFileSync("git", ["-C", workspace.path, "status", "--porcelain"], { encoding: "utf-8" })).toContain("wip.txt");
+    expect(fs.readFileSync(path.join(workspace.path, "wip.txt"), "utf8")).toBe("only here");
     expect(readState(repoRoot, "held")).not.toBeNull();
     expect(await destroyWorkspace(repoRoot, "held")).toBe("released");
     expect(fs.existsSync(workspace.path)).toBe(false);
   });
+
+  test("while its prune runs, another repository's acquire does not wait, and the record stays for a retry", async () => {
+    await acquireWorkspace(repoRoot, "slow", bare);
+    const other = path.join(repoRoot, "other-repo");
+    execFileSync("git", ["clone", "-q", repoRoot, other], { stdio: "ignore" });
+    const bin = path.join(repoRoot, "bin");
+    fs.mkdirSync(bin);
+    const [started, go] = [path.join(bin, "started"), path.join(bin, "go")];
+    // The prune waits to be let go, or 10 s: an acquire held up by it returns only once the destroy is over.
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\nif [ "$1 $2" = "worktree prune" ]; then touch ${started}; i=0; while [ ! -e ${go} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; fi\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}:${PATH}`;
+    let over = false;
+    const destroying = destroyWorkspace(repoRoot, "slow").finally(() => { over = true; });
+    try {
+      await pollUntil(() => fs.existsSync(started), "the prune starts");
+      expect((await acquireWorkspace(other, "b", bare)).workspace.state).toBe("ready");
+      expect(over).toBe(false);
+      expect(readState(repoRoot, "slow")?.state).toBe("destroying");
+    } finally {
+      fs.writeFileSync(go, "");
+      await destroying;
+      process.env.PATH = PATH;
+    }
+    expect(readState(repoRoot, "slow")).toBeNull();
+  }, 60_000);
 
   test("puts the tree and its record back when git cannot prune, and the retry finishes the release", async () => {
     const seed = "refs/codecast/cloud/recorded";
