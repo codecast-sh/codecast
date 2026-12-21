@@ -47,6 +47,30 @@ describe("recorderVoiceKey", () => {
     l.mic.fill(0, 0, Math.round(8 / HOP));
     expect(recorderVoiceKey(lines, l)).toBe("spk:1");
   });
+  test("hops before the computer's audio attached, or after it ended, are skipped", () => {
+    // Speakers, no headphones: the microphone hears the far end. The computer's
+    // audio attaches at 8 s, so spk:0's first lines have no system sample.
+    const late = log(28, [[0, 24]], [[0, 8], [14, 20]]);
+    late.system!.fill(0, 0, Math.round(8 / HOP));
+    // Counted as the room, spk:0 would make two voices in the room and name nobody.
+    expect(recorderVoiceKey(lines, late)).toBe("spk:1");
+    const withMore = [{ key: "spk:0", start: 0, end: 4 }, ...lines.slice(1), { key: "spk:0", start: 24, end: 30 }];
+    const early = log(36, [[0, 30]], [[0, 4], [14, 20], [24, 30]]);
+    early.system!.fill(0, Math.round(24 / HOP));
+    // The computer's audio ended at 24 s: spk:0's last lines are skipped, not counted as the room's.
+    expect(recorderVoiceKey(withMore, early)).toBe("spk:1");
+  });
+  test("another voice with real speech on the microphone alone makes the answer unsafe", () => {
+    // spk:3 spoke 2 s in the room: too little to judge, too much to ignore.
+    const shortMate = [...lines, { key: "spk:3", start: 24, end: 26 }];
+    expect(recorderVoiceKey(shortMate, log(28, [[8, 14], [20, 26]], [[0, 8], [14, 20]]))).toBeNull();
+    // spk:3 spoke 6 s, half in the room and half on the computer's audio.
+    const halfMate = [...lines, { key: "spk:3", start: 24, end: 30 }];
+    expect(recorderVoiceKey(halfMate, log(32, [[8, 14], [20, 27]], [[0, 8], [14, 20], [27, 30]]))).toBeNull();
+    // A far-end voice with a little bleed on the microphone does not.
+    const bleed = [...lines, { key: "spk:3", start: 24, end: 30 }];
+    expect(recorderVoiceKey(bleed, log(32, [[8, 14], [20, 24.5]], [[0, 8], [14, 20], [24.5, 30]]))).toBe("spk:1");
+  });
 });
 
 describe("activeHops", () => {
