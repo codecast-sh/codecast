@@ -61,7 +61,7 @@ describe("a doc that lists the session", () => {
     const s1 = await unmarked(w);
     const s2 = await unmarked(w);
     await insert(w, "docs", { user_id: w.me, conversation_id: a, related_conversation_ids: [a, s1], first_linked_conversation: a });
-    await insert(w, "docs", { user_id: w.mate, team_id: w.team, conversation_id: b, related_conversation_ids: [b, s2], first_linked_conversation: b });
+    await insert(w, "docs", { user_id: w.mate, team_id: w.team, conversation_id: b, related_conversation_ids: [b, s2], first_linked_conversation: b, updated_at: Date.now() });
     await expect(mark(w, s1)).rejects.toThrow(/Something already points at this session \(doc\)/);
     await expect(mark(w, s2)).rejects.toThrow(/Something already points at this session \(doc\)/);
   });
@@ -71,7 +71,7 @@ describe("a doc that lists the session", () => {
     const a = await unmarked(w);
     const s = await temporary(w, 3 * HOUR);
     await sweep(w.t);
-    const doc = await insert(w, "docs", { user_id: w.mate, team_id: w.team, conversation_id: a, related_conversation_ids: [a, s], first_linked_conversation: a });
+    const doc = await insert(w, "docs", { user_id: w.mate, team_id: w.team, conversation_id: a, related_conversation_ids: [a, s], first_linked_conversation: a, updated_at: Date.now() });
     await due(w.t);
     await sweep(w.t);
     expect(await convOf(w.t, s)).not.toBeNull();

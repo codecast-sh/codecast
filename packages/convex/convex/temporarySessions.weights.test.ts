@@ -24,7 +24,7 @@ describe("should-fix: heavy rows are charged heavy in the last check", () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR);
     await w.t.run(async (ctx: any) => {
-      for (let i = 0; i < 60; i++) await row(ctx, "docs", { user_id: w.me, team_id: w.team });
+      for (let i = 0; i < 60; i++) await row(ctx, "docs", { user_id: w.me, team_id: w.team, updated_at: Date.now() });
       for (let i = 0; i < 60; i++) await row(ctx, "messages", { conversation_id: conv, role: "user", content: "x", timestamp: i });
     });
     const seen: Record<string, number[]> = {};

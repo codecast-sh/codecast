@@ -9,7 +9,7 @@
 // on, so a later row can only be a pointer the hooks already acted on, and the read does not grow with the deployment's
 // traffic since the mark. Three exceptions point from a row that is older than the session, an array on a plan, a task or
 // a doc (addMessage appends the session to any task or plan a message names, whoever owns it, and a doc takes any session
-// linked into it): those read every row of the owner, from the start. A teammate's doc is read only from the session's creation on: a doc older than it names it only through its writer (content_writer.session, an entry's session_id, a link), and each of those writes calls makePermanent, so the read does not grow with the team. The session's own words
+// linked into it): those read every row of the owner, from the start. A teammate's doc is read only if it was written since the session began (by_team_updated): it can name the session only through a write made from it, its writer (content_writer.session) or an entry (entries[].session_id), and both stamp updated_at (a link goes only into the owner's own docs, read above), so the read does not grow with the team's history. A doc written before the mark is found this way, and one written after it by the makePermanent those writes call. The session's own words
 // can name a task or a plan too (`ct-`, `pl-`), possibly one of someone outside its team: those are read from the messages.
 // A row of a teammate's that lists the session is found through entity_conversations (indexed by conversation), not by reading the team.
 // Everything resumes from `trace_scan` on the temporary row.
@@ -29,8 +29,9 @@ const HEAVY = { page: 25, weight: 10 } as const;
 const ARMED = new Set(["scheduled", "running", "paused"]);
 const created = (table: string) => (conv: Doc<"conversations">, markedAt: number | undefined): Range => ({ table, index: "by_creation_time", eqs: [], key: "_creationTime", from: conv._creationTime, ...(markedAt !== undefined ? { to: markedAt } : {}) });
 const owned = (table: string) => (conv: Doc<"conversations">): Range => ({ table, index: "by_user_id", eqs: [["user_id", conv.user_id]], key: "_creationTime" });
-/** The team's rows made since the session began: a row from before it can name it only through a writer, which calls makePermanent. */
-const ofTeamSince = (table: string) => (conv: Doc<"conversations">): Range | null => (conv.team_id ? { table, index: "by_team_id", eqs: [["team_id", conv.team_id]], key: "_creationTime", from: conv._creationTime } : null);
+/** The team's docs written since the session began: only a write made from the session can name it, and every such write stamps updated_at
+ *  (whole milliseconds, where _creationTime carries a fraction: floored, so a write in the same millisecond counts). */
+const ofTeamWrittenSince = (table: string) => (conv: Doc<"conversations">): Range | null => (conv.team_id ? { table, index: "by_team_updated", eqs: [["team_id", conv.team_id]], key: "updated_at", from: Math.floor(conv._creationTime) } : null);
 const logged = (r: any, w: Who) => ["progress_log", "decision_log", "discoveries", "entries"].some((f) => Array.isArray(r[f]) && r[f].some((e: any) => w.names(e?.session_id)));
 const onPlan = (r: any, w: Who) => (listed(r.session_ids, w.names) || w.names(r.current_session_id) || w.names(r.review_verdict?.by_conversation_id) || logged(r, w) ? "plan" as const : null);
 const onTask = (r: any, w: Who) => (listed(r.conversation_ids, w.names) || w.names(r.review_verdict?.by_conversation_id) ? "task" as const : null);
@@ -76,7 +77,7 @@ const STEPS: ReadonlyArray<Step> = [
   { name: "plans", range: owned("plans"), hit: onPlan, heavy: true },
   { name: "tasks", range: owned("tasks"), hit: onTask },
   { name: "docs", range: owned("docs"), hit: onDoc, heavy: true },
-  { name: "team_docs", range: ofTeamSince("docs"), hit: onDoc, heavy: true },
+  { name: "team_docs", range: ofTeamWrittenSince("docs"), hit: onDoc, heavy: true },
   // What the session's own person typed: a short id of a task or plan outside their reach still got the session appended.
   { name: "own_words", range: (c) => ({ table: "messages", index: "by_conversation_role_timestamp", eqs: [["conversation_id", c._id], ["role", "user"]], key: "timestamp" }), heavy: true, hit: async (r, w) => (await namedTask(r, w)) ?? (await namedPlan(r, w)) },
   // A schedule that targets the session or last ran in it, whenever it was made: the owner's schedules, all of them.

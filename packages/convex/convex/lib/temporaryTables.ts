@@ -26,7 +26,7 @@ export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
   task_comments: { reason: "task", index: false, write: true, note: "a task comment written from the session" },
   agent_tasks: { reason: "task", index: true, write: true, note: "a schedule or trigger the session made or that injects into it (armed ones: reason schedule), or whose last run it was (patchTask, and the delete's check pages the owner's schedules)" },
   plans: { reason: "plan", index: true, write: true, note: "a plan made from the session or listing it in session_ids" },
-  docs: { reason: "doc", index: true, write: true, note: "a doc made from the session (conversation_id) or whose first link it is (first_linked_conversation); any later entry of related_conversation_ids has no index, so the link, writer and entry writes call makePermanent (dispatchHelpers, cliDocWriter, addComment) and the delete's check pages the owner's docs and the team's made since the session began" },
+  docs: { reason: "doc", index: true, write: true, note: "a doc made from the session (conversation_id) or whose first link it is (first_linked_conversation); any later entry of related_conversation_ids has no index, so the link, writer and entry writes call makePermanent (dispatchHelpers, cliDocWriter, addComment) and the delete's check pages the owner's docs and the team's written since the session began" },
   artifacts: { reason: "page", index: true, write: false, note: "a page published from the session" },
   collab_grants: { reason: "share", index: true, write: false, note: "a collaborator granted access to the session" },
   commits: { reason: "commit", index: true, write: true, note: "a commit linked to the session" },

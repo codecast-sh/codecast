@@ -161,10 +161,11 @@ describe("item 5: a page of shares stays inside the read budget", () => {
   });
 });
 
-describe("item 6: the delete reads the team's docs made since the session began, not the team's docs", () => {
-  test("a teammate's docs from before the session cost nothing", async () => {
+describe("item 6: the delete reads the team's docs written since the session began, not the team's docs", () => {
+  test("a teammate's docs last written before the session cost nothing", async () => {
     const w = await setup();
-    await w.t.run(async (ctx: any) => { for (let i = 0; i < 40; i++) await row(ctx, "docs", { user_id: w.mate, team_id: w.team }); });
+    await w.t.run(async (ctx: any) => { for (let i = 0; i < 40; i++) await row(ctx, "docs", { user_id: w.mate, team_id: w.team, updated_at: 1 }); });
+    await Bun.sleep(5);
     const conv = await temporary(w, 3 * HOUR);
     await w.t.run(async (ctx: any) => { for (let i = 0; i < 2; i++) await row(ctx, "docs", { user_id: w.mate, team_id: w.team }); });
     const budget = { left: 3000 };
@@ -172,6 +173,21 @@ describe("item 6: the delete reads the team's docs made since the session began,
     // Each doc is 10: the two newer ones and the owner's none, not forty more.
     expect(3000 - budget.left).toBeLessThan(200);
   });
+  for (const how of ["writer", "entry"] as const) {
+    test(`a teammate's older doc the session wrote into (${how}) before it was marked refuses the mark`, async () => {
+      const w = await setup();
+      const doc = await w.t.run((ctx: any) => row(ctx, "docs", { user_id: w.mate, team_id: w.team, updated_at: 1 }));
+      await Bun.sleep(5); // the doc is older than the session, and the write later than both
+      const conv = await bare(w, { team_visibility: "private", short_id: "jxold01" });
+      const session = (await convOf(w.t, conv)).session_id;
+      await Bun.sleep(5);
+      // Written from the session while it was ordinary: makePermanent had no row to act on.
+      await w.t.run((ctx: any) => ctx.db.patch(doc, how === "writer"
+        ? { content_writer: { name: "Me", session: "jxold01", at: Date.now() }, updated_at: Date.now() }
+        : { entries: [{ type: "note", timestamp: Date.now(), content: "a note", session_id: session }], updated_at: Date.now() }));
+      await expect(mark(w, conv)).rejects.toThrow(refused("doc"));
+    });
+  }
 });
 
 describe("nits: a row written for a session that was never temporary", () => {
