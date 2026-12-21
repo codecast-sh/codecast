@@ -34,9 +34,10 @@ export async function recordPRMergedActivity(
   },
   previousState: string | undefined,
   nextState: string,
+  authorGithubId?: string | number | null,
 ): Promise<boolean> {
   if (previousState === "merged" || nextState !== "merged") return false;
-  const actorUserId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username);
+  const actorUserId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId);
   if (!actorUserId) return false;
   await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
     team_id: pr.team_id,
@@ -63,25 +64,50 @@ export async function scheduleClearOnPrEnd(ctx: any, prId: any, previousState: s
   await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: prId });
 }
 
-/** The codecast user behind a GitHub login, when they are a member of the team. */
+// More rows than this sharing one login or id is not a case worth walking: the first rows decide.
+const LOGIN_MATCH_CAP = 10;
+
+/**
+ * The codecast user behind a GitHub login, when they are a member of the team.
+ *
+ * A login is not an identity: after a rename its old name can belong to someone else. With the numeric GitHub id
+ * (a webhook payload carries it) the person is the team member whose `github_id` equals it, and a row with that
+ * login but a different stored id is never them. A row with the login and no stored id (an older account) counts
+ * only when no row anywhere holds the id. Without an id (a stored pull request keeps only the login) every row
+ * with the login is considered, and when more than one team member has it the answer is null, not a guess.
+ */
 export async function resolveActorUserIdForTeam(
   ctx: any,
   teamId: any,
-  githubUsername: string
+  githubUsername: string,
+  githubId?: string | number | null,
 ) {
-  const user = await ctx.db
+  const id = githubId === undefined || githubId === null || githubId === "" ? null : String(githubId);
+  const inTeam = async (userId: any) =>
+    !!(await ctx.db
+      .query("team_memberships")
+      .withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId))
+      .first());
+
+  if (id) {
+    const byId = await ctx.db
+      .query("users")
+      .withIndex("by_github_id", (q: any) => q.eq("github_id", id))
+      .take(LOGIN_MATCH_CAP);
+    for (const user of byId) if (await inTeam(user._id)) return user._id;
+    if (byId.length > 0) return null;
+  }
+
+  const byLogin: any[] = await ctx.db
     .query("users")
     .withIndex("by_github_username", (q: any) => q.eq("github_username", githubUsername))
-    .first();
-
-  if (!user) return null;
-
-  const membership = await ctx.db
-    .query("team_memberships")
-    .withIndex("by_user_team", (q: any) => q.eq("user_id", user._id).eq("team_id", teamId))
-    .first();
-
-  return membership ? user._id : null;
+    .take(LOGIN_MATCH_CAP);
+  const members: any[] = [];
+  for (const user of byLogin) {
+    if (id && user.github_id) continue;
+    if (await inTeam(user._id)) members.push(user);
+  }
+  return members.length === 1 ? members[0]._id : null;
 }
 
 export const create = internalMutation({
