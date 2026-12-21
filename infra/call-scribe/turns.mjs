@@ -26,6 +26,7 @@ export function turns(send) {
       for (const event of vad.push(data)) if (event.type === "end") emit(event.start, event.end, clock);
       const keep = (vad.turnStart ?? vad.position) - pad;
       while (frames.length && frames[0].at + frames[0].data.length <= keep) frames.shift();
+      return vad.speaking;
     },
     finish(clock) {
       if (vad.speaking && vad.turnStart !== null) emit(vad.turnStart, vad.position, clock);

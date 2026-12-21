@@ -35,3 +35,32 @@ test("a track ending before the silence threshold flushes its last words", () =>
   assert.equal(mic.clips.length, 1);
   assert.equal(mic.clips[0].start, 5300);
 });
+
+import { lease, sendTurn } from "./recovery.mjs";
+
+test("a transient error preserves the turn and subsequent turns in order", async () => {
+  const attempts = [];
+  for (const seq of [1, 2, 3]) await sendTurn(() => {
+    attempts.push(seq);
+    if (attempts.length === 1) throw Error("500");
+  }, () => false, async () => {});
+  assert.deepEqual(attempts, [1, 1, 2, 3]);
+  let count = 0;
+  await assert.rejects(sendTurn(() => { count++; throw Error("429"); }, () => false, async () => {}));
+  assert.equal(count, 3);
+});
+
+test("a missed poll keeps the call until its last confirmed lease expires", () => {
+  let stopped = false;
+  const timers = new Map();
+  const clock = lease(() => { stopped = true; }, {
+    setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  clock.renew(12000, 500);
+  clock.renew(8000, 100);
+  assert.deepEqual([...timers.keys()], [7900]);
+  assert.equal(stopped, false);
+  timers.get(7900)();
+  assert.equal(stopped, true);
+});

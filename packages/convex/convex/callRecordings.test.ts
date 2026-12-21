@@ -182,7 +182,7 @@ describe("pressing Record", () => {
     try {
       process.env.CALL_SCRIBE_SECRET = "test";
       process.env.OPENAI_API_KEY = "test";
-      await as(String(ben)).mutation(api.calls.joinRoom, { room_key: room, deliberate: true });
+      await as(String(ben)).mutation(api.calls.joinRoom, { room_key: room, deliberate: true, languages: ["en"] });
       const ctx = { runQuery: t.query.bind(t), runMutation: t.mutation.bind(t) } as any;
       expect((await handleScribe(ctx, request("wrong"))).status).toBe(401);
       const [job] = await (await handleScribe(ctx, request("test"))).json();
@@ -192,7 +192,12 @@ describe("pressing Record", () => {
       const requests = mockScribeAsr(original);
       expect(await (await handleScribe(ctx, request("test", turn))).json()).toBe(true);
       expect(await (await handleScribe(ctx, request("test", turn))).json()).toBe(false);
-      expect(requests()).toBe(1);
+      expect(requests()).toEqual(["en"]);
+      const sync = (ms: number) => t.mutation(internal.callScribe.sync, { worker: "worker", connected: [job.job], failed: [], quiet: [{ job: job.job, ms }] });
+      await sync(500);
+      expect(await t.run(ctx => ctx.db.get(job.job))).not.toHaveProperty("flushed_at");
+      await sync(3000);
+      expect(await t.run(ctx => ctx.db.get(job.job))).toHaveProperty("flushed_at");
       expect(await t.run(ctx => ctx.db.query("transcript_segments").collect()))
         .toMatchObject([{ speaker_name: "Ana", t0: 110, t1: 910 }]);
       await t.run(ctx => ctx.db.patch(job.job, { expires: Date.now() - 1 }));
@@ -215,7 +220,7 @@ describe("pressing Record", () => {
     expect(await t.mutation(internal.callScribe.sync, { ...poll, worker: "second" })).toEqual([]);
     expect(await as(String(ben)).mutation(api.transcripts.start, { room_key: room, auto: true })).toMatchObject({ role: "observer" });
     const turn = { worker: poll.worker, job: job.job, speaker: String(ben), seq: 1 };
-    expect(await t.query(internal.callScribe.checkTurn, turn)).toBe(transcript_id);
+    expect(await t.query(internal.callScribe.checkTurn, turn)).toMatchObject({ id: transcript_id });
     const batch = { ...turn, start: 20, lines: [{ t0: 10, t1: 700, text: "Hello" }] };
     expect(await t.mutation(internal.callScribe.save, batch)).toBe(true);
     expect(await t.mutation(internal.callScribe.save, batch)).toBe(false);

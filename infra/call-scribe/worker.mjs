@@ -1,3 +1,4 @@
+import { lease, sendTurn } from "./recovery.mjs";
 import { AudioStream, Room, RoomEvent, TrackSource } from "@livekit/rtc-node";
 import { turns } from "./turns.mjs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -25,11 +26,12 @@ function start({ job, url, token, elapsed, members }) {
   const epoch = performance.now() - elapsed;
   const clock = () => performance.now() - epoch;
   let queue = Promise.resolve(), seq = 0, closed = false;
-  const state = { connected: false, members, stop, subscribe };
+  const state = { connected: false, members, stop, subscribe, lease: lease(fail), lastSpeech: performance.now() };
   active.set(job, state);
   function stop() {
     if (closed) return;
     closed = true;
+    state.lease.cancel();
     active.delete(job);
     for (const reader of readers.values()) void reader.cancel();
     void room.disconnect().catch(() => {});
@@ -52,7 +54,7 @@ function start({ job, url, token, elapsed, members }) {
     const vad = turns((start, audio) => {
       const turn = { job, speaker, start, seq: ++seq };
       queue = queue.then(async () => {
-        if (!closed) await post(audio, turn);
+        await sendTurn(() => post(audio, turn), () => closed);
       }).catch(fail);
     });
     let last = clock();
@@ -61,7 +63,7 @@ function start({ job, url, token, elapsed, members }) {
         const { done, value } = await reader.read();
         if (done) break;
         last = clock();
-        if (state.members.includes(speaker)) vad.push(value.data, last);
+        if (state.members.includes(speaker) && vad.push(value.data, last)) state.lastSpeech = performance.now();
       }
       if (!closed) vad.finish(last);
     } finally {
@@ -84,7 +86,9 @@ for (;;) {
   try {
     const connected = [...active].filter(([, s]) => s.connected).map(([id]) => id);
     const released = [...failed];
-    const jobs = await post(JSON.stringify({ connected, failed: released }));
+    const sent = performance.now();
+    const quiet = connected.map(job => ({ job, ms: sent - active.get(job).lastSpeech }));
+    const jobs = await post(JSON.stringify({ connected, failed: released, quiet }));
     for (const id of released) failed.delete(id);
     for (const [id, state] of active) if (!jobs.some(j => j.job === id)) state.stop();
     for (const j of jobs) {
@@ -96,10 +100,10 @@ for (;;) {
         if (state.room) for (const p of state.room.remoteParticipants.values())
           for (const pub of p.trackPublications.values()) state.subscribe(pub, p);
       }
+      active.get(j.job)?.lease.renew(j.remaining, performance.now() - sent);
     }
   } catch {
-    console.error("Scribe sync failed, disconnecting");
-    for (const [id, state] of active) { failed.add(id); state.stop(); }
+    console.error("Scribe sync failed, retaining unexpired calls");
   }
   await delay(1500);
 }
