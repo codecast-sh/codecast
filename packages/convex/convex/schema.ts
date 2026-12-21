@@ -8227,11 +8227,7 @@ export default defineSchema({
     // keep. Best effort by design — the transcript is the artifact, and a
     // failed upload must never cost anyone their words.
     recording_storage_id: v.optional(v.id("_storage")),
-    // How loud the recorder's microphone and the computer's own audio each
-    // were, every 50 ms (lib/trackLevels.ts), uploaded beside the audio when
-    // the desktop recorder captured both. The batch pass reads it to name the
-    // voice that came through the microphone alone as the recorder.
-    track_levels_storage_id: v.optional(v.id("_storage")),
+    track_levels_storage_id: v.optional(v.id("_storage")), // desktop recorder's mic/system loudness log (lib/trackLevels.ts)
     // A SCREEN RECORDING: a video somebody recorded on their own screen while
     // talking and sent to a session (screenRecordings.ts). The file is its
     // call_recordings row (kind "screen") once uploaded; until then this
