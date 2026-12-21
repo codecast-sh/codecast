@@ -1,0 +1,26 @@
+{
+  "name": "ask long-session-first-design-dropped",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:long-session-first-design-dropped"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "ask:long-session-first-design-dropped",
+    "title": "ask long-session-first-design-dropped"
+  },
+  "asOf": "2026-01-13T01:08:10.000Z",
+  "trigger": {
+    "type": "ask"
+  },
+  "meta": {
+    "surface": "ask",
+    "visibility": "public",
+    "snapshot": "fixtures/ask/long-session-first-design-dropped.json"
+  },
+  "judge": "says there were three designs in order: an index searched in the browser, a hosted search service, then database search, which was the one merged; says the first was dropped because its 9 MB index made the first search take 14 seconds on a phone; says briefly what was worked on in each; cites the messages behind the change from each design to the next",
+  "notes": null,
+  "tags": [],
+  "id": "8483dccd-4bac-4ae6-8b50-9c7c75da72e6",
+  "createdAt": "2026-12-21T21:38:09.786Z"
+}
