@@ -194,7 +194,7 @@ describe("published pages", () => {
 });
 
 describe("published page data", () => {
-  test("a chart by person names a person with no name by the neutral word", async () => {
+  test("a chart by person names a person with no name by the neutral word and a short id tail", async () => {
     const { t, nora } = await world();
     const now = Date.now();
     await t.run((ctx) =>
@@ -203,7 +203,8 @@ describe("published page data", () => {
     const page = await t.query(internal.pageData.readPage, {
       owner: nora, workspace: `user:${nora}`, reader: "sessions", args_json: JSON.stringify({ days: 1, group_by: "person", subagents: false }), cursor: null, now,
     });
-    expect(page.items.map((i: unknown[]) => i[1])).toEqual([NEUTRAL]);
+    // The tail keeps two nameless people apart on a chart without saying who they are.
+    expect(page.items.map((i: unknown[]) => i[1])).toEqual([`${NEUTRAL} ${String(nora).slice(-6)}`]);
     expect(leaks(page)).toBe(false);
   });
 });
