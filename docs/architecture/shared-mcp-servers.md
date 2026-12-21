@@ -392,7 +392,7 @@ a tool error that says to call again. Only `tools/list` and a malformed request
 are JSON-RPC errors, since neither is a tool call.
 
 Standard output carries the protocol and nothing else: the command skips the
-usual command log and daemon check that every other `cast` command runs first, and
+daemon check that other `cast` commands run first, and
 the binding of a task or plan named in the environment (`CODECAST_TASK_ID`,
 `CODECAST_PLAN_ID`), so it posts only what the agent asked and starts nothing
 beside it. Everything it says goes to standard error. Requests run at once and each is answered as it

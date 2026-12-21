@@ -410,7 +410,7 @@ test("standInDeps throws instead of exiting when there is no sign-in", () => {
   }
 });
 
-test("the preAction hook lets mcp connect through before the daemon autostart and the command log", () => {
+test("the preAction hook lets mcp connect through before the daemon autostart", () => {
   const index = fs.readFileSync(path.join(import.meta.dir, "index.ts"), "utf-8");
   expect(index).toMatch(/if \(cmdName === 'connect' && actionCommand\.parent\?\.name\(\) === 'mcp'\) return;\s*const internalCmds = \[/);
 });
