@@ -18,6 +18,7 @@ import { MCP_ROUTES } from "@codecast/shared/contracts/agentAccess";
 import { mcpForwardHeaders } from "./mcpForward";
 import { frameCheckResponse } from "./frameCheck";
 import { registerRepoPages } from "./repoPages";
+import { artifactRedirectTarget } from "./artifactRedirect";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json");
@@ -205,15 +206,16 @@ app.get("/.well-known/apple-app-site-association", async (c) => {
 // Published HTML artifacts: /a/<slug> is just the pretty alias — the document
 // itself (artifact HTML with the codecast bar injected) is served from the
 // Cloudflare edge (infra/artifact-edge worker at a.codecast.sh, which caches
-// the Convex origin per-PoP). No wrapper, no SPA.
-const ARTIFACT_EDGE = process.env.ARTIFACT_EDGE_URL || "https://a.codecast.sh";
+// the Convex origin per-PoP) on codecast.sh, and from the backend's own
+// /cli/a/<slug> elsewhere unless ARTIFACT_EDGE_URL says otherwise
+// (./artifactRedirect). No wrapper, no SPA.
 app.get("/a/:slug", (c) => {
   const slug = c.req.param("slug");
   if (!/^[A-Za-z0-9]{6,32}$/.test(slug)) return c.text("Invalid artifact link", 404);
   c.header("Cache-Control", "public, max-age=300");
   // Forward the query so shared past-version links (?v=N) survive the hop.
   const search = new URL(c.req.url).search;
-  return c.redirect(`${ARTIFACT_EDGE}/${slug}${search}`, 302);
+  return c.redirect(artifactRedirectTarget({ edgeUrl: process.env.ARTIFACT_EDGE_URL, convexUrl: CONVEX_URL, convexSite: CONVEX_SITE, slug, search }), 302);
 });
 
 // Codecast for outside agents (docs/architecture/agent-mcp.md): the MCP server

@@ -782,6 +782,43 @@ Without it, findings are grouped by word overlap.
 
 ---
 
+## Telemetry: what can leave your machine
+
+A self-hosted setup sends no analytics or error reports to codecast.sh by default. A few features do reach other hosts as soon as you use them: push delivery through Expo and Apple once a phone is registered, the update checks against `dl.codecast.sh`, and the model vendors you give keys to. These are every path that can send something out, and how to turn each one off.
+
+| Path | Goes to | Off |
+|------|---------|-----|
+| Web PostHog | The PostHog project in `VITE_POSTHOG_KEY` | Leave `VITE_POSTHOG_KEY` unset when you build. No key is committed. The web server's own funnel events use the same variable. |
+| Web Sentry | The DSN in `VITE_SENTRY_DSN` | Leave `VITE_SENTRY_DSN` unset. The web server sends CSP reports to it only on a Railway deploy. |
+| Web error sink and DOM replay | The ingest door of the backend the build connects to | See below. |
+| Desktop app | Loads the web build of the server it points at, so the three web rows above apply. It has no analytics or error reporting of its own. | Nothing to set. It checks `dl.codecast.sh` for app updates, see Auto-update in Step 5. |
+| Backend PostHog | The project in `POSTHOG_KEY` (or `VITE_POSTHOG_KEY`) in the Convex env, host `POSTHOG_HOST` | Leave both unset, which is the default. `DO_NOT_TRACK=1` or `CODECAST_TELEMETRY_DISABLED=1` in the Convex env also stops it. |
+| Backend model vendors | Anthropic (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`), OpenAI (`OPENAI_API_KEY`), ElevenLabs (`ELEVENLABS_API_KEY`) and OpenRouter (`OPENROUTER_API_KEY`) receive the text of the feature that calls them. OpenRouter is only a fallback: it gets a request again only when Anthropic refuses it and the key is set. | Leave a vendor's key unset and its features stay off. |
+| CLI and daemon | The backend the machine is signed in to, from `convex_url` in `~/.codecast/config.json`. The daemon uploads its warn and error logs to `/cli/log-batch` and `/cli/log`, and the CLI posts most commands it runs, with their arguments, and its errors to `/cli/log`. Nothing goes to codecast.sh unless that is your server. | Sign in to your own server. The CLI has no PostHog or Sentry. Update checks read `dl.codecast.sh`, and `cast update --no-auto` turns automatic updates off. |
+| Phone pushes | Every push goes to Expo (`exp.host`) with its title and body, and iOS Live Activities and CallKit rings go to Apple (APNs), on any backend with a registered phone (`notifications.ts`, `apns.ts`). The title and body are session text. | Don't register a phone, or don't build and use the phone app. Pushes are how the phone hears about a session, so there is no setting that keeps them and skips Expo. See Push notifications on a self-hosted server in Step 6. |
+| Push relay | Only when you set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN`: pushes and Live Activities go through the relay at that URL (codecast.sh's in the setup above) instead of straight to Expo and Apple, stripped to event, project and status unless you turn on `PUSH_RELAY_FULL_CONTENT` or `PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT`. | Leave `PUSH_RELAY_URL` unset, which is the default. |
+| Published-page links | `/a/<slug>` on the web server redirects the viewer's browser to the page. On a codecast.sh backend that is `a.codecast.sh`. On any other backend it is your backend's own `/cli/a/<slug>`, so the slug stays with you. | Set `ARTIFACT_EDGE_URL` to your own cache or edge to use that instead. Never set it to `https://a.codecast.sh` on a self-hosted server. |
+| Web server version checks | The web server reads `dl.codecast.sh/latest.json` for the newest CLI version (`/api/cli/latest`) and `dl.codecast.sh/desktop/latest-mac.yml` for the desktop version, at most once a minute each. Nothing about you or your server is sent. It is a plain GET. | No setting. If you block the host, the desktop version falls back to the one built into the server and the CLI version shows as unknown. |
+| Google Ads conversion tag | The browser loads Google's tag and reports one conversion when someone signs the CLI in, only when the build has `VITE_GOOGLE_ADS_SEND_TO` set. | Leave `VITE_GOOGLE_ADS_SEND_TO` unset. It is empty in `.env.example` and no value is committed. |
+| Media URLs | With the media bucket configured (`R2_ENDPOINT` and the other `R2_*` variables), uploads go to your bucket, but the links to them are built from `MEDIA_PUBLIC_BASE`, which defaults to `https://media.codecast.sh`. A viewer's browser asks that host for your file, and codecast.sh does not hold it. | Set `MEDIA_PUBLIC_BASE` to your bucket's public URL when you set the `R2_*` variables. Without them media hosting is off and nothing is built. |
+| `cast plan retro` | The CLI posts the plan's tasks and progress log straight to `api.anthropic.com` with the `ANTHROPIC_API_KEY` in the environment of whoever runs the command. It does not use your backend's key. | Don't run `cast plan retro`, or leave `ANTHROPIC_API_KEY` unset in your shell. |
+| Integrations you connect | GitHub, Slack, Linear, Google, issue trackers, MCP servers and the other connectors in Steps 7 and 8 talk to those services, with the credentials you give them. | Don't set the connector's variables. Each stays off until you do. |
+| Phone app | The App Store build has PostHog and Sentry keys baked in, and they stay on after you switch to your server. A build you make yourself reads the same keys from the committed `packages/mobile/.env.production`, so empty `EXPO_PUBLIC_POSTHOG_KEY` and `EXPO_PUBLIC_SENTRY_DSN` there before you build. | Gating the store build on the active server is a later change. |
+
+### Web error sink and replay
+
+The web app reports its own errors to a codecast ingest door, and keeps a sampled DOM replay around an error. The committed `packages/web/codecast.json` carries codecast.sh's key, so this only runs when the build's `VITE_CONVEX_URL` host is `convex.codecast.sh`. A build pointed at your server starts nothing, even though it ships the same file.
+
+`VITE_CODECAST_INGEST_KEY` changes that:
+
+- Set to a key, it starts the sink on any backend and posts to `<your Convex URL>/cli/ingest`.
+- Set to `off`, it stops the sink and the replay even on a codecast.sh build.
+- If `VITE_CONVEX_URL` is set but can't be read as an http(s) URL (for example `convex.selfhost.example` without `https://`), nothing starts. Left unset it counts as codecast.sh, which is how its own production builds are made, so set it in every self-hosted build.
+
+A backend on a raw `<name>.convex.cloud` URL answers HTTP actions on `<name>.convex.site`, so a keyed sink there posts to `https://<name>.convex.site/cli/ingest`. Any other URL, including a custom domain, is used as it is. The proxy from Step 1b serves HTTP actions on the same origin as the backend, so nothing needs mapping when you follow it.
+
+---
+
 ## Environment Variable Reference
 
 ### Convex Backend (set via `npx convex env set`)
@@ -841,6 +878,9 @@ The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 | `VITE_SENTRY_DSN` | No | Error tracking |
 | `VITE_POSTHOG_KEY` | No | Product analytics |
 | `VITE_POSTHOG_HOST` | No | PostHog ingest host |
+| `VITE_CODECAST_INGEST_KEY` | No | Ingest key for the web error sink, or `off` (see Telemetry) |
+| `VITE_GOOGLE_ADS_SEND_TO` | No | Google Ads conversion tag, empty by default (see Telemetry) |
+| `ARTIFACT_EDGE_URL` | No | Where `/a/<slug>` sends viewers. Default: `a.codecast.sh` on a codecast.sh backend, your backend's own `/cli/a/<slug>` otherwise (see Telemetry) |
 | `SENTRY_AUTH_TOKEN` | No | Source map upload (build-time) |
 | `SENTRY_ORG` | No | Sentry org (build-time) |
 | `SENTRY_PROJECT` | No | Sentry project (build-time) |
