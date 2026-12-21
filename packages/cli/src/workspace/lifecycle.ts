@@ -22,7 +22,7 @@
 import { execFileAsync, execSync } from "../proc.js";
 import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
 import { materializing } from "./materializeSlot.js";
-import { WIP_REF_PREFIX, WIP_SNAPSHOT_SUBJECT } from "../wipSnapshot.js";
+import { WIP_SNAPSHOT_SUBJECT } from "../wipSnapshot.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -50,7 +50,7 @@ import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { runSetup } from "./setup.js";
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR } from "./trash.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
-import { branchExists, branchTip, clearLeftover, dropRecord, firstStderrLine, gitArgv, gitFailure, leftoverOf, removeMade, resolveCommit } from "./acquireLeftovers.js";
+import { branchExists, branchTip, clearLeftover, dropRecord, dropSeed, firstStderrLine, gitArgv, gitFailure, leftoverOf, pruneWorktrees, removeMade, resolveCommit, retireRecord } from "./acquireLeftovers.js";
 import type {
   AcquireOptions,
   ChromeBinding,
@@ -98,7 +98,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
   if (name === ROOT_WORKSPACE_NAME) {
     throw new Error(`'${ROOT_WORKSPACE_NAME}' is reserved for the main checkout — use cast ws root`);
   }
-  sweepTrashDetached(worktreeRoots(repoRoot));
+  sweepTrashDetached(await worktreeRoots(repoRoot));
   const previous = readState(repoRoot, name);
   const savedInputRoot = previous?.env.CODECAST_WORKSPACE_INPUT_ROOT;
   const inputRoot = savedInputRoot ?? (opts.inputRoot ? fs.realpathSync(opts.inputRoot) : undefined);
@@ -471,14 +471,10 @@ export async function destroyWorkspace(repoRoot: string, name: string, opts: { d
     if (path.dirname(tree) !== root || name.startsWith("_")) throw new Error(`'${name}' is not a workspace name`);
     if (!fs.existsSync(tree)) throw new Error(`no workspace record for '${name}', and no folder at ${tree}`);
     await trashWhile(tree, () => pruneWorktrees(repoRoot));
-    sweepTrashDetached(worktreeRoots(repoRoot));
+    sweepTrashDetached(await worktreeRoots(repoRoot));
     return "unrecorded";
   });
 }
-
-const pruneWorktrees = async (repoRoot: string): Promise<void> => {
-  await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
-};
 
 async function releaseWorkspaceUnlocked(repoRoot: string, name: string): Promise<void> {
   const state = setState(repoRoot, name, "destroying");
@@ -521,15 +517,14 @@ async function releaseWorkspaceUnlocked(repoRoot: string, name: string): Promise
   if (isRootState(repoRoot, state)) {
     await dropRecord(repoRoot, name);
   } else {
-    // The prune comes last: git forgets the tree for good there, so a failure before it puts back a working checkout.
-    const finish = async () => {
-      await dropRecord(repoRoot, name);
-      await pruneWorktrees(repoRoot);
-    };
+    // The prune comes last: git forgets the tree for good there. A failure up to it puts back the tree and the record.
+    let retired: string | null = null;
+    const finish = async () => { retired = await retireRecord(repoRoot, name, () => pruneWorktrees(repoRoot)); };
     await (fs.existsSync(state.path) ? trashWhile(state.path, finish) : finish());
     dropSeed(repoRoot, state);
+    if (retired) await fs.promises.rm(retired, { recursive: true, force: true });
   }
-  sweepTrashDetached(worktreeRoots(repoRoot));
+  sweepTrashDetached(await worktreeRoots(repoRoot));
 }
 
 /** Idempotent re-run of setup to recover a broken workspace. */
@@ -840,29 +835,6 @@ function seedFieldsFor(repoRoot: string, startPoint: string): { startPoint: stri
   const commit = resolveCommit(repoRoot, startPoint);
   const snapshot = gitArgv(repoRoot, ["log", "-1", "--format=%s", commit]) === WIP_SNAPSHOT_SUBJECT;
   return { startPoint, seedBase: snapshot ? resolveCommit(repoRoot, `${commit}^`) : commit, snapshot };
-}
-
-/** The hidden seed ref namespace (cloud/transfer.ts CLOUD_SEED_REF_PREFIX). */
-const SEED_REF_PREFIX = "refs/codecast/cloud/";
-
-/**
- * After a seeded worktree is removed: drop its hidden seed ref (a cloud seed,
- * or a session snapshot fetched by `acquire --from`), and the branch when its
- * tip still equals the seed base (nothing made there to lose; a branch that
- * advanced deliberately keeps its unpublished commits). Best effort — a
- * release must not fail on cleanup.
- */
-function dropSeed(repoRoot: string, state: PersistedWorkspaceState): void {
-  if (!state.startPoint?.startsWith(SEED_REF_PREFIX) && !state.startPoint?.startsWith(`${WIP_REF_PREFIX}/`)) return;
-  // A branch still AT the snapshot commit (creation failed before the reset)
-  // holds nothing host-made either: only the laptop's tree, which the laptop has.
-  let snapshot: string | null = null;
-  try { snapshot = resolveCommit(repoRoot, state.startPoint); } catch { /* ref already gone */ }
-  try { gitArgv(repoRoot, ["update-ref", "-d", state.startPoint]); } catch { /* already gone */ }
-  const tip = branchTip(repoRoot, state.branch);
-  if (state.seedBase && tip !== null && (tip === state.seedBase || tip === snapshot)) {
-    try { gitArgv(repoRoot, ["branch", "-D", state.branch]); } catch { /* checked out elsewhere, or gone */ }
-  }
 }
 
 /**

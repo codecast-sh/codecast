@@ -15,7 +15,7 @@ import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
 import { execFileAsync } from "../proc.js";
 import { locateWorktree } from "../worktreeEnv.js";
-import { deleteInBackground, moveToTrash } from "../workspace/trash.js";
+import { deleteInBackground, trashWhile } from "../workspace/trash.js";
 import { withWorkingIndex, type FileVerdict, type TreeReport } from "./scan.js";
 
 export const ARCHIVE_REF_PREFIX = "refs/codecast/land-archive/";
@@ -94,9 +94,7 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
   if (ws && ws.repoRoot.replace(/\/+$/, "") === repoRoot.replace(/\/+$/, "") && workspaces.readState(ws.repoRoot, ws.name)) {
     await workspaces.releaseWorkspace(ws.repoRoot, ws.name);
   } else {
-    const trash = moveToTrash(tree.path);
-    await git(repoRoot, ["worktree", "prune"]);
-    deleteInBackground(trash);
+    deleteInBackground(await trashWhile(tree.path, () => git(repoRoot, ["worktree", "prune"])));
   }
   if (tree.branch) await git(repoRoot, ["branch", "-D", tree.branch]).catch(() => "");
   return { path: tree.path, archived, branchRef };

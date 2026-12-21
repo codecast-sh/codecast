@@ -50,7 +50,7 @@ import {
 } from "./gitCapability.js";
 import { execFileAsync } from "./proc.js";
 import { locateWorktree } from "./worktreeEnv.js";
-import { deleteInBackground, moveToTrash } from "./workspace/trash.js";
+import { deleteInBackground, trashWhile } from "./workspace/trash.js";
 import { treeGitDir } from "./land/hold.js";
 import { runSide, type SnapshotResult } from "./cloud/syncSide.js";
 import { MERGED_REF_PREFIX, worktreeMatchesMergedBack } from "./mergeBack.js";
@@ -373,9 +373,7 @@ export async function releaseTree(repoRoot: string, worktreePath: string): Promi
     await ws.releaseWorkspace(wt.repoRoot, wt.name);
     return;
   }
-  const trash = moveToTrash(worktreePath);
-  await git(repoRoot, ["worktree", "prune"]);
-  deleteInBackground(trash);
+  deleteInBackground(await trashWhile(worktreePath, () => git(repoRoot, ["worktree", "prune"])));
 }
 
 /** A worktree lock holds while the pid it names is alive; a lock that names none was a person's, and holds. */

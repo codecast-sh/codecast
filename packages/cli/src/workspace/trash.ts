@@ -28,17 +28,23 @@ export const SWEEP_RETRY_MS = 60 * 60_000;
 export const WORKTREES_DIR = ".codecast/worktrees";
 
 /**
- * Every worktrees root of the repository `checkout` belongs to: the outermost checkout's and, below it, that of each
- * worktree that keeps worktrees of its own. A tree is trashed beside where it stood, so one destroyed under a worktree
+ * Every worktrees root of the repository `checkout` belongs to: the outermost checkout's, that of each worktree git
+ * lists wherever it stands (`.claude/worktrees`, `.conductor`), and that of each folder in one of those. A tree is trashed beside where it stood, so one destroyed under a worktree
  * leaves its trash there, where no later operation may ever run: a cloud host at 98% disk held three such trees, about
  * 9.5 GB, under parents that were kept (2026-12-21). Trash and symlinks are never walked into.
  */
-export function worktreeRoots(checkout: string): string[] {
+export async function worktreeRoots(checkout: string): Promise<string[]> {
   const nested = checkout.indexOf(`/${WORKTREES_DIR}/`);
+  const listed = await execFileAsync("git", ["worktree", "list", "--porcelain"], { cwd: checkout, encoding: "utf-8", timeout: 60_000 })
+    .then((r) => String(r.stdout).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length)), () => [] as string[]);
   const roots: string[] = [];
+  const seen = new Set<string>();
   const walk = (root: string) => {
     let entries: fs.Dirent[];
     try {
+      const real = fs.realpathSync(root);
+      if (seen.has(real)) return;
+      seen.add(real);
       entries = fs.readdirSync(root, { withFileTypes: true });
     } catch {
       return; // no worktrees here
@@ -48,7 +54,7 @@ export function worktreeRoots(checkout: string): string[] {
       if (e.isDirectory() && !e.name.startsWith(TRASH_PREFIX)) walk(path.join(root, e.name, WORKTREES_DIR));
     }
   };
-  walk(path.join(nested < 0 ? checkout : checkout.slice(0, nested), WORKTREES_DIR));
+  for (const at of [nested < 0 ? checkout : checkout.slice(0, nested), ...listed]) walk(path.join(at, WORKTREES_DIR));
   return roots;
 }
 
@@ -68,10 +74,10 @@ export function moveToTrash(target: string): string {
 }
 
 /**
- * Trash `tree`, then run `finish`, the rest of its destroy. When that fails the tree goes back where it stood: a
+ * Trash `tree`, run `finish`, the rest of its destroy, and return where the trash is. When that fails the tree goes back where it stood: a
  * destroy that reports a failure must not leave the tree, and work only it holds, for the next sweep to delete.
  */
-export async function trashWhile(tree: string, finish: () => Promise<void>): Promise<void> {
+export async function trashWhile(tree: string, finish: () => Promise<unknown>): Promise<string> {
   const trash = moveToTrash(tree);
   try {
     await finish();
@@ -83,6 +89,7 @@ export async function trashWhile(tree: string, finish: () => Promise<void>): Pro
     }
     throw err;
   }
+  return trash;
 }
 
 function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[] } {

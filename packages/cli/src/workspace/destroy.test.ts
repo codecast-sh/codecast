@@ -152,6 +152,19 @@ describe("trash of a tree destroyed under a kept worktree", () => {
     expect(fs.existsSync(path.join(parent, "README.md"))).toBe(true);
   }, 60_000);
 
+  test("goes when its parent stands outside .codecast/worktrees", async () => {
+    const parents = [path.join(repoRoot, ".conductor", "p1"), path.join(repoRoot, ".claude", "worktrees", "p2")];
+    for (const [i, parent] of parents.entries()) {
+      git("worktree", "add", "-q", "-b", `p${i}`, parent);
+      await acquireWorkspace(parent, `inner${i}`, bare);
+      await destroyWorkspace(parent, `inner${i}`);
+      for (const t of trashUnder(parent)) fs.utimesSync(path.join(parent, ".codecast", "worktrees", t), longAgo, longAgo);
+    }
+    await acquireWorkspace(repoRoot, "other", bare);
+    await pollUntil(() => parents.every((p) => trashUnder(p).length === 0), "the trash under both parents is deleted");
+    for (const parent of parents) expect(fs.existsSync(path.join(parent, "README.md"))).toBe(true);
+  }, 60_000);
+
   test("an operation in the nested checkout sweeps the main checkout's trash too", async () => {
     const parent = (await acquireWorkspace(repoRoot, "parent", bare)).workspace.path;
     await acquireWorkspace(repoRoot, "gone", bare);
@@ -185,8 +198,10 @@ describe("a destroy that fails after its tree left its place", () => {
     expect(fs.existsSync(workspace.path)).toBe(false);
   });
 
-  test("puts the tree back when git cannot prune, recorded or not", async () => {
-    const recorded = (await acquireWorkspace(repoRoot, "recorded", bare)).workspace.path;
+  test("puts the tree and its record back when git cannot prune, and the retry finishes the release", async () => {
+    const seed = "refs/codecast/cloud/recorded";
+    git("update-ref", seed, "HEAD");
+    const recorded = (await acquireWorkspace(repoRoot, "recorded", { ...bare, branch: "codecast/recorded", startPoint: seed })).workspace.path;
     const loose = path.join(worktrees(), "loose");
     git("worktree", "add", "-q", "-b", "codecast/loose", loose);
     const bin = path.join(repoRoot, "bin");
@@ -204,8 +219,11 @@ describe("a destroy that fails after its tree left its place", () => {
       process.env.PATH = PATH;
     }
     expect(trash()).toEqual([]);
-    for (const name of ["recorded", "loose"]) expect(await destroyWorkspace(repoRoot, name)).toBe("unrecorded");
+    expect(readState(repoRoot, "recorded")?.path).toBe(recorded);
+    expect(await destroyWorkspace(repoRoot, "recorded")).toBe("released");
+    expect(await destroyWorkspace(repoRoot, "loose")).toBe("unrecorded");
     expect(trash()).toHaveLength(2);
+    expect(git("for-each-ref", "--format=%(refname)", seed, "refs/heads/codecast/recorded")).toBe("");
   });
 });
 
