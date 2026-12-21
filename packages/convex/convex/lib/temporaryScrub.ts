@@ -9,7 +9,7 @@
 // (nothing here can regenerate it).
 import type { Doc } from "../_generated/dataModel";
 import { addCount, purgeChildren, type PurgeBudget, type PurgeCounts, type PurgeNode } from "./purgeTree";
-import { PAGE, readPage, type Range, type ScanPlace } from "./temporaryScan";
+import { PAGE, afterRemoving, readPage, type Range, type ScanPlace } from "./temporaryScan";
 
 type Ctx = { db: any };
 type Scrubbed = Pick<Doc<"conversations">, "_id" | "user_id" | "started_at" | "updated_at"> & { team_id?: unknown; workspace?: string; project_path?: string };
@@ -24,8 +24,10 @@ const SCAN = 400;
 /** People per pass in the sweep over a team's members: each costs a few index reads. */
 const PEOPLE = 25;
 
-/** A step over a table's rows in pages, `apply` run on each; returns where to go on from (null: this table is done). */
-function paged(name: string, range: (s: State) => Range | null, apply: (s: State, row: any) => Promise<void>): Step {
+/** A step over a table's rows in pages, `apply` run on each (true: it deleted the row); returns where to go on from (null:
+ *  this table is done). A row deleted from the run of equal keys the page ends in moves that run's rows up, so the place
+ *  to resume from is moved back by as many (afterRemoving). */
+function paged(name: string, range: (s: State) => Range | null, apply: (s: State, row: any) => Promise<boolean | void>): Step {
   return {
     name,
     run: async (s, after) => {
@@ -33,8 +35,10 @@ function paged(name: string, range: (s: State) => Range | null, apply: (s: State
       if (!r) return null;
       const { rows, next } = await readPage(s.ctx, r, after, Math.max(1, Math.min(PAGE, s.budget.left)));
       s.budget.left -= rows.length + 1;
-      for (const row of rows) await apply(s, row);
-      return next;
+      const last = rows.length ? rows[rows.length - 1][r.key] ?? null : null;
+      let removed = 0;
+      for (const row of rows) if ((await apply(s, row)) === true && (row[r.key] ?? null) === last) removed++;
+      return afterRemoving(next, removed);
     },
   };
 }
@@ -93,16 +97,19 @@ const STEPS: ReadonlyArray<Step> = [
     if (rest.length === 0) await s.ctx.db.delete(row._id);
     else await s.ctx.db.patch(row._id, { conversation_ids: rest });
     addCount(s.counts, "project_memory_scrubbed");
+    return rest.length === 0;
   })),
   paged("patterns", (s) => ({ table: "patterns", index: "by_user_id", eqs: [["user_id", s.conv.user_id]], key: "_creationTime" }), async (s, row) => {
     if (String(row.source_conversation_id) !== s.id) return;
     await s.ctx.db.delete(row._id);
     addCount(s.counts, "patterns");
+    return true;
   }),
   paged("view_states", (s) => ({ table: "view_states", index: "by_user", eqs: [["user_id", s.conv.user_id]], key: "_creationTime" }), async (s, row) => {
     if (String(row.conversation_id) !== s.id) return;
     await s.ctx.db.delete(row._id);
     addCount(s.counts, "view_states");
+    return true;
   }),
   // Whoever has the session open stops: the row (last_seen, last_input_at) stays, only the pointer goes.
   paged("user_presence", (s) => ({ table: "user_presence", index: "by_viewing_conversation", eqs: [["viewing_conversation_id", s.conv._id]], key: "_creationTime" }), async (s, row) => {

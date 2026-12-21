@@ -52,3 +52,11 @@ export async function readPage(ctx: { db: any }, range: Range, after: string | n
   const same = at !== null && JSON.stringify(at.value) === JSON.stringify(last) && tail === rows.length;
   return { rows, next: `gte:${(same ? skip : 0) + tail}:${JSON.stringify(last)}` };
 }
+
+/** The cursor to go on from when `removed` rows of the page's last run of equal keys were deleted after the page was read.
+ *  The cursor steps past the rows of that run it has seen, and the deleted ones are no longer there to step past. */
+export function afterRemoving(next: string | null, removed: number): string | null {
+  if (next === null || removed === 0) return next;
+  const { op, skip, value } = parse(next);
+  return op === "gte" ? `gte:${Math.max(0, skip - removed)}:${JSON.stringify(value)}` : next;
+}
