@@ -216,7 +216,8 @@ export function ComposerSendButton({
   canSubmit: boolean;
   bare?: boolean;
   quotesOnly?: boolean;
-  /** Why Send is held, as its tooltip. */
+  /** Why Send is held, as its tooltip. A held button still submits, so the
+   *  composer can show the reason where it was pressed. */
   title?: string;
   /** The words on the button when the send applies answers. */
   label?: string;
@@ -233,6 +234,9 @@ export function ComposerSendButton({
   const tipped = (button: ReactElement, words: string, accel?: string, enabled = true) =>
     tip ? tip(enabled ? button : <span className="inline-flex">{button}</span>, words, enabled ? accel : undefined) : button;
   const sendWords = title ?? "Send";
+  // Held for a reason (`title`), the button still takes the press, so the
+  // form's submit can say why at the composer; it only reads as disabled.
+  const inert = !canSubmit && !title;
   if (stop && !bare) {
     return tipped(
       <button
@@ -281,7 +285,8 @@ export function ComposerSendButton({
         })()}
         {tipped(<button
           type="submit"
-          disabled={!canSubmit}
+          disabled={inert}
+          aria-disabled={!canSubmit || undefined}
           className={`h-full pl-2 pr-2.5 flex items-center justify-center text-sol-blue transition-colors ${canSubmit ? "hover:bg-sol-blue/30" : "opacity-40 cursor-not-allowed"}`}
           aria-label={queueSend ? "Send now" : "Send"}
           data-cc-send=""
@@ -297,7 +302,8 @@ export function ComposerSendButton({
     return tipped(
       <button
         type="submit"
-        disabled={!canSubmit}
+        disabled={inert}
+        aria-disabled={!canSubmit || undefined}
         className={`h-8 rounded-full px-3 text-[12.5px] font-semibold whitespace-nowrap inline-flex items-center gap-1.5 transition-opacity bg-[var(--sol-violet)] text-[var(--sol-bg)] ${canSubmit ? "hover:opacity-90" : "opacity-[0.45] cursor-not-allowed"}`}
         aria-label={label}
         data-cc-send=""
@@ -327,7 +333,8 @@ export function ComposerSendButton({
   return tipped(
     <button
       type="submit"
-      disabled={!canSubmit}
+      disabled={inert}
+      aria-disabled={!canSubmit || undefined}
       className={className}
       aria-label="Send"
       data-cc-send={bare ? undefined : ""}
