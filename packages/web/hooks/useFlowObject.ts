@@ -11,7 +11,9 @@
 import { useMemo } from "react";
 import { usePoolFlowRows, useRunWorkflow, useWorkflowBySlug } from "./useSyncWorkflows";
 import { useSessionFlows, type SessionFlow } from "./useLiveFlow";
-import { appPool, flowBySlug, flowOfRun, pushedFlow, type AppFlow } from "../lib/line/flowPool";
+import { useRepoFlows, repositoryOfRemote, sessionRemoteOf, sessionRootOf, sessionWorkspaceOf } from "./useRepoFlows";
+import { useInboxStore } from "../store/inboxStore";
+import { appPool, flowBySlug, flowOfRun, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
 
 /** Where a flow stands with the library: savable (its session-flow row), saved under a slug, or the library's own. */
 export type FlowLibraryState =
@@ -59,9 +61,17 @@ export function useRunFlow(run: RunRow | null | undefined): { flow: AppFlow | nu
 }
 
 /** A flow by name: the library's, else the viewer's own graph of that name (one this session defined, pushed as its draft).
- *  A null slug reads and feeds nothing (a reference that is not a flow). */
-export function useNamedFlow(slug: string | null): { flow: AppFlow | null | undefined; library: FlowLibraryState } {
-  const pool = usePool(!!slug);
+ *  A null slug reads and feeds nothing (a reference that is not a flow). With `conversationId` the name resolves as
+ *  `cast flow run` resolves it in that session's checkout: the checkout's own flows first (a repository's `change`
+ *  replaces the library's), in the session's workspace's pool; without it, the active workspace's pool. */
+export function useNamedFlow(slug: string | null, conversationId?: string | null): { flow: AppFlow | null | undefined; library: FlowLibraryState } {
+  const session = slug && conversationId ? conversationId : null;
+  const workspace = useInboxStore((s) => (session ? sessionWorkspaceOf(s as any, session) : null));
+  const root = useInboxStore((s) => (session ? sessionRootOf(s as any, session) : null));
+  const repository = repositoryOfRemote(useInboxStore((s) => (session ? sessionRemoteOf(s as any, session) : null)));
+  const repoFlows = useRepoFlows(root, repository);
+  const rows = usePoolFlowRows(session ? workspace : undefined, !!slug);
+  const pool = useMemo(() => (session ? namedForRepo(appPool(rows, repoFlows), repository) : appPool(rows)), [session, rows, repoFlows, repository]);
   const inPool = flowBySlug(pool, slug);
   const own = useWorkflowBySlug(inPool || !slug ? null : slug);
   const flow = useMemo(() => inPool ?? (own ? pushedFlow(own) : own === null ? null : undefined), [inPool, own]);

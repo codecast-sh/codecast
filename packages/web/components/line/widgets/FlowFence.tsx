@@ -75,9 +75,9 @@ function LibraryAction({ library }: { library: FlowLibraryState }) {
   );
 }
 
-/** One flow, by name: the library's, or one this session defined. */
-export const FlowCard = memo(function FlowCard({ slug, title }: { slug: string; title?: string | null }) {
-  const { flow, library } = useNamedFlow(slug);
+/** One flow, by name: the library's, or one this session defined; given the session, the one its checkout runs. */
+export const FlowCard = memo(function FlowCard({ slug, title, conversationId = null }: { slug: string; title?: string | null; conversationId?: string | null }) {
+  const { flow, library } = useNamedFlow(slug, conversationId);
   if (flow === undefined) return <div className="lw-widget lw-flow lw-flow-cold" aria-busy data-flow-card={slug} />;
   if (!flow) return <div className="lw-widget"><div className="lw-fence-fallback" data-flow-missing={slug}>No flow <b>{slug}</b> in the library.</div></div>;
   return (
