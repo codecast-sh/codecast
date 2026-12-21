@@ -25,7 +25,7 @@ import { NO_NODE_PREFIX, installNodeWords } from "./checkHeap.js";
 export type FailureKind = "no-room" | "heap" | "no-tsc" | "no-node" | "no-bun" | "died" | "stuck" | "infra" | "stale" | "wait-elapsed" | "busy" | "locked";
 /** The pass an ask stopped waiting on, as the watcher's state read then: what a later stop must find unchanged. */
 export type GivenUp = { pid: number; startedAt: number; passStartedAt?: number; askedAt?: number; at: number };
-export type FailureDetail = { /** wait-elapsed on a tsc watcher. */ gaveUp?: GivenUp; log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean };
+export type FailureDetail = { /** wait-elapsed on a tsc watcher. */ gaveUp?: GivenUp; /** wait-elapsed before it was asked: the ask's time here ran out on others. */ unasked?: true; log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean };
 
 export class CheckFailure extends Error {
   constructor(message: string, readonly kind: FailureKind, readonly detail: FailureDetail = {}) {

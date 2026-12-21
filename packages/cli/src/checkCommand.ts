@@ -59,10 +59,21 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const note = (line: string) => { beat?.said(line); if (!o.json) muted(line); };
   // This run needs all of these programs: making room for one never stops another.
   const protect = new Set(wanted.map((t) => watchDir(root, t.name)));
+  const { waitHere } = await import("./checkElsewhere.js");
+  const { readWatchState } = await import("./check.js");
+  const began = Date.now();
   for (const target of wanted) {
     const project = target.name;
     try {
-      const r = await askCheck(target, root, { fresh: o.fresh, protect, note });
+      // With hosts to turn to, this machine gets a share of the time, not all of it (HERE_BUDGET_MS).
+      let budgetMs: number | undefined;
+      if (o.elsewhere && !o.json) {
+        const s = readWatchState(watchDir(root, project));
+        const wait = waitHere(Date.now() - began, !o.fresh && !!s?.finishedAt && !s.inProgress);
+        if (wait === null) throw new CheckFailure(`${project} was not asked here: the projects before it took ${Math.round((Date.now() - began) / 60_000)} min`, "wait-elapsed", { unasked: true });
+        budgetMs = wait;
+      }
+      const r = await askCheck(target, root, { fresh: o.fresh, protect, note, budgetMs });
       results.push(r);
       // A watcher's first pass (whoever started it) was built from the tree as it is, so errors
       // that look phantom there are real: suggesting --fresh again would only restart it in a loop.
@@ -84,8 +95,8 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       else { beat?.said(`${project}: ${failure.message}`); console.error(`${fmt.error("✗")} ${project}: ${failure.message}`); }
     }
   }
-  // --elsewhere: what this machine's admission refused, or could not finish inside the wait, goes to a machine with
-  // room, and its verdict is the answer.
+  // --elsewhere: what this machine's admission refused, or could not finish (too slow, or its watcher died), goes to
+  // a machine with room, and its verdict is the answer.
   // JSON stays this machine's own answer: another machine's output streams as text.
   let nowhere: { words: string; exit: number } | null = null;
   if (o.elsewhere && !o.json) {

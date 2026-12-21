@@ -106,6 +106,8 @@ while :; do
   if [ "$code" -eq 70 ]; then
     # The stop says what cast check said to do: "exited 70" alone sent a person hunting for the reason.
     hint="$(grep -o 'cast: hint: .*' "$err" | tail -1)"
+    # A hint that names the machines tried is what stop already repeats from $tried.
+    [[ "$hint" == *"no machine could check"* ]] && hint=""
     [ "$infra_asked" -eq 1 ] && stop "cast check exited 70 again with no verdict${hint:+ (${hint#cast: hint: })}"
     infra_asked=1
     heap="$(grep -o 'NODE_OPTIONS=--max-old-space-size=[0-9]*' "$err" | tail -1)"
