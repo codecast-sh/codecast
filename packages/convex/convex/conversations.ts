@@ -180,7 +180,7 @@ import {
   setFavoriteWithRevision,
   toggleFavoriteWithRevision,
 } from "./favoriteViewWrites";
-import { attachSenderIdentities, conversationAuthorForAccess, formatSlugAsTitle, generateShareToken, isNonEmptyMessage, personNameForAccess, publicPersonLabel, publicPersonName } from "./lib/conversationBasics";
+import { attachSenderIdentities, conversationAuthorForAccess, formatSlugAsTitle, generateShareToken, isNonEmptyMessage, personNameForAccess, publicPersonLabel, publicPersonName, publicTranscriptMessages } from "./lib/conversationBasics";
 import { inheritLink } from "./lib/priorityLinkWrite";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { priorityOfNest } from "./lib/prioritySessionRow";
@@ -2050,7 +2050,8 @@ export const getConversation = query({
 
     const hasMore = messages.length > limit;
     const resultMessages = hasMore ? messages.slice(0, limit) : messages;
-    const sortedMessages = resultMessages.sort((a, b) => a.timestamp - b.timestamp);
+    // Rewrite before the title preview below is clipped from the text.
+    const sortedMessages = await publicTranscriptMessages(ctx, conversation, accessLevel, resultMessages.sort((a, b) => a.timestamp - b.timestamp));
     const oldestTimestamp = sortedMessages.length > 0 ? sortedMessages[0].timestamp : null;
 
     const user = await ctx.db.get(conversation.user_id);
@@ -2166,7 +2167,7 @@ export const getAllMessages = query({
       { before: args.before_timestamp, order: "desc", limit: args.limit ?? 50 },
     );
     newestFirst.reverse();
-    const messages = await attachSenderIdentities(ctx, conversation.user_id, newestFirst, accessLevel);
+    const messages = await attachSenderIdentities(ctx, conversation, newestFirst, accessLevel);
 
     // No conversation row in the result: the client already has meta from
     // getConversationWithMeta, and a live subscription (target-mode loadOlder)
@@ -2323,7 +2324,7 @@ export const getMessagesAroundTimestamp = query({
     });
 
     const messages = await attachSenderIdentities(
-      ctx, conversation.user_id, [...before.messages, ...after.messages], accessLevel,
+      ctx, conversation, [...before.messages, ...after.messages], accessLevel,
     );
 
     // Messages + cursors only. Spreading the conversation row made this live
@@ -2374,7 +2375,7 @@ export const getNewMessages = query({
     // computing it here cost O(children) queries per poll and timed out on
     // sessions with many subagent children.
     return sanitizeConvexObjectKeys({
-      messages: await attachSenderIdentities(ctx, conversation.user_id, messages, "team"),
+      messages: await attachSenderIdentities(ctx, conversation, messages, "team"),
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more: hasMore,
       updated_at: conversation.updated_at,
@@ -2424,7 +2425,7 @@ export const listMessagesTail = query({
     if (hasMore) messages.length = TAIL_LIMIT;
 
     return sanitizeConvexObjectKeys({
-      messages: await attachSenderIdentities(ctx, conversation.user_id, messages, accessLevel),
+      messages: await attachSenderIdentities(ctx, conversation, messages, accessLevel),
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more: hasMore,
     });
@@ -2535,7 +2536,7 @@ export const listMessages = query({
       )
       .order("desc")
       .paginate(args.paginationOpts);
-    const page = await attachSenderIdentities(ctx, conversation.user_id, result.page, accessLevel);
+    const page = await attachSenderIdentities(ctx, conversation, result.page, accessLevel);
     return { ...result, page: sanitizeConvexObjectKeys(page) };
   },
 });
@@ -3592,13 +3593,15 @@ export const getSharedConversationMeta = query({
     const conversation = conversations[0];
     const user = await ctx.db.get(conversation.user_id);
 
-    const messages = await ctx.db
+    // A link's preview is read by whoever holds the link: names in the text are
+    // rewritten before the preview is clipped from it.
+    const messages = await publicTranscriptMessages(ctx, conversation, "shared", await ctx.db
       .query("messages")
       .withIndex("by_conversation_timestamp", (q) =>
         q.eq("conversation_id", conversation._id)
       )
       .order("asc")
-      .take(10);
+      .take(10));
 
     let firstUserMessage = "";
     for (const msg of messages) {
@@ -3664,7 +3667,8 @@ export const getConversationPublic = query({
       { before: args.before_timestamp, order: "desc", limit: args.limit ?? 100 },
     );
     newestFirst.reverse();
-    const sortedMessages = newestFirst;
+    // Rewrite before the title preview below is clipped from the text.
+    const sortedMessages = await publicTranscriptMessages(ctx, conversation, accessLevel, newestFirst);
     const oldestTimestamp = sortedMessages.length > 0 ? sortedMessages[0].timestamp : null;
 
     const user = await ctx.db.get(conversation.user_id);
@@ -8067,19 +8071,21 @@ export const getConversationMeta = query({
     // authed viewer (owner/team) also passes. Mirrors that query's shape (no
     // project_path).
     const viewerId = await getAuthUserId(ctx);
-    if ((await checkConversationAccess(ctx, viewerId, conversation, args.share_token)) === "denied") {
+    const level = await checkConversationAccess(ctx, viewerId, conversation, args.share_token);
+    if (level === "denied") {
       return null;
     }
 
     const user = await ctx.db.get(conversation.user_id);
 
-    const messages = await ctx.db
+    // Names in the text are rewritten for a link holder before the preview is clipped from it.
+    const messages = await publicTranscriptMessages(ctx, conversation, level, await ctx.db
       .query("messages")
       .withIndex("by_conversation_timestamp", (q) =>
         q.eq("conversation_id", args.conversation_id)
       )
       .order("asc")
-      .take(10);
+      .take(10));
 
     let firstUserMessage = "";
     for (const msg of messages) {

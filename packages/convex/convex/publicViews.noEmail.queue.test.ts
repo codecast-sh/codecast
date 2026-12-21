@@ -84,6 +84,7 @@ describe("the pending-message queue", () => {
 
 describe("a teammate's send in the transcript", () => {
   const OWNER = "user-owner" as any;
+  const CONV = { _id: "conv-1" as any, user_id: OWNER };
   const NORA = "user-nora" as any;
   const db = makeFakeDb({ users: [{ _id: OWNER, name: "Owen Hart" }, { _id: NORA, email: EMAIL }] });
   // What a cross-user send is stored as: the wrapper carries the team's name for the sender.
@@ -91,7 +92,7 @@ describe("a teammate's send in the transcript", () => {
   const turn = { role: "user", from_user_id: NORA, content: stored } as any;
 
   test("a share-link viewer reads the wrapper with the neutral name", async () => {
-    const [m] = await attachSenderIdentities({ db } as any, OWNER, [turn], "shared");
+    const [m] = await attachSenderIdentities({ db } as any, CONV, [turn], "shared");
     expect((m as any).content).toBe(`<user-message from="${NEUTRAL}">\nhello there\n</user-message>`);
     expect(JSON.stringify(m)).not.toContain(LOCAL);
     expect(turn.content).toBe(stored);
@@ -99,7 +100,7 @@ describe("a teammate's send in the transcript", () => {
 
   test("a team member and the owner read it as written", async () => {
     for (const access of ["team", "owner"] as const) {
-      const [m] = await attachSenderIdentities({ db } as any, OWNER, [turn], access);
+      const [m] = await attachSenderIdentities({ db } as any, CONV, [turn], access);
       expect((m as any).content).toBe(stored);
     }
   });
@@ -107,7 +108,7 @@ describe("a teammate's send in the transcript", () => {
   test("a sender who chose a name keeps it in the wrapper", async () => {
     const named = makeFakeDb({ users: [{ _id: NORA, name: "Nora Keen", email: EMAIL }] });
     const own = { ...turn, content: `<user-message from="Nora Keen">\nhi\n</user-message>` };
-    const [m] = await attachSenderIdentities({ db: named } as any, OWNER, [own], "shared");
+    const [m] = await attachSenderIdentities({ db: named } as any, CONV, [own], "shared");
     expect((m as any).content).toBe(own.content);
   });
 });

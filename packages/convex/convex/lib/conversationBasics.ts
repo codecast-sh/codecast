@@ -9,9 +9,9 @@
 
 import type { Id } from "../_generated/dataModel";
 import type { AccessLevel } from "../privacy";
-import { personNameForAccess, publicPersonLabel } from "../sendAttribution";
+import { personNameForAccess, publicPersonLabel, publicTranscriptMessages } from "../sendAttribution";
 
-export { NEUTRAL_PERSON, personNameForAccess, publicPersonLabel, publicPersonName } from "../sendAttribution";
+export { NEUTRAL_PERSON, personNameForAccess, publicPersonLabel, publicPersonName, publicTranscriptMessages, publicTranscriptOf, publicTranscriptText } from "../sendAttribution";
 
 export function generateShareToken(): string {
   return crypto.randomUUID();
@@ -50,51 +50,39 @@ export function conversationAuthorForAccess(
   return { name: publicPersonLabel(user), avatar_url };
 }
 
+type TranscriptMessage = { role?: string; from_user_id?: Id<"users">; content?: string | null };
+
 // A user turn delivered by a teammate (web or `cast send` into someone else's
 // session) carries from_user_id, the sender, stamped when the echo is matched
 // to its pending row. Attach that sender's display identity so the UI renders
 // the turn as them instead of the conversation owner. Owner turns stay bare,
 // so the payload only grows for the rare cross-user message.
-export async function attachSenderIdentities<T extends { role?: string; from_user_id?: Id<"users">; content?: string | null }>(
-  ctx: { db: { get: (id: Id<"users">) => Promise<any> } },
-  ownerUserId: Id<"users">,
-  messages: T[],
+//
+// A share-link viewer also reads the transcript text itself, where the sender
+// wrapper carries the name stored at send time (see publicTranscriptText): the
+// copy they get names each person as they show themselves today. The stored
+// text is untouched, and the owner and the team read it as written.
+export async function attachSenderIdentities<T extends TranscriptMessage>(
+  ctx: { db: any },
+  conversation: { _id: Id<"conversations">; user_id: Id<"users">; team_id?: Id<"teams"> | null },
+  allMessages: T[],
   access: AccessLevel,
 ): Promise<T[]> {
+  const ownerUserId = conversation.user_id;
+  const messages = await publicTranscriptMessages(ctx, conversation, access, allMessages);
   const senderIds = new Set<string>();
   for (const m of messages) {
     if (m.role === "user" && m.from_user_id && m.from_user_id.toString() !== ownerUserId.toString()) {
       senderIds.add(m.from_user_id.toString());
     }
   }
-  if (senderIds.size === 0) return messages;
-  const senders = new Map<string, { name: string; avatar_url: string | null; written: string }>();
+  const senders = new Map<string, { name: string; avatar_url: string | null }>();
   for (const id of senderIds) {
     const u = await ctx.db.get(id as Id<"users">);
-    if (u) {
-      senders.set(id, {
-        name: personNameForAccess(u, access),
-        avatar_url: u.image || u.github_avatar_url || null,
-        written: (u.name || u.github_username || u.email?.split("@")[0] || "").replace(/"/g, "'"),
-      });
-    }
+    if (u) senders.set(id, { name: personNameForAccess(u, access), avatar_url: u.image || u.github_avatar_url || null });
   }
-  const inTeam = access === "owner" || access === "team";
   return messages.map((m) => {
     const sender = m.from_user_id ? senders.get(m.from_user_id.toString()) : undefined;
-    if (!sender) return m;
-    const out = { ...m, sender_name: sender.name, sender_avatar_url: sender.avatar_url };
-    // A cross-user send is stored as <user-message from="NAME">, with the name
-    // the team sees (which can be the part of the address before the @). A
-    // share-link viewer reads the transcript text itself, so the name the
-    // wrapper carries becomes the one the viewer is shown. The stored text is
-    // untouched, and the owner and the team still read it as written.
-    if (!inTeam && sender.written && typeof m.content === "string") {
-      const shown = sender.name.replace(/"/g, "'");
-      out.content = m.content.replace(USER_FROM_RE, (all, open: string, from: string) => (from === sender.written ? open + shown + '"' : all));
-    }
-    return out;
+    return sender ? { ...m, sender_name: sender.name, sender_avatar_url: sender.avatar_url } : m;
   });
 }
-
-const USER_FROM_RE = /(<user-message\s+from=")([^"]*)"/g;
