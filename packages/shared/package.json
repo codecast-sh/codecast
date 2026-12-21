@@ -203,6 +203,7 @@
     "./contracts/cloudAgents": "./contracts/cloudAgents.ts",
     "./contracts/sessionCharacter": "./contracts/sessionCharacter.ts",
     "./contracts/scribePrompt": "./contracts/scribePrompt.ts",
+    "./contracts/trackLevels": "./contracts/trackLevels.ts",
     "./contracts/stagePins": "./contracts/stagePins.ts",
     "./contracts/browserPaneOffer": "./contracts/browserPaneOffer.ts",
     "./contracts/follow": "./contracts/follow.ts",

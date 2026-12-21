@@ -107,6 +107,8 @@ let micSource: MediaStreamAudioSourceNode | null = null;
 // each are, every 50 ms (trackLevels.ts). The file mixes them; this log is how
 // the server tells the recorder's own voice from the far end's.
 let levels: TrackLevelLog | null = null;
+/** How long the audio's attach waits on the input log once the audio is up. */
+const LEVELS_UPLOAD_WAIT_MS = 5_000;
 // Bumped on every microphone switch, so a slow device open that a newer pick
 // overtook lets go of what it opened instead of installing it.
 let micGen = 0;
@@ -307,11 +309,16 @@ export async function stopRecording(): Promise<void> {
   setPhase("idle");
 
   if (blob && transcriptId && convex) {
+    // The input log uploads beside the audio, so the pass the audio schedules
+    // can read it. Best effort and bounded: a slow or failed log upload never
+    // holds the audio back, and without it the recording is diarized as
+    // it always was.
+    const levelsUpload = levelsFile
+      ? uploadBlobToStorage(convex, new Blob([JSON.stringify(levelsFile)], { type: "application/json" }), "application/json").catch(() => null)
+      : null;
     const storageId = await uploadBlobToStorage(convex, blob, blob.type);
-    // The input log goes up first so the pass the audio schedules can read it.
-    // Best effort: without it the recording is diarized as it always was.
-    const levelsId = storageId && levelsFile
-      ? await uploadBlobToStorage(convex, new Blob([JSON.stringify(levelsFile)], { type: "application/json" }), "application/json")
+    const levelsId = storageId && levelsUpload
+      ? await Promise.race([levelsUpload, new Promise<null>((r) => setTimeout(() => r(null), LEVELS_UPLOAD_WAIT_MS))])
       : null;
     if (storageId) {
       await convex
