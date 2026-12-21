@@ -18,12 +18,20 @@ import { MOBILE_EVENTS } from "./mobileEvents";
 import { teamsHoldRegulatedData } from "@codecast/shared/contracts";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
 import { watchRegulatedData } from "@codecast/web/lib/regulatedData";
+import { BOOT_SERVER } from "./serverConfig";
+import { phoneTelemetryAllowed } from "./telemetryGate";
 
 // Regulated health data (HIPAA), as on web (packages/web/lib/analytics.ts): a
 // person in a team whose policy sets regulated_data sends PostHog and Sentry
 // nothing. The teams list is persisted, so a returning launch knows before
 // init; one that learns it later shuts both down on the spot.
+//
+// The build's PostHog and Sentry keys are codecast.sh's own: they are used only
+// while the active server is codecast.sh (lib/telemetryGate), decided here once
+// at boot. Elsewhere init still runs, so held calls drain, but with no keys
+// nothing starts.
 export function initAnalytics() {
+  const reports = phoneTelemetryAllowed(BOOT_SERVER);
   const regulated = teamsHoldRegulatedData(useInboxStore.getState().teams as any) === true;
   initPlatformAnalytics({
     optedOut: regulated || undefined,
@@ -32,9 +40,9 @@ export function initAnalytics() {
     // names. Mobile sends screens today; a named event added here is checked.
     // The shared catalog plus the events only the phone sends.
     catalog: { ...CODECAST_EVENTS, ...MOBILE_EVENTS },
-    posthogKey: process.env.EXPO_PUBLIC_POSTHOG_KEY,
+    posthogKey: reports ? process.env.EXPO_PUBLIC_POSTHOG_KEY : undefined,
     posthogHost: process.env.EXPO_PUBLIC_POSTHOG_HOST,
-    sentryDsn: regulated ? undefined : process.env.EXPO_PUBLIC_SENTRY_DSN,
+    sentryDsn: regulated || !reports ? undefined : process.env.EXPO_PUBLIC_SENTRY_DSN,
     environment: __DEV__ ? "development" : "production",
     platform: "mobile",
     appName: "codecast",
