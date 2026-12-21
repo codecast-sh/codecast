@@ -134,19 +134,25 @@ export function navPromptPatch(
 }
 
 // The narrow row the navigator renders — two lines, never the body.
-export function toNavigatorRow(m: FilterableMessage): FilteredUserMessage {
+// `whole` keeps the text of a row that holds a sender wrapper uncut, so a reader
+// outside the team can have the names in it rewritten before clipNavigatorRow cuts it.
+export function toNavigatorRow(m: FilterableMessage, whole = false): FilteredUserMessage {
+  const text = stripContextTags(m.content ?? "") || (m.images?.length ? "Image attached" : "");
   return {
     _id: m._id,
     message_uuid: m.message_uuid,
     from_user_id: m.from_user_id,
     role: "user" as const,
-    content: (stripContextTags(m.content ?? "") || (m.images?.length ? "Image attached" : "")).slice(0, NAV_ROW_SNIPPET_CHARS),
+    content: whole && text.includes("-message") ? text : text.slice(0, NAV_ROW_SNIPPET_CHARS),
     ...(m.images?.some(image => !image.tool_use_id && image.storage_id) ? {
       images: m.images.filter(image => !image.tool_use_id && image.storage_id).map(image => ({ media_type: image.media_type, storage_id: image.storage_id! })),
     } : {}),
     timestamp: m.timestamp,
   };
 }
+
+export const clipNavigatorRow = <T extends { content: string }>(row: T): T =>
+  row.content.length > NAV_ROW_SNIPPET_CHARS ? { ...row, content: row.content.slice(0, NAV_ROW_SNIPPET_CHARS) } : row;
 
 // The most bytes a bounded walk over message rows deserializes before it stops
 // (summed approxMessageBytes): orgHealth's turn scan and the "you stopped here"
@@ -172,5 +178,5 @@ export function filterUserMessages(
   return userMsgs
     .filter(isNavigableUserMessage)
     .sort((a, b) => a.timestamp - b.timestamp)
-    .map(toNavigatorRow);
+    .map((m) => toNavigatorRow(m));
 }

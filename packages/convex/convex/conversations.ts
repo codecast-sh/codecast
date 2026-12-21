@@ -99,7 +99,7 @@ import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, wi
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
-import { approxMessageBytes, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
+import { approxMessageBytes, clipNavigatorRow, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
 import {
   isTeamMember,
   canTeamMemberAccess,
@@ -180,7 +180,7 @@ import {
   setFavoriteWithRevision,
   toggleFavoriteWithRevision,
 } from "./favoriteViewWrites";
-import { attachSenderIdentities, conversationAuthorForAccess, formatSlugAsTitle, generateShareToken, isNonEmptyMessage, personNameForAccess, publicPersonLabel, publicPersonName, publicTranscriptMessages } from "./lib/conversationBasics";
+import { attachSenderIdentities, conversationAuthorForAccess, formatSlugAsTitle, generateShareToken, isNonEmptyMessage, personNameForAccess, publicPersonLabel, publicPersonName, publicPreviewFields, publicTranscriptMessages } from "./lib/conversationBasics";
 import { inheritLink } from "./lib/priorityLinkWrite";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { priorityOfNest } from "./lib/prioritySessionRow";
@@ -977,6 +977,8 @@ async function mapForkDetails(ctx: { db: any }, forks: any[], accessOf: Map<stri
         fork._id,
         fork.fork_cutoff_timestamp ?? 0,
       );
+      // A share-link viewer reads the branch's previews with today's names; its first prompt rides first_prompt.
+      const shown = await publicPreviewFields(ctx, { ...fork, first_prompt: first_divergent_preview }, accessOf.get(String(fork._id)));
       return {
         _id: fork._id,
         user_id: fork.user_id,
@@ -989,14 +991,14 @@ async function mapForkDetails(ctx: { db: any }, forks: any[], accessOf: Map<stri
         // A cloud agent's branch is named by it (another attempt of a Codex Cloud task).
         session_id: fork.session_id,
         message_count: fork.message_count,
-        first_divergent_preview,
+        first_divergent_preview: shown.first_prompt ?? first_divergent_preview,
         // Free fields straight off the conversation row — no extra reads. The
         // client subtracts fork_copied (messages inherited from the parent up to
         // the fork point) from message_count to show this branch's *own* size,
         // and uses updated_at to derive an unread badge against its local
         // _seenMessageCount cursor. The rest enriches the hover.
         updated_at: fork.updated_at,
-        last_message_preview: fork.last_message_preview,
+        last_message_preview: shown.last_message_preview ?? fork.last_message_preview,
         last_message_role: fork.last_message_role,
         last_user_message_at: fork.last_user_message_at,
         status: fork.status,
@@ -1991,7 +1993,7 @@ export const webGet = query({
       // an expanded session reference shows what it's about, not just metadata.
       idle_summary: conv.idle_summary,
       subtitle: conv.subtitle,
-      last_message_preview: conv.last_message_preview,
+      last_message_preview: (await publicPreviewFields(ctx, conv, access)).last_message_preview ?? conv.last_message_preview,
       last_message_role: conv.last_message_role,
       // Inbox-card parity for the chat object card: the row thumbnail and the
       // branch line come straight off the doc, no extra reads.
@@ -2092,6 +2094,7 @@ export const getConversation = query({
 
     return sanitizeConvexObjectKeys({
       ...conversationForAccess(conversation, accessLevel),
+      ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
       user: conversationAuthorForAccess(user, accessLevel),
@@ -2469,9 +2472,8 @@ export const copyAllMessages = query({
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation) return null;
 
-    if ((await checkConversationAccess(ctx, authUserId, conversation, args.share_token)) === "denied") {
-      return null;
-    }
+    const access = await checkConversationAccess(ctx, authUserId, conversation, args.share_token);
+    if (access === "denied") return null;
 
     const mapMsg = (m: any) => ({
       role: m.role,
@@ -2491,7 +2493,7 @@ export const copyAllMessages = query({
         )
         .order("asc")
         .paginate(args.paginationOpts);
-      const page = sanitizeConvexObjectKeys(result.page.filter(isNonEmptyMessage).map(mapMsg));
+      const page = sanitizeConvexObjectKeys((await publicTranscriptMessages(ctx, conversation, access, result.page.filter(isNonEmptyMessage))).map(mapMsg));
       return { page, isDone: result.isDone, continueCursor: result.continueCursor };
     }
 
@@ -2502,7 +2504,7 @@ export const copyAllMessages = query({
       )
       .order("asc")
       .collect();
-    return sanitizeConvexObjectKeys(allMessages.filter(isNonEmptyMessage).map(mapMsg));
+    return sanitizeConvexObjectKeys((await publicTranscriptMessages(ctx, conversation, access, allMessages.filter(isNonEmptyMessage))).map(mapMsg));
   },
 });
 
@@ -2646,7 +2648,7 @@ export const getConversationWithMeta = query({
     const {
       available_skills: _convSkills,
       ...conversationLight
-    } = conversationForAccess(conversation, access);
+    } = { ...conversationForAccess(conversation, access), ...(await publicPreviewFields(ctx, conversation, access)) };
     if (args.strip_volatile) {
       for (const k of ["updated_at", "message_count", "last_message_at", "last_metrics_at", "last_active_at", "last_heartbeat"]) {
         delete (conversationLight as any)[k];
@@ -3697,6 +3699,7 @@ export const getConversationPublic = query({
       access_level: accessLevel,
       conversation: {
         ...conversationForAccess(conversation, accessLevel),
+        ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,
         user: conversationAuthorForAccess(user, accessLevel),
@@ -14508,6 +14511,7 @@ async function streamNavigableUserMessages(
   into: Map<string, FilteredUserMessage>,
   budget: NavScanBudget,
   indexed: boolean,
+  whole = false,
 ): Promise<void> {
   const q = (indexed
     ? db.query("messages").withIndex("by_conversation_nav_prompt", (qq: any) =>
@@ -14521,7 +14525,7 @@ async function streamNavigableUserMessages(
     budget.bytes += approxMessageBytes(m as any);
     if (isNavigableUserMessage(m as any)) {
       if (!into.has(m._id)) budget.kept++;
-      into.set(m._id, toNavigatorRow(m as any));
+      into.set(m._id, toNavigatorRow(m as any, whole));
     }
     if (budget.bytes >= NAV_USER_MESSAGES_HARD_BYTE_CEILING) break;
     if (budget.bytes >= NAV_USER_MESSAGES_BYTE_BUDGET && budget.kept >= NAV_USER_MESSAGES_MIN_ROWS) break;
@@ -14535,14 +14539,16 @@ export async function collectNavigableUserMessages(
   db: { query: (table: "messages") => any },
   conversationId: Id<"conversations">,
   indexed = false,
+  // Keep a row that holds a sender wrapper whole, for the caller to name and clip.
+  whole = false,
 ) {
   const byId = new Map<string, FilteredUserMessage>();
   // Newest first: the end of the transcript is what the navigator opens on, so
   // it gets the budget first and the oldest pass only fills in the head with
   // whatever is left.
   const budget: NavScanBudget = { bytes: 0, kept: 0 };
-  await streamNavigableUserMessages(db, conversationId, "desc", NAV_USER_MESSAGES_SCAN_LIMIT, byId, budget, indexed);
-  await streamNavigableUserMessages(db, conversationId, "asc", NAV_USER_MESSAGES_OLDEST_LIMIT, byId, budget, indexed);
+  await streamNavigableUserMessages(db, conversationId, "desc", NAV_USER_MESSAGES_SCAN_LIMIT, byId, budget, indexed, whole);
+  await streamNavigableUserMessages(db, conversationId, "asc", NAV_USER_MESSAGES_OLDEST_LIMIT, byId, budget, indexed, whole);
   return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
 }
 
@@ -14555,8 +14561,12 @@ export const getUserMessages = query({
     // Same admission as listMessages: owner, team, or share link. The message
     // browser must serve every viewer the transcript itself serves — including
     // unauthenticated visitors presenting a public share token.
-    if ((await checkConversationAccess(ctx, userId, conv, args.share_token)) === "denied") return [];
-    return collectNavigableUserMessages(ctx.db, conv._id, conv.nav_prompts_indexed_at !== undefined);
+    const access = await checkConversationAccess(ctx, userId, conv, args.share_token);
+    if (access === "denied") return [];
+    // A share-link viewer's rows are named before the 500 character cut, not after.
+    const outside = access !== "owner" && access !== "team";
+    const rows = await collectNavigableUserMessages(ctx.db, conv._id, conv.nav_prompts_indexed_at !== undefined, outside);
+    return outside ? (await publicTranscriptMessages(ctx, conv, access, rows as any[])).map(clipNavigatorRow) : rows;
   },
 });
 

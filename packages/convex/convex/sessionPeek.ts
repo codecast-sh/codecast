@@ -10,6 +10,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { query } from "./_generated/server";
 import { checkConversationAccess } from "./privacy";
+import { publicTranscriptMessages } from "./sendAttribution";
 
 // How far back to look for readable turns, and how much of each to ship.
 // A busy agent writes a run of tool rows between texts; 40 rows covers that
@@ -28,7 +29,8 @@ export const recentTurns = query({
     const conversation = id ? await ctx.db.get(id) : null;
     if (!conversation) return null;
     const viewer = await getAuthUserId(ctx);
-    if ((await checkConversationAccess(ctx, viewer, conversation, args.share_token)) === "denied") return null;
+    const access = await checkConversationAccess(ctx, viewer, conversation, args.share_token);
+    if (access === "denied") return null;
 
     const limit = Math.min(Math.max(args.limit ?? 4, 1), 8);
     const rows = await ctx.db
@@ -43,7 +45,8 @@ export const recentTurns = query({
       .first();
     if (ask && !rows.some((m) => m._id === ask._id)) rows.push(ask);
     const turns: Array<{ _id: string; role: "user" | "assistant"; content: string; timestamp: number }> = [];
-    for (const m of rows) {
+    // A share-link viewer reads each sender by today's name, before the text is cut.
+    for (const m of await publicTranscriptMessages(ctx, conversation, access, rows)) {
       if (turns.length >= limit && m._id !== ask?._id) continue;
       if (m.role !== "user" && m.role !== "assistant") continue;
       if (m.is_encrypted || m.subtype || m.tool_results?.length) continue;
