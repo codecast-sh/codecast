@@ -1,4 +1,4 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { ownsChatToasts } from "../lib/chatToastWindow";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
@@ -25,6 +25,7 @@ import { deliverChatToFace } from "../lib/chat/faceChat";
 import { chatAuthorLookupsNow } from "./useChatSync";
 import { teamMembersOf } from "../lib/activeTeam";
 import { chatReturnState } from "../lib/chatReturn";
+import { whenDoneComposing } from "../lib/composing";
 // Arriving chat messages → in-app toasts.
 //
 // Mounted once, app-wide, beside the other background sync effects — the point
@@ -113,13 +114,52 @@ export function useChatToasts(): void {
   // for you: a mention, a reply in your thread, a DM).
   const shownRef = useRef<Set<string>>(new Set());
 
+  // Cards waiting for the person to finish the line they are writing, and the
+  // one wait that releases them all.
+  const heldRef = useRef<Map<string, () => void>>(new Map());
+  const cancelHoldRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    cancelHoldRef.current?.();
+    cancelHoldRef.current = null;
+    heldRef.current.clear();
+  }, []);
+
+  /** Show a card now, or, while the person is writing, once they stop: unless
+   *  by then its room is on screen or muted, notifications are snoozed, or the card
+   *  would already have run out. */
+  const showWhenNotComposing = useCallback(
+    (show: () => void, card: { messageId: string; channelId: string; threadRootId?: string; durationMs: number }) => {
+      const heldAt = Date.now();
+      heldRef.current.set(card.messageId, () => {
+        if (Date.now() - heldAt > card.durationMs) return;
+        if (isChatContextOnScreen(card.channelId, card.threadRootId)) return;
+        const st: any = useInboxStore.getState();
+        if (st.clientState?.ui?.chat_snooze_until > Date.now()) return;
+        if ((st.chatRail ?? []).some((r: ChatRailRow) => String(r.channel_id) === card.channelId && r.notify_level === "none")) return;
+        show();
+      });
+      if (cancelHoldRef.current) return;
+      let ran = false;
+      const cancel = whenDoneComposing(() => {
+        ran = true;
+        cancelHoldRef.current = null;
+        const held = [...heldRef.current.values()];
+        heldRef.current.clear();
+        for (const release of held) release();
+      });
+      if (!ran) cancelHoldRef.current = cancel;
+    },
+    [],
+  );
+
   /** Sound it, then hand it to its author's face in the header, else a toast. */
   const present = useCallback(
     (data: ChatToastData, authorId: string, opts: { faceable: boolean; threadRootId?: string; broadcast?: boolean; at: number }) => {
       shownRef.current.add(data.messageId);
       // Every arrival gets the sound (Slack's rule: a banner is never silent).
       soundChatMessage(data.messageId);
-      const showToast = () =>
+      const duration = data.tier === "loud" ? LOUD_DURATION_MS : QUIET_DURATION_MS;
+      const createToast = () =>
         toast.custom(
           (id) => (
             <ChatToast
@@ -135,9 +175,13 @@ export function useChatToasts(): void {
             // must not silently replace the first). Quiet cards from one channel
             // collapse onto one id, which is what makes a busy room one card.
             id: toastIdFor(data),
-            duration: data.tier === "loud" ? LOUD_DURATION_MS : QUIET_DURATION_MS,
+            duration,
           },
         );
+      // A card never lands on a half-written line: it waits until the person
+      // sends it, empties the box, leaves it, or stops typing.
+      const showToast = () =>
+        showWhenNotComposing(createToast, { messageId: data.messageId, channelId: data.channelId, threadRootId: opts.threadRootId, durationMs: duration });
       // A teammate's line drops from their face in the header instead of
       // landing as a card over the work (lib/chat/faceChat). Agents, Slack
       // authors and huddle digests have no face there, and neither does
@@ -163,7 +207,7 @@ export function useChatToasts(): void {
         );
       if (!onFace) showToast();
     },
-    [open, mute, snooze],
+    [open, mute, snooze, showWhenNotComposing],
   );
 
   useWatchEffect(() => {
