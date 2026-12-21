@@ -1,5 +1,6 @@
 import { mutation, query, internalAction, internalQuery, internalMutation } from "./functions";
 import { v } from "convex/values";
+import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { Id } from "./_generated/dataModel";
 import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -388,7 +389,8 @@ export const syncRepositoriesForUser = internalAction({
   returns: v.object({ repos_synced: v.number(), total_commits: v.number(), repos: v.array(v.string()) }),
   handler: async (ctx, args): Promise<{ repos_synced: number; total_commits: number; repos: string[] }> => {
     const user = await ctx.runQuery(internal.commits.getUserById, { user_id: args.user_id });
-    if (!user?.github_access_token) {
+    const githubToken = githubTokenFor(user, "repo");
+    if (!githubToken) {
       throw new Error("User has no GitHub token");
     }
 
@@ -407,7 +409,7 @@ export const syncRepositoriesForUser = internalAction({
       try {
         const result = await ctx.runAction(internal.githubApi.syncRepositoryCommits, {
           repository: repo,
-          github_access_token: user.github_access_token,
+          github_access_token: githubToken,
           per_page: args.per_page ?? 100,
         });
         totalCommits += result.synced;

@@ -32,6 +32,7 @@ import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
 import { teamRepositories } from "./lib/teamRepositories";
+import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 
 const EVENT_LIMIT = 10;
 const LIST_LIMIT = 20;
@@ -713,7 +714,7 @@ export const actorFor = internalQuery({
     const user = await ctx.db.get(userId);
     return {
       user_id: String(userId),
-      github_token: (user as any)?.github_access_token ?? null,
+      github_token: githubTokenFor(user as any, "repo"),
       github_username: (user as any)?.github_username ?? null,
       pr: {
         id: String(pr._id),

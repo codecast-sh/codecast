@@ -28,6 +28,7 @@ import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACT
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
+import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 
 // The park/prepare logic moved to cloudPlacement.ts (a leaf every creator can
 // import); re-exported here for older importers.
@@ -655,7 +656,7 @@ export const hostGitInstallation = internalQuery({
     const user = await ctx.db.get(userId);
     return {
       ...resolved,
-      viewer_github_token: user?.github_access_token ?? null,
+      viewer_github_token: githubTokenFor(user, "repo"),
       viewer_github_login: user?.github_username ?? null,
     };
   },

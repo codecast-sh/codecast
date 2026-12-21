@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { mutation, query, action, internalQuery, internalMutation } from "./functions";
 import { api, internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -325,7 +326,7 @@ export const reviewerFor = internalQuery({
     // Every caller submits as this user: a pull request they cannot read is not found.
     if (!(await canAccessPullRequest(ctx, args.user_id, pr))) return null;
     return {
-      github_token: user.github_access_token ?? null,
+      github_token: githubTokenFor(user, "repo"),
       github_username: user.github_username ?? null,
       pr: {
         repository: pr.repository,
