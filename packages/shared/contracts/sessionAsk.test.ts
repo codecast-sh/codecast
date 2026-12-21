@@ -12,10 +12,25 @@ describe("explainAskFailure", () => {
     expect(out).toContain("cast read jx7abcd -n 20");
   });
 
-  test("an empty credit balance says retrying will not help", () => {
+  test("a billing refusal says it is the signed-in server's model account and to try later", () => {
     const out = explainAskFailure("The model did not answer (the model API answered 400: Your credit balance is too low)", "jx7abcd");
-    expect(out).toContain("Retrying will not help");
+    expect(out).toContain("This is the model account of the codecast server you are signed in to, not your own Claude login; whoever runs that server needs to add credit. Try again later.");
+    expect(out).toContain("cast read jx7abcd -n 20");
+    expect(out).toContain('cast read jx7abcd --grep "<text>"');
+    expect(out).not.toContain("Retrying will not help");
     expect(out).not.toContain("retry in about");
+  });
+
+  test("other permanent failures still say retrying will not help", () => {
+    for (const msg of [
+      "The model did not answer (the model API answered 401: invalid x-api-key)",
+      "The model refused the request",
+      "The prompt is too long",
+    ]) {
+      const out = explainAskFailure(msg, "jx7abcd");
+      expect(out).toContain("Retrying will not help; cast read jx7abcd -n 20");
+      expect(out).not.toContain("model account");
+    }
   });
 
   test("the hourly cap names the fallback", () => {
