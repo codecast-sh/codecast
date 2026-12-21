@@ -12,7 +12,8 @@
 # no machine had room yet (75: a queue stayed full; 124: the pass outlived the
 # wait; 2 naming every machine tried) is asked again after a pause. 70 (a
 # watcher died, bun or tsc missing) gets one more ask only: waiting does not
-# install a tool. Asks stop at FLOW_CHECK_WAIT_S, inside Verify's hour: an ask
+# install a tool. A watcher that ran out of heap is asked again as cast check's
+# hint says, with the raised cap and --fresh. Asks stop at FLOW_CHECK_WAIT_S, inside Verify's hour: an ask
 # still running then is stopped here, since a Verify the runner kills exits
 # 124 and reads as a failed check. Then it ends as 2, and the stop's last line
 # repeats which machines the last ask tried, kept from its stderr as it streams.
@@ -38,6 +39,10 @@ known=0
 # The machines the last finished ask tried: an ask the deadline stops has not
 # named them yet, and its tee has already emptied $err.
 tried=""
+# Set for the one more ask after a 70 whose watcher died of a full heap: cast check's own hint raises the cap and
+# starts that watcher from the files alone. Asking again as before restarted it with the same cap from the pass that
+# had just filled it, and it died again: two Ship runs stopped so on Dec 20 (web, codecast-linux-mbp2-offload).
+fresh=()
 began=$SECONDS
 left() { echo $((wait_s - (SECONDS - began))); }
 # One ask, in a process group of its own so the deadline can stop all of it
@@ -47,7 +52,7 @@ ask() {
   rm -f "$err.stopped"
   set -m
   : > "$err.out"
-  ( { { cast check "${elsewhere[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
+  ( { { cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
   local pid=$!
   set +m
   ( while kill -0 "$pid" 2>/dev/null; do
@@ -101,7 +106,14 @@ while :; do
   if [ "$code" -eq 70 ]; then
     [ "$infra_asked" -eq 1 ] && stop "cast check exited 70 again with no verdict"
     infra_asked=1
-    echo "flow-check: cast check exited 70 with no verdict; asking once more" >&2
+    heap="$(grep -o 'NODE_OPTIONS=--max-old-space-size=[0-9]*' "$err" | tail -1)"
+    if [ -n "$heap" ]; then
+      export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }${heap#NODE_OPTIONS=}"
+      fresh=(--fresh)
+      echo "flow-check: cast check exited 70: a watcher ran out of heap; asking once more with ${heap#NODE_OPTIONS=} --fresh, as its hint says" >&2
+    else
+      echo "flow-check: cast check exited 70 with no verdict; asking once more" >&2
+    fi
   elif no_room_yet "$code"; then
     [ "$(left)" -le "$pause_s" ] && stop "no machine had room in $(((SECONDS - began) / 60)) min of waiting ($tries asks, last exit $code)"
     echo "flow-check: cast check exited $code with no verdict (no room yet); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
@@ -123,4 +135,5 @@ while :; do
     ask "$@"
   fi
   code=$?
+  fresh=()
 done
