@@ -9,8 +9,9 @@
 // on, so a later row can only be a pointer the hooks already acted on, and the read does not grow with the deployment's
 // traffic since the mark. Three exceptions point from a row that is older than the session, an array on a plan, a task or
 // a doc (addMessage appends the session to any task or plan a message names, whoever owns it, and a doc takes any session
-// linked into it): those read every row of the owner and of the session's team, from the start. The session's own words
+// linked into it): those read every row of the owner, from the start, and a doc of the session's team too. The session's own words
 // can name a task or a plan too (`ct-`, `pl-`), possibly one of someone outside its team: those are read from the messages.
+// A row of a teammate's that lists the session is found through entity_conversations (indexed by conversation), not by reading the team.
 // Everything resumes from `trace_scan` on the temporary row.
 import type { Doc } from "../_generated/dataModel";
 import type { PermanentReason } from "./accessKeys";
@@ -22,7 +23,8 @@ import { traceOf } from "./temporaryTraces";
 type Ctx = { db: any };
 type Who = { ctx: Ctx; names: (value: unknown) => boolean; budget: PurgeBudget };
 type Hit = (row: any, who: Who) => PermanentReason | null | Promise<PermanentReason | null>;
-type Step = { name: string; range: (conv: Doc<"conversations">, markedAt: number | undefined) => Range | null; hit: Hit; /** Rows per page, for a hit that reads more than its row. */ page?: number };
+type Step = { name: string; range: (conv: Doc<"conversations">, markedAt: number | undefined) => Range | null; hit: Hit; /** Rows per page, for a hit that reads more than its row. */ page?: number; /** Large rows (a doc, a plan with its logs, a message): read in small pages at the weight lib/deletionPlans charges, so a pass stays under Convex's read limits. */ heavy?: boolean };
+const HEAVY = { page: 25, weight: 10 } as const;
 
 const ARMED = new Set(["scheduled", "running", "paused"]);
 const created = (table: string) => (conv: Doc<"conversations">, markedAt: number | undefined): Range => ({ table, index: "by_creation_time", eqs: [], key: "_creationTime", from: conv._creationTime, ...(markedAt !== undefined ? { to: markedAt } : {}) });
@@ -57,7 +59,7 @@ const STEPS: ReadonlyArray<Step> = [
     page: 10,
     hit: async (r, w) => {
       for (const m of [r.message_id, ...(r.message_ids ?? [])].slice(0, 25)) {
-        w.budget.left -= 1;
+        w.budget.left -= HEAVY.weight;
         const message = m ? await w.ctx.db.get(m) : null;
         if (message && w.names(message.conversation_id)) return "share";
       }
@@ -66,15 +68,15 @@ const STEPS: ReadonlyArray<Step> = [
   },
   { name: "project_updates", range: created("project_updates"), hit: (r, w) => (w.names(r.conversation_id) ? "project" : null) },
   { name: "project_update_comments", range: created("project_update_comments"), hit: (r, w) => (w.names(r.conversation_id) ? "project" : null) },
-  // Rows of any owner: a teammate's plan or task may list the session, and the row can be older than the session.
-  { name: "plans", range: owned("plans"), hit: onPlan },
-  { name: "team_plans", range: ofTeam("plans"), hit: onPlan },
+  // The owner's own plans, tasks and docs: a row can list the session and be older than it. A teammate's plan or task that lists it
+  // is found through the association rail, entity_conversations by conversation (traceOf, which runs first and again at the end),
+  // so the team's rows are not read. Docs have no such rail: the team's are read, heavy and a page at a time.
+  { name: "plans", range: owned("plans"), hit: onPlan, heavy: true },
   { name: "tasks", range: owned("tasks"), hit: onTask },
-  { name: "team_tasks", range: ofTeam("tasks"), hit: onTask },
-  { name: "docs", range: owned("docs"), hit: onDoc },
-  { name: "team_docs", range: ofTeam("docs"), hit: onDoc },
+  { name: "docs", range: owned("docs"), hit: onDoc, heavy: true },
+  { name: "team_docs", range: ofTeam("docs"), hit: onDoc, heavy: true },
   // What the session's own person typed: a short id of a task or plan outside their reach still got the session appended.
-  { name: "own_words", range: (c) => ({ table: "messages", index: "by_conversation_role_timestamp", eqs: [["conversation_id", c._id], ["role", "user"]], key: "timestamp" }), page: 25, hit: async (r, w) => (await namedTask(r, w)) ?? (await namedPlan(r, w)) },
+  { name: "own_words", range: (c) => ({ table: "messages", index: "by_conversation_role_timestamp", eqs: [["conversation_id", c._id], ["role", "user"]], key: "timestamp" }), heavy: true, hit: async (r, w) => (await namedTask(r, w)) ?? (await namedPlan(r, w)) },
   // A schedule that targets the session or last ran in it, whenever it was made: the owner's schedules, all of them.
   { name: "agent_tasks", range: (c) => ({ table: "agent_tasks", index: "by_user_run_at", eqs: [["user_id", c.user_id]], key: "run_at" }), hit: (r, w) => (w.names(r.target_conversation_id) || w.names(r.last_run_conversation_id) ? (ARMED.has(r.status) ? "schedule" : "task") : null) },
   // What anyone wrote in chat since the session began: a mention of it, one that gives context from it, a fork it started, a thread handed to it.
@@ -106,9 +108,10 @@ export async function fullTraceCheck(ctx: Ctx, conv: Doc<"conversations">, ids: 
     if (!range) continue;
     for (;;) {
       if (budget.left <= 0) return { trace: null, more: true, scan: { step: step.name, after } };
-      const take = Math.max(1, Math.min(step.page ?? PAGE, budget.left));
+      const weight = step.heavy ? HEAVY.weight : 1;
+      const take = Math.max(1, Math.min(step.page ?? (step.heavy ? HEAVY.page : PAGE), Math.floor(budget.left / weight)));
       const { rows, next } = await readPage(ctx, range, after, take);
-      budget.left -= rows.length + 1;
+      budget.left -= rows.length * weight + 1;
       for (const row of rows) {
         const trace = await step.hit(row, who);
         if (trace) return { trace, more: false, scan: undefined };

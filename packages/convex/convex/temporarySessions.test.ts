@@ -200,8 +200,14 @@ describe("the hard delete", () => {
       expect(usage.reduce((n: number, r: any) => n + r.token_hours.reduce((a: number, b: number) => a + b, 0), 0)).toBe(700);
     });
     await expect(w.as(w.me).mutation(api.conversations.createConversation, { user_id: w.me, agent_type: "claude_code", session_id: sessionId } as any)).rejects.toThrow(/deleted/);
-    const tomb = await w.as(w.me).query(api.sessionDelete.temporaryTombstones, {});
-    expect(tomb.deleted.map((r: any) => r.session_id)).toContain(sessionId);
+    const deleted: string[] = [];
+    for (let cursor: string | undefined, i = 0; i < 5; i++) {
+      const page: any = await w.as(w.me).query(api.sessionDelete.temporaryTombstones, cursor ? { cursor } : {});
+      deleted.push(...page.deleted.map((r: any) => r.session_id));
+      if (!page.next) break;
+      cursor = page.next;
+    }
+    expect(deleted).toContain(sessionId);
   });
 
   test("a trace that appears during the day keeps the session instead of deleting it", async () => {

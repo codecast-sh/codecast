@@ -55,8 +55,8 @@ describe("a delete that has started cannot be kept", () => {
     await w.t.run(async (ctx: any) => { for (let i = 0; i < 150; i++) await row(ctx, "messages", { conversation_id: conv, timestamp: 1 }); });
     await sweep(w.t);
     await due(w.t);
-    // One small pass: the conversation row and its tombstone go, most messages stay.
-    const first = await w.t.run(async (ctx: any) => deleteTemporarySessionRows(ctx, await ctx.db.query("temporary_sessions").first(), { left: 300 }));
+    // One small pass: the check reads the 150 messages at 10 each, then the conversation row and its tombstone go, most messages stay.
+    const first = await w.t.run(async (ctx: any) => deleteTemporarySessionRows(ctx, await ctx.db.query("temporary_sessions").first(), { left: 1700 }));
     expect(first).toBe("more");
     expect(await convOf(w.t, conv)).toBeNull();
     expect(await phase(w.t, conv)).toBe("deleting");

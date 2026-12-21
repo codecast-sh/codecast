@@ -46,7 +46,8 @@ function summaries(name: string, read: (s: State) => Promise<any[]>): Step {
     name,
     run: async (s) => {
       const rows = await read(s);
-      s.budget.left -= rows.length + 1;
+      // A day's or a digest's events can run long: a row costs what lib/deletionPlans charges a heavy one.
+      s.budget.left -= rows.length * 10 + 1;
       for (const row of rows) {
         const events: any[] = row.events ?? [];
         const kept = events.filter((e) => String(e.session_id) !== s.id);

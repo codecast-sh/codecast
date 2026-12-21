@@ -14,10 +14,12 @@ const pass = (w: World, budget: number) => w.t.run(async (ctx: any) => { const t
 describe("a teammate's row that names the session, written while it was visible", () => {
   const mine = (w: World) => ({ team_id: w.team, user_id: w.mate });
   const theirs: Record<string, [string, (w: World, c: Id<"conversations">, sid: string) => Promise<unknown>]> = {
-    "a task that lists it": ["task", (w, c) => insert(w, "tasks", { ...mine(w), conversation_ids: [c] })],
-    "a task whose review it wrote": ["task", (w, c) => insert(w, "tasks", { ...mine(w), review_verdict: { by_conversation_id: c } })],
-    "a plan that lists it": ["plan", (w, c) => insert(w, "plans", { ...mine(w), session_ids: [c] })],
-    "a plan it currently works": ["plan", (w, c) => insert(w, "plans", { ...mine(w), current_session_id: c })],
+    // A teammate's task or plan that names the session is found through the association rail (entity_conversations, indexed
+    // by conversation) that every writer of such a list also writes, not by reading the team's rows.
+    "a task that lists it": ["task", async (w, c) => { const t = await insert(w, "tasks", { ...mine(w), conversation_ids: [c] }); await insert(w, "entity_conversations", { conversation_id: c, entity_type: "task", entity_id: String(t), user_id: w.mate }); return t; }],
+    "a task whose review it wrote": ["task", async (w, c) => { const t = await insert(w, "tasks", { ...mine(w), review_verdict: { by_conversation_id: c } }); await insert(w, "entity_conversations", { conversation_id: c, entity_type: "task", entity_id: String(t), user_id: w.mate }); return t; }],
+    "a plan that lists it": ["plan", async (w, c) => { const p = await insert(w, "plans", { ...mine(w), session_ids: [c] }); await insert(w, "entity_conversations", { conversation_id: c, entity_type: "plan", entity_id: String(p), user_id: w.mate }); return p; }],
+    "a plan it currently works": ["plan", async (w, c) => { const p = await insert(w, "plans", { ...mine(w), current_session_id: c }); await insert(w, "entity_conversations", { conversation_id: c, entity_type: "plan", entity_id: String(p), user_id: w.mate }); return p; }],
     "a chat line that mentions it": ["chat", (w, c) => insert(w, "chat_messages", { ...mine(w), created_at: Date.now() + 1000, mentions: [{ kind: "session", conversation_id: c }] })],
     "a chat line that forks it": ["chat", (w, c) => insert(w, "chat_messages", { ...mine(w), created_at: Date.now() + 1000, fork_conversation_id: c })],
     "a chat thread handed to it": ["chat", (w, _c, sid) => insert(w, "chat_messages", { ...mine(w), created_at: Date.now() + 1000, bound_session_id: sid })],
@@ -54,10 +56,11 @@ describe("the check's reads are counted", () => {
       for (let i = 0; i < 25; i++) ids.push(await row(ctx, "messages", { conversation_id: other, role: "user", content: "x" }));
       for (let i = 0; i < 30; i++) await row(ctx, "message_shares", { message_id: ids[0], message_ids: ids.slice(1), user_id: w.me });
     });
-    const budget = { left: 1000 };
+    // A message is a heavy row: each costs 10 of the budget, as in lib/deletionPlans.
+    const budget = { left: 10_000 };
     const check = await w.t.run(async (ctx: any) => fullTraceCheck(ctx, await ctx.db.get(conv), [], budget, { step: "message_shares", after: null }));
     expect(check.more).toBe(false);
-    expect(budget.left).toBeLessThan(1000 - 30 * 25);
+    expect(budget.left).toBeLessThan(10_000 - 30 * 25 * 10 + 1);
     // A tight budget stops inside the table instead of reading the whole of it.
     const tight = { left: 100 };
     const stopped = await w.t.run(async (ctx: any) => fullTraceCheck(ctx, await ctx.db.get(conv), [], tight, { step: "message_shares", after: null }));
