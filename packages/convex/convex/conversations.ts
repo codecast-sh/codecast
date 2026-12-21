@@ -7,7 +7,7 @@ import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
 import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
-import { wakeFieldsOf } from "./wakeCost";
+import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
@@ -8999,7 +8999,7 @@ async function enrichInboxSessionRow(
     // only while open, so the next turn, whoever opens it, clears it everywhere.
     tool_blocker: toolBlockerRowField(conv),
     // Size and last model call: what restarting it would cost (restart bar).
-    ...wakeFieldsOf(conv),
+    ...inboxFlatFieldsOf(conv),
     implementation_session: implementationSession,
     active_plan,
     active_task,
