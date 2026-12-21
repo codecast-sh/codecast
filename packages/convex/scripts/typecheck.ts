@@ -5,9 +5,9 @@
 // the machine's other watchers, evicting idle ones to make room. The CLI's own pass is a fresh whole-program tsc that
 // nothing budgets: on 2026-12-21 a Land's deploy.sh started one on offload-2 beside five watchers holding 18 GB of its
 // 31 GB, the host swapped for 30 minutes until the OOM killer ran, and the deploy lost the repository's lease.
-// A plain tsc runs only where cast is missing. When cast is there but has no verdict (a watcher that died or ran out
-// of memory, a queue that stayed full, a pass that outlived the wait: exits 70, 75, 124), the machine is short of the
-// room a typecheck needs, and a fresh tsc there is the load this avoids, so the check is red with cast's reason and
+// A plain tsc runs only where cast is missing. When cast is there but has no verdict (no room on this machine for the
+// program: exit 2; a watcher that died: 70; a queue that stayed full: 75; a pass that outlived the wait: 124, as
+// cli/src/checkOutcome.ts lists them), the machine is short of the room a typecheck needs, and a fresh tsc there is the load this avoids, so the check is red with cast's reason and
 // the push waits for a later try.
 //
 // As a script it exits 0 green, 1 red (the diagnostics on stdout).
