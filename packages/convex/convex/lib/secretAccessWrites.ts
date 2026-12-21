@@ -187,13 +187,13 @@ export async function vaultLeaveSnapshot(ctx: Ctx, teamId: Id<"teams">): Promise
 }
 
 /**
- * After a membership ended: the person's direct grants, group rows and asks in
- * that team go, so rejoining revives nothing; every restricted secret they
- * could use is settled as a narrowing; the admins hear of any secret left with
- * nobody to manage it. A team being deleted skips all of this (lib/teamMembershipEnd.ts).
+ * After a membership ended (its group rows already gone, lib/teamMembershipEnd.ts
+ * endMembership): on each restricted secret, the person's direct grants, asks
+ * and session gives go, so rejoining revives nothing; every one they could use
+ * is settled as a narrowing; the admins hear of any secret left with nobody to
+ * manage it. A team being deleted skips all of this.
  */
 export async function vaultAfterLeave(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, snapshot: LeaveSnapshot, actor: Id<"users">) {
-  for (const m of await ctx.db.query("team_group_members").withIndex("by_team_user", (q: any) => q.eq("team_id", teamId).eq("user_id", userId)).collect()) await ctx.db.delete(m._id);
   const orphaned: SecretRow[] = [];
   for (const snap of snapshot) {
     const row: SecretRow | null = await ctx.db.get(snap.id);
