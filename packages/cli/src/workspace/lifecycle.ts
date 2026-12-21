@@ -50,7 +50,7 @@ import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { runSetup } from "./setup.js";
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR } from "./trash.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
-import { branchExists, branchTip, clearLeftover, dropRecord, dropSeed, firstStderrLine, gitArgv, gitFailure, leftoverOf, pruneWorktrees, removeMade, resolveCommit, retireRecord } from "./acquireLeftovers.js";
+import { branchExists, branchTip, clearLeftover, dropRecord, dropSeed, firstStderrLine, gitArgv, gitFailure, leftoverOf, pruneWorktrees, removeMade, resolveCommit } from "./acquireLeftovers.js";
 import type {
   AcquireOptions,
   ChromeBinding,
@@ -517,12 +517,14 @@ async function releaseWorkspaceUnlocked(repoRoot: string, name: string): Promise
   if (isRootState(repoRoot, state)) {
     await dropRecord(repoRoot, name);
   } else {
-    // The prune comes last: git forgets the tree for good there. A failure up to it puts back the tree and the record.
-    let retired: string | null = null;
-    const finish = async () => { retired = await retireRecord(repoRoot, name, () => pruneWorktrees(repoRoot)); };
+    // The record goes last, so a retry of a destroy that failed or was killed finishes the whole release. The prune runs
+    // outside dropRecord's lock, which every repository on the machine waits on.
+    const finish = async () => {
+      await pruneWorktrees(repoRoot);
+      dropSeed(repoRoot, state);
+      await dropRecord(repoRoot, name);
+    };
     await (fs.existsSync(state.path) ? trashWhile(state.path, finish) : finish());
-    dropSeed(repoRoot, state);
-    if (retired) await fs.promises.rm(retired, { recursive: true, force: true });
   }
   sweepTrashDetached(await worktreeRoots(repoRoot));
 }
