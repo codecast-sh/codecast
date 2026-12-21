@@ -27,12 +27,25 @@ export function writeTelemetryOptOutMarker(on: boolean) {
 }
 
 /**
- * Do Not Track (navigator.doNotTrack === "1") or Global Privacy Control
- * (navigator.globalPrivacyControl === true): the browser asks not to be
- * measured. Read on each call, so a test can set either one.
+ * Do Not Track in every spelling a browser uses: navigator.doNotTrack, the old
+ * Internet Explorer msDoNotTrack and window.doNotTrack. The same three reads
+ * @platform/analytics/web-runtime makes for PostHog, so a browser that opts out
+ * of one opts out of all.
+ */
+export function browserDoNotTrack(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as Navigator & { msDoNotTrack?: string };
+  const win = typeof window !== "undefined" ? (window as Window & { doNotTrack?: string }) : undefined;
+  return nav.doNotTrack === "1" || nav.msDoNotTrack === "1" || win?.doNotTrack === "1";
+}
+
+/**
+ * Do Not Track or Global Privacy Control (navigator.globalPrivacyControl ===
+ * true): the browser asks not to be measured. Read on each call, so a test can
+ * set either one.
  */
 export function browserPrivacySignal(): boolean {
   if (typeof navigator === "undefined") return false;
   const nav = navigator as Navigator & { globalPrivacyControl?: boolean };
-  return nav.doNotTrack === "1" || nav.globalPrivacyControl === true;
+  return browserDoNotTrack() || nav.globalPrivacyControl === true;
 }
