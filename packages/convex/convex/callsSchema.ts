@@ -15,6 +15,8 @@ export const callTables = {
     expires: v.number(),
     worker: v.optional(v.string()),
     last_turn: v.optional(v.number()),
+    pending_since: v.optional(v.number()),
+    flushed_at: v.optional(v.number()),
     roster: v.array(v.object({ id: v.string(), name: v.string(), left: v.optional(v.number()) })),
   }).index("by_transcript", ["transcript_id"]),
   // A call's video: one row per file LiveKit Egress writes for it, on the

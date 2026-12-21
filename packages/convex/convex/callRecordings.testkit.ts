@@ -2,6 +2,9 @@
 // server holds, a fake LiveKit (Twirp over fetch) and a fake R2 (presigned
 // DELETE, HEAD and list), installed on globalThis.fetch until restore().
 
+// These tests follow each press through authorization, private egress,
+// room events and signed playback on the transcript clock. Even a late
+// response or lost start reply must leave every filmed track accounted for.
 export const ENV: Record<string, string> = {
   LIVEKIT_URL: "wss://lk.test",
   LIVEKIT_API_KEY: "APIk",
@@ -145,11 +148,11 @@ export const scribeRequest = (token: string, turn?: object) => new Request("http
 });
 
 export function mockScribeAsr(original: typeof fetch) {
-  let requests = 0;
+  const requests: string[] = [];
   globalThis.fetch = (async (input: any, init: any) => {
     if (!String(input).endsWith("/v1/audio/transcriptions")) return original(input, init);
-    requests++;
-    return Response.json({ segments: [{ start: 0.1, end: 0.9, text: "A turn" }] });
+    requests.push(init.body.get("language"));
+    return Response.json({ segments: [{ start: 0.1, end: 0.9, text: "A turn" }, { start: 0.91, end: 1, text: "안녕하세요 감사합니다" }] });
   }) as typeof fetch;
   return () => requests;
 }

@@ -356,7 +356,10 @@ http.route({ path: "/calls/scribe", method: "POST",
 http.route({ path: "/calls/face", method: "POST",
   handler: httpAction(async (ctx, request) => (await import("./callFace")).handleFaceRequest(ctx, request)) });
 
-// Linear retries failures. Verify the signature and schedule work before replying.
+// Linear webhooks (docs/architecture/issue-sync.md S6). Verify the raw body,
+// then deduplicate and schedule in a mutation before replying. Keep slow
+// work out of this handler. Linear retries non-2xx responses and disables
+// endpoints that repeatedly fail.
 http.route({
   path: "/api/webhooks/linear",
   method: "POST",
