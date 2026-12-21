@@ -151,7 +151,7 @@ export const useDiffViewerStore = create<DiffViewerState>((set, get) => ({
   addBodies: (conversationId, incoming, missing = []) =>
     set((state) => {
       // A late answer for a conversation the viewer already left.
-      if (conversationId !== state.conversationId) return {};
+      if (conversationId !== state.conversationId) return state;
       const bodies = { ...state.bodies };
       for (const { id, ...body } of incoming) bodies[id] = body;
       const missingBodies = { ...state.missingBodies };
